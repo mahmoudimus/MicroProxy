@@ -71,6 +71,8 @@ abstract class Http2Endpoint {
     FrameWriter writer;
     HpackEncoder encoder;
     boolean writesFailed;
+    /** What the write that failed threw; read by {@link #writeFailed()}, which runs right after. */
+    volatile IOException lastWriteFailure;
     /** When the write in progress started (System.nanoTime, never 0), or 0: for stall detection. */
     volatile long writeStartedNanos;
 
@@ -246,6 +248,7 @@ abstract class Http2Endpoint {
             } catch (IOException e) {
                 writesFailed = true;
                 failed = true;
+                lastWriteFailure = e;
                 throw e;
             } finally {
                 writeStartedNanos = 0;

@@ -87,7 +87,7 @@ Both proxies are configured from `ProxyUnderTest` with the same values:
 | Access logs, metrics, activity trackers, authentication, chaining, caching | none |
 | Server connections | per client connection (both defaults); neither shares a pool between clients |
 | Filter (filter scenario only) | the same filter against each API: `clientToProxyRequest` adds `X-Bench-Req`, `proxyToClientResponse` adds `X-Bench-Res` |
-| MITM (MITM scenario only) | the same CA; leaf certificates for the `CONNECT` host plus the server's names, one EC P-256 key, cached per host; servers validated against the test CA with SNI and HTTPS host-name checks |
+| MITM (MITM scenario only) | the same CA; leaf certificates for the `CONNECT` host plus the server's names, one EC P-384 key, cached per host; servers validated against the test CA with SNI and HTTPS host-name checks |
 
 LittleProxy's own `SelfSignedMitmManager` presents one self-signed certificate for every host and
 trusts every server, which is not the same work. So the module has a minimal LittleProxy

@@ -324,7 +324,7 @@ module NativeMlKem {
     ensures fresh(r) && T.Canonical(r) && T.Ints(r) == S.Noise(seed[..],nonce as int)
   {
     var input := Tag(seed,nonce as bv8);
-    var bytes := X.Xof(136,input,128);
+    var bytes, xofTrace := X.Xof(136,input,128);
     r := NS.Cbd2(bytes);
     WipeBytes(input); WipeBytes(bytes);
     assert ZeroBytes(input) && ZeroBytes(bytes);
@@ -350,7 +350,7 @@ module NativeMlKem {
     var first := Tag(rho,j as bv8);
     var input := Tag(first,i as bv8);
     assert input[..] == rho[..]+[j as bv8,i as bv8];
-    var bytes := X.Xof(168,input,840);
+    var bytes, xofTrace := X.Xof(168,input,840);
     r := SamplePrefix(bytes);
     assert ModelSample(r) == S.Sample(rho[..],i as int,j as int);
     WipeBytes(first); WipeBytes(input); WipeBytes(bytes);
@@ -1120,7 +1120,7 @@ module NativeMlKem {
     FreshSetUnion(discarded,{rejectionInput});
     discarded := discarded+{rejectionInput};
     assert rejectionInput[..] == dk.seed[32..]+ciphertext[..];
-    var fallback := X.Xof(136,rejectionInput,32);
+    var fallback, fallbackTrace := X.Xof(136,rejectionInput,32);
     assert fresh(fallback);
     FreshSetUnion(discarded,{fallback});
     discarded := discarded+{fallback};
