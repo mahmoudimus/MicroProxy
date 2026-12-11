@@ -416,6 +416,62 @@ class MetricsTest {
         assertNotNull(r.get("connection_pool.idle_connections"));
     }
 
+    /** A filter source with stats of its own: one counter, {@code <prefix>.registered}. */
+    private static final class CountingSource extends HttpFiltersSourceAdapter implements org.microproxy.stats.StatsSource {
+        private final String prefix;
+        private final long value;
+
+        CountingSource(String prefix, long value) {
+            this.prefix = prefix;
+            this.value = value;
+        }
+
+        @Override
+        public void registerStats(StatsRegistry registry, String prefix) {
+            registry.counter(prefix + ".registered", "Test", () -> value);
+        }
+
+        @Override
+        public String statsPrefix() {
+            return prefix;
+        }
+    }
+
+    @Test
+    void everyStatsSourceAmongTheFiltersIsRegisteredUnderItsPrefix() throws Exception {
+        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withName("edge").withMetrics(true)
+                .withFiltersSource(ConcurrencyLimiter.builder().permits(10).build())
+                .plusFiltersSource(HttpFiltersChain.of(new CountingSource("my_filter", 1),
+                        ConcurrencyLimiter.builder().permits(5).build()))
+                .plusFiltersSource(new CountingSource("my_filter", 2))
+                .plusFiltersSource(new CountingSource("other_filter", 3)));
+        StatsRegistry r = proxy.getStats();
+        assertNotNull(r.get("concurrency_limit.in_use"), "the first limiter, as before StatsSource");
+        assertNotNull(r.get("concurrency_limit_2.in_use"), "the second, nested in a chain");
+        assertNull(r.get("concurrency_limit_3.in_use"));
+        assertEquals(1, value(r, "my_filter.registered"));
+        assertEquals(2, value(r, "my_filter_2.registered"), "numbered in the order the filters run");
+        assertEquals(3, value(r, "other_filter.registered"), "each prefix counts on its own");
+        assertNull(r.get("other_filter_2.registered"));
+    }
+
+    @Test
+    void theConnectionStreamAndHeaderLimitStatsAreRegistered() throws Exception {
+        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withName("edge").withMetrics(true));
+        StatsRegistry r = proxy.getStats();
+        for (String name : List.of("downstream_cx_max_requests_reached", "downstream_cx_max_duration_reached",
+                "downstream_rq_timeout", "downstream_rq_idle_timeout", "downstream_rq_max_duration_reached",
+                "downstream_rq_headers_with_underscores_dropped", "downstream_rq_headers_with_underscores_rejected",
+                "downstream_rq_too_many_headers")) {
+            assertTrue(r.get("http.edge." + name) instanceof Counter, name);
+            assertEquals(0, value(r, "http.edge." + name), name);
+        }
+        for (String name : List.of("upstream_cx_max_requests", "upstream_cx_max_duration_reached")) {
+            assertTrue(r.get("cluster.direct." + name) instanceof Counter, name);
+            assertEquals(0, value(r, "cluster.direct." + name), name);
+        }
+    }
+
     @Test
     void tlsInspectorCountsTheClientHellosItReads() throws Exception {
         try (Socket refusing = TestSupport.refusingPort()) {

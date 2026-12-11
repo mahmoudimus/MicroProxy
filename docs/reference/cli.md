@@ -35,12 +35,21 @@ See [Quick start](../getting-started/quick-start.md), [configuration properties]
 | `--socket-client-send-buffer <bytes>` | `SO_SNDBUF` of accepted client connections (default unset) | `socket_client_send_buffer` |
 | `--socket-client-receive-buffer <bytes>` | `SO_RCVBUF` of accepted client connections, set on the listening socket before it binds (default unset) | `socket_client_receive_buffer` |
 | `--request-head-timeout <millis>` | longest HTTP/1 request head (default 30000, 0 = none); expired heads receive 408 and the connection closes | `request_head_timeout` |
+| `--max-requests-per-connection <n>` | requests a client connection may carry; after them HTTP/1 answers `Connection: close` and HTTP/2 and HTTP/3 send GOAWAY (default 0 = no limit; see [connection, stream and header limits](../guides/protocol-policies.md#connection-stream-and-header-limits)) | `max_requests_per_connection` |
+| `--max-connection-duration <millis>` | longest a client connection lives before it closes gracefully (default 0 = no limit) | `max_connection_duration` |
+| `--drain-timeout <millis>` | how long a client connection those two limits close keeps its requests in progress (default 5000, Envoy's); not `--drain-time`, which drains the whole proxy | `drain_timeout` |
+| `--request-timeout <millis>` | longest a whole request, head and body, may take to arrive; `408` after (default 0 = no limit, as in Envoy) | `request_timeout` |
+| `--stream-idle-timeout <millis>` | longest an HTTP/2 or HTTP/3 stream may be idle (default unset: the idle connection timeout; 0 = none; Envoy's is 300000) | `stream_idle_timeout` |
+| `--max-stream-duration <millis>` | longest a whole exchange may take, response included (default 0 = no limit) | `max_stream_duration` |
+| `--max-headers-count <n>` | header fields a request may have; `431` over (default 100, Envoy's; 0 = no limit, the default with `--littleproxy-compat` for HTTP/1) | `max_headers_count` |
+| `--max-request-headers-kb <KiB>` | largest request head, 1 to 8192, for every protocol; `431` over (default unset: each protocol's own limit; Envoy's is 60) | `max_request_headers_kb` |
+| `--headers-with-underscores <action>` | request headers whose names contain an underscore: `allow` (default), `drop` or `reject` (`400`) | `headers_with_underscores_action` |
 | `--tls-handshake-timeout <millis>` | longest TLS handshake (default 10000, 0 = none) | `tls_handshake_timeout` |
 | `--tls-protocols <list>` | TLS versions allowed on every TLS connection (default TLSv1.3,TLSv1.2; "" = JDK defaults) | `tls_protocols` |
 | `--tls-retry-without-sni` | retry TLS with a server once without SNI when it rejects the name (unrecognized_name alert), for every client protocol; default for HTTP/1 clients with --littleproxy-compat | `tls_retry_without_sni=true` |
 | `--no-tls-retry-without-sni` | never retry without SNI, for every client protocol, even with --littleproxy-compat | `tls_retry_without_sni=false` |
 | `--littleproxy-compat` | make LittleProxy's behaviour HTTP/1 clients' default where MicroProxy differs (the `littleproxy` [protocol policy](../guides/protocol-policies.md) preset) | `littleproxy_compatibility` |
-| `--policy <field=value,...>` | [protocol policy](../guides/protocol-policies.md) fields for every client protocol: `preset` (`littleproxy`, `microproxy`), `resolve_before_proxy_to_server_request`, `filter_connect_answer`, `serve_plain_http_after_connect`, `proxy_protocol_destination` (`local_address`, `server_address`), `tls_retry_without_sni`, `request_head_timeout` (milliseconds; HTTP/1 only), `generated_responses` (`replaceable`, `in_place`, `skip`), `mitm_server_handshake` (`deferred`, `eager`); applied left to right | `policy.<field>` |
+| `--policy <field=value,...>` | [protocol policy](../guides/protocol-policies.md) fields for every client protocol: `preset` (`littleproxy`, `microproxy`), `resolve_before_proxy_to_server_request`, `filter_connect_answer`, `serve_plain_http_after_connect`, `proxy_protocol_destination` (`local_address`, `server_address`), `tls_retry_without_sni`, `request_head_timeout` (milliseconds; HTTP/1 only), `generated_responses` (`replaceable`, `in_place`, `skip`), `mitm_server_handshake` (`deferred`, `eager`), and the [limits](../guides/protocol-policies.md#connection-stream-and-header-limits) `max_requests_per_connection`, `max_connection_duration`, `drain_timeout`, `request_timeout`, `stream_idle_timeout`, `max_stream_duration` (milliseconds), `max_headers_count`, `max_request_headers_kb`, `headers_with_underscores_action` (`allow`, `drop_header`, `reject_request`); applied left to right | `policy.<field>` |
 | `--http1-policy <field=value,...>` | the same for HTTP/1.x clients only, which also take `allow_chunked_length` | `policy.http1.<field>` |
 | `--http2-policy <field=value,...>` | the same for HTTP/2 clients only | `policy.http2.<field>` |
 | `--http3-policy <field=value,...>` | the same for HTTP/3 clients only | `policy.http3.<field>` |
@@ -82,6 +91,9 @@ See [Chained proxies](../guides/chained-proxies.md), [DNSSEC](../guides/dnssec.m
 | `--dnssec` | resolve server names with DNSSEC validation | `dnssec` |
 | `--dnssec-resolver <spec>` | DoH URL or comma-separated resolver IPs for --dnssec | `dnssec_resolver` |
 | `--shared-pool` | share server connections between clients | `use_shared_server_connection_pool` |
+| `--upstream-max-requests-per-connection <n>` | requests a connection to a server or chained proxy may carry before it is retired (default 0 = no limit; see [connection, stream and header limits](../guides/protocol-policies.md#connection-stream-and-header-limits)) | `upstream_max_requests_per_connection` |
+| `--upstream-max-connection-duration <millis>` | longest a connection to a server or chained proxy lives before it is retired (default 0 = no limit) | `upstream_max_connection_duration` |
+| `--upstream-drain-timeout <millis>` | how long a retired upstream connection keeps its requests in progress (default 5000) | `upstream_drain_timeout` |
 | `--accept-proxy-protocol` | require a PROXY protocol header on inbound connections | `allow_proxy_protocol` |
 | `--proxy-protocol-mode <mode>` | `off`, `required` or `optional` (a header is read if one comes; any client can then claim any address) | `allow_proxy_protocol` |
 | `--proxy-protocol-trusted-sources <list>` | IP addresses or CIDR ranges whose PROXY headers count | `proxy_protocol_trusted_sources` |

@@ -61,6 +61,13 @@ final class AdminConfigDump {
         timeouts.put("idle_connection", duration(server.getIdleConnectionTimeout()));
         timeouts.put("connect", duration(Duration.ofMillis(server.getConnectTimeout())));
         timeouts.put("request_head", duration(server.policy(1).requestHeadTimeout()));
+        // Epic #93's, as HTTP/1 clients have them (protocol_policies has each protocol's).
+        EffectivePolicy http1 = server.policy(1);
+        timeouts.put("request", duration(http1.requestTimeout()));
+        timeouts.put("stream_idle", duration(http1.streamIdleTimeout()));
+        timeouts.put("max_stream_duration", duration(http1.maxStreamDuration()));
+        timeouts.put("max_connection_duration", duration(http1.maxConnectionDuration()));
+        timeouts.put("drain", duration(http1.drainTimeout()));
         timeouts.put("tls_handshake", duration(b.tlsHandshakeTimeout));
         boot.put("timeouts", timeouts);
         Map<String, Object> socketBuffers = new LinkedHashMap<>();
@@ -84,6 +91,18 @@ final class AdminConfigDump {
             fields.put("request_head_timeout", p.requestHeadTimeout().map(AdminConfigDump::duration).orElse(null));
             fields.put("generated_responses", p.generatedResponses().map(v -> v.name().toLowerCase(java.util.Locale.ROOT)).orElse(null));
             fields.put("mitm_server_handshake", p.mitmServerHandshake()
+                    .map(v -> v.name().toLowerCase(java.util.Locale.ROOT)).orElse(null));
+            fields.put("max_requests_per_connection", p.maxRequestsPerConnection().orElse(null));
+            fields.put("max_connection_duration", p.maxConnectionDuration().map(AdminConfigDump::duration).orElse(null));
+            fields.put("drain_timeout", p.drainTimeout().map(AdminConfigDump::duration).orElse(null));
+            fields.put("request_timeout", p.requestTimeout().map(AdminConfigDump::duration).orElse(null));
+            // null: the idle connection timeout applies.
+            fields.put("stream_idle_timeout", p.streamIdleTimeout().map(AdminConfigDump::duration).orElse(null));
+            fields.put("max_stream_duration", p.maxStreamDuration().map(AdminConfigDump::duration).orElse(null));
+            fields.put("max_headers_count", p.maxHeadersCount().orElse(null));
+            // null: the protocol's own header size limits apply.
+            fields.put("max_request_headers_kb", p.maxRequestHeadersKb().orElse(null));
+            fields.put("headers_with_underscores_action", p.headersWithUnderscoresAction()
                     .map(v -> v.name().toLowerCase(java.util.Locale.ROOT)).orElse(null));
             if (version == 1) fields.put("allow_chunked_length", p.allowChunkedLength().orElse(false));
             policies.put("http" + version, fields);
@@ -119,6 +138,11 @@ final class AdminConfigDump {
         pool.put("shared_mitm_connections", b.poolSharedMitmConnections);
         pool.put("per_request_in_mitm", b.poolPerRequestInMitm);
         boot.put("connection_pool", pool);
+        Map<String, Object> upstreamLimits = new LinkedHashMap<>();
+        upstreamLimits.put("max_requests_per_connection", b.upstreamMaxRequestsPerConnection);
+        upstreamLimits.put("max_connection_duration", duration(b.upstreamMaxConnectionDuration));
+        upstreamLimits.put("drain_timeout", duration(b.upstreamDrainTimeout));
+        boot.put("upstream_connection_limits", upstreamLimits);
         Map<String, Object> chained = null;
         if (b.chainProxyManager != null) {
             chained = new LinkedHashMap<>();

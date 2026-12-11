@@ -19,6 +19,7 @@ import org.microproxy.ChainedProxyManager;
 import org.microproxy.DefaultHostResolver;
 import org.microproxy.DrainStrategy;
 import org.microproxy.FailureResponder;
+import org.microproxy.HeadersWithUnderscoresAction;
 import org.microproxy.Http1PolicyBuilder;
 import org.microproxy.ProtocolPolicy;
 import org.microproxy.FlowTracer;
@@ -125,6 +126,10 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     int maxConnectionsPerHost = 10;
     int maxConnections = 200;
     Duration poolIdleTimeout;
+    /** Epic #93's upstream connection limits: requests per connection (0 = none), lifetime (zero = none), drain. */
+    int upstreamMaxRequestsPerConnection;
+    Duration upstreamMaxConnectionDuration = Duration.ZERO;
+    Duration upstreamDrainTimeout = Duration.ofSeconds(5);
     boolean poolSharedMitmConnections;
     boolean poolPerRequestInMitm;
     /** Backoff between chained proxy attempts; {@link RetryBackoff#none()} when off. */
@@ -245,6 +250,9 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         c.maxConnectionsPerHost = maxConnectionsPerHost;
         c.maxConnections = maxConnections;
         c.poolIdleTimeout = poolIdleTimeout;
+        c.upstreamMaxRequestsPerConnection = upstreamMaxRequestsPerConnection;
+        c.upstreamMaxConnectionDuration = upstreamMaxConnectionDuration;
+        c.upstreamDrainTimeout = upstreamDrainTimeout;
         c.poolSharedMitmConnections = poolSharedMitmConnections;
         c.poolPerRequestInMitm = poolPerRequestInMitm;
         c.chainedProxyBackoff = chainedProxyBackoff;
@@ -359,6 +367,13 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         if (p.containsKey("request_head_timeout")) {
             withRequestHeadTimeout(Duration.ofMillis(Long.parseLong(p.getProperty("request_head_timeout").strip())));
         }
+        // Epic #93's connection, stream and header limits, for every client protocol: the same
+        // names and values as their policy.<name> keys.
+        for (String name : List.of("max_requests_per_connection", "max_connection_duration", "drain_timeout",
+                "request_timeout", "stream_idle_timeout", "max_stream_duration", "max_headers_count",
+                "max_request_headers_kb", "headers_with_underscores_action")) {
+            if (p.containsKey(name)) allProtocolsPolicy.set(name, p.getProperty(name));
+        }
         if (p.containsKey("littleproxy_compatibility")) {
             withLittleProxyCompatibility(bool(p, "littleproxy_compatibility"));
         }
@@ -426,6 +441,17 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         }
         if (p.containsKey("pool_idle_timeout")) {
             withPoolIdleTimeout(Duration.ofSeconds(Long.parseLong(p.getProperty("pool_idle_timeout").strip())));
+        }
+        if (p.containsKey("upstream_max_requests_per_connection")) {
+            withUpstreamMaxRequestsPerConnection(
+                    Integer.parseInt(p.getProperty("upstream_max_requests_per_connection").strip()));
+        }
+        if (p.containsKey("upstream_max_connection_duration")) {
+            withUpstreamMaxConnectionDuration(
+                    Duration.ofMillis(Long.parseLong(p.getProperty("upstream_max_connection_duration").strip())));
+        }
+        if (p.containsKey("upstream_drain_timeout")) {
+            withUpstreamDrainTimeout(Duration.ofMillis(Long.parseLong(p.getProperty("upstream_drain_timeout").strip())));
         }
         if (p.containsKey("pool_shared_mitm_connections")) {
             withPoolSharedMitmConnections(bool(p, "pool_shared_mitm_connections"));
@@ -972,6 +998,60 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     }
 
     @Override
+    public HttpProxyServerBootstrap withMaxRequestsPerConnection(int max) {
+        allProtocolsPolicy.maxRequestsPerConnection(max);
+        return this;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withMaxConnectionDuration(Duration duration) {
+        allProtocolsPolicy.maxConnectionDuration(duration);
+        return this;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withDrainTimeout(Duration timeout) {
+        allProtocolsPolicy.drainTimeout(timeout);
+        return this;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withRequestTimeout(Duration timeout) {
+        allProtocolsPolicy.requestTimeout(timeout);
+        return this;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withStreamIdleTimeout(Duration timeout) {
+        allProtocolsPolicy.streamIdleTimeout(timeout);
+        return this;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withMaxStreamDuration(Duration duration) {
+        allProtocolsPolicy.maxStreamDuration(duration);
+        return this;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withMaxHeadersCount(int max) {
+        allProtocolsPolicy.maxHeadersCount(max);
+        return this;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withMaxRequestHeadersKb(int kib) {
+        allProtocolsPolicy.maxRequestHeadersKb(kib);
+        return this;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withHeadersWithUnderscoresAction(HeadersWithUnderscoresAction action) {
+        allProtocolsPolicy.headersWithUnderscoresAction(action);
+        return this;
+    }
+
+    @Override
     public HttpProxyServerBootstrap withChainedProxyRetryBackoff(RetryBackoff backoff) {
         chainedProxyBackoff = backoff == null ? RetryBackoff.none() : backoff;
         return this;
@@ -1387,6 +1467,31 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     public HttpProxyServerBootstrap withPoolIdleTimeout(Duration idleTimeout) {
         this.poolIdleTimeout = idleTimeout;
         return this;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withUpstreamMaxRequestsPerConnection(int max) {
+        if (max < 0) throw new IllegalArgumentException("upstream max requests per connection must not be negative: " + max);
+        this.upstreamMaxRequestsPerConnection = max;
+        return this;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withUpstreamMaxConnectionDuration(Duration duration) {
+        this.upstreamMaxConnectionDuration = nonNegative(duration, "upstream max connection duration");
+        return this;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withUpstreamDrainTimeout(Duration timeout) {
+        this.upstreamDrainTimeout = nonNegative(timeout, "upstream drain timeout");
+        return this;
+    }
+
+    private static Duration nonNegative(Duration d, String what) {
+        Objects.requireNonNull(d, what);
+        if (d.isNegative()) throw new IllegalArgumentException(what + " must not be negative: " + d);
+        return d;
     }
 
     @Override
