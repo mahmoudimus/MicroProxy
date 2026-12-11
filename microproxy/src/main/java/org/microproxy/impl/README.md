@@ -1089,6 +1089,14 @@ relay that stayed up after another restarted.
   key manager that offers that one certificate whenever the relay asks, whatever CAs the relay
   names, and the trust of the agent's context (`SslContexts.trustManagerOf`; `AgentOptions.build`
   refuses a context whose trust is unknown).
+- With `AgentOptions.via()` (and a relay that `noProxy()` does not match), `TunnelDialer` connects to
+  the proxy instead, with TLS to it for `https://` (`viaTrust()`, never the agent's own `trust()`),
+  writes `CONNECT host:port` with `Proxy-Authorization: Basic` from the URI's user information,
+  and reads the answer with `TunnelHandshake.readHead`, one byte at a time, so the relay's first
+  TLS byte stays in the stream. The relay's TLS is then layered on that socket. `ClientConnection`'s
+  chained-proxy `CONNECT` is tied to a client exchange, so this is a small writer of its own. A
+  non-`2xx` answer is a `ProxyRefusedException`, which `TunnelAgent` logs at `WARNING` and counts
+  as a failed dial.
 - After the `101` the socket is a `ClientConnection` like an accepted one: `DefaultHttpProxyServer.serveTunnel`
   adds it to `connections` and runs it on the connection executor, so drains and graceful stops
   reach it and wait for its streams. The agent's server is in reverse mode with an h2c-only
