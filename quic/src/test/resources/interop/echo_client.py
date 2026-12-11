@@ -118,6 +118,11 @@ async def main(args):
         configuration.cipher_suites = [CipherSuite[name] for name in args.cipher_suite]
     if args.version == 2:
         configuration.original_version = QuicProtocolVersion.VERSION_2
+    if args.available_version:
+        # The versions version_information lists as available, in preference order (RFC 9368)
+        configuration.supported_versions = [
+            QuicProtocolVersion.VERSION_2 if v == 2 else QuicProtocolVersion.VERSION_1 for v in args.available_version
+        ]
     if args.secrets_log:
         configuration.secrets_log_file = open(args.secrets_log, "a")
 
@@ -197,6 +202,8 @@ if __name__ == "__main__":
     parser.add_argument("--key-updates", type=int, default=0)
     parser.add_argument("--cipher-suite", action="append")
     parser.add_argument("--version", type=int, default=1)
+    parser.add_argument("--available-version", type=int, action="append",
+                        help="a version to list as available (1 or 2), repeatable; aioquic's default is 1 then 2")
     parser.add_argument("--close-code", type=int, default=0)
     parser.add_argument("--close-reason", default="")
     parser.add_argument("--expect-server-close", help="data to send on a stream before waiting for the close")

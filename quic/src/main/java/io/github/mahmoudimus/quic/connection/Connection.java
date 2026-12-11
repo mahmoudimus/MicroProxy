@@ -207,6 +207,14 @@ public final class Connection {
     boolean restartedAfterVersionNegotiation;
     /** The connection ID the Initial keys are made from: the first Destination Connection ID, or a Retry's. */
     private ConnectionId initialKeysCid;
+    /** A server's compatible version negotiation settings; null when it keeps the client's version. */
+    private VersionSelection versionSelection;
+    /**
+     * The Initial keys of the client's version, which a server that moved the connection to another
+     * version keeps for the client's Initials until its Initial keys are discarded (RFC 9369
+     * section 4.1); null otherwise.
+     */
+    private Keys originalInitialKeys;
     private final TlsSession tls;
     private final RandomGenerator random;
     private final TimerTable timers = new TimerTable();
@@ -606,6 +614,44 @@ public final class Connection {
             ConnectionId originalDcid, ConnectionId retrySrcCid, boolean addressValidated, byte[] token,
             boolean allowMtud, RandomGenerator random, TokenValidator tokens, ConnectionId preferredCid,
             VersionInformation versionInformation) {
+        return server(now, config, endpointConfig, remote, version, dcid, clientScid, localCid, originalDcid,
+                retrySrcCid, addressValidated, token, allowMtud, random, tokens, preferredCid, versionInformation,
+                null);
+    }
+
+    /**
+     * A server's compatible version negotiation settings (RFC 9368 sections 2.3 and 5).
+     *
+     * @param preference the versions the server accepts, most preferred first
+     * @param fullyDeployed the Fully Deployed Versions, which it sends as its Available Versions and
+     *     is the only versions it moves a connection to
+     */
+    record VersionSelection(List<QuicVersion> preference, List<QuicVersion> fullyDeployed) {
+
+        VersionSelection {
+            preference = List.copyOf(preference);
+            fullyDeployed = List.copyOf(fullyDeployed);
+        }
+    }
+
+    /**
+     * Accepts a server connection that takes part in compatible version negotiation: once TLS has
+     * read the ClientHello's transport parameters, it checks the client's {@code
+     * version_information}, chooses the connection's version and sends {@code version_information}
+     * naming it (see {@link ServerConfig.Builder#compatibleVersionNegotiation}).
+     *
+     * @param versionInformation the server's {@code version_information} when {@code selection} is
+     *     null, or null to send none
+     * @param selection the negotiation settings, or null to keep the client's version
+     * @see #server(long, ServerConfig, EndpointConfig, InetSocketAddress, QuicVersion, ConnectionId,
+     *     ConnectionId, ConnectionId, ConnectionId, ConnectionId, boolean, byte[], boolean,
+     *     RandomGenerator, TokenValidator, ConnectionId)
+     */
+    static Connection server(long now, ServerConfig config, EndpointConfig endpointConfig, InetSocketAddress remote,
+            QuicVersion version, ConnectionId dcid, ConnectionId clientScid, ConnectionId localCid,
+            ConnectionId originalDcid, ConnectionId retrySrcCid, boolean addressValidated, byte[] token,
+            boolean allowMtud, RandomGenerator random, TokenValidator tokens, ConnectionId preferredCid,
+            VersionInformation versionInformation, VersionSelection selection) {
         TransportParameters.Builder params = localParams(config.transport, endpointConfig.cidLength(), localCid)
                 .versionInformation(versionInformation)
                 .originalDestinationConnectionId(originalDcid)
@@ -634,7 +680,80 @@ public final class Connection {
         c.retrySrcCid = retrySrcCid;
         c.tokenValidator = tokens;
         c.newTokens = tokens != null ? config.newTokens : 0;
+        if (selection != null) {
+            c.versionSelection = selection;
+            // RFC 9369 section 5: a ticket resumes only in the QUIC version it was issued in, which
+            // the version_information sealed in it names (a ticket without one is version 1's)
+            tls.serverTransportParameters(remembered -> issuedIn(remembered) == version.wireValue(),
+                    clientParams -> c.selectVersion(clientParams, params));
+        }
         return c;
+    }
+
+    /** The QUIC version a ticket was issued in, from the server transport parameters it remembers. */
+    private static int issuedIn(byte[] remembered) {
+        try {
+            VersionInformation info = TransportParameters.decode(remembered, true).versionInformation();
+            return info != null ? info.chosenVersion() : QuicVersion.V1.wireValue();
+        } catch (QuicException e) {
+            return 0; // no version: refused
+        }
+    }
+
+    /**
+     * A server's compatible version negotiation (RFC 9368 sections 2.3 and 4), inside the TLS
+     * handshake once the ClientHello is read and before the server writes any CRYPTO data: checks
+     * the client's {@code version_information} against the version of its Initial packets, chooses
+     * the connection's version, moves the Initial keys to it, and returns the server's transport
+     * parameters naming it.
+     */
+    private byte[] selectVersion(byte[] clientParams, TransportParameters.Builder local) throws QuicException {
+        VersionInformation offer = TransportParameters.decode(clientParams, false).versionInformation();
+        QuicVersion chosen = version;
+        if (offer != null) {
+            if (offer.chosenVersion() != version.wireValue()) {
+                throw versionNegotiationError(String.format(Locale.ROOT,
+                        "the client's chosen version 0x%08x is not the version of its Initial packets, %s",
+                        offer.chosenVersion(), version));
+            }
+            // A HelloRetryRequest went out in the client's version, which settles it (RFC 9369 section 4.1)
+            if (!tls.usedHelloRetryRequest()) {
+                chosen = negotiate(offer.availableVersions());
+            }
+        }
+        if (chosen != version) {
+            // RFC 9369 section 4.1: every CRYPTO frame in the negotiated version; the client's
+            // Initials in the original version are still accepted
+            PacketSpace initial = recovery.space(SpaceId.INITIAL);
+            originalInitialKeys = initial.keys();
+            initial.setKeys(Keys.initial(chosen, initialKeysCid, true));
+            version = chosen;
+            versionSwitched = true;
+        }
+        List<Integer> available = new ArrayList<>();
+        for (QuicVersion v : versionSelection.fullyDeployed()) {
+            available.add(v.wireValue());
+        }
+        return local.versionInformation(new VersionInformation(chosen.wireValue(), available)).build().encode();
+    }
+
+    /**
+     * The server's version for a client in {@link #version} that listed {@code offered}: the first
+     * of its versions, in order of preference, that is the client's version or a Fully Deployed
+     * one the client offered and that is compatible with the client's. Versions unknown here are
+     * never chosen.
+     */
+    private QuicVersion negotiate(List<Integer> offered) {
+        for (QuicVersion v : versionSelection.preference()) {
+            if (v == version) {
+                return version;
+            }
+            if (offered.contains(v.wireValue()) && versionSelection.fullyDeployed().contains(v)
+                    && areCompatible(version, v)) {
+                return v;
+            }
+        }
+        return version;
     }
 
     // ---------------------------------------------------------------------------------------
@@ -746,6 +865,10 @@ public final class Connection {
                 return;
             }
             case ZERO_RTT -> {
+                if (side.isServer() && p.version() != originalVersion) {
+                    otherVersionDrops++;
+                    return; // RFC 9369 section 4.1: 0-RTT is only ever in the client's original version
+                }
                 if (side.isServer() && zeroRttKeys != null) {
                     handleZeroRtt(now, p, ecn);
                 } else if (side.isServer() && !zeroRttAccepted) {
@@ -758,16 +881,21 @@ public final class Connection {
         // A client moves to another version only on an Initial of a version it may follow, and
         // only once that Initial authenticates with that version's keys
         QuicVersion following = null;
+        boolean originalInitial = false;
         if (p.type().isLongHeader() && p.version() != version) {
-            if (!mayFollowVersion(p.version(), p.type())) {
+            if (originalInitialKeys != null && p.type() == PacketType.INITIAL && p.version() == originalVersion) {
+                originalInitial = true; // a server's client that has not seen the switch yet
+            } else if (!mayFollowVersion(p.version(), p.type())) {
                 otherVersionDrops++;
                 return; // another version's packet, not one the connection can move to
+            } else {
+                following = p.version();
             }
-            following = p.version();
         }
         SpaceId spaceId = SpaceId.of(p.type().level());
         PacketSpace space = recovery.space(spaceId);
-        Keys keys = following != null ? Keys.initial(following, initialKeysCid, false) : space.keys();
+        Keys keys = following != null ? Keys.initial(following, initialKeysCid, false)
+                : originalInitial && space.keys() != null ? originalInitialKeys : space.keys();
         if (keys == null) {
             if (statelessReset) {
                 finishPacket(now, ConnectionError.of(ConnectionError.Kind.RESET));
@@ -947,6 +1075,7 @@ public final class Connection {
         if (side.isServer() && spaceId == SpaceId.HANDSHAKE && recovery.space(SpaceId.INITIAL).keys() != null) {
             // A server stops sending and processing Initial packets at its first Handshake packet
             recovery.discardSpace(now, SpaceId.INITIAL);
+            originalInitialKeys = null;
         }
         if (spaceId != SpaceId.DATA && ackEliciting) {
             // In the Initial and Handshake spaces, ACKs must be sent at once
@@ -1663,7 +1792,9 @@ public final class Connection {
                 }
             }
             case ZERO_RTT -> {
-                zeroRttKeys = DirectionalKeys.fromSecret(s.suite(), s.client(), version);
+                // RFC 9369 section 4.1: 0-RTT stays in the original version, even once a server has
+                // moved the connection to another
+                zeroRttKeys = DirectionalKeys.fromSecret(s.suite(), s.client(), originalVersion);
                 zeroRttEnabled = true;
                 if (keyLog != null && clientRandom != null) {
                     keyLog.log("CLIENT_EARLY_TRAFFIC_SECRET", clientRandom, s.client());
@@ -3050,6 +3181,9 @@ public final class Connection {
      * Long header packets a client dropped because they were in a version it could not move to:
      * one it did not offer or that is not compatible, one after a first switch or once it learned
      * the server kept its version, or an Initial of an offered version that failed authentication.
+     * On a server: packets in a version other than the connection's, except the client's Initials
+     * in its original version before the Initial keys are discarded, and 0-RTT packets in any
+     * version but the original one.
      *
      * @return the count
      */

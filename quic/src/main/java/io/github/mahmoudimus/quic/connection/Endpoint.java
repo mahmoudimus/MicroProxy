@@ -115,8 +115,9 @@ public final class Endpoint {
     private long versionNegotiationRestarts;
     /**
      * What {@code version_information} a server connection in each version sends, or null for
-     * none (the default). Package-private: the server neither selects compatible versions nor
-     * sends this parameter yet (#116 F2); tests set it to play a server that does.
+     * none (the default). Package-private, for tests that play a server sending a chosen {@code
+     * version_information}; a server with {@link ServerConfig.Builder#compatibleVersionNegotiation}
+     * on ignores it and sends its own.
      */
     Function<QuicVersion, VersionInformation> serverVersionInformation;
 
@@ -304,10 +305,12 @@ public final class Endpoint {
         // A preferred address comes with a connection ID of its own (RFC 9000 section 9.6)
         ConnectionId preferredCid = (accept.preferredIpv4 != null || accept.preferredIpv6 != null)
                 && config.cidLength() > 0 ? newCid() : null;
+        Connection.VersionSelection selection = accept.compatibleVersionNegotiation ? versionSelection(accept) : null;
         Connection conn = Connection.server(now, accept, config, remote, version, dcid, scid, localCid,
                 incoming.originalDestinationId(), incoming.retrySourceId(), incoming.validated(), token, allowMtud,
                 random.split(), tokenValidator, preferredCid,
-                serverVersionInformation != null ? serverVersionInformation.apply(version) : null);
+                selection == null && serverVersionInformation != null ? serverVersionInformation.apply(version) : null,
+                selection);
         Routes routes = register(conn, localCid, remote);
         if (preferredCid != null && !preferredCid.equals(localCid)) {
             cids.put(preferredCid, conn);
@@ -316,6 +319,21 @@ public final class Endpoint {
         initialCids.put(dcid, conn);
         routes.initialCids.add(dcid);
         return new DatagramEvent.NewConnection(conn);
+    }
+
+    /**
+     * A server's compatible version negotiation: this endpoint's versions in order of preference,
+     * and the configuration's Fully Deployed Versions it supports (all it supports by default).
+     */
+    private Connection.VersionSelection versionSelection(ServerConfig accept) {
+        List<QuicVersion> deployed = new ArrayList<>();
+        for (QuicVersion v : accept.fullyDeployedVersions != null ? accept.fullyDeployedVersions
+                : config.supportedVersions) {
+            if (config.supportedVersions.contains(v)) {
+                deployed.add(v);
+            }
+        }
+        return new Connection.VersionSelection(config.supportedVersions, deployed);
     }
 
     private ByteBuffer retry(QuicVersion version, InetSocketAddress remote, ConnectionId dcid, ConnectionId scid) {
