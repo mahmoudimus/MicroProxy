@@ -47,8 +47,8 @@ Input-snapshot and alias/frame contracts are proved over executable Dafny rather
 than a model of the removed Java copy helper. A reviewed, trusted resolved-AST
 adapter checks observation coverage, short-circuit paths and child-trace order;
 its correctness is not a Dafny theorem. Ghost erasure, generated classes and
-runtime behavior have separate gates and trust boundaries. Native
-KEM-to-Java-adapter trace composition is unfinished.
+runtime behavior have separate gates and trust boundaries. Trace composition
+through the handwritten Java adapters is not established (see below).
 
 The HKDF array-input change, the NativeShake, NativeCodec, NativeSampling and NativeMlKem source
 traces and the QUIC TLS default group order are a
@@ -66,6 +66,19 @@ the noise sampler, and NativeJdkHash's provider calls carry a trace axiom of pub
 independent of the match bit, and released public-key and matrix-seed schedules; when key generation
 fails its rejection limit, the matrix-seed schedule of an unpublished seed is released
 ([`source/mlkem`](source/mlkem/)).
+
+The [joint callee map](source/callee-map/README.md) ties every source-trace Call label in all nine
+namespaces (Keccak, Shake, Sampling, Codec, MlKem, Field, Polynomial, JdkHash, HKDF) to exactly one
+root and fails closed on drift. With it, the SHAKE-to-Keccak, the sampling/codec/polynomial-to-KEM
+and the ML-KEM comparison/selection paths, and the HKDF kernel, are composed at the source level.
+The handwritten Java adapters and facades (`HkdfBridge`, `JdkHmac`, `quic.Hkdf`, `tls.MlKem768`,
+`tls.Shake`, `PacketKey`, the SHA-3 shims) and the Java protocol comparisons that call
+`MessageDigest.isEqual` have no trace theorem. They stay open as owned code and are not provider
+assumptions. Generated datatype constructors and the runtime type descriptor stay open under the
+compiler/runtime assumption. The per-path and per-label dispositions, the KeyGen release statement
+and the recomputed bytecode residual cross-reference (13 open roots, 7 source-traced; 19 caller
+assumptions, 5; 31 unchecked labels, 16) are in
+[V7 composition status and dispositions](../docs/formal-security.md#v7-composition-status-and-dispositions-117-2026-12-11).
 
 The [obligation ledger](obligations.md) records the selected implementation route,
 mandatory evidence, assumptions and remaining work for issue #117. Its Python

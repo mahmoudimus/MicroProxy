@@ -6711,7 +6711,7 @@
         },
         {
           "path": "formal/obligations.md",
-          "sha256": "59558ec28b14ff24a84657f64d244b035179303170a48462457583afbcdd5a24",
+          "sha256": "5723fa1b3e62386a392195cfc6d2ef8bda01f5f009ca19b56c97ff80c257d496",
           "kind": "documentation",
           "role": "ledger status, renewal and residual guide"
         },
