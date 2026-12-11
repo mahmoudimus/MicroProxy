@@ -91,7 +91,65 @@ JavaScript.
 
 ## Relay
 
-Planned.
+A relay is a MicroProxy started with `withRelay(RelayOptions)`. Today agents connect on a port
+of their own, the tunnel port. The relay does not yet send user requests down the tunnels, and
+agents cannot yet connect on the user TLS listener; until they can, a relay without a tunnel port
+does not start.
+
+```java
+CertificateAuthority ca = CertificateAuthority.generate("relay-ca"); // or your own certificate
+MicroProxy.bootstrap()
+        .withPort(8080)
+        .withRelay(RelayOptions.builder()
+                .tunnelPort(8443)                       // 0 for any free port
+                .tls(() -> ca.serverContext("relay.example.com"))
+                .authenticator(TunnelTokens.fromFile(Path.of("tunnel-tokens")))
+                .build())
+        .start();
+```
+
+The tunnel port listens on the same address as the proxy's listener. On each connection the
+relay:
+
+1. **Runs the TLS handshake** with `RelayOptions.tls`, or with the listener's
+    `withSslContextSource` when the options give none. The relay takes credentials only inside
+    TLS: without either it does not start, unless `allowPlaintextForTests` is set.
+
+2. **Reads the upgrade request** (see [Protocol](#protocol)) at `RelayOptions.tunnelPath`.
+
+3. **Asks the `TunnelAuthenticator`.** `TunnelTokens` accepts a bearer token listed for the
+    backend the request names. It refuses with `401` when the authenticator returns nothing or
+    fails. It refuses with `403` when the authenticator vouches for an agent of another backend.
+
+4. **Answers `101`** and takes the connection over as the HTTP/2 client. It sends the preface,
+    reads the agent's `SETTINGS`, then lists the tunnel under its backend.
+
+Unauthenticated connections are bounded in two ways:
+
+- **Request head timeout.** Everything before the `101` must finish within the request head
+  timeout, TLS handshake included (`withRequestHeadTimeout`, 30 seconds by default). The relay
+  closes a connection that says nothing, or sends its head a byte at a time, when the timeout
+  ends.
+- **Failed upgrades per address.** An address may fail `maxUpgradeAttemptsPerAddress` upgrades
+  in a minute (default 10). Refusals, malformed requests, timeouts and failed TLS handshakes all
+  count. After that, the relay answers that address `429` until the minute is over, without
+  asking the authenticator. Upgrades that succeed do not count, so many agents behind one NAT
+  are not blocked.
+
+Each tunnel serves only the backend it was opened for, so an agent never sees another backend's
+requests. A backend may have several agents, and each new stream goes to the tunnel with the
+fewest open streams that still has room under the agent's `SETTINGS_MAX_CONCURRENT_STREAMS`.
+
+Tunnels are not closed for being idle. The relay sends an HTTP/2 `PING` once `keepaliveInterval`
+has passed since the last one was answered (default 20 seconds). This keeps NATs and load
+balancers from dropping the connection. When a `PING` goes unanswered for `pingAckTimeout`
+(default 10 seconds), the relay closes the tunnel, and the backend's new requests go to its other
+agents. A MicroProxy agent counts `PING`s against its HTTP/2 flood limit (`Http2Options.maxPings`,
+100 per 10 seconds by default), so keep the interval well above 100 ms.
+
+When the proxy drains, or the admin's `/drain_listeners` stops its listeners, the tunnel port
+closes and new agents are refused. When the proxy stops, open tunnels are closed once the drain
+time is over.
 
 ## Agent
 
