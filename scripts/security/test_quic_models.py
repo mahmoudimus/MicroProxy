@@ -1,6 +1,7 @@
 """Fail-closed tests for the QUIC protocol model runner; no network or TLC required."""
 import json
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -35,6 +36,10 @@ LIVE_PASS_OUTPUT = PASS_OUTPUT.replace(
     "Model checking completed.",
     "Checking temporal properties for the complete state space with 1685108 total distinct states at "
     "(2026-12-11 02:23:41)\nFinished checking temporal properties in 16s\nModel checking completed.")
+# TLC 2.19 prints this when the checked properties form more than one tableau branch: two
+# PROPERTIES, or one property that is a conjunction of leads-to formulas.
+BRANCHES_PASS_OUTPUT = LIVE_PASS_OUTPUT.replace(
+    "Checking temporal properties", "Checking 2 branches of temporal properties")
 TEMPORAL_OUTPUT = ("Checking temporal properties for the complete state space with 3 total distinct states\n"
                    "Error: Temporal properties were violated.\n"
                    "Error: The following behavior constitutes a counter-example:\nState 1: <Initial predicate>\n"
@@ -262,6 +267,33 @@ class QuicModelManifestTest(unittest.TestCase):
                 self.assertIn(guard, original)
                 self.assertNotIn(guard, mutated_module(case))
 
+    def test_readme_mutation_tables_match_the_manifest(self):
+        # Each "Case (`<Module>-mutant-...`)" table in the README lists exactly the committed mutants
+        # of that module, each with the invariant or property it must violate (exit 13 for a property).
+        root = check_quic_models.ROOT
+        cases = load_manifest(root / check_quic_models.MANIFEST)
+        lines = (root / "formal/tla/README.md").read_text().splitlines()
+        header = re.compile(r"^\| Case \(`(\w+)-mutant-\.\.\.`\) \|")
+        row = re.compile(r"^\| `([a-z0-9-]+)` \| (.+) \| `(\w+)`(.*) \|$")
+        tables = [(index, match.group(1)) for index, line in enumerate(lines) if (match := header.match(line))]
+        self.assertEqual(["VersionSelection", "PartialReset"], [module for _, module in tables])
+        for start, module in tables:
+            with self.subTest(module=module):
+                listed = {}
+                for line in lines[start + 2:]:
+                    if not line.startswith("|"):
+                        break
+                    match = row.match(line)
+                    self.assertIsNotNone(match, line)
+                    listed[f"{module}-mutant-{match.group(1)}"] = (match.group(3), match.group(4))
+                mutants = {case["name"]: case for case in cases
+                           if "mutation" in case and case["module"] == f"formal/tla/{module}.tla"}
+                self.assertEqual(set(mutants), set(listed))
+                for name, (target, rest) in listed.items():
+                    case = mutants[name]
+                    self.assertEqual(case.get("invariant", case.get("property")), target, name)
+                    self.assertEqual("property" in case, "(exit 13)" in rest, name)
+
 
 class QuicModelResultTest(unittest.TestCase):
     def test_complete_pass_and_named_counterexample_are_accepted(self):
@@ -354,6 +386,17 @@ class QuicModelResultTest(unittest.TestCase):
             with self.subTest(text=text[:80]), self.assertRaisesRegex(RuntimeError, "temporal properties"):
                 classify(SAFE, 0, text, ["EventuallyDone"])
         self.assertEqual(1685108, classify(SAFE, 0, PASS_OUTPUT, [])["distinct_states"])
+
+    def test_pass_accepts_a_complete_temporal_check_over_several_branches(self):
+        self.assertIn("Checking 2 branches of temporal properties for the complete", BRANCHES_PASS_OUTPUT)
+        summary = classify(SAFE, 0, BRANCHES_PASS_OUTPUT, ["P1", "P2"])
+        self.assertEqual(1685108, summary["distinct_states"])
+        violated = "Error: Temporal properties were violated.\nModel checking completed."
+        for text in (BRANCHES_PASS_OUTPUT.replace("for the complete state space", "for the current state space"),
+                     BRANCHES_PASS_OUTPUT.replace("2 branches of ", "2 branches "),
+                     BRANCHES_PASS_OUTPUT.replace("Model checking completed.", violated)):
+            with self.subTest(text=text[:80]), self.assertRaisesRegex(RuntimeError, "temporal properties"):
+                classify(SAFE, 0, text, ["P1", "P2"])
 
     def test_declared_properties_reads_only_property_sections(self):
         text = ("SPECIFICATION LiveSpec \\* Live in a comment\nINVARIANTS\n    TypeOK\nPROPERTY Live\n"
