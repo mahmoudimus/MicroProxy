@@ -425,14 +425,22 @@ class ReverseTunnelEndToEndTest {
 
     // ---- reconnects ------------------------------------------------------------------------------
 
+    /**
+     * The agent redials the address it was given, the relay's tunnel port over TLS, with nothing of
+     * the test's in between; the new relay takes that port back.
+     */
     @Test
     void afterTheRelayRestartsTheAgentReconnectsAndTrafficResumes() throws Exception {
         AtomicInteger hits = new AtomicInteger();
-        tunnel = ReverseTunnelHarness.builder(echoOrigin(hits)).restartable().start();
+        tunnel = ReverseTunnelHarness.builder(echoOrigin(hits)).start();
+        int port = tunnel.tunnelPort();
+        assertEquals(URI.create("https://localhost:" + port), tunnel.agentRelay(),
+                "the agent dials the relay's tunnel port itself");
         assertEquals("/before", TestSupport.echoedUri(get("/before").text()));
 
         tunnel.restartRelay();
 
+        assertEquals(port, tunnel.tunnelPort(), "the new relay listens where the agent redials");
         assertEquals(1, tunnel.agentsConnected());
         Response r = get("/after");
         assertEquals(200, r.status());
