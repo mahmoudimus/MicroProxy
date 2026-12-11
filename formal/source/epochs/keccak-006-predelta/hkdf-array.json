@@ -8,11 +8,12 @@
     "commit": "b80932f387b69b50276fd6a4d87bd65a6156955b",
     "tree": "8231287a8a3b1c1ccb13a20c5bdfc4cd26169909"
   },
-  "reason": "HKDF array entry points snapshot caller arrays in verified Dafny (CopyInput/ExtractArrays/ExpandArrays/LabelInfoArray) and the bridge calls the generated array entries instead of cloning in handwritten Java. keccak-006 still seals the 0.10.0 bytes of these paths; the next release epoch absorbs them. Client version negotiation (#116 F1): ClientConfig offers compatible versions in the client's own version_information and enables one restart after Version Negotiation; Connection follows an offered, compatible version only on an Initial that authenticates with that version's keys, once and before the server's version is settled, checks the server's authenticated version_information (chosen version, downgrade after a restart) with VERSION_NEGOTIATION_ERROR; Endpoint starts the single restarted attempt and QuicClient uses it. CompatibleVersionNegotiationTest and VersionNegotiationRestartLoopbackTest are new; AioquicInteropTest and echo_server.py gain compatible-version and restart cases.",
+  "reason": "HKDF array entry points snapshot caller arrays in verified Dafny (CopyInput/ExtractArrays/ExpandArrays/LabelInfoArray) and the bridge calls the generated array entries instead of cloning in handwritten Java. keccak-006 still seals the 0.10.0 bytes of these paths; the next release epoch absorbs them. Client version negotiation (#116 F1): ClientConfig offers compatible versions in the client's own version_information and enables one restart after Version Negotiation; Connection follows an offered, compatible version only on an Initial that authenticates with that version's keys, once and before the server's version is settled, checks the server's authenticated version_information (chosen version, downgrade after a restart) with VERSION_NEGOTIATION_ERROR; Endpoint starts the single restarted attempt and QuicClient uses it. CompatibleVersionNegotiationTest and VersionNegotiationRestartLoopbackTest are new; AioquicInteropTest and echo_server.py gain compatible-version and restart cases. Review fixes (#116 F1): the downgrade check after a restart picks from the server's available versions plus the negotiated version and closes on an empty list; a client without a profile sends and validates version_information on every version 2 attempt and on a restarted attempt; 0-RTT packets keep the original version after a compatible switch; SessionCache keys tickets and tokens by QUIC version (RFC 9369 section 5).",
   "verified_by": [
     "formal-security.yml dafny-hkdf-source-traces: verifies the current Hkdf.dfy units and controls, checks the committed generated VerifiedHkdf/__default.java, and runs the JDK 21/25 HKDF runtime suites",
     "ci.yml test: runs HkdfArrayInputTest with the full quic test suite",
-    "ci.yml test: runs CompatibleVersionNegotiationTest, VersionNegotiationRestartLoopbackTest and the full quic test suite on JDK 21 and 25; AioquicInteropTest's compatible-version and restart cases run where aioquic is installed"
+    "ci.yml test: runs CompatibleVersionNegotiationTest, VersionNegotiationRestartLoopbackTest and the full quic test suite on JDK 21 and 25; AioquicInteropTest's compatible-version and restart cases run where aioquic is installed",
+    "ci.yml test: CompatibleVersionNegotiationTest's review-fix cases (restart without the negotiated version listed, empty available versions, version_information from version 2 and restarted attempts, 0-RTT version after a switch, per-version tickets and tokens, a HelloRetryRequest settling the version) with the full quic test suite on JDK 21 and 25"
   ],
   "paths": {
     "formal/dafny/hkdf/Hkdf.dfy": {
@@ -29,15 +30,19 @@
     },
     "quic/src/main/java/io/github/mahmoudimus/quic/connection/ClientConfig.java": {
       "release": "7f0d08b3add735a021c921e2a27259d0d07e8de4d20fa340f622d5864501d9b7",
-      "current": "8fb8cb2d56aa05ca23b90be4b60b21d8f919abfc5d6f3b95311163ec5163fe78"
+      "current": "f626aa4d3fb17a03f2398e007aa3072314a043d5e3824ed90d94ee304a438df3"
     },
     "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java": {
       "release": "4e25d6b802b83a92cb87135757ba489f26735d6783b3760b1e333841df79d175",
-      "current": "8aba3a2294878bbccf42a5dace3e8b9d8101a765f926fa78b9183a87e516d195"
+      "current": "2a20b36de365313ae858f4305328214420188c37105fd90e5fa0f1df40750702"
     },
     "quic/src/main/java/io/github/mahmoudimus/quic/connection/Endpoint.java": {
       "release": "1501201288612c26ad95d0d43d18e8b9fac1286af6f326b4d98c57d1af70b7e6",
       "current": "00e8b845091d7a8c08a10b49bc7f66bdd552a251ae1ecc90784399ad49ccb5c4"
+    },
+    "quic/src/main/java/io/github/mahmoudimus/quic/connection/SessionCache.java": {
+      "release": "621e31e1660c8794a0c8b40dd23053b0ff22070c5e1d54a83dfe3be95e4b239b",
+      "current": "56230e380634c7ee288776c3d67e961d0d208303e577834fc36ef93024cc4e4e"
     },
     "quic/src/main/java/io/github/mahmoudimus/quic/internal/verifiedhkdf/HkdfBridge.java": {
       "release": "ddd8d59fa08271e66d69e3826190ad3acad98fcda5a7d8c795f2d87e05b1b160",
@@ -61,7 +66,7 @@
     },
     "quic/src/test/java/io/github/mahmoudimus/quic/connection/CompatibleVersionNegotiationTest.java": {
       "release": null,
-      "current": "5fa24342406bccd252b877e3a91c8a4890d256cce1cdf89e7414e0b0ff3ea0ad"
+      "current": "2d613cdfdac5ad9740e347db54a4d0156895479b4c8572ba097e444b4c893e40"
     },
     "quic/src/test/resources/interop/echo_server.py": {
       "release": "03471def667b1ffa74ef2d20632509078c84030f678e591349b50ad03300d9bc",

@@ -37,7 +37,7 @@ jobs:
             formal/source/epochs/keccak-006-predelta/delta.py materialize \
             --repository "$GITHUB_WORKSPACE" \
             --delta formal/source/epochs/keccak-006-predelta/hkdf-array.json \
-            --expected-delta-sha256 60534f18f9d2c68fbc4de4106e85b164b01430e1e3849dbcb2ab91a59c9f64f5 \
+            --expected-delta-sha256 24a4485c701331d2510ee75be05839c415c9a348beebcd186c6ab681a6a90472 \
             --output "$RUNNER_TEMP/keccak-view"
           echo "view=$RUNNER_TEMP/keccak-view" >> "$GITHUB_OUTPUT"
           python -I -B -m unittest discover -s formal/source/epochs/keccak-006-predelta -p 'test_*.py' -v
