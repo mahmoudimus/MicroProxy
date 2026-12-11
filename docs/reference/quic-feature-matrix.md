@@ -1,0 +1,186 @@
+# QUIC feature matrix
+
+What the `quic` module and its interop endpoint support, area by area, against the QUIC baseline of
+issue [#116](https://github.com/mahmoudimus/MicroProxy/issues/116). Each area points at rows of the
+coverage ledger,
+[`quic-interop/coverage.json`](https://github.com/mahmoudimus/MicroProxy/blob/main/quic-interop/coverage.json),
+which names the code, the tests, the status and the issue that owns each gap.
+
+## Baseline and statuses
+
+The baseline is RFC 9000 (transport), RFC 9001 (TLS), RFC 9002 (recovery), RFC 9368 (compatible
+version negotiation), RFC 9369 (QUIC version 2), RFC 9221 (DATAGRAM) and
+draft-ietf-quic-reliable-stream-reset-11. That draft was checked again on 2026-12-11: revision 11
+of 2026-09-06 is in the RFC Editor queue and has no RFC number. It uses frame type 0x24 and
+transport parameter 0x1d. HTTP/3 and RFC 9218 priorities are outside the baseline. The ledger
+works at section and feature level, not sentence level.
+
+Each ledger row has a `role` (`client`, `server` or `both`) and a `requirement_level` (`MUST`,
+`SHOULD`, `MAY`, `promised-optional` for features the project has promised, or `out-of-baseline`).
+Its `status` is one of:
+
+| Status | Meaning |
+|---|---|
+| `supported` | Implemented, with tests that exercise it |
+| `partial` | Some of the requirement is implemented or tested, not all |
+| `unsupported` | Not implemented |
+| `unverified` | Implemented, but no test or measured run shows it |
+
+A `MUST` or `promised-optional` row that is not `supported` names the issue that owns the gap.
+Until per-gap issues are opened, that issue is #116.
+`python3 scripts/security/check_quic_coverage.py` checks that every cited class, method and test
+exists. It does not run the tests or judge whether they prove the requirement.
+
+## Transport (RFC 9000)
+
+Supported: stream IDs and states, flow control and stream limits, the connection ID lifecycle,
+transport parameters and connection ID authentication, address validation with Retry and
+NEW_TOKEN, path validation, idle timeout, immediate close, stateless reset, frame and packet
+codecs, coalescing, ACK generation, retransmission, Initial padding and DPLPMTUD. Rows:
+`rfc9000.*`, `migration.*`.
+
+| Gap | Role | Level | Status | Detail |
+|---|---|---|---|---|
+| `rfc9000.handshake.crypto-buffering` | both | MUST | `unverified` | No connection test drives out-of-order CRYPTO frames past the 16 KiB bound (`TransportConfig` `cryptoBufferSize`, checked in `Connection.readCrypto`) |
+| `rfc9000.packets.spin-bit` | both | MAY | `unverified` | Only the header codec is tested |
+
+## Version negotiation (RFC 9000, 9368, 9369)
+
+The ledger keeps three things apart. Client following of a compatible version is
+`vn.client.compatible-follow`. Server selection is `vn.server.selection`. The restart after an
+incompatible Version Negotiation packet is `vn.client.restart`.
+
+Supported: the server's Version Negotiation packet (`vn.server.vn-packet`), how the client handles
+one (`vn.client.vn-packet`), and v2's packet format and keys (`rfc9369.packet-format`,
+`rfc9369.cryptography`). A forced v2 handshake is not evidence of compatible negotiation.
+
+| Gap | Role | Level | Status | Detail |
+|---|---|---|---|---|
+| `vn.client.compatible-follow` | client | MUST | `partial` | `Connection.followVersion` follows one v1/v2 switch, only when a transport parameter profile offers versions; one happy-path test against aioquic |
+| `vn.client.downgrade-validation` | client | MUST | `partial` | The server's chosen version is checked only when versions were offered; no negative connection test |
+| `vn.client.restart` | client | MUST | `unsupported` | A Version Negotiation packet ends the attempt with `VERSION_MISMATCH`; no new first flight |
+| `vn.server.selection` | server | SHOULD | `unsupported` | The server keeps the client's Initial version |
+| `vn.server.version-information` | server | MUST | `unsupported` | The server never sends or validates `version_information` |
+| `vn.v2.version-information` | both | MUST | `partial` | RFC 9369 requires `version_information` from any v2 endpoint; only profiled clients send it |
+| `vn.v2.tickets-and-tokens` | both | MUST | `unsupported` | Tickets and tokens carry no QUIC version, and no code checks the version they were issued under |
+
+## TLS and packet protection (RFC 9001)
+
+Supported: CRYPTO frames per encryption level, TLS 1.3 only, ALPN, the transport parameters
+extension, peer authentication and the local acceptance policy (`rfc9001.tls-acceptance`),
+HelloRetryRequest, session resumption, 0-RTT acceptance, rejection, configuration checks and
+anti-replay, Initial secrets and AEAD and header protection against the RFC vectors, key discard,
+key update and the Retry integrity tag.
+
+| Gap | Role | Level | Status | Detail |
+|---|---|---|---|---|
+| `rfc9001.keys.aead-limits` | both | MUST | `partial` | The integrity limit (`AEAD_LIMIT_REACHED`) has no test |
+| `rfc9001.key-update-error` | both | MUST | `unverified` | No test sends a second update before the first is acknowledged |
+
+## Recovery and congestion control (RFC 9002)
+
+Supported: RTT estimation, loss detection by packet and time thresholds, PTO and probes, key and
+space discard, NewReno and CUBIC (the default), persistent congestion, pacing and the
+application-limited rule. BBR is experimental and outside the baseline. Rows: `rfc9002.*`.
+
+## ECN capability boundary
+
+ECN counts, ACK frames with ECN counts, validation of the peer's counts and the RFC 9002
+congestion response exist in the sans-I/O layer and are unit tested (`ecn.sans-io`, `partial`).
+They never run over UDP. Both socket directions are `unsupported`:
+
+- **Reading** (`ecn.socket-reading`). `DatagramChannel.receive` returns only the source address,
+  not the IP ECN field. `EndpointDriver.route` and `ConnectionDriver.loop` therefore pass ECN 0,
+  and the connection reports no counts.
+- **Marking** (`ecn.socket-marking`). The `Connection` constructor calls
+  `recovery.setSendingEcn(false)`, and `EndpointDriver` sets no `IP_TOS`. The JDK can mark,
+  though. On 2026-12-11, a JDK 21 `DatagramChannel` with `StandardSocketOptions.IP_TOS` set to 1,
+  2 and 3 sent IPv4 and IPv6 loopback datagrams. A Linux receiver read them back with ECN 1, 2
+  and 3. Other platforms were not checked. `IP_TOS` applies to a whole socket, and an endpoint's
+  connections share their socket, so one path that fails ECN validation cannot stop marking on
+  its own.
+
+Decision: socket ECN stays outside this baseline. Reading needs a native or FFM socket
+transport, which needs its own reviewed issue; it is not an implied new dependency of this work.
+Send-side marking through `IP_TOS` needs no new dependency and is a separate optional issue.
+Until those issues exist, both rows point at #116. The runner's `ecn` case stays `unsupported`
+(`runner.ecn`).
+
+## Migration and preferred address
+
+Supported in the library: a server follows its client and validates the new path, a client
+probes or rebinds, `disable_active_migration` works both ways, and the preferred address works on
+client and server (`migration.preferred-address.client`, `migration.preferred-address.server`).
+These are tested on the in-memory pair, on loopback, and against aioquic where it takes part.
+
+| Gap | Role | Level | Status | Detail |
+|---|---|---|---|---|
+| `migration.preferred-address.fallback` | client | MUST | `unverified` | No test of an unreachable or late-validating preferred address |
+| `migration.preferred-address.runner` | server | promised-optional | `unsupported` | The runner sends `connectionmigration` only to the server, and the adapter exits 127; no trace shows the path and connection ID change |
+
+## DATAGRAM (RFC 9221)
+
+Supported: the transport parameter, both frame types, bounded buffers and sending only when the
+peer allows it. `rfc9221.peer-interop` cites the two aioquic DATAGRAM tests,
+`AioquicInteropTest.javaServerLargeTransferManyStreamsDatagramsAndKeyUpdates` and
+`javaClientLargeTransferManyStreamsDatagramsAndKeyUpdates`, which CI runs on JDK 21 and 25.
+
+## Stream priority
+
+`Connection.setPriority` on the sans-I/O connection is supported: higher priority first,
+round-robin among equals (`streams.priority.sans-io`).
+
+| Gap | Role | Level | Status | Detail |
+|---|---|---|---|---|
+| `streams.priority.facade` | both | promised-optional | `unsupported` | The blocking `QuicStream` has no `setPriority(int)` |
+| `streams.priority.reprioritize-queued` | both | promised-optional | `partial` | A queued stream keeps its old priority for one more send; no loopback test observes the order |
+| `streams.priority.rfc9218-scheduling` | server | out-of-baseline | `unsupported` | HTTP/3 priorities and `PRIORITY_UPDATE` are not claimed |
+
+## Reliable stream reset (draft -11)
+
+Nothing of the draft is implemented. Its rows (`reset-stream-at.api`, `.frame`,
+`.reliable-delivery`, `.transport-parameter` and `.zero-rtt-memory`) are `unsupported`,
+`promised-optional` and owned by #116. The transport parameter stays unadvertised until the
+reliable delivery behavior is complete.
+
+## Interop runner cases
+
+One `runner.<case>` row exists for each of the 22 functional cases of the
+[QUIC Interop Runner](https://github.com/quic-interop/quic-interop-runner), except
+`connectionmigration`, which has a row per role: the runner sends `connectionmigration` to the
+server and `transfer` to the client. The `supported` cases
+passed in both roles in the
+[2026-10-28 local run](https://github.com/mahmoudimus/MicroProxy/blob/main/quic-interop/results/2026-10-28.json):
+handshake, transfer, chacha20, retry, resumption, zerortt, keyupdate, http3 and ipv6 against
+aioquic, and handshake and transfer against quic-go. http3 and ipv6 are outside the baseline.
+
+`unsupported`: `v2` (the adapter exits 127 in both roles), the server role of
+`connectionmigration` (the adapter exits 127) and `ecn`. `unverified`, because the 2026-10-28
+image never ran them: the client role of `connectionmigration` (the client gets `transfer` and
+follows the server's preferred address by default), multiplexing, longrtt, amplificationlimit, blackhole,
+handshakeloss, transferloss, handshakecorruption, transfercorruption, rebind-port and rebind-addr.
+The complete functional matrix is #116's F7. These are local runs of the upstream runner, not
+results from the public interop service. The
+[endpoint guide](https://github.com/mahmoudimus/MicroProxy/blob/main/quic-interop/README.md)
+describes the adapter.
+
+## Provenance
+
+- [PR #114](https://github.com/mahmoudimus/MicroProxy/pull/114), the QUIC interop endpoint and
+  baseline implementation, merged on 2026-10-30 as `67777e80`.
+- The 2026-10-28 runner results used source `f18f94f0`, a commit of PR #114, and the image
+  `mahmoudimus/microproxy-quic-interop:f18f94f04ead`. Its digest is
+  `sha256:823b3748071eb3f653357e9b476a3ec254fb7f3d95bb0cabd1951432efa59cdf`, which was also
+  `:latest` on 2026-12-11. Current main has not been run against the runner since.
+
+## Checking the ledger
+
+```console
+$ python3 scripts/security/check_quic_coverage.py
+$ python3 -m unittest discover -s scripts/security -p 'test_quic_coverage.py' -v
+```
+
+CI's `quic-coverage` job runs both. The row schema and reference rules are in the
+[endpoint guide](https://github.com/mahmoudimus/MicroProxy/blob/main/quic-interop/README.md#coverage-ledger).
+The [QUIC implementation plan](../project/2026-10-28-quic-feature-completion.md) lists the work
+(F1 to F7) that will move these rows.

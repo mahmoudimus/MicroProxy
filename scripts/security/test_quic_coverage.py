@@ -1,0 +1,777 @@
+"""Tests for the QUIC coverage ledger validator (check_quic_coverage.py).
+
+The fixtures in fixtures/quic-coverage/ are a valid ledger and one copy of it per rule, each
+broken in exactly one place; every negative fixture must fail with that rule's message and no
+other. Their references name the validator and these tests, so they do not move with the QUIC
+sources. The committed ledger, quic-interop/coverage.json, is checked as well.
+"""
+from __future__ import annotations
+
+import contextlib
+import copy
+import io
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import check_quic_coverage as coverage  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[2]
+FIXTURES = Path(__file__).resolve().parent / 'fixtures' / 'quic-coverage'
+CHECKER = 'scripts/security/check_quic_coverage.py'
+TESTS = 'scripts/security/test_quic_coverage.py'
+
+
+def sources() -> coverage.Sources:
+    return coverage.Sources(ROOT, coverage.tracked_files(ROOT))
+
+
+def fixture(name: str):
+    return coverage.load(FIXTURES / name)
+
+
+class CoverageFixtureTest(unittest.TestCase):
+    sources: coverage.Sources
+
+    @classmethod
+    def setUpClass(cls):
+        cls.sources = sources()
+
+    def problems(self, document):
+        return coverage.validate(document, self.sources)
+
+    def assertSingleProblem(self, name, expected):
+        problems = self.problems(fixture(name))
+        self.assertEqual([expected], problems, name)
+
+    def test_valid_fixture_passes(self):
+        self.assertEqual([], self.problems(fixture('valid.json')))
+
+    def test_missing_status_fails(self):
+        self.assertSingleProblem('missing-status.json', "row 'fixture.rfc9000.supported': missing 'status'")
+
+    def test_supported_without_test_fails(self):
+        self.assertSingleProblem('supported-without-test.json',
+                                 "row 'fixture.rfc9000.supported': a supported row needs at least one test")
+
+    def test_unsupported_must_without_issue_fails(self):
+        self.assertSingleProblem('unsupported-must-without-issue.json',
+                                 "row 'fixture.rfc9000.may-absent': status unsupported at requirement_level MUST"
+                                 " needs an issue that owns the gap")
+
+    def test_dangling_file_fails(self):
+        self.assertSingleProblem(
+            'dangling-file.json',
+            "row 'fixture.rfc9000.supported': tests reference"
+            " 'scripts/security/test_quic_coverage_missing.py#test_valid_fixture_passes':"
+            " scripts/security/test_quic_coverage_missing.py is not a file tracked by git")
+
+    def test_dangling_symbol_fails(self):
+        self.assertSingleProblem(
+            'dangling-symbol.json',
+            "row 'fixture.rfc9368.partial': implementation reference"
+            " 'scripts/security/check_quic_coverage.py#followVersionNowhere': 'followVersionNowhere'"
+            " is not declared in scripts/security/check_quic_coverage.py")
+
+    def test_duplicate_id_fails(self):
+        self.assertSingleProblem('duplicate-id.json', "row 'fixture.rfc9000.supported': duplicate id (also rows[3])")
+
+    def test_unknown_enum_value_fails(self):
+        self.assertSingleProblem('unknown-enum.json',
+                                 "row 'fixture.rfc9369.unverified': status 'done' is not one of"
+                                 " supported, partial, unsupported, unverified")
+
+    def test_unsorted_rows_fail(self):
+        self.assertSingleProblem('unsorted.json',
+                                 "row 'fixture.out-of-baseline.absent': rows are not sorted by id"
+                                 " ('fixture.rfc9000.may-absent' comes before it)")
+
+    def test_every_fixture_is_exercised(self):
+        named = {'valid.json', 'missing-status.json', 'supported-without-test.json',
+                 'unsupported-must-without-issue.json', 'dangling-file.json', 'dangling-symbol.json',
+                 'duplicate-id.json', 'unknown-enum.json', 'unsorted.json'}
+        self.assertEqual(named, {path.name for path in FIXTURES.glob('*.json')})
+
+
+class CoverageRuleTest(unittest.TestCase):
+    """Rules beyond the fixture set, each on a copy of the valid fixture changed in one place."""
+
+    sources: coverage.Sources
+
+    @classmethod
+    def setUpClass(cls):
+        cls.sources = sources()
+        cls.valid = fixture('valid.json')
+
+    def changed(self, change):
+        document = copy.deepcopy(self.valid)
+        change(document)
+        return coverage.validate(document, self.sources)
+
+    def row(self, document, rid):
+        return next(row for row in document['rows'] if row['id'] == rid)
+
+    def test_wrong_schema(self):
+        problems = self.changed(lambda d: d.update(schema='microproxy.quic-coverage/2'))
+        self.assertEqual(["schema must be 'microproxy.quic-coverage/1', not 'microproxy.quic-coverage/2'"], problems)
+
+    def test_not_an_object(self):
+        self.assertEqual(['the ledger must be a JSON object'], coverage.validate([], self.sources))
+
+    def test_empty_rows(self):
+        self.assertEqual(['rows must be a non-empty list'], self.changed(lambda d: d.update(rows=[])))
+
+    def test_unknown_keys(self):
+        problems = self.changed(lambda d: (d.update(extra=1), self.row(d, 'fixture.rfc9000.supported')
+                                           .update(owner='x')))
+        self.assertEqual(["unknown top-level key 'extra'", "row 'fixture.rfc9000.supported': unknown key 'owner'"],
+                         problems)
+
+    def test_each_missing_key_is_named(self):
+        for key in coverage.ROW_KEYS:
+            if key == 'id':
+                continue
+            with self.subTest(key=key):
+                problems = self.changed(lambda d: self.row(d, 'fixture.rfc9368.partial').pop(key))
+                self.assertIn("row 'fixture.rfc9368.partial': missing %r" % key, problems)
+
+    def test_missing_id_uses_the_position(self):
+        problems = self.changed(lambda d: d['rows'][0].pop('id'))
+        self.assertEqual(["rows[0]: missing 'id'"], problems)
+
+    def test_undotted_or_uppercase_id(self):
+        for bad in ('rfc9000', 'RFC9000.retry', 'rfc9000..retry', 'rfc9000.retry.', 'rfc 9000.retry'):
+            with self.subTest(id=bad):
+                problems = self.changed(lambda d: d['rows'][0].update(id=bad))
+                self.assertTrue(any('is not dotted lowercase words' in p for p in problems), problems)
+
+    def test_unknown_standard_role_and_level(self):
+        for field, value in (('standard', 'RFC9114'), ('role', 'proxy'), ('requirement_level', 'MUST NOT'),
+                             ('standard', None)):
+            with self.subTest(field=field, value=value):
+                problems = self.changed(lambda d: self.row(d, 'fixture.rfc9369.unverified').update({field: value}))
+                self.assertEqual(["row 'fixture.rfc9369.unverified': %s %r is not one of %s"
+                                  % (field, value, ', '.join({'standard': coverage.STANDARDS, 'role': coverage.ROLES,
+                                                              'requirement_level': coverage.REQUIREMENT_LEVELS}[field]))],
+                                 problems)
+
+    def test_out_of_baseline_standard_needs_out_of_baseline_level(self):
+        problems = self.changed(lambda d: self.row(d, 'fixture.out-of-baseline.absent').update(requirement_level='MAY'))
+        self.assertEqual(["row 'fixture.out-of-baseline.absent': an out-of-baseline standard has requirement_level"
+                          " out-of-baseline, not 'MAY'"], problems)
+
+    def test_partial_promised_optional_without_issue(self):
+        problems = self.changed(lambda d: self.row(d, 'fixture.draft.promised-gap').update(issue=None))
+        self.assertEqual(["row 'fixture.draft.promised-gap': status unsupported at requirement_level"
+                          " promised-optional needs an issue that owns the gap"], problems)
+
+    def test_unverified_and_partial_must_need_issue(self):
+        for status in ('partial', 'unverified', 'unsupported'):
+            with self.subTest(status=status):
+                problems = self.changed(lambda d: self.row(d, 'fixture.rfc9368.partial').update(status=status,
+                                                                                                 issue=None))
+                self.assertEqual(["row 'fixture.rfc9368.partial': status %s at requirement_level MUST needs an issue"
+                                  " that owns the gap"
+                                  % status], problems)
+
+    def test_supported_must_needs_no_issue_but_bad_issue_values_fail(self):
+        self.assertEqual([], self.changed(lambda d: self.row(d, 'fixture.rfc9000.supported').update(issue=12)))
+        for bad in (0, -3, '116', True, 1.5):
+            with self.subTest(issue=bad):
+                problems = self.changed(lambda d: self.row(d, 'fixture.rfc9369.unverified').update(issue=bad))
+                self.assertEqual(["row 'fixture.rfc9369.unverified': issue %r must be a positive issue number or null"
+                                  % (bad,)], problems)
+
+    def test_supported_needs_an_implementation(self):
+        problems = self.changed(lambda d: self.row(d, 'fixture.rfc9000.supported').update(implementation=[]))
+        self.assertEqual(["row 'fixture.rfc9000.supported': a supported row needs at least one implementation"
+                          " reference"], problems)
+
+    def test_malformed_references(self):
+        cases = {
+            'not-a-list': 'tests must be a list of "path#Name" strings',
+            ('no-hash.py',): "tests reference 'no-hash.py' is not \"path#Name\"",
+            ('a#b#c',): "tests reference 'a#b#c' is not \"path#Name\"",
+            ('/etc/passwd#root',): "tests reference '/etc/passwd#root': path is not a normalized"
+                                   " repository-relative path",
+            ('scripts/../README.md#x',): "tests reference 'scripts/../README.md#x': path is not a normalized"
+                                         " repository-relative path",
+            ('./README.md#x',): "tests reference './README.md#x': path is not a normalized"
+                                " repository-relative path",
+            (TESTS + '#test-name',): "tests reference '%s#test-name': 'test-name' is not a symbol or method name"
+                                     % TESTS,
+            (TESTS + '#',): "tests reference '%s#': '' is not a symbol or method name" % TESTS,
+            (TESTS + '#test_valid_fixture_passes', TESTS + '#test_valid_fixture_passes'):
+                "tests reference '%s#test_valid_fixture_passes' is listed twice" % TESTS,
+        }
+        for value, message in cases.items():
+            with self.subTest(value=value):
+                problems = self.changed(lambda d: self.row(d, 'fixture.rfc9000.supported')
+                                        .update(tests=list(value) if isinstance(value, tuple) else value))
+                self.assertIn("row 'fixture.rfc9000.supported': " + message, problems)
+
+    def test_untracked_file_on_disk_is_dangling(self):
+        with tempfile.NamedTemporaryFile('w', suffix='.py', dir=ROOT / 'scripts' / 'security') as scratch:
+            scratch.write('def test_valid_fixture_passes(): pass\n')
+            scratch.flush()
+            relative = Path(scratch.name).relative_to(ROOT).as_posix()
+            problems = self.changed(lambda d: self.row(d, 'fixture.rfc9000.supported')
+                                    .update(tests=[relative + '#test_valid_fixture_passes']))
+        self.assertEqual(["row 'fixture.rfc9000.supported': tests reference '%s#test_valid_fixture_passes': %s is not"
+                          " a file tracked by git" % (relative, relative)], problems)
+
+    def test_names_match_whole_words_only(self):
+        # "validat" is a prefix of "validate" and must not count as an occurrence
+        problems = self.changed(lambda d: self.row(d, 'fixture.rfc9000.supported')
+                                .update(implementation=[CHECKER + '#validat']))
+        self.assertEqual(["row 'fixture.rfc9000.supported': implementation reference '%s#validat': 'validat' is"
+                          " not declared in %s" % (CHECKER, CHECKER)], problems)
+
+    def test_section_and_notes_types(self):
+        problems = self.changed(lambda d: self.row(d, 'fixture.rfc9000.supported')
+                                .update(standard_section=' ', notes=None))
+        self.assertEqual(["row 'fixture.rfc9000.supported': standard_section must be a non-empty string",
+                          "row 'fixture.rfc9000.supported': notes must be a string"], problems)
+
+    def test_row_not_an_object(self):
+        problems = self.changed(lambda d: d['rows'].append('fixture.z'))
+        self.assertEqual(['rows[6]: a row must be an object'], problems)
+
+    def test_duplicate_json_keys_are_rejected(self):
+        with self.assertRaisesRegex(ValueError, "duplicate key 'status'"):
+            json.loads('{"status": "supported", "status": "partial"}', object_pairs_hook=coverage._unique_keys)
+
+
+class ScratchTree:
+    """A directory of source files, treated as tracked, for checks that must not touch the checkout."""
+
+    def __init__(self, files: dict[str, str]):
+        self._directory = tempfile.TemporaryDirectory()
+        self.root = Path(self._directory.name)
+        for path, text in files.items():
+            (self.root / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / path).write_text(text, encoding='utf-8')
+        self.tracked = set(files)
+
+    def sources(self) -> coverage.Sources:
+        return coverage.Sources(self.root, self.tracked)
+
+    def close(self):
+        self._directory.cleanup()
+
+
+def supported_row(implementation, tests):
+    return {'id': 'scratch.rfc9000.row', 'standard': 'RFC9000', 'standard_section': '16', 'role': 'both',
+            'requirement_level': 'MUST', 'implementation': implementation, 'tests': tests, 'status': 'supported',
+            'issue': None, 'notes': ''}
+
+
+def ledger(*rows):
+    return {'schema': coverage.SCHEMA, 'rows': list(rows)}
+
+
+JAVA_SAMPLE = '''package p;
+
+import java.util.List;
+
+/** Mentions {@link #javadocOnly} and javadocOnly(). */
+@SuppressWarnings({"a", "b"})
+public final class Outer<T extends Comparable<T>, U> extends Base implements First, Second {
+    // lineCommentOnly();
+    /* blockCommentOnly(); */
+    static final String STRING = "stringOnly(";
+    static final String BLOCK = """
+        textBlockOnly();
+        """;
+    static final char QUOTE = '"';
+    private final List<String> items = List.of("x", "y");
+    int[] array = {arrayElementCall(1)};
+    static final int CAST = (int) castCall(1L);
+    static final Object GENERIC = Outer.<String>genericCall();
+    static final Runnable LAMBDA = () -> lambdaCall();
+    static final int TERNARY = flag ? leftCall() : rightCall();
+    static final boolean COMPARE = a < b && c > comparedOnly;
+    static final java.util.Map<String, List<Integer>> NESTED = null;
+    int first, second;
+
+    Outer(int parameterOnly) {
+        int localOnly = localCall(parameterOnly);
+        other.memberCall();
+        new Object() {
+            void anonymousMember() {}
+        };
+        java.util.function.Supplier<String> s = new java.util.function.Supplier<>() {
+            public String diamondMember() { return lambdaLocal(() -> { int inLambda = 1; }); }
+        };
+        for (Object o : new java.util.ArrayList<String>()) {
+            loopCall(o);
+        }
+        class LocalType {
+            void localTypeMember() {}
+        }
+    }
+
+    @Deprecated
+    @SafeVarargs(x = 1) Outer() {
+        this(1);
+    }
+
+    public <V> V genericMethod() throws IllegalStateException, Thrown {
+        return returnCall();
+    }
+
+    byte[] arrayMethod() { return null; }
+
+    abstract void abstractMethod();
+
+    static {
+        staticBlockCall();
+    }
+
+    enum Kind {
+        PLAIN, WITH_ARGS(1, callInEnumArgs(2)), WITH_BODY {
+            @Override int weight() { return 2; }
+        };
+
+        Kind() {}
+        Kind(int weight) {}
+        int weight() { return 1; }
+    }
+
+    sealed interface Shape permits Circle {
+        int SIDES = 0;
+        double area();
+    }
+
+    record Circle(double radius) implements Shape {
+        public Circle {
+            check(radius);
+        }
+        public double area() { return radius; }
+    }
+
+    @interface Marker {
+        String value() default "markerDefault";
+    }
+}
+'''
+
+JAVA_DECLARED = {
+    'Outer', 'STRING', 'BLOCK', 'QUOTE', 'items', 'array', 'CAST', 'GENERIC', 'LAMBDA', 'TERNARY', 'COMPARE',
+    'NESTED', 'first',
+    'LocalType', 'localTypeMember', 'anonymousMember', 'diamondMember', 'genericMethod', 'arrayMethod',
+    'abstractMethod', 'Kind', 'PLAIN',
+    'WITH_ARGS', 'WITH_BODY', 'weight', 'Shape', 'SIDES', 'area', 'Circle', 'Marker', 'value',
+}
+
+PYTHON_SAMPLE = '''"""Mentions docstringOnly()."""
+import os
+CONSTANT = 1
+annotated: int = 2
+pair, (left, right) = 1, (2, 3)
+# commentOnly()
+
+
+def top():
+    local = 'stringOnly'
+    def inner():
+        pass
+    return local
+
+
+async def coroutine():
+    pass
+
+
+class Klass:
+    """classDocstringOnly"""
+    attribute = 1
+
+    def method(self):
+        self.instance_attribute = os.sep
+'''
+
+PYTHON_DECLARED = {'CONSTANT', 'annotated', 'pair', 'left', 'right', 'top', 'inner', 'coroutine', 'Klass',
+                   'attribute', 'method'}
+
+
+class DeclarationTest(unittest.TestCase):
+    """A reference names a declaration: a comment, string, call, local or parameter does not count."""
+
+    def test_java_declarations(self):
+        self.assertEqual(JAVA_DECLARED, coverage.java_declarations(JAVA_SAMPLE))
+
+    def test_python_declarations(self):
+        self.assertEqual(PYTHON_DECLARED, coverage.python_declarations(PYTHON_SAMPLE))
+
+    def test_names_outside_declarations_are_dangling(self):
+        tree = ScratchTree({'src/main/java/p/Outer.java': JAVA_SAMPLE, 'src/test/java/p/OuterTest.java': JAVA_SAMPLE,
+                            'tools/sample.py': PYTHON_SAMPLE, 'tools/test_sample.py': PYTHON_SAMPLE})
+        self.addCleanup(tree.close)
+        sources = tree.sources()
+        undeclared = {
+            '.java': ('javadocOnly', 'lineCommentOnly', 'blockCommentOnly', 'stringOnly', 'textBlockOnly',
+                      'arrayElementCall', 'castCall', 'genericCall', 'lambdaCall', 'leftCall', 'parameterOnly',
+                      'localOnly', 'localCall', 'memberCall', 'lambdaLocal', 'inLambda', 'loopCall', 'o',
+                      'returnCall', 'staticBlockCall',
+                      'callInEnumArgs', 'check', 'radius', 'markerDefault', 'Base', 'First', 'Second', 'Thrown',
+                      'second', 'List', 'comparedOnly', 'rightCall'),
+            '.py': ('docstringOnly', 'commentOnly', 'stringOnly', 'local', 'classDocstringOnly',
+                    'instance_attribute', 'os'),
+        }
+        paths = {'.java': ('src/main/java/p/Outer.java', 'src/test/java/p/OuterTest.java'),
+                 '.py': ('tools/sample.py', 'tools/test_sample.py')}
+        for suffix, names in undeclared.items():
+            implementation, test = paths[suffix]
+            for name in names:
+                with self.subTest(suffix=suffix, name=name):
+                    problems = coverage.validate(
+                        ledger(supported_row([implementation + '#' + name], [test + '#' + name])), sources)
+                    self.assertEqual(["row 'scratch.rfc9000.row': %s reference '%s#%s': %r is not declared in %s"
+                                      % (field, path, name, name, path)
+                                      for field, path in (('implementation', implementation), ('tests', test))],
+                                     problems)
+
+    def test_renamed_ledger_symbols_are_dangling(self):
+        # The committed ledger cites read, tag and retry, which also occur in javadoc, comments and the
+        # string ".retry"; renaming the declarations must leave those references dangling.
+        committed = coverage.load(ROOT / coverage.DEFAULT_COVERAGE)
+        cited = {ref.split('#')[0] for row in committed['rows'] for ref in row['implementation'] + row['tests']}
+        renames = {
+            'quic/src/main/java/io/github/mahmoudimus/quic/VarInt.java': ('read(', 'readRenamed('),
+            'quic/src/main/java/io/github/mahmoudimus/quic/crypto/RetryIntegrity.java': ('tag(', 'tagRenamed('),
+            'quic/src/test/java/io/github/mahmoudimus/quic/packet/PacketProtectionVectorsTest.java':
+                ('void retry(', 'void retryRenamed('),
+        }
+        files = {}
+        for path in cited:
+            text = (ROOT / path).read_text(encoding='utf-8')
+            if path in renames:
+                old, new = renames[path]
+                self.assertIn(old, text, path)
+                text = text.replace(old, new)
+            files[path] = text
+        tree = ScratchTree(files)
+        self.addCleanup(tree.close)
+        problems = coverage.validate(committed, tree.sources())
+        expected = [
+            ('rfc9000.varint', 'implementation', 'quic/src/main/java/io/github/mahmoudimus/quic/VarInt.java', 'read'),
+            ('rfc9001.retry.integrity-tag', 'implementation',
+             'quic/src/main/java/io/github/mahmoudimus/quic/crypto/RetryIntegrity.java', 'tag'),
+            ('rfc9001.retry.integrity-tag', 'tests',
+             'quic/src/test/java/io/github/mahmoudimus/quic/packet/PacketProtectionVectorsTest.java', 'retry'),
+        ]
+        self.assertEqual(["row %r: %s reference '%s#%s': %r is not declared in %s"
+                          % (rid, field, path, name, name, path) for rid, field, path, name in expected], problems)
+
+    def test_unparseable_python_is_a_problem(self):
+        tree = ScratchTree({'tools/test_broken.py': 'def broken(:\n', 'tools/fine.py': 'def fine():\n    pass\n'})
+        self.addCleanup(tree.close)
+        problems = coverage.validate(ledger(supported_row(['tools/fine.py#fine'], ['tools/test_broken.py#broken'])),
+                                     tree.sources())
+        self.assertEqual(1, len(problems), problems)
+        self.assertRegex(problems[0], r"^row 'scratch.rfc9000.row': tests reference 'tools/test_broken.py#broken':"
+                                      r" tools/test_broken.py does not parse \(.*, line 1\)$")
+
+
+class EvidenceKindTest(unittest.TestCase):
+    """References point at source files, and test references at test sources."""
+
+    sources: coverage.Sources
+
+    @classmethod
+    def setUpClass(cls):
+        cls.sources = sources()
+        cls.valid = fixture('valid.json')
+
+    def problems_for(self, field, refs):
+        document = copy.deepcopy(self.valid)
+        next(row for row in document['rows'] if row['id'] == 'fixture.rfc9000.supported')[field] = refs
+        return coverage.validate(document, self.sources)
+
+    def test_ledger_and_docs_are_not_evidence(self):
+        # Each name does occur in its file, so only the file kind can reject it.
+        for field, ref in (('tests', 'quic-interop/coverage.json#supported'),
+                           ('tests', 'quic-interop/README.md#tests'),
+                           ('implementation', 'quic-interop/README.md#implementation'),
+                           ('implementation', '.github/workflows/ci.yml#quic')):
+            with self.subTest(field=field, ref=ref):
+                path = ref.split('#')[0]
+                self.assertIn(ref.split('#')[1], (ROOT / path).read_text(encoding='utf-8'))
+                self.assertEqual(["row 'fixture.rfc9000.supported': %s reference %r: %s is not a Java or Python"
+                                  " source file" % (field, ref, path)], self.problems_for(field, [ref]))
+
+    def test_tests_must_be_test_sources(self):
+        for ref in ('quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#followVersion',
+                    CHECKER + '#validate'):
+            with self.subTest(ref=ref):
+                self.assertEqual(["row 'fixture.rfc9000.supported': tests reference %r: %s is not a test source"
+                                  " (src/test/ for Java, test_*.py for Python)" % (ref, ref.split('#')[0])],
+                                 self.problems_for('tests', [ref]))
+
+    def test_test_source_paths(self):
+        for path, expected in (('quic/src/test/java/a/BTest.java', True), ('src/test/java/A.java', True),
+                               ('quic/src/main/java/a/B.java', False), ('quic/test/java/A.java', False),
+                               ('scripts/security/test_quic_coverage.py', True), ('tools/thing_test.py', True),
+                               ('scripts/security/check_quic_coverage.py', False), ('test_x.java', False),
+                               ('src/test/resources/x.py', False)):
+            with self.subTest(path=path):
+                self.assertEqual(expected, coverage.is_test_source(path))
+
+
+class UnreadableSourceTest(unittest.TestCase):
+    """A tracked file missing from the tree, or a root outside Git, is a reported problem, not a traceback."""
+
+    def setUp(self):
+        self.tree = ScratchTree({'src/main/java/p/Impl.java': 'class Impl { void impl() {} }\n'})
+        self.addCleanup(self.tree.close)
+        self.document = ledger(supported_row(['src/main/java/p/Impl.java#impl'],
+                                             ['src/test/java/p/GoneTest.java#gone']))
+
+    def test_tracked_file_missing_from_the_tree_is_a_problem(self):
+        sources = coverage.Sources(self.tree.root, self.tree.tracked | {'src/test/java/p/GoneTest.java'})
+        self.assertEqual(["row 'scratch.rfc9000.row': tests reference 'src/test/java/p/GoneTest.java#gone':"
+                          " src/test/java/p/GoneTest.java is tracked by git but cannot be read (No such file or"
+                          " directory)"], coverage.validate(self.document, sources))
+
+    def test_missing_file_still_prints_the_summary(self):
+        path = self.tree.root / 'coverage.json'
+        path.write_text(json.dumps(self.document), encoding='utf-8')
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = coverage.main(['--root', str(self.tree.root), '--coverage', str(path)],
+                               tracked=lambda root: self.tree.tracked | {'src/test/java/p/GoneTest.java'})
+        self.assertEqual(1, rc, out.getvalue())
+        self.assertIn('cannot be read', out.getvalue())
+        self.assertTrue(out.getvalue().endswith('quic coverage: 1 row(s) (1 supported, 0 partial, 0 unsupported,'
+                                                ' 0 unverified), 1 problem(s)\n'), out.getvalue())
+
+    def test_root_outside_git_exits_one(self):
+        path = self.tree.root / 'coverage.json'
+        path.write_text(json.dumps(self.document), encoding='utf-8')
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = coverage.main(['--root', str(self.tree.root), '--coverage', str(path)])
+        self.assertEqual(1, rc, out.getvalue())
+        lines = out.getvalue().splitlines()
+        self.assertEqual(2, len(lines), lines)
+        self.assertIn('git ls-files failed: fatal: not a git repository', lines[0])
+        self.assertEqual('quic coverage: cannot list the files git tracks', lines[1])
+
+    def test_git_that_cannot_run_exits_one(self):
+        def no_git(root):
+            raise coverage.TrackedFilesError('cannot run git: [Errno 2] No such file or directory')
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = coverage.main(['--root', str(ROOT)], tracked=no_git)
+        self.assertEqual(1, rc)
+        self.assertIn('cannot run git', out.getvalue())
+
+
+class CoverageCommandTest(unittest.TestCase):
+    def run_main(self, *argv):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = coverage.main(['--root', str(ROOT), *argv])
+        return rc, out.getvalue()
+
+    def test_committed_ledger_passes(self):
+        rc, out = self.run_main()
+        self.assertEqual(0, rc, out)
+        self.assertRegex(out, r'quic coverage: \d+ row\(s\) .*, 0 problem\(s\)\n$')
+
+    def test_valid_fixture_exits_zero(self):
+        rc, out = self.run_main('--coverage', str(FIXTURES / 'valid.json'))
+        self.assertEqual(0, rc, out)
+        self.assertIn('quic coverage: 6 row(s) (1 supported, 1 partial, 3 unsupported, 1 unverified), 0 problem(s)',
+                      out)
+
+    def test_every_negative_fixture_exits_one(self):
+        for path in sorted(FIXTURES.glob('*.json')):
+            if path.name == 'valid.json':
+                continue
+            with self.subTest(fixture=path.name):
+                rc, out = self.run_main('--coverage', str(path))
+                self.assertEqual(1, rc, out)
+                self.assertIn(', 1 problem(s)', out)
+
+    def test_unreadable_ledger_exits_one(self):
+        with tempfile.TemporaryDirectory() as directory:
+            broken = Path(directory) / 'coverage.json'
+            broken.write_text('{"schema": "microproxy.quic-coverage/1", "schema": "x", "rows": []}')
+            rc, out = self.run_main('--coverage', str(broken))
+            self.assertEqual(1, rc)
+            self.assertIn("duplicate key 'schema'", out)
+            rc, out = self.run_main('--coverage', str(Path(directory) / 'absent.json'))
+            self.assertEqual(1, rc)
+            self.assertIn('quic coverage: unreadable ledger', out)
+
+
+# The TESTCASE value the QUIC Interop Runner hands each endpoint, as (client, server), for its 22
+# functional cases (testcases_quic.TESTCASES_QUIC and testname(Perspective) at RUNNER_COMMIT, the
+# runner of the recorded results). A case can send the two roles different values: keyupdate gives
+# the server transfer, and connectionmigration gives the client transfer.
+RUNNER_COMMIT = 'a1004d4b60a6894ea33736a555f294c663e54b22'
+RUNNER_TESTCASES = {
+    'amplificationlimit': ('transfer', 'transfer'),
+    'blackhole': ('transfer', 'transfer'),
+    'chacha20': ('chacha20', 'chacha20'),
+    'connectionmigration': ('transfer', 'connectionmigration'),
+    'ecn': ('ecn', 'ecn'),
+    'handshake': ('handshake', 'handshake'),
+    'handshakecorruption': ('multiconnect', 'multiconnect'),
+    'handshakeloss': ('multiconnect', 'multiconnect'),
+    'http3': ('http3', 'http3'),
+    'ipv6': ('transfer', 'transfer'),
+    'keyupdate': ('keyupdate', 'transfer'),
+    'longrtt': ('handshake', 'handshake'),
+    'multiplexing': ('transfer', 'transfer'),
+    'rebind-addr': ('transfer', 'transfer'),
+    'rebind-port': ('transfer', 'transfer'),
+    'resumption': ('resumption', 'resumption'),
+    'retry': ('retry', 'retry'),
+    'transfer': ('transfer', 'transfer'),
+    'transfercorruption': ('transfer', 'transfer'),
+    'transferloss': ('transfer', 'transfer'),
+    'v2': ('v2', 'v2'),
+    'zerortt': ('zerortt', 'zerortt'),
+}
+# Rows outside runner.* that record a runner case.
+RUNNER_CASE_ALIASES = {'migration.preferred-address.runner': 'connectionmigration'}
+WRAPPER = ROOT / 'quic-interop' / 'run_endpoint.sh'
+CONNECTION = 'quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java'
+TRANSPORT_CONFIG = 'quic/src/main/java/io/github/mahmoudimus/quic/connection/TransportConfig.java'
+
+
+def committed_rows() -> dict[str, dict]:
+    return {row['id']: row for row in coverage.load(ROOT / coverage.DEFAULT_COVERAGE)['rows']}
+
+
+def roles(row) -> tuple[str, ...]:
+    return ('client', 'server') if row['role'] == 'both' else (row['role'],)
+
+
+def wrapper_exit(role: str, testcase: str) -> int:
+    """Runs the image wrapper's dispatch with a stub java: 0 if it starts the endpoint, else its exit."""
+    with tempfile.TemporaryDirectory() as directory:
+        java = Path(directory) / 'java'
+        java.write_text('#!/bin/sh\nexit 0\n')
+        java.chmod(0o755)
+        env = {'PATH': directory + os.pathsep + os.environ.get('PATH', ''), 'ROLE': role, 'TESTCASE': testcase,
+               'MICROPROXY_INTEROP_SKIP_SETUP': '1'}
+        return subprocess.run(['bash', str(WRAPPER)], env=env, capture_output=True, text=True,
+                              timeout=10).returncode
+
+
+class CommittedRunnerRowsTest(unittest.TestCase):
+    """Each runner row's status must follow from the TESTCASE its role receives: unsupported exactly
+    where the wrapper exits 127."""
+
+    rows: dict[str, dict]
+
+    @classmethod
+    def setUpClass(cls):
+        cls.rows = committed_rows()
+
+    def runner_rows(self):
+        for row_id, row in self.rows.items():
+            parts = row_id.split('.')
+            if parts[0] == 'runner':
+                self.assertIn(len(parts), (2, 3), row_id)
+                if len(parts) == 3:
+                    self.assertEqual(parts[2], row['role'], row_id)
+                yield parts[1], row
+            elif row_id in RUNNER_CASE_ALIASES:
+                yield RUNNER_CASE_ALIASES[row_id], row
+
+    def test_the_table_is_the_runner_of_the_recorded_results(self):
+        results = json.loads((ROOT / 'quic-interop' / 'results' / '2026-10-28.json').read_text())
+        self.assertEqual(RUNNER_COMMIT, results['runner_commit'])
+        self.assertEqual(22, len(RUNNER_TESTCASES))
+
+    def test_every_case_and_role_has_exactly_one_runner_row(self):
+        seen: dict[tuple[str, str], str] = {}
+        for row_id, row in self.rows.items():
+            if not row_id.startswith('runner.'):
+                continue
+            case = row_id.split('.')[1]
+            self.assertIn(case, RUNNER_TESTCASES, row_id)
+            for role in roles(row):
+                self.assertNotIn((case, role), seen, row_id)
+                seen[(case, role)] = row_id
+        self.assertEqual({(case, role) for case in RUNNER_TESTCASES for role in ('client', 'server')}, set(seen))
+
+    def test_unsupported_exactly_where_the_wrapper_exits_127(self):
+        exits: dict[tuple[str, str], int] = {}
+        for case, row in self.runner_rows():
+            for role in roles(row):
+                testcase = RUNNER_TESTCASES[case][role == 'server']
+                if (role, testcase) not in exits:
+                    exits[(role, testcase)] = wrapper_exit(role, testcase)
+                rc = exits[(role, testcase)]
+                with self.subTest(row=row['id'], role=role, testcase=testcase):
+                    self.assertIn(rc, (0, 127))
+                    self.assertEqual(rc == 127, row['status'] == 'unsupported',
+                                     '%s: the %s receives TESTCASE=%s and the wrapper exits %d, but the row is %s'
+                                     % (row['id'], role, testcase, rc, row['status']))
+        self.assertIn(('client', 'transfer'), exits)
+        self.assertEqual(127, exits[('server', 'connectionmigration')])
+
+    def test_the_wrapper_probe_tells_the_two_outcomes_apart(self):
+        self.assertEqual(0, wrapper_exit('client', 'transfer'))
+        self.assertEqual(127, wrapper_exit('client', 'connectionmigration'))
+        self.assertEqual(127, wrapper_exit('server', 'keyupdate'))
+
+
+class CommittedCryptoBufferRowsTest(unittest.TestCase):
+    """Rows about receive-side CRYPTO buffering must cite the check that raises CRYPTO_BUFFER_EXCEEDED
+    and the configured bound it compares against, not send-side CRYPTO constants."""
+
+    def receive_bound(self):
+        source = (ROOT / CONNECTION).read_text()
+        check = re.search(r'if \(([^\n]*) > config\.(\w+)\) \{\s*\n\s*throw new QuicException\('
+                          r'QuicException\.CRYPTO_BUFFER_EXCEEDED', source)
+        self.assertIsNotNone(check)
+        methods = list(re.finditer(r'\n    (?=\S)(?:private |public |protected |static |final )*[\w<>\[\], .]+ (\w+)\('
+                                   r'[^)]*\)(?: throws [\w, .]+)? \{\n', source[:check.start()]))
+        self.assertTrue(methods)
+        start = methods[-1].end()
+        depth, end = 1, start
+        while depth:
+            depth += {'{': 1, '}': -1}.get(source[end], 0)
+            end += 1
+        return methods[-1].group(1), check.group(2), source[start:end]
+
+    def test_crypto_buffer_rows_cite_the_receive_check(self):
+        method, field, body = self.receive_bound()
+        self.assertEqual(('readCrypto', 'cryptoBufferSize'), (method, field))
+        rows = [row for row in committed_rows().values()
+                if 'CRYPTO buffering' in row['notes'] or 'CRYPTO_BUFFER_EXCEEDED' in row['notes']
+                or any(ref.startswith(CONNECTION + '#') and 'crypto' in ref.split('#')[1].lower()
+                       for ref in row['implementation'])]
+        self.assertEqual({'rfc9000.handshake.crypto-buffering', 'rfc9000.limits.peer-driven-memory'},
+                         {row['id'] for row in rows})
+        for row in rows:
+            with self.subTest(row=row['id']):
+                self.assertIn('%s#%s' % (CONNECTION, method), row['implementation'])
+                self.assertIn('%s#%s' % (TRANSPORT_CONFIG, field), row['implementation'])
+                for ref in row['implementation']:
+                    path, name = ref.split('#')
+                    if path == CONNECTION and 'crypto' in name.lower() and name != method:
+                        self.assertRegex(body, r'\b%s\b' % re.escape(name),
+                                         '%s cites %s, which %s does not use' % (row['id'], name, method))
+
+    def test_the_documented_bound_is_the_default(self):
+        default = re.search(r'private int cryptoBufferSize = (\d+) \* 1024;', (ROOT / TRANSPORT_CONFIG).read_text())
+        self.assertIsNotNone(default)
+        self.assertIn('%s KiB' % default.group(1), committed_rows()['rfc9000.handshake.crypto-buffering']['notes'])
+
+
+if __name__ == '__main__':
+    unittest.main()

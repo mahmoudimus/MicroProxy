@@ -190,6 +190,22 @@ jobs:
       - name: Lint every workflow and action
         run: python scripts/ci/lint_workflows.py
 
+  quic-coverage:
+    # The QUIC coverage ledger (quic-interop/coverage.json): every row cites tracked Java or Python
+    # sources and names declared in them, tests come from test sources, supported rows cite tests,
+    # and gaps in MUST and promised-optional rows name an owning issue. The validator's tests include
+    # one failing fixture per rule. No build needed.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v6.0.0
+        with:
+          python-version: '3.13'
+      - name: Test the coverage validator
+        run: python -I -B -m unittest discover -s scripts/security -p 'test_quic_coverage.py' -v
+      - name: Check the coverage ledger
+        run: python -I -B scripts/security/check_quic_coverage.py
+
   docs:
     # The documentation site: MkDocs with the mkdocs-terminal theme (pinned in docs/requirements.txt) in strict mode, so a
     # broken link or anchor fails; the links of the Markdown outside docs/; and llms.txt, which the

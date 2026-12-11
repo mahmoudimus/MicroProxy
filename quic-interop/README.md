@@ -34,6 +34,9 @@ delivery are absent.
 
 The preferred-address `connectionmigration` runner setup is not exposed by this
 adapter. This is distinct from the migration machinery already in the library.
+The runner sends `connectionmigration` only to the server; its client gets `transfer`,
+which this adapter accepts, and follows the peer's preferred address by default
+(`ClientConfig.preferredAddress`). That client role is unmeasured, not unsupported.
 For the tiny `zerortt` transfers, the client disables MTU discovery: padded MTU
 probes alone otherwise exceed the runner's 1-RTT byte ceiling. Request bytes are
 queued before response tasks and filesystem work so they can leave as early data.
@@ -101,3 +104,41 @@ The endpoint CI builds and tests the optional module and image; it does not clai
 the upstream simulator matrix runs in CI. Public images are manually published
 from a tested revision. Update `latest` only after repeating both-role runner
 checks, and keep the revision tag and immutable image digest with the results.
+
+## Coverage ledger
+
+[`coverage.json`](coverage.json) records, per requirement of the baseline standards (RFC 9000,
+9001, 9002, 9368, 9369, 9221 and draft-ietf-quic-reliable-stream-reset-11), the code that
+implements it, the tests that exercise it, its status and the issue that owns any gap. The
+[QUIC feature matrix](../docs/reference/quic-feature-matrix.md) summarizes it by area. Check it with:
+
+```sh
+python3 scripts/security/check_quic_coverage.py
+python3 -m unittest discover -s scripts/security -p 'test_quic_coverage.py' -v
+```
+
+The CI job `quic-coverage` runs both. The schema is `microproxy.quic-coverage/1`: an object
+with `schema`, an optional `description` and `rows`, sorted by `id`. Each row has exactly:
+
+| Key | Value |
+|---|---|
+| `id` | Unique dotted lowercase name, such as `rfc9001.retry.integrity-tag` |
+| `standard` | `RFC9000`, `RFC9001`, `RFC9002`, `RFC9368`, `RFC9369`, `RFC9221`, `draft-ietf-quic-reliable-stream-reset-11` or `out-of-baseline` |
+| `standard_section` | Section number(s) in that standard, a non-empty string |
+| `role` | `client`, `server` or `both` |
+| `requirement_level` | `MUST`, `SHOULD`, `MAY`, `promised-optional` or `out-of-baseline` (required when `standard` is `out-of-baseline`) |
+| `implementation` | List of `path#Symbol` references |
+| `tests` | List of `path#method` references |
+| `status` | `supported`, `partial`, `unsupported` or `unverified` |
+| `issue` | Issue number, or `null` |
+| `notes` | String |
+
+A reference's path must be a Java or Python source file that Git tracks, relative to the
+repository root, and the name after `#` must be declared in it: a type, method, field or enum
+constant directly in a Java type body (anonymous classes included), or a Python function, class
+or module- or class-level name. A name that only appears in a comment, a string, a call, a local
+variable or a parameter does not count, and neither does a constructor (cite its type). A `tests`
+reference must be a test source: a Java file under `src/test/` or a Python `test_*.py` or
+`*_test.py` file. A `supported` row cites at least one implementation and one test. Any other
+status on a `MUST` or `promised-optional` row needs an `issue`. The checker confirms that the
+cited evidence exists, not that the tests prove the requirement.

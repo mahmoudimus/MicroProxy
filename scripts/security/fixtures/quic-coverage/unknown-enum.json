@@ -1,0 +1,86 @@
+{
+  "schema": "microproxy.quic-coverage/1",
+  "description": "Negative: a status outside the enumeration.",
+  "rows": [
+    {
+      "id": "fixture.draft.promised-gap",
+      "standard": "draft-ietf-quic-reliable-stream-reset-11",
+      "standard_section": "4",
+      "role": "both",
+      "requirement_level": "promised-optional",
+      "implementation": [],
+      "tests": [],
+      "status": "unsupported",
+      "issue": 116,
+      "notes": "A promised optional feature that is absent names its issue."
+    },
+    {
+      "id": "fixture.out-of-baseline.absent",
+      "standard": "out-of-baseline",
+      "standard_section": "n/a",
+      "role": "both",
+      "requirement_level": "out-of-baseline",
+      "implementation": [],
+      "tests": [],
+      "status": "unsupported",
+      "issue": null,
+      "notes": "Outside the baseline: no issue required."
+    },
+    {
+      "id": "fixture.rfc9000.may-absent",
+      "standard": "RFC9000",
+      "standard_section": "19.21",
+      "role": "server",
+      "requirement_level": "MAY",
+      "implementation": [],
+      "tests": [],
+      "status": "unsupported",
+      "issue": null,
+      "notes": "An absent MAY needs no issue."
+    },
+    {
+      "id": "fixture.rfc9000.supported",
+      "standard": "RFC9000",
+      "standard_section": "16",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "scripts/security/check_quic_coverage.py#validate"
+      ],
+      "tests": [
+        "scripts/security/test_quic_coverage.py#test_valid_fixture_passes"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Supported: an implementation and a test."
+    },
+    {
+      "id": "fixture.rfc9368.partial",
+      "standard": "RFC9368",
+      "standard_section": "4",
+      "role": "client",
+      "requirement_level": "MUST",
+      "implementation": [
+        "scripts/security/check_quic_coverage.py#check_row"
+      ],
+      "tests": [],
+      "status": "partial",
+      "issue": 116,
+      "notes": "A partial MUST names its issue."
+    },
+    {
+      "id": "fixture.rfc9369.unverified",
+      "standard": "RFC9369",
+      "standard_section": "3",
+      "role": "both",
+      "requirement_level": "SHOULD",
+      "implementation": [
+        "scripts/security/check_quic_coverage.py#load"
+      ],
+      "tests": [],
+      "status": "done",
+      "issue": null,
+      "notes": "An unverified SHOULD needs no issue."
+    }
+  ]
+}
