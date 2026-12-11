@@ -32,6 +32,7 @@ jobs:
       - name: Build the Linux amd64 runner image
         run: |
           docker build --platform linux/amd64 -f quic-interop/Dockerfile --build-arg MAVEN_ARGS \
+            --build-context m2seed="$HOME/.m2/repository" \
             --build-arg SOURCE_REVISION="$GITHUB_SHA" -t microproxy-interop:ci .
       - name: Check the image's unsupported-case contract
         run: |
