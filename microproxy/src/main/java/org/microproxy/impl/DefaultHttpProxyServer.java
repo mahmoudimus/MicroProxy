@@ -221,6 +221,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     private final Set<ClientConnection> connections = ConcurrentHashMap.newKeySet();
     private ServerSocket serverSocket;
     private ExecutorService executor;
+    /** The exchanges' max_stream_duration timers (ExchangeDeadlines); made when the server starts. */
+    ExchangeDeadlines exchangeDeadlines;
     private Thread acceptor;
     /** Whether the warning for an explicit EAGER server handshake with a browser profile was logged. */
     final AtomicBoolean warnedEagerBrowserProfile = new AtomicBoolean();
@@ -508,6 +510,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
 
     private HttpProxyServer bind() {
         InetSocketAddress requested = config.address();
+        exchangeDeadlines = new ExchangeDeadlines(name);
         // before the HTTP/3 listener, which accepts connections as soon as it is bound
         executor = Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name(name + "-conn-", 0).factory());
         for (int attempt = 1; ; attempt++) {
@@ -961,6 +964,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             if (http3Origins != null) http3Origins.closeAll();
             if (pool != null) pool.closeAll();
             executor.shutdownNow();
+            exchangeDeadlines.close();
             executor.awaitTermination(5, TimeUnit.SECONDS);
             acceptor.join(5000);
         } catch (InterruptedException e) {

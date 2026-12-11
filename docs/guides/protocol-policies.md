@@ -79,7 +79,7 @@ properties key with the same name as the policy field:
 | `drainTimeout` / `drain_timeout` (`withDrainTimeout`, `--drain-timeout`) | how long a connection those two limits close keeps its requests in progress | 5 seconds | 5 seconds |
 | `requestTimeout` / `request_timeout` (`withRequestTimeout`, `--request-timeout`) | how long a whole request, head and body, may take to arrive; `408` after (`downstream_rq_timeout`; [request and stream timeouts](#request-and-stream-timeouts)) | zero, no limit | none |
 | `streamIdleTimeout` / `stream_idle_timeout` (`withStreamIdleTimeout`, `--stream-idle-timeout`) | how long an HTTP/2 or HTTP/3 stream's client may send nothing while its body is read (`downstream_rq_idle_timeout`, `SI`); zero for no limit | unset: the idle connection timeout | 5 minutes |
-| `maxStreamDuration` / `max_stream_duration` (`withMaxStreamDuration`, `--max-stream-duration`) | how long a whole exchange may take, response included (`downstream_rq_max_duration_reached`) | zero, no limit | none |
+| `maxStreamDuration` / `max_stream_duration` (`withMaxStreamDuration`, `--max-stream-duration`) | how long a whole exchange may take, response included; `408` before the response, reset after (`downstream_rq_max_duration_reached`, `DT`; [max_stream_duration](#max_stream_duration)) | zero, no limit | none |
 | `maxHeadersCount` / `max_headers_count` (`withMaxHeadersCount`, `--max-headers-count`) | header fields a request may have; `431` over (`downstream_rq_too_many_headers`); a server's response with more gets `502` | 100 | 100 |
 | `maxRequestHeadersKb` / `max_request_headers_kb` (`withMaxRequestHeadersKb`, `--max-request-headers-kb`) | the size of a request head in KiB, 1 to 8192, one limit for every protocol; `431` over | unset: `withMaxHeaderSize` for HTTP/1 and `Http2Options.maxHeaderListSize` for HTTP/2 | 60 KiB |
 | `headersWithUnderscoresAction` / `headers_with_underscores_action` (`withHeadersWithUnderscoresAction`, `--headers-with-underscores`) | request headers with an underscore in the name: `ALLOW`, `DROP_HEADER` (`downstream_rq_headers_with_underscores_dropped`) or `REJECT_REQUEST`, `400` (`_rejected`) | `ALLOW` | `ALLOW` |
@@ -108,7 +108,8 @@ policy's, zero turns the limit off, and the first filter of a chain that chooses
     not change how traffic is handled: no request is refused, no header is dropped and no
     connection is closed for them. Do not rely on `headers_with_underscores_action` or
     `max_headers_count` to protect a server yet. `request_timeout` and `stream_idle_timeout` are
-    enforced: see [Request and stream timeouts](#request-and-stream-timeouts).
+    enforced: see [Request and stream timeouts](#request-and-stream-timeouts). So is
+    `max_stream_duration`: see [max_stream_duration](#max_stream_duration).
 
 ### Request and stream timeouts
 
@@ -151,6 +152,48 @@ java -jar microproxy.jar --http2-cleartext --request-timeout 30000 --stream-idle
 request_timeout=30000
 policy.http2.stream_idle_timeout=300000
 policy.http3.stream_idle_timeout=300000
+```
+
+#### max_stream_duration
+
+`max_stream_duration` bounds a whole exchange, from the request's first byte (HTTP/1) or the
+stream's request head (HTTP/2, HTTP/3) to the response's last byte. Unlike the two deadlines above
+it runs on a timer, one scheduler thread per server, made when the first exchange is under the
+limit. The timer never writes a response itself: it aborts what the exchange waits on, and the
+exchange's own thread ends it.
+
+- Before the response starts, the timer closes the server connection in use (an HTTP/2 or HTTP/3
+  stream to a server is reset; its connection goes on), and the client gets `408 Request
+  Timeout`, body `downstream duration timeout`, as Envoy answers. The stream is then reset
+  (HTTP/2, HTTP/3) if the request is unread, or the HTTP/1 connection closed. While the proxy is
+  still connecting, or reading a request body that filters buffer, there is no server connection
+  to close: the exchange ends with the `408` when that step does (the connect timeout and
+  `request_timeout` bound those).
+- Once the response has started, the client's stream is reset (HTTP/2, HTTP/3) or its HTTP/1
+  connection closed, so the client sees a truncated response, and the server connection is
+  closed. A connection to a server that an expired timer closed is never reused.
+- A response written in full stops the timer: a kept-alive HTTP/1 connection is never closed
+  under its next request.
+- Tunnels are not under it, as they are not under the two deadlines above: a `CONNECT` (and so
+  a WebSocket over HTTP/2 or HTTP/3, or a CONNECT-UDP flow) is never timed, and an HTTP/1
+  WebSocket upgrade's timer stops once the `101` is relayed. The requests inside an intercepted
+  `CONNECT` are exchanges of their own, each under the limit.
+
+A request's filters can choose another limit with `HttpFilters.maxStreamDuration()`: the proxy
+asks once the filters are made and re-arms the timer, still counted from the request's start, as
+Envoy does with a route's `max_stream_duration`. Zero turns the limit off for that exchange.
+
+| Expired | Status | Response flag | Details | Stat |
+|---|---|---|---|---|
+| `max_stream_duration` | `408`, or a reset after the response started | `DT` | `max_duration_timeout` | `downstream_rq_max_duration_reached` |
+
+```bash
+java -jar microproxy.jar --http2-cleartext --max-stream-duration 600000
+```
+
+```properties
+max_stream_duration=600000
+policy.http1.max_stream_duration=60000
 ```
 
 ## Which policy applies

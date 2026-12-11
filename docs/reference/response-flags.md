@@ -29,6 +29,7 @@ as it did; trackers, filters, scripts (`ctx.failure`, `ctx.response_flags`,
 | every chained proxy (with backoff between them) failed | `URX`, with the last one's flag | as the last failure |
 | an exchange, tunnel or CONNECT-UDP flow sat idle for the idle timeout, or an HTTP/2 or HTTP/3 request body for `stream_idle_timeout` (`408` before the response) | `SI` | `stream_idle_timeout` |
 | the whole request did not arrive within `request_timeout` (`408` before the response) | none (`LR` if the response had started) | `request_overall_timeout` |
+| the exchange took longer than `max_stream_duration` (`408` before the response; the stream reset or the HTTP/1 connection closed after) | `DT` | `max_duration_timeout` |
 | the proxy authenticator refused the client (`407`) | `UAEX` | `auth_rejected` |
 | a filter aborted the exchange (returned `null`) | `LR` | `filter_aborted` |
 | `425 Too Early` for a request in 0-RTT data | none | `too_early` |

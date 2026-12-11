@@ -22,18 +22,18 @@ class UnenforcedLimitsDocsTest {
 
     /** The flags of the limits not enforced yet. */
     private static final List<String> FLAGS = List.of("--max-requests-per-connection", "--max-connection-duration",
-            "--drain-timeout", "--max-stream-duration",
+            "--drain-timeout",
             "--max-headers-count", "--max-request-headers-kb", "--headers-with-underscores",
             "--upstream-max-requests-per-connection", "--upstream-max-connection-duration", "--upstream-drain-timeout");
 
     /** Their properties keys; those that are policy fields also have a row in the policy table. */
     private static final List<String> KEYS = List.of("max_requests_per_connection", "max_connection_duration",
-            "drain_timeout", "max_stream_duration", "max_headers_count",
+            "drain_timeout", "max_headers_count",
             "max_request_headers_kb", "headers_with_underscores_action", "upstream_max_requests_per_connection",
             "upstream_max_connection_duration", "upstream_drain_timeout");
 
     /** The stats rows (by a name each row has) that count what these limits will do. */
-    private static final List<String> STATS = List.of("downstream_rq_max_duration_reached", "downstream_rq_too_many_headers",
+    private static final List<String> STATS = List.of("downstream_rq_too_many_headers",
             "downstream_rq_headers_with_underscores_dropped", "downstream_cx_max_requests_reached",
             "upstream_cx_max_requests");
 
