@@ -9,25 +9,32 @@ selection.
 checks the current bytes and the 0.10.0 bytes against their pinned SHA-256 values, then writes the
 0.10.0 bytes back (or removes a path the release does not have). Nothing else in the view changes,
 so the unchanged keccak-006 `prepare`/`check` that runs on it still rejects any undeclared drift.
-The workflow pins both `delta.py` and `hkdf-array.json` by SHA-256 literals.
+The workflow pins both `delta.py` and `pre-release.json` by SHA-256 literals.
 
 ## What this does and does not establish
 
 - The view establishes that the checkout equals the keccak-006 subject everywhere except the
   declared paths.
-- The declared paths' new bytes are established by the jobs the delta file names: the
-  `dafny-hkdf-source-traces` proofs, controls and generated-Java checks, and the `ci.yml` test job.
+- The declared paths' new bytes are established by the jobs the delta file names:
+  `dafny-hkdf-source-traces`, `dafny-shake-source-traces` and the `ci.yml` test job.
 - No released artifact contains the new bytes yet, so there is no whole-artifact qualification of
   them. The next release epoch seals them and this delta is deleted.
 
-## Current delta: `hkdf-array.json`
+## Current delta: `pre-release.json`
 
-| Path | 0.10.0 | Current |
-| --- | --- | --- |
-| `formal/dafny/hkdf/Hkdf.dfy` | `caea4393…` | `4ff0be35…` |
-| `quic/.../verifiedhkdf/HkdfBridge.java` | `ddd8d59f…` | `1c2af742…` |
-| `quic/.../verifiedhkdf/VerifiedHkdf/__default.java` | `e0301697…` | `4d44ac80…` |
-| `quic/src/test/.../HkdfArrayInputTest.java` | absent | `36da9075…` |
+| Path | 0.10.0 | Current | Change |
+| --- | --- | --- | --- |
+| `formal/dafny/hkdf/Hkdf.dfy` | `caea4393…` | `4ff0be35…` | HKDF array entry points |
+| `quic/.../verifiedhkdf/HkdfBridge.java` | `ddd8d59f…` | `1c2af742…` | HKDF array entry points |
+| `quic/.../verifiedhkdf/VerifiedHkdf/__default.java` | `e0301697…` | `4d44ac80…` | HKDF array entry points |
+| `quic/src/test/.../HkdfArrayInputTest.java` | absent | `36da9075…` | HKDF array entry points |
+| `formal/crypto/NativeShake.dfy` | `97a25d13…` | `d1873d96…` | NativeShake ghost source traces |
+| `formal/crypto/NativeMlKem.dfy` | `267ba21d…` | `4ef9ff0a…` | binds NativeShake's ghost trace results |
+| `formal/crypto/native_shake_domain.dfy` | `0029621e…` | `f066e510…` | binds NativeShake's ghost trace results |
+| `formal/source/ShakeOwnership.dfy` | `3ed874d0…` | `53f0b631…` | binds NativeShake's ghost trace results |
+
+The NativeShake traces are ghost-only: `dafny-shake-source-traces` requires a fresh translation to
+equal the committed `verifiedcrypto` Java byte for byte, so no delivered class changes.
 
 `test_delta.py` covers the positive view and the rejections: unselected delta file, current or release
 mismatch, a no-op path, deletion, unsafe paths, policy and delivery-base binding, unknown keys, a dirty

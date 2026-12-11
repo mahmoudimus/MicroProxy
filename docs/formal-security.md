@@ -465,8 +465,9 @@ separate suites, rather than additional proof obligations. The
 
 Changing the generated input boundary changes bytes that the current keccak-006
 epoch seals at their 0.10.0 release values. Until the next release epoch absorbs
-them, the four changed paths are a
-[declared pre-release delta](https://github.com/mahmoudimus/MicroProxy/tree/main/formal/source/epochs/keccak-006-predelta).
+them, the changed paths are a
+[declared pre-release delta](https://github.com/mahmoudimus/MicroProxy/tree/main/formal/source/epochs/keccak-006-predelta),
+as are the NativeShake trace changes below.
 The `keccak-current-epoch` job restores exactly those paths to their pinned 0.10.0
 bytes in a detached worktree and runs the unchanged keccak-006 gate on it, so any
 undeclared change still fails. The new bytes are proved separately by the HKDF
@@ -549,6 +550,32 @@ secret-dependent branch could leave these public fields unchanged. Checked
 operation observations and transitive Keccak traces are still required, along
 with the remaining adapter and failure-path composition. V7 remains partial;
 this component enables no additional whole-SHAKE trace or release claim.
+
+### NativeShake source traces
+
+Every executable method of `NativeShake` (the constructor, `XorByte`, `Permute`,
+`AbsorbOne`, `Update`, `Start`, `Next`, `Read`, `Destroy` and `Xof`) returns a ghost
+trace of [source-trace events](https://github.com/mahmoudimus/MicroProxy/tree/main/formal/source/SourceTrace.dfy)
+and proves it equal to a function of public values only: the rate, the sponge's
+position and phase, offsets and lengths. Calls into NativeKeccak carry Keccak's own
+proved traces under namespaced call targets. Branches record their public guards;
+lane, input and output contents never appear. The traces are ghost-only, so the
+delivered `verifiedcrypto` Java is unchanged.
+
+The [two-run harness](https://github.com/mahmoudimus/MicroProxy/tree/main/formal/source/shake)
+calls each method on two independent sponges that agree on their public fields and
+proves the two traces equal, for arbitrary contents. A resolved-AST coverage checker
+(a Dafny plugin) checks that each recorded event matches an executed operation,
+branch, call, loop bound or allocation in the method body; it rejects all 34 of its
+single-mutation controls. Three secrecy controls record a secret-dependent read or
+branch while keeping the method body verified, and each breaks the harness.
+`dafny-shake-source-traces` runs all of this on the current checkout together with
+the changed callers (`NativeMlKem` composition included) and the generated-Java identity
+check, and reports `qualification: false`.
+
+This is a source-level theorem about NativeShake and its Keccak calls. It does not
+cover NativeSampling, NativeCodec or the remaining NativeMlKem methods, Java
+refinement, released-artifact qualification or physical timing.
 
 ### Existing bytecode trace evidence
 

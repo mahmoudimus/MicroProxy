@@ -59,7 +59,7 @@ module NativeShakeOwnership {
     ensures input[..] == old(input[..])
   {
     ghost var bytes := input[..];
-    output := V.Xof(rate,input,length);
+    ghost var xofTrace: seq<int>; output, xofTrace := V.Xof(rate,input,length);
     assert fresh(output) && output.Length == length as int;
     assert output[..] == S.Xof(rate as int,bytes,length as int);
     assert input[..] == bytes;
@@ -116,7 +116,7 @@ module NativeShakeOwnership {
     ghost var identity := Identity(s);
     assert FactoryOwned(s) && fresh(Footprint(s));
     assert (input as object) !in Footprint(s) && (output as object) !in Footprint(s);
-    var status := s.Update(input,0,input.Length as T.I);
+    var status, updateTrace := s.Update(input,0,input.Length as T.I);
     assert status == 0;
     assert input[..] == inputBytes;
     assert Identity(s) == identity;
@@ -127,13 +127,13 @@ module NativeShakeOwnership {
     ghost var model := s.Model();
     assert (output as object) != (s.sources as object);
     assert (output as object) != (s.offsets as object);
-    s.Read(output);
+    var _ := s.Read(output);
     assert Identity(s) == identity;
     assert input[..] == inputBytes;
     assert S.ReadResult(s.Model(),output[..]) == S.Read(model,output.Length);
     assert output[..] == S.Xof(rate as int,inputBytes,output.Length as int);
     ghost var result := output[..];
-    s.Destroy();
+    var _ := s.Destroy();
     assert Identity(s) == identity;
     assert input[..] == inputBytes;
     assert output[..] == result;
@@ -155,7 +155,7 @@ module NativeShakeOwnership {
     ghost var identity := Identity(s);
     assert FactoryOwned(s) && fresh(Footprint(s));
     assert (buffer as object) !in Footprint(s);
-    var status := s.Update(buffer,0,buffer.Length as T.I);
+    var status, updateTrace := s.Update(buffer,0,buffer.Length as T.I);
     assert status == 0;
     assert buffer[..] == inputBytes;
     assert Identity(s) == identity;
@@ -166,12 +166,12 @@ module NativeShakeOwnership {
     ghost var model := s.Model();
     assert (buffer as object) != (s.sources as object);
     assert (buffer as object) != (s.offsets as object);
-    s.Read(buffer);
+    var _ := s.Read(buffer);
     assert Identity(s) == identity;
     assert S.ReadResult(s.Model(),buffer[..]) == S.Read(model,buffer.Length);
     assert buffer[..] == S.Xof(rate as int,inputBytes,buffer.Length as int);
     ghost var result := buffer[..];
-    s.Destroy();
+    var _ := s.Destroy();
     assert Identity(s) == identity;
     assert buffer[..] == result;
   }
@@ -193,7 +193,7 @@ module NativeShakeOwnership {
     ghost var identity := Identity(s);
     assert FactoryOwned(s) && fresh(Footprint(s));
     assert (input as object) !in Footprint(s) && (output as object) !in Footprint(s);
-    var status := s.Update(input,offset,length);
+    var status, updateTrace := s.Update(input,offset,length);
     assert status == (if offset < 0 || offset as int > input.Length ||
                        length < 0 || length as int > input.Length-offset as int then 2 else 0);
     assert input[..] == inputBytes;
@@ -219,35 +219,35 @@ module NativeShakeOwnership {
     assert FactoryOwned(s) && fresh(Footprint(s));
     assert (input as object) !in Footprint(s) && (output as object) !in Footprint(s);
 
-    s.Permute();
+    var _ := s.Permute();
     assert Identity(s) == identity;
 
-    var status := s.Update(input,0,input.Length as T.I);
+    var status, updateTrace := s.Update(input,0,input.Length as T.I);
     assert status == 0;
     assert Identity(s) == identity;
     assert input[..] == inputBytes;
 
-    s.AbsorbOne(value);
+    var _ := s.AbsorbOne(value);
     assert Identity(s) == identity;
 
-    s.Start();
+    var _ := s.Start();
     assert Identity(s) == identity && s.squeezing;
 
     ghost var beforeNext := s.Model();
-    var byte := s.Next();
+    var byte, nextTrace := s.Next();
     assert S.ReadResult(s.Model(),[byte]) == S.Next(beforeNext);
     assert Identity(s) == identity && s.squeezing;
 
     ghost var model := s.Model();
     assert (output as object) != (s.sources as object);
     assert (output as object) != (s.offsets as object);
-    s.Read(output);
+    var _ := s.Read(output);
     assert Identity(s) == identity;
     assert S.ReadResult(s.Model(),output[..]) == S.Read(model,output.Length);
     assert input[..] == inputBytes;
 
     ghost var result := output[..];
-    s.Destroy();
+    var _ := s.Destroy();
     assert Identity(s) == identity;
     assert output[..] == result;
     assert input[..] == inputBytes;
@@ -255,7 +255,7 @@ module NativeShakeOwnership {
     // XorByte is a public method too. It is called after Destroy so its weaker
     // precondition (lane length and byte index) is satisfied; it still preserves
     // the footprint even though this harness makes no further functional claim.
-    s.XorByte(at,value);
+    var _ := s.XorByte(at,value);
     assert Identity(s) == identity;
   }
 }

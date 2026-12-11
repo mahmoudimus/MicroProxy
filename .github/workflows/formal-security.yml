@@ -33,7 +33,8 @@ jobs:
       # keccak-006 seals the released 0.10.0 tree. The reviewed pre-release delta below restores
       # its declared paths to their 0.10.0 bytes in a detached worktree; every other byte stays as
       # committed, so undeclared drift still fails the unchanged keccak-006 gate. The delta's new bytes
-      # are proved by dafny-hkdf-source-traces and the ci.yml test job. The next release epoch absorbs it.
+      # are proved by the jobs pre-release.json names (dafny-hkdf-source-traces, dafny-shake-source-traces and
+      # the ci.yml test job). The next release epoch absorbs it.
       - name: Materialize the declared keccak-006 pre-release delta view
         id: predelta
         run: |
@@ -41,8 +42,8 @@ jobs:
             --sha256 428d1e2af748a9ff00dd5e65dba9067222106d8b556682655b8ee3ec0c2d8ae8 \
             formal/source/epochs/keccak-006-predelta/delta.py materialize \
             --repository "$GITHUB_WORKSPACE" \
-            --delta formal/source/epochs/keccak-006-predelta/hkdf-array.json \
-            --expected-delta-sha256 d28237e43ffb355c13362dc016910b7332eb4119aa317012e9a5acae046f01ac \
+            --delta formal/source/epochs/keccak-006-predelta/pre-release.json \
+            --expected-delta-sha256 f0a92d114434927cef2008ad1208e0e8f7edf2e8ca538eba379d3295a26a99d6 \
             --output "$RUNNER_TEMP/keccak-view"
           echo "view=$RUNNER_TEMP/keccak-view" >> "$GITHUB_OUTPUT"
           python -I -B -m unittest discover -s formal/source/epochs/keccak-006-predelta -p 'test_*.py' -v
@@ -316,6 +317,36 @@ jobs:
             !${{ runner.temp }}/hkdf-current-full/build-authority/**
             !${{ runner.temp }}/hkdf-current-full/checker/**
             !${{ runner.temp }}/hkdf-current-full/child/**
+          if-no-files-found: ignore
+
+  dafny-shake-source-traces:
+    # Current-source scope: proves the instrumented NativeShake traces, the two-run harness and every
+    # changed caller on this checkout, requires the delivered verifiedcrypto Java to be byte-identical to
+    # a fresh translation, and runs the secrecy and coverage controls. Coverage-only and proof receipts
+    # report qualification: false.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v6.0.0
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-dotnet@v6.1.0
+        with:
+          dotnet-version: '10.0.400'
+      - name: Install Dafny's Linux globalization dependency
+        run: sudo apt-get update && sudo apt-get install --yes libicu74
+      - name: Install the pinned Dafny
+        run: python -I -B "$GITHUB_WORKSPACE/scripts/ci/workflow.py" install-dafny --cache "$HOME/.cache/microproxy-formal" --github-env SHAKE_DAFNY
+      - name: Verify traces, harness and callers; check generated Java identity; run secrecy controls
+        run: python -I -B formal/source/shake/replay.py --dafny "$SHAKE_DAFNY" --z3 "$(dirname "$SHAKE_DAFNY")/z3/bin/z3-4.12.1" --cores 4 --output "$RUNNER_TEMP/shake-source-traces"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: dafny-shake-source-traces
+          path: ${{ runner.temp }}/shake-source-traces/
           if-no-files-found: ignore
 
   dafny-polynomial-source-traces:
