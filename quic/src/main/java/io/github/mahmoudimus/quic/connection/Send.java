@@ -25,6 +25,8 @@ final class Send {
     long dataBlockedLimit = -1;
     /** The error code of a STOP_SENDING received, or -1. */
     long stopReason = -1;
+    /** Whether the stream was reset automatically in response to STOP_SENDING (RFC 9000 section 3.5). */
+    boolean stoppedReset;
     /**
      * The Reliable Size of the application's reset (draft-ietf-quic-reliable-stream-reset-11): the
      * prefix still delivered, 0 for RESET_STREAM, -1 before any reset. It only decreases.
@@ -78,11 +80,11 @@ final class Send {
      * @return {bytes, whole chunks consumed}
      */
     long[] write(Source source, long limit) throws StreamException {
-        if (!isWritable()) {
-            throw new StreamException(StreamException.Kind.CLOSED_STREAM);
-        }
         if (stopReason >= 0) {
             throw new StreamException(StreamException.Kind.STOPPED, stopReason);
+        }
+        if (!isWritable()) {
+            throw new StreamException(StreamException.Kind.CLOSED_STREAM);
         }
         long budget = maxData - pending.offset();
         if (budget == 0) {

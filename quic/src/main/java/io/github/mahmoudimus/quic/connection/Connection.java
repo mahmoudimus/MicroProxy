@@ -1480,7 +1480,7 @@ public final class Connection {
                 case Frame.DataBlocked d -> {}
                 case Frame.StreamDataBlocked d -> streams.receivedStreamDataBlocked(d);
                 case Frame.StreamsBlocked b -> streams.receivedStreamsBlocked(b);
-                case Frame.StopSending s -> streams.receivedStopSending(s);
+                case Frame.StopSending s -> streams.receivedStopSending(s, pending);
                 case Frame.RetireConnectionId r -> {
                     LocalCidState.Retirement retirement = localCids.onRetireConnectionId(r.sequence(),
                             header.destinationId(), peerParams.activeConnectionIdLimit());
@@ -2021,6 +2021,10 @@ public final class Connection {
     }
 
     private void handleRetry(long now, ProtectedPacket p) {
+        if (p.version() != version) {
+            otherVersionDrops++;
+            return; // RFC 9000 section 17.2.5.2, RFC 9369 section 4.1: discard Retry of another version
+        }
         if (side.isServer() || state != State.HANDSHAKE || retryReceived || totalAuthedPackets > 0) {
             return;
         }
@@ -2057,7 +2061,7 @@ public final class Connection {
     }
 
     private void handleVersionNegotiation(long now, PacketHeader.VersionNegotiation vn) {
-        if (side.isServer() || state != State.HANDSHAKE || totalAuthedPackets > 0) {
+        if (side.isServer() || state != State.HANDSHAKE || retryReceived || totalAuthedPackets > 0) {
             return;
         }
         if (vnTriggeredAttempt) {
@@ -2336,7 +2340,18 @@ public final class Connection {
                 case KEEP_ALIVE -> ping();
                 case LOSS_DETECTION -> {
                     long lostBefore = recovery.lostPackets();
+                    int handshakeProbesBefore = recovery.space(SpaceId.HANDSHAKE).lossProbes();
                     recovery.onLossDetectionTimeout(now, listener);
+                    if (side.isClient() && !handshakeConfirmed && state == State.ESTABLISHED
+                            && recovery.space(SpaceId.DATA).keys() != null
+                            && recovery.space(SpaceId.HANDSHAKE).lossProbes() > handshakeProbesBefore) {
+                        // RFC 9002 section 6.2.4: the server may have already discarded Handshake
+                        // keys (RFC 9001 section 4.9.2); also send a non-probing 1-RTT probe so a
+                        // NAT port rebinding before HANDSHAKE_DONE does not deadlock on Handshake PTOs
+                        PacketSpace data = recovery.space(SpaceId.DATA);
+                        data.lossProbes = (int) Math.min((long) data.lossProbes + 1, Integer.MAX_VALUE);
+                        data.setPingPending(true);
+                    }
                     if (config.qlog != null && recovery.lostPackets() != lostBefore) {
                         qlog(now, "recovery:packet_lost", "{\"count\":" + (recovery.lostPackets() - lostBefore) + "}");
                     }
@@ -2698,8 +2713,9 @@ public final class Connection {
                 continue;
             }
             if (open != null) {
-                if (limit - (currentFrames.position() + PacketKey.TAG_LENGTH) < MIN_PACKET_SPACE) {
-                    break; // no room to coalesce another packet
+                if ((id == SpaceId.DATA && open.space == SpaceId.HANDSHAKE && !handshakeConfirmed && probe)
+                        || limit - (currentFrames.position() + PacketKey.TAG_LENGTH) < MIN_PACKET_SPACE) {
+                    break; // no room to coalesce another packet, or send unconfirmed 1-RTT PTO probe separately
                 }
                 used = finish(now, builder, open, 0);
                 lastNumber = open.number;
@@ -2733,6 +2749,9 @@ public final class Connection {
             }
             if (open.pathFrames) {
                 padDatagram = true; // RFC 9000 section 8.2.1, within the anti-amplification limit
+            }
+            if (id == SpaceId.DATA && side.isClient() && !handshakeConfirmed && probe) {
+                padDatagram = true; // give a server that migrated to a rebound port anti-amplification budget
             }
             if (id == SpaceId.DATA) {
                 break; // a short header packet ends the datagram
@@ -3802,6 +3821,11 @@ public final class Connection {
     /** Retires the local IDs below {@code v} and issues replacements, as a test hook. */
     void rotateLocalCid(long v, long now) {
         issueCids(now, localCids.assignRetireSeq(v));
+    }
+
+    /** Seeds the authentication failure counter, as a test hook for the AEAD integrity limit. */
+    void setAuthenticationFailuresForTest(long count) {
+        authenticationFailures = count;
     }
 
     LocalCidState localCidState() {

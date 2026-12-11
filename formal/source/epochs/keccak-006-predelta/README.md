@@ -39,9 +39,9 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `formal/crypto/NativeCodec.dfy` | `b25e91ee…` | `0a013302…` | NativeCodec ghost source traces |
 | `formal/crypto/native_codec_domain.dfy` | `64ed991f…` | `17dc6c88…` | binds NativeCodec's ghost trace results |
 | `quic/.../quic/QuicConnection.java` | `4c4bf8a9…` | `9f49c8cc…` | server validates the path from its preferred address (stats Javadoc) |
-| `quic/.../quic/connection/Connection.java` | `4e25d6b8…` | `96ea5948…` | server validates the path from its preferred address |
+| `quic/.../quic/connection/Connection.java` | `4e25d6b8…` | `8c0ddfbf…` | server validates the path from its preferred address |
 | `quic/src/test/.../MigrationLoopbackTest.java` | `a3403530…` | `92b39a7a…` | server validates the path from its preferred address |
-| `quic/src/test/.../connection/MigrationTest.java` | `f3ba6f26…` | `711d13bf…` | server validates the path from its preferred address |
+| `quic/src/test/.../connection/MigrationTest.java` | `f3ba6f26…` | `319c0ebf…` | server validates the path from its preferred address; close #116 MUST gaps and Handshake-PTO rebind deadlock |
 | `quic/src/test/.../connection/Pair.java` | `530179f1…` | `33077fe9…` | server validates the path from its preferred address (bytes and datagrams per endpoint address) |
 | `quic/.../quic/connection/RemoteCidQueue.java` | `61fe0df2…` | `35aea7ee…` | server validates the path from its preferred address (unused IDs, for spent probe IDs) |
 | `formal/crypto/NativeSampling.dfy` | `c6c9eebf…` | `5b317ae3…` | NativeSampling ghost source traces (declared releases) |
@@ -51,12 +51,12 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `formal/crypto/native_codec_checks.py` | `ad980f9c…` | `e0fe957e…` | Feed control anchors follow the trace packets and signature; 600 s hang guard |
 | `formal/crypto/native_kem_domain.dfy` | `30bda846…` | `8fba0e1b…` | binds NativeMlKem's ghost trace results |
 | `quic/.../quic/QuicStream.java` | `69a570d3…` | `85a97060…` | stream send priorities (#116 F4); reliable stream reset delivery (#116 F6); reset review fix (#116 F6) |
-| `quic/.../connection/Connection.java` | `4e25d6b8…` | `96ea5948…` | stream send priorities (#116 F4); RESET_STREAM_AT (#116 F5); compatible version negotiation (#116 F1); reliable stream reset delivery (#116 F6); server compatible version negotiation (#116 F2); tickets and tokens per QUIC version (#116 F2 review) |
+| `quic/.../connection/Connection.java` | `4e25d6b8…` | `8c0ddfbf…` | stream send priorities (#116 F4); RESET_STREAM_AT (#116 F5); compatible version negotiation (#116 F1); reliable stream reset delivery (#116 F6); server compatible version negotiation (#116 F2); tickets and tokens per QUIC version (#116 F2 review); close #116 MUST gaps and Handshake-PTO rebind deadlock |
 | `quic/.../connection/PendingStreamsQueue.java` | `007e7307…` | `60fdc03b…` | stream send priorities (#116 F4) |
-| `quic/.../connection/StreamsState.java` | `590546f6…` | `1221874f…` | stream send priorities (#116 F4); RESET_STREAM_AT (#116 F5); reliable stream reset delivery (#116 F6) |
+| `quic/.../connection/StreamsState.java` | `590546f6…` | `e0890637…` | stream send priorities (#116 F4); RESET_STREAM_AT (#116 F5); reliable stream reset delivery (#116 F6); close #116 MUST gaps and Handshake-PTO rebind deadlock |
 | `quic/src/test/.../StreamPriorityLoopbackTest.java` | absent | `7b58c2b2…` | stream send priorities (#116 F4) |
 | `quic/src/test/.../StreamPriorityTest.java` | absent | `230d0c25…` | stream send priorities (#116 F4) |
-| `quic/src/test/.../StreamsStateTest.java` | `3a4fc7ba…` | `47cf7edd…` | stream send priorities (#116 F4) |
+| `quic/src/test/.../StreamsStateTest.java` | `3a4fc7ba…` | `a9706bca…` | stream send priorities (#116 F4); close #116 MUST gaps and Handshake-PTO rebind deadlock |
 | `quic/.../connection/Recv.java` | `93aaebca…` | `4b1c288d…` | RESET_STREAM_AT (#116 F5); reliable stream reset delivery (#116 F6) |
 | `quic/.../connection/TransportConfig.java` | `55d2aaa2…` | `45aeb252…` | RESET_STREAM_AT (#116 F5); reliable stream reset delivery (#116 F6) |
 | `quic/.../frame/Frame.java` | `3c05d2e3…` | `e492c1c2…` | RESET_STREAM_AT (#116 F5) |
@@ -74,19 +74,19 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `quic/.../connection/Endpoint.java` | `15012012…` | `1b184acc…` | compatible version negotiation (#116 F1); server compatible version negotiation (#116 F2); tickets and tokens per QUIC version (#116 F2 review) |
 | `quic/src/test/.../AioquicInteropTest.java` | `73bae20d…` | `f25e7a94…` | compatible version negotiation (#116 F1); server compatible version negotiation (#116 F2) |
 | `quic/src/test/.../VersionNegotiationRestartLoopbackTest.java` | absent | `8fefe516…` | compatible version negotiation (#116 F1) |
-| `quic/src/test/.../CompatibleVersionNegotiationTest.java` | absent | `2d613cdf…` | compatible version negotiation (#116 F1) |
+| `quic/src/test/.../CompatibleVersionNegotiationTest.java` | absent | `46755e13…` | compatible version negotiation (#116 F1); close #116 MUST gaps and Handshake-PTO rebind deadlock |
 | `quic/src/test/resources/interop/echo_server.py` | `03471def…` | `d3cfcb6f…` | compatible version negotiation (#116 F1) |
 | `quic/.../connection/SessionCache.java` | `621e31e1…` | `56230e38…` | compatible version negotiation (#116 F1) |
 | `quic/.../connection/Chunks.java` | `ec805e35…` | `f0b92ca8…` | reliable stream reset delivery (#116 F6) |
 | `quic/.../connection/Recovery.java` | `ac28058f…` | `542964e1…` | reliable stream reset delivery (#116 F6) |
 | `quic/.../connection/RecvState.java` | `a75e89e0…` | `40b94f69…` | reliable stream reset delivery (#116 F6) |
 | `quic/.../connection/Retransmits.java` | `089c2505…` | `a717525a…` | reliable stream reset delivery (#116 F6) |
-| `quic/.../connection/Send.java` | `19b766cc…` | `e979c320…` | reliable stream reset delivery (#116 F6) |
+| `quic/.../connection/Send.java` | `19b766cc…` | `1f390af3…` | reliable stream reset delivery (#116 F6); close #116 MUST gaps and Handshake-PTO rebind deadlock |
 | `quic/.../connection/SendBuffer.java` | `2eacb1bb…` | `1c907488…` | reliable stream reset delivery (#116 F6) |
 | `quic/.../connection/SendState.java` | `adf05284…` | `683e1fc1…` | reliable stream reset delivery (#116 F6) |
 | `quic/src/test/.../PartialResetLoopbackTest.java` | absent | `c3458909…` | reliable stream reset delivery (#116 F6); reset review fix (#116 F6) |
 | `quic/src/test/.../Pair.java` | `530179f1…` | `33077fe9…` | reliable stream reset delivery (#116 F6) |
-| `quic/src/test/.../PartialResetTest.java` | absent | `5c8fa336…` | reliable stream reset delivery (#116 F6) |
+| `quic/src/test/.../PartialResetTest.java` | absent | `1925c54e…` | reliable stream reset delivery (#116 F6); close #116 MUST gaps and Handshake-PTO rebind deadlock |
 | `quic/.../connection/EndpointConfig.java` | `aa356cd3…` | `47744705…` | server compatible version negotiation (#116 F2); tickets and tokens per QUIC version (#116 F2 review) |
 | `quic/.../connection/ServerConfig.java` | `1b5b3af4…` | `d22bddda…` | server compatible version negotiation (#116 F2); tickets and tokens per QUIC version (#116 F2 review) |
 | `quic/.../quic/tls/ServerHandshake.java` | `1b9a82fd…` | `4de40abc…` | server compatible version negotiation (#116 F2); tickets and tokens per QUIC version (#116 F2 review) |
@@ -99,6 +99,8 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `quic/.../quic/token/TokenPayload.java` | `412a218b…` | `295a5fba…` | tickets and tokens per QUIC version (#116 F2 review) |
 | `quic/.../quic/token/TokenValidator.java` | `440018cb…` | `27ecfa70…` | tickets and tokens per QUIC version (#116 F2 review) |
 | `quic/src/test/.../TokenTest.java` | `24385c79…` | `e7c6f3cb…` | tickets and tokens per QUIC version (#116 F2 review) |
+| `quic/src/test/.../ConnectionTest.java` | `cc6f4632…` | `bb6c3c57…` | close #116 MUST gaps and Handshake-PTO rebind deadlock |
+| `quic/src/test/.../StreamLifecycleTest.java` | `2d422efc…` | `633ab780…` | close #116 MUST gaps and Handshake-PTO rebind deadlock |
 
 The NativeShake traces are ghost-only: `dafny-shake-source-traces` requires a fresh translation to
 equal the committed `verifiedcrypto` Java byte for byte, so no delivered class changes.

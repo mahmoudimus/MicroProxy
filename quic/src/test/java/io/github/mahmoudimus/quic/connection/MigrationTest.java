@@ -1057,4 +1057,132 @@ class MigrationTest {
         assertThrows(IllegalStateException.class, () -> server.probePath(pair.time, Pair.address(4435)),
                 "a server does not migrate");
     }
+
+    /**
+     * Reproduces the {@code cli_quicgo rebind-port} Handshake-PTO deadlock (RFC 9002 section
+     * 6.2.4): the client sends Handshake Finished and a 1-RTT request, the server confirms,
+     * discards Handshake keys (RFC 9001 section 4.9.2), and sends {@code HANDSHAKE_DONE} and the
+     * 1-RTT response; a NAT rebinds the client's port before those reach it, dropping {@code
+     * HANDSHAKE_DONE} and any Handshake ACK. The client's Handshake PTO must also emit a
+     * non-probing 1-RTT probe so the server migrates to the new port and resends {@code
+     * HANDSHAKE_DONE} and the response instead of deadlocking until idle timeout.
+     */
+    @Test
+    void clientRebindPortBeforeHandshakeConfirmedRecoversFromHandshakePtoDeadlock() throws Exception {
+        Pair pair = pair();
+        Connection client = pair.beginConnect(Pair.clientConfig());
+        // Client Initial -> Server Initial + Handshake -> Client finishes TLS (1-RTT keys ready,
+        // Handshake Finished queued, HANDSHAKE_DONE not yet received).
+        pair.driveClient();
+        pair.time += pair.latency;
+        pair.driveServer();
+        pair.time += pair.latency;
+        pair.client.drive(pair.time);
+        assertTrue(client.isEstablished(), "client completed TLS handshake");
+        assertFalse(client.isHandshakeConfirmed(), "client has not received HANDSHAKE_DONE");
+        assertNotNull(client.recovery().space(SpaceId.HANDSHAKE).keys(), "client still holds Handshake keys");
+
+        // Client sends a 1-RTT request before handshake confirmation (advance past pacing if needed).
+        StreamId req = client.openStream(Dir.BI);
+        byte[] request = "GET /file".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        assertEquals(request.length, client.write(req, ByteBuffer.wrap(request)));
+        client.finish(req);
+        pair.driveClient();
+        while (client.streamsState().canSendStreamData()) {
+            long t = client.pollTimeout();
+            if (t != NanoClock.NONE && t > pair.time) {
+                pair.time = t;
+            }
+            pair.driveClient();
+        }
+
+        // Server receives Handshake Finished + 1-RTT GET, confirms, discards Handshake keys, and
+        // responds with HANDSHAKE_DONE + 1-RTT response data to the client's original port.
+        pair.time += pair.latency;
+        pair.server.drive(pair.time);
+        Connection server = pair.serverConnection();
+        assertTrue(server.isHandshakeConfirmed(), "server confirmed handshake");
+        assertNull(server.recovery().space(SpaceId.HANDSHAKE).keys(), "server discarded Handshake keys");
+        assertEquals(req, server.acceptStream(Dir.BI));
+        ByteBuffer reqBuf = ByteBuffer.allocate(64);
+        assertEquals(request.length, server.read(req, reqBuf));
+        assertEquals(-1, server.read(req, reqBuf));
+
+        byte[] response = data(32 * 1024);
+        ByteBuffer respSrc = ByteBuffer.wrap(response);
+        while (respSrc.hasRemaining()) {
+            try {
+                server.write(req, respSrc);
+            } catch (StreamException e) {
+                assertEquals(StreamException.Kind.BLOCKED, e.kind());
+                break;
+            }
+        }
+        boolean serverFinished = !respSrc.hasRemaining();
+        if (serverFinished) {
+            server.finish(req);
+        }
+        pair.server.drive(pair.time);
+
+        // NAT rebinds client's port before HANDSHAKE_DONE, Handshake ACK, and response arrive:
+        // everything addressed to the old port is dropped.
+        InetSocketAddress oldAddr = pair.client.address;
+        InetSocketAddress newAddr = Pair.address(oldAddr.getPort() + 1);
+        pair.client.rebind(newAddr);
+        pair.driveServer();
+        assertTrue(pair.misaddressed > 0, "server's HANDSHAKE_DONE and response to old port were dropped");
+        assertFalse(client.isHandshakeConfirmed(), "client still awaits HANDSHAKE_DONE");
+        assertNotNull(client.recovery().space(SpaceId.HANDSHAKE).keys(), "client still holds Handshake keys");
+
+        // Drive until client receives the full response and confirms handshake (or stalls/closes).
+        ByteArrayOutputStream got = new ByteArrayOutputStream();
+        ByteBuffer readBuf = ByteBuffer.allocate(64 * 1024);
+        boolean eof = false;
+        for (int i = 0; i < 100_000 && !eof && !client.isClosed() && !server.isClosed(); i++) {
+            while (respSrc.hasRemaining()) {
+                try {
+                    server.write(req, respSrc);
+                } catch (StreamException e) {
+                    assertEquals(StreamException.Kind.BLOCKED, e.kind());
+                    break;
+                }
+            }
+            if (!respSrc.hasRemaining() && !serverFinished) {
+                server.finish(req);
+                serverFinished = true;
+            }
+            while (!eof) {
+                readBuf.clear();
+                int n;
+                try {
+                    n = client.read(req, readBuf);
+                } catch (StreamException e) {
+                    assertEquals(StreamException.Kind.BLOCKED, e.kind());
+                    break;
+                }
+                if (n < 0) {
+                    eof = true;
+                    break;
+                }
+                got.write(readBuf.array(), 0, n);
+            }
+            if (eof) {
+                break;
+            }
+            if (!pair.step()) {
+                break;
+            }
+        }
+
+        assertFalse(client.isClosed(), "client must not time out in Handshake-PTO deadlock: " + client.closeReason());
+        assertFalse(server.isClosed(), "server must not time out: " + server.closeReason());
+        assertTrue(client.recovery().probeTimeouts() >= 1, "recovered via Handshake PTO emitting a 1-RTT probe");
+        assertTrue(eof, "client must receive full response after NAT port rebind");
+        assertArrayEquals(response, got.toByteArray());
+        assertTrue(client.isHandshakeConfirmed(), "client received HANDSHAKE_DONE on new port");
+        assertNull(client.recovery().space(SpaceId.HANDSHAKE).keys(), "client discarded Handshake keys");
+        assertEquals(newAddr, server.remoteAddress(), "server migrated to client's rebound port");
+        pair.driveUntil(() -> server.path().isValidated());
+        assertTrue(server.path().isValidated());
+    }
 }

@@ -14,6 +14,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -46,6 +47,8 @@ public final class StreamsState {
 
     /** The largest stream count MAX_STREAMS may carry, 2<sup>60</sup>. */
     public static final long MAX_STREAM_COUNT = 1L << 60;
+    /** Maximum stopped-stream error codes remembered after automatic RESET_STREAM acknowledgement. */
+    private static final int MAX_REMEMBERED_STOPPED = 1024;
 
     /**
      * What {@link #writeChunks} took.
@@ -119,6 +122,17 @@ public final class StreamsState {
      * (draft-ietf-quic-reliable-stream-reset-11 section 3).
      */
     private boolean peerResetStreamAt;
+    /**
+     * Error codes of streams whose send side was reset and released in response to STOP_SENDING
+     * (RFC 9000 section 3.5), kept bounded so later application writes, finishes and {@link
+     * #stopped} still report {@code STOPPED} once RESET_STREAM is acknowledged.
+     */
+    private final Map<StreamId, Long> stopped = new LinkedHashMap<>(16, 0.75f, false) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<StreamId, Long> eldest) {
+            return size() > MAX_REMEMBERED_STOPPED;
+        }
+    };
 
     /**
      * The stream state of a new connection.
@@ -194,6 +208,7 @@ public final class StreamsState {
         bufferedData = 0;
         connectionBlocked.clear();
         dataBlockedLimit = -1;
+        stopped.clear();
     }
 
     /**
@@ -284,10 +299,11 @@ public final class StreamsState {
             return null;
         }
         long x = nextReportedRemote[d]++;
-        if (dir == Dir.BI) {
+        StreamId id = StreamId.of(side.opposite(), dir, x);
+        if (dir == Dir.BI && send.containsKey(id)) {
             sendStreams++;
         }
-        return StreamId.of(side.opposite(), dir, x);
+        return id;
     }
 
     /**
@@ -348,7 +364,10 @@ public final class StreamsState {
             throw new StreamException(StreamException.Kind.BLOCKED);
         }
         long limit = writeLimit();
-        Send stream = sendFor(id);
+        Send stream = sendForWriteOrFinish(id);
+        if (stream.stopReason >= 0) {
+            throw new StreamException(StreamException.Kind.STOPPED, stream.stopReason);
+        }
         if (limit == 0) {
             if (!stream.connectionBlocked) {
                 stream.connectionBlocked = true;
@@ -389,6 +408,10 @@ public final class StreamsState {
      */
     public long stopped(StreamId id) throws StreamException {
         if (!send.containsKey(id)) {
+            Long code = stopped.get(id);
+            if (code != null) {
+                return code;
+            }
             throw new StreamException(StreamException.Kind.CLOSED_STREAM);
         }
         Send s = send.get(id);
@@ -404,7 +427,7 @@ public final class StreamsState {
      *     finished or reset
      */
     public void finish(StreamId id) throws StreamException {
-        Send stream = sendFor(id);
+        Send stream = sendForWriteOrFinish(id);
         boolean wasPending = stream.isPending();
         stream.finish();
         if (!wasPending) {
@@ -475,6 +498,11 @@ public final class StreamsState {
         if (stream.isReset() && reliable == stream.reliableSize) {
             return true; // the same reset again
         }
+        resetSend(id, stream, errorCode, reliable, retransmits);
+        return reliable > 0;
+    }
+
+    private void resetSend(StreamId id, Send stream, long errorCode, long reliable, Retransmits retransmits) {
         // Release the send window held by data that will not be sent; the peer issues new
         // connection credit from the final size in the frame
         long buffered = stream.pending.buffered();
@@ -487,7 +515,6 @@ public final class StreamsState {
         if (!queued) {
             retransmits.resetStream.add(new Retransmits.PendingReset(id, errorCode));
         }
-        return reliable > 0;
     }
 
     /**
@@ -770,13 +797,16 @@ public final class StreamsState {
     }
 
     /**
-     * Processes a STOP_SENDING frame.
+     * Processes a STOP_SENDING frame (RFC 9000 section 3.5). When the stream's sending side is in
+     * {@link SendState#READY} or {@link SendState#SEND}, it transitions to {@link
+     * SendState#RESET_SENT} and queues a RESET_STREAM frame with the peer's error code.
      *
      * @param frame the frame
+     * @param retransmits where to queue RESET_STREAM
      * @throws QuicException {@code STREAM_STATE_ERROR} for a receive-only or unopened stream, {@code
      *     STREAM_LIMIT_ERROR} beyond the stream limit
      */
-    public void receivedStopSending(Frame.StopSending frame) throws QuicException {
+    public void receivedStopSending(Frame.StopSending frame, Retransmits retransmits) throws QuicException {
         StreamId id = new StreamId(frame.streamId());
         if (id.initiator() != side) {
             if (id.dir() == Dir.UNI) {
@@ -795,6 +825,10 @@ public final class StreamsState {
         Send stream = sendSlot(id);
         if (stream.tryStop(frame.errorCode())) {
             events.addLast(new StreamEvent.Stopped(id, frame.errorCode()));
+        }
+        if (stream.state == SendState.READY || stream.state == SendState.SEND) {
+            stream.stoppedReset = true;
+            resetSend(id, stream, frame.errorCode(), 0, retransmits);
         }
     }
 
@@ -918,6 +952,9 @@ public final class StreamsState {
         if (s.resetFrameAcked && s.pending.isFullyAcked()) {
             s.state = s.retainsPrefix() ? SendState.DATA_RECVD : SendState.RESET_RECVD;
             send.remove(id);
+            if (s.stoppedReset && s.stopReason >= 0) {
+                stopped.put(id, s.stopReason);
+            }
             streamFreed(id, true);
         }
     }
@@ -1352,6 +1389,18 @@ public final class StreamsState {
         return sendSlot(id);
     }
 
+    /** The send half for writes and finishes: reports STOPPED if released after STOP_SENDING. */
+    private Send sendForWriteOrFinish(StreamId id) throws StreamException {
+        if (!send.containsKey(id)) {
+            Long code = stopped.get(id);
+            if (code != null) {
+                throw new StreamException(StreamException.Kind.STOPPED, code);
+            }
+            throw new StreamException(StreamException.Kind.CLOSED_STREAM);
+        }
+        return sendSlot(id);
+    }
+
     /** The send half of a tracked stream, created on first use. */
     private Send sendSlot(StreamId id) {
         Send s = send.get(id);
@@ -1448,7 +1497,8 @@ public final class StreamsState {
                 ensureRemoteStreams(id.dir());
             }
         }
-        if (sendHalf) {
+        if (sendHalf && (id.initiator() == side || id.dir() != Dir.BI
+                || id.index() < nextReportedRemote[Dir.BI.ordinal()])) {
             sendStreams--;
         }
     }

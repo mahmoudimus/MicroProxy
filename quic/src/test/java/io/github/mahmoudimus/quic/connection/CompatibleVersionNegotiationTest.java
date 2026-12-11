@@ -593,6 +593,148 @@ class CompatibleVersionNegotiationTest {
         assertTrue(client.isHandshakeConfirmed());
     }
 
+    @Test
+    void forgedVersion2RetryWithValidV2TagIsDiscardedByVersion1Client() {
+        // RFC 9000 section 17.2.5.2, RFC 9369 section 4.1: a Retry packet of another version must
+        // be silently discarded even when it carries a valid integrity tag for that other version.
+        for (ClientConfig config : new ClientConfig[] {Pair.clientConfig(), offering(QuicVersion.V2)}) {
+            Pair pair = new Pair();
+            FirstFlight first = recordFirstFlight(pair);
+            List<byte[]> clientTokens = new ArrayList<>();
+            Predicate<ByteBuffer> prevDrop = pair.dropFromClient;
+            pair.dropFromClient = d -> {
+                ProtectedPacket p = parse(d);
+                if (p != null && p.type() == PacketType.INITIAL) {
+                    clientTokens.add(p.token());
+                }
+                return prevDrop.test(d);
+            };
+            Connection client = pair.beginConnect(config);
+            pair.driveClient();
+            ConnectionId forgedScid = ConnectionId.of(new byte[] {9, 8, 7, 6, 5, 4, 3, 2});
+            byte[] forgedToken = new byte[] {1, 2, 3, 4, 5, 6};
+            deliverToClient(pair, retryToClient(QuicVersion.V2, first, forgedScid, forgedToken));
+
+            assertEquals(first.initialDcid, client.remoteCid(), "must not adopt forged v2 Retry SCID");
+            assertEquals(QuicVersion.V1, client.version(), "must not switch version on Retry");
+            assertEquals(1, client.otherVersionPacketsDropped(), "wrong-version Retry counted as dropped");
+            assertFalse(client.isClosed());
+
+            pair.drive();
+            assertTrue(client.isHandshakeConfirmed(), String.valueOf(client.closeReason()));
+            assertEquals(QuicVersion.V1, client.version());
+            assertNull(client.closeReason());
+            for (byte[] seenToken : clientTokens) {
+                assertFalse(java.util.Arrays.equals(forgedToken, seenToken), "must not adopt forged Retry token");
+            }
+        }
+
+        // Symmetric check: a v2 client discards a forged v1 Retry carrying a valid v1 integrity tag
+        Pair v2Pair = new Pair();
+        FirstFlight v2First = recordFirstFlight(v2Pair);
+        Connection v2Client = v2Pair.beginConnect(ClientConfig.builder(Pair.clientTls()).version(QuicVersion.V2).build());
+        v2Pair.driveClient();
+        ConnectionId forgedV1Scid = ConnectionId.of(new byte[] {8, 7, 6, 5, 4, 3, 2, 1});
+        deliverToClient(v2Pair, retryToClient(QuicVersion.V1, v2First, forgedV1Scid, new byte[] {7, 8, 9}));
+        assertEquals(v2First.initialDcid, v2Client.remoteCid(), "v2 client must not adopt forged v1 Retry SCID");
+        assertEquals(QuicVersion.V2, v2Client.version());
+        assertEquals(1, v2Client.otherVersionPacketsDropped());
+        v2Pair.drive();
+        assertTrue(v2Client.isHandshakeConfirmed(), String.valueOf(v2Client.closeReason()));
+        assertEquals(QuicVersion.V2, v2Client.version());
+    }
+
+    @Test
+    void secondRetryAndRetryAfterInitialAreDiscarded() {
+        // RFC 9000 section 17.2.5.2: a client discards a second Retry and any Retry after an Initial
+        ServerConfig retryServer = ServerConfig.builder(Pair.serverTls()).retry(true).build();
+        Pair pair = new Pair(EndpointConfig.defaults(), retryServer, EndpointConfig.defaults());
+        FirstFlight first = recordFirstFlight(pair);
+        Connection client = pair.beginConnect(Pair.clientConfig());
+        pair.driveClient();
+        pair.driveServer();
+        pair.client.drive(pair.time);
+        ConnectionId acceptedRetryCid = client.remoteCid();
+        assertFalse(acceptedRetryCid.equals(first.initialDcid));
+        // Second valid v1 Retry (signed against the current remoteCid) must be discarded
+        ConnectionId secondScid = ConnectionId.of(new byte[] {1, 3, 5, 7, 9, 11, 13, 15});
+        PacketHeader.Retry second = PacketHeader.Retry.create(QuicVersion.V1, first.clientCid, secondScid,
+                new byte[] {4, 5, 6}, acceptedRetryCid);
+        ByteBuffer buf = ByteBuffer.allocate(128);
+        second.encode(buf);
+        buf.flip();
+        deliverToClient(pair, buf);
+        assertEquals(acceptedRetryCid, client.remoteCid(), "second Retry must be discarded");
+        pair.drive();
+        assertTrue(client.isHandshakeConfirmed());
+
+        // Retry arriving after an authenticated Initial packet is discarded
+        Pair plainPair = new Pair();
+        FirstFlight plainFirst = recordFirstFlight(plainPair);
+        Connection plainClient = plainPair.beginConnect(Pair.clientConfig());
+        long[] serverDatagrams = {0};
+        plainPair.dropFromServer = d -> serverDatagrams[0]++ > 0;
+        plainPair.driveUntil(() -> plainClient.receivedPackets() > 0);
+        ConnectionId serverCid = plainClient.remoteCid();
+        deliverToClient(plainPair, retryToClient(QuicVersion.V1, plainFirst, secondScid, new byte[] {4, 5, 6}));
+        assertEquals(serverCid, plainClient.remoteCid(), "Retry after authenticated packet must be discarded");
+        plainPair.dropFromServer = d -> false;
+        plainPair.drive();
+        assertTrue(plainClient.isHandshakeConfirmed());
+    }
+
+    @Test
+    void versionNegotiationAfterValidRetryIsIgnored() {
+        // RFC 9000 section 6.2: a client MUST discard any Version Negotiation packet after it has
+        // received and processed any other packet, including a valid Retry before any authenticated
+        // Initial or Handshake packet arrives.
+        ServerConfig retryServer = ServerConfig.builder(Pair.serverTls()).retry(true).build();
+        Pair pair = new Pair(EndpointConfig.defaults(), retryServer, EndpointConfig.defaults());
+        FirstFlight first = recordFirstFlight(pair);
+        Connection client = pair.beginConnect(Pair.clientConfig());
+        pair.driveClient(); // client Initial -> server
+        pair.driveServer(); // server Retry -> client
+        pair.client.drive(pair.time); // client processes valid Retry, queues retried Initial
+        assertEquals(0, client.receivedPackets(), "no authenticated packet processed yet");
+        assertFalse(client.remoteCid().equals(first.initialDcid), "client adopted Retry SCID");
+
+        deliverToClient(pair, versionNegotiation(first, 0x0a1a2a3a, QuicVersion.V2));
+        assertFalse(client.isClosed(), "VN after valid Retry must be discarded: " + client.closeReason());
+        assertNull(client.closeReason());
+        assertEquals(List.of(), client.versionNegotiationVersions());
+
+        pair.drive();
+        assertTrue(client.isHandshakeConfirmed(), String.valueOf(client.closeReason()));
+        assertEquals(QuicVersion.V1, client.version());
+        assertNull(client.closeReason());
+    }
+
+    @Test
+    void versionNegotiationAfterProcessedInitialOrHandshakeIsIgnored() {
+        // RFC 9000 section 6.2: discard VN after any processed Initial or Handshake packet.
+        Pair pair = new Pair();
+        FirstFlight first = recordFirstFlight(pair);
+        Connection client = pair.beginConnect(Pair.clientConfig());
+        long[] serverDatagrams = {0};
+        pair.dropFromServer = d -> serverDatagrams[0]++ > 0;
+        pair.driveUntil(() -> client.receivedPackets() > 0);
+        assertTrue(client.isHandshaking());
+
+        deliverToClient(pair, versionNegotiation(first, 0x0a1a2a3a, QuicVersion.V2));
+        assertFalse(client.isClosed(), "VN after Initial/Handshake must be discarded");
+        assertNull(client.closeReason());
+        assertEquals(List.of(), client.versionNegotiationVersions());
+
+        pair.dropFromServer = d -> false;
+        pair.drive();
+        assertTrue(client.isHandshakeConfirmed());
+        // Still ignored once established
+        client.handleDatagram(pair.time, pair.server.address, 0,
+                versionNegotiation(first, 0x0a1a2a3a, QuicVersion.V2));
+        assertFalse(client.isClosed());
+        assertNull(client.closeReason());
+    }
+
     // ---------------------------------------------------------------------------------------
     // Helpers
 
@@ -781,6 +923,17 @@ class CompatibleVersionNegotiationTest {
         }
         return ByteBuffer.wrap(new UnsupportedVersionException(0x0a0a0a0a, first.initialDcid.toByteArray(),
                 first.clientCid.toByteArray()).versionNegotiation(wire));
+    }
+
+    /** A Retry packet in {@code version} with a valid integrity tag for that version. */
+    private static ByteBuffer retryToClient(QuicVersion version, FirstFlight first, ConnectionId serverCid,
+            byte[] token) {
+        assertNotNull(first.initialDcid, "the client's first Initial was seen");
+        PacketHeader.Retry retry = PacketHeader.Retry.create(version, first.clientCid, serverCid, token,
+                first.initialDcid);
+        ByteBuffer out = ByteBuffer.allocate(64 + token.length + 2 * ConnectionId.MAX_LENGTH);
+        retry.encode(out);
+        return out.flip();
     }
 
     /** Runs the clock on until a connection that cannot finish its handshake times out. */
