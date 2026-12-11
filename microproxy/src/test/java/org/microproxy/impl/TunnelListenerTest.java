@@ -82,12 +82,7 @@ class TunnelListenerTest {
     }
 
     private TunnelListener relay(RelayOptions.Builder options, HttpProxyServerBootstrap bootstrap) {
-        RelayOptions built = options.build();
-        DefaultHttpProxyServerBootstrap b = (DefaultHttpProxyServerBootstrap) bootstrap.withRelay(built);
-        // A relay does not start before it routes its user requests to the tunnels: its tunnel
-        // port is started here as the bootstrap will start it then.
-        b.tunnelServiceForTests = server -> new TunnelListener(server, built);
-        HttpProxyServer server = b.start();
+        HttpProxyServer server = bootstrap.withRelay(options.build()).start();
         servers.add(server);
         return (TunnelListener) ((DefaultHttpProxyServer) server).tunnel;
     }

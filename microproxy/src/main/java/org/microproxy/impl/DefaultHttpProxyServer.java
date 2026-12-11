@@ -536,7 +536,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             if (b.mitmManager != null || b.connectUdp) {
                 // As a reverse proxy, it refuses CONNECT and serves no CONNECT-UDP: nothing to intercept or relay.
                 LOG.log(Level.WARNING, "a relay (withRelay) serves its users as an origin: it refuses CONNECT, so"
-                        + " {0} is off", b.mitmManager != null && b.connectUdp ? "MITM and CONNECT-UDP are"
+                        + " {0} off", b.mitmManager != null && b.connectUdp ? "MITM and CONNECT-UDP are"
                         : b.mitmManager != null ? "MITM (withManInTheMiddle) is" : "CONNECT-UDP (withConnectUdp) is");
             }
         } else {
