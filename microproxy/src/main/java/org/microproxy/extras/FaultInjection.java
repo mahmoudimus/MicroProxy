@@ -19,6 +19,7 @@ import org.microproxy.SelectiveFilters;
 import org.microproxy.http.DefaultFullHttpResponse;
 import org.microproxy.http.FullHttpResponse;
 import org.microproxy.http.HttpHeaderNames;
+import org.microproxy.http.HttpMethod;
 import org.microproxy.http.HttpObject;
 import org.microproxy.http.HttpRequest;
 import org.microproxy.http.HttpResponse;
@@ -50,21 +51,25 @@ import org.microproxy.stats.StatsSource;
  *   <li>Requests for which {@link Builder#when when} is false are left alone.
  *   <li>The delay is drawn first, then the abort, each with its own percentage. A request can be
  *       both delayed and aborted: it is answered once the delay has passed, with both flags.
+ *   <li>A {@code CONNECT} is never aborted with a 2xx status, which would tell the client its
+ *       tunnel is open (RFC 9110 section 9.3.6); it can still be delayed, or aborted with another
+ *       status.
  *   <li>A request that drew a fault while {@link Builder#maxActiveFaults maxActiveFaults} faults
  *       are already active gets none, and counts in {@code faults_overflow}.
  *   <li>A delay sleeps the exchange's virtual thread: only that exchange (that HTTP/2 or HTTP/3
  *       stream, or that HTTP/1 connection) waits.
  * </ol>
  *
- * <p>With {@link Builder#headerControl(boolean) headerControl(true)} the client chooses the
- * faults with Envoy's request headers: {@value #DELAY_REQUEST} (milliseconds) and {@value
- * #ABORT_REQUEST} (a status from 200 to 599) give a fault for the request, and {@value
- * #DELAY_REQUEST_PERCENTAGE} and {@value #ABORT_REQUEST_PERCENTAGE} (an integer from 0 to 100)
- * its percentage. A header's percentage is capped by the configured one, which is 100 for a fault
- * that is not configured; a request without the headers gets the configured faults. Header
- * control is off by default: with it, any client can make the proxy hold its requests, so turn it
- * on only for trusted clients (with {@code when}, for instance) and bound it with {@code
- * maxActiveFaults}. The headers are forwarded as they came.
+ * <p>With {@link Builder#headerControl(boolean) headerControl(true)} the client can add faults
+ * with Envoy's request headers: {@value #DELAY_REQUEST} (milliseconds above 0) and {@value
+ * #ABORT_REQUEST} (a status from 200 to 599) ask for a fault for the request, and {@value
+ * #DELAY_REQUEST_PERCENTAGE} and {@value #ABORT_REQUEST_PERCENTAGE} (an integer from 0 to 100,
+ * 100 without one) its percentage. The headers only add faults: the configured faults are drawn
+ * first, exactly as without header control, and no header removes or changes them. A request
+ * that draws both delays waits the longer one; one that draws both aborts gets the configured
+ * status. Header control is off by default: with it, any client can make the proxy hold its
+ * requests, so turn it on only for trusted clients (with {@code when}, for instance) and bound it
+ * with {@code maxActiveFaults}. The headers are forwarded as they came.
  *
  * <p>The filter reads request heads only ({@link SelectiveFilters}), so bodies keep the proxy's
  * fast path. A proxy with metrics registers its stats under {@code fault} ({@link StatsSource}).
@@ -158,7 +163,7 @@ public final class FaultInjection implements HttpFiltersSource, StatsSource {
         return abortStatus;
     }
 
-    /** {@return whether the {@code x-envoy-fault-*} request headers choose faults} */
+    /** {@return whether the {@code x-envoy-fault-*} request headers can add faults} */
     public boolean headerControl() {
         return headerControl;
     }
@@ -268,14 +273,32 @@ public final class FaultInjection implements HttpFiltersSource, StatsSource {
         }
     }
 
+    /** A header's percentage from 0 to 100; 100 when it is absent or not a whole number. */
+    private static double headerPercent(HttpRequest request, String name) {
+        long percent = headerNumber(request, name);
+        return percent >= 0 ? Math.min(percent, 100) : 100;
+    }
+
+    /**
+     * Whether a request can be aborted with {@code status}: not a {@code CONNECT} with a 2xx, which
+     * would tell the client its tunnel is open (RFC 9110 section 9.3.6).
+     */
+    private static boolean abortable(int status, boolean connect) {
+        return !(connect && status >= 200 && status <= 299);
+    }
+
     private static FullHttpResponse abortResponse(int status) {
-        boolean bodiless = status == 204 || status == 304;
+        // RFC 9110: no content in a 204, 205 or 304. A 205 is not bodiless in HTTP/1's framing, so
+        // it says Content-Length: 0 (section 15.3.6).
+        boolean bodiless = status == 204 || status == 205 || status == 304;
         FullHttpResponse response = bodiless
                 ? new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.valueOf(status))
                 : new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.valueOf(status), ABORT_BODY);
         if (!bodiless) {
             response.headers().set(HttpHeaderNames.CONTENT_TYPE, "text/plain");
             response.headers().set(HttpHeaderNames.CONTENT_LENGTH, response.content().length);
+        } else if (status == 205) {
+            response.headers().set(HttpHeaderNames.CONTENT_LENGTH, 0);
         }
         return response;
     }
@@ -307,28 +330,25 @@ public final class FaultInjection implements HttpFiltersSource, StatsSource {
                     return null;
                 }
             }
-            Duration wait = delay;
-            double waitPercent = delayPercent;
-            int status = abortStatus;
-            double statusPercent = abortPercent;
+            // The configured faults are drawn first, as without header control; the headers'
+            // faults are drawn after them and can only add to them.
+            boolean connect = HttpMethod.CONNECT.equals(request.method());
+            Duration wait = delayConfigured() && draw(delayPercent) ? delay : Duration.ZERO;
+            int status = abortConfigured() && abortable(abortStatus, connect) && draw(abortPercent) ? abortStatus : 0;
             if (headerControl) {
                 long millis = headerNumber(request, DELAY_REQUEST);
-                if (millis >= 0) {
-                    wait = Duration.ofMillis(millis);
-                    if (!delayConfigured()) waitPercent = 100;
-                    long percent = headerNumber(request, DELAY_REQUEST_PERCENTAGE);
-                    if (percent >= 0) waitPercent = Math.min(waitPercent, percent);
+                if (millis > 0 && draw(headerPercent(request, DELAY_REQUEST_PERCENTAGE))) {
+                    Duration asked = Duration.ofMillis(millis);
+                    if (asked.compareTo(wait) > 0) wait = asked;
                 }
                 long code = headerNumber(request, ABORT_REQUEST);
-                if (code >= 200 && code <= 599) {
+                if (status == 0 && code >= 200 && code <= 599 && abortable((int) code, connect)
+                        && draw(headerPercent(request, ABORT_REQUEST_PERCENTAGE))) {
                     status = (int) code;
-                    if (!abortConfigured()) statusPercent = 100;
-                    long percent = headerNumber(request, ABORT_REQUEST_PERCENTAGE);
-                    if (percent >= 0) statusPercent = Math.min(statusPercent, percent);
                 }
             }
-            boolean delayed = !wait.isZero() && draw(waitPercent);
-            boolean aborted = status != 0 && draw(statusPercent);
+            boolean delayed = !wait.isZero();
+            boolean aborted = status != 0;
             if (!delayed && !aborted) return null;
             if (!acquire()) {
                 if (LOG.isLoggable(Level.DEBUG)) {
@@ -420,7 +440,9 @@ public final class FaultInjection implements HttpFiltersSource, StatsSource {
 
         /**
          * Answers {@code percent} of the requests with {@code status} instead of forwarding them
-         * (Envoy's {@code abort.http_status}); a percentage of 0 turns aborts off.
+         * (Envoy's {@code abort.http_status}); a percentage of 0 turns aborts off. A {@code
+         * CONNECT} is never aborted with a 2xx status, which would open its tunnel; 204, 205 and
+         * 304 have no body.
          *
          * @param percent the percentage of requests to abort, from 0 to 100
          * @param status the status to answer with, from 200 to 599
@@ -456,10 +478,11 @@ public final class FaultInjection implements HttpFiltersSource, StatsSource {
         }
 
         /**
-         * Lets the {@code x-envoy-fault-*} request headers choose faults (see the class
-         * documentation). Off by default.
+         * Lets the {@code x-envoy-fault-*} request headers add faults to the configured ones (see
+         * the class documentation); they never remove or change the configured faults. Off by
+         * default.
          *
-         * @param headerControl whether the request headers choose faults
+         * @param headerControl whether the request headers can add faults
          * @return this builder
          */
         public Builder headerControl(boolean headerControl) {

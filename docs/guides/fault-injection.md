@@ -22,13 +22,16 @@ MicroProxy.bootstrap().plusFiltersSource(faults).start();
   `clientToProxyRequest`, so only that exchange (that HTTP/2 or HTTP/3 stream, or that HTTP/1
   connection) waits. The request then goes on as usual. It gets the `DI` flag.
 - **Abort:** `abort(percent, status)` answers the request with the status (200 to 599) and a
-  plain-text `fault filter abort` body, as Envoy does. It gets the `FI` flag and the response code
-  details `fault_filter_abort`.
+  plain-text `fault filter abort` body, as Envoy does (no body with `204`, `205` or `304`, which
+  RFC 9110 forbids one). It gets the `FI` flag and the response code details
+  `fault_filter_abort`.
 - **Both:** the delay is drawn first, then the abort, each with its own percentage. A request
   that draws both is answered once the delay has passed, with both flags.
 - **Which requests:** every request by default, `CONNECT`s and the requests inside intercepted
   sessions included; `when((request, flow) -> ...)` narrows them. The filter runs after proxy
-  authentication, so clients refused with `407` are never delayed.
+  authentication, so clients refused with `407` are never delayed. A `CONNECT` is never aborted
+  with a 2xx status, which would tell the client its tunnel is open (RFC 9110 section 9.3.6); it
+  can still be delayed, or aborted with another status.
 - **At most so many at once:** `maxActiveFaults(n)` (Envoy's `max_active_faults`) caps the
   faults active at once: exchanges that got a fault and whose response has not been sent yet. A
   request that draws a fault beyond the cap gets none and counts in `faults_overflow`. `0`
@@ -45,7 +48,7 @@ MicroProxy.bootstrap().plusFiltersSource(faults).start();
 |---|---|---|
 | `--fault-delay <percent>:<millis>` | `fault_delay` | delay that percentage of requests by that many milliseconds |
 | `--fault-abort <percent>:<status>` | `fault_abort` | answer that percentage of requests with that status |
-| `--fault-header-control` | `fault_header_control=true` | let the request headers below choose faults |
+| `--fault-header-control` | `fault_header_control=true` | let the request headers below add faults |
 
 ```bash
 java -jar microproxy.jar --fault-delay 10:500 --fault-abort 5:503
@@ -56,19 +59,22 @@ the concurrency limiter of `--max-concurrent-per-client`, or first among the fil
 
 ## Header control
 
-With `headerControl(true)` (`--fault-header-control`), a request can choose its own faults with
+With `headerControl(true)` (`--fault-header-control`), a request can add faults of its own with
 Envoy's headers:
 
 | Header | Value |
 |---|---|
-| `x-envoy-fault-delay-request` | the delay, in milliseconds |
-| `x-envoy-fault-delay-request-percentage` | the percentage of such requests to delay, an integer from 0 to 100 |
+| `x-envoy-fault-delay-request` | the delay, in milliseconds (above 0) |
+| `x-envoy-fault-delay-request-percentage` | the percentage of such requests to delay, an integer from 0 to 100 (default 100) |
 | `x-envoy-fault-abort-request` | the status to answer with, from 200 to 599 |
-| `x-envoy-fault-abort-request-percentage` | the percentage of such requests to abort, an integer from 0 to 100 |
+| `x-envoy-fault-abort-request-percentage` | the percentage of such requests to abort, an integer from 0 to 100 (default 100) |
 
-A header's percentage is capped by the configured one, and the configured percentage of a fault
-that is not configured counts as 100. A request without the headers, or with values that are not
-numbers in range, gets the configured faults. The headers reach the server as they came.
+The headers only add faults. The configured faults are drawn first, exactly as without header
+control, and no header removes or changes them: a header percentage of `0`, a delay of `0` or
+another status leaves a request the configured faults hit with those faults. A request that draws
+both a configured and a header delay waits the longer one; one the configured abort hits gets the
+configured status. Values that are not numbers in range are ignored. The headers reach the server
+as they came.
 
 ```bash
 curl -x http://127.0.0.1:8080 -H 'x-envoy-fault-abort-request: 429' http://example.com/
@@ -129,7 +135,9 @@ for delays; both work alongside a script.
   no gRPC status aborts (`x-envoy-fault-abort-grpc-request`), and no per-route or
   downstream-node settings (`when` covers those).
 - Percentages are of 100; a configured one may be fractional (`0.5`).
-- Header control adds the headers to the configured faults instead of replacing them: the
-  configured faults still apply to requests without the headers.
+- Header control adds the headers' faults to the configured faults instead of replacing them,
+  as two Envoy fault filters would (one with the configured faults, one with `header_delay` and
+  `header_abort` at 100%): the configured faults apply to every request, with the headers or
+  without, and a header percentage is not capped by the configured one.
 - A fault stops counting as active once its response has been sent, rather than when the stream
   is destroyed.
