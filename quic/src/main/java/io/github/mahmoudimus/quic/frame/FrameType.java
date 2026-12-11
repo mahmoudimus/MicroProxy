@@ -1,6 +1,7 @@
 /*
  * Ported from quinn-proto src/frame.rs (FrameType and its frame_types! table) (Apache-2.0), with
- * the packet types of RFC 9000 Table 3, RFC 9221 and the QUIC ACK frequency draft.
+ * the packet types of RFC 9000 Table 3, RFC 9221, the QUIC ACK frequency draft and
+ * draft-ietf-quic-reliable-stream-reset-11.
  */
 package io.github.mahmoudimus.quic.frame;
 
@@ -57,6 +58,11 @@ public enum FrameType {
     HANDSHAKE_DONE(0x1e, 0x1e, "___1", true),
     /** IMMEDIATE_ACK (0x1f) of the QUIC ACK frequency extension. */
     IMMEDIATE_ACK(0x1f, 0x1f, "__01", true),
+    /**
+     * RESET_STREAM_AT (0x24) of draft-ietf-quic-reliable-stream-reset-11 (section 4): ack-eliciting
+     * and sent only in the application data packet number space.
+     */
+    RESET_STREAM_AT(0x24, 0x24, "__01", true),
     /** DATAGRAM (0x30, and 0x31 with a Length field) of RFC 9221. */
     DATAGRAM(0x30, 0x31, "__01", true),
     /** ACK_FREQUENCY (0xaf) of the QUIC ACK frequency extension. */
@@ -132,6 +138,7 @@ public enum FrameType {
      */
     public static FrameType forCode(long code) {
         if (code >= 0 && code < LOW_CODES.length) return LOW_CODES[(int) code];
+        if (code == 0x24) return RESET_STREAM_AT;
         if (code == 0x30 || code == 0x31) return DATAGRAM;
         if (code == 0xaf) return ACK_FREQUENCY;
         return null;

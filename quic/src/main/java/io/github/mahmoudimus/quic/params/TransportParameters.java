@@ -1,7 +1,8 @@
 /*
  * Ported from quinn-proto src/transport_parameters.rs (TransportParameters, TransportParameterId,
  * write, read, validate_resumption_from and the semantic validation) and the parameters
- * src/connection/mod.rs remembers for 0-RTT (Apache-2.0), with version_information from RFC 9368.
+ * src/connection/mod.rs remembers for 0-RTT (Apache-2.0), with version_information from RFC 9368
+ * and reset_stream_at from draft-ietf-quic-reliable-stream-reset-11.
  */
 package io.github.mahmoudimus.quic.params;
 
@@ -20,7 +21,8 @@ import java.util.Set;
 /**
  * QUIC transport parameters (RFC 9000 section 18), with the extensions {@code
  * max_datagram_frame_size} (RFC 9221), {@code grease_quic_bit} (RFC 9287), {@code
- * version_information} (RFC 9368) and the ACK frequency draft's {@code min_ack_delay}.
+ * version_information} (RFC 9368), the ACK frequency draft's {@code min_ack_delay} and {@code
+ * reset_stream_at} (0x1d) of draft-ietf-quic-reliable-stream-reset-11.
  *
  * <p>Absent parameters take their RFC defaults: {@code max_udp_payload_size} 65527, {@code
  * ack_delay_exponent} 3, {@code max_ack_delay} 25 ms, {@code active_connection_id_limit} 2, and 0,
@@ -30,7 +32,9 @@ import java.util.Set;
  * <p>{@link #decode} rejects, with {@code TRANSPORT_PARAMETER_ERROR}: malformed values, duplicate
  * parameters, values outside RFC 9000's limits, server-only parameters from a client, and invalid
  * version information. Unknown and reserved (GREASE) parameters are kept in {@link
- * #unknownParameters()}. Instances are immutable.
+ * #unknownParameters()}. A {@code reset_stream_at} with a value is a {@code
+ * TRANSPORT_PARAMETER_ERROR} too (draft-ietf-quic-reliable-stream-reset-11 section 3). Instances
+ * are immutable.
  *
  * @param originalDestinationConnectionId server only: the Destination Connection ID of the
  *     client's first Initial, or null
@@ -64,6 +68,8 @@ import java.util.Set;
  * @param minAckDelay the smallest ACK delay in microseconds the endpoint supports, or -1 if it
  *     does not support the ACK frequency extension
  * @param versionInformation the version information (RFC 9368), or null
+ * @param resetStreamAt whether the endpoint accepts RESET_STREAM_AT frames: the empty {@code
+ *     reset_stream_at} parameter (draft-ietf-quic-reliable-stream-reset-11 section 3)
  * @param unknownParameters parameters this module does not interpret, in order
  */
 public record TransportParameters(
@@ -88,6 +94,7 @@ public record TransportParameters(
         boolean greaseQuicBit,
         long minAckDelay,
         VersionInformation versionInformation,
+        boolean resetStreamAt,
         List<UnknownParameter> unknownParameters) {
 
     /** The default {@code max_udp_payload_size}: the largest UDP payload. */
@@ -125,6 +132,7 @@ public record TransportParameters(
     private static final int INITIAL_SOURCE_CONNECTION_ID = 0x0f;
     private static final int RETRY_SOURCE_CONNECTION_ID = 0x10;
     private static final int VERSION_INFORMATION = 0x11;
+    private static final int RESET_STREAM_AT = 0x1d;
     private static final int MAX_DATAGRAM_FRAME_SIZE = 0x20;
     private static final int GREASE_QUIC_BIT = 0x2ab2;
     private static final long MIN_ACK_DELAY = 0xff04de1bL;
@@ -153,6 +161,7 @@ public record TransportParameters(
      * @param greaseQuicBit whether a cleared Fixed Bit is accepted
      * @param minAckDelay the minimum ACK delay in microseconds, or -1
      * @param versionInformation the version information, or null
+     * @param resetStreamAt whether RESET_STREAM_AT frames are accepted
      * @param unknownParameters the uninterpreted parameters
      */
     public TransportParameters {
@@ -199,8 +208,10 @@ public record TransportParameters(
     /**
      * The parameters a client remembers from a session for 0-RTT (RFC 9000 section 7.4.1), as quinn
      * keeps them: the flow control and stream limits, the idle timeout, the payload size, the
-     * connection ID limit and DATAGRAM support, but not the connection IDs, the reset token, the
-     * preferred address or the ACK delay parameters, which belong to one connection.
+     * connection ID limit, DATAGRAM support and {@code reset_stream_at}, which both endpoints must
+     * remember (draft-ietf-quic-reliable-stream-reset-11 section 3), but not the connection IDs,
+     * the reset token, the preferred address or the ACK delay parameters, which belong to one
+     * connection.
      *
      * @return the parameters to use until the server's new ones arrive
      */
@@ -220,7 +231,9 @@ public record TransportParameters(
     /**
      * Whether a server whose parameters these are may accept 0-RTT from a client that remembers
      * {@code remembered} (RFC 9000 section 7.4.1): none of the limits the client may use in 0-RTT
-     * is smaller now than then.
+     * is smaller now than then, and {@code reset_stream_at} is not withdrawn
+     * (draft-ietf-quic-reliable-stream-reset-11 section 3: a server that accepts 0-RTT must not
+     * disable the extension).
      *
      * @param remembered the parameters the server had when it issued the ticket
      * @return true if 0-RTT data within the remembered limits is within these
@@ -234,17 +247,26 @@ public record TransportParameters(
                 && remembered.initialMaxStreamsBidi <= initialMaxStreamsBidi
                 && remembered.initialMaxStreamsUni <= initialMaxStreamsUni
                 && remembered.maxDatagramFrameSize <= maxDatagramFrameSize
-                && (!remembered.greaseQuicBit || greaseQuicBit);
+                && (!remembered.greaseQuicBit || greaseQuicBit)
+                && (!remembered.resetStreamAt || resetStreamAt);
     }
 
     /**
      * Checks, on a client whose 0-RTT data the server accepted, that the server's new parameters
      * allow all it may have sent under the remembered ones (quinn's {@code validate_resumption_from}).
      *
+     * <p>Nothing changes when it throws: both parameter sets are immutable, and the connection
+     * applies the server's parameters only after this check passes.
+     *
      * @param remembered the parameters the client used for 0-RTT
-     * @throws QuicException {@code PROTOCOL_VIOLATION} if the server lowered a limit
+     * @throws QuicException {@code PROTOCOL_VIOLATION} if the server lowered a limit or withdrew
+     *     {@code reset_stream_at}
      */
     public void validateResumptionFrom(TransportParameters remembered) throws QuicException {
+        if (remembered.resetStreamAt && !resetStreamAt) {
+            throw new QuicException(QuicException.PROTOCOL_VIOLATION,
+                    "0-RTT accepted without the remembered reset_stream_at transport parameter");
+        }
         if (!allowsResumptionFrom(remembered)) {
             throw new QuicException(QuicException.PROTOCOL_VIOLATION,
                     "0-RTT accepted with incompatible transport parameters");
@@ -277,6 +299,7 @@ public record TransportParameters(
                 + connectionIdLength(RETRY_SOURCE_CONNECTION_ID, retrySourceConnectionId)
                 + (versionInformation == null ? 0
                         : 1 + VarInt.size(versionInformation.encodedLength()) + versionInformation.encodedLength())
+                + (resetStreamAt ? VarInt.size(RESET_STREAM_AT) + 1 : 0)
                 + integerLength(MAX_DATAGRAM_FRAME_SIZE, maxDatagramFrameSize, 0)
                 + (greaseQuicBit ? VarInt.size(GREASE_QUIC_BIT) + 1 : 0)
                 + (minAckDelay < 0 ? 0 : VarInt.size(MIN_ACK_DELAY) + 1 + VarInt.size(minAckDelay));
@@ -345,6 +368,10 @@ public record TransportParameters(
             VarInt.write(out, VERSION_INFORMATION);
             VarInt.write(out, versionInformation.encodedLength());
             versionInformation.encode(out);
+        }
+        if (resetStreamAt) {
+            VarInt.write(out, RESET_STREAM_AT);
+            VarInt.write(out, 0);
         }
         writeInteger(out, MAX_DATAGRAM_FRAME_SIZE, maxDatagramFrameSize, 0);
         if (greaseQuicBit) {
@@ -462,6 +489,13 @@ public record TransportParameters(
                     available.add(v.getInt());
                 }
                 b.versionInformation = new VersionInformation(chosen, available);
+            }
+            case RESET_STREAM_AT -> {
+                // draft-ietf-quic-reliable-stream-reset-11 section 3: the value must be empty
+                if (v.hasRemaining()) {
+                    throw error("reset_stream_at with a " + v.remaining() + "-byte value");
+                }
+                b.resetStreamAt = true;
             }
             case MAX_DATAGRAM_FRAME_SIZE -> b.maxDatagramFrameSize = readInteger(v);
             case GREASE_QUIC_BIT -> b.greaseQuicBit = readFlag(v);
@@ -603,6 +637,7 @@ public record TransportParameters(
         private boolean greaseQuicBit;
         private long minAckDelay = -1;
         private VersionInformation versionInformation;
+        private boolean resetStreamAt;
         private final List<UnknownParameter> unknownParameters = new ArrayList<>();
 
         private Builder() {}
@@ -629,6 +664,7 @@ public record TransportParameters(
             greaseQuicBit = p.greaseQuicBit;
             minAckDelay = p.minAckDelay;
             versionInformation = p.versionInformation;
+            resetStreamAt = p.resetStreamAt;
             unknownParameters.addAll(p.unknownParameters);
         }
 
@@ -864,6 +900,18 @@ public record TransportParameters(
         }
 
         /**
+         * Sets {@code reset_stream_at} (draft-ietf-quic-reliable-stream-reset-11 section 3), sent
+         * empty when true.
+         *
+         * @param v whether RESET_STREAM_AT frames are accepted
+         * @return this builder
+         */
+        public Builder resetStreamAt(boolean v) {
+            resetStreamAt = v;
+            return this;
+        }
+
+        /**
          * Adds an uninterpreted parameter, such as a GREASE one from {@link
          * UnknownParameter#grease}.
          *
@@ -887,7 +935,7 @@ public record TransportParameters(
                     initialMaxStreamDataUni, initialMaxStreamsBidi, initialMaxStreamsUni, ackDelayExponent,
                     maxAckDelay, disableActiveMigration, preferredAddress, activeConnectionIdLimit,
                     initialSourceConnectionId, retrySourceConnectionId, maxDatagramFrameSize, greaseQuicBit,
-                    minAckDelay, versionInformation, unknownParameters);
+                    minAckDelay, versionInformation, resetStreamAt, unknownParameters);
         }
     }
 }

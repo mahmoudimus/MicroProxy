@@ -23,6 +23,7 @@ import io.github.mahmoudimus.quic.crypto.Keys;
 import io.github.mahmoudimus.quic.crypto.PacketKey;
 import io.github.mahmoudimus.quic.frame.Frame;
 import io.github.mahmoudimus.quic.frame.FrameDecoder;
+import io.github.mahmoudimus.quic.frame.FrameException;
 import io.github.mahmoudimus.quic.packet.Packet;
 import io.github.mahmoudimus.quic.packet.PacketBuilder;
 import io.github.mahmoudimus.quic.packet.PacketDecodeException;
@@ -356,7 +357,8 @@ public final class Connection {
                 .activeConnectionIdLimit(activeCidLimit(c, localCidLength))
                 .maxDatagramFrameSize(Math.min(c.datagramReceiveBufferSize, 0xffff))
                 .ackDelayExponent(c.ackDelayExponent)
-                .maxAckDelay(c.maxAckDelay.toMillis());
+                .maxAckDelay(c.maxAckDelay.toMillis())
+                .resetStreamAt(c.resetStreamAt);
     }
 
     /**
@@ -1142,6 +1144,27 @@ public final class Connection {
                 case Frame.MaxStreams m -> streams.receivedMaxStreams(m.bidirectional() ? Dir.BI : Dir.UNI, m.maximum());
                 case Frame.ResetStream r -> {
                     if (streams.receivedReset(r)) {
+                        pending.maxData = true;
+                    }
+                }
+                case Frame.ResetStreamAt r -> {
+                    if (!config.resetStreamAt) {
+                        // draft-ietf-quic-reliable-stream-reset-11 section 3: reset_stream_at
+                        // advertises support for receiving the frame and names no error for one
+                        // that arrives without it. To an endpoint that did not advertise it, 0x24
+                        // is an unknown frame type: FRAME_ENCODING_ERROR (RFC 9000 sections 12.4
+                        // and 19.21).
+                        throw new FrameException(QuicException.FRAME_ENCODING_ERROR, r.typeCode(),
+                                "RESET_STREAM_AT without the reset_stream_at transport parameter");
+                    }
+                    if (r.reliableSize() != 0) {
+                        // Reliable-prefix delivery is not implemented; fail closed rather than
+                        // drop data the peer promised (draft section 5)
+                        throw new QuicException(QuicException.INTERNAL_ERROR,
+                                "RESET_STREAM_AT with a nonzero Reliable Size is not supported");
+                    }
+                    // A Reliable Size of 0 delivers what RESET_STREAM does (draft section 5)
+                    if (streams.receivedReset(new Frame.ResetStream(r.streamId(), r.errorCode(), r.finalSize()))) {
                         pending.maxData = true;
                     }
                 }

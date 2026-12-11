@@ -1,6 +1,7 @@
 /*
  * Ported from quinn-proto src/frame.rs (Iter::try_next, scan_ack_blocks) (Apache-2.0), with the
- * validation rules of RFC 9000 section 19 and the packet type rules of Table 3.
+ * validation rules of RFC 9000 section 19, the packet type rules of Table 3 and the RESET_STREAM_AT
+ * rules of draft-ietf-quic-reliable-stream-reset-11 section 4.
  */
 package io.github.mahmoudimus.quic.frame;
 
@@ -169,6 +170,18 @@ public final class FrameDecoder {
                 yield new Frame.Datagram(data);
             }
             case ACK_FREQUENCY -> new Frame.AckFrequency(VarInt.read(in), VarInt.read(in), VarInt.read(in), VarInt.read(in));
+            case RESET_STREAM_AT -> {
+                long id = VarInt.read(in);
+                long code = VarInt.read(in);
+                long finalSize = VarInt.read(in);
+                long reliableSize = VarInt.read(in);
+                // draft-ietf-quic-reliable-stream-reset-11 section 4
+                if (reliableSize > finalSize) {
+                    throw new FrameException(QuicException.FRAME_ENCODING_ERROR, type,
+                            "RESET_STREAM_AT Reliable Size " + reliableSize + " above Final Size " + finalSize);
+                }
+                yield new Frame.ResetStreamAt(id, code, finalSize, reliableSize);
+            }
         };
     }
 
