@@ -3437,8 +3437,10 @@ final class ClientConnection implements Runnable {
             if (pump != null && pump.clientFailed()) return clientLeft(ex, conn, pump);
             LOG.log(Level.DEBUG, ex.log + "server failure on " + conn, e);
             IOException reason = e.reason();
-            // (Outlier detection counts a reset before the response head as a 503.)
-            if (!headRead) outlierResult(ex, chainedProxy, conn.hostAndPort, 503);
+            // (Outlier detection counts a reset before the response head as a 503, unless the
+            // proxy caused it: it closed this client connection, at its drain_timeout say, and
+            // with it the server connections it owns.)
+            if (!headRead && !closedByProxy()) outlierResult(ex, chainedProxy, conn.hostAndPort, 503);
             if (ex.responseStarted || ClientFlowContext.serverClosedEarly(reason)) {
                 cluster.rqRxReset.inc();
                 conn.closedByServer = true;
@@ -6636,6 +6638,14 @@ final class ClientConnection implements Runnable {
     private List<ChainedProxy> healthyRoute(List<ChainedProxy> route, String hostAndPort) {
         OutlierDetector outliers = server.outlierDetector;
         return outliers == null || via != null ? route : outliers.healthy(route, hostAndPort);
+    }
+
+    /**
+     * Whether the proxy closed this client connection, or the one it runs in ({@link #close}):
+     * its server connections were closed with it, by the proxy rather than the servers.
+     */
+    private boolean closedByProxy() {
+        return closed || owner.closed;
     }
 
     /** Whether outlier detection has ejected the upstream through {@code proxy} (null for none) to {@code hostAndPort}. */

@@ -34,6 +34,7 @@ import org.microproxy.http.HttpObject;
 import org.microproxy.http.HttpResponse;
 import org.microproxy.http.HttpResponseStatus;
 import org.microproxy.http.HttpVersion;
+import org.microproxy.impl.OutlierDetectionProbe;
 import org.microproxy.stats.Counter;
 import org.microproxy.stats.StatsRegistry;
 import org.microproxy.tls.CertificateAuthority;
@@ -346,6 +347,27 @@ class ConnectionLifetimeTest {
                 || record.responseFlags().contains(ResponseFlag.UPSTREAM_PROTOCOL_ERROR),
                 "the proxy cut the server off, not the server: " + record.responseFlags());
         assertEquals(1, value(DURATION));
+    }
+
+    @Test
+    void anExchangeTheDrainTimeoutCutsOffDoesNotCountAgainstItsServer() throws Exception {
+        // Outlier detection ejecting at the first failure: the proxy cutting the server
+        // connection off is not one.
+        InetSocketAddress address = start(b -> b.withMaxConnectionDuration(Duration.ofMillis(200))
+                .withDrainTimeout(Duration.ofMillis(200))
+                .withOutlierDetection(OutlierDetection.builder().consecutive5xx(1).maxEjectionPercent(100).build()));
+        try (Client c = new Client(address)) {
+            c.send(url("/slow"));
+            assertTrue(slowArrived.await(10, TimeUnit.SECONDS));
+            assertTrue(c.closedByProxy(), "cut off within the client's read timeout");
+        }
+        flows.await("the cut-off exchange", r -> r.responseFlags().contains(ResponseFlag.DURATION_TIMEOUT));
+        String hostAndPort = "127.0.0.1:" + origin.getAddress().getPort();
+        assertFalse(OutlierDetectionProbe.ejected(proxy, null, hostAndPort), "the server was not ejected");
+        release.countDown();
+        try (Client c = new Client(address)) {
+            assertEquals("done /next", c.get(url("/next")).body());
+        }
     }
 
     @Test
