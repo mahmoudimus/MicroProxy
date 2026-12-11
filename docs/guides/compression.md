@@ -102,6 +102,12 @@ compressor from a properties file to the end of the chain, after the filters its
 Filters that rewrite bodies, such as `--modify-body` and scripts, then work on plain text before
 it is compressed.
 
+With the [HTTP cache](caching.md) on, the cache runs after every filter. It buffers the
+responses it can store, so those are compressed whole rather than streamed. It stores the
+compressed response with its `Vary: Accept-Encoding`, so a client that sends a different
+`Accept-Encoding` gets its own variant. A cached response that is already compressed is not
+compressed again.
+
 The proxy forwards the client's `Accept-Encoding` to the server unchanged. A server that
 compresses on its own sends `Content-Encoding`, and the compressor leaves that response alone.
 
