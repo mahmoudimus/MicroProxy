@@ -21,8 +21,9 @@ import javax.net.ssl.X509TrustManager;
  * picks one per server name) and ALPN protocols or an ALPN selector. Built with {@link #builder()};
  * instances are immutable.
  *
- * <p>Defaults: all three cipher suites; the groups X25519, P-256 and P-384, in that order of
- * preference; the signature schemes {@code ecdsa_secp256r1_sha256}, {@code
+ * <p>Defaults: all three cipher suites; the groups X25519, P-384 and P-256, in that order of
+ * preference (P-256 stays offered and accepted for interoperability but is never preferred, as in
+ * curl/curl#24326); the signature schemes {@code ecdsa_secp256r1_sha256}, {@code
  * ecdsa_secp384r1_sha384}, {@code rsa_pss_rsae_sha256/384/512} and {@code ed25519}; the JDK's
  * default trust manager with host name verification; no client authentication; no session
  * tickets and no 0-RTT.
@@ -148,7 +149,7 @@ public final class TlsConfig {
     public static final class Builder {
 
         private List<CipherSuite> cipherSuites = List.of(CipherSuite.values());
-        private List<NamedGroup> groups = List.of(NamedGroup.X25519, NamedGroup.SECP256R1, NamedGroup.SECP384R1);
+        private List<NamedGroup> groups = List.of(NamedGroup.X25519, NamedGroup.SECP384R1, NamedGroup.SECP256R1);
         private List<SignatureScheme> signatureSchemes = List.of(
                 SignatureScheme.ECDSA_SECP256R1_SHA256,
                 SignatureScheme.ECDSA_SECP384R1_SHA384,

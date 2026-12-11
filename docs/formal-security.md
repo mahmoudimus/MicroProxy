@@ -467,7 +467,8 @@ Changing the generated input boundary changes bytes that the current keccak-006
 epoch seals at their 0.10.0 release values. Until the next release epoch absorbs
 them, the changed paths are a
 [declared pre-release delta](https://github.com/mahmoudimus/MicroProxy/tree/main/formal/source/epochs/keccak-006-predelta),
-as are the NativeShake trace changes below.
+as are the NativeShake trace changes below and the QUIC TLS default group order
+(`TlsConfig`, which puts secp256r1 last; its new bytes are established by the test suite).
 The `keccak-current-epoch` job restores exactly those paths to their pinned 0.10.0
 bytes in a detached worktree and runs the unchanged keccak-006 gate on it, so any
 undeclared change still fails. The new bytes are proved separately by the HKDF
