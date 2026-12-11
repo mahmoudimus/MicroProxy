@@ -781,7 +781,8 @@ jobs:
 
   formal-security:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # The QUIC protocol models and their mutation cases took 3 to 10 minutes on a development host
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: ./.github/actions/maven-cache

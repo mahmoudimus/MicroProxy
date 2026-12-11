@@ -137,6 +137,10 @@ Retry packets and long-header versions against TLS-authenticated Version Informa
 It models the design planned for issue #116, not the Java: most of the server-side rules are not
 implemented yet. The safe configuration must pass. Configurations that drop the client's
 Chosen Version check or its Available Versions validation must produce named counterexamples.
+Mutation cases delete one client or server rule at a time from a copy of the model (the
+Version Negotiation and Retry guards, the compatible-switch check, the server's Chosen Version
+check) and must make the safe configuration fail with a named counterexample. The model notes
+name the one client check that no property depends on because another check implies it.
 The model also records an RFC 9368 limitation. A forced incompatible negotiation goes undetected
 when the server could have parsed the Original Version. A client that offers only QUIC v1 and v2,
 as MicroProxy's does, is not exposed to it. The

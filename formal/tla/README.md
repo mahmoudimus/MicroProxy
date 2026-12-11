@@ -128,7 +128,11 @@ and fails closed:
 - a `pass` case needs exit 0, the completed-search message, zero states left on the queue,
   and more than zero distinct states (at least `min_distinct_states` when set);
 - a `counterexample` case needs exit 12, a trace, and exactly the named invariant violated,
-  which its `.cfg` must check; a configuration that passes is a failure.
+  which its `.cfg` must check; a configuration that passes is a failure;
+- a mutation case (`name` and `mutation`) is a `counterexample` case run on a copy of the
+  module with one rule deleted or weakened by exact text replacement (each replaced text must
+  occur exactly once). It shows that a property of its configuration depends on that rule: a
+  rule a mutant can drop while the configuration still passes is modeled but not evidenced.
 
 ```sh
 python3 -m unittest discover -s scripts/security -p 'test_quic_models.py' -v
@@ -136,9 +140,10 @@ python3 scripts/security/install_formal_tools.py
 python3 scripts/security/check_quic_models.py
 ```
 
-Logs and `report.json` (counts, depth and log SHA-256 per case) go to
-`target/formal-security/quic-models` (override with `--output`). A failed run deletes the
-previous report first.
+Logs and `report.json` (counts, depth, log SHA-256 and, for a complete search, TLC's two
+fingerprint-collision estimates verbatim) go to `target/formal-security/quic-models`
+(override with `--output`); mutated module copies go to `mutant-<name>/` there. A failed run
+deletes the previous report first.
 
 ## Version selection (`VersionSelection.tla`)
 
@@ -165,7 +170,7 @@ sufficient without that barrier, as for any pair of compatible versions RFC 9368
 
 | Rule | Model | Java on `main` |
 | --- | --- | --- |
-| Ignore a VN after another server packet, one listing the Original Version, or any VN in an attempt a VN started (RFC 9000 section 6.2, RFC 9368 section 4) | `ClientVersionNegotiation` guards | `Connection.handleVersionNegotiation` ignores a VN that lists the current version or arrives after an authenticated packet |
+| Ignore a VN after another server packet, one listing the Original Version, or any VN in an attempt a VN started (RFC 9000 section 6.2, RFC 9368 section 4) | `ClientVersionNegotiation` guards | Partly. `Connection.handleVersionNegotiation` ignores a VN that lists the current version or arrives after an authenticated packet. **Gap:** it checks only `totalAuthedPackets`, which `handleRetry` does not increment, so a VN that arrives after a valid Retry and does not list the client's version ends the connection with `VERSION_MISMATCH` instead of being discarded (run in a scratch test, not committed: one Retry received, `receivedPackets() == 0`, then `VERSION_MISMATCH`); F1 |
 | Pick the most preferred common version and make a new attempt; abort when there is none (RFC 9368 section 2.1) | `ClientVersionNegotiation` | Not implemented: a VN ends the connection (`VERSION_MISMATCH`); F1 |
 | Retry in the client's Chosen Version only, and the answer keeps it (RFC 9369 section 4.1) | `ServerRetry`, `ClientRetry` | `handleRetry` checks the integrity tag with the packet's own version (`ProtectedPacket.verifyRetry`); no comparison with the connection's version was found (code reading, not tested) |
 | One compatible switch to an offered version (RFC 9368 section 2.3) | `ClientInitial` | `Connection.followVersion` |
@@ -173,8 +178,9 @@ sufficient without that barrier, as for any pair of compatible versions RFC 9368
 | Client: server's Chosen Version was offered and equals the negotiated version (RFC 9368 section 4) | `ClientTransportParameters` (`notOffered`, `wrongChosen`) | `Connection.handlePeerParams` (`VERSION_NEGOTIATION_ERROR`) |
 | Client after a VN: it would have chosen the same version from the server's Available Versions plus the Negotiated Version (RFC 9368 section 4) | `ClientTransportParameters` (`downgraded`) | Not implemented; F1 |
 
-The Java column records the code read at commit 92c49ef2. The model makes no claim about the
-Java until F1/F2 implement these rules and their tests map to these actions.
+The Java column records the code read at commit 92c49ef2 (`quic/` is unchanged at 55f6d0f1).
+The model makes no claim about the Java until F1/F2 implement these rules and their tests map
+to these actions.
 
 Properties of the safe configuration:
 
@@ -188,6 +194,27 @@ Properties of the safe configuration:
   incompatible negotiation to its own most preferred version among the server's.
 - `SingleFamilyNoDowngrade`: a client whose versions are all mutually compatible (MicroProxy's:
   v1 and v2) always gets exactly the attack-free outcome.
+- `VnNeedsEarlyForgery`: a connected client has the attack-free outcome unless the attacker
+  injected a VN before the client processed any other server packet in that attempt.
+  Rewriting a first flight's long-header Version (so the genuine server sends a VN listing the
+  Original Version) or injecting a VN after the server's Retry or Initial is not enough. The
+  history variable `earlyVn` records the injection time; the network may still deliver an
+  early VN late.
+- `RetryAnswersOwnFlight`: a Retry the client accepts, if it is the server's, was sent for a
+  first flight in the client's Chosen Version, not for a copy whose version the attacker
+  rewrote. This is a protocol-conformance property, stated over the server's history
+  variable `sRetryVer`. No outcome property depends on the Retry version check, because the
+  client's answer keeps its Chosen Version whatever the Retry's version.
+- `ActiveOffered`: the active version is always one the client offered. So the client's
+  `notOffered` check is implied by `wrongChosen` in every configuration that checks the
+  Chosen Version. It is kept to mirror RFC 9368 but has no evidence of its own; deleting it
+  leaves the safe search unchanged.
+
+Without `VnNeedsEarlyForgery` and `RetryAnswersOwnFlight`, the safe configuration passed with
+the VN-lists-Original, VN-after-packet and Retry-version guards deleted (found in review): the
+Available Versions validation subsumes the two VN guards for every downgrade property above,
+and the Retry's version is never used after it is accepted. The mutation cases below now fail
+if any of those guards is dropped.
 
 | Configuration | Change | Expected result |
 | --- | --- | --- |
@@ -197,21 +224,43 @@ Properties of the safe configuration:
 | `VersionSelection-forced-vn.cfg` | All checks, client-preference property | `ClientRankNoDowngrade` violation, exit 12 |
 | `VersionSelection-witness.cfg` | All checks, reachability | `NoCoverageWitness` violation, exit 12 |
 
-Recorded run on 2026-12-10 with OpenJDK 21.0.13 and the pinned jar (TLC2 2.19):
+Mutation cases, each run against `VersionSelection-safe.cfg`:
 
-| Configuration | Generated states | Distinct states | Depth | Exit / observation |
+| Case (`VersionSelection-mutant-...`) | Rule deleted from a copy of the module | Expected result |
+| --- | --- | --- |
+| `vn-lists-original` | Client acts on a VN that lists its Original Version | `VnNeedsEarlyForgery` violation |
+| `vn-after-packet` | Client acts on a VN after a Retry or Initial | `VnNeedsEarlyForgery` violation |
+| `vn-twice` | Client acts on a second VN | `TypeOK` violation (a third attempt) |
+| `retry-any-version` | Client accepts a Retry in any version | `RetryAnswersOwnFlight` violation |
+| `switch-unoffered` | Client follows a switch to any version | `TypeOK` violation (active version not supported) |
+| `server-no-chosen-check` | Server skips Chosen Version = version in use (closes only when it has nothing to select) | `NoDowngrade` violation |
+
+Recorded run on 2026-12-10 with OpenJDK 21.0.13 and the pinned jar (TLC2 2.19), copied from
+`report.json`:
+
+| Case | Generated states | Distinct states | Depth | Exit / observation |
 | --- | ---: | ---: | ---: | --- |
-| safe | 4,840,516 | 1,382,412 | 12 | 0; complete graph, no errors |
-| weak | 323,284 | 136,161 | 5 | 12; `ChosenIsAuthenticated` |
-| weak-vn | 840,735 | 331,210 | 6 | 12; `VnChoiceAuthentic` |
-| forced-vn | 1,455,728 | 541,209 | 6 | 12; `ClientRankNoDowngrade` |
-| witness | 3,275,736 | 1,053,198 | 8 | 12; `NoCoverageWitness` |
+| safe | 5,684,176 | 1,685,108 | 12 | 0; complete graph, no errors |
+| weak | 325,265 | 142,927 | 5 | 12; `ChosenIsAuthenticated` |
+| weak-vn | 885,496 | 371,074 | 6 | 12; `VnChoiceAuthentic` |
+| forced-vn | 1,590,281 | 624,829 | 6 | 12; `ClientRankNoDowngrade` |
+| witness | 3,713,661 | 1,264,005 | 8 | 12; `NoCoverageWitness` |
+| mutant-vn-lists-original | 2,837,750 | 1,121,666 | 7 | 12; `VnNeedsEarlyForgery` |
+| mutant-vn-after-packet | 3,411,440 | 1,239,954 | 8 | 12; `VnNeedsEarlyForgery` |
+| mutant-vn-twice | 325,830 | 143,059 | 5 | 12; `TypeOK` |
+| mutant-retry-any-version | 66,451 | 35,578 | 4 | 12; `RetryAnswersOwnFlight` |
+| mutant-switch-unoffered | 3,878 | 3,819 | 3 | 12; `TypeOK` |
+| mutant-server-no-chosen-check | 468,077 | 200,429 | 5 | 12; `NoDowngrade` |
 
-The expected failures stop at their counterexamples, so their counts are partial. TLC
-estimated a fingerprint-collision probability of 1.6e-7 for the safe search. The same counts
-came out on OpenJDK 25.0.5.1 and over three repeated runs. An ad hoc search with
-`MaxForgeries = 3` also completed without an error (61,718,338 states generated, 15,213,571
-distinct, depth 13, four workers); the committed budget stays at 2 to keep CI short.
+The expected failures stop at their counterexamples, so their counts are partial. For the
+safe search TLC printed two fingerprint-collision estimates: `calculated (optimistic): val =
+3.7E-7` and `based on the actual fingerprints: val = 4.9E-7` (the report records both as
+`fingerprint_collision_calculated` and `fingerprint_collision_observed`). The same counts and
+estimates came out on OpenJDK 25.0.5.1 and over three repeated runs. An ad hoc search with
+`MaxForgeries = 3` and the safe invariants also completed without an error (73,461,543
+states generated, 18,440,770 distinct, depth 13, eight workers; collision estimates 5.5E-5
+calculated and 0.0012 from the actual fingerprints); the committed budget stays at 2 to keep
+CI short.
 
 Counterexamples (shortest, from the run above):
 
@@ -224,7 +273,17 @@ Counterexamples (shortest, from the run above):
 - witness: with no attacker packet, a server that cannot parse version 3 sends VN {1, 2}; the
   client retries with v1, accepts a Retry in v1, follows the server's switch to v2, passes the
   Available Versions validation and connects. So the safe search reaches the VN, Retry,
-  compatible-switch and validation branches it is credited with.
+  compatible-switch and validation branches. Reaching a branch does not show that a property
+  depends on its guards; the mutation cases show that.
+- vn-lists-original: the client supports 1 and 3, prefers 3 and starts with 1; the server
+  deploys both. The attacker rewrites the first flight's version to 2, the server sends a
+  genuine VN {1, 3}, and the mutant client acts on it although it lists 1, retries with 3 and
+  connects on 3. Attack-free, it connects on 1; no VN was injected.
+- vn-after-packet: same configuration. The client accepts the server's Retry in 1, then the
+  attacker injects VN {3}; the mutant client acts on it and connects on 3.
+- retry-any-version: the client supports only 1, the server only 2. The attacker rewrites the
+  first flight's version to 2, the server sends a Retry in 2, and the mutant client accepts a
+  Retry the server sent for a flight it never sent.
 
 ### RFC 9368 limitation found by `forced-vn`
 

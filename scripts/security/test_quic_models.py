@@ -7,10 +7,14 @@ import unittest
 from unittest.mock import patch
 
 import check_quic_models
-from check_quic_models import classify, declared_invariants, load_manifest, main
+from check_quic_models import classify, declared_invariants, load_manifest, main, mutated_module
 
 PASS_OUTPUT = ("Model checking completed. No error has been found.\n"
-               "4840516 states generated, 1382412 distinct states found, 0 states left on queue.\n"
+               "  Estimates of the probability that TLC did not check all reachable states\n"
+               "  because two distinct states had the same fingerprint:\n"
+               "  calculated (optimistic):  val = 3.7E-7\n"
+               "  based on the actual fingerprints:  val = 4.9E-7\n"
+               "5684176 states generated, 1685108 distinct states found, 0 states left on queue.\n"
                "The depth of the complete state graph search is 12.\n")
 COUNTEREXAMPLE_OUTPUT = ("Error: Invariant ChosenIsAuthenticated is violated.\n"
                          "Error: The behavior up to this point is:\nState 1: <Initial predicate>\n"
@@ -20,6 +24,9 @@ SAFE = {"module": "formal/tla/M.tla", "config": "formal/tla/M-safe.cfg", "expect
 WEAK = {"module": "formal/tla/M.tla", "config": "formal/tla/M-weak.cfg", "expect": "counterexample",
         "invariant": "ChosenIsAuthenticated"}
 CFG = "SPECIFICATION Spec\nCONSTANTS\n    Check = TRUE\nINVARIANTS\n    TypeOK\n    ChosenIsAuthenticated\n"
+MODULE = "---- MODULE M ----\nGuard == x = 1 /\\ y = 2\n====\n"
+MUTANT = dict(WEAK, config="formal/tla/M-safe.cfg", name="M-mutant-no-y",
+              mutation=[{"replace": " /\\ y = 2", "with": ""}])
 
 
 class QuicModelManifestTest(unittest.TestCase):
@@ -28,7 +35,7 @@ class QuicModelManifestTest(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
         (self.root / "formal/tla").mkdir(parents=True)
-        (self.root / "formal/tla/M.tla").write_text("---- MODULE M ----\n====\n")
+        (self.root / "formal/tla/M.tla").write_text(MODULE)
         for name in ("M-safe.cfg", "M-weak.cfg"):
             (self.root / "formal/tla" / name).write_text(CFG)
 
@@ -99,6 +106,46 @@ class QuicModelManifestTest(unittest.TestCase):
             with self.subTest(minimum=minimum), self.assertRaisesRegex(ValueError, "min_distinct_states"):
                 load_manifest(self.manifest([dict(SAFE, min_distinct_states=minimum), WEAK]), self.root)
 
+    def test_accepts_a_mutation_case_and_applies_it_to_a_copy(self):
+        self.assertEqual([SAFE, WEAK, MUTANT], load_manifest(self.manifest([SAFE, WEAK, MUTANT]), self.root))
+        self.assertEqual("---- MODULE M ----\nGuard == x = 1\n====\n", mutated_module(MUTANT, self.root))
+        self.assertEqual(MODULE, (self.root / "formal/tla/M.tla").read_text())
+        self.assertEqual(MODULE, mutated_module(SAFE, self.root))
+
+    def test_a_mutation_counts_as_a_negative_control(self):
+        self.assertEqual([SAFE, MUTANT], load_manifest(self.manifest([SAFE, MUTANT]), self.root))
+
+    def test_rejects_a_mutation_whose_text_is_absent_or_ambiguous(self):
+        for module in ("---- MODULE M ----\nGuard == x = 1\n====\n",
+                       "---- MODULE M ----\nGuard == x = 1 /\\ y = 2 /\\ y = 2\n====\n"):
+            (self.root / "formal/tla/M.tla").write_text(module)
+            with self.subTest(module=module), self.assertRaisesRegex(ValueError, "exactly once"):
+                load_manifest(self.manifest([SAFE, WEAK, MUTANT]), self.root)
+
+    def test_rejects_a_malformed_mutation_case(self):
+        step = {"replace": " /\\ y = 2", "with": ""}
+        for case, message in (
+            (dict(MUTANT, expect="pass", invariant=None), "must expect a counterexample"),
+            ({k: v for k, v in MUTANT.items() if k != "name"}, "needs a name"),
+            (dict(MUTANT, name="../escape"), "letters, digits"),
+            (dict(MUTANT, mutation=[]), "non-empty list"),
+            (dict(MUTANT, mutation=step), "non-empty list"),
+            (dict(MUTANT, mutation=[dict(step, replace="")]), "non-empty replace"),
+            (dict(MUTANT, mutation=[dict(step, extra="x")]), "non-empty replace"),
+            (dict(MUTANT, mutation=[dict(step, **{"with": step["replace"]})]), "different with"),
+            (dict(MUTANT, mutation=[{"replace": " /\\ y = 2"}]), "non-empty replace"),
+        ):
+            if case.get("invariant") is None:
+                case = {k: v for k, v in case.items() if k != "invariant"}
+            with self.subTest(case=case), self.assertRaisesRegex(ValueError, message):
+                load_manifest(self.manifest([SAFE, WEAK, case]), self.root)
+
+    def test_rejects_a_duplicate_case_name(self):
+        with self.assertRaisesRegex(ValueError, "Duplicate"):
+            load_manifest(self.manifest([SAFE, WEAK, MUTANT, MUTANT]), self.root)
+        with self.assertRaisesRegex(ValueError, "Duplicate"):
+            load_manifest(self.manifest([SAFE, WEAK, dict(MUTANT, name="M-safe")]), self.root)
+
     def test_committed_manifest_is_valid(self):
         cases = load_manifest(check_quic_models.ROOT / check_quic_models.MANIFEST)
         modules = {case["module"] for case in cases}
@@ -108,13 +155,49 @@ class QuicModelManifestTest(unittest.TestCase):
         safe = [case for case in cases if case["config"].endswith("VersionSelection-safe.cfg")]
         self.assertEqual("pass", safe[0]["expect"])
 
+    def test_committed_manifest_refutes_each_modeled_client_guard(self):
+        # Each RFC rule the README credits the model with must be needed by the safe configuration:
+        # dropping it from a copy of the module must produce a named counterexample.
+        cases = load_manifest(check_quic_models.ROOT / check_quic_models.MANIFEST)
+        mutants = {case["name"]: case for case in cases if "mutation" in case}
+        expected = {
+            "VersionSelection-mutant-vn-lists-original": ("original \\notin m.vs", "VnNeedsEarlyForgery"),
+            "VersionSelection-mutant-vn-after-packet": ("~cGotPacket /\\ ~cActedOnVn", "VnNeedsEarlyForgery"),
+            "VersionSelection-mutant-vn-twice": ("~cActedOnVn /\\ original", "TypeOK"),
+            "VersionSelection-mutant-retry-any-version": ("m.ver = cChosen", "RetryAnswersOwnFlight"),
+            "VersionSelection-mutant-switch-unoffered": ("m.ver \\in cOffer", "TypeOK"),
+            "VersionSelection-mutant-server-no-chosen-check": ("m.chosen # m.ver", "NoDowngrade"),
+        }
+        self.assertEqual(set(expected), set(mutants))
+        for name, (guard, invariant) in expected.items():
+            case = mutants[name]
+            with self.subTest(name=name):
+                self.assertTrue(case["config"].endswith("VersionSelection-safe.cfg"))
+                self.assertEqual(invariant, case["invariant"])
+                original = (check_quic_models.ROOT / case["module"]).read_text()
+                self.assertIn(guard, original)
+                self.assertNotIn(guard, mutated_module(case))
+
 
 class QuicModelResultTest(unittest.TestCase):
     def test_complete_pass_and_named_counterexample_are_accepted(self):
         summary = classify(SAFE, 0, PASS_OUTPUT)
-        self.assertEqual((1382412, 0, 12), (summary["distinct_states"], summary["states_left_on_queue"],
+        self.assertEqual((1685108, 0, 12), (summary["distinct_states"], summary["states_left_on_queue"],
                                             summary["depth"]))
         self.assertEqual(136161, classify(WEAK, 12, COUNTEREXAMPLE_OUTPUT)["distinct_states"])
+
+    def test_pass_records_tlc_fingerprint_collision_estimates_verbatim(self):
+        summary = classify(SAFE, 0, PASS_OUTPUT)
+        self.assertEqual(("3.7E-7", "4.9E-7"), (summary["fingerprint_collision_calculated"],
+                                                summary["fingerprint_collision_observed"]))
+        counterexample = classify(WEAK, 12, COUNTEREXAMPLE_OUTPUT)
+        self.assertIsNone(counterexample["fingerprint_collision_calculated"])
+        self.assertIsNone(counterexample["fingerprint_collision_observed"])
+
+    def test_mutation_case_is_named_and_reports_its_mutation(self):
+        summary = classify(MUTANT, 12, COUNTEREXAMPLE_OUTPUT)
+        self.assertEqual("M-mutant-no-y", summary["case"])
+        self.assertEqual(MUTANT["mutation"], summary["mutation"])
 
     def test_vacuous_or_incomplete_pass_output_is_rejected(self):
         for code, text in (
@@ -122,7 +205,7 @@ class QuicModelResultTest(unittest.TestCase):
             (0, "Model checking completed. No error has been found.\n"),
             (0, PASS_OUTPUT.replace("Model checking completed. No error has been found.\n", "")),
             (0, PASS_OUTPUT.replace(", 0 states left on queue", ", 7 states left on queue")),
-            (0, PASS_OUTPUT.replace("1382412 distinct", "0 distinct")),
+            (0, PASS_OUTPUT.replace("1685108 distinct", "0 distinct")),
             (1, PASS_OUTPUT),
             (-9, PASS_OUTPUT),
             (0, "Error: Invariant TypeOK is violated.\n" + PASS_OUTPUT),
@@ -153,7 +236,7 @@ class QuicModelResultTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "no distinct states"):
             classify(WEAK, 12, COUNTEREXAMPLE_OUTPUT.replace("136161 distinct", "0 distinct"))
         with self.assertRaisesRegex(RuntimeError, "no distinct states"):
-            classify(SAFE, 0, PASS_OUTPUT.replace("1382412 distinct", "0 distinct"))
+            classify(SAFE, 0, PASS_OUTPUT.replace("1685108 distinct", "0 distinct"))
 
     def test_pass_below_reviewed_minimum_is_rejected(self):
         with self.assertRaisesRegex(RuntimeError, "fewer than the reviewed"):
@@ -196,6 +279,66 @@ class QuicModelRunnerTest(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "Expected counterexample was not found"):
                     main(["--output", str(output)])
             self.assertFalse((output / "report.json").exists())
+
+    def test_mutation_case_runs_tlc_on_a_mutated_copy(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "formal/tla").mkdir(parents=True)
+            (root / "formal/tla/M.tla").write_text(MODULE)
+            for name in ("M-safe.cfg", "M-weak.cfg"):
+                (root / "formal/tla" / name).write_text(CFG)
+            manifest = root / "manifest.json"
+            manifest.write_text(json.dumps({"schema": "microproxy.quic-models/1", "scope": "design model",
+                                            "cases": [SAFE, WEAK, MUTANT]}))
+            output, commands = root / "out", []
+
+            def tlc(command, **kwargs):
+                commands.append(command)
+                module = Path(command[-1])
+                if module.parent.name == "mutant-M-mutant-no-y":
+                    self.assertEqual("---- MODULE M ----\nGuard == x = 1\n====\n", module.read_text())
+                    self.assertEqual(CFG, (module.parent / "M-safe.cfg").read_text())
+                    self.assertEqual(str(module.parent / "M-safe.cfg"), command[command.index("-config") + 1])
+                passes = module.parent.name == "tla" and command[-2].endswith("M-safe.cfg")
+                kwargs["stdout"].write(PASS_OUTPUT if passes else COUNTEREXAMPLE_OUTPUT)
+                return subprocess.CompletedProcess(command, 0 if passes else 12)
+
+            with patch.object(check_quic_models, "ROOT", root), \
+                    patch("check_quic_models.digest", side_effect=lambda path: "pinned"), \
+                    patch("check_quic_models.tool_paths",
+                          return_value=({"tlc": {"sha256": "pinned"}}, None, None, Path(__file__))), \
+                    patch("check_quic_models.subprocess.run", side_effect=tlc), \
+                    patch("check_quic_models.subprocess.check_output", return_value="java 21"):
+                main(["--manifest", str(manifest), "--output", str(output)])
+            self.assertEqual(3, len(commands))
+            self.assertEqual("mutant-M-mutant-no-y", Path(commands[2][-1]).parent.name)
+            self.assertEqual(MODULE, (root / "formal/tla/M.tla").read_text(), "the committed module is untouched")
+            report = json.loads((output / "report.json").read_text())
+            self.assertEqual(["M-safe", "M-weak", "M-mutant-no-y"], [case["case"] for case in report["cases"]])
+            self.assertTrue((output / "M-mutant-no-y.log").is_file())
+
+    def test_mutant_that_survives_fails_the_run(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "formal/tla").mkdir(parents=True)
+            (root / "formal/tla/M.tla").write_text(MODULE)
+            for name in ("M-safe.cfg", "M-weak.cfg"):
+                (root / "formal/tla" / name).write_text(CFG)
+            manifest = root / "manifest.json"
+            manifest.write_text(json.dumps({"schema": "microproxy.quic-models/1", "scope": "design model",
+                                            "cases": [SAFE, MUTANT]}))
+
+            def tlc(command, **kwargs):
+                kwargs["stdout"].write(PASS_OUTPUT)  # the safe configuration still passes with the guard gone
+                return subprocess.CompletedProcess(command, 0)
+
+            with patch.object(check_quic_models, "ROOT", root), \
+                    patch("check_quic_models.digest", side_effect=lambda path: "pinned"), \
+                    patch("check_quic_models.tool_paths",
+                          return_value=({"tlc": {"sha256": "pinned"}}, None, None, Path(__file__))), \
+                    patch("check_quic_models.subprocess.run", side_effect=tlc):
+                with self.assertRaisesRegex(RuntimeError, "configuration passed: M-mutant-no-y"):
+                    main(["--manifest", str(manifest), "--output", str(root / "out")])
 
 
 if __name__ == "__main__":

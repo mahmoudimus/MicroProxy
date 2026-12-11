@@ -49,6 +49,7 @@ VARIABLES
     cGotPacket,  \* the client processed a server Retry or Initial in this attempt
     cGotInit,    \* the client processed a server Initial in its active version
     cRetried,    \* the client accepted a Retry in this attempt
+    cRetryVer,   \* history: the version of the Retry the client accepted in this attempt
     cSwitched,   \* the client followed a compatible switch in this attempt
     cState,      \* "handshake" | "connected" | "closed" (version error) | "aborted"
     cAuth,       \* the authenticated server Chosen Version the client completed with
@@ -56,14 +57,18 @@ VARIABLES
     sIn,         \* per attempt: the client Chosen Version the server parsed
     sOffer,      \* per attempt: the client Available Versions the server parsed
     sNeg,        \* per attempt: the server's Negotiated Version
+    sRetryVer,   \* history, per attempt: the version of the first flight the server sent a Retry for
     net,         \* every packet ever sent: the network may drop, delay, reorder, duplicate
-    forged       \* number of attacker packets
+    forged,      \* number of attacker packets
+    earlyVn      \* history: the attacker injected a VN before the client processed another
+                 \* server packet in its current attempt
 
 config == <<original, cSupported, cRank, deployed, sRank>>
-client == <<att, cChosen, cActive, cOffer, cActedOnVn, cGotPacket, cGotInit, cRetried, cSwitched,
-            cState, cAuth>>
-server == <<sConn, sIn, sOffer, sNeg>>
-vars == <<config, client, server, net, forged>>
+client == <<att, cChosen, cActive, cOffer, cActedOnVn, cGotPacket, cGotInit, cRetried, cRetryVer,
+            cSwitched, cState, cAuth>>
+server == <<sConn, sIn, sOffer, sNeg, sRetryVer>>
+attacker == <<forged, earlyVn>>
+vars == <<config, client, server, net, attacker>>
 
 OfferOf(v) == {w \in cSupported : Compat(v, w)}
 ClientBest(S) == Best(S, cRank)
@@ -101,6 +106,7 @@ Init ==
     /\ cGotPacket = FALSE
     /\ cGotInit = FALSE
     /\ cRetried = FALSE
+    /\ cRetryVer = NoVersion
     /\ cSwitched = FALSE
     /\ cState = "handshake"
     /\ cAuth = NoVersion
@@ -108,8 +114,10 @@ Init ==
     /\ sIn = [a \in Attempts |-> NoVersion]
     /\ sOffer = [a \in Attempts |-> {}]
     /\ sNeg = [a \in Attempts |-> NoVersion]
+    /\ sRetryVer = [a \in Attempts |-> NoVersion]
     /\ net = {FirstFlight(original, FALSE, 1)}
     /\ forged = 0
+    /\ earlyVn = FALSE
 
 -----------------------------------------------------------------------------
 (* Server: one connection per attempt, stateless Version Negotiation.      *)
@@ -118,14 +126,15 @@ Init ==
 ServerVersionNegotiation(m) ==
     /\ m.kind = "first" /\ m.ver \notin deployed /\ sConn[m.att] = "none"
     /\ net' = net \cup {Msg("vn", NoVersion, NoVersion, deployed, FALSE, m.att)}
-    /\ UNCHANGED <<config, client, server, forged>>
+    /\ UNCHANGED <<config, client, server, attacker>>
 
 \* A Retry uses the version of the first flight it answers (RFC 9369 section 4.1).
 ServerRetry(m) ==
     /\ m.kind = "first" /\ m.ver \in deployed /\ sConn[m.att] = "none" /\ ~m.flag
     /\ sConn' = [sConn EXCEPT ![m.att] = "retry"]
+    /\ sRetryVer' = [sRetryVer EXCEPT ![m.att] = m.ver]
     /\ net' = net \cup {Msg("retry", m.ver, NoVersion, {}, FALSE, m.att)}
-    /\ UNCHANGED <<config, client, sIn, sOffer, sNeg, forged>>
+    /\ UNCHANGED <<config, client, sIn, sOffer, sNeg, attacker>>
 
 \* The server validates the client's Chosen Version against the version in use (RFC 9368
 \* section 4) and then selects a compatible offered version it supports (section 2.3). Its
@@ -144,7 +153,7 @@ ServerAccept(m) ==
             /\ sNeg' = [sNeg EXCEPT ![m.att] = n]
             /\ net' = net \cup {Msg("init", n, NoVersion, {}, FALSE, m.att),
                                 Msg("tp", NoVersion, n, deployed, TRUE, m.att)}
-    /\ UNCHANGED <<config, client, forged>>
+    /\ UNCHANGED <<config, client, sRetryVer, attacker>>
 
 -----------------------------------------------------------------------------
 (* Client.                                                                 *)
@@ -161,7 +170,7 @@ ClientVersionNegotiation(m) ==
        IF common = {}
        THEN /\ cState' = "aborted"
             /\ UNCHANGED <<att, cChosen, cActive, cOffer, cActedOnVn, cGotPacket, cGotInit, cRetried,
-                           cSwitched, cAuth, net>>
+                           cRetryVer, cSwitched, cAuth, net>>
        ELSE LET v == ClientBest(common) IN
             /\ att' = att + 1
             /\ cChosen' = v
@@ -171,10 +180,11 @@ ClientVersionNegotiation(m) ==
             /\ cGotPacket' = FALSE
             /\ cGotInit' = FALSE
             /\ cRetried' = FALSE
+            /\ cRetryVer' = NoVersion
             /\ cSwitched' = FALSE
             /\ net' = net \cup {FirstFlight(v, FALSE, att + 1)}
             /\ UNCHANGED <<cState, cAuth>>
-    /\ UNCHANGED <<config, server, forged>>
+    /\ UNCHANGED <<config, server, attacker>>
 
 \* A Retry is accepted once, before any other server packet, only in the client's Chosen
 \* Version; the answering first flight keeps that version (RFC 9369 section 4.1).
@@ -183,8 +193,9 @@ ClientRetry(m) ==
     /\ ~cGotPacket /\ m.ver = cChosen
     /\ cGotPacket' = TRUE
     /\ cRetried' = TRUE
+    /\ cRetryVer' = m.ver
     /\ net' = net \cup {FirstFlight(cChosen, TRUE, att)}
-    /\ UNCHANGED <<config, server, forged, att, cChosen, cActive, cOffer, cActedOnVn, cGotInit,
+    /\ UNCHANGED <<config, server, attacker, att, cChosen, cActive, cOffer, cActedOnVn, cGotInit,
                    cSwitched, cState, cAuth>>
 
 \* A server Initial in the active version, or a single compatible switch to an offered version
@@ -199,8 +210,8 @@ ClientInitial(m) ==
     /\ ~(cGotInit /\ m.ver = cActive)
     /\ cGotPacket' = TRUE
     /\ cGotInit' = TRUE
-    /\ UNCHANGED <<config, server, net, forged, att, cChosen, cOffer, cActedOnVn, cRetried, cState,
-                   cAuth>>
+    /\ UNCHANGED <<config, server, net, attacker, att, cChosen, cOffer, cActedOnVn, cRetried,
+                   cRetryVer, cState, cAuth>>
 
 \* The server's authenticated Version Information completes or closes the handshake.
 ClientTransportParameters(m) ==
@@ -217,15 +228,15 @@ ClientTransportParameters(m) ==
                /\ UNCHANGED cAuth
           ELSE /\ cState' = "connected"
                /\ cAuth' = m.chosen
-    /\ UNCHANGED <<config, server, net, forged, att, cChosen, cActive, cOffer, cActedOnVn,
-                   cGotPacket, cGotInit, cRetried, cSwitched>>
+    /\ UNCHANGED <<config, server, net, attacker, att, cChosen, cActive, cOffer, cActedOnVn,
+                   cGotPacket, cGotInit, cRetried, cRetryVer, cSwitched>>
 
 \* Idle timeout or giving up; keeps stuck handshakes from being deadlocks.
 ClientTimeout ==
     /\ cState = "handshake"
     /\ cState' = "aborted"
-    /\ UNCHANGED <<config, server, net, forged, att, cChosen, cActive, cOffer, cActedOnVn,
-                   cGotPacket, cGotInit, cRetried, cSwitched, cAuth>>
+    /\ UNCHANGED <<config, server, net, attacker, att, cChosen, cActive, cOffer, cActedOnVn,
+                   cGotPacket, cGotInit, cRetried, cRetryVer, cSwitched, cAuth>>
 
 -----------------------------------------------------------------------------
 (* On-path attacker: it can read every packet, derive Initial keys (they   *)
@@ -237,6 +248,9 @@ Forge(m) ==
     /\ forged < MaxForgeries /\ m \notin net
     /\ net' = net \cup {m}
     /\ forged' = forged + 1
+    \* Only a VN injected before the client processes another server packet can win the race;
+    \* the network may still deliver it after that packet.
+    /\ earlyVn' = (earlyVn \/ (m.kind = "vn" /\ ~cGotPacket))
     /\ UNCHANGED <<config, client, server>>
 
 AttackerNext ==
@@ -270,13 +284,15 @@ TypeOK ==
     /\ att \in Attempts
     /\ {cChosen, cActive} \subseteq cSupported
     /\ cOffer \subseteq cSupported
-    /\ {cActedOnVn, cGotPacket, cGotInit, cRetried, cSwitched} \subseteq BOOLEAN
+    /\ {cActedOnVn, cGotPacket, cGotInit, cRetried, cSwitched, earlyVn} \subseteq BOOLEAN
+    /\ cRetryVer \in Versions \cup {NoVersion}
     /\ cState \in {"handshake", "connected", "closed", "aborted"}
     /\ cAuth \in Versions \cup {NoVersion}
     /\ sConn \in [Attempts -> {"none", "retry", "negotiated", "closed"}]
     /\ sIn \in [Attempts -> Versions \cup {NoVersion}]
     /\ sOffer \in [Attempts -> SUBSET Versions]
     /\ sNeg \in [Attempts -> Versions \cup {NoVersion}]
+    /\ sRetryVer \in [Attempts -> Versions \cup {NoVersion}]
     /\ \A m \in net : m.kind \in Kinds /\ m.att \in Attempts
     /\ forged \in 0..MaxForgeries
 
@@ -314,6 +330,27 @@ StrictNoDowngrade ==
 
 SingleFamilyNoDowngrade ==
     cSupported \subseteq {1, 2} => StrictNoDowngrade
+
+\* Only a VN the attacker injects before the client has processed any other server packet in
+\* that attempt can move a connected client off the attack-free outcome. Rewriting the long
+\* header Version of a first flight (which makes the server send a genuine VN listing the
+\* Original Version) or injecting a VN after the server's Retry or Initial is not enough. This
+\* depends on the RFC 9000 section 6.2 rules that RFC 9368's validation does not subsume:
+\* ignore a VN listing the Original Version, and one after any other server packet.
+VnNeedsEarlyForgery ==
+    cState = "connected" /\ ~earlyVn => cActive = Honest
+
+\* A Retry the client accepts was sent for a first flight in the client's Chosen Version: the
+\* client never completes a Retry exchange the server started for a first flight whose long
+\* header Version the attacker rewrote (RFC 9369 section 4.1). A forged Retry identical to the
+\* server's is the server's Retry.
+RetryAnswersOwnFlight ==
+    cRetried /\ cRetryVer = sRetryVer[att] => sRetryVer[att] = cChosen
+
+\* The active version is always one the client offered, so the client's notOffered check is
+\* implied by wrongChosen whenever CheckChosenVersion holds.
+ActiveOffered ==
+    cActive \in cOffer
 
 \* The client never ends on a version it ranks below the attack-free outcome. Expected to be
 \* violated (VersionSelection-forced-vn.cfg): a forced incompatible negotiation passes every

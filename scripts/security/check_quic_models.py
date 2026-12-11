@@ -2,8 +2,10 @@
 """Run the bounded QUIC protocol TLC models listed in formal/tla/quic-models.json.
 
 Every listed module needs at least one configuration TLC must pass and at least one it must
-refute with a named invariant, so a model whose properties cannot fail is rejected. TLC is the
-checksum-pinned jar install_formal_tools.py caches; this runner never downloads it.
+refute with a named invariant, so a model whose properties cannot fail is rejected. A mutation case
+deletes or weakens one rule of the module (an exact text replacement in a copy) and must be refuted
+too, so a modeled rule that no property depends on is caught. TLC is the checksum-pinned jar
+install_formal_tools.py caches; this runner never downloads it.
 """
 import argparse
 from datetime import datetime, timezone
@@ -28,6 +30,9 @@ SUMMARY = re.compile(r"^(\d+) states generated, (\d+) distinct states found, (\d
                      re.MULTILINE)
 DEPTH = re.compile(r"^The depth of the complete state graph search is (\d+)\.$", re.MULTILINE)
 VIOLATED = re.compile(r"^Error: Invariant (\w+) is violated\.$", re.MULTILINE)
+COLLISION_CALCULATED = re.compile(r"^\s*calculated \(optimistic\):\s+val = (\S+)$", re.MULTILINE)
+COLLISION_OBSERVED = re.compile(r"^\s*based on the actual fingerprints:\s+val = (\S+)$", re.MULTILINE)
+CASE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 CFG_SECTION = re.compile(r"^\s*(INVARIANTS?|SPECIFICATION|CONSTANTS?|INIT|NEXT|PROPERTY|PROPERTIES|"
                          r"CONSTRAINTS?|ACTION_CONSTRAINTS?|SYMMETRY|VIEW|CHECK_DEADLOCK|POSTCONDITION|"
                          r"ALIAS)\b(.*)$")
@@ -44,6 +49,39 @@ def declared_invariants(cfg_text):
         if section in {"INVARIANT", "INVARIANTS"}:
             names.extend(re.findall(r"\w+", line))
     return names
+
+
+def case_name(case):
+    """A case's report and log name: its name field, else its configuration file's stem."""
+    return case.get("name") or Path(case["config"]).stem
+
+
+def check_mutation(case, root):
+    """Validates a mutation case: a counterexample case whose replacements each match the module once."""
+    mutation = case["mutation"]
+    if case.get("expect") != "counterexample":
+        raise ValueError(f"A mutation case must expect a counterexample: {case_name(case)}")
+    if not isinstance(case.get("name"), str) or not CASE_NAME.match(case["name"]):
+        raise ValueError(f"A mutation case needs a name of letters, digits, - and _: {case['config']}")
+    if not isinstance(mutation, list) or not mutation:
+        raise ValueError(f"A mutation must be a non-empty list of replacements: {case['name']}")
+    text = (Path(root) / case["module"]).read_text()
+    for step in mutation:
+        if not isinstance(step, dict) or set(step) != {"replace", "with"} or \
+                not all(isinstance(step[key], str) for key in step) or not step["replace"] or \
+                step["replace"] == step["with"]:
+            raise ValueError(f"A mutation step needs a non-empty replace and a different with: {case['name']}")
+        if text.count(step["replace"]) != 1:
+            raise ValueError(f"Mutation text must occur exactly once in {case['module']}: {case['name']}")
+        text = text.replace(step["replace"], step["with"])
+    return text
+
+
+def mutated_module(case, root=ROOT):
+    """The module text a case checks: the committed module, with the case's mutation applied."""
+    if "mutation" not in case:
+        return (Path(root) / case["module"]).read_text()
+    return check_mutation(case, root)
 
 
 def load_manifest(path, root=ROOT):
@@ -64,7 +102,8 @@ def load_manifest(path, root=ROOT):
     for case in cases:
         if not isinstance(case, dict):
             raise ValueError("Each QUIC model case must be an object")
-        unknown = set(case) - {"module", "config", "expect", "invariant", "min_distinct_states"}
+        unknown = set(case) - {"module", "config", "expect", "invariant", "min_distinct_states", "name",
+                               "mutation"}
         if unknown:
             raise ValueError(f"Unknown QUIC model case fields: {sorted(unknown)}")
         for key in ("module", "config"):
@@ -76,9 +115,13 @@ def load_manifest(path, root=ROOT):
                 raise ValueError(f"QUIC model {key} must be an existing file under formal/tla: {value}")
         if not case["module"].endswith(".tla") or not case["config"].endswith(".cfg"):
             raise ValueError(f"QUIC model case needs a .tla module and a .cfg config: {case['config']}")
-        if case["config"] in seen:
-            raise ValueError(f"Duplicate QUIC model config: {case['config']}")
-        seen.add(case["config"])
+        if "name" in case and (not isinstance(case["name"], str) or not CASE_NAME.match(case["name"])):
+            raise ValueError(f"A case name must be letters, digits, - and _: {case['config']}")
+        if "mutation" in case:
+            check_mutation(case, root)
+        if case_name(case) in seen:
+            raise ValueError(f"Duplicate QUIC model case or config: {case_name(case)}")
+        seen.add(case_name(case))
         expect = case.get("expect")
         if expect not in EXPECTATIONS:
             raise ValueError(f"QUIC model case expect must be pass or counterexample: {case['config']}")
@@ -104,7 +147,7 @@ def load_manifest(path, root=ROOT):
 
 def classify(case, returncode, text):
     """Checks one TLC result against its expectation; returns its summary or raises RuntimeError."""
-    name = Path(case["config"]).stem
+    name = case_name(case)
     summaries = SUMMARY.findall(text)
     if not summaries:
         raise RuntimeError(f"Incomplete TLC output, no state summary: {name}")
@@ -129,9 +172,16 @@ def classify(case, returncode, text):
             raise RuntimeError(f"TLC negative control did not find its expected {case['invariant']} "
                                f"counterexample (violated: {violated}): {name}")
     depth = DEPTH.findall(text)
-    return {"case": name, "module": case["module"], "config": case["config"], "expect": case["expect"],
-            "invariant": case.get("invariant"), "states_generated": generated, "distinct_states": distinct,
-            "states_left_on_queue": queued, "depth": int(depth[-1]) if depth else None}
+    calculated, observed = COLLISION_CALCULATED.findall(text), COLLISION_OBSERVED.findall(text)
+    result = {"case": name, "module": case["module"], "config": case["config"], "expect": case["expect"],
+              "invariant": case.get("invariant"), "states_generated": generated, "distinct_states": distinct,
+              "states_left_on_queue": queued, "depth": int(depth[-1]) if depth else None,
+              # TLC's fingerprint-collision estimates, verbatim; it prints them only for a complete search
+              "fingerprint_collision_calculated": calculated[-1] if calculated else None,
+              "fingerprint_collision_observed": observed[-1] if observed else None}
+    if "mutation" in case:
+        result["mutation"] = case["mutation"]
+    return result
 
 
 def snapshot(cases, root=ROOT):
@@ -152,20 +202,29 @@ def main(argv=None):
     (output / "report.json").unlink(missing_ok=True)
     (output / "report.partial").unlink(missing_ok=True)
     started = datetime.now(timezone.utc).isoformat()
-    cases = load_manifest(args.manifest)
+    cases = load_manifest(args.manifest, ROOT)
     tools, _, _, tlc = tool_paths(args.cache.expanduser().resolve())
     if not tlc.is_file() or digest(tlc) != tools["tlc"]["sha256"]:
         raise RuntimeError("TLC jar missing or checksum mismatch; run install_formal_tools.py")
-    models = snapshot(cases)
+    models = snapshot(cases, ROOT)
     java = Path(os.environ["JAVA_HOME"]) / "bin/java" if "JAVA_HOME" in os.environ else Path("java")
     report = {"schema": SCHEMA, "started_utc": started, "tlc_sha256": tools["tlc"]["sha256"],
               "model_sha256": models, "cases": []}
     for case in cases:
-        name = Path(case["config"]).stem
+        name = case_name(case)
         log, states = output / (name + ".log"), output / ("states-" + name)
         shutil.rmtree(states, ignore_errors=True)
+        module, config = ROOT / case["module"], ROOT / case["config"]
+        if "mutation" in case:
+            # TLC needs the module's own file name; the copy lives beside its configuration
+            mutant = output / ("mutant-" + name)
+            shutil.rmtree(mutant, ignore_errors=True)
+            mutant.mkdir()
+            module, config = mutant / module.name, mutant / config.name
+            module.write_text(mutated_module(case, ROOT))
+            shutil.copyfile(ROOT / case["config"], config)
         command = [java, "-XX:+UseParallelGC", "-Xmx2g", "-cp", tlc, "tlc2.TLC", "-workers", "1", "-seed", "1",
-                   "-fp", "0", "-metadir", states, "-config", ROOT / case["config"], ROOT / case["module"]]
+                   "-fp", "0", "-metadir", states, "-config", config, module]
         with log.open("w") as stream:
             completed = subprocess.run([str(part) for part in command], cwd=ROOT, stdout=stream,
                                        stderr=subprocess.STDOUT, timeout=TLC_TIMEOUT_SECONDS)
@@ -175,7 +234,7 @@ def main(argv=None):
         print(f"TLC checked: {name} ({case['expect']}"
               + (f" {case['invariant']}" if case.get("invariant") else "")
               + f"; {result['distinct_states']} distinct states)", flush=True)
-    if snapshot(cases) != models:
+    if snapshot(cases, ROOT) != models:
         raise RuntimeError("A QUIC model changed during the run")
     report["java_runtime"] = subprocess.check_output([str(java), "--version"], text=True).strip()
     report["completed_utc"] = datetime.now(timezone.utc).isoformat()
