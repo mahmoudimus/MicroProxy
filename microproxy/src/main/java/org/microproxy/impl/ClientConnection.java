@@ -121,6 +121,11 @@ final class ClientConnection implements Runnable {
     private static final AtomicLong IDS = new AtomicLong();
     /** How long to wait for a server's 100 (Continue) before sending the body anyway. */
     private static final int CONTINUE_TIMEOUT_MS = 1000;
+    /**
+     * The most bytes of a relay's streamed user request body kept to send it again on another
+     * tunnel when an agent leaves its stream unprocessed ({@link ReplayableBody}).
+     */
+    static final int TUNNEL_REPLAY_LIMIT = 64 * 1024;
     private static final HttpFilters NOOP = HttpFiltersAdapter.NOOP_FILTER;
 
     /** Whether a filters class overrides either WebSocket frame callback. */
@@ -585,7 +590,8 @@ final class ClientConnection implements Runnable {
         final String originalUri;
         /**
          * The request body, as the client sends it (after the pieces read ahead for the retry
-         * policy, if it turned out too large to send again: {@link Retries#readAhead}).
+         * policy, if it turned out too large to send again: {@link Retries#readAhead}; a relay's
+         * kept to go again: {@link ReplayableBody}).
          */
         MessageBody body;
         final boolean clientKeepAlive;
@@ -828,6 +834,12 @@ final class ClientConnection implements Runnable {
                 durationTimer = null;
                 timer.cancel(false);
             }
+        }
+
+        /** Whether the request can be sent again, its body (if any) with it: kept whole so far. */
+        boolean bodyReplayable() {
+            return request instanceof FullHttpRequest || !body.hasBody()
+                    || body instanceof ReplayableBody kept && kept.replayable();
         }
 
         /** How many of the exchange's streams {@code proxy}, a chained HTTP/2 proxy, left unprocessed. */
@@ -2888,7 +2900,7 @@ final class ClientConnection implements Runnable {
             }
             return respondFailure(ex, new ProxyFailure.NoConnectionAvailable(hostAndPort), false);
         }
-        boolean replayable = ex.request instanceof FullHttpRequest || !ex.body.hasBody();
+        boolean replayable = ex.bodyReplayable();
         ex.retries = webSocket || ex.forwarding != null ? null : Retries.forRequest(server.retryPolicy, ex.request, ex.body);
         // A request a coalesced HTTP/2 connection answered 421 goes again on one of its own.
         boolean coalesce = true;
@@ -3083,6 +3095,11 @@ final class ClientConnection implements Runnable {
                 } else {
                     LOG.log(Level.DEBUG, ex.log + "retrying on a new connection after stale " + conn);
                     conn.closedByServer = true;
+                    if (ex.body instanceof ReplayableBody kept) {
+                        // The body goes again from its start; a user already sending it needs no 100 (Continue).
+                        if (kept.started()) ex.request.headers().remove(HttpHeaderNames.EXPECT);
+                        kept.rewind();
+                    }
                     if (conn instanceof Http2UpstreamStream stream && stream.toProxy()) {
                         // The chained proxy did not process it: after too many, the next route.
                         ex.unprocessedStream(conn.chainedProxy);
@@ -3101,14 +3118,25 @@ final class ClientConnection implements Runnable {
 
     /**
      * Sends a relay's user request down a tunnel of its backend, as a reverse proxy sends its
-     * requests to its upstream: in origin-form, with the user's {@code Host}, for the agent to
-     * serve as the backend's origin. The backend is {@link org.microproxy.RelayOptions#defaultBackend()};
-     * without one, the request is answered {@code 502} ({@link ProxyFailure.NoRoute}).
+     * requests to its upstream: in origin-form, with the user's {@code Host} (the backend's name
+     * when it has none), for the agent to serve as the backend's origin. A streamed body is kept,
+     * up to {@link #TUNNEL_REPLAY_LIMIT} bytes, to go again with the request. The backend is
+     * {@link org.microproxy.RelayOptions#defaultBackend()}; without one, the request is answered
+     * {@code 502} ({@link ProxyFailure.NoRoute}).
      */
     private boolean proxyToTunnel(Exchange ex) throws IOException {
         String backend = server.relay.defaultBackend();
         if (backend == null) return respondFailure(ex, new ProxyFailure.NoRoute(null), false);
         ex.tunnelBackend = backend;
+        String host = ex.request.headers().get(HttpHeaderNames.HOST);
+        if (host == null || host.isBlank()) {
+            // (HTTP/1.0, or HTTP/2 or HTTP/3 without :authority.) The agent gets a valid authority.
+            ex.request.headers().set(HttpHeaderNames.HOST, backend);
+        }
+        if (!(ex.request instanceof FullHttpRequest) && ex.body.hasBody() && ex.channel.tunnelProtocol() == null) {
+            // Kept, so that a stream an agent leaves unprocessed can go again with it.
+            ex.body = new ReplayableBody(ex.body, TUNNEL_REPLAY_LIMIT);
+        }
         return proxyRequest(ex, TunnelRegistry.hostAndPort(backend), false);
     }
 
@@ -3497,8 +3525,8 @@ final class ClientConnection implements Runnable {
                     // client, which is waiting for a 100 (Continue). Servers that ignore Expect
                     // never answer, so after a short wait the proxy continues on their behalf.
                     // (No body has been read yet: a 421 on a coalesced stream may go again.)
-                    early = awaitServerData(conn, CONTINUE_TIMEOUT_MS) ? readResponseHead(ex, conn, true, false, true)
-                            : null;
+                    early = awaitServerData(conn, CONTINUE_TIMEOUT_MS)
+                            ? readResponseHead(ex, conn, true, retryAllowed, true) : null;
                     if (early == null || early.status().code() == 100) {
                         writeToClient(ex.channel::writeContinue);
                         early = null;
@@ -3511,7 +3539,8 @@ final class ClientConnection implements Runnable {
                     } catch (ServerWriteFailure e) {
                         // The server may have answered early (e.g. 413) and stopped reading.
                         LOG.log(Level.DEBUG, ex.log + "server stopped reading the request body", e);
-                        early = readResponseHead(ex, conn, false, false, false);
+                        // (Unprocessed, it may go again when the relay kept its body: ReplayableBody.)
+                        early = readResponseHead(ex, conn, false, retryAllowed && ex.bodyReplayable(), false);
                     }
                 }
                 if (early != null) {
@@ -3528,11 +3557,18 @@ final class ClientConnection implements Runnable {
             }
             if (response == null) {
                 filters.proxyToServerRequestSent();
+                boolean again = retryAllowed && (pump != null || ex.bodyReplayable());
                 long perTry = ex.retries != null ? ex.retries.perTryTimeoutNanos() : 0;
                 // (Never 0, which means none.)
                 ex.perTryDeadline = perTry > 0 ? (System.nanoTime() + perTry) | 1 : 0;
                 try {
-                    response = readResponseHead(ex, conn, false, retryAllowed, retryAllowed);
+                    response = readResponseHead(ex, conn, false, again, again);
+                } catch (StaleConnection e) {
+                    // A body still being relayed goes again only once its relay has ended with all of it kept.
+                    if (pump != null && !pump.endedReplayable()) {
+                        throw new ServerFailure("read from server failed", e.getCause());
+                    }
+                    throw e;
                 } finally {
                     ex.perTryDeadline = 0;
                 }
@@ -3686,6 +3722,8 @@ final class ClientConnection implements Runnable {
      * too; a server that stops reading only ends the relay, and its response decides the rest.
      */
     private final class RequestPump {
+        /** How long {@link #endedReplayable()} waits for a relay that waits for the client. */
+        private static final long REPLAY_WAIT_NANOS = TimeUnit.MILLISECONDS.toNanos(100);
         private final Exchange ex;
         private final ServerConnection conn;
         private final Thread thread;
@@ -3719,6 +3757,35 @@ final class ClientConnection implements Runnable {
 
         boolean clientFailed() {
             return failure instanceof ClientFailure;
+        }
+
+        /**
+         * Whether the relay has ended (or ends, the server having left the stream unprocessed: its
+         * writes fail at once) with the request body still {@linkplain Exchange#bodyReplayable()
+         * replayable}, so it may go again. A relay that waits for more of the body from the client
+         * for {@link #REPLAY_WAIT_NANOS} is not waited for further.
+         */
+        boolean endedReplayable() {
+            long waitingSince = 0;
+            while (!done) {
+                if (ex.body instanceof ReplayableBody kept && kept.reading()) {
+                    long now = System.nanoTime();
+                    if (waitingSince == 0) {
+                        waitingSince = now;
+                    } else if (now - waitingSince >= REPLAY_WAIT_NANOS) {
+                        return false;
+                    }
+                } else {
+                    waitingSince = 0;
+                }
+                try {
+                    thread.join(java.time.Duration.ofMillis(1));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return false;
+                }
+            }
+            return !clientFailed() && ex.bodyReplayable();
         }
 
         /**

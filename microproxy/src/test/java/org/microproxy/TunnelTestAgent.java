@@ -18,8 +18,9 @@ import java.util.concurrent.atomic.AtomicInteger;
  * {@code :authority} in the field {@code x-tunnel-authority}, so a test can tell agents apart; a
  * stream for a path that starts with {@code /hold} first waits until {@link #release()} (or 20
  * seconds), so a test can keep streams open on it. A test can also have it refuse streams ({@link
- * #refuseStreams}) or answer one with {@code GOAWAY} ({@link #goAwayOnStreams}), as an agent that
- * leaves them unprocessed, or drop its connections ({@link #kill()}).
+ * #refuseStreams}, or {@link #refuseStreamsAfterBody} once their body is read) or answer one with
+ * {@code GOAWAY} ({@link #goAwayOnStreams}), as an agent that leaves them unprocessed, or drop its
+ * connections ({@link #kill()}). The request bodies it answered are kept ({@link #bodies()}).
  */
 public final class TunnelTestAgent implements AutoCloseable {
 
@@ -31,7 +32,9 @@ public final class TunnelTestAgent implements AutoCloseable {
     private final AtomicInteger held = new AtomicInteger();
     private final AtomicInteger refuse = new AtomicInteger();
     private final AtomicInteger goAway = new AtomicInteger();
+    private final AtomicInteger refuseAfterBody = new AtomicInteger();
     private final List<String> requests = new CopyOnWriteArrayList<>();
+    private final List<String> bodies = new CopyOnWriteArrayList<>();
 
     /**
      * @param name what the agent's answers start with
@@ -66,7 +69,13 @@ public final class TunnelTestAgent implements AutoCloseable {
                 held.decrementAndGet();
             }
         }
-        stream.readBody();
+        String received = new String(stream.readBody(), StandardCharsets.UTF_8);
+        if (refuseAfterBody.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
+            // Read, but not processed: still REFUSED_STREAM (RFC 9113 section 8.7).
+            stream.reset(ErrorCode.REFUSED_STREAM);
+            return;
+        }
+        bodies.add(received);
         byte[] body = (name + " " + stream.header(":method") + " " + path).getBytes(StandardCharsets.UTF_8);
         stream.respond(200, false, "content-type", "text/plain", "content-length", Integer.toString(body.length),
                 "x-tunnel-authority", String.valueOf(authority));
@@ -102,6 +111,11 @@ public final class TunnelTestAgent implements AutoCloseable {
         return requests;
     }
 
+    /** {@return the request body of each stream it answered, in order} */
+    public List<String> bodies() {
+        return bodies;
+    }
+
     /** {@return the most streams it had open at once on one connection} */
     public int maxOpenStreams() {
         return origin.maxOpenStreams.get();
@@ -115,6 +129,14 @@ public final class TunnelTestAgent implements AutoCloseable {
     /** Answers the next {@code n} streams with {@code RST_STREAM} {@code REFUSED_STREAM}, unprocessed. */
     public void refuseStreams(int n) {
         refuse.set(n);
+    }
+
+    /**
+     * Answers the next {@code n} streams with {@code RST_STREAM} {@code REFUSED_STREAM} once it has
+     * read their whole request body, still unprocessed.
+     */
+    public void refuseStreamsAfterBody(int n) {
+        refuseAfterBody.set(n);
     }
 
     /**

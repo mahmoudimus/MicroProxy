@@ -380,6 +380,122 @@ class TunnelRelayTest {
         assertEquals(2, a.streams());
     }
 
+    private static Response post(HttpProxyServer relay, String path, String body) throws IOException {
+        return http1(relay, "POST " + path + " HTTP/1.1\r\nHost: notebooks.relay.test\r\nContent-Length: "
+                + body.getBytes(StandardCharsets.UTF_8).length + "\r\n\r\n" + body);
+    }
+
+    @Test
+    void aRefusedPostWithABodyIsSentAgainOnAnotherAgent() throws Exception {
+        DefaultHttpProxyServer relay = relay();
+        TunnelTestAgent a = agent(relay, "a", -1, agent -> agent.refuseStreams(1));
+        TunnelTestAgent b = agent(relay, "b");
+        Response r = post(relay, "/post", "hello");
+        assertEquals(200, r.status());
+        assertEquals("b POST /post", r.body());
+        assertEquals(List.of("hello"), b.bodies(), "the body goes again, whole");
+        assertEquals(1, a.streams());
+    }
+
+    @Test
+    void aRefusedChunkedPostIsSentAgainOnAnotherAgent() throws Exception {
+        DefaultHttpProxyServer relay = relay();
+        TunnelTestAgent a = agent(relay, "a", -1, agent -> agent.refuseStreams(1));
+        TunnelTestAgent b = agent(relay, "b");
+        Response r = http1(relay, "POST /chunked HTTP/1.1\r\nHost: notebooks.relay.test\r\nTransfer-Encoding: chunked\r\n\r\n"
+                + "3\r\nhel\r\n2\r\nlo\r\n0\r\n\r\n");
+        assertEquals(200, r.status());
+        assertEquals("b POST /chunked", r.body());
+        assertEquals(List.of("hello"), b.bodies());
+        assertEquals(1, a.streams());
+    }
+
+    @Test
+    void aPostBelowAGoawayIsSentAgainOnAnotherAgent() throws Exception {
+        DefaultHttpProxyServer relay = relay();
+        TunnelTestAgent a = agent(relay, "a", -1, agent -> agent.goAwayOnStreams(1));
+        TunnelTestAgent b = agent(relay, "b");
+        Response r = post(relay, "/post-goaway", "hello");
+        assertEquals(200, r.status());
+        assertEquals("b POST /post-goaway", r.body());
+        assertEquals(List.of("hello"), b.bodies());
+        assertEquals(1, a.streams());
+    }
+
+    @Test
+    void aBodyTheAgentReadBeforeRefusingItGoesAgainUpToTheReplayLimit() throws Exception {
+        DefaultHttpProxyServer relay = relay();
+        TunnelTestAgent a = agent(relay, "a", -1, agent -> agent.refuseStreamsAfterBody(1));
+        TunnelTestAgent b = agent(relay, "b");
+        String body = "x".repeat(ClientConnection.TUNNEL_REPLAY_LIMIT);
+        Response r = post(relay, "/at-limit", body);
+        assertEquals(200, r.status());
+        assertEquals("b POST /at-limit", r.body());
+        assertEquals(List.of(body), b.bodies(), "all of it was kept, and sent again");
+        assertEquals(1, a.streams());
+    }
+
+    @Test
+    void aBodyPastTheReplayLimitIsNotSentAgain() throws Exception {
+        DefaultHttpProxyServer relay = relay();
+        TunnelTestAgent a = agent(relay, "a", -1, agent -> agent.refuseStreamsAfterBody(1));
+        TunnelTestAgent b = agent(relay, "b");
+        Response r = post(relay, "/past-limit", "x".repeat(ClientConnection.TUNNEL_REPLAY_LIMIT + 1));
+        assertEquals(502, r.status(), "the relay kept no copy of it");
+        assertEquals(1, a.streams());
+        assertEquals(0, b.streams());
+    }
+
+    @Test
+    void aRefusedHttp2PostIsSentAgainOnAnotherAgent() throws Exception {
+        // An HTTP/2 user's body is relayed while the response comes back, on a thread of its own.
+        SelfSignedSslContextSource tls = new SelfSignedSslContextSource();
+        DefaultHttpProxyServer relay = relay(options(), b -> b.withSslContextSource(tls));
+        TunnelTestAgent a = agent(relay, "a", -1, agent -> agent.refuseStreams(1));
+        TunnelTestAgent b = agent(relay, "b");
+        java.net.http.HttpClient client = java.net.http.HttpClient.newBuilder().version(java.net.http.HttpClient.Version.HTTP_2)
+                .sslContext(tls.getSslContext()).build();
+        java.net.http.HttpResponse<String> r = TestSupport.send(client, java.net.http.HttpRequest.newBuilder(
+                        URI.create("https://localhost:" + relay.getListenAddress().getPort() + "/h2-post"))
+                .POST(java.net.http.HttpRequest.BodyPublishers.ofString("hello")).build());
+        assertEquals(200, r.statusCode());
+        assertEquals(java.net.http.HttpClient.Version.HTTP_2, r.version());
+        assertEquals("b POST /h2-post", r.body());
+        assertEquals(List.of("hello"), b.bodies());
+        assertEquals(1, a.streams());
+    }
+
+    @Test
+    void aRefusedHttp2PostWhoseUserIsStillSendingItsBodyIs502() throws Exception {
+        // The relay does not wait for the rest of a body the user has not sent yet.
+        SelfSignedSslContextSource tls = new SelfSignedSslContextSource();
+        DefaultHttpProxyServer relay = relay(options(), b -> b.withSslContextSource(tls));
+        TunnelTestAgent a = agent(relay, "a", -1, agent -> agent.refuseStreams(1));
+        TunnelTestAgent b = agent(relay, "b");
+        java.net.http.HttpClient client = java.net.http.HttpClient.newBuilder().version(java.net.http.HttpClient.Version.HTTP_2)
+                .sslContext(tls.getSslContext()).build();
+        try (java.util.concurrent.SubmissionPublisher<java.nio.ByteBuffer> body = new java.util.concurrent.SubmissionPublisher<>()) {
+            CompletableFuture<java.net.http.HttpResponse<String>> sent = client.sendAsync(java.net.http.HttpRequest.newBuilder(
+                            URI.create("https://localhost:" + relay.getListenAddress().getPort() + "/h2-streaming"))
+                    .POST(java.net.http.HttpRequest.BodyPublishers.fromPublisher(body)).build(),
+                    java.net.http.HttpResponse.BodyHandlers.ofString());
+            body.submit(java.nio.ByteBuffer.wrap("hel".getBytes(StandardCharsets.UTF_8)));
+            assertEquals(502, sent.get(20, TimeUnit.SECONDS).statusCode());
+        }
+        assertEquals(1, a.streams());
+        assertEquals(0, b.streams());
+    }
+
+    @Test
+    void aRequestWithoutAHostReachesTheAgentWithTheBackendsName() throws Exception {
+        DefaultHttpProxyServer relay = relay();
+        TunnelTestAgent agent = agent(relay, "a");
+        Response r = http1(relay, "GET /nohost HTTP/1.0\r\n\r\n");
+        assertEquals(200, r.status());
+        assertEquals("notebooks", r.header("x-tunnel-authority"), "a valid authority, not the relay's internal key");
+        assertEquals(List.of("GET notebooks /nohost"), agent.requests());
+    }
+
     @Test
     void aWebSocketForAnAgentWithoutExtendedConnectIs502() throws Exception {
         DefaultHttpProxyServer relay = relay();
@@ -404,6 +520,18 @@ class TunnelRelayTest {
                 "http://127.0.0.1:" + relay.getAdminAddress().getPort() + "/server_info");
         assertTrue(info.body().contains("\"reverse_proxy\": false") || info.body().contains("\"reverse_proxy\":false"),
                 info.body());
+    }
+
+    @Test
+    void aRelayWithMitmSetReportsNoMitmInTheAdminsFeatures() throws Exception {
+        CertificateAuthority proxyCa = CertificateAuthority.generate("relay-mitm-ca");
+        DefaultHttpProxyServer relay = relay(options(), b -> b
+                .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, CA.clientContext()))
+                .withAdmin(new InetSocketAddress(TestSupport.LOOPBACK, 0)));
+        java.net.http.HttpResponse<String> info = TestSupport.get(java.net.http.HttpClient.newHttpClient(),
+                "http://127.0.0.1:" + relay.getAdminAddress().getPort() + "/server_info");
+        assertTrue(info.body().contains("\"mitm\": false") || info.body().contains("\"mitm\":false"), info.body());
+        assertNull(relay.mitmManager, "no connection asks a MITM manager for its own");
     }
 
     private interface IoSupplier<T> {
