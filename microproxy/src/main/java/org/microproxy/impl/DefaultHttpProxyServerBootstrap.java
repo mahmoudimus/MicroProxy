@@ -38,6 +38,7 @@ import org.microproxy.ProxyAuthenticator;
 import org.microproxy.ProxyProtocolMode;
 import org.microproxy.RelayOptions;
 import org.microproxy.RetryBackoff;
+import org.microproxy.RetryPolicy;
 import org.microproxy.ReverseProxyMode;
 import org.microproxy.ScriptCallObserver;
 import org.microproxy.NoProxyRules;
@@ -155,6 +156,8 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     DownstreamConnectionLimits sharedDownstreamLimits;
     /** Envoy's circuit breakers per upstream ({@link #withCircuitBreakers}); off unless set. */
     CircuitBreakers circuitBreakers = CircuitBreakers.unlimited();
+    /** Envoy's retry policy for requests to servers ({@link #withRetryPolicy}); null for none. */
+    RetryPolicy retryPolicy;
     Duration poolIdleTimeout;
     /** Epic #93's upstream connection limits: requests per connection (0 = none), lifetime (zero = none), drain. */
     int upstreamMaxRequestsPerConnection;
@@ -292,6 +295,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         c.maxConnectionsPerClient = maxConnectionsPerClient;
         c.sharedDownstreamLimits = sharedDownstreamLimits;
         c.circuitBreakers = circuitBreakers;
+        c.retryPolicy = retryPolicy;
         c.poolIdleTimeout = poolIdleTimeout;
         c.upstreamMaxRequestsPerConnection = upstreamMaxRequestsPerConnection;
         c.upstreamMaxConnectionDuration = upstreamMaxConnectionDuration;
@@ -496,6 +500,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
             withMaxConnectionsPerClient(Integer.parseInt(p.getProperty("max_connections_per_client").strip()));
         }
         applyCircuitBreakerProperties(p);
+        applyRetryPolicyProperties(p);
         if (p.containsKey("pool_idle_timeout")) {
             withPoolIdleTimeout(Duration.ofSeconds(Long.parseLong(p.getProperty("pool_idle_timeout").strip())));
         }
@@ -1646,6 +1651,49 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
             }
         }
         if (breakers != circuitBreakers) withCircuitBreakers(breakers);
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withRetryPolicy(RetryPolicy retryPolicy) {
+        this.retryPolicy = retryPolicy;
+        return this;
+    }
+
+    @Override
+    public RetryPolicy getRetryPolicy() {
+        return retryPolicy;
+    }
+
+    /**
+     * {@code retry_on} (Envoy's condition names, separated by commas), {@code num_retries}, {@code
+     * per_try_timeout} (milliseconds), {@code retriable_status_codes}, {@code retry_backoff}
+     * ({@code <base>,<max>} milliseconds), {@code retry_non_idempotent} and {@code
+     * retry_max_replay_bytes}, each changing the policy set so far ({@link RetryPolicy#parseRetryOn},
+     * {@link RetryPolicy#parseStatusCodes}, {@link RetryPolicy#parseBackoff}).
+     */
+    private void applyRetryPolicyProperties(Properties p) {
+        String[] keys = {"retry_on", "num_retries", "per_try_timeout", "retriable_status_codes", "retry_backoff",
+                "retry_non_idempotent", "retry_max_replay_bytes"};
+        boolean any = false;
+        for (String key : keys) any |= p.containsKey(key);
+        if (!any) return;
+        RetryPolicy.Builder b = retryPolicy == null ? RetryPolicy.builder() : retryPolicy.toBuilder();
+        if (p.containsKey("retry_on")) b.retryOn(RetryPolicy.parseRetryOn(p.getProperty("retry_on")));
+        if (p.containsKey("num_retries")) b.numRetries(Integer.parseInt(p.getProperty("num_retries").strip()));
+        if (p.containsKey("per_try_timeout")) {
+            b.perTryTimeout(Duration.ofMillis(Long.parseLong(p.getProperty("per_try_timeout").strip())));
+        }
+        if (p.containsKey("retriable_status_codes")) {
+            b.retriableStatusCodes(RetryPolicy.parseStatusCodes(p.getProperty("retriable_status_codes")));
+        }
+        if (p.containsKey("retry_backoff")) b.backoff(RetryPolicy.parseBackoff(p.getProperty("retry_backoff")));
+        if (p.containsKey("retry_non_idempotent")) {
+            b.retryNonIdempotent(Boolean.parseBoolean(p.getProperty("retry_non_idempotent").strip()));
+        }
+        if (p.containsKey("retry_max_replay_bytes")) {
+            b.maxReplayBytes(Integer.parseInt(p.getProperty("retry_max_replay_bytes").strip()));
+        }
+        withRetryPolicy(b.build());
     }
 
     /**
