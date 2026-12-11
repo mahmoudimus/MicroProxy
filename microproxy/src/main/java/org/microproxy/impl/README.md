@@ -1011,6 +1011,14 @@ relay that stayed up after another restarted.
   then `Tls.clientHandshake` with the agent's `SSLContext` (the JVM default without one), the relay
   host as SNI, ALPN `http/1.1` and HTTPS endpoint identification. Client certificates and dialing
   through an outbound proxy belong here, not in the loop.
+- With `AgentOptions.via()` (and a relay that `noProxy()` does not match), `TunnelDialer` connects to
+  the proxy instead, with TLS to it for `https://` (`viaTrust()`, never the agent's own `trust()`),
+  writes `CONNECT host:port` with `Proxy-Authorization: Basic` from the URI's user information,
+  and reads the answer with `TunnelHandshake.readHead`, one byte at a time, so the relay's first
+  TLS byte stays in the stream. The relay's TLS is then layered on that socket. `ClientConnection`'s
+  chained-proxy `CONNECT` is tied to a client exchange, so this is a small writer of its own. A
+  non-`2xx` answer is a `ProxyRefusedException`, which `TunnelAgent` logs at `WARNING` and counts
+  as a failed dial.
 - After the `101` the socket is a `ClientConnection` like an accepted one: `DefaultHttpProxyServer.serveTunnel`
   adds it to `connections` and runs it on the connection executor, so drains and graceful stops
   reach it and wait for its streams. The agent's server is in reverse mode with an h2c-only

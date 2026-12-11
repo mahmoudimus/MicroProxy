@@ -183,6 +183,35 @@ agent then stops dialing and closes what is left. `drain(...)` and the admin's
 `/drain_listeners?graceful` do the same, and `abort()` closes the tunnels at once. A
 non-graceful `/drain_listeners` stops dialing new tunnels and leaves the open ones alone.
 
+**Through an outbound proxy.** An agent that can reach the relay only through an HTTP proxy
+dials it with `CONNECT`. Give the proxy with `AgentOptions.Builder.via(URI)`:
+`http://[user:password@]host[:port]` (default port 80), or `https://...` for TLS to the proxy
+as well (default port 443, checked with the JVM's default trust or
+`viaTrust(SSLContext)`). The agent connects to the proxy and sends
+`CONNECT relay-host:port` with `Proxy-Authorization: Basic` when the URI has credentials;
+percent-encoded characters in them are decoded first. It then opens TLS to the relay inside the
+tunnel, so the relay's certificate is checked as on a direct dial, and the proxy sees neither
+the token nor the requests. A proxy that refuses (`407` for missing or wrong credentials, or any
+other status but `2xx`) or does not answer in HTTP/1 counts as a failed dial: it is logged at
+`WARNING`, with a hint about the credentials for `407`, and the agent waits as `backoff` says
+before it tries again. `noProxy(NoProxyRules)` lists relays to dial directly, in `NO_PROXY`
+syntax (`localhost,.corp,10.0.0.0/8`). The agent ignores `HTTPS_PROXY` and `NO_PROXY` unless
+the builder calls `viaEnvironment()`, which reads `https_proxy` or `HTTPS_PROXY` (a value
+without a scheme is `http://`) and `no_proxy` or `NO_PROXY` once, when it is called.
+`http_proxy` and `ALL_PROXY` are not read. This proxy is for the tunnels only: `--upstream-proxy`,
+the `upstream_proxy` properties and `withChainProxyManager` apply to the requests the agent
+forwards to its target, not to its way to the relay. SOCKS and HTTP/2 proxies are not supported
+for the tunnels.
+
+```java
+AgentOptions.builder()
+        .relay(URI.create("https://relay.example.com"))
+        .backend("notebooks")
+        .via(URI.create("http://agent:secret@proxy.corp:3128"))
+        .noProxy(NoProxyRules.parse("localhost,.corp"))
+        .build();
+```
+
 ## Routing
 
 Planned.
