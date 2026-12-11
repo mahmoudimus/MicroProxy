@@ -100,6 +100,19 @@ class TunnelIdentityTest {
     }
 
     @Test
+    void aNameOutsideAsciiGoesAsItsUtf8BytesOneCharPerByte() {
+        assertEquals("ann", TunnelIdentity.fieldValue("ann"));
+        assertEquals("Jos\u00c3\u00a9", TunnelIdentity.fieldValue("Jos\u00e9"), "Latin-1 too: UTF-8, not ISO-8859-1");
+        assertEquals("\u00c5\u0081ukasz", TunnelIdentity.fieldValue("\u0141ukasz"));
+        HttpRequest r = request();
+        TunnelIdentity.toTunnel(r, "\u5c71\u7530");
+        String value = r.headers().get(AgentOptions.USER_HEADER);
+        assertTrue(value.chars().allMatch(c -> c <= 0xff), value);
+        assertEquals("\u5c71\u7530", new String(value.getBytes(java.nio.charset.StandardCharsets.ISO_8859_1),
+                java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    @Test
     void anAgentKeepsTheFieldOnlyFromATunnelWithForwardUser() {
         AgentOptions forward = AGENT.toBuilder().forwardUser(true).build();
         HttpRequest fromRelay = request("MicroProxy-User", "alice");

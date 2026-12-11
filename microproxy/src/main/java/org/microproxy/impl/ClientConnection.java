@@ -2957,6 +2957,8 @@ final class ClientConnection implements Runnable {
         if (shortCircuit != null) {
             return respondDirect(ex, shortCircuit, true, ResponseSource.FILTER);
         }
+        // A relay's MicroProxy-User is its own, whatever proxyToServerRequest filters set.
+        if (ex.tunnelBackend != null) TunnelIdentity.toTunnel(ex.request, ex.flow.getClientDetails().getUserName());
         SessionFailure unreached = conn == null ? sessionFailure.get() : null;
         if (unreached != null && unreached.hostAndPort().equalsIgnoreCase(hostAndPort)
                 && sessionFailure.compareAndSet(unreached, null)) {
@@ -3194,9 +3196,16 @@ final class ClientConnection implements Runnable {
     /**
      * A relay's or an agent's request, before its filters: the identity fields it must not carry
      * on go ({@link TunnelIdentity#arrived}), and an agent's request from one of its tunnels is
-     * recorded on its flow as the agent's backend's, through that tunnel.
+     * recorded on its flow as the agent's backend's, through that tunnel. A relay's request gets
+     * client details of its own ({@link ClientFlowContext#exchangeUser}), starting as the user the
+     * authenticator accepted for it (none without an authenticator): the user a filter sets on
+     * them is this request's alone, never a later request's on the connection nor another stream's.
      */
     private void tunnelRequestArrived(Exchange ex) {
+        if (server.relay != null) {
+            ex.flow.exchangeUser(ex.streamAuthenticated ? ex.streamUser
+                    : server.proxyAuthenticator != null ? clientDetails.getUserName() : null);
+        }
         String tunnelName = agentTunnelName;
         if (server.agent != null && tunnelName != null) {
             ex.flow.tunnelBackend(server.agent.backend());
@@ -3235,9 +3244,9 @@ final class ClientConnection implements Runnable {
         }
         ex.tunnelBackend = backend;
         ex.flow.tunnelBackend(backend);
-        // Who the user is, for the agent to pass on (forwardUser): the stream's own on HTTP/2 and
-        // HTTP/3, whose streams may be different users' at once; else the connection's.
-        TunnelIdentity.toTunnel(ex.request, ex.streamAuthenticated ? ex.streamUser : clientDetails.getUserName());
+        // Who the user is, for the agent to pass on (forwardUser): the exchange's own
+        // (tunnelRequestArrived), which proxyToServerRequest filters see; set again after them.
+        TunnelIdentity.toTunnel(ex.request, ex.flow.getClientDetails().getUserName());
         String host = ex.request.headers().get(HttpHeaderNames.HOST);
         if (host == null || host.isBlank()) {
             // (HTTP/1.0, or HTTP/2 or HTTP/3 without :authority.) The agent gets a valid authority.

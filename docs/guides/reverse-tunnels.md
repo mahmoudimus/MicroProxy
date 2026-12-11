@@ -616,11 +616,17 @@ The relay tells the agent who the user is in `MicroProxy-User`, as inverting-pro
   `MicroProxy_User` spelling, which CGI-style servers read as the same variable
   (`HTTP_MICROPROXY_USER`). The field is removed from request trailers too.
 - **The relay sets it.** As the request goes down a tunnel, after the filters, the relay sets
-  `MicroProxy-User` to the user it authenticated: the name the `ProxyAuthenticator` accepted, or
-  else `ClientDetails.getUserName()`, which a filter or script may set. On HTTP/2 and HTTP/3 it is
-  the name accepted for the stream itself, so streams of different users on one connection never
-  get each other's. Without a user the field is not sent. A filter cannot set the field directly:
-  the relay replaces whatever it holds.
+  `MicroProxy-User` to the user it authenticated: `ClientDetails.getUserName()` of the request's
+  flow. Each request starts with the name the `ProxyAuthenticator` accepted for it (on HTTP/2 and
+  HTTP/3, for the stream itself), or with none without an authenticator, and a filter or script
+  may set another for that request alone. A name set for one request never goes with a later
+  request on the same connection, nor with another stream, so a filter that authenticates
+  requests one by one (from a cookie, say) sets the name on each. Without a user the field is not
+  sent. A filter cannot set the field directly, in `proxyToServerRequest` either: the relay
+  replaces whatever it holds after the filters' last request hook.
+- **Names outside ASCII.** A name with characters outside ASCII (`Łukasz`, `José`) goes as its
+  UTF-8 bytes, as inverting-proxy's does; the backend should decode the field as UTF-8. A name
+  with control characters, or with leading or trailing whitespace, is not sent.
 - **The agent passes it on only when configured.** The agent removes `MicroProxy-User` from each
   request before its filters, unless `AgentOptions.Builder.forwardUser(true)` (`--tunnel-forward-user`)
   is set. Even then it keeps the field only on requests that came down a tunnel, never on one from a

@@ -52,7 +52,8 @@ public final class AgentOptions {
     /**
      * The request field a relay sets to the user it authenticated ({@link
      * ClientDetails#getUserName()}) on each request it sends down a tunnel, after removing any
-     * the user sent; the agent passes it to the backend only with {@link #forwardUser()}.
+     * the user sent; the agent passes it to the backend only with {@link #forwardUser()}. A name
+     * outside ASCII goes as its UTF-8 bytes.
      */
     public static final String USER_HEADER = "MicroProxy-User";
 

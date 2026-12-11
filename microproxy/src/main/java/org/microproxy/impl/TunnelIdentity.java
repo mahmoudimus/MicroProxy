@@ -1,6 +1,7 @@
 package org.microproxy.impl;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import org.microproxy.AgentOptions;
 import org.microproxy.http.HttpContent;
 import org.microproxy.http.HttpHeaders;
@@ -46,13 +47,31 @@ final class TunnelIdentity {
     /**
      * Sets a relay's request's {@code MicroProxy-User} to {@code user} as it goes down a tunnel,
      * after its filters: whatever the request carries under that name now goes, and the field is
-     * set only when there is a user.
+     * set only when there is a user. A name outside ASCII goes as its UTF-8 bytes ({@link
+     * #fieldValue}).
      *
      * @param user the user the relay authenticated, or null for none
      */
     static void toTunnel(HttpRequest request, String user) {
         remove(request.headers(), AgentOptions.USER_HEADER);
-        if (user != null && !user.isEmpty() && isFieldValue(user)) request.headers().set(AgentOptions.USER_HEADER, user);
+        if (user != null && !user.isEmpty() && isFieldValue(user)) {
+            request.headers().set(AgentOptions.USER_HEADER, fieldValue(user));
+        }
+    }
+
+    /**
+     * {@code user} as a field value: as it is in ASCII, else its UTF-8 bytes, one char per byte,
+     * which is how fields are sent (HPACK and HTTP/1.1 take a char as the byte of the same value,
+     * and refuse one above {@code U+00FF}). A backend decodes the field as UTF-8, as for Go's
+     * inverting-proxy, whose {@code --forward-user-id} sends a name's UTF-8 bytes.
+     */
+    static String fieldValue(String user) {
+        for (int i = 0; i < user.length(); i++) {
+            if (user.charAt(i) >= 0x80) {
+                return new String(user.getBytes(StandardCharsets.UTF_8), StandardCharsets.ISO_8859_1);
+            }
+        }
+        return user;
     }
 
     /** Whether {@code value} can be sent as a field value as it is: no control characters (RFC 9110 section 5.5). */

@@ -74,7 +74,7 @@ public class FlowContext {
                 parent.connectionId,
                 parent.clientAddress,
                 parent.clientSslSession,
-                parent.clientDetails,
+                parent.getClientDetails(),
                 parent.timingData,
                 parent.acceptedAt,
                 parent.root,
