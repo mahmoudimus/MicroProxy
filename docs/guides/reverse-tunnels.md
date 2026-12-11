@@ -92,11 +92,9 @@ JavaScript.
 ## Relay
 
 A relay is a MicroProxy started with `withRelay(RelayOptions)`. Agents connect on a port of
-their own, the tunnel port, which is built. The relay does not yet send user requests down the
-tunnels, and agents cannot yet connect on the user TLS listener. Until user requests are routed to
-the tunnels, `start()` refuses every relay with `UnsupportedOperationException`, because its user
-listener would otherwise forward requests to any host. The example below is the configuration
-that will start then.
+their own, the tunnel port, and the relay sends its users' requests down their tunnels (see
+[User requests](#user-requests)). Agents cannot yet connect on the user TLS listener: `start()`
+refuses a relay without a tunnel port with `UnsupportedOperationException`.
 
 ```java
 CertificateAuthority ca = CertificateAuthority.generate("relay-ca"); // or your own certificate
@@ -106,6 +104,7 @@ MicroProxy.bootstrap()
                 .tunnelPort(8443)                       // 0 for any free port
                 .tls(() -> ca.serverContext("relay.example.com"))
                 .authenticator(TunnelTokens.fromFile(Path.of("tunnel-tokens")))
+                .defaultBackend("notebooks")            // where user requests go
                 .build())
         .start();
 ```
@@ -160,6 +159,34 @@ agents. A MicroProxy agent counts `PING`s against its HTTP/2 flood limit (`Http2
 When the proxy drains, or the admin's `/drain_listeners` stops its listeners, the tunnel port
 closes and new agents are refused. When the proxy stops, open tunnels are closed once the drain
 time is over.
+
+### User requests
+
+Users reach the relay on its listeners as configured: HTTP/1.1, HTTP/2, TLS, and HTTP/3 next to a
+TLS listener (`withSslContextSource`, `withHttp3`). The relay serves them as a
+[reverse proxy](reverse-proxy.md) serves its clients, with the agent in place of the upstream:
+
+- **One backend.** Every request goes to `RelayOptions.defaultBackend`. Without one, requests are
+  answered `502` (`NR`). Routing by host, path or hook is [planned](#routing).
+- **Origin-form, `Host` kept.** A request reaches the agent in origin-form with the user's `Host`
+  (the HTTP/2 `:authority`). An absolute-form request (`GET http://other.example/ HTTP/1.1`) goes
+  down the tunnel too; the relay never connects to the host it names.
+- **No proxy features.** `CONNECT` is answered `400`, so the relay intercepts nothing, and it serves
+  no CONNECT-UDP: `withManInTheMiddle` and `withConnectUdp` have no effect on a relay, which logs a
+  warning when they are set. Filters, scripts, authentication and the other user-side limits apply
+  as on a reverse proxy.
+- **Balancing.** Each request takes a stream on the backend's agent with the fewest open streams
+  that has room under its `SETTINGS_MAX_CONCURRENT_STREAMS`.
+
+When a request cannot be sent:
+
+| Case | Answer |
+|---|---|
+| The backend has no agent connected. | `503`, flag `UH`, details `proxy_failure:no_tunnel_agent`. |
+| Every agent is at its `SETTINGS_MAX_CONCURRENT_STREAMS`. | The request waits for a stream up to the connect timeout (`withConnectTimeout`, at least one second). It is then answered `503`, flag `UO`, if none came. |
+| An agent refuses the stream (`REFUSED_STREAM`), or sends `GOAWAY` below it. | The agent did not process it, so the relay sends it again once, on another agent when there is one. |
+| The tunnel drops while the request is in flight. | `502` (before the response began), or the user's connection is reset (after). The request is not sent again, since the agent may have processed it. |
+| A WebSocket for an agent that does not announce `SETTINGS_ENABLE_CONNECT_PROTOCOL`. | `502`. |
 
 ## Agent
 

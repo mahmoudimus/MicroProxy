@@ -1,8 +1,11 @@
 package org.microproxy;
 
+import io.github.mahmoudimus.http2.ErrorCode;
 import java.io.IOException;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -11,9 +14,12 @@ import java.util.concurrent.atomic.AtomicInteger;
  * A fake reverse-tunnel agent for tests outside this package: an {@link H2TestOrigin} that serves
  * HTTP/2 on a connection the test dialed to a relay and upgraded ({@link #serve(Socket)}).
  *
- * <p>Every stream is answered {@code 200} with the body {@code <name> <method> <path>}, so a test
- * can tell agents apart; a stream for a path that starts with {@code /hold} first waits until
- * {@link #release()} (or 20 seconds), so a test can keep streams open on it.
+ * <p>Every stream is answered {@code 200} with the body {@code <name> <method> <path>}, and its
+ * {@code :authority} in the field {@code x-tunnel-authority}, so a test can tell agents apart; a
+ * stream for a path that starts with {@code /hold} first waits until {@link #release()} (or 20
+ * seconds), so a test can keep streams open on it. A test can also have it refuse streams ({@link
+ * #refuseStreams}) or answer one with {@code GOAWAY} ({@link #goAwayOnStreams}), as an agent that
+ * leaves them unprocessed, or drop its connections ({@link #kill()}).
  */
 public final class TunnelTestAgent implements AutoCloseable {
 
@@ -23,6 +29,9 @@ public final class TunnelTestAgent implements AutoCloseable {
     private final CountDownLatch release = new CountDownLatch(1);
     private final AtomicInteger streams = new AtomicInteger();
     private final AtomicInteger held = new AtomicInteger();
+    private final AtomicInteger refuse = new AtomicInteger();
+    private final AtomicInteger goAway = new AtomicInteger();
+    private final List<String> requests = new CopyOnWriteArrayList<>();
 
     /**
      * @param name what the agent's answers start with
@@ -38,6 +47,17 @@ public final class TunnelTestAgent implements AutoCloseable {
     private void handle(H2TestOrigin.Stream stream) throws Exception {
         streams.incrementAndGet();
         String path = stream.header(":path");
+        String authority = stream.header(":authority");
+        requests.add(stream.header(":method") + " " + authority + " " + path);
+        if (refuse.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
+            stream.reset(ErrorCode.REFUSED_STREAM);
+            return;
+        }
+        if (goAway.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
+            // Below the stream: the relay may send it again elsewhere (RFC 9113 section 6.8).
+            stream.conn.goAway(Math.max(0, stream.id - 2), ErrorCode.NO_ERROR);
+            return;
+        }
         if (path != null && path.startsWith("/hold")) {
             held.incrementAndGet();
             try {
@@ -48,7 +68,8 @@ public final class TunnelTestAgent implements AutoCloseable {
         }
         stream.readBody();
         byte[] body = (name + " " + stream.header(":method") + " " + path).getBytes(StandardCharsets.UTF_8);
-        stream.respond(200, false, "content-type", "text/plain", "content-length", Integer.toString(body.length));
+        stream.respond(200, false, "content-type", "text/plain", "content-length", Integer.toString(body.length),
+                "x-tunnel-authority", String.valueOf(authority));
         stream.data(body, true);
     }
 
@@ -74,6 +95,44 @@ public final class TunnelTestAgent implements AutoCloseable {
     /** {@return the streams received} */
     public int streams() {
         return streams.get();
+    }
+
+    /** {@return each stream received, as {@code <method> <:authority> <:path>}, in order} */
+    public List<String> requests() {
+        return requests;
+    }
+
+    /** {@return the most streams it had open at once on one connection} */
+    public int maxOpenStreams() {
+        return origin.maxOpenStreams.get();
+    }
+
+    /** {@return the streams it refused for going past its SETTINGS_MAX_CONCURRENT_STREAMS} */
+    public int refusedOverLimit() {
+        return origin.refused.get();
+    }
+
+    /** Answers the next {@code n} streams with {@code RST_STREAM} {@code REFUSED_STREAM}, unprocessed. */
+    public void refuseStreams(int n) {
+        refuse.set(n);
+    }
+
+    /**
+     * Answers the next {@code n} streams with {@code GOAWAY} whose last stream id is below theirs,
+     * unprocessed; the connection then takes no new streams.
+     */
+    public void goAwayOnStreams(int n) {
+        goAway.set(n);
+    }
+
+    /** Whether it advertises SETTINGS_ENABLE_CONNECT_PROTOCOL (on by default); set before {@link #serve}. */
+    public void extendedConnect(boolean enable) {
+        options.enableConnectProtocol = enable;
+    }
+
+    /** Drops every connection it serves at once, without GOAWAY, as an agent that died; held streams stay held. */
+    public void kill() throws IOException {
+        origin.close();
     }
 
     /** {@return the {@code /hold} streams waiting for {@link #release()}} */

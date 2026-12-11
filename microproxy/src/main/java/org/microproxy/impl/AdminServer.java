@@ -517,7 +517,8 @@ final class AdminServer {
         f.put("socks", server.socksServer || server.socksDetection);
         f.put("mitm", server.mitmManager != null);
         f.put("transparent", server.transparent);
-        f.put("reverse_proxy", server.reverseProxy != null);
+        // (A relay serves its users as a reverse proxy does, but has no upstream.)
+        f.put("reverse_proxy", server.reverseProxy != null && server.relay == null);
         f.put("tls_listener", server.sslContextSource != null);
         f.put("proxy_protocol", server.acceptProxyProtocol || server.sendProxyProtocol);
         f.put("proxy_authentication", server.proxyAuthenticator != null);

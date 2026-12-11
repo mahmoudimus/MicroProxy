@@ -444,6 +444,34 @@ final class Http2Origins {
         return c;
     }
 
+    /**
+     * A stream on one of {@code key}'s tunnels with room for it ({@link #forTunnels}): the one with
+     * the fewest streams, other than {@code avoid}'s, or {@code avoid}'s if no other has room.
+     * Never waits, and claims the making of no connection (nothing makes a tunnel on demand).
+     *
+     * @param avoid the carrier of a tunnel to use only as the last resort, or null
+     * @return the stream, or null if no tunnel of {@code key} has room
+     * @throws IOException if the relay is stopping
+     */
+    ServerConnection tunnelStream(Key key, ServerConnection avoid, ClientFlowContext flow, String hostAndPort,
+            String log, boolean headRequest) throws IOException {
+        if (!tunnels) throw new IllegalStateException("not a relay's tunnels");
+        lock.lock();
+        try {
+            if (closed) throw new IOException("the relay is stopping");
+            List<Http2UpstreamConnection> list = served(key, true);
+            List<Http2UpstreamConnection> avoided = new ArrayList<>(1);
+            if (avoid != null) {
+                list = new ArrayList<>(list);
+                list.removeIf(c -> c.carrier == avoid && avoided.add(c));
+            }
+            ServerConnection stream = reserve(list, key, flow, hostAndPort, log, headRequest);
+            return stream != null ? stream : reserve(avoided, key, flow, hostAndPort, log, headRequest);
+        } finally {
+            lock.unlock();
+        }
+    }
+
     /** {@return the connections made for {@code key} that take new streams, full or not} */
     List<Http2UpstreamConnection> connections(Key key) {
         lock.lock();

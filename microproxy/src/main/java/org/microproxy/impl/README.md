@@ -999,8 +999,8 @@ tunnel with an HTTP/1.1 upgrade, after which the connection carries HTTP/2 with 
 
 ## Reverse tunnels: `TunnelListener` and `TunnelRegistry`
 
-A relay with a tunnel port (`RelayOptions.tunnelPort() >= 0`) is to get a `TunnelListener` as
-its `TunnelService` (see "Not started by the bootstrap yet" below). It binds the port on the listener's address, and runs each connection on a
+A relay with a tunnel port (`RelayOptions.tunnelPort() >= 0`) gets a `TunnelListener` as its
+`TunnelService` (`DefaultHttpProxyServer.tunnelService`). It binds the port on the listener's address, and runs each connection on a
 virtual thread of its own: TLS as the server (`RelayOptions.tls()`, else the listener's
 `SslContextSource`; plaintext only with `allowPlaintextForTests`, otherwise the constructor
 throws), then `TunnelHandshake.readRequest`, then the `TunnelAuthenticator`. It refuses with 401
@@ -1025,10 +1025,8 @@ the one the request names. Then it answers `101` and hands the socket to `Tunnel
   - Entries are kept in a `LinkedHashMap` ordered by window start. Each call drops the windows
     that ended from the front, so no call scans the table. An entry with upgrades in progress gets
     a fresh window instead. Past `MAX_TRACKED_ADDRESSES` (16,384) the oldest entry is forgotten.
-- **Not started by the bootstrap yet.** `DefaultHttpProxyServer.tunnelService` builds no
-  `TunnelListener`, so `start()` still refuses a relay. Until user requests are routed to the
-  tunnels, its user listener would forward them to any host. Tests start the tunnel port through
-  `DefaultHttpProxyServerBootstrap.tunnelServiceForTests`.
+- **Agents on the user listener.** A relay with `tunnelPort` -1 gets no `TunnelListener`, so
+  `start()` refuses it (`UnsupportedOperationException`) until agents are taken there.
 - **The carrier.** The upgraded socket becomes a `ServerConnection` to `tunnel:<backend>`, counted
   in `server.stats.cluster(null, "tunnel:<backend>")`. Its flow context is the agent's: its
   address, and the `agentId` as the user name.
@@ -1047,6 +1045,13 @@ the one the request names. Then it answers `101` and hands the socket to `Tunnel
   calls `connectFailed` at once when it gets null. Otherwise the caller would hold a claim to make
   a connection that never comes, and other requests for the backend would wait on it.
   `hasAgents(backend)` tells "no agent" (503 `UH`) apart from "every agent full".
+- **`stream(backend, avoid, flow, log, head, waitMillis)`.** What a user request takes
+  (`ClientConnection.tunnelStream`). It calls `Http2Origins.tunnelStream`, which reserves a stream
+  on the least-loaded tunnel other than `avoid`'s carrier, then on `avoid`'s, and claims no
+  connection's making. When the backend has agents but all are full, it looks again after pauses
+  of 1 ms doubling to 20 ms until `waitMillis` ends, because a tunnel signals nothing when a stream
+  ends. It stops at once when the backend has no agent left. `waiting()` counts the requests in
+  that loop, for tests.
 - **`snapshot()`.** Lists the open tunnels for the admin: backend, agent id, remote address, when
   it connected, streams, and whether it is going away.
 
@@ -1057,6 +1062,33 @@ the one the request names. Then it answers `101` and hands the socket to `Tunnel
 - When a PING goes unanswered for `pingAckTimeout`, it closes the connection. `close` then calls
   `origins.remove`, as a GOAWAY does, so the dead agent takes no new streams.
 - The tick runs at least every quarter of the shorter of the two durations.
+
+## A relay's user requests
+
+A relay (`withRelay`) serves its users as a reverse proxy does: `DefaultHttpProxyServer.reverseProxy`
+is `RELAY_ORIGIN` (`http://relay.invalid`, never connected to) and `keepHostHeader` is on, so every
+check of reverse mode applies unchanged to its user requests. They are made origin-form
+(`reverseProxyTarget`), keeping the user's `Host`. `CONNECT` is refused with 400, so MITM never
+engages, and there is no CONNECT-UDP (`connectUdpTemplate` is null; a relay that sets
+`withManInTheMiddle` or `withConnectUdp` logs a warning). HTTP/3 is served in the `REVERSE` role,
+without datagrams, next to the TLS listener only, and TCP responses advertise it in `Alt-Svc`.
+The admin's `reverse_proxy` feature stays false.
+
+`handleFilteredRequest` sends them to `proxyToTunnel` instead of the upstream. It sets
+`Exchange.tunnelBackend` to `RelayOptions.defaultBackend()`, or answers 502 (`NoRoute`) when that
+is null. `proxyRequest` then differs only in how it gets its connection:
+
+- No HTTP/3, pooled, per-client or HTTP/2-origin connection, and no chained-proxy route: the next
+  hop is the agent, as an origin.
+- In the attempt loop, `tunnelStream` asks `TunnelRegistry.stream`, waiting up to the connect
+  timeout (at least a second) while every agent is at its `SETTINGS_MAX_CONCURRENT_STREAMS`. With
+  no stream, `noTunnelStream` answers 503 `UH` (`NoTunnelAgent`) when the backend has no agent,
+  else 503 `UO` (`NoConnectionAvailable`, counted as the cluster's `cx_pool_overflow`).
+- A stream the agent left unprocessed (`REFUSED_STREAM`, or above a GOAWAY's last stream id) is
+  sent again once, preferring another tunnel. A stream that fails after the agent may have seen
+  it, such as one whose tunnel dropped, is answered 502 and not sent again.
+- A WebSocket for an agent without `SETTINGS_ENABLE_CONNECT_PROTOCOL` is answered 502 rather than
+  tried on another connection, since the tunnel is the only way to the backend.
 
 ## Notes for later
 
