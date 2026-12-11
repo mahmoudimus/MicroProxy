@@ -524,18 +524,47 @@ public final class OverloadManager {
          * @throws IllegalArgumentException if {@code spec} is not an action and a trigger
          */
         public Builder action(String spec) {
+            return action(spec, null);
+        }
+
+        /**
+         * As {@link #action(String)}, except that a trigger {@code base} has, on the same action and
+         * monitor, is replaced rather than refused: how a command line flag overrides a properties
+         * file's trigger. A trigger added since, by an earlier call, is still refused.
+         *
+         * @param spec as {@link #action(String)} takes it
+         * @param base the overload manager this builder started from, whose triggers may be replaced,
+         *     or null
+         * @return this builder
+         * @throws IllegalArgumentException as {@link #action(String)}
+         */
+        Builder action(String spec, OverloadManager base) {
             int eq = Objects.requireNonNull(spec, "spec").indexOf('=');
             if (eq < 0) {
                 throw new IllegalArgumentException("not an overload action: '" + spec
                         + "'; expected <action>=<threshold>[:<saturation>][@<monitor>]");
             }
-            return action(OverloadAction.parse(spec.substring(0, eq)), Trigger.parse(spec.substring(eq + 1)));
+            OverloadAction action = OverloadAction.parse(spec.substring(0, eq));
+            Trigger trigger = Trigger.parse(spec.substring(eq + 1));
+            List<Trigger> triggers = actions.get(action);
+            List<Trigger> replaceable = base == null ? List.of() : base.actions.getOrDefault(action, List.of());
+            if (triggers != null) {
+                for (int i = 0; i < triggers.size(); i++) {
+                    Trigger t = triggers.get(i);
+                    // The same instance: the base's trigger itself, not one added since that equals it.
+                    if (Objects.equals(t.monitor, trigger.monitor) && replaceable.stream().anyMatch(r -> r == t)) {
+                        triggers.set(i, trigger);
+                        return this;
+                    }
+                }
+            }
+            return action(action, trigger);
         }
 
         /**
          * Whether the admin's {@code /ready} answers {@code 503 OVERLOADED} while {@link
          * OverloadAction#STOP_ACCEPTING_REQUESTS} is at full scale (default false), so that a load
-         * balancer sends its traffic elsewhere.
+         * balancer sends its traffic elsewhere. {@link #build()} then needs a trigger for that action.
          *
          * @param fail whether readiness fails then
          * @return this builder
@@ -566,10 +595,18 @@ public final class OverloadManager {
          * {@return the overload manager}
          *
          * @throws IllegalStateException if an action has no monitor to watch: none is configured, or
-         *     its trigger names one that is not
+         *     its trigger names one that is not; or if readiness is to fail on {@link
+         *     OverloadAction#STOP_ACCEPTING_REQUESTS} and that action has no trigger, so it never would
          */
         public OverloadManager build() {
             OverloadManager m = new OverloadManager(this);
+            if (m.failReadiness && !m.actions.containsKey(OverloadAction.STOP_ACCEPTING_REQUESTS)) {
+                throw new IllegalStateException("failing readiness on stop_accepting_requests"
+                        + " (failReadinessOnStopAcceptingRequests, --overload-fail-readiness,"
+                        + " overload.fail_readiness) needs a trigger for stop_accepting_requests"
+                        + " (--overload-action stop_accepting_requests=<threshold>,"
+                        + " overload.action.stop_accepting_requests); without one /ready never fails");
+            }
             List<String> monitors = m.monitorNames();
             m.actions.forEach((action, triggers) -> {
                 for (Trigger t : triggers) {

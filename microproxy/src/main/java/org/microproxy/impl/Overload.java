@@ -1,23 +1,32 @@
 package org.microproxy.impl;
 
+import com.sun.management.GarbageCollectionNotificationInfo;
+import com.sun.management.GcInfo;
 import java.lang.System.Logger.Level;
 import java.lang.management.GarbageCollectorMXBean;
 import java.lang.management.ManagementFactory;
 import java.lang.management.MemoryMXBean;
+import java.lang.management.MemoryPoolMXBean;
+import java.lang.management.MemoryType;
+import java.lang.management.MemoryUsage;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.concurrent.locks.ReentrantLock;
-import java.util.function.DoubleSupplier;
 import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 import javax.management.ListenerNotFoundException;
 import javax.management.Notification;
 import javax.management.NotificationEmitter;
 import javax.management.NotificationListener;
+import javax.management.openmbean.CompositeData;
 import org.microproxy.OverloadAction;
 import org.microproxy.OverloadManager;
 import org.microproxy.OverloadManager.Trigger;
@@ -32,10 +41,12 @@ import org.microproxy.stats.StatsRegistry;
  * #saturated}). A refresh is a few arithmetic operations per monitor and action, under a lock that
  * only refreshes take.
  *
- * <p>The heap monitor's pressure is the heap in use just after the most recent garbage collection
- * (as close to the live data as the JVM tells without a full collection), over its maximum; before
- * the first collection it is the heap in use now. A server without an overload manager has an
- * instance with no monitors, whose scales are always 0 and which starts nothing.
+ * <p>The heap monitor's pressure is the heap in use at the end of the most recent garbage
+ * collection, as the collection's notification records it ({@link GcInfo#getMemoryUsageAfterGc()},
+ * summed over the heap's pools), over its maximum; before the first collection it is the heap in use
+ * now. Notifications that record no usage, such as ZGC's and Shenandoah's pauses, are ignored. A
+ * server without an overload manager has an instance with no monitors, whose scales are always 0
+ * and which starts nothing.
  */
 final class Overload implements NotificationListener {
 
@@ -44,11 +55,17 @@ final class Overload implements NotificationListener {
     static final String GC_NOTIFICATION = "com.sun.management.gc.notification";
     private static final OverloadAction[] ACTIONS = OverloadAction.values();
 
-    /** What the monitors measured and the actions' scales, at one refresh. */
-    record State(double[] pressures, double[] scales) {}
+    /**
+     * What the monitors measured (their pressures, and what {@code /overload} shows of each besides,
+     * from the same reading) and the actions' scales, at one refresh.
+     */
+    record State(double[] pressures, List<Map<String, Object>> details, double[] scales) {}
 
-    /** A monitor: its name, its pressure, and what {@code /overload} shows of it besides. */
-    private record Monitor(String name, DoubleSupplier pressure, java.util.function.Supplier<Map<String, Object>> details) {}
+    /** A monitor's reading: its pressure, and what {@code /overload} shows of it besides. */
+    private record Reading(double pressure, Map<String, Object> details) {}
+
+    /** A monitor: its name, and how to read it. */
+    private record Monitor(String name, Supplier<Reading> read) {}
 
     /** A configured trigger, with the index of the monitor it watches, or -1 for every monitor. */
     private record Watch(Trigger trigger, int monitor) {}
@@ -59,6 +76,8 @@ final class Overload implements NotificationListener {
     /** Each action's triggers, by ordinal; null for an action not configured. */
     private final Watch[][] watches = new Watch[ACTIONS.length][];
     private final LongSupplier heapUsed;
+    /** The names of the JVM's heap memory pools, whose after-GC usage the heap monitor sums. */
+    private final Set<String> heapPools;
     private final long heapMax;
     /** The heap in use after the latest garbage collection, or -1 before the first. */
     private volatile long heapAfterGc = -1;
@@ -76,15 +95,17 @@ final class Overload implements NotificationListener {
      * @param name the server's name, for logs and the thread
      * @param limits the server's client connection limits, which the connections monitor weighs
      * @param heapUsed the heap in use now
+     * @param heapPools the names of the heap's memory pools
      * @param jvmMaxHeap the JVM's maximum heap, or -1 if it has none
      * @throws IllegalStateException if a monitor cannot work: the connections monitor without a
      *     global connection limit, the heap monitor against the JVM's maximum without one
      */
     Overload(OverloadManager config, String name, DownstreamConnectionLimits limits, LongSupplier heapUsed,
-            long jvmMaxHeap) {
+            Set<String> heapPools, long jvmMaxHeap) {
         this.config = config;
         this.name = name;
         this.heapUsed = heapUsed;
+        this.heapPools = Set.copyOf(heapPools);
         List<Monitor> list = new ArrayList<>();
         long max = 0;
         if (config != null && config.monitorsHeap()) {
@@ -99,12 +120,14 @@ final class Overload implements NotificationListener {
                 max = Math.max(1, (long) (jvmMaxHeap * config.heapMaxFraction()));
             }
             long heapMaxBytes = max;
-            list.add(new Monitor(OverloadManager.HEAP, () -> (double) heapSample() / heapMaxBytes, () -> {
+            list.add(new Monitor(OverloadManager.HEAP, () -> {
+                long afterGc = heapAfterGc;
+                long used = afterGc >= 0 ? afterGc : heapUsed.getAsLong();
                 Map<String, Object> d = new LinkedHashMap<>();
-                d.put("used_bytes", heapSample());
+                d.put("used_bytes", used);
                 d.put("max_bytes", heapMaxBytes);
-                d.put("sampled_after_gc", heapAfterGc >= 0);
-                return d;
+                d.put("sampled_after_gc", afterGc >= 0);
+                return new Reading((double) used / heapMaxBytes, d);
             }));
         }
         this.heapMax = max;
@@ -115,19 +138,25 @@ final class Overload implements NotificationListener {
                         + " limit, and none is set (withGlobalDownstreamMaxConnections,"
                         + " --global-downstream-max-connections, global_downstream_max_connections)");
             }
-            list.add(new Monitor(OverloadManager.CONNECTIONS, () -> (double) limits.current() / limits.limit(),
-                    () -> Map.of("current", limits.current(), "limit", limits.limit())));
+            list.add(new Monitor(OverloadManager.CONNECTIONS, () -> {
+                var current = limits.current();
+                var limit = limits.limit();
+                return new Reading((double) current / limit, Map.of("current", current, "limit", limit));
+            }));
         }
         if (config != null && config.maxActiveRequests() > 0) {
             this.activeRequests = new LongAdder();
             long maxRequests = config.maxActiveRequests();
-            list.add(new Monitor(OverloadManager.ACTIVE_REQUESTS, () -> (double) activeRequests.sum() / maxRequests,
-                    () -> Map.of("current", activeRequests.sum(), "max", maxRequests)));
+            LongAdder active = this.activeRequests;
+            list.add(new Monitor(OverloadManager.ACTIVE_REQUESTS, () -> {
+                long current = active.sum();
+                return new Reading((double) current / maxRequests, Map.of("current", current, "max", maxRequests));
+            }));
         } else {
             this.activeRequests = null;
         }
         if (config != null) {
-            config.customMonitors().forEach((n, p) -> list.add(new Monitor(n, p, Map::of)));
+            config.customMonitors().forEach((n, p) -> list.add(new Monitor(n, () -> new Reading(p.getAsDouble(), Map.of()))));
         }
         this.monitors = list.toArray(Monitor[]::new);
         if (config != null) {
@@ -140,14 +169,25 @@ final class Overload implements NotificationListener {
                 watches[action.ordinal()] = w;
             });
         }
-        this.state = new State(new double[monitors.length], new double[ACTIONS.length]);
+        this.state = new State(new double[monitors.length], Collections.nCopies(monitors.length, Map.of()),
+                new double[ACTIONS.length]);
     }
 
     /** The overload manager of a server: {@code config} (or none, if null) over the JVM's heap. */
     static Overload of(OverloadManager config, String name, DownstreamConnectionLimits limits) {
         MemoryMXBean memory = ManagementFactory.getMemoryMXBean();
+        boolean heap = config != null && config.monitorsHeap();
         return new Overload(config, name, limits, () -> memory.getHeapMemoryUsage().getUsed(),
-                config != null && config.monitorsHeap() ? memory.getHeapMemoryUsage().getMax() : -1);
+                heap ? heapPools() : Set.of(), heap ? memory.getHeapMemoryUsage().getMax() : -1);
+    }
+
+    /** {@return the names of the JVM's heap memory pools} */
+    static Set<String> heapPools() {
+        Set<String> names = new HashSet<>();
+        for (MemoryPoolMXBean pool : ManagementFactory.getMemoryPoolMXBeans()) {
+            if (pool.getType() == MemoryType.HEAP) names.add(pool.getName());
+        }
+        return names;
     }
 
     private int indexOf(String monitor) {
@@ -171,11 +211,6 @@ final class Overload implements NotificationListener {
     /** {@return the heap the heap monitor counts as full, or 0 without it} */
     long heapMax() {
         return heapMax;
-    }
-
-    private long heapSample() {
-        long afterGc = heapAfterGc;
-        return afterGc >= 0 ? afterGc : heapUsed.getAsLong();
     }
 
     // ---------------------------------------------------------------------------------------
@@ -224,18 +259,56 @@ final class Overload implements NotificationListener {
     // ---------------------------------------------------------------------------------------
 
     /**
-     * A garbage collection has ended: samples the heap, which is as small now as the collection
-     * made it, and refreshes. On the JVM's notification thread.
+     * A garbage collection has ended: takes the heap in use at its end, as its notification records
+     * it, and refreshes. A notification that records no usage (ZGC's and Shenandoah's pauses, which
+     * reclaim nothing) is ignored, as is one delivered after {@link #stop}. On the JVM's
+     * notification thread.
      */
     @Override
     public void handleNotification(Notification notification, Object handback) {
         if (!GC_NOTIFICATION.equals(notification.getType())) return;
         try {
-            heapAfterGc = heapUsed.getAsLong();
-            refresh();
+            long afterGc = heapAfterGc(notification, heapPools);
+            if (afterGc < 0) return;
+            lock.lock();
+            try {
+                // A notification already on its way when stop() removed the listener.
+                if (stopped.getCount() == 0) return;
+                heapAfterGc = afterGc;
+                refresh();
+            } finally {
+                lock.unlock();
+            }
         } catch (RuntimeException e) {
             LOG.log(Level.DEBUG, "the overload manager's refresh after a garbage collection failed", e);
         }
+    }
+
+    /**
+     * The heap in use at the end of the collection a garbage collection notification reports: the
+     * used bytes of the heap's pools in its {@link GcInfo#getMemoryUsageAfterGc()}, summed. Not the
+     * heap in use when the notification arrives: the notification comes after the collection, and
+     * after a concurrent collector's pause the garbage is still there.
+     *
+     * @param notification a {@link #GC_NOTIFICATION}
+     * @param heapPools the names of the heap's memory pools
+     * @return the bytes, or -1 if the notification records no usage of a heap pool: no {@link
+     *     GcInfo}, or every heap pool's usage zero, committed included (as ZGC's and Shenandoah's
+     *     pause notifications have it)
+     */
+    static long heapAfterGc(Notification notification, Set<String> heapPools) {
+        if (!(notification.getUserData() instanceof CompositeData data)) return -1;
+        GcInfo gc = GarbageCollectionNotificationInfo.from(data).getGcInfo();
+        if (gc == null) return -1;
+        long used = 0;
+        boolean recorded = false;
+        for (Map.Entry<String, MemoryUsage> pool : gc.getMemoryUsageAfterGc().entrySet()) {
+            if (!heapPools.contains(pool.getKey())) continue;
+            MemoryUsage usage = pool.getValue();
+            if (usage.getCommitted() > 0 || usage.getUsed() > 0) recorded = true;
+            used += usage.getUsed();
+        }
+        return recorded ? used : -1;
     }
 
     /** Measures every monitor and works out every action's scale, now. */
@@ -245,14 +318,18 @@ final class Overload implements NotificationListener {
         try {
             State old = state;
             double[] pressures = new double[monitors.length];
+            List<Map<String, Object>> details = new ArrayList<>(monitors.length);
             double highest = 0;
             for (int i = 0; i < monitors.length; i++) {
                 double p;
                 try {
-                    p = monitors[i].pressure.getAsDouble();
+                    Reading r = monitors[i].read.get();
+                    p = r.pressure;
                     if (!(p >= 0)) p = 0; // negative, or not a number
+                    details.add(r.details);
                 } catch (RuntimeException e) {
                     p = old.pressures[i];
+                    details.add(old.details.get(i));
                     Counter[] failed = failedUpdates;
                     if (failed != null) failed[i].inc();
                     LOG.log(Level.DEBUG, "the overload monitor " + monitors[i].name + " failed", e);
@@ -270,7 +347,7 @@ final class Overload implements NotificationListener {
                 }
                 scales[a] = scale;
             }
-            state = new State(pressures, scales);
+            state = new State(pressures, List.copyOf(details), scales);
             for (int a = 0; a < ACTIONS.length; a++) {
                 boolean was = old.scales[a] >= 1;
                 boolean is = scales[a] >= 1;
@@ -351,7 +428,10 @@ final class Overload implements NotificationListener {
         });
     }
 
-    /** Stops refreshing and stops listening to garbage collections. */
+    /**
+     * Stops refreshing and stops listening to garbage collections; once it returns, a collection
+     * notified late refreshes nothing.
+     */
     void stop() {
         stopped.countDown();
         for (NotificationEmitter emitter : emitters) {
@@ -362,6 +442,9 @@ final class Overload implements NotificationListener {
             }
         }
         emitters.clear();
+        // Waits out a refresh a notification started before the count down.
+        lock.lock();
+        lock.unlock();
         Thread t = timer;
         if (t != null) {
             try {
@@ -377,7 +460,10 @@ final class Overload implements NotificationListener {
         return emitters.size();
     }
 
-    /** What the admin's {@code /overload} shows: the monitors' pressures and the actions' scales, at the latest refresh. */
+    /**
+     * What the admin's {@code /overload} shows: the monitors' pressures and what each read besides
+     * ({@code used_bytes}, {@code current}, ...), and the actions' scales, all at the latest refresh.
+     */
     Map<String, Object> describe() {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("enabled", config != null);
@@ -396,7 +482,7 @@ final class Overload implements NotificationListener {
             monitor.put("name", monitors[i].name);
             monitor.put("pressure", round(s.pressures[i]));
             monitor.put("pressure_percent", percent(s.pressures[i]));
-            monitor.putAll(monitors[i].details.get());
+            monitor.putAll(s.details.get(i));
             list.add(monitor);
         }
         m.put("monitors", list);

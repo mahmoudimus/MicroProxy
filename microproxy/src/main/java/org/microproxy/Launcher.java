@@ -197,11 +197,13 @@ public final class Launcher {
               --overload-action <action>=<threshold>[:<saturation>][@<monitor>]  an overload
                                            action (reduce_timeouts, disable_http_keepalive,
                                            stop_accepting_requests, stop_accepting_connections,
-                                           reject_incoming_connections) and its trigger; repeatable
+                                           reject_incoming_connections) and its trigger; repeatable;
+                                           replaces a --config file's trigger on the same monitor
               --overload-refresh-interval <millis>  how often the pressures are measured
                                            (default 1000)
               --overload-fail-readiness    /ready answers 503 OVERLOADED while
-                                           stop_accepting_requests is saturated
+                                           stop_accepting_requests is saturated (needs a trigger
+                                           for stop_accepting_requests)
               --log-http <level>           log whole requests and responses: basic, headers or
                                            body (to the System.Logger org.microproxy.http)
               --log-http-json              write --log-http as JSON lines (headers if no level)
@@ -674,7 +676,8 @@ public final class Launcher {
                 case "--overload-connections" -> overload = overloadOptions(overload, bootstrap).connectionsMonitor();
                 case "--overload-max-active-requests" ->
                         overload = overloadOptions(overload, bootstrap).activeRequestsMonitor(longValue(queue, arg));
-                case "--overload-action" -> overload = overloadOptions(overload, bootstrap).action(value(queue, arg));
+                case "--overload-action" ->
+                        overload = overloadOptions(overload, bootstrap).action(value(queue, arg), bootstrap.getOverloadManager());
                 case "--overload-refresh-interval" ->
                         overload = overloadOptions(overload, bootstrap).refreshInterval(Duration.ofMillis(longValue(queue, arg)));
                 case "--overload-fail-readiness" ->

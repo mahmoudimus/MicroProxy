@@ -1,10 +1,23 @@
 package org.microproxy.impl;
 
+import com.sun.management.GarbageCollectionNotificationInfo;
+import com.sun.management.GarbageCollectorMXBean;
+import com.sun.management.GcInfo;
+import java.lang.management.ManagementFactory;
+import java.lang.management.MemoryUsage;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.LongSupplier;
 import javax.management.Notification;
+import javax.management.openmbean.CompositeData;
+import javax.management.openmbean.CompositeDataSupport;
+import javax.management.openmbean.CompositeType;
+import javax.management.openmbean.OpenDataException;
+import javax.management.openmbean.TabularDataSupport;
+import javax.management.openmbean.TabularType;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.OverloadAction;
 import org.microproxy.OverloadManager;
@@ -47,13 +60,81 @@ public final class OverloadProbe {
     public static Handle create(OverloadManager config, int globalLimit, LongSupplier heapUsed, long jvmMaxHeap,
             StatsRegistry registry) {
         DownstreamConnectionLimits limits = new DownstreamConnectionLimits(globalLimit, 0);
-        Overload overload = new Overload(config, "probe", limits, heapUsed, jvmMaxHeap);
+        Overload overload = new Overload(config, "probe", limits, heapUsed, Overload.heapPools(), jvmMaxHeap);
         overload.registerStats(registry);
         return new Handle(overload, limits);
     }
 
     /** {@link Overload#GC_NOTIFICATION}, the type of the JVM's garbage collection notifications. */
     public static final String GC_NOTIFICATION = Overload.GC_NOTIFICATION;
+
+    /** {@return the names of the JVM's heap memory pools} */
+    public static Set<String> heapPools() {
+        return Overload.heapPools();
+    }
+
+    /** {@return what the heap monitor takes from a garbage collection notification: the heap after it, or -1} */
+    public static long heapAfterGc(Notification notification) {
+        return Overload.heapAfterGc(notification, Overload.heapPools());
+    }
+
+    /**
+     * A garbage collection notification as the JVM sends one: of the collector {@code gcName}, with
+     * {@code gcAction}, its {@link GcInfo} recording {@code afterGc}, by memory pool, as the usage
+     * after the collection (and before it). Built on the shape of a real {@link GcInfo}.
+     */
+    public static Notification gcNotification(String gcName, String gcAction, Map<String, MemoryUsage> afterGc) {
+        try {
+            CompositeData real = lastGcInfo().toCompositeData(null);
+            CompositeType type = real.getCompositeType();
+            List<String> names = new ArrayList<>(type.keySet());
+            Object[] values = new Object[names.size()];
+            for (int i = 0; i < values.length; i++) {
+                String item = names.get(i);
+                values[i] = item.equals("memoryUsageAfterGc") || item.equals("memoryUsageBeforeGc")
+                        ? usages((TabularType) type.getType(item), afterGc) : real.get(item);
+            }
+            GcInfo info = GcInfo.from(new CompositeDataSupport(type, names.toArray(String[]::new), values));
+            Notification n = new Notification(GC_NOTIFICATION, "probe", 1);
+            n.setUserData(new GarbageCollectionNotificationInfo(gcName, gcAction, "probe", info).toCompositeData(null));
+            return n;
+        } catch (OpenDataException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** {@return {@code used} bytes of the first heap pool in use and committed, other heap pools empty} */
+    public static Map<String, MemoryUsage> heapUsage(long used) {
+        Map<String, MemoryUsage> m = new LinkedHashMap<>();
+        for (String pool : Overload.heapPools().stream().sorted().toList()) {
+            m.put(pool, m.isEmpty() ? new MemoryUsage(0, used, Math.max(used, 1), -1) : new MemoryUsage(0, 0, 0, -1));
+        }
+        return m;
+    }
+
+    private static GcInfo lastGcInfo() {
+        for (int attempt = 0; attempt < 10; attempt++) {
+            for (GarbageCollectorMXBean gc : ManagementFactory.getPlatformMXBeans(GarbageCollectorMXBean.class)) {
+                GcInfo info = gc.getLastGcInfo();
+                if (info != null) return info;
+            }
+            System.gc();
+        }
+        throw new IllegalStateException("no garbage collector reports a collection");
+    }
+
+    private static TabularDataSupport usages(TabularType type, Map<String, MemoryUsage> usages) throws OpenDataException {
+        CompositeType row = type.getRowType();
+        CompositeType usage = (CompositeType) row.getType("value");
+        TabularDataSupport table = new TabularDataSupport(type);
+        for (Map.Entry<String, MemoryUsage> e : usages.entrySet()) {
+            MemoryUsage u = e.getValue();
+            CompositeData value = new CompositeDataSupport(usage, new String[] {"init", "used", "committed", "max"},
+                    new Object[] {u.getInit(), u.getUsed(), u.getCommitted(), u.getMax()});
+            table.put(new CompositeDataSupport(row, new String[] {"key", "value"}, new Object[] {e.getKey(), value}));
+        }
+        return table;
+    }
 
     /** A stand-alone overload manager and its connection limits. */
     public static final class Handle {
@@ -107,9 +188,22 @@ public final class OverloadProbe {
             overload.requestEnded();
         }
 
-        /** Delivers a notification of {@code type} as a garbage collector's emitter would. */
+        /** Delivers a notification of {@code type}, with nothing attached, as an emitter would. */
         public void notify(String type) {
             overload.handleNotification(new Notification(type, "probe", ++sequence), null);
+        }
+
+        /** Delivers {@code notification}, as a garbage collector's emitter would. */
+        public void notify(Notification notification) {
+            overload.handleNotification(notification, null);
+        }
+
+        /**
+         * Delivers a garbage collection notification (of G1's young collector) recording {@code
+         * heapAfterGc} bytes of the heap in use when the collection ended.
+         */
+        public void notifyGc(long heapAfterGc) {
+            notify(gcNotification("G1 Young Generation", "end of minor GC", heapUsage(heapAfterGc)));
         }
 
         /** Admits {@code n} client connections; whether each was admitted. */

@@ -192,9 +192,9 @@ See [Access logs](../observability/access-logs.md), [Request/response logging](.
 | `--overload-heap-max <size>` | [overload manager](../guides/overload-manager.md): monitor the heap against this maximum, bytes (1073741824, 1024m, 1g) or a percentage of the JVM's maximum (90%) | `overload.heap_max` |
 | `--overload-connections` | overload manager: monitor the client connections against --global-downstream-max-connections, which it needs | `overload.connections=true` |
 | `--overload-max-active-requests <n>` | overload manager: monitor the requests in progress against n | `overload.max_active_requests` |
-| `--overload-action <action>=<threshold>[:<saturation>][@<monitor>]` | an overload action (reduce_timeouts, disable_http_keepalive, stop_accepting_requests, stop_accepting_connections, reject_incoming_connections) and its threshold trigger, or scaled trigger with a saturation threshold, on every monitor or on heap, connections or active_requests; repeatable | `overload.action.<action>` |
+| `--overload-action <action>=<threshold>[:<saturation>][@<monitor>]` | an overload action (reduce_timeouts, disable_http_keepalive, stop_accepting_requests, stop_accepting_connections, reject_incoming_connections) and its threshold trigger, or scaled trigger with a saturation threshold, on every monitor or on heap, connections or active_requests; repeatable, and replaces a `--config` file's trigger on the same action and monitor | `overload.action.<action>` |
 | `--overload-refresh-interval <millis>` | how often the overload manager measures the pressures (default 1000) | `overload.refresh_interval` |
-| `--overload-fail-readiness` | /ready answers 503 OVERLOADED while stop_accepting_requests is saturated | `overload.fail_readiness=true` |
+| `--overload-fail-readiness` | /ready answers 503 OVERLOADED while stop_accepting_requests is saturated; needs a trigger for stop_accepting_requests | `overload.fail_readiness=true` |
 
 ## Cache and recording
 
