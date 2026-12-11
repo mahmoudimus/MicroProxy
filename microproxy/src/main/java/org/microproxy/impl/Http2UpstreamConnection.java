@@ -219,6 +219,11 @@ final class Http2UpstreamConnection extends Http2Endpoint {
          * a tunnel, whose DATA are its bytes, not a message body.
          */
         boolean tunnel;
+        /**
+         * The peer ended a CONNECT's stream (END_STREAM) before its final head, a malformed
+         * response the stream is reset for (PROTOCOL_ERROR). Guarded by stateLock.
+         */
+        boolean endedBeforeAnswer;
         HttpHeaders trailers;
         /** Counted in {@link #reserved} until the stream closes or is given up. */
         boolean holdsSlot = true;
@@ -310,7 +315,25 @@ final class Http2UpstreamConnection extends Http2Endpoint {
 
     @Override
     void writeFailed() {
-        close(new IOException("writing to the server failed"));
+        IOException failure = lastWriteFailure;
+        PeerEnded ended = failure == null ? null : writeEnded(failure);
+        if (ended != null) {
+            writeEnded = ended;
+            close(ended);
+        } else {
+            close(new IOException("writing to the server failed"));
+        }
+    }
+
+    /** What the failed write that closed the connection was, when the peer's reset caused it. */
+    private volatile PeerEnded writeEnded;
+
+    /**
+     * The peer's reset, when {@code failure}, a write that failed, is one: a {@link
+     * java.net.SocketException} (reset, broken pipe) on a connection that is not closing on its own.
+     */
+    private PeerEnded writeEnded(IOException failure) {
+        return peerEnded(failure) instanceof PeerEnded p ? p : null;
     }
 
     @Override
@@ -469,16 +492,20 @@ final class Http2UpstreamConnection extends Http2Endpoint {
      * a protocol error) are as they were.
      */
     private IOException peerEnded(IOException failure) {
-        if (closing.get()) return failure;
-        ErrorCode goAway = goAwayError;
+        return peerEnded(failure, closing.get(), goAwayError, peer());
+    }
+
+    /** {@link #peerEnded(IOException)} for a connection that is {@code closing}, or not, with the GOAWAY's error, if any. */
+    static IOException peerEnded(IOException failure, boolean closing, ErrorCode goAway, String peer) {
+        if (closing) return failure;
         String why = goAway != null ? " after GOAWAY (" + goAway + ")" : "";
         if (failure instanceof EOFException) {
             return new PeerEnded(goAway != null ? PeerEnded.Kind.RESET : PeerEnded.Kind.CLOSED, goAway,
-                    "the " + peer() + " closed the HTTP/2 connection" + why, failure);
+                    "the " + peer + " closed the HTTP/2 connection" + why, failure);
         }
         if (failure instanceof java.net.SocketException) {
             return new PeerEnded(PeerEnded.Kind.RESET, goAway,
-                    "the HTTP/2 connection to the " + peer() + " was reset" + why + ": " + failure.getMessage(), failure);
+                    "the HTTP/2 connection to the " + peer + " was reset" + why + ": " + failure.getMessage(), failure);
         }
         return failure;
     }
@@ -651,7 +678,17 @@ final class Http2UpstreamConnection extends Http2Endpoint {
         int status = head.status();
         if (head.isInformational()) {
             if (status == 101) throw Http2Exception.streamError(id, ErrorCode.PROTOCOL_ERROR, "101 in HTTP/2");
-            if (endStream) throw Http2Exception.streamError(id, ErrorCode.PROTOCOL_ERROR, "interim response with END_STREAM");
+            if (endStream) {
+                if (toProxy && s.tunnel) {
+                    stateLock.lock();
+                    try {
+                        s.endedBeforeAnswer = true;
+                    } finally {
+                        stateLock.unlock();
+                    }
+                }
+                throw Http2Exception.streamError(id, ErrorCode.PROTOCOL_ERROR, "interim response with END_STREAM");
+            }
         }
         stateLock.lock();
         try {
@@ -742,12 +779,9 @@ final class Http2UpstreamConnection extends Http2Endpoint {
             return;
         }
         if (!s.finalHead) {
-            // A chained proxy ending a CONNECT's stream before it answered: the end, with no answer.
-            if (endStream && data.length == 0 && toProxy && s.tunnel && s.heads.isEmpty() && !s.remoteClosed) {
-                s.remoteClosed = true;
-                s.changed.signalAll();
-                return;
-            }
+            // Still a malformed response (RFC 9113 section 8.1.1: a stream error), but one that a
+            // chained proxy's CONNECT reports as the stream ended with no answer.
+            if (endStream && toProxy && s.tunnel) s.endedBeforeAnswer = true;
             throw Http2Exception.streamError(id, ErrorCode.PROTOCOL_ERROR, "DATA before the response head");
         }
         if (s.remoteClosed) throw Http2Exception.streamError(id, ErrorCode.STREAM_CLOSED, "DATA after END_STREAM");
@@ -883,7 +917,11 @@ final class Http2UpstreamConnection extends Http2Endpoint {
             recentlyClosed.put(id, Boolean.TRUE);
             if (s != null) {
                 if (s.reset) return;
-                s.markReset(new IOException("invalid response from the server: " + cause.getMessage(), cause));
+                IOException why = s.endedBeforeAnswer
+                        ? new PeerEnded(PeerEnded.Kind.CLOSED, null,
+                                "the " + peer() + " ended stream " + id + " before answering", cause)
+                        : cause;
+                s.markReset(new IOException("invalid response from the server: " + cause.getMessage(), why));
                 forget(s);
                 windowOpened.signalAll();
             }
@@ -952,13 +990,20 @@ final class Http2UpstreamConnection extends Http2Endpoint {
                 stateLock.unlock();
             }
             List<HeaderField> wire = profile != null ? withProfile(fields) : fields;
-            if (frames == null) {
-                Frame.PrioritySpec priority = profile != null ? profile.priority(wire) : null;
-                write(s, () -> writer.writeHeaders(s.id, encoder.encode(wire), endStream, priority), true);
-            } else {
-                // Under writeLock, so that ids reach the server in order whatever the interceptor does.
-                List<Http2Frame> out = sent(s, new Http2Frame.Headers(s.id, Http2Frames.fields(wire), endStream));
-                write(s, () -> writeFrames(out), true);
+            try {
+                if (frames == null) {
+                    Frame.PrioritySpec priority = profile != null ? profile.priority(wire) : null;
+                    write(s, () -> writer.writeHeaders(s.id, encoder.encode(wire), endStream, priority), true);
+                } else {
+                    // Under writeLock, so that ids reach the server in order whatever the interceptor does.
+                    List<Http2Frame> out = sent(s, new Http2Frame.Headers(s.id, Http2Frames.fields(wire), endStream));
+                    write(s, () -> writeFrames(out), true);
+                }
+            } catch (java.net.SocketException e) {
+                // The write that reset the connection: the peer's reset, as the reader would see it.
+                PeerEnded ended = writeEnded;
+                if (toProxy && ended != null && ended.getCause() == e) throw ended;
+                throw e;
             }
         } finally {
             writeLock.unlock();

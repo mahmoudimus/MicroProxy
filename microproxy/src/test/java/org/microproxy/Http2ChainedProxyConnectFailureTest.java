@@ -47,6 +47,7 @@ class Http2ChainedProxyConnectFailureTest {
     private static final int REFUSED_STREAM = 0x7;
     private static final int INTERNAL_ERROR = 0x2;
     private static final int CANCEL = 0x8;
+    private static final int PROTOCOL_ERROR = 0x1;
     private static final int ENHANCE_YOUR_CALM = 0xb;
 
     private final List<AutoCloseable> closeables = new ArrayList<>();
@@ -68,6 +69,8 @@ class Http2ChainedProxyConnectFailureTest {
     private final class Fake {
         final AtomicInteger streams = new AtomicInteger();
         final AtomicInteger connections = new AtomicInteger();
+        /** The RST_STREAM frames the proxy sent: stream id and error code. */
+        final java.util.concurrent.BlockingQueue<int[]> resets = new java.util.concurrent.LinkedBlockingQueue<>();
         final TestSupport.RawServer server;
 
         Fake(OnConnect action) {
@@ -83,10 +86,12 @@ class Http2ChainedProxyConnectFailureTest {
                     int type = in.readUnsignedByte();
                     int flags = in.readUnsignedByte();
                     int stream = in.readInt() & 0x7fffffff;
-                    in.readNBytes(length);
+                    byte[] payload = in.readNBytes(length);
                     if (type == 4 && (flags & 1) == 0) {
                         out.write(frame(4, 1, 0, new byte[0])); // SETTINGS ACK
                         out.flush();
+                    } else if (type == RST_STREAM) {
+                        resets.add(new int[] {stream, ByteBuffer.wrap(payload).getInt()});
                     } else if (type == 1) {
                         action.on(streams.incrementAndGet(), stream, s, out);
                     }
@@ -305,15 +310,58 @@ class Http2ChainedProxyConnectFailureTest {
     // The stream ends without an answer
     // -------------------------------------------------------------------------------------------
 
+    /** The stream error the proxy answers a malformed response with (RFC 9113 section 8.1.1). */
+    private static void assertResetWithProtocolError(Fake fake, int stream) throws InterruptedException {
+        int[] rst = fake.resets.poll(10, TimeUnit.SECONDS);
+        assertTrue(rst != null, "the proxy resets the stream");
+        assertEquals(stream, rst[0]);
+        assertEquals(PROTOCOL_ERROR, rst[1]);
+    }
+
     @Test
-    void aStreamEndedBeforeAnyHeadersIsClosed() throws Exception {
-        // An empty DATA with END_STREAM, and no HEADERS before it.
+    void aStreamEndedBeforeAnyHeadersIsClosedAndResetWithProtocolError() throws Exception {
+        // An empty DATA with END_STREAM, and no HEADERS before it: malformed, so the proxy
+        // resets the stream with PROTOCOL_ERROR; the CONNECT reports it as closed.
         Fake fake = new Fake((n, id, s, out) -> send(out, frame(0, 1, id, new byte[0])));
         ProxyFailure.ConnectFailed failure = connectThrough(fake.address());
         assertEquals(Reason.CHAINED_PROXY_CLOSED, failure.reason());
-        assertInstanceOf(java.io.EOFException.class,
-                typed(failure, ChainedProxyConnectException.Outcome.CLOSED).getCause());
+        ChainedProxyConnectException e = typed(failure, ChainedProxyConnectException.Outcome.CLOSED);
+        assertTrue(e.getMessage().contains("connection closed"), e.getMessage());
+        assertResetWithProtocolError(fake, 1);
         assertEquals(1, fake.streams.get());
+    }
+
+    /** HEADERS {@code :status 100}, END_HEADERS (the static table has no 100: a literal with the name from entry 8). */
+    private static byte[] interim(int stream, int flags) {
+        return frame(1, 4 | flags, stream, new byte[] {0x08, 0x03, '1', '0', '0'});
+    }
+
+    @Test
+    void anInterimAnswerThenEndStreamIsClosedWhateverTheExchangeConsumed() throws Exception {
+        // The 100 and the END_STREAM arrive back to back. Whether the exchange has taken the 100
+        // from the stream's queue by the time the END_STREAM is read is a race; the outcome does
+        // not depend on it: it is decided by the stream having no final head (state, not queue).
+        Fake fake = new Fake((n, id, s, out) -> {
+            byte[] end = frame(0, 1, id, new byte[0]);
+            byte[] both = new byte[interim(id, 0).length + end.length];
+            System.arraycopy(interim(id, 0), 0, both, 0, interim(id, 0).length);
+            System.arraycopy(end, 0, both, interim(id, 0).length, end.length);
+            send(out, both);
+        });
+        ProxyFailure.ConnectFailed failure = connectThrough(fake.address());
+        assertEquals(Reason.CHAINED_PROXY_CLOSED, failure.reason());
+        typed(failure, ChainedProxyConnectException.Outcome.CLOSED);
+        assertResetWithProtocolError(fake, 1);
+    }
+
+    @Test
+    void anInterimAnswerEndingTheStreamIsClosed() throws Exception {
+        // HEADERS :status 100 carrying END_STREAM: an interim response cannot end the stream.
+        Fake fake = new Fake((n, id, s, out) -> send(out, interim(id, 1)));
+        ProxyFailure.ConnectFailed failure = connectThrough(fake.address());
+        assertEquals(Reason.CHAINED_PROXY_CLOSED, failure.reason());
+        typed(failure, ChainedProxyConnectException.Outcome.CLOSED);
+        assertResetWithProtocolError(fake, 1);
     }
 
     // -------------------------------------------------------------------------------------------

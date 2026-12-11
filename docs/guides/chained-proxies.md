@@ -129,12 +129,12 @@ is shared by other streams; each stream that has no answer yet fails with the sa
 |---|---|---|
 | `RST_STREAM` from the proxy, with any error code but `REFUSED_STREAM` (`CANCEL`, `INTERNAL_ERROR`, ...) | `CHAINED_PROXY_RESET` | `RESET` |
 | `RST_STREAM` with `REFUSED_STREAM`, or `GOAWAY` with a last stream id below the stream (any error code) | sent again, see below | `OTHER` if it fails again |
-| the proxy resets the TCP connection | `CHAINED_PROXY_RESET` | `RESET` |
+| the proxy resets the TCP connection, whether the reset reaches the proxy as a read or as a failed write (also the one of the `CONNECT`'s own `HEADERS`) | `CHAINED_PROXY_RESET` | `RESET` |
 | `GOAWAY` with an error, whose last stream id covers the stream, then the connection ends | `CHAINED_PROXY_RESET` | `RESET` |
 | the proxy closes the TCP connection (with or without a `GOAWAY` without an error) | `CHAINED_PROXY_CLOSED` | `CLOSED` |
-| `END_STREAM` before any `HEADERS` | `CHAINED_PROXY_CLOSED` | `CLOSED` |
+| `END_STREAM` before the final `HEADERS` (no `HEADERS` at all, or only a `1xx` before it, whether or not it was read yet): a malformed response, so the stream is also reset with `PROTOCOL_ERROR` | `CHAINED_PROXY_CLOSED` | `CLOSED` |
 | a non-`2xx` answer | `CHAINED_PROXY_REFUSED` | `REFUSED`, with the status |
-| the proxy ends its own side: the client left, an abort or stop, a deadline or the connection's idle timeout, a failed write | `OTHER` | none |
+| the proxy ends its own side: the client left, an abort or stop, a deadline or the connection's idle timeout, a write that failed because the proxy itself was closing | `OTHER` | none |
 | a malformed answer (a stream error the proxy's frames caused) | `OTHER` | none |
 
 A stream the proxy did not process (`REFUSED_STREAM`, or above the `GOAWAY`'s last stream id: RFC
