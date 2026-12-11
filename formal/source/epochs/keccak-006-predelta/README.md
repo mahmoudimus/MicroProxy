@@ -36,6 +36,19 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `formal/source/ShakeOwnership.dfy` | `3ed874d0…` | `53f0b631…` | binds NativeShake's ghost trace results |
 | `quic/.../quic/tls/TlsConfig.java` | `dc173c40…` | `5e547008…` | secp256r1 last in the default groups |
 | `quic/src/test/.../DefaultGroupOrderTest.java` | absent | `9f5e44b0…` | secp256r1 last in the default groups |
+| `quic/.../connection/Connection.java` | `4e25d6b8…` | `d1469a1c…` | RESET_STREAM_AT (#116 F5) |
+| `quic/.../connection/Recv.java` | `93aaebca…` | `12a07579…` | RESET_STREAM_AT (#116 F5) |
+| `quic/.../connection/StreamsState.java` | `590546f6…` | `ab39937d…` | RESET_STREAM_AT (#116 F5) |
+| `quic/.../connection/TransportConfig.java` | `55d2aaa2…` | `c66a1ca0…` | RESET_STREAM_AT (#116 F5) |
+| `quic/.../frame/Frame.java` | `3c05d2e3…` | `e492c1c2…` | RESET_STREAM_AT (#116 F5) |
+| `quic/.../frame/FrameDecoder.java` | `eeae54c8…` | `3e3bc9c8…` | RESET_STREAM_AT (#116 F5) |
+| `quic/.../frame/FrameType.java` | `c16eea93…` | `23d8f895…` | RESET_STREAM_AT (#116 F5) |
+| `quic/.../params/TransportParameters.java` | `619a1cdc…` | `cedda91d…` | RESET_STREAM_AT (#116 F5) |
+| `quic/src/test/.../ResetStreamAtNegotiationTest.java` | absent | `94d6a0d3…` | RESET_STREAM_AT (#116 F5) |
+| `quic/src/test/.../FrameTest.java` | `3cec267d…` | `91715c64…` | RESET_STREAM_AT (#116 F5) |
+| `quic/src/test/.../ResetStreamAtFrameTest.java` | absent | `f6d87ce8…` | RESET_STREAM_AT (#116 F5) |
+| `quic/src/test/.../ResetStreamAtParameterTest.java` | absent | `81ed47d0…` | RESET_STREAM_AT (#116 F5) |
+| `quic/src/test/.../TestTickets.java` | absent | `90bd8b17…` | RESET_STREAM_AT (#116 F5) |
 
 The NativeShake traces are ghost-only: `dafny-shake-source-traces` requires a fresh translation to
 equal the committed `verifiedcrypto` Java byte for byte, so no delivered class changes.

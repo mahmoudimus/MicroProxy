@@ -8,13 +8,14 @@
     "commit": "b80932f387b69b50276fd6a4d87bd65a6156955b",
     "tree": "8231287a8a3b1c1ccb13a20c5bdfc4cd26169909"
   },
-  "reason": "Declared changes to keccak-006-pinned paths made after the 0.10.0 release. keccak-006 still seals the 0.10.0 bytes of these paths; the next release epoch absorbs them. (1) HKDF array entry points snapshot caller arrays in verified Dafny (CopyInput/ExtractArrays/ExpandArrays/LabelInfoArray) and the bridge calls the generated array entries instead of cloning in handwritten Java. (2) NativeShake methods return ghost source traces (SourceTrace events) proved equal to functions of public values; the callers in NativeMlKem, native_shake_domain and ShakeOwnership bind the new ghost results. The traces are ghost-only: the delivered verifiedcrypto Java is byte-identical. (3) The QUIC TLS default key-exchange groups put secp256r1 last (X25519, secp384r1, secp256r1); DefaultGroupOrderTest is new.",
+  "reason": "Declared changes to keccak-006-pinned paths made after the 0.10.0 release. keccak-006 still seals the 0.10.0 bytes of these paths; the next release epoch absorbs them. (1) HKDF array entry points snapshot caller arrays in verified Dafny (CopyInput/ExtractArrays/ExpandArrays/LabelInfoArray) and the bridge calls the generated array entries instead of cloning in handwritten Java. (2) NativeShake methods return ghost source traces (SourceTrace events) proved equal to functions of public values; the callers in NativeMlKem, native_shake_domain and ShakeOwnership bind the new ghost results. The traces are ghost-only: the delivered verifiedcrypto Java is byte-identical. (3) The QUIC TLS default key-exchange groups put secp256r1 last (X25519, secp384r1, secp256r1); DefaultGroupOrderTest is new. (4) Epic #116 F5 (T7): the RESET_STREAM_AT frame (0x24) and the empty reset_stream_at transport parameter (0x1d) of draft-ietf-quic-reliable-stream-reset-11 are encoded, decoded and validated (Frame, FrameType, FrameDecoder, TransportParameters), remembered for 0-RTT, TransportConfig has a package-private, default-off advertisement switch for tests. Review fixes: a connection accepts RESET_STREAM_AT only if the transport parameters it sent carried reset_stream_at (a browser profile's fixed bytes included), and to one that did not, FrameDecoder treats 0x24 as an unknown frame type, rejecting the whole packet with FRAME_ENCODING_ERROR in every packet type (Connection, FrameDecoder); StreamsState.receivedResetAt and Recv check the Final Size, flow control and an unchanged error code (FINAL_SIZE_ERROR, FLOW_CONTROL_ERROR, STREAM_STATE_ERROR) before the INTERNAL_ERROR for an undelivered reliable prefix, ignore a Reliable Size increase, and take the frame as RESET_STREAM when no unread byte below the Reliable Size is left. FrameTest gains the new frame in its every-type round trip; ResetStreamAtFrameTest, ResetStreamAtParameterTest, ResetStreamAtNegotiationTest and the TestTickets helper are new.",
   "verified_by": [
     "formal-security.yml dafny-hkdf-source-traces: verifies the current Hkdf.dfy units and controls, checks the committed generated VerifiedHkdf/__default.java, and runs the JDK 21/25 HKDF runtime suites",
     "ci.yml test: runs HkdfArrayInputTest with the full quic test suite",
     "formal-security.yml dafny-shake-source-traces: verifies NativeShake, its two-run trace harness and every changed caller (NativeMlKem composition included), requires a fresh translation to equal the committed verifiedcrypto Java byte for byte, runs secrecy controls, and runs the resolved-AST coverage checker with its single-mutation controls",
     "formal-security.yml dafny-shake-api, dafny-kem-composition, dafny-native-codec-sampling: unchanged current-source checks of the same files",
-    "ci.yml test: runs DefaultGroupOrderTest and the full quic and microproxy suites on JDK 21 and 25 against the reordered TlsConfig"
+    "ci.yml test: runs DefaultGroupOrderTest and the full quic and microproxy suites on JDK 21 and 25 against the reordered TlsConfig",
+    "ci.yml test: runs ResetStreamAtFrameTest, ResetStreamAtParameterTest, ResetStreamAtNegotiationTest, FrameTest, StreamLifecycleTest, StreamsStateTest, DecoderFuzzTest, FirefoxInitialPacketsTest, TransportParametersTest, TransportParameterProfileTest, ZeroRttTest and the full quic suite on JDK 21 and 25 against the F5 frame, parameter, negotiation and reset-receipt changes"
   ],
   "paths": {
     "formal/crypto/NativeMlKem.dfy": {
@@ -37,6 +38,34 @@
       "release": "3ed874d01c9479e6bfc99c9e3f3001e16ad4987007484e5c197594745f840e4a",
       "current": "53f0b631a1c579f2a2a27830c0070de0d54d7c9fda0b82fcdc1302b48e67da26"
     },
+    "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java": {
+      "release": "4e25d6b802b83a92cb87135757ba489f26735d6783b3760b1e333841df79d175",
+      "current": "d1469a1cc0efe34727281c15e99348186a903aaac05eb6eb22f21b3175d959e3"
+    },
+    "quic/src/main/java/io/github/mahmoudimus/quic/connection/Recv.java": {
+      "release": "93aaebca58f64e946499589fc1aed996983f6dfe98ae43589189be6565f839e6",
+      "current": "12a07579bbe3005d37718d934ae187a3eb7953790885cba9c0f8941ed014341e"
+    },
+    "quic/src/main/java/io/github/mahmoudimus/quic/connection/StreamsState.java": {
+      "release": "590546f6a5250ebf5e4718873a07c07d9e31aea2c98b2c7b3bb742349b92eeda",
+      "current": "ab39937dcb12f4b73204feb4698999d6f901cb294b01a516ef59688080717d5b"
+    },
+    "quic/src/main/java/io/github/mahmoudimus/quic/connection/TransportConfig.java": {
+      "release": "55d2aaa2bd45d3990a1017aaaf26d08d058bfe6f820a4d3017747cd9a41f8667",
+      "current": "c66a1ca0d0cc6788fe26b9f6ae59f8fcd4a122693f786d068ccb029b09970007"
+    },
+    "quic/src/main/java/io/github/mahmoudimus/quic/frame/Frame.java": {
+      "release": "3c05d2e3d1544ddf7a0966adb50eaff5efaefd00381d15d2e63fa753e8e1d664",
+      "current": "e492c1c2d578c81678abc9b7c1e97aab3e292cc3d9e75b520688076724f6849a"
+    },
+    "quic/src/main/java/io/github/mahmoudimus/quic/frame/FrameDecoder.java": {
+      "release": "eeae54c85f28b6d421c1d66ae6eb9cb9ef177433f96748c6c740c696f0099dde",
+      "current": "3e3bc9c8d9324c5167ba4dd9fee6f9f62e1fa6e112b44a47652d0d122b5bb818"
+    },
+    "quic/src/main/java/io/github/mahmoudimus/quic/frame/FrameType.java": {
+      "release": "c16eea93179b51a97ba239a94b6764db2c6aee6d19d07abc5461cfd8e0158fbf",
+      "current": "23d8f895cc6bce08201ff4507bbc285215ec9ec5af132c02bec21f0a9c6f723d"
+    },
     "quic/src/main/java/io/github/mahmoudimus/quic/internal/verifiedhkdf/HkdfBridge.java": {
       "release": "ddd8d59fa08271e66d69e3826190ad3acad98fcda5a7d8c795f2d87e05b1b160",
       "current": "1c2af7421f63cbff3c742adb4b7f0583d9a1fcd7d995ccf982f900ee26e71105"
@@ -44,6 +73,10 @@
     "quic/src/main/java/io/github/mahmoudimus/quic/internal/verifiedhkdf/VerifiedHkdf/__default.java": {
       "release": "e03016973f0e0700a760a780cbeb55a255a4dbac93ac6c847b14a1ad5032864a",
       "current": "4d44ac808e9f19c40de01c3201d229c265a503a63c7afa8bacf4dbbfe9230891"
+    },
+    "quic/src/main/java/io/github/mahmoudimus/quic/params/TransportParameters.java": {
+      "release": "619a1cdcdb4d9e39673748abe7962a1ef55beb8735215fcf907136423f76eaab",
+      "current": "cedda91d22dc44655ebf8073cff74261f3eb03e33aa7e062aa37033358167f0d"
     },
     "quic/src/main/java/io/github/mahmoudimus/quic/tls/TlsConfig.java": {
       "release": "dc173c409c426579f1e9e79c03602e246493ac8ac1193609d00bbf35085a97de",
@@ -53,9 +86,29 @@
       "release": null,
       "current": "36da90751e388ac643689edece6b3e9c1efa54150ee9bfdbc452c8ea1e608da3"
     },
+    "quic/src/test/java/io/github/mahmoudimus/quic/connection/ResetStreamAtNegotiationTest.java": {
+      "release": null,
+      "current": "94d6a0d31fa660b9b42565ab94b9d6c235cf6830e626b211c19e585db4c57cc9"
+    },
+    "quic/src/test/java/io/github/mahmoudimus/quic/frame/FrameTest.java": {
+      "release": "3cec267d422a77c4d8925114770029cdeaaccc80fd4111ed223163e21d5160d6",
+      "current": "91715c6416eb4fc156ea3f4a24d3dc5891f8f98d0c2939feee46a1f06bbc81ca"
+    },
+    "quic/src/test/java/io/github/mahmoudimus/quic/frame/ResetStreamAtFrameTest.java": {
+      "release": null,
+      "current": "f6d87ce8366f615ae82b6357bc1b9cf2fce0679535d7b052109737b5db509162"
+    },
+    "quic/src/test/java/io/github/mahmoudimus/quic/params/ResetStreamAtParameterTest.java": {
+      "release": null,
+      "current": "81ed47d0a22dc468933d47ea438aacccce7ea1829849792650bbc0c0a01ed21e"
+    },
     "quic/src/test/java/io/github/mahmoudimus/quic/tls/DefaultGroupOrderTest.java": {
       "release": null,
       "current": "9f5e44b0021b0644a92b54b754ebce4ec91b8aa1b5e3306283fa25ee0af12980"
+    },
+    "quic/src/test/java/io/github/mahmoudimus/quic/tls/TestTickets.java": {
+      "release": null,
+      "current": "90bd8b1737fdbc0f14674bf9b173f239f662262f285c10371b1c9843f3a628e6"
     }
   }
 }
