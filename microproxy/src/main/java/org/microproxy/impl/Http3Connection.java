@@ -407,6 +407,7 @@ final class Http3Connection extends Http3Endpoint {
         if (head.tooLarge()) {
             LOG.log(Level.DEBUG, s.logPrefix() + "431: request field section over " + maxFieldSectionSize + " bytes");
             reader.abort(Http3ErrorCode.H3_NO_ERROR);
+            // The method is not known, and a HEAD's answer has no content: no text.
             refuse(s, HttpCodec.headersTooLargeDetails(3), false);
             return null;
         }
@@ -416,7 +417,7 @@ final class Http3Connection extends Http3Endpoint {
             server.stats.http.rqTooManyHeaders.inc();
             if (!reader.endsHere()) reader.abort(Http3ErrorCode.H3_NO_ERROR);
             refuse(s, HttpCodec.tooManyHeadersDetails(3),
-                    head.fields().stream().anyMatch(f -> f.name().equals(":method") && f.value().equals("HEAD")));
+                    head.fields().stream().noneMatch(f -> f.name().equals(":method") && f.value().equals("HEAD")));
             return null;
         }
         RequestHeaders request;
@@ -521,15 +522,16 @@ final class Http3Connection extends Http3Endpoint {
     }
 
     /**
-     * Answers a request head over a header limit {@code 431} (without a body to a {@code HEAD}),
-     * and logs it with {@code details}.
+     * Answers a request head over a header limit {@code 431}, and logs it with {@code details}.
+     * The answer has its text only {@code withText} (when the method is known and is not {@code
+     * HEAD}), and otherwise no content ({@code content-length: 0}).
      */
-    private void refuse(Http3StreamChannel s, String details, boolean headRequest) throws IOException {
+    private void refuse(Http3StreamChannel s, String details, boolean withText) throws IOException {
         s.flowContext().addResponseFlag(org.microproxy.ResponseFlag.DOWNSTREAM_PROTOCOL_ERROR);
         s.flowContext().setResponseCodeDetails(details);
         FullHttpResponse response = ProxyUtils.createFullHttpResponse(HttpVersion.HTTP_1_1,
-                HttpResponseStatus.REQUEST_HEADER_FIELDS_TOO_LARGE, "Request Header Fields Too Large");
-        s.writeComplete(response, !headRequest);
+                HttpResponseStatus.REQUEST_HEADER_FIELDS_TOO_LARGE, withText ? "Request Header Fields Too Large" : null);
+        s.writeComplete(response, true);
         client.recordAnswered(s.flowContext(), org.microproxy.FlowRecord.Kind.HTTP3, null, response);
     }
 

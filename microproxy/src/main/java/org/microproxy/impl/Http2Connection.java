@@ -580,9 +580,10 @@ final class Http2Connection extends Http2Endpoint {
             LOG.log(Level.DEBUG, logPrefix + "431 for stream " + id + ": "
                     + (tooLarge != null ? tooLarge.getMessage() : "more than " + maxHeadersCount + " header fields"));
             if (tooLarge == null) server.stats.http.rqTooManyHeaders.inc();
-            // (The method of a head over the size limit is unknown: its answer has a body.)
+            // The answer has a body only when the method is known (not for a head over the size
+            // limit) and is not HEAD (RFC 9110 section 9.3.2).
             refuseStream(id, endStream, refusal,
-                    fields != null && fields.stream().anyMatch(f -> f.name().equals(":method") && f.value().equals("HEAD")));
+                    fields != null && fields.stream().noneMatch(f -> f.name().equals(":method") && f.value().equals("HEAD")));
             return;
         }
         RequestHeaders head = Http2Headers.toRequest(id, fields);
@@ -890,9 +891,10 @@ final class Http2Connection extends Http2Endpoint {
      * Opens stream {@code id} only to answer it {@code 431}: its request head is over a header
      * limit, so it is not read and nothing is proxied. If the request goes on, the client is then
      * told to stop sending it ({@code RST_STREAM NO_ERROR}, as for any response ahead of its
-     * request), and the stream's DATA are credited back.
+     * request), and the stream's DATA are credited back. The answer has its text only {@code
+     * withText}, and otherwise no content ({@code content-length: 0}).
      */
-    private void refuseStream(int id, boolean endStream, String details, boolean headRequest) {
+    private void refuseStream(int id, boolean endStream, String details, boolean withText) {
         // A stand-in for the request no one reads; the access log shows none.
         HttpRequest placeholder = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/");
         Http2StreamChannel stream = new Http2StreamChannel(this, id, new ClientFlowContext(connectionFlow, id),
@@ -909,21 +911,21 @@ final class Http2Connection extends Http2Endpoint {
         stream.flowContext().startExchange();
         try {
             Thread.ofVirtual().name(server.name + "-h2-" + connectionFlow.getConnectionId() + "-" + id)
-                    .start(() -> runRefusedStream(stream, details, headRequest));
+                    .start(() -> runRefusedStream(stream, details, withText));
         } catch (RuntimeException | OutOfMemoryError e) {
             finishStream(stream);
             throw e;
         }
     }
 
-    private void runRefusedStream(Http2StreamChannel s, String details, boolean headRequest) {
+    private void runRefusedStream(Http2StreamChannel s, String details, boolean withText) {
         Throwable failure = null;
         try {
             FullHttpResponse response = ProxyUtils.createFullHttpResponse(HttpVersion.HTTP_1_1,
-                    HttpResponseStatus.REQUEST_HEADER_FIELDS_TOO_LARGE, "Request Header Fields Too Large");
+                    HttpResponseStatus.REQUEST_HEADER_FIELDS_TOO_LARGE, withText ? "Request Header Fields Too Large" : null);
             s.flowContext().addResponseFlag(org.microproxy.ResponseFlag.DOWNSTREAM_PROTOCOL_ERROR);
             s.flowContext().setResponseCodeDetails(details);
-            s.writeComplete(response, !headRequest);
+            s.writeComplete(response, true);
             client.recordAnswered(s.flowContext(), org.microproxy.FlowRecord.Kind.HTTP2, null, response);
         } catch (IOException e) {
             failure = e;

@@ -119,7 +119,9 @@ HTTP/2 and HTTP/3 answer the one stream, and the connection goes on; HTTP/1 clos
 after its `431`. An HTTP/2 stream refused while the client is still sending its body
 is answered first, then reset with `NO_ERROR` (RFC 9113 section 8.1); Envoy resets such a stream
 instead. The header block is decoded all the same, so HPACK and QPACK stay in step with the
-client.
+client. On HTTP/2 and HTTP/3, a `431` for a head over the size limit has no content
+(`content-length: 0`), as the request's method, which may be `HEAD`, is not known; nor has the
+`431` for a `HEAD` request over `max_headers_count`.
 
 An origin that sends many `Set-Cookie` fields can reach 100; raise the limit for every protocol
 (`--max-headers-count 200`, `max_headers_count=200`) or turn it off with 0. With
