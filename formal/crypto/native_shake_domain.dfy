@@ -59,7 +59,7 @@ module NativeShakePublicDomain {
     Domain(s);
     ghost var before := s.Model();
     ghost var bytes := input[..];
-    var status := s.Update(input,offset,length);
+    var status, updateTrace := s.Update(input,offset,length);
     assert status == (if before.squeezing then 1 else
       if offset < 0 || offset as int > input.Length || length < 0 || length as int > input.Length-offset as int then 2 else 0);
     assert status != 0 ==> s.Model() == before;
@@ -74,7 +74,7 @@ module NativeShakePublicDomain {
   {
     Domain(s);
     ghost var before := s.Model();
-    s.Read(output);
+    var _ := s.Read(output);
     assert S.ReadResult(s.Model(),output[..]) == S.Read(before,output.Length);
     assert s.Valid() && s.squeezing;
     if output.Length == 0 {
@@ -87,7 +87,7 @@ module NativeShakePublicDomain {
     requires (rate == 136 || rate == 168) && 0 <= input.Length <= 2147483647 && 0 <= length
   {
     ghost var bytes := input[..];
-    var output := V.Xof(rate,input,length);
+    var output, xofTrace := V.Xof(rate,input,length);
     assert fresh(output) && output.Length == length as int;
     assert output[..] == S.Xof(rate as int,bytes,length as int) && input[..] == bytes;
   }
@@ -103,14 +103,14 @@ module NativeShakePublicDomain {
     var s := new V.Sponge(rate);
     assert (output as object) != (s.offsets as object) && (output as object) != (s.sources as object);
     assert (input as object) != (s.offsets as object) && (input as object) != (s.sources as object);
-    var status := s.Update(input,offset,length);
+    var status, updateTrace := s.Update(input,offset,length);
     assert input[..] == bytes;
     ghost var absorbed := s.Model();
     assert status == 0 ==> absorbed == S.Absorb(S.Initial(rate as int),bytes[offset as int..offset as int+length as int]);
-    s.Read(output);
+    var _ := s.Read(output);
     assert S.ReadResult(s.Model(),output[..]) == S.Read(absorbed,output.Length);
     ghost var result := output[..];
-    s.Destroy();
+    var _ := s.Destroy();
     assert output[..] == result;
   }
 
@@ -119,7 +119,7 @@ module NativeShakePublicDomain {
     modifies s,s.lanes,s.scratch,s.parity
   {
     Domain(s); ghost var before := s.Model();
-    s.AbsorbOne(value);
+    var _ := s.AbsorbOne(value);
     assert s.Model() == S.AbsorbOne(before,value) && s.Valid();
   }
   method AllStarts(s: V.Sponge)
@@ -127,7 +127,7 @@ module NativeShakePublicDomain {
     modifies s,s.lanes,s.scratch,s.parity
   {
     Domain(s); ghost var before := s.Model();
-    s.Start();
+    var _ := s.Start();
     assert s.Model() == S.Start(before) && s.Valid() && s.squeezing;
   }
   method AllSqueezeStates(s: V.Sponge)
@@ -135,14 +135,14 @@ module NativeShakePublicDomain {
     modifies s,s.lanes,s.scratch,s.parity
   {
     Domain(s); ghost var before := s.Model();
-    var value := s.Next();
+    var value, nextTrace := s.Next();
     assert S.ReadResult(s.Model(),[value]) == S.Next(before) && s.Valid();
   }
   method AllDestruction(s: V.Sponge)
     requires Legal(s)
     modifies s,s.lanes,s.scratch,s.parity
   {
-    Domain(s); s.Destroy();
+    Domain(s); var _ := s.Destroy();
     assert !s.squeezing && s.position == 0 && s.Valid();
     assert forall i: int :: 0 <= i < 25 ==> s.lanes[i] == 0 && s.scratch[i] == 0;
     assert forall i: int :: 0 <= i < 5 ==> s.parity[i] == 0;
