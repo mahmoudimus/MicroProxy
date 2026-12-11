@@ -242,6 +242,7 @@ final class Http3StreamChannel implements ClientChannel, StreamSocket.Stream, Ud
             this.bodyAllowed = true;
             headersSent = true;
             reader.endRequestDeadline();
+            reader.tunnelOpened();
             // Before the HEADERS go out: the client may reset the stream as soon as it reads them.
             tunnelOpen = true;
             writer.headers(Http3Messages.responseFields(code == 101 ? 200 : code, headers), false);

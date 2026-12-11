@@ -370,8 +370,15 @@ public final class OverloadManager {
                 long millis = timeout.toMillis() + (timeout.toNanosPart() % 1_000_000 == 0 ? 0 : 1);
                 return millis + "ms";
             }
+            // The fewest significant digits that parse back to this share: share * 100 itself prints
+            // 29% as 28.999999999999996%, the double nearest 0.29 times 100.
             double percent = share * 100;
-            return (percent == Math.rint(percent) ? String.valueOf((long) percent) : String.valueOf(percent)) + "%";
+            for (int digits = 1; digits <= 17; digits++) {
+                java.math.BigDecimal p = new java.math.BigDecimal(percent).round(new java.math.MathContext(digits));
+                if (Double.parseDouble(p.toPlainString()) / 100 == share) return p.stripTrailingZeros().toPlainString() + "%";
+            }
+            // A share no percentage parses to (ofShare): its own decimal digits.
+            return java.math.BigDecimal.valueOf(share).movePointRight(2).stripTrailingZeros().toPlainString() + "%";
         }
     }
 

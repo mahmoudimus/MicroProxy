@@ -24,8 +24,10 @@ import io.github.mahmoudimus.quic.connection.ConnectionError;
 import io.github.mahmoudimus.quic.tls.TlsConfig;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.PrintStream;
+import java.io.PushbackInputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
@@ -36,6 +38,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -56,6 +59,8 @@ import org.microproxy.http.HttpRequest;
 import org.microproxy.impl.OverloadProbe;
 import org.microproxy.stats.Metric;
 import org.microproxy.stats.StatsRegistry;
+import org.microproxy.tls.CertificateAuthority;
+import org.microproxy.tls.CertificateAuthorityMitmManager;
 import org.microproxy.tls.SelfSignedSslContextSource;
 
 /**
@@ -705,5 +710,204 @@ class OverloadActionsTest {
         }
         assertEquals(0, http("downstream_cx_overload_disable_keepalive"));
         assertEquals(5, originRequests.get());
+    }
+
+    // --- scaled actions in the data path, the health check --------------------------------------
+
+    /**
+     * Runs {@code attempt}, which says whether the action acted on it, until the action has both
+     * acted and not, at most 40 times. At a scale of 0.5, 40 alike have a chance of 2 / 2^40.
+     */
+    private static void actsOnSomeAndNotOthers(String what, Callable<Boolean> attempt) throws Exception {
+        boolean acted = false;
+        boolean spared = false;
+        for (int i = 0; i < 40 && !(acted && spared); i++) {
+            if (attempt.call()) {
+                acted = true;
+            } else {
+                spared = true;
+            }
+        }
+        assertTrue(acted, what + ": never acted at scale 0.5");
+        assertTrue(spared, what + ": acted every time at scale 0.5, as if saturated");
+    }
+
+    @Test
+    void aScaledStopAcceptingRequestsRefusesSomeRequestsAndServesTheOthers() throws IOException {
+        forwardProxy(overload().action(OverloadAction.STOP_ACCEPTING_REQUESTS, Trigger.scaled(0.5, 1)).build(),
+                UnaryOperator.identity());
+        pressure(0.75);
+        assertEquals(0.5, OverloadProbe.scale(proxy, OverloadAction.STOP_ACCEPTING_REQUESTS), 1e-12);
+        Socket s = open();
+        int refused = 0;
+        int served = 0;
+        for (int i = 0; i < 40; i++) {
+            int status = RawProxyClient.exchange(s, get("/r" + i)).status();
+            if (status == 503) {
+                refused++;
+            } else {
+                assertEquals(200, status);
+                served++;
+            }
+        }
+        // All 40 alike at scale 0.5: a chance of 2 / 2^40.
+        assertTrue(refused > 0, "none of 40 refused at scale 0.5");
+        assertTrue(served > 0, "all 40 refused at scale 0.5, as if saturated");
+        assertEquals(refused, http("downstream_rq_overload_close"));
+        assertEquals(served, originRequests.get());
+    }
+
+    @Test
+    void aScaledDisableHttpKeepaliveClosesSomeHttp1AndHttp2ConnectionsAndKeepsTheOthers() throws Exception {
+        forwardProxy(overload().action(OverloadAction.DISABLE_HTTP_KEEPALIVE, Trigger.scaled(0.5, 1)).build(),
+                UnaryOperator.identity());
+        pressure(0.75);
+        assertEquals(0.5, OverloadProbe.scale(proxy, OverloadAction.DISABLE_HTTP_KEEPALIVE), 1e-12);
+        actsOnSomeAndNotOthers("HTTP/1", () -> {
+            long before = http("downstream_cx_overload_disable_keepalive");
+            try (Socket s = RawProxyClient.open(proxy.getListenAddress())) {
+                RawProxyClient.Response r = RawProxyClient.exchange(s, get("/h1"));
+                assertEquals(200, r.status());
+                boolean acted = http("downstream_cx_overload_disable_keepalive") > before;
+                assertEquals(acted, "close".equals(r.header("connection")), "Connection: close when it acted");
+                return acted;
+            }
+        });
+        actsOnSomeAndNotOthers("HTTP/2", () -> {
+            long before = http("downstream_cx_overload_disable_keepalive");
+            try (H2TestClient c = H2TestClient.cleartext(proxy.getListenAddress(), target()).handshake()) {
+                c.get(1, "/h2");
+                assertEquals("200", status(c.response(1)));
+            }
+            return http("downstream_cx_overload_disable_keepalive") > before;
+        });
+    }
+
+    @Test
+    void aScaledDisableHttpKeepaliveClosesSomeHttp3ConnectionsAndKeepsTheOthers() throws Exception {
+        SelfSignedSslContextSource tls = http3Proxy(
+                overload().action(OverloadAction.DISABLE_HTTP_KEEPALIVE, Trigger.scaled(0.5, 1)).build());
+        pressure(0.75);
+        actsOnSomeAndNotOthers("HTTP/3", () -> {
+            long before = http("downstream_cx_overload_disable_keepalive");
+            H3TestClient c = H3TestClient.connect(h3Address(), "localhost", tls.getCertificate());
+            try {
+                assertEquals(200, c.get("/h3").status());
+            } finally {
+                c.close();
+            }
+            return http("downstream_cx_overload_disable_keepalive") > before;
+        });
+    }
+
+    @Test
+    void stopAcceptingRequestsRefusesAHealthCheckBeforeTheHealthCheckAnswers() throws IOException {
+        forwardProxy(overload().action(OverloadAction.STOP_ACCEPTING_REQUESTS, Trigger.threshold(0.9)).build(),
+                b -> b.withHealthCheckPath("/healthz", false));
+        Socket s = open();
+        String check = "GET /healthz HTTP/1.1\r\nHost: proxy\r\n\r\n";
+        assertEquals(200, RawProxyClient.exchange(s, check).status(), "the health check answers below the threshold");
+        pressure(1);
+        RawProxyClient.Response refused = RawProxyClient.exchange(s, check);
+        assertEquals(503, refused.status());
+        assertNull(refused.header("x-envoy-immediate-health-check-fail"), "refused before the health check, not by it");
+        FlowRecord r = flows.await("the 503's record", x -> x.responseCode() == 503);
+        assertTrue(r.responseFlags().contains(ResponseFlag.OVERLOAD_MANAGER), r.responseFlags().toString());
+        assertEquals("overload", r.responseCodeDetails());
+        assertEquals(1, http("downstream_rq_overload_close"));
+        assertEquals(0, originRequests.get());
+    }
+
+    // --- reduce_timeouts leaves tunnels alone ----------------------------------------------------
+
+    private static final CertificateAuthority CA = CertificateAuthority.generate("Overload Actions Test CA");
+
+    private static CertificateAuthorityMitmManager mitm() {
+        return new CertificateAuthorityMitmManager(CA, CA.clientContext());
+    }
+
+    /**
+     * The HTTP/1 session inside an intercepted {@code CONNECT}, over {@code tunnelIn} and {@code
+     * out}: a request, then 2 s idle (ten times the reduced stream idle timeout, well within the
+     * 30 s idle timeout) after which the session is still open, then a second request on it.
+     */
+    private void assertTheSessionInsideOutlivesTheReducedStreamIdleTimeout(InputStream tunnelIn, OutputStream out)
+            throws Exception {
+        PushbackInputStream in = new PushbackInputStream(tunnelIn);
+        String host = "Host: " + target() + "\r\n";
+        TestSupport.write(out, "GET /inside HTTP/1.1\r\n" + host + "\r\n");
+        RawProxyClient.Response first = RawProxyClient.read(in, false);
+        assertEquals(200, first.status());
+        assertEquals("done /inside", first.body());
+        try (ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<Integer> next = pool.submit(() -> in.read());
+            try {
+                int b = next.get(2, TimeUnit.SECONDS);
+                fail("the session inside ended after less than 2 s idle (read " + b + ")");
+            } catch (TimeoutException stillOpen) {
+                // the session keeps its 30 s idle timeout
+            }
+            TestSupport.write(out, "GET /again HTTP/1.1\r\n" + host + "Connection: close\r\n\r\n");
+            int b = next.get(10, TimeUnit.SECONDS);
+            assertTrue(b >= 0, "the session inside ended");
+            in.unread(b);
+        }
+        RawProxyClient.Response second = RawProxyClient.read(in, false);
+        assertEquals(200, second.status());
+        assertEquals("done /again", second.body());
+        assertEquals(2, originRequests.get());
+    }
+
+    @Test
+    void theSessionInsideAnInterceptedHttp2ConnectKeepsItsIdleTimeoutUnderReduceTimeouts() throws Exception {
+        forwardProxy(overload().action(OverloadAction.REDUCE_TIMEOUTS, Trigger.threshold(0.9))
+                .timerMinimum(Timer.STREAM_IDLE, Duration.ofMillis(200)).build(),
+                b -> b.withManInTheMiddle(mitm()));
+        pressure(1);
+        assertEquals(200, OverloadProbe.streamIdleTimeoutMillis(proxy, 2), "a request body's wait is reduced");
+        H2StreamClient client = H2StreamClient.cleartext(proxy.getListenAddress(), target());
+        closing.add(client);
+        H2StreamClient.Stream tunnel = client.open(H2StreamClient.connect(target()), false);
+        assertEquals(200, tunnel.status());
+        assertTheSessionInsideOutlivesTheReducedStreamIdleTimeout(tunnel.in(), tunnel.out());
+    }
+
+    @Test
+    void theSessionInsideAnInterceptedHttp3ConnectKeepsItsIdleTimeoutUnderReduceTimeouts() throws Exception {
+        startOrigin();
+        SelfSignedSslContextSource tls = new SelfSignedSslContextSource();
+        proxy = MicroProxy.bootstrap().withPort(0).withMetrics(true).withSslContextSource(tls).withHttp3(true)
+                .withIdleConnectionTimeout(Duration.ofSeconds(30)).withManInTheMiddle(mitm()).plusActivityTracker(flows)
+                .withOverloadManager(overload().action(OverloadAction.REDUCE_TIMEOUTS, Trigger.threshold(0.9))
+                        .timerMinimum(Timer.STREAM_IDLE, Duration.ofMillis(200)).build())
+                .start();
+        pressure(1);
+        assertEquals(200, OverloadProbe.streamIdleTimeoutMillis(proxy, 3), "a request body's wait is reduced");
+        H3TestClient.Tunnel tunnel = h3(tls).open(H3TestClient.connect(target()));
+        assertEquals(200, tunnel.status);
+        assertTheSessionInsideOutlivesTheReducedStreamIdleTimeout(tunnel.in(), tunnel.out());
+    }
+
+    @Test
+    void aShareMinimumPrintsAsThePercentageConfigured() {
+        // As doubles, 7 / 100 * 100 is 7.000000000000001 and 29 / 100 * 100 is 28.999999999999996.
+        List<String> specs = new ArrayList<>();
+        for (int p = 1; p <= 100; p++) specs.add(String.valueOf(p));
+        specs.addAll(List.of("0.5", "12.5", "33.3", "7.25", "99.9", "0.01"));
+        for (String spec : specs) {
+            TimerMinimum m = TimerMinimum.parse(spec + "%");
+            assertEquals(spec + "%", m.toString());
+            assertEquals(m, TimerMinimum.parse(m.toString()), "parses back to itself: " + spec);
+        }
+        assertEquals("10%", TimerMinimum.ofShare(0.1).toString());
+        assertEquals(1.0 / 3, TimerMinimum.parse(TimerMinimum.ofShare(1.0 / 3).toString()).share(), 1e-15);
+        OverloadManager manager = overload().action(OverloadAction.REDUCE_TIMEOUTS, Trigger.threshold(0.9))
+                .timerMinimum(Timer.STREAM_IDLE, TimerMinimum.parse("29%"))
+                .timerMinimum(Timer.IDLE_CONNECTION, TimerMinimum.parse("7%")).build();
+        Map<String, Object> dump = OverloadProbe.create(manager, 0, () -> 0, 1L << 30, StatsRegistry.create()).configDump();
+        assertEquals(Map.of("idle_connection", "7%", "request_head", "2000ms", "stream_idle", "29%"),
+                dump.get("timer_minimums"));
+        assertTrue(manager.toString().contains("29%") && manager.toString().contains("7%"), manager.toString());
+        assertFalse(manager.toString().contains("0000000"), manager.toString());
     }
 }
