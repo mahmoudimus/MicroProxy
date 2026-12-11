@@ -82,7 +82,7 @@
   ],
   "unsupported_endpoint_cases": [
     "v2 (run_endpoint.sh exits 127 in both roles)",
-    "connectionmigration (server role: run_endpoint.sh exits 127; client role receives TESTCASE=transfer but both pinned peer servers exited 127, so the case is unmeasured for the MicroProxy client)",
+    "connectionmigration as server (run_endpoint.sh exits 127; the client role receives TESTCASE=transfer but both pinned peer servers exited 127, so the case is unmeasured for the MicroProxy client)",
     "ecn (run_endpoint.sh exits 127 in both roles; against an aioquic client the runner reported 'failed' after its 60 s timeout instead of 'unsupported')"
   ],
   "harness_incidents": [

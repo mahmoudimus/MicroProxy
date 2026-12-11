@@ -19,8 +19,11 @@ import io.github.mahmoudimus.quic.params.TransportParameters;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.Inet4Address;
+import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.NetworkInterface;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -44,7 +47,10 @@ import java.util.concurrent.atomic.AtomicReference;
 /** Optional QUIC Interop Runner application. It does not participate in proxy routing. */
 public final class InteropEndpoint {
     private static final Set<String> BOTH = Set.of("handshake", "transfer", "retry", "chacha20",
-            "multiconnect", "resumption", "zerortt", "http3", "rebind-port", "rebind-addr");
+            "multiconnect", "resumption", "zerortt", "http3", "rebind-port", "rebind-addr", "connectionmigration");
+    // The runner sends the server connectionmigration and the client transfer; the client also
+    // accepts connectionmigration and follows the preferred address in every case.
+    private static final Set<String> CLIENT_ONLY = Set.of("keyupdate");
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(25);
     private static final Duration CLIENT_TIMEOUT = Duration.ofMinutes(5);
 
@@ -56,7 +62,7 @@ public final class InteropEndpoint {
 
     static boolean supports(String role, String testcase) {
         return (role.equals("client") || role.equals("server"))
-                && (BOTH.contains(testcase) || role.equals("client") && testcase.equals("keyupdate"));
+                && (BOTH.contains(testcase) || role.equals("client") && CLIENT_ONLY.contains(testcase));
     }
 
     static int execute(Map<String, String> environment) {
@@ -135,9 +141,49 @@ public final class InteropEndpoint {
         TlsConfig config = tls(options).certificate(EndpointCertificates.chain(options.certs().resolve("cert.pem")),
                         EndpointCertificates.key(options.certs().resolve("priv.key")))
                 .sessionTickets(Ticketer.create()).build();
-        ServerConfig server = ServerConfig.builder(config).transport(transport(options, "server"))
-                .migration(true).retry(options.testcase().equals("retry")).build();
-        return new EndpointServer(QuicServer.bind(bind, server), root, options.h3());
+        ServerConfig.Builder server = ServerConfig.builder(config).transport(transport(options, "server"))
+                .migration(true).retry(options.testcase().equals("retry"));
+        if (options.testcase().equals("connectionmigration")) {
+            InetSocketAddress[] preferred = preferredAddresses(bind.getAddress(), interfaceAddresses());
+            server.preferredAddress(preferred[0], preferred[1]);
+        }
+        return new EndpointServer(QuicServer.bind(bind, server.build()), root, options.h3());
+    }
+
+    /**
+     * The server's preferred address for the runner's {@code connectionmigration} case (RFC 9000
+     * section 9.6): its own host on another port. {@code QuicServer} binds each address on an
+     * ephemeral port and advertises that port, so the preferred path always differs from the
+     * handshake's even when the address is the same. A server bound to one address prefers that
+     * address. A wildcard server, as in the runner, prefers the first IPv4 and the first IPv6
+     * address of its interfaces that a client elsewhere could reach: not loopback, link-local,
+     * wildcard or multicast.
+     *
+     * @param bound the address the server's socket is bound to
+     * @param interfaces the addresses of the host's interfaces, in order
+     * @return the preferred IPv4 and IPv6 addresses with port 0, either null but not both
+     * @throws IOException if a wildcard server has no usable interface address
+     */
+    static InetSocketAddress[] preferredAddresses(InetAddress bound, List<InetAddress> interfaces) throws IOException {
+        boolean wildcard = bound.isAnyLocalAddress();
+        InetSocketAddress v4 = null;
+        InetSocketAddress v6 = null;
+        for (InetAddress address : wildcard ? interfaces : List.of(bound)) {
+            if (wildcard && (address.isLoopbackAddress() || address.isLinkLocalAddress()
+                    || address.isAnyLocalAddress() || address.isMulticastAddress())) continue;
+            if (address instanceof Inet4Address && v4 == null) v4 = new InetSocketAddress(address, 0);
+            if (address instanceof Inet6Address && v6 == null) v6 = new InetSocketAddress(address, 0);
+        }
+        if (v4 == null && v6 == null) throw new IOException("no interface address to advertise as the preferred address");
+        return new InetSocketAddress[] {v4, v6};
+    }
+
+    private static List<InetAddress> interfaceAddresses() throws IOException {
+        List<InetAddress> addresses = new ArrayList<>();
+        for (NetworkInterface network : NetworkInterface.networkInterfaces().toList()) {
+            if (network.isUp()) network.inetAddresses().forEach(addresses::add);
+        }
+        return addresses;
     }
 
     static final class EndpointServer implements AutoCloseable {
@@ -252,8 +298,10 @@ public final class InteropEndpoint {
             }
             @Override public SessionTicket take(String key) { return memory.tickets().take(key); }
         };
+        // The runner's connectionmigration client runs as transfer: follow a server's preferred
+        // address in every case, as the library does by default.
         ClientConfig config = ClientConfig.builder(tls.build()).transport(transport(options, "client"))
-                .sessionCache(new SessionCache(tickets, memory.tokens())).build();
+                .sessionCache(new SessionCache(tickets, memory.tokens())).preferredAddress(true).build();
         long deadline = System.nanoTime() + CLIENT_TIMEOUT.toNanos();
         try (QuicClient client = QuicClient.create(config, bind, EndpointConfig.defaults())) {
             InetSocketAddress address = new InetSocketAddress(remote, first.port());

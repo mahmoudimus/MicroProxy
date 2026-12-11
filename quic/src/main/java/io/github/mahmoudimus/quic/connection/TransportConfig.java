@@ -62,6 +62,12 @@ public final class TransportConfig {
     final int maxUdpPayloadSize;
     final KeyLog keyLog;
     final QlogSink qlog;
+    /**
+     * Whether to advertise {@code reset_stream_at} (draft-ietf-quic-reliable-stream-reset-11). Off
+     * by default. A client's transport parameter profile decides what is sent instead, and the
+     * connection accepts RESET_STREAM_AT frames only if the parameters it sent carried it.
+     */
+    final boolean resetStreamAt;
 
     private TransportConfig(Builder b) {
         this.maxConcurrentBidiStreams = b.maxConcurrentBidiStreams;
@@ -91,6 +97,7 @@ public final class TransportConfig {
         this.maxUdpPayloadSize = b.maxUdpPayloadSize;
         this.keyLog = b.keyLog;
         this.qlog = b.qlog;
+        this.resetStreamAt = b.resetStreamAt;
     }
 
     /**
@@ -145,6 +152,7 @@ public final class TransportConfig {
         b.maxUdpPayloadSize = maxUdpPayloadSize;
         b.keyLog = keyLog;
         b.qlog = qlog;
+        b.resetStreamAt = resetStreamAt;
         return b;
     }
 
@@ -221,6 +229,16 @@ public final class TransportConfig {
         return qlog;
     }
 
+    /**
+     * Whether the {@code reset_stream_at} transport parameter is advertised; see {@link
+     * Builder#resetStreamAt(boolean)}.
+     *
+     * @return true if it is advertised
+     */
+    public boolean resetStreamAt() {
+        return resetStreamAt;
+    }
+
     RecoveryConfig recoveryConfig(boolean allowMtud) {
         return RecoveryConfig.builder()
                 .packetThreshold(packetThreshold)
@@ -266,6 +284,7 @@ public final class TransportConfig {
         private int maxUdpPayloadSize = 1472;
         private KeyLog keyLog;
         private QlogSink qlog;
+        private boolean resetStreamAt;
 
         private Builder() {}
 
@@ -611,6 +630,24 @@ public final class TransportConfig {
          */
         public Builder qlog(QlogSink sink) {
             this.qlog = sink;
+            return this;
+        }
+
+        /**
+         * Whether to advertise the {@code reset_stream_at} transport parameter (0x1d,
+         * draft-ietf-quic-reliable-stream-reset-11 section 3), and so accept RESET_STREAM_AT
+         * frames (0x24): a peer may then reset a stream while still delivering its first bytes,
+         * which this endpoint's reads return before reporting the reset. Off by default.
+         *
+         * <p>Sending RESET_STREAM_AT ({@code QuicStream.resetAt}) depends on the peer's parameter,
+         * not this one. A client's transport parameter profile sends its own set of parameters and
+         * overrides this setting. The draft is not yet an RFC; its code points are provisional.
+         *
+         * @param advertise whether to advertise it, and so accept RESET_STREAM_AT
+         * @return this builder
+         */
+        public Builder resetStreamAt(boolean advertise) {
+            this.resetStreamAt = advertise;
             return this;
         }
 

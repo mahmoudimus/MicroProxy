@@ -25,13 +25,35 @@ final class Send {
     long dataBlockedLimit = -1;
     /** The error code of a STOP_SENDING received, or -1. */
     long stopReason = -1;
+    /**
+     * The Reliable Size of the application's reset (draft-ietf-quic-reliable-stream-reset-11): the
+     * prefix still delivered, 0 for RESET_STREAM, -1 before any reset. It only decreases.
+     */
+    long reliableSize = -1;
+    /** The application error code of the reset, or -1 before one. */
+    long resetErrorCode = -1;
+    /** The final size the reset carries: the bytes written when it was first made, or -1 before. */
+    long resetFinalSize = -1;
+    /** Whether the peer acknowledged a reset frame carrying the current {@link #reliableSize}. */
+    boolean resetFrameAcked;
 
     Send(long maxData) {
         this.maxData = maxData;
     }
 
+    /** Whether the application reset the stream, with RESET_STREAM or RESET_STREAM_AT. */
     boolean isReset() {
-        return state == SendState.RESET_SENT;
+        return reliableSize >= 0;
+    }
+
+    /** Whether the stream was reset with a reliable prefix that is still sent and retransmitted. */
+    boolean retainsPrefix() {
+        return reliableSize > 0;
+    }
+
+    /** The stream's final size: the bytes written, fixed by a reset. */
+    long finalSize() {
+        return resetFinalSize >= 0 ? resetFinalSize : pending.offset();
     }
 
     /** Whether the application may still write: open, not finished and not reset. */
@@ -82,12 +104,30 @@ final class Send {
         return new long[] {bytes, chunks};
     }
 
-    /** Abandons the stream after a local reset; a no-op once reset. */
-    void reset() {
-        if (!isReset()) {
+    /**
+     * Resets the stream, or lowers the Reliable Size of an earlier RESET_STREAM_AT. Data before
+     * {@code reliableSize} is kept to be sent, retransmitted and acknowledged; the rest is released.
+     * The sending part is in {@link SendState#DATA_SENT} while a prefix remains to deliver
+     * (draft-ietf-quic-reliable-stream-reset-11 section 5.3), and {@link SendState#RESET_SENT}
+     * for a Reliable Size of 0. The caller checks the arguments.
+     *
+     * @param errorCode the application error code
+     * @param reliableSize the bytes to deliver, at most those written and the current Reliable Size
+     */
+    void reset(long errorCode, long reliableSize) {
+        if (resetFinalSize < 0) {
+            resetFinalSize = pending.offset();
+        }
+        resetErrorCode = errorCode;
+        this.reliableSize = reliableSize;
+        resetFrameAcked = false;
+        finPending = false;
+        if (reliableSize == 0) {
             state = SendState.RESET_SENT;
             pending.discard();
-            finPending = false;
+        } else {
+            state = SendState.DATA_SENT;
+            pending.truncate(reliableSize);
         }
     }
 

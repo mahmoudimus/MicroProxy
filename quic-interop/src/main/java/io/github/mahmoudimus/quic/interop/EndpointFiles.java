@@ -13,10 +13,17 @@ import java.nio.file.Files;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.util.Set;
 
 /** File and request parsing used only by the optional interoperability endpoint. */
 final class EndpointFiles {
     static final int MAX_REQUEST_LINE = 8192;
+    // The runner reads downloads as an unprivileged user from a directory the endpoint, as root,
+    // writes into. A temporary file is created owner-only, so it is opened up before it is moved.
+    private static final Set<PosixFilePermission> FILE = PosixFilePermissions.fromString("rw-r--r--");
+    private static final Set<PosixFilePermission> DIRECTORY = PosixFilePermissions.fromString("rwxr-xr-x");
 
     private EndpointFiles() {}
 
@@ -103,6 +110,7 @@ final class EndpointFiles {
             } else {
                 try {
                     Files.createDirectory(parent);
+                    readableByOthers(parent, DIRECTORY);
                 } catch (FileAlreadyExistsException e) {
                     // Parallel downloads may create the same parent directory.
                     if (Files.isSymbolicLink(parent) || !Files.isDirectory(parent, LinkOption.NOFOLLOW_LINKS)) throw e;
@@ -114,6 +122,7 @@ final class EndpointFiles {
         if (Files.exists(destination, LinkOption.NOFOLLOW_LINKS)) throw new IOException("download already exists: " + destination);
         Path temporary = Files.createTempFile(parent, ".quic-download-", ".part");
         try {
+            readableByOthers(temporary, FILE);
             try (OutputStream out = Files.newOutputStream(temporary, LinkOption.NOFOLLOW_LINKS)) {
                 body.write(out);
             }
@@ -121,6 +130,13 @@ final class EndpointFiles {
             Files.move(temporary, destination);
         } finally {
             Files.deleteIfExists(temporary);
+        }
+    }
+
+    /** Sets POSIX permissions, whatever the umask, where the file system has them. */
+    private static void readableByOthers(Path path, Set<PosixFilePermission> permissions) throws IOException {
+        if (path.getFileSystem().supportedFileAttributeViews().contains("posix")) {
+            Files.setPosixFilePermissions(path, permissions);
         }
     }
 }

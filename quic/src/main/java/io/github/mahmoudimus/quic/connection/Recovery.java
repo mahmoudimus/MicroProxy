@@ -82,7 +82,7 @@ public final class Recovery {
                 public void onPacketAcked(SpaceId space, long packetNumber, SentPacket packet) {
                     if (packet.retransmits() != null) {
                         for (Retransmits.PendingReset r : packet.retransmits().resetStream) {
-                            streams.resetAcked(r.id());
+                            streams.resetAcked(r.id(), r.reliableSize());
                         }
                     }
                     for (StreamMeta frame : packet.streamFrames()) {

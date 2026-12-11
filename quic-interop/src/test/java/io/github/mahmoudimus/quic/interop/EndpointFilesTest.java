@@ -1,12 +1,14 @@
 package io.github.mahmoudimus.quic.interop;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -16,7 +18,7 @@ class EndpointFilesTest {
 
     @Test
     void unsupportedDispatchDoesNotTouchCertificatesOrParseOtherOptions() {
-        for (String testcase : new String[] {"v2", "versionnegotiation", "connectionmigration", "unknown"}) {
+        for (String testcase : new String[] {"v2", "versionnegotiation", "unknown"}) {
             assertEquals(127, InteropEndpoint.execute(Map.of("ROLE", "client", "TESTCASE", testcase,
                     "PORT", "not-a-number", "CERTS", "/does-not-exist")));
         }
@@ -62,6 +64,18 @@ class EndpointFilesTest {
             throw new IOException("transfer failed");
         }));
         assertFalse(Files.exists(root.resolve("partial")));
+    }
+
+    /** The runner reads downloads as another, unprivileged user than the endpoint's root. */
+    @Test
+    void downloadsAreReadableByOtherUsers() throws Exception {
+        Path root = Files.createDirectory(temporary.resolve("downloads"));
+        assumeTrue(root.getFileSystem().supportedFileAttributeViews().contains("posix"));
+        EndpointFiles.download(root, "/nested/file", out -> out.write(new byte[] {1, 2, 3}));
+        EndpointFiles.download(root, "/top", out -> out.write(4));
+        assertEquals("rw-r--r--", PosixFilePermissions.toString(Files.getPosixFilePermissions(root.resolve("nested/file"))));
+        assertEquals("rw-r--r--", PosixFilePermissions.toString(Files.getPosixFilePermissions(root.resolve("top"))));
+        assertEquals("rwxr-xr-x", PosixFilePermissions.toString(Files.getPosixFilePermissions(root.resolve("nested"))));
     }
 
     private static ByteArrayInputStream input(String text) {

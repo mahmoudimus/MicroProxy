@@ -22,9 +22,13 @@ import java.util.Objects;
  *   <li>The output stream copies what is written and blocks while flow control or the send window
  *       hold data back; {@code close()} sends the FIN.
  *   <li>The input stream blocks until data arrives and returns -1 after the FIN; it throws a {@link
- *       QuicStreamException} if the peer reset the stream.
- *   <li>{@link #reset(long)} abandons sending (RESET_STREAM); {@link #stopSending(long)} asks the
- *       peer to stop (STOP_SENDING); writes then fail with a {@link QuicStreamException}.
+ *       QuicStreamException} if the peer reset the stream, after the bytes a RESET_STREAM_AT
+ *       promised to deliver.
+ *   <li>{@link #reset(long)} abandons sending (RESET_STREAM); {@link #resetAt(long, long)} does
+ *       too but still delivers a prefix of what was written (RESET_STREAM_AT); {@link
+ *       #stopSending(long)} asks the peer to stop (STOP_SENDING); writes then fail with a {@link
+ *       QuicStreamException}.
+ *   <li>{@link #setPriority(int)} orders this side's sending among the connection's streams.
  * </ul>
  *
  * <p>The views are safe to use from different threads, though one reader and one writer at a time
@@ -39,6 +43,8 @@ public final class QuicStream implements Closeable {
     private final boolean local;
     private final Input input;
     private final Output output;
+    /** The send priority set through {@link #setPriority}; guarded by the driver lock. */
+    private int priority;
 
     QuicStream(QuicConnection connection, StreamId id, boolean local) {
         this.connection = connection;
@@ -127,9 +133,16 @@ public final class QuicStream implements Closeable {
     /**
      * Abandons sending (RESET_STREAM): unsent and unacknowledged data is discarded.
      *
+     * <p>After {@link #resetAt(long, long)} it lowers that reset's Reliable Size to 0, and the
+     * error code must be the same.
+     *
+     * <p>Rejected arguments leave the stream as it was.
+     *
      * @param errorCode the application error code
      * @throws IOException if the connection is gone or the stream was already reset or finished
      *     and acknowledged
+     * @throws IllegalArgumentException if {@code errorCode} is not a varint or differs from an
+     *     earlier {@link #resetAt(long, long)}'s
      */
     public void reset(long errorCode) throws IOException {
         if (output == null) {
@@ -138,14 +151,117 @@ public final class QuicStream implements Closeable {
         driver.lock.lock();
         try {
             connection.checkOpen();
-            output.closed = true;
             conn.resetStream(id, errorCode);
+            output.closed = true;
         } catch (StreamException e) {
             throw new IOException("cannot reset " + id + ": " + e.getMessage());
         } finally {
             driver.lock.unlock();
         }
         driver.wake();
+    }
+
+    /**
+     * Abandons sending but still delivers the first {@code reliableSize} bytes written
+     * (RESET_STREAM_AT, draft-ietf-quic-reliable-stream-reset-11): those bytes are sent and
+     * retransmitted until the peer acknowledges them, the rest is discarded, and the peer's reads
+     * return the prefix before failing with a {@link QuicStreamException} carrying {@code
+     * errorCode}. The output is closed afterwards, as after {@link #reset(long)}.
+     *
+     * <p>Called again, it lowers the Reliable Size of the earlier reset, never raises it, and the
+     * error code must stay the same; {@link #reset(long)} lowers it to 0. A Reliable Size of 0 is a
+     * plain RESET_STREAM. RESET_STREAM is sent instead, and nothing is delivered reliably, when the
+     * peer did not advertise {@code reset_stream_at} (see {@link
+     * io.github.mahmoudimus.quic.connection.TransportConfig.Builder#resetStreamAt(boolean)}) or
+     * when it asked this side to stop sending, since it will not read the data.
+     *
+     * <p>Rejected arguments leave the stream as it was.
+     *
+     * @param errorCode the application error code
+     * @param reliableSize the number of bytes, counted from the start of the stream, to deliver; at
+     *     most the bytes already written
+     * @throws IOException if the connection is gone, or the stream was already finished and
+     *     acknowledged, or reset without a reliable prefix
+     * @throws IllegalArgumentException if {@code errorCode} is not a varint, {@code reliableSize} is
+     *     negative, above the bytes written or above an earlier reset's, or {@code errorCode}
+     *     differs from an earlier reset's
+     * @throws IllegalStateException for a unidirectional stream the peer opened
+     */
+    public void resetAt(long errorCode, long reliableSize) throws IOException {
+        if (output == null) {
+            throw new IllegalStateException("receive-only stream " + id);
+        }
+        driver.lock.lock();
+        try {
+            connection.checkOpen();
+            conn.resetStreamAt(id, errorCode, reliableSize);
+            output.closed = true;
+            driver.changed.signalAll(); // a writer blocked on flow control fails now
+        } catch (StreamException e) {
+            throw new IOException("cannot reset " + id + ": " + e.getMessage());
+        } finally {
+            driver.lock.unlock();
+        }
+        driver.wake();
+    }
+
+    /**
+     * Sets the stream's send priority. When packets cannot carry everything written, the
+     * connection sends the queued data of a stream with a higher priority before that of a stream
+     * with a lower one, and streams of equal priority take turns, a frame each (round-robin). If
+     * the connection's {@link
+     * io.github.mahmoudimus.quic.connection.TransportConfig.Builder#sendFairness(boolean) send
+     * fairness} is off, a stream that has started sending its queued data instead finishes it
+     * before any other stream sends, even one of higher priority. Every stream starts at priority
+     * 0; any {@code int} is allowed, negative values included.
+     *
+     * <p>Data already written and waiting to be sent moves at once: the stream is requeued at the
+     * new priority, after the streams already waiting at it; with fairness off, a stream that was
+     * finishing its data loses that place. Setting the priority the stream has changes nothing.
+     * Lost data is sent again at the stream's current priority.
+     *
+     * <p>This orders this connection's own sending only. Nothing is sent to the peer: it is not
+     * HTTP/3 prioritization (RFC 9218 PRIORITY_UPDATE) and the peer's sending is not affected.
+     *
+     * @param priority the priority; higher goes first
+     * @throws IOException if the connection is gone, or the stream's sending side is: reset, or
+     *     finished and everything acknowledged
+     * @throws IllegalStateException for a unidirectional stream the peer opened
+     */
+    public void setPriority(int priority) throws IOException {
+        if (output == null) {
+            throw new IllegalStateException("receive-only stream " + id);
+        }
+        driver.lock.lock();
+        try {
+            connection.checkOpen();
+            conn.setPriority(id, priority);
+            this.priority = priority;
+        } catch (StreamException e) {
+            connection.checkOpen();
+            throw new IOException("cannot set the priority of " + id + ": " + e.getMessage());
+        } finally {
+            driver.lock.unlock();
+        }
+        driver.wake();
+    }
+
+    /**
+     * The stream's send priority, as last set by {@link #setPriority(int)}.
+     *
+     * @return the priority; 0 unless set
+     * @throws IllegalStateException for a unidirectional stream the peer opened
+     */
+    public int priority() {
+        if (output == null) {
+            throw new IllegalStateException("receive-only stream " + id);
+        }
+        driver.lock.lock();
+        try {
+            return priority;
+        } finally {
+            driver.lock.unlock();
+        }
     }
 
     /**

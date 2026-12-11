@@ -31,7 +31,7 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `quic/.../verifiedhkdf/VerifiedHkdf/__default.java` | `e0301697…` | `4d44ac80…` | HKDF array entry points |
 | `quic/src/test/.../HkdfArrayInputTest.java` | absent | `36da9075…` | HKDF array entry points |
 | `formal/crypto/NativeShake.dfy` | `97a25d13…` | `d1873d96…` | NativeShake ghost source traces |
-| `formal/crypto/NativeMlKem.dfy` | `267ba21d…` | `9cf8bbcf…` | binds the ghost trace results of NativeShake and NativeCodec; binds the ghost trace results of NativeShake, NativeCodec, NativeSampling and NativeJdkHash; NativeMlKem ghost source traces; binds the ghost trace results of NativeShake, NativeCodec, NativeSampling and NativeJdkHash |
+| `formal/crypto/NativeMlKem.dfy` | `267ba21d…` | `9cf8bbcf…` | binds the ghost trace results of NativeShake and NativeCodec; binds the ghost trace results of NativeShake, NativeCodec, NativeSampling and NativeJdkHash; NativeMlKem ghost source traces; binds the ghost trace results of NativeShake, NativeCodec, NativeSampling and NativeJdkHash; binds the ghost trace results of NativeShake and NativeCodec; binds the ghost trace results of NativeShake, NativeCodec, NativeSampling and NativeJdkHash; binds the ghost trace results of NativeShake and NativeCodec; binds NativeShake's ghost trace results |
 | `formal/crypto/native_shake_domain.dfy` | `0029621e…` | `f066e510…` | binds NativeShake's ghost trace results |
 | `formal/source/ShakeOwnership.dfy` | `3ed874d0…` | `53f0b631…` | binds NativeShake's ghost trace results |
 | `quic/.../quic/tls/TlsConfig.java` | `dc173c40…` | `5e547008…` | secp256r1 last in the default groups |
@@ -39,10 +39,10 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `formal/crypto/NativeCodec.dfy` | `b25e91ee…` | `0a013302…` | NativeCodec ghost source traces |
 | `formal/crypto/native_codec_domain.dfy` | `64ed991f…` | `17dc6c88…` | binds NativeCodec's ghost trace results |
 | `quic/.../quic/QuicConnection.java` | `4c4bf8a9…` | `9f49c8cc…` | server validates the path from its preferred address (stats Javadoc) |
-| `quic/.../quic/connection/Connection.java` | `4e25d6b8…` | `df22946d…` | server validates the path from its preferred address |
+| `quic/.../quic/connection/Connection.java` | `4e25d6b8…` | `0fa9b463…` | server validates the path from its preferred address |
 | `quic/src/test/.../MigrationLoopbackTest.java` | `a3403530…` | `92b39a7a…` | server validates the path from its preferred address |
 | `quic/src/test/.../connection/MigrationTest.java` | `f3ba6f26…` | `711d13bf…` | server validates the path from its preferred address |
-| `quic/src/test/.../connection/Pair.java` | `530179f1…` | `71971b75…` | server validates the path from its preferred address (bytes and datagrams per endpoint address) |
+| `quic/src/test/.../connection/Pair.java` | `530179f1…` | `33077fe9…` | server validates the path from its preferred address (bytes and datagrams per endpoint address) |
 | `quic/.../quic/connection/RemoteCidQueue.java` | `61fe0df2…` | `35aea7ee…` | server validates the path from its preferred address (unused IDs, for spent probe IDs) |
 | `formal/crypto/NativeSampling.dfy` | `c6c9eebf…` | `5b317ae3…` | NativeSampling ghost source traces (declared releases) |
 | `formal/crypto/NativeJdkHash.dfy` | `464bd262…` | `c14bfafa…` | provider-call ghost trace axioms (public lengths) |
@@ -50,6 +50,43 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `formal/crypto/native_kem_checks.py` | `7c0bedc9…` | `9e3651b5…` | short-sampler control anchor follows the new binding; short-sampler anchor follows the new binding; 600 s hang guard; runs on the current checkout; short-sampler anchor follows the new binding; 600 s hang guard; runs on the current checkout; mutation-control anchors follow the NativeSampling and NativeMlKem trace bindings; short-sampler anchor follows the new binding; 600 s hang guard; runs on the current checkout; mutation-control anchors follow the NativeMlKem trace bindings; missing-failure-wipe must fail only at its ZeroInts assertion |
 | `formal/crypto/native_codec_checks.py` | `ad980f9c…` | `e0fe957e…` | Feed control anchors follow the trace packets and signature; 600 s hang guard |
 | `formal/crypto/native_kem_domain.dfy` | `30bda846…` | `8fba0e1b…` | binds NativeMlKem's ghost trace results |
+| `quic/.../quic/QuicStream.java` | `69a570d3…` | `85a97060…` | stream send priorities (#116 F4); reliable stream reset delivery (#116 F6); reset review fix (#116 F6) |
+| `quic/.../connection/Connection.java` | `4e25d6b8…` | `0fa9b463…` | stream send priorities (#116 F4); RESET_STREAM_AT (#116 F5); compatible version negotiation (#116 F1); reliable stream reset delivery (#116 F6) |
+| `quic/.../connection/PendingStreamsQueue.java` | `007e7307…` | `60fdc03b…` | stream send priorities (#116 F4) |
+| `quic/.../connection/StreamsState.java` | `590546f6…` | `1221874f…` | stream send priorities (#116 F4); RESET_STREAM_AT (#116 F5); reliable stream reset delivery (#116 F6) |
+| `quic/src/test/.../StreamPriorityLoopbackTest.java` | absent | `7b58c2b2…` | stream send priorities (#116 F4) |
+| `quic/src/test/.../StreamPriorityTest.java` | absent | `230d0c25…` | stream send priorities (#116 F4) |
+| `quic/src/test/.../StreamsStateTest.java` | `3a4fc7ba…` | `47cf7edd…` | stream send priorities (#116 F4) |
+| `quic/.../connection/Recv.java` | `93aaebca…` | `4b1c288d…` | RESET_STREAM_AT (#116 F5); reliable stream reset delivery (#116 F6) |
+| `quic/.../connection/TransportConfig.java` | `55d2aaa2…` | `45aeb252…` | RESET_STREAM_AT (#116 F5); reliable stream reset delivery (#116 F6) |
+| `quic/.../frame/Frame.java` | `3c05d2e3…` | `e492c1c2…` | RESET_STREAM_AT (#116 F5) |
+| `quic/.../frame/FrameDecoder.java` | `eeae54c8…` | `3e3bc9c8…` | RESET_STREAM_AT (#116 F5) |
+| `quic/.../frame/FrameType.java` | `c16eea93…` | `23d8f895…` | RESET_STREAM_AT (#116 F5) |
+| `quic/.../params/TransportParameters.java` | `619a1cdc…` | `cedda91d…` | RESET_STREAM_AT (#116 F5) |
+| `quic/src/test/.../ResetStreamAtNegotiationTest.java` | absent | `f6773992…` | RESET_STREAM_AT (#116 F5); reliable stream reset delivery (#116 F6) |
+| `quic/src/test/.../FrameTest.java` | `3cec267d…` | `91715c64…` | RESET_STREAM_AT (#116 F5) |
+| `quic/src/test/.../ResetStreamAtFrameTest.java` | absent | `f6d87ce8…` | RESET_STREAM_AT (#116 F5) |
+| `quic/src/test/.../ResetStreamAtParameterTest.java` | absent | `81ed47d0…` | RESET_STREAM_AT (#116 F5) |
+| `quic/src/test/.../TestTickets.java` | absent | `90bd8b17…` | RESET_STREAM_AT (#116 F5) |
+| `quic/.../quic/EndpointDriver.java` | `744e2fbb…` | `f8be7624…` | compatible version negotiation (#116 F1) |
+| `quic/.../quic/QuicClient.java` | `5185846f…` | `e87a4d2a…` | compatible version negotiation (#116 F1) |
+| `quic/.../connection/ClientConfig.java` | `7f0d08b3…` | `f626aa4d…` | compatible version negotiation (#116 F1) |
+| `quic/.../connection/Endpoint.java` | `15012012…` | `00e8b845…` | compatible version negotiation (#116 F1) |
+| `quic/src/test/.../AioquicInteropTest.java` | `73bae20d…` | `e355865b…` | compatible version negotiation (#116 F1) |
+| `quic/src/test/.../VersionNegotiationRestartLoopbackTest.java` | absent | `8fefe516…` | compatible version negotiation (#116 F1) |
+| `quic/src/test/.../CompatibleVersionNegotiationTest.java` | absent | `2d613cdf…` | compatible version negotiation (#116 F1) |
+| `quic/src/test/resources/interop/echo_server.py` | `03471def…` | `d3cfcb6f…` | compatible version negotiation (#116 F1) |
+| `quic/.../connection/SessionCache.java` | `621e31e1…` | `56230e38…` | compatible version negotiation (#116 F1) |
+| `quic/.../connection/Chunks.java` | `ec805e35…` | `f0b92ca8…` | reliable stream reset delivery (#116 F6) |
+| `quic/.../connection/Recovery.java` | `ac28058f…` | `542964e1…` | reliable stream reset delivery (#116 F6) |
+| `quic/.../connection/RecvState.java` | `a75e89e0…` | `40b94f69…` | reliable stream reset delivery (#116 F6) |
+| `quic/.../connection/Retransmits.java` | `089c2505…` | `a717525a…` | reliable stream reset delivery (#116 F6) |
+| `quic/.../connection/Send.java` | `19b766cc…` | `e979c320…` | reliable stream reset delivery (#116 F6) |
+| `quic/.../connection/SendBuffer.java` | `2eacb1bb…` | `1c907488…` | reliable stream reset delivery (#116 F6) |
+| `quic/.../connection/SendState.java` | `adf05284…` | `683e1fc1…` | reliable stream reset delivery (#116 F6) |
+| `quic/src/test/.../PartialResetLoopbackTest.java` | absent | `c3458909…` | reliable stream reset delivery (#116 F6); reset review fix (#116 F6) |
+| `quic/src/test/.../Pair.java` | `530179f1…` | `33077fe9…` | reliable stream reset delivery (#116 F6) |
+| `quic/src/test/.../PartialResetTest.java` | absent | `5c8fa336…` | reliable stream reset delivery (#116 F6) |
 
 The NativeShake traces are ghost-only: `dafny-shake-source-traces` requires a fresh translation to
 equal the committed `verifiedcrypto` Java byte for byte, so no delivered class changes.
@@ -58,3 +95,6 @@ equal the committed `verifiedcrypto` Java byte for byte, so no delivered class c
 mismatch, a no-op path, deletion, unsafe paths, policy and delivery-base binding, unknown keys, a dirty
 tracked tree, an existing output, and a non-isolated interpreter. It also checks that undeclared drift
 survives into the view.
+
+`test_readme_table.py` checks that every row of the table above agrees with `pre-release.json`: each row
+matches one declared path with the same release and current SHA-256 prefixes, and every declared path has a row.

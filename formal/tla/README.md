@@ -129,6 +129,14 @@ and fails closed:
   and more than zero distinct states (at least `min_distinct_states` when set);
 - a `counterexample` case needs exit 12, a trace, and exactly the named invariant violated,
   which its `.cfg` must check; a configuration that passes is a failure;
+- a `counterexample` case may name a temporal `property` instead of an invariant. It needs
+  exit 13, TLC's "Temporal properties were violated" message, a counterexample behavior and no
+  invariant violation. TLC does not say which property failed, so the `.cfg` must check exactly
+  that one property;
+- a `pass` case whose `.cfg` checks temporal properties also needs TLC's message that it
+  checked them over the complete state space (`Checking temporal properties for the complete
+  state space`, or `Checking N branches of temporal properties ...` when the properties, such
+  as two `PROPERTIES` or a conjunction of leads-to formulas, form several tableau branches);
 - a mutation case (`name` and `mutation`) is a `counterexample` case run on a copy of the
   module with one rule deleted or weakened by exact text replacement (each replaced text must
   occur exactly once). It shows that a property of its configuration depends on that rule: a
@@ -168,7 +176,7 @@ whatever version each side's keys use. That gives the attacker more power than i
 v1/v2, whose HKDF labels differ (RFC 9369 section 3.3.2), so the checks below are shown to be
 sufficient without that barrier, as for any pair of compatible versions RFC 9368 allows.
 
-| Rule | Model | Java on `main` |
+| Rule | Model | Java at `92c49ef2` |
 | --- | --- | --- |
 | Ignore a VN after another server packet, one listing the Original Version, or any VN in an attempt a VN started (RFC 9000 section 6.2, RFC 9368 section 4) | `ClientVersionNegotiation` guards | Partly. `Connection.handleVersionNegotiation` ignores a VN that lists the current version or arrives after an authenticated packet. **Gap:** it checks only `totalAuthedPackets`, which `handleRetry` does not increment, so a VN that arrives after a valid Retry and does not list the client's version ends the connection with `VERSION_MISMATCH` instead of being discarded (run in a scratch test, not committed: one Retry received, `receivedPackets() == 0`, then `VERSION_MISMATCH`); F1 |
 | Pick the most preferred common version and make a new attempt; abort when there is none (RFC 9368 section 2.1) | `ClientVersionNegotiation` | Not implemented: a VN ends the connection (`VERSION_MISMATCH`); F1 |
@@ -181,6 +189,16 @@ sufficient without that barrier, as for any pair of compatible versions RFC 9368
 The Java column records the code read at commit 92c49ef2 (`quic/` is unchanged at 55f6d0f1).
 The model makes no claim about the Java until F1/F2 implement these rules and their tests map
 to these actions.
+
+F1 has since implemented two of these client rules, and they have not been mapped to the model's
+actions yet. `Endpoint.restartAfterVersionNegotiation` makes the one new attempt with the client's
+most preferred version that the packet lists, and makes none when no listed version is enabled.
+It runs only when `ClientConfig.Builder.versionNegotiationRestart` is on, which is off by default;
+otherwise a VN still ends the connection with `VERSION_MISMATCH`. A restarted attempt ignores
+further VNs. `Connection.checkVersionInformation` closes a restarted attempt with
+`VERSION_NEGOTIATION_ERROR` when the server's Available Versions plus the Negotiated Version
+would have given another version (`downgraded`). By code reading, the Retry gap in the first row
+is unchanged: `handleVersionNegotiation` still checks only `totalAuthedPackets`.
 
 Properties of the safe configuration:
 
@@ -312,3 +330,246 @@ version reaches this case; that choice belongs to the F1/F2 version policy.
   Retry, and liveness. `ClientTimeout` lets any handshake end, so no state is a deadlock.
 - Bounded model checking of a design model, not a proof about the Java implementation or
   about unbounded versions or attacker budgets.
+
+## Partial reset (`PartialReset.tla`)
+
+A bounded model of the reliable stream reset **design** for issue #116 F6 (the
+`RESET_STREAM_AT` frame of draft-ietf-quic-reliable-stream-reset-11), not of the Java code:
+when it was written `main` only sent and received `RESET_STREAM`. On 2026-12-11 the datatracker listed revision
+-11 (2026-09-06) in the RFC Editor queue with no RFC number; frame type 0x24 and transport
+parameter 0x1d. The section references below are to that text.
+
+It models one stream in one direction:
+
+- **Sender.** The application writes up to `MaxLen` bytes, may close with FIN, may call
+  `resetAt(r)` for a prefix it already submitted (`r` at most the bytes written), and may lower
+  the Reliable Size later but never raise it (section 5.2). The retransmission buffer `sBuf`
+  holds unacknowledged bytes, and after a reset only those below the current Reliable Size
+  (section 5). The first reset fixes the Final Size: the FIN's, or any size from
+  max(bytes sent, Reliable Size) up to the bytes written. The sender retransmits data, the
+  FIN, and the frame carrying the current Reliable Size until each is acknowledged, and stops
+  at "Data Recvd" (section 5.3). STOP_SENDING on a stream in "Ready" or "Send" makes it
+  reset with Reliable Size 0 (RFC 9000 section 3.5, draft section 5.4).
+- **Network.** Frames in flight are a set: delivered in any order, at most `MaxLoss` dropped,
+  and duplicated whenever the sender retransmits before the acknowledgement arrives. ACKs are
+  abstracted: the sender may learn of any frame the receiver has at any later time, since
+  ACK frames repeat ranges and a lost ACK is the same as a late one.
+- **Receiver.** It rejects a Reliable Size above the Final Size (FRAME_ENCODING_ERROR,
+  section 4), a changed final size or data past it (FINAL_SIZE_ERROR), keeps the smallest
+  Reliable Size received and ignores an increase (section 5.2), and holds received bytes
+  below that size for in-order reading. The application sees a clean end only after the FIN
+  and every byte, and the reset only after reading the reliable prefix (section 1). It may
+  stop reading (STOP_SENDING).
+
+Two choices the draft leaves open: the receiver discards bytes at or past the Reliable Size
+instead of delivering them (section 5 allows delivering them), and it never withholds the
+reset signal once the prefix is read. The stream ID, the error code (constant, as section 5.2
+requires) and flow-control updates are not modeled; the Final Size never exceeds `MaxLen`,
+the receiver's limit.
+
+| Property | Meaning |
+| --- | --- |
+| `NoProtocolError` | No frame the sender sends makes the receiver close the connection |
+| `FinalSizeAgreed` | The receiver's final size is the sender's, and no byte past it arrived |
+| `ReadOnlyWritten` | The application reads only bytes the sender wrote |
+| `NoPrematureEOF` | A clean end of stream only after FIN and every byte was read: a reset never looks like a FIN |
+| `PrefixDeliveredBeforeReset` | The reset reaches the application only after the prefix of the sender's last `resetAt` was read |
+| `ReceiverRelSound` | The receiver's Reliable Size is one the sender sent, and not below the current one |
+| `PrefixRecoverable` | Every byte of the sender's current reliable prefix is received, in flight, or retained |
+| `ReceiverCanFinish` | Every byte the receiver waits for is in flight or retained, or a reset lowering the prefix below it is still on its way |
+| `SenderBounded` | The sender retains only unacknowledged written bytes, after a reset only below the Reliable Size, and nothing once done |
+| `ReceiverBounded` | The receiver holds only unread bytes below its limit (smallest Reliable Size, else final size), and nothing once the application saw the end, the reset, or stopped |
+| `EventuallyClosed` (liveness) | Once the sender closes or resets, or the application stops reading, both sides finish and release all retained state |
+
+`EventuallyClosed` is checked only under `LiveSpec`, which adds weak fairness for the transport
+steps (transmission, retransmission, delivery, acknowledgement, the STOP_SENDING response) and
+for the reading application. The sending application's choices, `StopReading` and loss are not
+fair. Weak fairness on delivery suffices only because loss is finite (`MaxLoss`); with
+unbounded loss a frame could be lost every time, and delivery would need strong fairness (a
+fair lossy channel). Liveness under unbounded loss is not checked.
+
+| Configuration | Change | Expected result |
+| --- | --- | --- |
+| `PartialReset-safe.cfg` | All rules, `MaxLen = 2`, `MaxLoss = 1`, `LiveSpec` | Complete search and liveness check, exit 0 |
+| `PartialReset-early-release.cfg` | Sender frees its whole buffer on reset (`EarlyRelease = TRUE`) | `PrefixRecoverable` violation, exit 12 |
+| `PartialReset-early-release-liveness.cfg` | The same sender, liveness only | `EventuallyClosed` violation, exit 13 |
+| `PartialReset-witness.cfg` | All rules, reachability | `NoCoverageWitness` violation, exit 12 |
+
+Mutation cases, each run against `PartialReset-safe.cfg`:
+
+| Case (`PartialReset-mutant-...`) | Rule deleted or weakened in a copy of the module | Expected result |
+| --- | --- | --- |
+| `reset-before-prefix` | Receiver signals the reset without waiting for the prefix | `PrefixDeliveredBeforeReset` |
+| `reset-as-eof` | Receiver reports the reset as a clean end of stream | `NoPrematureEOF` |
+| `receiver-raises-reliable-size` | Receiver takes the latest Reliable Size, not the smallest | `ReceiverCanFinish` |
+| `sender-raises-reliable-size` | Sender may raise the Reliable Size | `PrefixRecoverable` |
+| `sender-keeps-past-reliable` | Sender keeps bytes past the Reliable Size | `SenderBounded` |
+| `reset-ack-any-size` | An ACK of any earlier reset frame completes the reset | `ReceiverCanFinish` |
+| `final-size-ignores-reliable` | Final Size may be below the Reliable Size | `NoProtocolError` |
+| `final-size-is-reliable` | Final Size may be below the bytes sent | `NoProtocolError` |
+| `receiver-keeps-past-reliable` | Receiver holds bytes past the Reliable Size | `ReceiverBounded` |
+| `stop-sending-ignored` | Sender never answers STOP_SENDING | `EventuallyClosed` (exit 13) |
+| `reset-retransmission-unfair` | Retransmitting the reset frame loses its fairness (`WF_vars(RetransmitReset)` removed from `Fairness`); the step itself stays | `EventuallyClosed` (exit 13) |
+
+TLC's default deadlock check stays on, so the safe search also shows that every reachable
+state has a next step or is a finished end state (`Done`). A first version of the last mutant,
+which deleted reset retransmission outright, failed with a deadlock (exit 11) rather than a
+liveness violation: the stopped receiver and the sender waiting for an ACK had nothing left to
+do. The committed case removes only the fairness of that step.
+
+The receiver's own FRAME_ENCODING_ERROR and FINAL_SIZE_ERROR checks have no mutation case: an
+honest sender never triggers them, so no property here depends on them. The decoder and
+malformed-frame tests of F5/F6 cover them.
+
+| Rule | Model | Java at `72e7899d` |
+| --- | --- | --- |
+| After a reset, retain and retransmit unacknowledged bytes below the Reliable Size (section 5) | `Retain`, `Transmit` | Not implemented. `QuicStream.reset` reaches `StreamsState.reset` and `Send.reset`, whose `SendBuffer.discard` releases every byte: right for `RESET_STREAM` (Reliable Size 0), and the `EarlyRelease` sender for any larger size; F6 |
+| Final Size at least the bytes sent and the Reliable Size | `FinalSizes` | `StreamsState.writeControlFrames` sends `RESET_STREAM` with `Send.offset()`, every byte written, which stays within the stream's flow-control credit (`Send.write`) |
+| Lower the Reliable Size only; retransmit the frame with the current one until it is acknowledged; only its ACK counts (section 5.2) | `LowerReset`, `RetransmitReset`, `AckReset` | Not implemented; F6. For `RESET_STREAM`, `Recovery` calls `StreamsState.resetAcked` on its ACK |
+| Reliable Size above Final Size is FRAME_ENCODING_ERROR (section 4) | `RecvReset` | Not implemented; F5 decoder |
+| Keep the smallest Reliable Size, ignore an increase (section 5.2) | `RecvReset` | Not implemented; F6 |
+| Final size fixed once known; no data past it | `RecvData`, `RecvFin`, `RecvReset` | `Recv.reset` (FINAL_SIZE_ERROR for a changed final size or one below the highest offset received) |
+| Signal the reset only after the reliable prefix | `SignalReset` | `Recv.reset` clears the assembler at once: right for `RESET_STREAM`, and the `reset-before-prefix` mutant for a non-zero Reliable Size; F6 |
+| Answer STOP_SENDING on a stream in "Ready" or "Send" with a reset, Reliable Size 0 (RFC 9000 section 3.5, draft section 5.4) | `OnStopSending` | `StreamsState.receivedStopSending` and `Send.tryStop` record the code and report `StreamEvent.Stopped`; writes then fail with `STOPPED`. No code path was found that sends `RESET_STREAM` without the application calling `QuicStream.reset` (code reading, not tested) |
+
+The Java column records the code read at 72e7899d (its `quic/` is the same as at 92c49ef2;
+`origin/main` at 9ba1f485 changes only TLS classes under `quic/` since then). The model makes
+no claim about the Java until F6 implements these rules and its tests map to these actions.
+
+F5 and F6 have since implemented the rows marked F5 and F6. `FrameDecoder` rejects a Reliable
+Size above the Final Size with FRAME_ENCODING_ERROR. The F6 sender and receiver
+(`StreamsState.resetAt` and `receivedResetAt`, `Recv`, `Chunks.next`) are mapped action by action
+to `PartialResetDelivery.tla` in its section below; this model's actions are not remapped.
+
+Recorded run on 2026-12-11 with OpenJDK 21.0.13 and the pinned jar (TLC2 2.19), copied from
+`report.json`:
+
+| Case | Generated states | Distinct states | Depth | Exit / observation |
+| --- | ---: | ---: | ---: | --- |
+| safe | 2,484,735 | 355,588 | 30 | 0; complete graph and liveness check, no errors |
+| early-release | 10 | 10 | 3 | 12; `PrefixRecoverable` |
+| early-release-liveness | 10,674 | 4,473 | - | 13; `EventuallyClosed` |
+| witness | 470,017 | 102,409 | 16 | 12; `NoCoverageWitness` |
+| mutant-reset-before-prefix | 220 | 160 | 5 | 12; `PrefixDeliveredBeforeReset` |
+| mutant-reset-as-eof | 84 | 64 | 4 | 12; `NoPrematureEOF` |
+| mutant-receiver-raises-reliable-size | 2,228 | 1,117 | 7 | 12; `ReceiverCanFinish` |
+| mutant-sender-raises-reliable-size | 17 | 17 | 3 | 12; `PrefixRecoverable` |
+| mutant-sender-keeps-past-reliable | 8 | 8 | 3 | 12; `SenderBounded` |
+| mutant-reset-ack-any-size | 2,255 | 1,124 | 7 | 12; `ReceiverCanFinish` |
+| mutant-final-size-ignores-reliable | 52 | 48 | 4 | 12; `NoProtocolError` |
+| mutant-final-size-is-reliable | 850 | 505 | 6 | 12; `NoProtocolError` |
+| mutant-receiver-keeps-past-reliable | 804 | 479 | 6 | 12; `ReceiverBounded` |
+| mutant-stop-sending-ignored | 4,690 | 2,134 | - | 13; `EventuallyClosed` |
+| mutant-reset-retransmission-unfair | 3,883 | 1,787 | - | 13; `EventuallyClosed` |
+
+The expected failures stop at their counterexamples, so their counts are partial. TLC checks
+temporal properties periodically while it explores, so the counts of the three liveness
+counterexamples depend on when that check ran and can differ between runs; every other count
+is fixed by `-workers 1 -seed 1 -fp 0`. For the safe search TLC printed `calculated
+(optimistic): val = 4.1E-8` and `based on the actual fingerprints: val = 3.1E-9`. By TLC's
+own timing on a loaded 20-core host, the safe search with its liveness check took 4 min 31 s and
+the other 14 cases 54 s together.
+
+Counterexamples (shortest, from the run above):
+
+- witness: the application writes two bytes, closes with FIN, resets with Reliable Size 2 and
+  lowers it to 1 (byte 1, never sent, is freed). Byte 0 is sent, received, sent again before
+  its ACK, and acknowledged; the size-1 frame arrives and is acknowledged, so the sender is
+  done. The FIN is lost, the reordered size-2 frame arrives and is ignored, and the
+  application reads byte 0 and then sees the reset, with the duplicate of byte 0 still in
+  flight.
+- early-release: the application writes one byte and calls `resetAt` with Reliable Size 1
+  before the byte is sent. The sender frees it, so no copy of a byte the receiver must get
+  exists anywhere.
+- early-release-liveness: the application stops reading, the sender writes two bytes and
+  resets with Reliable Size 2, freeing both. The receiver acknowledges the reset, but the
+  bytes the sender needs acknowledged before it reaches "Data Recvd" are gone, so it never
+  finishes.
+- reset-before-prefix: one byte written, `resetAt` with Reliable Size 1; the reset frame
+  arrives first and the mutant receiver reports the reset with nothing read.
+- receiver-raises-reliable-size: `resetAt` with Reliable Size 1, then lowered to 0 (the sender
+  frees the byte). The receiver gets the size-0 frame and the sender its ACK; the reordered
+  size-1 frame then arrives and the mutant receiver waits for a byte nobody holds.
+- reset-ack-any-size: the same reset and lowering; the size-0 frame is lost, the size-1 frame
+  arrives, and the mutant sender takes its ACK as completing the reset. It stops
+  retransmitting the size-0 frame while the receiver waits for the freed byte.
+- final-size-ignores-reliable: `resetAt` with Reliable Size 1 before the byte is sent gives a
+  Final Size of 0, and the receiver closes with FRAME_ENCODING_ERROR.
+- final-size-is-reliable: the byte is sent, then a reset with Reliable Size 0 and Final Size 0;
+  the byte arrives before the reset, which the receiver rejects with FINAL_SIZE_ERROR.
+- stop-sending-ignored: the application stops reading before anything is written, and the
+  mutant sender never resets, so the stream never finishes.
+
+### Bounds and limits
+
+- Two bytes, one frame loss, one stream and one direction. Reordering, duplication, a lowered
+  Reliable Size, reset after FIN and STOP_SENDING are reachable at this size (the witness and
+  the mutation cases show it); longer streams, more loss and gaps inside a longer prefix are
+  not checked.
+- A byte stands for any range: frames carry one byte, and STREAM frames that split or merge
+  ranges are not modeled. The FIN travels as its own frame.
+- Not modeled: flow-control credit updates (the Final Size stays within `MaxLen`), the error
+  code, `RESET_STREAM_AT` in 0-RTT and its transport-parameter negotiation (F5), several
+  streams, and a peer that breaks the rules (the receiver's error checks are modeled but no
+  property depends on them).
+- Bounded model checking of a design model, not a proof about the Java implementation.
+# Bounded partial-reset delivery checks (`PartialResetDelivery.tla`)
+
+This model came with the F6 implementation and maps each action to the Java that
+implements it. It is run by hand, not by `check_quic_models.py`; the CI-run
+`PartialReset.tla` above models the same draft rules from the design, with liveness
+and mutation cases, and its Java column records the code before F6.
+
+`PartialResetDelivery.tla` models one stream of `N` bytes reset with RESET_STREAM_AT
+(draft-ietf-quic-reliable-stream-reset-11 sections 4 and 5), between a sender and a receiver over
+a network that loses, reorders and duplicates every frame and acknowledgement. The sender has
+written all `N` bytes before the reset. It is an independent model of the Java logic, not an
+extraction or a refinement proof.
+
+| Model | Java owning transition |
+| --- | --- |
+| `SendData` | `StreamsState.writeStreamFrames` and `retransmit`: only unacknowledged bytes below the Reliable Size once reset (`SendBuffer.truncate`, `SendBuffer.retransmit`) |
+| `Reset`, `ResendReset` | `StreamsState.resetAt` (a later size may only be smaller) and `writeControlFrames` (a lost frame goes again with the current size) |
+| `RecvAckData`, `RecvAckReset`, `Release` | `StreamsState.receivedAckOf`, `resetAcked(id, reliableSize)` and `releaseIfResetDone`: only the acknowledgement of a frame with the current size counts |
+| `RecvData`, `RecvDataDup`, `RecvReset` | `StreamsState.received` and `receivedResetAt`, `Recv.resetAt` (the smallest Reliable Size received) |
+| `Read`, `Surface` | `Chunks.next` (ordered reads stop at the Reliable Size, then the reset) and `Connection.read` |
+
+`Mode` selects the model or one deliberate defect. Checked: `TypeOK`, `NoEarlyReset` (the reset
+reaches the application only after the prefix), `ReadsInOrder`, `SenderReleaseSafe` (when the
+sender forgets the stream, the receiver holds a Reliable Size no larger than the sender's and every
+byte below it), and the action property `SizeNeverGrows`. Deadlock checking is on; `Done` is the
+explicit end once both sides finished and nothing is in flight.
+
+| Configuration | `N` | `Mode` | Expected result |
+| --- | ---: | --- | --- |
+| `PartialResetDelivery-n2.cfg` | 2 | `safe` | Complete search, exit 0 |
+| `PartialResetDelivery-n3.cfg` | 3 | `safe` | Complete search, exit 0 |
+| `PartialResetDelivery-unsafe-release.cfg` | 2 | sender counts the acknowledgement of an older, larger size | `SenderReleaseSafe` violation, exit 12 |
+| `PartialResetDelivery-unsafe-latest.cfg` | 2 | receiver keeps the latest size, not the smallest | `NoEarlyReset` violation, exit 12 |
+| `PartialResetDelivery-unsafe-early-reset.cfg` | 2 | receiver reports the reset on its first frame | `NoEarlyReset` violation, exit 12 |
+| `PartialResetDelivery-witness.cfg` | 2 | `safe` | `NoCoverageWitness` violation, exit 12 |
+
+The witness requires a run that loses a frame, lowers a nonzero Reliable Size, reads part of the
+stream and finishes both ends. Run each configuration as above, with its own `-metadir`.
+
+Recorded run on 2026-12-11 with Java 21.0.13.1 and the pinned jar (`-workers 1 -seed 1 -fp 0`):
+
+| Configuration | Generated states | Distinct states | Depth | Exit / observation |
+| --- | ---: | ---: | ---: | --- |
+| n2 | 3,273,507 | 214,540 | 20 | 0; complete graph, no errors |
+| n3 | 201,371,715 | 9,506,920 | 26 | 0; complete graph, no errors (18 min 27 s) |
+| unsafe-release | 3,924 | 1,364 | 6 | 12; `SenderReleaseSafe` violation |
+| unsafe-latest | 3,827 | 1,337 | 6 | 12; `NoEarlyReset` violation |
+| unsafe-early-reset | 181 | 112 | 4 | 12; `NoEarlyReset` violation |
+| witness | 295,550 | 43,492 | 11 | 12; `NoCoverageWitness` violation |
+
+TLC's fingerprint collision estimates from the actual fingerprints were `4.2e-9` for n2 and
+`2.5e-6` for n3.
+
+The shortest `unsafe-release` counterexample resets with size 1, lowers it to 0, delivers the
+size-1 frame, counts its acknowledgement and releases the stream while the receiver still waits
+for byte 0 that nothing will resend.
+
+Limits: one stream, all data written before the reset, no flow control, STOP_SENDING, FIN,
+unordered reads or connection close, and no fairness or liveness claim; the absence of deadlock
+says only that some step is always possible.

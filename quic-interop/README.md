@@ -9,15 +9,16 @@ participate in proxy routing or change browser profiles.
 
 The library implements QUIC v1 and direct v2, TLS 1.3, bidirectional/unidirectional
 streams, Retry, AES-128-GCM/AES-256-GCM/ChaCha20-Poly1305, key updates, ticket
-resumption, 0-RTT, DATAGRAM, and client/server migration machinery. Stream priority
-scheduling is exposed through the sans-I/O `Connection` API, not the blocking facade.
+resumption, 0-RTT, DATAGRAM, and client/server migration machinery. Stream send
+priorities are exposed on the sans-I/O `Connection` and on the blocking `QuicStream`.
 
 Basic Version Negotiation includes server responses and client version-mismatch
 detection, without automatic retry. The library also has partial client-side
 RFC 9368 compatible-version following and chosen-version validation. Complete
 client/server conformance and the adapter's `v2` case remain unverified;
 direct v2 alone does not satisfy that test. Reliable stream resets with partial
-delivery are absent.
+delivery (RESET_STREAM_AT) are implemented in the library, off by default; the
+endpoint does not advertise them and the runner has no case for them.
 
 | Endpoint TESTCASE | Client | Server | Behavior |
 |---|---|---|---|
@@ -30,10 +31,24 @@ delivery are absent.
 | `resumption`, `zerortt` | yes | yes | First connection obtains ticket, second resumes; 0-RTT uses early connection API |
 | `http3` | yes | yes | Static QPACK, control stream, framed file response |
 | `rebind-port`, `rebind-addr` | yes | yes | Ordinary transfer; runner normally sends `transfer` and mutates the network |
-| `v2`, `connectionmigration`, unknown cases/roles | unsupported | unsupported | Exit 127 before configuration or network setup; library version negotiation is partial |
+| `connectionmigration` | yes | yes | The server advertises a preferred address and validates the path from it; the runner sends the client `transfer`, and the client follows preferred addresses in every case |
+| `v2`, unknown cases/roles | unsupported | unsupported | Exit 127 before configuration or network setup; library version negotiation is partial |
 
-The preferred-address `connectionmigration` runner setup is not exposed by this
-adapter. This is distinct from the migration machinery already in the library.
+For the server's `connectionmigration` case the adapter advertises the first
+IPv4 and IPv6 interface address that is not loopback, link-local, wildcard or
+multicast (or the bound address), each on an ephemeral port that `QuicServer`
+binds, so the preferred path differs even on the same address; the runner's
+trace check treats a port-only change as a new path. The server validates the
+path from its preferred address before it sends from there (RFC 9000 section
+9.6.2), so its first packet on that path carries the PATH_CHALLENGE the runner
+requires. In the [2026-12-11 manifest](results/2026-12-11-connectionmigration.json)
+the server passed against the ngtcp2 and picoquic clients and the client
+against picoquic, with an unprivileged runner. The server failed against the
+quic-go client, which did not move to the preferred address, and the client
+against the ngtcp2 server, whose first packet from its preferred address has no
+PATH_CHALLENGE. The manifest keeps the earlier client-only image's runs and the
+server runs that failed before the library validated that path. Downloads are written `rw-r--r--` so such a
+runner can read the files the endpoint writes as root.
 For the tiny `zerortt` transfers, the client disables MTU discovery: padded MTU
 probes alone otherwise exceed the runner's 1-RTT byte ceiling. Request bytes are
 queued before response tasks and filesystem work so they can leave as early data.
@@ -117,7 +132,7 @@ checks, and keep the revision tag and immutable image digest with the results.
 [`coverage.json`](coverage.json) records, per requirement of the baseline standards (RFC 9000,
 9001, 9002, 9368, 9369, 9221 and draft-ietf-quic-reliable-stream-reset-11), the code that
 implements it, the tests that exercise it, its status and the issue that owns any gap. The
-committed rows are a seed; the full inventory replaces them. Check it with:
+[QUIC feature matrix](../docs/reference/quic-feature-matrix.md) summarizes it by area. Check it with:
 
 ```sh
 python3 scripts/security/check_quic_coverage.py
@@ -149,3 +164,48 @@ reference must be a test source: a Java file under `src/test/` or a Python `test
 `*_test.py` file. A `supported` row cites at least one implementation and one test. Any other
 status on a `MUST` or `promised-optional` row needs an `issue`. The checker confirms that the
 cited evidence exists, not that the tests prove the requirement.
+
+## Release gate
+
+A release of the interop image is described by a manifest (schema `microproxy.quic-release/1`)
+that binds the tested source revision to the image, the baseline standards, the pinned runner
+and peers, the recorded runner results and the coverage ledger. Check one with:
+
+```sh
+python3 scripts/security/check_quic_release.py --manifest PATH [--require-resolved]
+python3 -m unittest discover -s scripts/security -p 'test_quic_release.py' -v
+```
+
+The CI job `quic-coverage` runs the tests; no release manifest is committed yet. The manifest
+is an object with exactly these keys (`description` is optional):
+
+| Key | Value |
+|---|---|
+| `schema` | `microproxy.quic-release/1` |
+| `source_commit` | 40-hex commit the image was built from and the results were run on |
+| `source_paths` | Repository-relative files or directories that make up the image; they must cover `quic-interop/Dockerfile`, `quic-interop/Dockerfile.dockerignore` and everything the Dockerfile copies: `pom.xml`, the `pom.xml` of `zstd-decoder`, `http2-codec`, `http3-codec`, `quic`, `microproxy`, `microproxy-otel`, `microproxy-starlark` and `quic-interop`, `quic/src/main`, `http3-codec/src/main`, `quic-interop/src/main` and `quic-interop/run_endpoint.sh` |
+| `source_sha256` | sha256 over `path NUL sha256(content) LF` for every file under `source_paths` at `source_commit`, sorted by path |
+| `image` | `{"reference": ..., "digest": "sha256:..."}` |
+| `standards` | Exactly the baseline revisions of the coverage ledger |
+| `tools` | `runner_commit` (the runner the gate's functional case list comes from, `a1004d4b60a6894ea33736a555f294c663e54b22`) and `simulator` (image pinned by digest) |
+| `peers` | Peer name to image pinned by digest, for every peer the matrix names |
+| `coverage` | `{"path", "sha256"}` of the coverage ledger; the path must be `quic-interop/coverage.json` |
+| `results` | `{"path", "sha256"}` of each result file, in the format of [`results/`](results/); an `invalid` attempt (one that did not measure the pair) is no result; a case named in a file's `unsupported_endpoint_cases` (`"<case>"`, or `"<case> as client"` or `"<case> as server"` for one role, optionally followed by ` (<reason>)`) counts as unsupported in its roles against every peer of that file's runs where no run records the case; a recorded failure stays a failure, and a recorded success contradicts the declaration |
+| `matrix` | Required results: `case`, `role` (`client` or `server`, the endpoint's role), `peer` and `expect` (`succeeded` or `unsupported`); an `unsupported` entry also has `exit_code` 127, the owning `issue` and a `reason`. It lists each of the runner's 22 functional cases (`TESTCASES_QUIC`, not the measurements) in both roles against every peer of `peers`, and no other case |
+| `unresolved_issues` | Exactly the issues that own a non-`supported` coverage row |
+
+The gate fails when the checkout's files under `source_paths` (tracked or untracked, ignored or
+not, because Docker copies ignored files too) differ from `source_commit`, or `source_sha256` does
+not match them; when the matrix lacks a functional case in a role against a pinned peer, names a
+case that is not one, or the manifest pins another runner; when a result file
+differs from its recorded sha256 or names another source commit (stale), image digest, runner,
+simulator or peer image; when a matrix entry has no recorded result, or any recorded result for it
+differs from `expect` (a failure is never accepted as unsupported, a repeat that failed is not
+hidden by one that passed, and exit 127 never satisfies a required success); when a result outside
+the matrix failed or was unsupported; when a peer or tool is missing or unpinned, or a standard
+revision is missing or wrong; and when the coverage ledger is not `quic-interop/coverage.json`,
+fails its checker or its unresolved issues differ from `unresolved_issues`.
+`--require-resolved` also fails while any `MUST` or
+`promised-optional` coverage row is not `supported`. The gate does not run the runner or ask a
+registry what an image tag points at. The 2026-10-28 results predate the current sources, so a
+manifest built from them fails with source drift.

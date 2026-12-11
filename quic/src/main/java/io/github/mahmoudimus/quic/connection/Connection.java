@@ -33,6 +33,7 @@ import io.github.mahmoudimus.quic.packet.PacketType;
 import io.github.mahmoudimus.quic.packet.ProtectedPacket;
 import io.github.mahmoudimus.quic.params.PreferredAddress;
 import io.github.mahmoudimus.quic.params.TransportParameters;
+import io.github.mahmoudimus.quic.params.VersionInformation;
 import io.github.mahmoudimus.quic.tls.SessionTicket;
 import io.github.mahmoudimus.quic.tls.TlsSession;
 import io.github.mahmoudimus.quic.token.TokenValidator;
@@ -43,9 +44,11 @@ import java.security.cert.X509Certificate;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.random.RandomGenerator;
@@ -208,6 +211,27 @@ public final class Connection {
     private List<Integer> offeredVersions = List.of();
     /** Whether the server switched a client's connection to another version. */
     private boolean versionSwitched;
+    /** The version of this attempt's first Initial: the configured one, or the one a restart chose. */
+    private QuicVersion originalVersion;
+    /** The version the server's authenticated {@code version_information} confirmed; null until then. */
+    private QuicVersion authenticatedVersion;
+    /** Whether a Version Negotiation packet caused this client attempt (RFC 9368 section 2.1). */
+    private boolean vnTriggeredAttempt;
+    /** A restarted client's versions in order of preference, for the downgrade check (RFC 9368 section 4). */
+    private List<QuicVersion> versionPreference = List.of();
+    /** The versions of the Version Negotiation packet that ended this client attempt, or caused it; else empty. */
+    private List<Integer> negotiationVersions = List.of();
+    /** Whether a client learned that the server kept its version: a CRYPTO frame in it, or Handshake keys. */
+    private boolean versionSettled;
+    /** Whether a client sent {@code version_information} of its own (not a profile's). */
+    private boolean sentVersionInformation;
+    /** Long header packets in a version the client could not move to, dropped. */
+    private long otherVersionDrops;
+    /** How a client connected, for a restart after Version Negotiation; null on a server. */
+    private ClientConfig clientConfig;
+    private String serverName;
+    /** Whether an endpoint already restarted this client attempt after Version Negotiation. */
+    boolean restartedAfterVersionNegotiation;
     /** The connection ID the Initial keys are made from: the first Destination Connection ID, or a Retry's. */
     private ConnectionId initialKeysCid;
     private final TlsSession tls;
@@ -224,6 +248,11 @@ public final class Connection {
     private final ArrayDeque<EndpointEvent> endpointEvents = new ArrayDeque<>();
     private final List<EarlyPacket> early1rtt = new ArrayList<>();
     private final Set<StreamId> finishedReads = new HashSet<>();
+    /**
+     * The error codes of streams whose reset took effect after the last bytes of a {@link #read}
+     * that returned them: the next read reports it.
+     */
+    private final Map<StreamId, Long> resetReads = new HashMap<>();
     private final String logId;
 
     /** The connection ID this endpoint chose for the handshake. */
@@ -349,6 +378,7 @@ public final class Connection {
         this.side = side;
         this.config = config;
         this.version = version;
+        this.originalVersion = version;
         this.tls = tls;
         this.random = random;
         this.remote = remote;
@@ -401,7 +431,8 @@ public final class Connection {
                 .activeConnectionIdLimit(activeCidLimit(c, localCidLength))
                 .maxDatagramFrameSize(Math.min(c.datagramReceiveBufferSize, 0xffff))
                 .ackDelayExponent(c.ackDelayExponent)
-                .maxAckDelay(c.maxAckDelay.toMillis());
+                .maxAckDelay(c.maxAckDelay.toMillis())
+                .resetStreamAt(c.resetStreamAt);
     }
 
     /**
@@ -436,25 +467,82 @@ public final class Connection {
     static Connection client(long now, ClientConfig config, EndpointConfig endpointConfig, InetSocketAddress remote,
             String serverName, ConnectionId initialDcid, ConnectionId localCid, boolean allowMtud,
             RandomGenerator random, SessionCache cache) {
+        return client(now, config, endpointConfig, remote, serverName, initialDcid, localCid, allowMtud, random,
+                cache, config.version, null, List.of());
+    }
+
+    /**
+     * Starts a client connection attempt in {@code version}: the configured one, or the one a
+     * Version Negotiation packet led to.
+     *
+     * @param version the version of the first Initial
+     * @param negotiated the Version Negotiation packet's versions that caused this attempt, or null
+     *     for a first attempt
+     * @param preference the client's versions in order of preference, for the downgrade check of
+     *     a restarted attempt
+     * @see #client(long, ClientConfig, EndpointConfig, InetSocketAddress, String, ConnectionId,
+     *     ConnectionId, boolean, RandomGenerator, SessionCache)
+     */
+    static Connection client(long now, ClientConfig config, EndpointConfig endpointConfig, InetSocketAddress remote,
+            String serverName, ConnectionId initialDcid, ConnectionId localCid, boolean allowMtud,
+            RandomGenerator random, SessionCache cache, QuicVersion version, List<Integer> negotiated,
+            List<QuicVersion> preference) {
         TransportConfig transport = config.transport;
-        TransportParameters local = localParams(transport, endpointConfig.cidLength(), localCid)
-                .disableActiveMigration(!config.activeMigration)
-                .build();
+        TransportParameters.Builder localBuilder = localParams(transport, endpointConfig.cidLength(), localCid)
+                .disableActiveMigration(!config.activeMigration);
+        List<Integer> offered = new ArrayList<>();
+        for (QuicVersion v : config.compatibleVersions) {
+            if (v != version) {
+                offered.add(v.wireValue());
+            }
+        }
+        // RFC 9369 section 4: an endpoint that supports version 2 sends version_information; RFC 9368
+        // section 4: the server's Chosen Version must be one the client listed, so an attempt
+        // Version Negotiation caused lists its own
+        boolean sendVersionInformation = config.transportParameterProfile == null
+                && (!offered.isEmpty() || version == QuicVersion.V2 || negotiated != null);
+        if (sendVersionInformation) {
+            // RFC 9368 section 3: every version the first flight is compatible with, the chosen one
+            // included, in the client's order of preference (servers such as aioquic take the first
+            // they support)
+            List<Integer> available = new ArrayList<>();
+            for (QuicVersion v : config.compatibleVersions) {
+                available.add(v.wireValue());
+            }
+            if (!available.contains(version.wireValue())) {
+                available.add(version.wireValue());
+            }
+            localBuilder.versionInformation(new VersionInformation(version.wireValue(), available));
+        }
+        TransportParameters local = localBuilder.build();
         byte[] params = config.transportParameterProfile != null
-                ? config.transportParameterProfile.encode(local, config.version.wireValue(), random)
+                ? config.transportParameterProfile.encode(local, version.wireValue(), random)
                 : local.encode();
         String name = serverName != null ? serverName : config.tls.serverName();
         String key = cacheKey(name, remote);
-        SessionTicket ticket = cache != null ? cache.tickets().take(key) : null;
-        byte[] token = cache != null ? cache.tokens().take(key) : null;
+        // RFC 9369 section 5: only a ticket or token of this attempt's version
+        String versionKey = cacheKey(key, version);
+        SessionTicket ticket = cache != null ? cache.tickets().take(versionKey) : null;
+        byte[] token = cache != null ? cache.tokens().take(versionKey) : null;
         TlsSession tls = TlsSession.client(config.tls, name, params, ticket);
-        Connection c = new Connection(Side.CLIENT, now, transport, endpointConfig, config.version, tls, remote,
+        Connection c = new Connection(Side.CLIENT, now, transport, endpointConfig, version, tls, remote,
                 initialDcid, localCid, initialDcid, true, token != null ? token : EMPTY, allowMtud, random, null);
+        c.resetStreamAtAdvertised = advertisesResetStreamAt(params);
         c.activeMigration = config.activeMigration;
         c.followPreferredAddress = config.preferredAddress;
         c.initialShape = config.initialPacketShape;
         if (config.transportParameterProfile != null) {
-            c.offeredVersions = config.transportParameterProfile.availableVersions(config.version.wireValue());
+            c.offeredVersions = config.transportParameterProfile.availableVersions(version.wireValue());
+        } else {
+            c.offeredVersions = List.copyOf(offered);
+        }
+        c.clientConfig = config;
+        c.serverName = serverName;
+        c.sentVersionInformation = sendVersionInformation;
+        if (negotiated != null) {
+            c.vnTriggeredAttempt = true;
+            c.negotiationVersions = List.copyOf(negotiated);
+            c.versionPreference = List.copyOf(preference);
         }
         if (c.initialShape != null) c.recovery.space(SpaceId.INITIAL).nextPacketNumber = c.initialShape.firstPacketNumber(random);
         c.sessionCache = cache;
@@ -473,8 +561,36 @@ public final class Connection {
         return name.endsWith(".") ? name.substring(0, name.length() - 1) : name;
     }
 
+    /**
+     * The cache key for a server's tickets and tokens of one QUIC version (RFC 9369 section 5):
+     * {@code key} itself for version 1, else {@code key} and the version number, apart.
+     */
+    static String cacheKey(String key, QuicVersion version) {
+        return version == QuicVersion.V1 ? key : key + " v" + Integer.toHexString(version.wireValue());
+    }
+
     /** The ticket a client offered, whose transport parameters 0-RTT uses. */
     private SessionTicket ticket;
+
+    /**
+     * Whether the transport parameters this endpoint sent carry {@code reset_stream_at}, which a
+     * browser profile's fixed bytes may add or leave out whatever the configuration says: the
+     * frames it accepts are those it advertised (draft-ietf-quic-reliable-stream-reset-11 section
+     * 3).
+     */
+    private boolean resetStreamAtAdvertised;
+
+    /**
+     * Whether a client's encoded transport parameters carry {@code reset_stream_at} as the server
+     * decodes them. Parameters the server cannot decode fail the handshake, so they advertise nothing.
+     */
+    private static boolean advertisesResetStreamAt(byte[] params) {
+        try {
+            return TransportParameters.decode(params, false).resetStreamAt();
+        } catch (QuicException e) {
+            return false;
+        }
+    }
 
     /**
      * Accepts a server connection for a client's first Initial, which the endpoint checked.
@@ -518,7 +634,25 @@ public final class Connection {
             QuicVersion version, ConnectionId dcid, ConnectionId clientScid, ConnectionId localCid,
             ConnectionId originalDcid, ConnectionId retrySrcCid, boolean addressValidated, byte[] token,
             boolean allowMtud, RandomGenerator random, TokenValidator tokens, ConnectionId preferredCid) {
+        return server(now, config, endpointConfig, remote, version, dcid, clientScid, localCid, originalDcid,
+                retrySrcCid, addressValidated, token, allowMtud, random, tokens, preferredCid, null);
+    }
+
+    /**
+     * Accepts a server connection that sends {@code version_information} (RFC 9368).
+     *
+     * @param versionInformation the server's {@code version_information}, or null to send none
+     * @see #server(long, ServerConfig, EndpointConfig, InetSocketAddress, QuicVersion, ConnectionId,
+     *     ConnectionId, ConnectionId, ConnectionId, ConnectionId, boolean, byte[], boolean,
+     *     RandomGenerator, TokenValidator, ConnectionId)
+     */
+    static Connection server(long now, ServerConfig config, EndpointConfig endpointConfig, InetSocketAddress remote,
+            QuicVersion version, ConnectionId dcid, ConnectionId clientScid, ConnectionId localCid,
+            ConnectionId originalDcid, ConnectionId retrySrcCid, boolean addressValidated, byte[] token,
+            boolean allowMtud, RandomGenerator random, TokenValidator tokens, ConnectionId preferredCid,
+            VersionInformation versionInformation) {
         TransportParameters.Builder params = localParams(config.transport, endpointConfig.cidLength(), localCid)
+                .versionInformation(versionInformation)
                 .originalDestinationConnectionId(originalDcid)
                 .statelessResetToken(StatelessResetToken.derive(endpointConfig.resetKey, localCid))
                 .disableActiveMigration(!config.migration);
@@ -541,6 +675,7 @@ public final class Connection {
         Connection c = new Connection(Side.SERVER, now, config.transport, endpointConfig, version, tls, remote, dcid,
                 localCid, clientScid, addressValidated, token, allowMtud, random, preferredCid);
         c.remoteMayMigrate = config.migration;
+        c.resetStreamAtAdvertised = local.resetStreamAt();
         c.retrySrcCid = retrySrcCid;
         c.tokenValidator = tokens;
         c.newTokens = tokens != null ? config.newTokens : 0;
@@ -670,12 +805,19 @@ public final class Connection {
             }
             default -> {}
         }
-        if (p.type().isLongHeader() && p.version() != version && !followVersion(p.version())) {
-            return; // another version's packet, not one the connection can move to
+        // A client moves to another version only on an Initial of a version it may follow, and
+        // only once that Initial authenticates with that version's keys
+        QuicVersion following = null;
+        if (p.type().isLongHeader() && p.version() != version) {
+            if (!mayFollowVersion(p.version(), p.type())) {
+                otherVersionDrops++;
+                return; // another version's packet, not one the connection can move to
+            }
+            following = p.version();
         }
         SpaceId spaceId = SpaceId.of(p.type().level());
         PacketSpace space = recovery.space(spaceId);
-        Keys keys = space.keys();
+        Keys keys = following != null ? Keys.initial(following, initialKeysCid, false) : space.keys();
         if (keys == null) {
             if (statelessReset) {
                 finishPacket(now, ConnectionError.of(ConnectionError.Kind.RESET));
@@ -703,12 +845,23 @@ public final class Connection {
         try {
             packet = p.decrypt(key);
         } catch (QuicException e) {
+            if (following != null) {
+                otherVersionDrops++;
+                return; // no switch on a packet the new version's rules reject
+            }
             finishPacket(now, statelessReset ? ConnectionError.of(ConnectionError.Kind.RESET) : ConnectionError.transport(e));
             return;
         }
         if (statelessReset) {
             finishPacket(now, ConnectionError.of(ConnectionError.Kind.RESET));
             return;
+        }
+        if (following != null) {
+            if (packet == null) {
+                otherVersionDrops++;
+                return; // forged or corrupt: the connection stays in its version
+            }
+            followVersion(following);
         }
         if (packet == null) {
             authenticationFailures++;
@@ -803,7 +956,7 @@ public final class Connection {
             PacketHeader.Numbered header, int ecn) {
         List<Frame> frames;
         try {
-            frames = FrameDecoder.decodeAll(packet.payload(), header.type());
+            frames = FrameDecoder.decodeAll(packet.payload(), header.type(), resetStreamAtAdvertised);
         } catch (QuicException e) {
             return ConnectionError.transport(e);
         }
@@ -1198,6 +1351,13 @@ public final class Connection {
                         pending.maxData = true;
                     }
                 }
+                case Frame.ResetStreamAt r -> {
+                    // Decoded only if this endpoint advertised reset_stream_at: to one that did
+                    // not, 0x24 is an unknown frame type and the decoder rejects the whole packet
+                    if (streams.receivedResetAt(r)) {
+                        pending.maxData = true;
+                    }
+                }
                 case Frame.DataBlocked d -> {}
                 case Frame.StreamDataBlocked d -> streams.receivedStreamDataBlocked(d);
                 case Frame.StreamsBlocked b -> streams.receivedStreamsBlocked(b);
@@ -1233,7 +1393,7 @@ public final class Connection {
                         ByteBuffer token = t.token();
                         byte[] copy = new byte[token.remaining()];
                         token.get(copy);
-                        sessionCache.tokens().put(cacheKey, copy);
+                        sessionCache.tokens().put(cacheKey(cacheKey, version), copy);
                     }
                 }
                 case Frame.Datagram d -> {
@@ -1513,6 +1673,9 @@ public final class Connection {
     }
 
     private void readCrypto(SpaceId spaceId, Frame.Crypto frame, int payloadLength) throws QuicException {
+        if (spaceId == SpaceId.INITIAL && side.isClient()) {
+            versionSettled = true; // RFC 9369 section 4.1: the server answers in this version
+        }
         SpaceId expected = state != State.HANDSHAKE ? SpaceId.DATA
                 : highestSpace == SpaceId.INITIAL ? SpaceId.INITIAL : SpaceId.HANDSHAKE;
         PacketSpace space = recovery.space(spaceId);
@@ -1537,7 +1700,7 @@ public final class Connection {
         }
         for (SessionTicket t; (t = tls.pollNewTicket()) != null; ) {
             if (sessionCache != null) {
-                sessionCache.tickets().put(cacheKey, t);
+                sessionCache.tickets().put(cacheKey(cacheKey, version), t);
             }
         }
         if (!handshakeDataReady && tls.negotiatedAlpn() != null) {
@@ -1776,9 +1939,13 @@ public final class Connection {
         if (side.isServer() || state != State.HANDSHAKE || totalAuthedPackets > 0) {
             return;
         }
-        if (vn.versions().contains(version.wireValue())) {
+        if (vnTriggeredAttempt) {
+            return; // RFC 9368 section 4: an attempt Version Negotiation caused ignores any more
+        }
+        if (vn.versions().contains(originalVersion.wireValue())) {
             return; // RFC 9000 section 6.2: ignore one listing our version
         }
+        negotiationVersions = List.copyOf(vn.versions());
         finishPacket(now, ConnectionError.of(ConnectionError.Kind.VERSION_MISMATCH));
     }
 
@@ -1828,35 +1995,99 @@ public final class Connection {
     }
 
     /**
-     * Whether a client moves its connection to {@code other}, the version of a packet from the
-     * server (RFC 9368 compatible version negotiation): once, during the handshake, to a version
-     * it offered that is compatible with its first (QUIC versions 1 and 2 are, RFC 9369). The
-     * Initial keys are then the new version's, and its packets from now on are in it.
+     * Whether a client may move its connection to {@code other}, the version of a {@code type}
+     * packet from the server (RFC 9368 compatible version negotiation): once, during the
+     * handshake, on an Initial, to a version it offered that is compatible with its original one
+     * (QUIC versions 1 and 2 are, RFC 9369), and only while it has not learned that the server
+     * kept its version: no CRYPTO frame in an Initial of it (RFC 9369 section 4.1), no Handshake
+     * keys. Packets of any other version are dropped.
      */
-    private boolean followVersion(QuicVersion other) {
-        if (other == null || side.isServer() || versionSwitched || state != State.HANDSHAKE
-                || !offeredVersions.contains(other.wireValue())) {
-            return false;
-        }
-        boolean compatible = (version == QuicVersion.V1 && other == QuicVersion.V2)
-                || (version == QuicVersion.V2 && other == QuicVersion.V1);
-        if (!compatible) return false;
+    private boolean mayFollowVersion(QuicVersion other, PacketType type) {
+        return other != null && side.isClient() && type == PacketType.INITIAL && !versionSwitched
+                && !versionSettled && state == State.HANDSHAKE && highestSpace == SpaceId.INITIAL
+                && offeredVersions.contains(other.wireValue()) && areCompatible(originalVersion, other);
+    }
+
+    /** Whether a first flight in {@code from} can become a connection in {@code to} (RFC 9368 section 2.2). */
+    static boolean areCompatible(QuicVersion from, QuicVersion to) {
+        return (from == QuicVersion.V1 && to == QuicVersion.V2) || (from == QuicVersion.V2 && to == QuicVersion.V1);
+    }
+
+    /**
+     * Moves a client's connection to {@code other}, once an Initial in it authenticated with its
+     * keys (see {@link #mayFollowVersion}). The Initial keys are then the new version's, and the
+     * client's packets from now on are in it. The server's {@code version_information} must
+     * confirm the switch once the handshake authenticates it.
+     */
+    private void followVersion(QuicVersion other) {
         version = other;
         versionSwitched = true;
         recovery.space(SpaceId.INITIAL).setKeys(Keys.initial(version, initialKeysCid, false));
-        return true;
+    }
+
+    /**
+     * Checks the server's authenticated {@code version_information} (RFC 9368 section 4) on a
+     * client that took part in version negotiation: it sent {@code version_information} of its
+     * own (RFC 9369 section 4 for version 2), offered versions, the server switched, or a Version
+     * Negotiation packet caused this attempt.
+     */
+    private void checkVersionInformation(VersionInformation info) throws QuicException {
+        if (!sentVersionInformation && offeredVersions.isEmpty() && !versionSwitched && !vnTriggeredAttempt) {
+            return;
+        }
+        List<Integer> available;
+        if (info == null) {
+            if (versionSwitched) {
+                throw versionNegotiationError("the server switched to " + version + " without version_information");
+            }
+            if (!vnTriggeredAttempt) {
+                return; // a server without RFC 9368 that kept the client's version
+            }
+            if (version != QuicVersion.V1) {
+                throw versionNegotiationError("version_information missing after Version Negotiation");
+            }
+            // RFC 9368 section 8: a version 1 server without it is taken to support version 1 only
+            available = List.of(QuicVersion.V1.wireValue());
+        } else {
+            if (info.chosenVersion() != version.wireValue()) {
+                throw versionNegotiationError(String.format(Locale.ROOT,
+                        "the server's chosen version 0x%08x is not the version in use, %s", info.chosenVersion(),
+                        version));
+            }
+            available = info.availableVersions();
+        }
+        if (vnTriggeredAttempt) {
+            if (available.isEmpty()) {
+                throw versionNegotiationError("the server's available versions are empty after Version Negotiation");
+            }
+            // Downgrade prevention: the version the client would have picked from the server's
+            // available versions plus the Negotiated Version must be the one the Version
+            // Negotiation packet led to (a server may leave out a version it is removing, section 3)
+            QuicVersion pick = null;
+            for (QuicVersion v : versionPreference) {
+                if (v == version || available.contains(v.wireValue())) {
+                    pick = v;
+                    break;
+                }
+            }
+            if (pick != version) {
+                throw versionNegotiationError("Version Negotiation led to " + version + " but the server's"
+                        + " available versions would have given " + pick);
+            }
+        }
+        if (info != null) {
+            authenticatedVersion = version;
+        }
+    }
+
+    private static QuicException versionNegotiationError(String reason) {
+        return new QuicException(QuicException.VERSION_NEGOTIATION_ERROR, reason);
     }
 
     private void handlePeerParams(TransportParameters params) throws QuicException {
         params.authenticateConnectionIds(side.isClient(), origRemoteCid, initialDcid, retrySrcCid);
-        if (side.isClient() && !offeredVersions.isEmpty()) {
-            // RFC 9368 section 4: the server's chosen version is the one the connection uses, and
-            // a server that switched it must say so
-            var info = params.versionInformation();
-            if ((info == null && versionSwitched) || (info != null && info.chosenVersion() != version.wireValue())) {
-                throw new QuicException(QuicException.VERSION_NEGOTIATION_ERROR,
-                        "the server's version_information does not name the version in use");
-            }
+        if (side.isClient()) {
+            checkVersionInformation(params.versionInformation());
         }
         streams.setParams(params);
         long peerIdle = params.maxIdleTimeout() * 1_000_000L;
@@ -2416,7 +2647,8 @@ public final class Connection {
             case INITIAL -> new PacketHeader.Initial(version, dcid, handshakeCid,
                     side.isClient() ? token : EMPTY, pn, pnLength);
             case HANDSHAKE -> new PacketHeader.Handshake(version, dcid, handshakeCid, pn, pnLength);
-            case DATA -> zeroRtt ? new PacketHeader.ZeroRtt(version, dcid, handshakeCid, pn, pnLength)
+            // RFC 9369 section 4.1: 0-RTT stays in the original version, whose keys it has
+            case DATA -> zeroRtt ? new PacketHeader.ZeroRtt(originalVersion, dcid, handshakeCid, pn, pnLength)
                     : new PacketHeader.Short(spinEnabled ? spin : random.nextBoolean(), keyPhase, dcid, pn, pnLength);
         };
         OpenPacket p = new OpenPacket();
@@ -2794,6 +3026,25 @@ public final class Connection {
     }
 
     /**
+     * Abandons a stream's sending side but still delivers its first {@code reliableSize} bytes, with
+     * RESET_STREAM_AT (draft-ietf-quic-reliable-stream-reset-11), or lowers the Reliable Size of an
+     * earlier one. RESET_STREAM is sent instead to a peer that did not advertise {@code
+     * reset_stream_at} or that sent STOP_SENDING; see {@link StreamsState#resetAt}.
+     *
+     * @param id the stream
+     * @param errorCode the application error code
+     * @param reliableSize the bytes to deliver, at most those written
+     * @return true if the reliable prefix is kept, false if RESET_STREAM is sent
+     * @throws StreamException {@code CLOSED_STREAM} if already reset without a reliable prefix, or
+     *     gone
+     * @throws IllegalArgumentException for an error code that is not a varint, or a Reliable Size
+     *     that is negative, above the bytes written or above an earlier one; or a changed error code
+     */
+    public boolean resetStreamAt(StreamId id, long errorCode, long reliableSize) throws StreamException {
+        return streams.resetAt(id, errorCode, reliableSize, recovery.space(SpaceId.DATA).pending());
+    }
+
+    /**
      * Reads stream data in order.
      *
      * @param id the stream
@@ -2807,6 +3058,10 @@ public final class Connection {
         if (finishedReads.contains(id)) {
             return -1;
         }
+        Long resetCode = resetReads.remove(id);
+        if (resetCode != null) {
+            throw new StreamException(StreamException.Kind.RESET, resetCode);
+        }
         if (!dst.hasRemaining()) {
             return 0;
         }
@@ -2819,6 +3074,10 @@ public final class Connection {
                     chunk = chunks.next(dst.remaining());
                 } catch (StreamException e) {
                     if (e.kind() == StreamException.Kind.BLOCKED && total > 0) {
+                        break;
+                    }
+                    if (e.kind() == StreamException.Kind.RESET && total > 0) {
+                        resetReads.put(id, e.errorCode()); // after a RESET_STREAM_AT's prefix
                         break;
                     }
                     throw e;
@@ -2858,6 +3117,7 @@ public final class Connection {
      */
     public void stopSending(StreamId id, long errorCode) throws StreamException {
         finishedReads.remove(id);
+        resetReads.remove(id);
         streams.stop(id, errorCode, recovery.space(SpaceId.DATA).pending());
     }
 
@@ -2893,11 +3153,15 @@ public final class Connection {
     }
 
     /**
-     * Sets a stream's send priority; higher goes first.
+     * Sets a stream's send priority; higher goes first. A stream that already has data queued
+     * moves at once to the new priority, after the streams already queued at it, rather than after
+     * its next frame as in quinn; setting the priority it has changes nothing. Nothing is sent to
+     * the peer.
      *
      * @param id the stream
-     * @param priority the priority
-     * @throws StreamException {@code CLOSED_STREAM} if the stream's sending side is gone
+     * @param priority the priority, 0 by default; any {@code int}
+     * @throws StreamException {@code CLOSED_STREAM} if the stream's sending side is gone (never
+     *     existed, or finished and acknowledged) or was reset
      */
     public void setPriority(StreamId id, int priority) throws StreamException {
         streams.setPriority(id, priority);
@@ -2993,6 +3257,77 @@ public final class Connection {
      */
     public QuicVersion version() {
         return version;
+    }
+
+    /**
+     * The version of this connection attempt's first Initial: the configured one, or on an attempt
+     * a Version Negotiation packet caused, the one the client chose from it. {@link #version()}
+     * differs once the server moves the connection to a compatible version.
+     *
+     * @return the version
+     */
+    public QuicVersion originalVersion() {
+        return originalVersion;
+    }
+
+    /**
+     * The version the server's {@code version_information} named as its chosen one, once the
+     * handshake authenticated it and the client checked it against the version in use (RFC 9368
+     * section 4).
+     *
+     * @return the version; null on a server, before the handshake completes, or when the client
+     *     did not negotiate (it offered no versions) or the server sent no {@code
+     *     version_information}
+     */
+    public QuicVersion authenticatedVersion() {
+        return authenticatedVersion;
+    }
+
+    /**
+     * Whether this client attempt is the one a Version Negotiation packet caused ({@link
+     * Endpoint#restartAfterVersionNegotiation}).
+     *
+     * @return true for that attempt
+     */
+    public boolean isVersionNegotiationRestart() {
+        return vnTriggeredAttempt;
+    }
+
+    /**
+     * The versions of the Version Negotiation packet that ended this client attempt with {@link
+     * ConnectionError.Kind#VERSION_MISMATCH}, or that caused it when it {@linkplain
+     * #isVersionNegotiationRestart is a restart}.
+     *
+     * @return the 32-bit version numbers, GREASE included, in the packet's order; empty otherwise
+     */
+    public List<Integer> versionNegotiationVersions() {
+        return negotiationVersions;
+    }
+
+    /**
+     * Long header packets a client dropped because they were in a version it could not move to:
+     * one it did not offer or that is not compatible, one after a first switch or once it learned
+     * the server kept its version, or an Initial of an offered version that failed authentication.
+     *
+     * @return the count
+     */
+    public long otherVersionPacketsDropped() {
+        return otherVersionDrops;
+    }
+
+    /** How a client connected, for a restart; null on a server. */
+    ClientConfig clientConfig() {
+        return clientConfig;
+    }
+
+    /** The server name a client was asked to connect with, or null for its TLS configuration's. */
+    String requestedServerName() {
+        return serverName;
+    }
+
+    /** A client's session cache, or null. */
+    SessionCache sessionCache() {
+        return sessionCache;
     }
 
     /**

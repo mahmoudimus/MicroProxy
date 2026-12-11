@@ -1,0 +1,21 @@
+{
+  "description": "Release gate fixture: the files of a throwaway Git repository that test_quic_release.py commits with a fixed author, committer and date, so its commit id and source digest are the same on every run. coverage.json is committed with them as quic-interop/coverage.json.",
+  "files": {
+    "http2-codec/pom.xml": "<!-- Stands in for the http2-codec Maven project file the interop image build reads. -->\n<project/>\n",
+    "http3-codec/pom.xml": "<!-- Stands in for the http3-codec Maven project file the interop image build reads. -->\n<project/>\n",
+    "http3-codec/src/main/java/fixture/h3/Frames.java": "package fixture.h3;\n\n/** Stands in for the HTTP/3 codec sources the interop image is built from. */\npublic final class Frames {\n    public static final int DATA = 0;\n}\n",
+    "microproxy-otel/pom.xml": "<!-- Stands in for the microproxy-otel Maven project file the interop image build reads. -->\n<project/>\n",
+    "microproxy-starlark/pom.xml": "<!-- Stands in for the microproxy-starlark Maven project file the interop image build reads. -->\n<project/>\n",
+    "microproxy/pom.xml": "<!-- Stands in for the microproxy Maven project file the interop image build reads. -->\n<project/>\n",
+    "pom.xml": "<!-- Stands in for the root Maven project file the interop image build reads. -->\n<project/>\n",
+    "quic-interop/Dockerfile": "# Stands in for the interop image's Dockerfile.\nFROM scratch\n",
+    "quic-interop/Dockerfile.dockerignore": "# Stands in for the interop image's build-context allowlist.\n**\n!quic/src/main/**\n",
+    "quic-interop/pom.xml": "<!-- Stands in for the quic-interop Maven project file the interop image build reads. -->\n<project/>\n",
+    "quic-interop/run_endpoint.sh": "#!/bin/sh\n# Stands in for the endpoint wrapper: unknown test cases exit 127.\nexit 127\n",
+    "quic-interop/src/main/java/fixture/interop/Main.java": "package fixture.interop;\n\n/** Stands in for the interop endpoint. */\npublic final class Main {\n    public static void main(String[] args) {\n    }\n}\n",
+    "quic/pom.xml": "<!-- Stands in for the quic Maven project file the interop image build reads. -->\n<project/>\n",
+    "quic/src/main/java/fixture/quic/Endpoint.java": "package fixture.quic;\n\n/** Stands in for the QUIC library. */\npublic final class Endpoint {\n    public static int handshake() {\n        return 1;\n    }\n\n    public static int followVersion() {\n        return 2;\n    }\n}\n",
+    "quic/src/test/java/fixture/quic/EndpointTest.java": "package fixture.quic;\n\nfinal class EndpointTest {\n    void handshakeSucceeds() {\n    }\n}\n",
+    "zstd-decoder/pom.xml": "<!-- Stands in for the zstd-decoder Maven project file the interop image build reads. -->\n<project/>\n"
+  }
+}

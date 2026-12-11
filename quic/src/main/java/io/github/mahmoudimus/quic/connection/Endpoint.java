@@ -17,6 +17,7 @@ import io.github.mahmoudimus.quic.packet.PacketHeader;
 import io.github.mahmoudimus.quic.packet.PacketType;
 import io.github.mahmoudimus.quic.packet.ProtectedPacket;
 import io.github.mahmoudimus.quic.packet.UnsupportedVersionException;
+import io.github.mahmoudimus.quic.params.VersionInformation;
 import io.github.mahmoudimus.quic.token.IncomingToken;
 import io.github.mahmoudimus.quic.token.TokenValidator;
 import java.net.InetSocketAddress;
@@ -31,6 +32,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.SplittableRandom;
+import java.util.function.Function;
 
 /**
  * The connections of one UDP socket, as a sans-I/O state machine after quinn-proto's {@code
@@ -110,6 +112,13 @@ public final class Endpoint {
     private long retriesSent;
     private long statelessResetsSent;
     private long connectionsRefused;
+    private long versionNegotiationRestarts;
+    /**
+     * What {@code version_information} a server connection in each version sends, or null for
+     * none (the default). Package-private: the server neither selects compatible versions nor
+     * sends this parameter yet (#116 F2); tests set it to play a server that does.
+     */
+    Function<QuicVersion, VersionInformation> serverVersionInformation;
 
     /**
      * An endpoint.
@@ -297,7 +306,8 @@ public final class Endpoint {
                 && config.cidLength() > 0 ? newCid() : null;
         Connection conn = Connection.server(now, accept, config, remote, version, dcid, scid, localCid,
                 incoming.originalDestinationId(), incoming.retrySourceId(), incoming.validated(), token, allowMtud,
-                random.split(), tokenValidator, preferredCid);
+                random.split(), tokenValidator, preferredCid,
+                serverVersionInformation != null ? serverVersionInformation.apply(version) : null);
         Routes routes = register(conn, localCid, remote);
         if (preferredCid != null && !preferredCid.equals(localCid)) {
             cids.put(preferredCid, conn);
@@ -427,12 +437,92 @@ public final class Endpoint {
         if (!config.supportedVersions.contains(clientConfig.version)) {
             throw new IllegalArgumentException("version " + clientConfig.version + " is not enabled");
         }
+        for (QuicVersion v : clientConfig.compatibleVersions) {
+            if (!config.supportedVersions.contains(v)) {
+                throw new IllegalArgumentException("compatible version " + v + " is not enabled");
+            }
+        }
         ConnectionId initialDcid = ConnectionId.random(secureRandom, clientConfig.initialDcidLength);
         ConnectionId localCid = newCid();
         Connection conn = Connection.client(now, clientConfig, config, remote, serverName, initialDcid, localCid,
                 allowMtud, random.split(), cache);
         register(conn, localCid, remote);
         return conn;
+    }
+
+    /**
+     * Starts the one new attempt a Version Negotiation packet allows (RFC 9000 section 6.2, RFC
+     * 9368 section 2.1), when {@code failed} ended with {@link ConnectionError.Kind#VERSION_MISMATCH}
+     * and its configuration has {@link ClientConfig.Builder#versionNegotiationRestart} on. The new
+     * attempt goes to the same server with the same configuration, name and cache, new connection
+     * IDs, and the client's most preferred version the packet lists: its configured version, then
+     * its {@linkplain ClientConfig#compatibleVersions() compatible versions}, then this endpoint's
+     * {@linkplain EndpointConfig#supportedVersions() supported versions}. It remembers the packet,
+     * ignores any further Version Negotiation, and closes with {@code VERSION_NEGOTIATION_ERROR}
+     * (0x11) if the server's authenticated {@code version_information} shows that the packet
+     * steered it to a version the client would not have picked. An attempt is restarted at most
+     * once, and a restarted attempt never is.
+     *
+     * @param now the current time
+     * @param failed the client connection that Version Negotiation ended
+     * @return the new attempt, with its first Initial ready in {@link Connection#pollTransmit}; or
+     *     null if restart is off, {@code failed} did not end with Version Negotiation, was
+     *     restarted already or is itself a restart, or no version the packet lists is enabled
+     */
+    public Connection restartAfterVersionNegotiation(long now, Connection failed) {
+        ClientConfig clientConfig = failed.clientConfig();
+        ConnectionError error = failed.closeReason();
+        if (clientConfig == null || !clientConfig.versionNegotiationRestart || failed.isVersionNegotiationRestart()
+                || failed.restartedAfterVersionNegotiation || error == null
+                || error.kind() != ConnectionError.Kind.VERSION_MISMATCH) {
+            return null;
+        }
+        List<Integer> listed = failed.versionNegotiationVersions();
+        List<QuicVersion> preference = versionPreference(clientConfig);
+        QuicVersion chosen = null;
+        for (QuicVersion v : preference) {
+            if (v != failed.originalVersion() && listed.contains(v.wireValue())) {
+                chosen = v;
+                break;
+            }
+        }
+        if (chosen == null) {
+            return null;
+        }
+        failed.restartedAfterVersionNegotiation = true;
+        versionNegotiationRestarts++;
+        InetSocketAddress remote = failed.remoteAddress();
+        ConnectionId initialDcid = ConnectionId.random(secureRandom, clientConfig.initialDcidLength);
+        ConnectionId localCid = newCid();
+        Connection conn = Connection.client(now, clientConfig, config, remote, failed.requestedServerName(),
+                initialDcid, localCid, allowMtud, random.split(), failed.sessionCache(), chosen, listed, preference);
+        register(conn, localCid, remote);
+        return conn;
+    }
+
+    /** A client's versions in order of preference, all enabled here: configured, compatible, supported. */
+    private List<QuicVersion> versionPreference(ClientConfig clientConfig) {
+        List<QuicVersion> order = new ArrayList<>();
+        order.add(clientConfig.version);
+        order.addAll(clientConfig.compatibleVersions);
+        order.addAll(config.supportedVersions);
+        List<QuicVersion> out = new ArrayList<>();
+        for (QuicVersion v : order) {
+            if (config.supportedVersions.contains(v) && !out.contains(v)) {
+                out.add(v);
+            }
+        }
+        return List.copyOf(out);
+    }
+
+    /**
+     * New attempts this endpoint started after Version Negotiation ({@link
+     * #restartAfterVersionNegotiation}).
+     *
+     * @return the count
+     */
+    public long versionNegotiationRestarts() {
+        return versionNegotiationRestarts;
     }
 
     private ConnectionId newCid() {

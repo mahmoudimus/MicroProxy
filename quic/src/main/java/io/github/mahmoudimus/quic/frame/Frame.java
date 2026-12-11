@@ -1,7 +1,7 @@
 /*
  * Ported from quinn-proto src/frame.rs (Frame, its structs and their encoders), the budgeted
  * CRYPTO and STREAM writers of src/connection/mod.rs and src/connection/send_buffer.rs, and
- * src/coding.rs (Apache-2.0).
+ * src/coding.rs (Apache-2.0), and RESET_STREAM_AT from draft-ietf-quic-reliable-stream-reset-11.
  */
 package io.github.mahmoudimus.quic.frame;
 
@@ -17,7 +17,8 @@ import java.util.List;
 import java.util.Objects;
 
 /**
- * A QUIC frame (RFC 9000 section 19, RFC 9221 and the ACK frequency extension). {@link
+ * A QUIC frame (RFC 9000 section 19, RFC 9221, the ACK frequency extension and the
+ * RESET_STREAM_AT frame of draft-ietf-quic-reliable-stream-reset-11). {@link
  * FrameDecoder} reads frames; {@link #encode(ByteBuffer)} writes one.
  *
  * <p>Frames that carry bytes (CRYPTO, STREAM, DATAGRAM, NEW_TOKEN and the close reasons) hold a
@@ -34,7 +35,8 @@ public sealed interface Frame permits Frame.Padding, Frame.Ping, Frame.Ack, Fram
         Frame.Crypto, Frame.NewToken, Frame.Stream, Frame.MaxData, Frame.MaxStreamData, Frame.MaxStreams,
         Frame.DataBlocked, Frame.StreamDataBlocked, Frame.StreamsBlocked, Frame.NewConnectionId,
         Frame.RetireConnectionId, Frame.PathChallenge, Frame.PathResponse, Frame.ConnectionClose,
-        Frame.ApplicationClose, Frame.HandshakeDone, Frame.Datagram, Frame.ImmediateAck, Frame.AckFrequency {
+        Frame.ApplicationClose, Frame.HandshakeDone, Frame.Datagram, Frame.ImmediateAck, Frame.AckFrequency,
+        Frame.ResetStreamAt {
 
     /** The largest stream count MAX_STREAMS and STREAMS_BLOCKED may carry, 2<sup>60</sup>. */
     long MAX_STREAM_COUNT = 1L << 60;
@@ -375,6 +377,68 @@ public sealed interface Frame permits Frame.Padding, Frame.Ping, Frame.Ack, Fram
             VarInt.write(out, streamId);
             VarInt.write(out, errorCode);
             VarInt.write(out, finalSize);
+        }
+    }
+
+    /**
+     * A RESET_STREAM_AT frame (type 0x24) of draft-ietf-quic-reliable-stream-reset-11 (section 4): a
+     * RESET_STREAM that still promises delivery of the stream's first {@code reliableSize} bytes.
+     * A receiver may get one only if it advertised the {@code reset_stream_at} transport parameter
+     * (section 3).
+     *
+     * @param streamId the stream ID
+     * @param errorCode the application error code
+     * @param finalSize the stream's final size
+     * @param reliableSize how many bytes from the start of the stream are still delivered, at most
+     *     {@code finalSize}
+     */
+    record ResetStreamAt(long streamId, long errorCode, long finalSize, long reliableSize) implements Frame {
+
+        /**
+         * A RESET_STREAM_AT frame.
+         *
+         * @param streamId the stream ID
+         * @param errorCode the application error code
+         * @param finalSize the stream's final size
+         * @param reliableSize the reliable size, at most {@code finalSize}
+         * @throws IllegalArgumentException if a field is outside the varint range or {@code
+         *     reliableSize} is above {@code finalSize}, which a receiver must treat as a {@code
+         *     FRAME_ENCODING_ERROR} (section 4)
+         */
+        public ResetStreamAt {
+            requireVarInt("streamId", streamId);
+            requireVarInt("errorCode", errorCode);
+            requireVarInt("finalSize", finalSize);
+            requireVarInt("reliableSize", reliableSize);
+            if (reliableSize > finalSize) {
+                throw new IllegalArgumentException("reliableSize " + reliableSize + " above finalSize " + finalSize);
+            }
+        }
+
+        @Override
+        public FrameType type() {
+            return FrameType.RESET_STREAM_AT;
+        }
+
+        @Override
+        public long typeCode() {
+            return 0x24;
+        }
+
+        @Override
+        public int encodedLength() {
+            return 1 + VarInt.size(streamId) + VarInt.size(errorCode) + VarInt.size(finalSize)
+                    + VarInt.size(reliableSize);
+        }
+
+        @Override
+        public void encode(ByteBuffer out) {
+            ensure(out, encodedLength());
+            out.put((byte) 0x24);
+            VarInt.write(out, streamId);
+            VarInt.write(out, errorCode);
+            VarInt.write(out, finalSize);
+            VarInt.write(out, reliableSize);
         }
     }
 

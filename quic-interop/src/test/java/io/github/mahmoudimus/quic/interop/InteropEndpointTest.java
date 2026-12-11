@@ -10,15 +10,23 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyStore;
 import java.security.interfaces.ECPrivateKey;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.HexFormat;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.CopyOnWriteArrayList;
 import io.github.mahmoudimus.quic.CipherSuite;
+import io.github.mahmoudimus.quic.ConnectionId;
 import io.github.mahmoudimus.quic.QuicConnection;
+import io.github.mahmoudimus.quic.connection.ClientConfig;
+import io.github.mahmoudimus.quic.connection.ConnectionEvent;
+import io.github.mahmoudimus.quic.connection.TransportConfig;
+import io.github.mahmoudimus.quic.params.PreferredAddress;
+import io.github.mahmoudimus.quic.tls.TlsConfig;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -207,6 +215,290 @@ class InteropEndpointTest {
             assertEquals(1, InteropEndpoint.execute(env));
             assertFalse(Files.exists(Path.of(env.get("DOWNLOADS")).resolve("file")));
         }
+    }
+
+    @Test
+    void bothRolesSupportConnectionMigration() {
+        // The server validates the path from its preferred address (RFC 9000 section 9.6.2).
+        assertTrue(InteropEndpoint.supports("server", "connectionmigration"));
+        assertTrue(InteropEndpoint.supports("client", "connectionmigration"));
+        assertFalse(InteropEndpoint.supports("server", "v2"));
+        assertFalse(InteropEndpoint.supports("server", "keyupdate"));
+    }
+
+    @Test
+    void preferredAddressIsTheServersOwnHostOnAnotherPort() throws Exception {
+        InetAddress v4 = InetAddress.getByName("193.167.100.100");
+        InetAddress v6 = InetAddress.getByName("fd00:cafe:cafe:100::100");
+        InetAddress loopback = InetAddress.getByName("127.0.0.1");
+        InetAddress linkLocal = InetAddress.getByName("fe80::1");
+        List<InetAddress> interfaces = List.of(loopback, InetAddress.getByName("::1"), linkLocal, v6, v4,
+                InetAddress.getByName("193.167.100.101"));
+        // The runner's server binds the wildcard: it prefers its first usable interface address of each family.
+        assertArrayEquals(new InetSocketAddress[] {new InetSocketAddress(v4, 0), new InetSocketAddress(v6, 0)},
+                InteropEndpoint.preferredAddresses(InetAddress.getByName("::"), interfaces));
+        assertArrayEquals(new InetSocketAddress[] {new InetSocketAddress(v4, 0), null},
+                InteropEndpoint.preferredAddresses(InetAddress.getByName("0.0.0.0"), List.of(loopback, v4)));
+        // A server bound to one address prefers that address, whatever its interfaces hold.
+        assertArrayEquals(new InetSocketAddress[] {new InetSocketAddress(loopback, 0), null},
+                InteropEndpoint.preferredAddresses(loopback, interfaces));
+        assertArrayEquals(new InetSocketAddress[] {null, new InetSocketAddress(v6, 0)},
+                InteropEndpoint.preferredAddresses(v6, List.of()));
+        // Loopback, link-local, wildcard and multicast addresses are no use to a client elsewhere.
+        IOException none = assertThrows(IOException.class, () -> InteropEndpoint.preferredAddresses(
+                InetAddress.getByName("::"), List.of(loopback, linkLocal, InetAddress.getByName("0.0.0.0"),
+                        InetAddress.getByName("ff02::1"))));
+        assertTrue(none.getMessage().contains("preferred address"), none.getMessage());
+    }
+
+    /**
+     * Both roles of the runner's connectionmigration case through the adapter: the client follows
+     * the preferred address the server advertises, and the transfer completes there. The runner
+     * starts its client with {@code transfer} for this case, so both client testcases follow it.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"connectionmigration", "transfer"})
+    @Timeout(60)
+    void connectionMigrationClientMovesToTheServersPreferredAddress(String clientTestcase) throws Exception {
+        Path www = Files.createDirectory(temporary.resolve("www"));
+        byte[] file = data(44, 2_000_123);
+        Files.write(www.resolve("file"), file);
+        Map<String, String> serverEnv = environment("connectionmigration", www);
+        Path serverQlog = temporary.resolve("server-qlog");
+        serverEnv.put("QLOGDIR", serverQlog.toString());
+        try (var server = InteropEndpoint.startServer(InteropEndpoint.Options.from(serverEnv), new InetSocketAddress(InetAddress.getLoopbackAddress(), 0))) {
+            var served = new CopyOnWriteArrayList<QuicConnection>();
+            server.server.observe(new QuicConnection.Observer() {
+                @Override public void handshakeCompleted(QuicConnection connection, java.time.Duration elapsed) {
+                    served.add(connection);
+                }
+            });
+            accept(server);
+            int port = server.server.localAddress().getPort();
+            Map<String, String> clientEnv = environment(clientTestcase, www);
+            clientEnv.put("REQUESTS", "https://localhost:" + port + "/file");
+            assertEquals(0, InteropEndpoint.execute(clientEnv));
+            assertArrayEquals(file, Files.readAllBytes(Path.of(clientEnv.get("DOWNLOADS")).resolve("file")));
+            assertEquals(1, served.size());
+            int preferred = served.getFirst().localAddress().getPort();
+            assertNotEquals(port, preferred, "the server answers from its preferred address");
+            // PATH_CHALLENGE and PATH_RESPONSE are encrypted: the client's qlog records the probe of
+            // the preferred path and the switch, which only a matching PATH_RESPONSE causes.
+            Path clientQlog = Path.of(clientEnv.get("QLOGDIR"));
+            String to = "127.0.0.1:" + preferred + "\"";
+            assertTrue(qlog(clientQlog, "client", "connectivity:path_probe").stream().anyMatch(e -> e.contains(to)),
+                    "probe of the preferred path");
+            assertTrue(qlog(clientQlog, "client", "connectivity:path_updated").stream()
+                    .anyMatch(e -> e.contains(to) && e.contains("\"validated\":true")), "switch to the validated path");
+            assertTrue(qlog(serverQlog, "server", "connectivity:path_updated").stream()
+                    .anyMatch(e -> e.contains("\"local\":\"/127.0.0.1:" + preferred + "\"")), "server moved");
+        }
+    }
+
+    /**
+     * The adapter server's preferred address as the wire shows it: every client datagram to the
+     * preferred address follows handshake confirmation and carries the connection ID the server
+     * issued in preferred_address, which the handshake path never used.
+     */
+    @Test
+    @Timeout(60)
+    void preferredAddressDatagramsCarryTheAdvertisedConnectionId() throws Exception {
+        byte[] file = data(45, 2_000_123);
+        byte[] second = data(46, 300_123);
+        try (var fixture = new MigrationFixture("connectionmigration", file, second);
+                var client = fixture.client()) {
+            assertArrayEquals(file, client.get("/file", java.time.Duration.ofSeconds(30)));
+            client.drive(() -> client.sawEvent(ConnectionEvent.PathUpdated.class), java.time.Duration.ofSeconds(10));
+            PreferredAddress advertised = client.connection.peerParams().preferredAddress();
+            assertNotNull(advertised);
+            InetSocketAddress preferred = advertised.ipv4();
+            assertEquals(fixture.primary.getAddress(), preferred.getAddress());
+            assertNotEquals(fixture.primary.getPort(), preferred.getPort());
+            assertNull(advertised.ipv6(), "a server bound to one IPv4 address prefers only that");
+            assertEquals(preferred, client.connection.remoteAddress());
+            ConnectionId cid = advertised.connectionId();
+            List<CapturingClient.Sent> toPreferred = client.sent.stream().filter(s -> s.to().equals(preferred)).toList();
+            assertFalse(toPreferred.isEmpty());
+            for (CapturingClient.Sent s : toPreferred) {
+                assertTrue(s.afterConfirmation(), "no datagram to the preferred address before confirmation");
+                assertTrue(s.shortHeader());
+                assertEquals(cid, s.dcid(cid.length()));
+            }
+            CapturingClient.Sent handshakePath = client.sent.stream()
+                    .filter(s -> s.to().equals(fixture.primary) && s.shortHeader()).findFirst().orElseThrow();
+            assertNotEquals(cid, handshakePath.dcid(cid.length()), "a new connection ID on the new path");
+            // After the move every datagram goes to the preferred address with its connection ID.
+            int before = client.sent.size();
+            assertArrayEquals(second, client.get("/second", java.time.Duration.ofSeconds(30)));
+            List<CapturingClient.Sent> later = client.sent.subList(before, client.sent.size());
+            assertFalse(later.isEmpty());
+            for (CapturingClient.Sent s : later) {
+                assertEquals(preferred, s.to());
+                assertEquals(cid, s.dcid(cid.length()));
+            }
+            assertEquals(preferred.getPort(), fixture.served().localAddress().getPort());
+            String to = "127.0.0.1:" + preferred.getPort() + "\"";
+            assertTrue(qlog(fixture.clientQlog, "client", "connectivity:path_probe").stream().anyMatch(e -> e.contains(to)));
+            assertTrue(qlog(fixture.clientQlog, "client", "connectivity:path_updated").stream()
+                    .anyMatch(e -> e.contains(to) && e.contains("\"validated\":true")));
+        }
+    }
+
+    /**
+     * RFC 9000 section 9.6.2 has the server validate the path from its preferred address before it
+     * sends non-probing packets from there, and the upstream runner fails a server whose first
+     * packet on a new path has no PATH_CHALLENGE: the adapter's server challenges that path, so
+     * this client receives a PATH_CHALLENGE once it moves.
+     */
+    @Test
+    @Timeout(60)
+    void serverChallengesItsPreferredPath() throws Exception {
+        byte[] file = data(54, 300_123);
+        try (var fixture = new MigrationFixture("connectionmigration", file, file); var client = fixture.client()) {
+            assertArrayEquals(file, client.get("/file", java.time.Duration.ofSeconds(30)));
+            client.drive(() -> client.sawEvent(ConnectionEvent.PathUpdated.class), java.time.Duration.ofSeconds(10));
+            assertArrayEquals(file, client.get("/second", java.time.Duration.ofSeconds(30)));
+            assertTrue(client.connection.pathChallengesReceived() >= 1, "the server never challenged its preferred path");
+        }
+    }
+
+    /** The ordinary transfer case advertises no preferred address, so its client stays put. */
+    @Test
+    @Timeout(30)
+    void transferServerAdvertisesNoPreferredAddress() throws Exception {
+        byte[] file = data(47, 100_123);
+        try (var fixture = new MigrationFixture("transfer", file, file); var client = fixture.client()) {
+            assertArrayEquals(file, client.get("/file", java.time.Duration.ofSeconds(30)));
+            assertNull(client.connection.peerParams().preferredAddress());
+            assertTrue(client.sent.stream().allMatch(s -> s.to().equals(fixture.primary)));
+            assertTrue(qlog(fixture.clientQlog, "client", "connectivity:path_probe").isEmpty());
+        }
+    }
+
+    /** RFC 9000 section 9.6: a client that cannot validate the preferred path keeps the original one. */
+    @Test
+    @Timeout(60)
+    void unreachablePreferredAddressLeavesTheClientOnTheOriginalPath() throws Exception {
+        byte[] file = data(48, 2_000_123);
+        byte[] second = data(49, 300_123);
+        try (var fixture = new MigrationFixture("connectionmigration", file, second);
+                var client = fixture.client()) {
+            client.dropTo(address -> !address.equals(fixture.primary));
+            assertArrayEquals(file, client.get("/file", java.time.Duration.ofSeconds(30)));
+            client.drive(() -> client.sawEvent(ConnectionEvent.PathProbeFailed.class), java.time.Duration.ofSeconds(20));
+            InetSocketAddress preferred = client.connection.peerParams().preferredAddress().ipv4();
+            assertTrue(client.sent.stream().anyMatch(s -> s.to().equals(preferred) && s.dropped()), "it probed");
+            assertFalse(client.sawEvent(ConnectionEvent.PathUpdated.class));
+            assertEquals(fixture.primary, client.connection.remoteAddress());
+            int before = client.sent.size();
+            assertArrayEquals(second, client.get("/second", java.time.Duration.ofSeconds(30)));
+            assertTrue(client.sent.subList(before, client.sent.size()).stream().allMatch(s -> s.to().equals(fixture.primary)));
+            assertEquals(fixture.primary.getPort(), fixture.served().localAddress().getPort());
+            assertFalse(qlog(fixture.clientQlog, "client", "connectivity:path_probe_failed").isEmpty());
+        }
+    }
+
+    /**
+     * The server's PATH_RESPONSE arrives after the client gave up on the preferred path: the client
+     * ignores it and the connection carries on where it was.
+     */
+    @Test
+    @Timeout(60)
+    void validationAfterTheProbeDeadlineIsIgnored() throws Exception {
+        byte[] file = data(50, 2_000_123);
+        byte[] second = data(51, 300_123);
+        try (var fixture = new MigrationFixture("connectionmigration", file, second);
+                var client = fixture.client()) {
+            client.holdFrom(address -> !address.equals(fixture.primary),
+                    () -> client.sawEvent(ConnectionEvent.PathProbeFailed.class));
+            assertArrayEquals(file, client.get("/file", java.time.Duration.ofSeconds(30)));
+            client.drive(() -> client.sawEvent(ConnectionEvent.PathProbeFailed.class) && !client.holding(),
+                    java.time.Duration.ofSeconds(20));
+            assertTrue(client.heldCount() >= 1, "the server answered, late");
+            int before = client.sent.size();
+            assertArrayEquals(second, client.get("/second", java.time.Duration.ofSeconds(30)));
+            assertFalse(client.sawEvent(ConnectionEvent.PathUpdated.class));
+            assertEquals(fixture.primary, client.connection.remoteAddress());
+            assertTrue(client.sent.subList(before, client.sent.size()).stream().allMatch(s -> s.to().equals(fixture.primary)));
+        }
+    }
+
+    /**
+     * The server's PATH_RESPONSE arrives late but before the probe's deadline: the transfer runs on
+     * the original path meanwhile, then moves to the preferred one and completes there.
+     */
+    @Test
+    @Timeout(60)
+    void lateValidationBeforeTheDeadlineStillMoves() throws Exception {
+        byte[] file = data(52, 2_000_123);
+        byte[] second = data(53, 300_123);
+        try (var fixture = new MigrationFixture("connectionmigration", file, second);
+                var client = fixture.client()) {
+            int late = 8;
+            client.holdFrom(address -> !address.equals(fixture.primary), () -> client.deliveredSinceHold() >= late);
+            assertArrayEquals(file, client.get("/file", java.time.Duration.ofSeconds(30)));
+            client.drive(() -> client.sawEvent(ConnectionEvent.PathUpdated.class), java.time.Duration.ofSeconds(10));
+            assertTrue(client.heldCount() >= 1);
+            assertTrue(client.deliveredSinceHold() >= late, "the original path kept working meanwhile");
+            assertFalse(client.sawEvent(ConnectionEvent.PathProbeFailed.class));
+            InetSocketAddress preferred = client.connection.peerParams().preferredAddress().ipv4();
+            assertEquals(preferred, client.connection.remoteAddress());
+            assertArrayEquals(second, client.get("/second", java.time.Duration.ofSeconds(30)));
+            assertEquals(preferred.getPort(), fixture.served().localAddress().getPort());
+        }
+    }
+
+    /** An adapter server for one testcase with two files, and capturing clients that trust it. */
+    private final class MigrationFixture implements AutoCloseable {
+        final InteropEndpoint.EndpointServer server;
+        final InetSocketAddress primary;
+        final Path clientQlog = temporary.resolve("capture-qlog");
+        private final CopyOnWriteArrayList<QuicConnection> served = new CopyOnWriteArrayList<>();
+
+        MigrationFixture(String testcase, byte[] file, byte[] second) throws Exception {
+            Path www = Files.createDirectory(temporary.resolve("www"));
+            Files.write(www.resolve("file"), file);
+            Files.write(www.resolve("second"), second);
+            Map<String, String> env = environment(testcase, www);
+            env.put("QLOGDIR", temporary.resolve("server-qlog").toString());
+            server = InteropEndpoint.startServer(InteropEndpoint.Options.from(env),
+                    new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+            server.server.observe(new QuicConnection.Observer() {
+                @Override public void handshakeCompleted(QuicConnection connection, java.time.Duration elapsed) {
+                    served.add(connection);
+                }
+            });
+            accept(server);
+            primary = server.server.localAddress();
+        }
+
+        CapturingClient client() throws Exception {
+            TlsConfig tls = TlsConfig.builder().alpnProtocols("hq-interop").serverName("localhost")
+                    .trustManager(EndpointCertificates.trust(certificates.resolve("ca.pem"))).build();
+            ClientConfig config = ClientConfig.builder(tls).preferredAddress(true)
+                    .transport(TransportConfig.builder().qlog(new JsonQlogSink(clientQlog, "client")).build()).build();
+            return new CapturingClient(primary, config);
+        }
+
+        QuicConnection served() {
+            assertEquals(1, served.size());
+            return served.getFirst();
+        }
+
+        @Override public void close() { server.close(); }
+    }
+
+    /** The qlog records of events named {@code name} in a role's files under {@code directory}. */
+    private static List<String> qlog(Path directory, String role, String name) throws IOException {
+        List<String> events = new ArrayList<>();
+        try (var files = Files.list(directory)) {
+            for (Path file : files.filter(f -> f.getFileName().toString().startsWith(role + "-")).toList()) {
+                for (String record : Files.readString(file).split("\u001e")) {
+                    if (record.contains("\"name\":\"" + name + "\"")) events.add(record.strip());
+                }
+            }
+        }
+        return events;
     }
 
     private Map<String, String> environment(String testcase, Path www) {
