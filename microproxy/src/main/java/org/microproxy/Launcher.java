@@ -99,8 +99,8 @@ public final class Launcher {
               --path-with-escaped-slashes <action>  for paths with %2F or %5C: keep (default),
                                            reject (400), redirect (307 to the unescaped path) or
                                            unescape (and forward)
-              --tunnel-port <port>         with --mode relay, agents connect on this port instead of
-                                           the listener (0 = any free port)
+              --tunnel-port <port>         with --mode relay (required in this version), the port
+                                           agents connect on (0 = any free port)
               --tunnel-path <path>         with --mode relay, the path agents upgrade at (default
                                            /.well-known/microproxy-tunnel)
               --tunnel-tokens <file>       with --mode relay, the agents' backend=token entries

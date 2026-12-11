@@ -44,7 +44,7 @@ replay](../guides/addons.md)), and so are `--mitm` and its CA options.
 | `normalize_path` | remove dot segments from request paths (RFC 3986; `/a/../b` is `/b`) before the health check, routing, authentication, filters and scripts see them (see [Path normalization](../guides/reverse-proxy.md#path-normalization)) | `false` |
 | `merge_slashes` | merge runs of slashes in request paths (`//a//b` is `/a/b`) | `false` |
 | `path_with_escaped_slashes_action` | for request paths holding `%2F` or `%5C`: `keep`, `reject` (`400`), `redirect` (`307` to the unescaped path) or `unescape` (and forward); Envoy's names (`keep_unchanged`, `reject_request`, `unescape_and_redirect`, `unescape_and_forward`) work too | `keep` |
-| `tunnel_port` | with `mode=relay`, the port agents connect on instead of the listener (`0` = any free port) | the listener |
+| `tunnel_port` | with `mode=relay` (required in this version: agents cannot yet connect on the listener), the port agents connect on (`0` = any free port) | none: a relay does not start without it |
 | `tunnel_path` | with `mode=relay`, the path agents upgrade at | `/.well-known/microproxy-tunnel` |
 | `tunnel_tokens` | with `mode=relay` (required), a file of the agents' `backend=token` entries | none |
 | `tunnel_default_backend` | with `mode=relay`, the backend of user requests that routing gives none | none: `502` |
