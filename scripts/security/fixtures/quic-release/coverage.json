@@ -1,0 +1,48 @@
+{
+  "schema": "microproxy.quic-coverage/1",
+  "description": "Release gate fixture ledger for the throwaway repository built from repo.json.",
+  "rows": [
+    {
+      "id": "fixture.reset.reset-stream-at",
+      "standard": "draft-ietf-quic-reliable-stream-reset-11",
+      "standard_section": "3",
+      "role": "both",
+      "requirement_level": "promised-optional",
+      "implementation": [],
+      "tests": [],
+      "status": "unsupported",
+      "issue": 116,
+      "notes": "A promised optional gap owned by an issue."
+    },
+    {
+      "id": "fixture.rfc9000.handshake",
+      "standard": "RFC9000",
+      "standard_section": "7",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/fixture/quic/Endpoint.java#handshake"
+      ],
+      "tests": [
+        "quic/src/test/java/fixture/quic/EndpointTest.java#handshakeSucceeds"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Supported: no issue."
+    },
+    {
+      "id": "fixture.rfc9368.version-following",
+      "standard": "RFC9368",
+      "standard_section": "4",
+      "role": "client",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/fixture/quic/Endpoint.java#followVersion"
+      ],
+      "tests": [],
+      "status": "partial",
+      "issue": 117,
+      "notes": "A mandatory gap owned by an issue; the v2 runner case exits 127 until it closes."
+    }
+  ]
+}

@@ -205,6 +205,9 @@ jobs:
         run: python -I -B -m unittest discover -s scripts/security -p 'test_quic_coverage.py' -v
       - name: Check the coverage ledger
         run: python -I -B scripts/security/check_quic_coverage.py
+      # The QUIC release gate's tests only: no release manifest is checked here (there is none yet).
+      - name: Test the release gate
+        run: python -I -B -m unittest discover -s scripts/security -p 'test_quic_release.py' -v
 
   docs:
     # The documentation site: MkDocs with the mkdocs-terminal theme (pinned in docs/requirements.txt) in strict mode, so a
