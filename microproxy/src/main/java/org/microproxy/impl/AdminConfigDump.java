@@ -44,7 +44,8 @@ final class AdminConfigDump {
         Map<String, Object> boot = new LinkedHashMap<>();
         boot.put("name", b.name);
         boot.put("address", AdminServer.hostPort(server.getListenAddress()));
-        boot.put("mode", b.reverseProxy != null ? "reverse" : b.socksServer ? "socks5" : b.transparent ? "transparent" : "regular");
+        boot.put("mode", b.relay != null ? "relay" : b.agent != null ? "agent"
+                : b.reverseProxy != null ? "reverse" : b.socksServer ? "socks5" : b.transparent ? "transparent" : "regular");
         boot.put("reverse_proxy", b.reverseProxy == null ? null : b.reverseProxy.toString());
         boot.put("keep_host_header", b.keepHostHeader);
         boot.put("transparent", b.transparent);
@@ -253,7 +254,8 @@ final class AdminConfigDump {
      * A command line as an object, Envoy's way: each {@code --option} with its value, its values
      * (a list) or {@code true} for a flag, repeated options as lists; values of options named for
      * secrets (passwords, tokens, credentials) redacted, as are the values of {@code --script-var}
-     * ({@code NAME=[redacted]}) and the user information of URLs.
+     * ({@code NAME=[redacted]}) and the user information of URLs. A secret option always takes the
+     * argument after it as its value, even one that starts with {@code --}.
      */
     static Map<String, Object> commandLine(List<String> args) {
         Map<String, List<Object>> occurrences = new LinkedHashMap<>();
@@ -266,6 +268,8 @@ final class AdminConfigDump {
                 continue;
             }
             List<String> values = new ArrayList<>();
+            // A secret option's value is redacted whatever it looks like: a token may begin with "--".
+            if (SECRET_OPTION.matcher(option).matches() && i < args.size()) values.add(redactValue(option, args.get(i++)));
             while (i < args.size() && !args.get(i).startsWith("--")) values.add(redactValue(option, args.get(i++)));
             Object value = values.isEmpty() ? Boolean.TRUE : values.size() == 1 ? values.getFirst() : values;
             occurrences.computeIfAbsent(option, k -> new ArrayList<>()).add(value);
