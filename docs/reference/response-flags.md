@@ -26,6 +26,8 @@ as it did; trackers, filters, scripts (`ctx.failure`, `ctx.response_flags`,
 | the client left before the response was complete | `DC` | `downstream_remote_disconnect` |
 | the client reset its HTTP/2 or HTTP/3 stream | `DR` | `downstream_remote_reset` |
 | a `ConcurrencyLimiter` refused it | `RL` | `concurrency_limited` |
+| a [`FaultInjection`](../guides/fault-injection.md) filter delayed it (`--fault-delay`) | `DI` | as the rest of the exchange (`via_upstream`, ...) |
+| a `FaultInjection` filter answered it itself (`--fault-abort`), or a script that called `ctx.add_response_flag("FI")` | `FI` | `fault_filter_abort` (a script's answer: `filter`) |
 | every chained proxy (with backoff between them) failed | `URX`, with the last one's flag | as the last failure |
 | an exchange, tunnel or CONNECT-UDP flow sat idle for the idle timeout | `SI` | `stream_idle_timeout` |
 | the proxy authenticator refused the client (`407`) | `UAEX` | `auth_rejected` |

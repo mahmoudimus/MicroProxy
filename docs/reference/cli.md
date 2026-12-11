@@ -78,7 +78,7 @@ See [Transparent mode](../guides/transparent-mode.md), [Reverse proxy](../guides
 
 ## Upstreams and routing
 
-See [Chained proxies](../guides/chained-proxies.md), [DNSSEC](../guides/dnssec.md), [Forward proxy](../guides/forward-proxy.md), [Concurrency limiting](../guides/concurrency-limiting.md).
+See [Chained proxies](../guides/chained-proxies.md), [DNSSEC](../guides/dnssec.md), [Forward proxy](../guides/forward-proxy.md), [Concurrency limiting](../guides/concurrency-limiting.md), [Fault injection](../guides/fault-injection.md).
 
 | Flag | Meaning | Property |
 |---|---|---|
@@ -100,6 +100,9 @@ See [Chained proxies](../guides/chained-proxies.md), [DNSSEC](../guides/dnssec.m
 | `--send-proxy-protocol` | send a PROXY protocol v1 header upstream | `send_proxy_protocol` |
 | `--throttle <read> <write>` | global server bandwidth limits in bytes/s | `throttle_read_bytes_per_second`, `throttle_write_bytes_per_second` |
 | `--max-concurrent-per-client <n>` | exchanges each client IP may run at once; more get 429 (CONNECT tunnels count while open) | `max_concurrent_per_client` |
+| `--fault-delay <percent>:<millis>` | delay that percentage of requests by that many milliseconds before forwarding them, with the `DI` flag (see [Fault injection](../guides/fault-injection.md)) | `fault_delay` |
+| `--fault-abort <percent>:<status>` | answer that percentage of requests with that status (200 to 599) instead of forwarding them, with the `FI` flag | `fault_abort` |
+| `--fault-header-control` | let the `x-envoy-fault-*` request headers choose a request's faults (off by default: any client could then delay or fail its requests) | `fault_header_control` |
 | `--strip-tracing-headers` | remove traceparent, tracestate, baggage, B3 and other tracing headers from requests sent upstream | `strip_tracing_headers` |
 | `--strip-request-headers <list>` | also remove these comma-separated request headers | `strip_request_headers` |
 

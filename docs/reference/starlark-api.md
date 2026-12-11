@@ -64,6 +64,12 @@ All are optional.
   `steps` and `alloc_bytes`; see [Budgets and measurements](#script-budgets)), and `vars`, a dict that lives for
   one request so `on_request` can pass values to `on_response`. For a WebSocket it lives as long
   as the connection.
+- `ctx.add_response_flag(flag)`: adds an Envoy [response flag](response-flags.md#response-flags-and-details)
+  to the exchange, by short code, long name or constant name in any case (`"FI"`,
+  `"FaultInjected"`), for the access log's `%RESPONSE_FLAGS%`, `downstream_rq_response_flag.<flag>`
+  and `ctx.response_flags`. An unknown name, or a call from `upstream` (which has no exchange),
+  fails the hook. A script that injects its own faults marks them `FI` (see
+  [Fault injection](../guides/fault-injection.md#from-a-starlark-script)).
 - `hello` (and `ctx.client_hello`): `sni` (`None` without one), `alpn` (the offered protocols, in
   the client's order), `versions` (`"TLSv1.3"`, `"TLSv1.2"`, ...) and `cipher_suites` (numbers).
   Its type is `ClientHello`.

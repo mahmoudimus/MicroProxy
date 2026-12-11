@@ -35,9 +35,9 @@ public enum ResponseFlag {
     UPSTREAM_OVERFLOW("UO", "UpstreamOverflow"),
     /** {@code NR}: there was nowhere to send the request. */
     NO_ROUTE_FOUND("NR", "NoRouteFound"),
-    /** {@code DI}: the request was delayed on purpose. Not set by the proxy. */
+    /** {@code DI}: the request was delayed on purpose, by {@link org.microproxy.extras.FaultInjection}. */
     DELAY_INJECTED("DI", "DelayInjected"),
-    /** {@code FI}: a fault was injected. Not set by the proxy. */
+    /** {@code FI}: a fault was injected: {@link org.microproxy.extras.FaultInjection} answered the request. */
     FAULT_INJECTED("FI", "FaultInjected"),
     /** {@code RL}: the request was refused by a rate or concurrency limit. */
     RATE_LIMITED("RL", "RateLimited"),

@@ -81,6 +81,7 @@ nav:
       - Browser fingerprints: guides/browser-fingerprints.md
       - Proxy authentication: guides/authentication.md
       - Concurrency limiting: guides/concurrency-limiting.md
+      - Fault injection: guides/fault-injection.md
       - Chained proxies: guides/chained-proxies.md
       - Transparent mode: guides/transparent-mode.md
       - Reverse proxy: guides/reverse-proxy.md
