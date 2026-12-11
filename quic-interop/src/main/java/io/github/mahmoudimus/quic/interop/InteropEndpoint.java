@@ -47,7 +47,11 @@ import java.util.concurrent.atomic.AtomicReference;
 /** Optional QUIC Interop Runner application. It does not participate in proxy routing. */
 public final class InteropEndpoint {
     private static final Set<String> BOTH = Set.of("handshake", "transfer", "retry", "chacha20",
-            "multiconnect", "resumption", "zerortt", "http3", "rebind-port", "rebind-addr", "connectionmigration");
+            "multiconnect", "resumption", "zerortt", "http3", "rebind-port", "rebind-addr");
+    // The runner sends the server connectionmigration and the client transfer. The server's case
+    // stays unsupported until the library validates its preferred-address path (RFC 9000 section
+    // 9.6.3): the runner fails a server whose first packet on the new path has no PATH_CHALLENGE.
+    private static final Set<String> CLIENT_ONLY = Set.of("keyupdate", "connectionmigration");
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(25);
     private static final Duration CLIENT_TIMEOUT = Duration.ofMinutes(5);
 
@@ -59,7 +63,7 @@ public final class InteropEndpoint {
 
     static boolean supports(String role, String testcase) {
         return (role.equals("client") || role.equals("server"))
-                && (BOTH.contains(testcase) || role.equals("client") && testcase.equals("keyupdate"));
+                && (BOTH.contains(testcase) || role.equals("client") && CLIENT_ONLY.contains(testcase));
     }
 
     static int execute(Map<String, String> environment) {
