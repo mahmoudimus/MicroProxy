@@ -234,6 +234,50 @@ class ScriptedFailureTest {
         assertEquals("no such backend", view.getValue("message"));
     }
 
+    /** One failure of each kind, its record components given sample values. */
+    private static List<ProxyFailure> oneOfEachKind() throws ReflectiveOperationException {
+        List<ProxyFailure> failures = new ArrayList<>();
+        for (Class<?> kind : ProxyFailure.class.getPermittedSubclasses()) {
+            java.lang.reflect.RecordComponent[] components = kind.getRecordComponents();
+            Class<?>[] types = new Class<?>[components.length];
+            Object[] values = new Object[components.length];
+            for (int i = 0; i < components.length; i++) {
+                types[i] = components[i].getType();
+                values[i] = types[i] == int.class ? (Object) 1 : types[i] == String.class ? "notebooks"
+                        : types[i].getConstructor(String.class).newInstance("cause");
+            }
+            failures.add((ProxyFailure) kind.getDeclaredConstructor(types).newInstance(values));
+        }
+        return failures;
+    }
+
+    /** {@code ScriptFailure}'s class Javadoc, read from its source. */
+    private static String classJavadoc() throws IOException {
+        String file = "src/main/java/org/microproxy/starlark/ScriptFailure.java";
+        java.nio.file.Path source = java.nio.file.Path.of(file);
+        if (!java.nio.file.Files.exists(source)) source = java.nio.file.Path.of("microproxy-starlark", file);
+        String text = java.nio.file.Files.readString(source);
+        return text.substring(text.indexOf("/**"), text.indexOf("@StarlarkBuiltin"));
+    }
+
+    @Test
+    void theClassJavadocListsEveryKindAndEachWhoseHostIsABackend() throws Exception {
+        String javadoc = classJavadoc().replaceAll("\\s*\\n\\s*\\*\\s*", " ");
+        String kinds = javadoc.substring(javadoc.indexOf("{@code kind}"), javadoc.indexOf("{@code status}"));
+        String host = javadoc.substring(javadoc.indexOf("{@code host}"), javadoc.indexOf("{@code message}"));
+        String backendClause = host.substring(host.indexOf("the backend's name for"), host.indexOf(", or {@code None}"));
+        List<ProxyFailure> failures = oneOfEachKind();
+        assertTrue(failures.size() >= 11, String.valueOf(failures));
+        for (ProxyFailure failure : failures) {
+            String kind = ScriptFailure.kind(failure);
+            assertTrue(kinds.contains("{@code \"" + kind + "\"}"), "the kinds list lacks " + kind + ": " + kinds);
+            boolean backend = "notebooks".equals(new ScriptFailure(failure).getValue("host"))
+                    && failure.getClass().getRecordComponents()[0].getName().equals("backend");
+            assertEquals(backend, backendClause.contains("{@code " + kind + "}"),
+                    kind + (backend ? " has a backend for its host: " : " has no backend for its host: ") + backendClause);
+        }
+    }
+
     @Test
     void noTunnelAgentNamesTheBackend() {
         ProxyFailure failure = new ProxyFailure.NoTunnelAgent("notebooks");

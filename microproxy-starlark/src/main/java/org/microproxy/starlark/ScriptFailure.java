@@ -20,11 +20,12 @@ import org.microproxy.thirdparty.starlark.syntax.TypeConstructor;
  *   <li>{@code kind}: the failure in snake case ({@code "unresolved_host"}, {@code
  *       "connect_failed"}, {@code "tls_failed"}, {@code "server_timeout"}, {@code
  *       "bad_server_response"}, {@code "no_route"}, {@code "no_connection_available"}, {@code
- *       "no_tunnel_agent"}, {@code "no_healthy_upstream"}, {@code "bad_request"}, {@code
- *       "request_too_large"});
+ *       "no_tunnel_agent"}, {@code "no_healthy_upstream"}, {@code "unknown_backend"}, {@code
+ *       "bad_request"}, {@code "request_too_large"});
  *   <li>{@code status}: the status of the proxy's default answer;
  *   <li>{@code host}: the server's name (without the port), the backend's name for {@code
- *       no_tunnel_agent}, or {@code None} when the failure concerns no server;
+ *       no_tunnel_agent} and {@code unknown_backend}, or {@code None} when the failure concerns no
+ *       server;
  *   <li>{@code message}: the cause's message or the reason, never a stack trace.
  * </ul>
  */

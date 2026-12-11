@@ -20,6 +20,7 @@ import javax.net.ssl.SSLContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.microproxy.RelayOptions.Route;
+import org.microproxy.cache.HttpCache;
 import org.microproxy.http.HttpObject;
 import org.microproxy.http.HttpRequest;
 import org.microproxy.http.HttpResponse;
@@ -57,8 +58,14 @@ class ReverseTunnelRoutingTest {
     private record Origin(String name, HttpServer server, List<String> seen) {}
 
     private Origin origin(String name) {
+        return origin(name, null);
+    }
+
+    /** {@link #origin(String)}, its answers with {@code cacheControl} when not null. */
+    private Origin origin(String name, String cacheControl) {
         List<String> seen = new CopyOnWriteArrayList<>();
         HttpServer server = TestSupport.origin(exchange -> {
+            if (cacheControl != null) exchange.getResponseHeaders().set("Cache-Control", cacheControl);
             String uri = exchange.getRequestURI().getRawPath()
                     + (exchange.getRequestURI().getRawQuery() == null ? "" : "?" + exchange.getRequestURI().getRawQuery());
             seen.add(uri + " backend-header=" + exchange.getRequestHeaders().get("MicroProxy-Backend"));
@@ -69,11 +76,16 @@ class ReverseTunnelRoutingTest {
     }
 
     private HttpProxyServer relay(RelayOptions.Builder options, HttpFiltersSource filters) {
+        return relay(options, filters, null);
+    }
+
+    private HttpProxyServer relay(RelayOptions.Builder options, HttpFiltersSource filters, HttpCache cache) {
         SslContextSource tls = () -> TUNNEL_TLS;
         HttpProxyServerBootstrap b = MicroProxy.bootstrap().withPort(0)
                 .withRelay(options.authenticator(TOKENS).tunnelPort(0).tls(tls).build())
                 .plusActivityTracker(flows);
         if (filters != null) b.withFiltersSource(filters);
+        if (cache != null) b.withHttpCache(cache);
         HttpProxyServer relay = b.start();
         closing.add(relay::abort);
         return relay;
@@ -238,5 +250,33 @@ class ReverseTunnelRoutingTest {
         Response none = get(s.relay(), "/n", "elsewhere.test");
         assertEquals(502, none.status(), "no route and no default backend");
         assertEquals(Set.of(ResponseFlag.NO_ROUTE_FOUND), record("/n").responseFlags());
+    }
+
+    @Test
+    void aCacheKeepsEachHostsBackendApart() throws Exception {
+        // Host and path routes route by the Host and path the cache keys its entries on, so a
+        // cached response only ever answers requests for the backend that sent it. (A header
+        // route picks by what the key lacks: such a relay takes no cache, TunnelBootstrapTest.)
+        Origin nb = origin("nb", "max-age=600");
+        Origin grafana = origin("grafana", "max-age=600");
+        HttpCache cache = HttpCache.builder().build();
+        HttpProxyServer relay = relay(RelayOptions.builder().route(Route.hostSuffix(".relay.test"))
+                .route(Route.pathPrefix("/grafana/", "grafana", true)).defaultBackend("nb"), null, cache);
+        agent(relay, "nb", "nb-t0ken", nb);
+        agent(relay, "grafana", "grafana-t0ken", grafana);
+        assertEquals("grafana /index.html", get(relay, "/index.html", "grafana.relay.test").body());
+        assertEquals("nb /index.html", get(relay, "/index.html", "nb.relay.test").body());
+        assertEquals("nb /index.html", get(relay, "/index.html", "relay.test").body(), "the default backend");
+        assertEquals("grafana /index.html", get(relay, "/grafana/index.html", "relay.test").body());
+        // Again, each from the cache, and each its own backend's.
+        assertEquals("grafana /index.html", get(relay, "/index.html", "grafana.relay.test").body());
+        assertEquals("nb /index.html", get(relay, "/index.html", "nb.relay.test").body());
+        assertEquals("nb /index.html", get(relay, "/index.html", "relay.test").body());
+        assertEquals("grafana /index.html", get(relay, "/grafana/index.html", "relay.test").body());
+        assertEquals(4, cache.stats().hits(), String.valueOf(cache.stats()));
+        assertEquals(List.of("/index.html backend-header=null", "/index.html backend-header=null"), grafana.seen());
+        assertEquals(List.of("/index.html backend-header=null", "/index.html backend-header=null"), nb.seen());
+        // A name the relay does not know is still 404: no entry of another backend answers it.
+        assertEquals(404, get(relay, "/index.html", "nobody.relay.test").status());
     }
 }
