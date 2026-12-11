@@ -17,6 +17,7 @@ behaviour while others keep MicroProxy's, or to change one such behaviour on its
 | `mitmServerHandshake` / `mitm_server_handshake`: when the proxy runs its TLS handshake with the server for an intercepted `CONNECT` ([Server TLS failures](mitm.md#server-tls-failures)); `HttpFilters.proxyToServerMitmHandshake()` overrides it per request | `DEFERRED` (`deferred`): after the `CONNECT` is answered and the ClientHello read, mirroring it; a failure answers the session's first request `502` | `EAGER` (`eager`): before answering, so a failure answers the `CONNECT` `502` |
 | `tlsRetryWithoutSni` / `tls_retry_without_sni`: whether a server that rejects the server name with an `unrecognized_name` alert is tried once more without SNI ([Server TLS failures](mitm.md#server-tls-failures)) | `false` | `true` |
 | HTTP/1 request-head deadline: `requestHeadTimeout` / `request_head_timeout`, measured from its first byte to the end of its headers; zero disables it | 30 seconds: an incomplete head receives `408` and the connection closes | 30 seconds (MicroProxy hardening; LittleProxy has no corresponding setting) |
+| Connection, stream and header limits ([below](#connection-stream-and-header-limits)): `maxRequestsPerConnection`, `maxConnectionDuration`, `drainTimeout`, `requestTimeout`, `streamIdleTimeout`, `maxStreamDuration`, `maxHeadersCount`, `maxRequestHeadersKb`, `headersWithUnderscoresAction` | `max_headers_count` 100 and `drain_timeout` 5 seconds, as in Envoy; every other limit off or unset | the same, but no `max_headers_count` limit: LittleProxy (Netty's `HttpObjectDecoder`) never counted header fields |
 | HTTP/1 only: `allowChunkedLength` / `allow_chunked_length`: whether a request with both `Transfer-Encoding` and `Content-Length` is accepted ([Security](../security.md#request-parsing)) | `withAllowChunkedLength` (`false`) | not part of the preset: LittleProxy refuses such requests too |
 
 Each field and the LittleProxy 2.9.1 code that behaves so are listed in
@@ -65,12 +66,119 @@ java -jar microproxy.jar --mitm --http1-policy preset=littleproxy,filter_connect
     --policy tls_retry_without_sni=true
 ```
 
+## Connection, stream and header limits
+
+Envoy's connection, stream and header limits are policy fields too, so that they can differ by
+client protocol. Each has a bootstrap method that sets it for every protocol, a flag and a
+properties key with the same name as the policy field:
+
+| Field (Java / configuration name) | What it limits | Default | Envoy's default |
+|---|---|---|---|
+| `maxRequestsPerConnection` / `max_requests_per_connection` (`withMaxRequestsPerConnection`, `--max-requests-per-connection`) | requests a client connection may carry; after them HTTP/1 answers `Connection: close`, HTTP/2 and HTTP/3 send GOAWAY and drain (`downstream_cx_max_requests_reached`) | `0`, no limit | none |
+| `maxConnectionDuration` / `max_connection_duration` (`withMaxConnectionDuration`, `--max-connection-duration`) | how long a client connection lives; then it closes as above (`downstream_cx_max_duration_reached`) | zero, no limit | none |
+| `drainTimeout` / `drain_timeout` (`withDrainTimeout`, `--drain-timeout`) | how long a connection those two limits close keeps its requests in progress; then they are reset with `DT` | 5 seconds | 5 seconds |
+| `requestTimeout` / `request_timeout` (`withRequestTimeout`, `--request-timeout`) | how long a whole request, head and body, may take to arrive; `408` after (`downstream_rq_timeout`) | zero, no limit | none |
+| `streamIdleTimeout` / `stream_idle_timeout` (`withStreamIdleTimeout`, `--stream-idle-timeout`) | how long an HTTP/2 or HTTP/3 stream may go without a frame (`downstream_rq_idle_timeout`, `SI`); zero for no limit | unset: the idle connection timeout | 5 minutes |
+| `maxStreamDuration` / `max_stream_duration` (`withMaxStreamDuration`, `--max-stream-duration`) | how long a whole exchange may take, response included (`downstream_rq_max_duration_reached`) | zero, no limit | none |
+| `maxHeadersCount` / `max_headers_count` (`withMaxHeadersCount`, `--max-headers-count`) | header fields a request may have; `431` over (`downstream_rq_too_many_headers`); a server's response with more gets `502` | 100 | 100 |
+| `maxRequestHeadersKb` / `max_request_headers_kb` (`withMaxRequestHeadersKb`, `--max-request-headers-kb`) | the size of a request head in KiB, 1 to 8192, one limit for every protocol; `431` over | unset: `withMaxHeaderSize` for HTTP/1 and `Http2Options.maxHeaderListSize` for HTTP/2 | 60 KiB |
+| `headersWithUnderscoresAction` / `headers_with_underscores_action` (`withHeadersWithUnderscoresAction`, `--headers-with-underscores`) | request headers with an underscore in the name: `ALLOW`, `DROP_HEADER` (`downstream_rq_headers_with_underscores_dropped`) or `REJECT_REQUEST`, `400` (`_rejected`) | `ALLOW` | `ALLOW` |
+
+`max_headers_count` is the one limit on by default: Envoy's value, which protects without
+refusing what a client that works through Envoy sends. The others are off, or left to the limits
+MicroProxy already had, so that upgrading changes nothing for existing users.
+
+Upstream connections have limits of their own, set on the bootstrap only:
+`withUpstreamMaxRequestsPerConnection` (`--upstream-max-requests-per-connection`,
+`upstream_max_requests_per_connection`; `upstream_cx_max_requests`),
+`withUpstreamMaxConnectionDuration` (`--upstream-max-connection-duration`;
+`upstream_cx_max_duration_reached`) and `withUpstreamDrainTimeout` (`--upstream-drain-timeout`,
+5 seconds). A connection past them is retired: it takes no new request and closes once its
+requests in progress are done.
+
+A request's filters can choose `max_stream_duration` and `stream_idle_timeout` for themselves, as
+Envoy's routes can: `HttpFilters.maxStreamDuration()` and `HttpFilters.streamIdleTimeout()`
+(`HttpFiltersBuilder.maxStreamDuration` and `.streamIdleTimeout`), where `null` keeps the
+policy's, zero turns the limit off, and the first filter of a chain that chooses wins.
+
+!!! warning "Not enforced yet"
+    `max_requests_per_connection`, `max_connection_duration` and `drain_timeout` are enforced
+    ([Connection lifetime](#connection-lifetime)). The other fields, the upstream limits included, are accepted, checked and shown by
+    `/config_dump` now, and their stats are registered at zero; the proxy enforces each as the
+    work of [#93](https://github.com/mahmoudimus/MicroProxy/issues/93) lands. Until then they do
+    not change how traffic is handled: no request is refused, no header is dropped and no
+    connection is closed for them. Do not rely on `headers_with_underscores_action` or
+    `max_headers_count` to protect a server yet.
+
+## Connection lifetime
+
+`max_requests_per_connection` and `max_connection_duration` retire a client connection, as
+Envoy's do, so that clients spread over new connections (to new instances behind a load
+balancer, for example) and no connection lives for ever:
+
+- **HTTP/1**: the response to the last request a connection may carry says `Connection: close`,
+  and the connection closes after it. When its duration is up, an idle connection closes at
+  once; a busy one closes after the exchange in progress, whose response says `Connection: close`
+  if it had not begun yet (one that had cannot say it any more, nor can a tunnel).
+- **HTTP/2**: GOAWAY names the stream that reaches the limit as the last one, before the proxy
+  reads the next HEADERS; streams the client opens after it are refused (`REFUSED_STREAM`), which
+  clients retry on a new connection. When its duration is up, GOAWAY names the last stream
+  opened so far; an HTTP/2 session that starts after that (one the proxy intercepts after a
+  `CONNECT`) sends GOAWAY right after its SETTINGS, and refuses every stream.
+- **HTTP/3**: GOAWAY names the stream after the one that reaches the limit as the first refused;
+  later streams get `H3_REQUEST_REJECTED`. The same when its duration is up.
+
+The connection closes once the requests it accepted are done, and waits for them at most
+`drain_timeout` (5 seconds by default, Envoy's) after either limit retired it: those still in
+progress then are reset (HTTP/2 `CANCEL`, HTTP/3 `H3_REQUEST_CANCELLED`, after GOAWAY) or cut off
+(HTTP/1), their access-log records get the `DT` [response flag](../reference/response-flags.md)
+with the details `max_connection_duration_reached` or `max_requests_per_connection_reached`, and
+the connection closes. A tunnel, a WebSocket or a CONNECT-UDP flow on the connection is a request
+in progress like any other: with `max_requests_per_connection`, raise `drain_timeout` above the
+longest such request the connection's last ones may be (a long download, a gRPC stream).
+
+```java
+MicroProxy.bootstrap()
+        .withMaxRequestsPerConnection(1000)
+        .withMaxConnectionDuration(Duration.ofMinutes(10))
+        .withDrainTimeout(Duration.ofSeconds(30))
+        // HTTP/2 connections carry many more streams than HTTP/1 connections carry requests.
+        .onHttp2(p -> p.maxRequestsPerConnection(10_000));
+```
+
+or `--max-requests-per-connection 1000 --max-connection-duration 600000 --drain-timeout 30000`,
+or `policy.http2.max_requests_per_connection = 10000` in a properties file.
+
+Details:
+
+- The limits count per client connection the listeners accepted. A connection inside another's
+  stream (the TLS session the proxy intercepts inside an HTTP/2 `CONNECT` stream) or the QUIC
+  inside a CONNECT-UDP flow has none of its own.
+- A SOCKS connection, a transparent TLS connection and a raw TCP reverse proxy's connection carry
+  a tunnel (or a session the proxy intercepts) under HTTP/1's policy: `max_connection_duration`
+  ends them as it ends an HTTP/1 `CONNECT` tunnel, after `drain_timeout`, and their made-up
+  `CONNECT` counts against `max_requests_per_connection` as a real one does.
+- Every request counts, `CONNECT`s included (on HTTP/2 and HTTP/3, every stream the proxy
+  accepted). On HTTP/1 the answer to a `CONNECT` cannot close its connection, which becomes the
+  tunnel; the requests inside a session the proxy intercepts count on the same connection, and the
+  first of them at or past the limit closes it.
+- The duration counts from when the proxy accepted the connection, TLS handshake included. It is
+  the policy of the protocol the connection starts with that applies: an intercepted session that
+  turns to HTTP/2 keeps its HTTP/1 duration and `drain_timeout`.
+- A connection counts once in `downstream_cx_max_requests_reached`,
+  `downstream_cx_max_duration_reached` or `downstream_cx_drain_close`: under what first told it to
+  go away. A connection the proxy's [drain](../observability/admin.md#lifecycle-draining-and-shutdown) reaches after a limit
+  retired it is not counted again, and one whose duration is up after it carried its last request
+  counts only in `downstream_cx_max_requests_reached`; the `drain_timeout` that runs is the first
+  limit's.
+
 ## Which policy applies
 
 A field's value for an exchange is, from the first that sets it:
 
 1. the request's filters, for a field a hook decides per request (`mitm_server_handshake`:
-   `proxyToServerMitmHandshake()`);
+   `proxyToServerMitmHandshake()`; `max_stream_duration`: `maxStreamDuration()`;
+   `stream_idle_timeout`: `streamIdleTimeout()`);
 2. the policy of the client's protocol (`onHttp1`, `policy.http1.*`, ...);
 3. the policy of every protocol (`onAllProtocols`, `policy.*`, and the bootstrap's own setters
    for those fields, such as `withTlsRetryWithoutSni`);

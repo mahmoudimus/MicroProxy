@@ -48,6 +48,15 @@ import java.util.Optional;
  */
 public final class ProtocolPolicy {
 
+    /** Envoy's {@code drain_timeout} default, MicroProxy's too: {@link #drainTimeout()}. */
+    static final Duration DEFAULT_DRAIN_TIMEOUT = Duration.ofSeconds(5);
+
+    /** Envoy's {@code max_headers_count} default, MicroProxy's too: {@link #maxHeadersCount()}. */
+    static final int DEFAULT_MAX_HEADERS_COUNT = 100;
+
+    /** The largest {@link #maxRequestHeadersKb()}, Envoy's bound. */
+    static final int MAX_REQUEST_HEADERS_KB_LIMIT = 8192;
+
     private static final ProtocolPolicy EMPTY = new Builder().build();
 
     private static final ProtocolPolicy DEFAULTS = new Builder()
@@ -59,6 +68,13 @@ public final class ProtocolPolicy {
             .requestHeadTimeout(Duration.ofSeconds(30))
             .generatedResponses(GeneratedResponses.REPLACEABLE)
             .mitmServerHandshake(MitmServerHandshake.DEFERRED)
+            .maxRequestsPerConnection(0)
+            .maxConnectionDuration(Duration.ZERO)
+            .drainTimeout(DEFAULT_DRAIN_TIMEOUT)
+            .requestTimeout(Duration.ZERO)
+            .maxStreamDuration(Duration.ZERO)
+            .maxHeadersCount(DEFAULT_MAX_HEADERS_COUNT)
+            .headersWithUnderscoresAction(HeadersWithUnderscoresAction.ALLOW)
             .asPreset()
             .build();
 
@@ -71,6 +87,13 @@ public final class ProtocolPolicy {
             .requestHeadTimeout(Duration.ofSeconds(30))
             .generatedResponses(GeneratedResponses.REPLACEABLE)
             .mitmServerHandshake(MitmServerHandshake.EAGER)
+            .maxRequestsPerConnection(0)
+            .maxConnectionDuration(Duration.ZERO)
+            .drainTimeout(DEFAULT_DRAIN_TIMEOUT)
+            .requestTimeout(Duration.ZERO)
+            .maxStreamDuration(Duration.ZERO)
+            .maxHeadersCount(0)
+            .headersWithUnderscoresAction(HeadersWithUnderscoresAction.ALLOW)
             .asPreset()
             .build();
 
@@ -85,6 +108,15 @@ public final class ProtocolPolicy {
     private final MitmServerHandshake mitmServerHandshake;
     /** {@link #mitmServerHandshake} came from a built-in preset ({@link #defaults()}, {@link #littleProxy()}). */
     private final boolean mitmServerHandshakeFromPreset;
+    private final Integer maxRequestsPerConnection;
+    private final Duration maxConnectionDuration;
+    private final Duration drainTimeout;
+    private final Duration requestTimeout;
+    private final Duration streamIdleTimeout;
+    private final Duration maxStreamDuration;
+    private final Integer maxHeadersCount;
+    private final Integer maxRequestHeadersKb;
+    private final HeadersWithUnderscoresAction headersWithUnderscoresAction;
 
     private ProtocolPolicy(Builder b) {
         resolveBeforeProxyToServerRequest = b.resolveBeforeProxyToServerRequest;
@@ -97,6 +129,15 @@ public final class ProtocolPolicy {
         generatedResponses = b.generatedResponses;
         mitmServerHandshake = b.mitmServerHandshake;
         mitmServerHandshakeFromPreset = b.mitmServerHandshake != null && b.mitmServerHandshakeFromPreset;
+        maxRequestsPerConnection = b.maxRequestsPerConnection;
+        maxConnectionDuration = b.maxConnectionDuration;
+        drainTimeout = b.drainTimeout;
+        requestTimeout = b.requestTimeout;
+        streamIdleTimeout = b.streamIdleTimeout;
+        maxStreamDuration = b.maxStreamDuration;
+        maxHeadersCount = b.maxHeadersCount;
+        maxRequestHeadersKb = b.maxRequestHeadersKb;
+        headersWithUnderscoresAction = b.headersWithUnderscoresAction;
     }
 
     /**
@@ -128,8 +169,19 @@ public final class ProtocolPolicy {
      *   <li>{@link #generatedResponses()}: {@link GeneratedResponses#REPLACEABLE}, so a filter can
      *       brand the proxy's own responses;
      *   <li>{@link #mitmServerHandshake()}: {@link MitmServerHandshake#DEFERRED}, so the server's
-     *       handshake can mirror the client's ClientHello.
+     *       handshake can mirror the client's ClientHello;
+     *   <li>{@link #maxHeadersCount()}: 100, Envoy's default, the one new limit that protects
+     *       without breaking clients that ever worked with Envoy;
+     *   <li>{@link #drainTimeout()}: 5 seconds, Envoy's default;
+     *   <li>{@link #maxRequestsPerConnection()}, {@link #maxConnectionDuration()}, {@link
+     *       #requestTimeout()} and {@link #maxStreamDuration()}: zero, none (Envoy's defaults
+     *       too); {@link #headersWithUnderscoresAction()}: {@link
+     *       HeadersWithUnderscoresAction#ALLOW}, Envoy's default.
      * </ul>
+     *
+     * <p>{@link #streamIdleTimeout()} and {@link #maxRequestHeadersKb()} are left unset, so that
+     * the connection's idle timeout and the protocols' own header size limits keep applying as
+     * before (Envoy's defaults, 5 minutes and 60 KiB, are not).
      *
      * @return MicroProxy's default policy
      */
@@ -177,6 +229,10 @@ public final class ProtocolPolicy {
      *       EncryptChannel} step before {@code RespondCONNECTSuccessful}, so a server TLS failure
      *       answers the {@code CONNECT} with {@code 502}, after the next chained proxy was tried as
      *       for any connection failure ({@code connectionFailed}).
+     *   <li>{@link #maxHeadersCount()}: zero, no limit: LittleProxy (Netty's {@code
+     *       HttpObjectDecoder}) limits a head's size only, never its number of fields.
+     *   <li>The other limits as in {@link #defaults()}: {@link #drainTimeout()} 5 seconds, no
+     *       other limit, underscores allowed; LittleProxy had none of them.
      * </ul>
      *
      * @return LittleProxy's policy
@@ -328,6 +384,134 @@ public final class ProtocolPolicy {
     }
 
     /**
+     * How many requests one client connection may carry; zero, the default, for no limit (Envoy's
+     * {@code max_requests_per_connection}). Once a connection has carried that many, HTTP/1
+     * answers the last with {@code Connection: close}, and HTTP/2 and HTTP/3 send GOAWAY and
+     * drain, counting {@code downstream_cx_max_requests_reached}; what it accepted may take {@link
+     * #drainTimeout()} more. A {@code CONNECT} counts, but its answer cannot close the connection:
+     * the requests inside a session the proxy intercepts count on the same connection.
+     *
+     * @return the field's value, or empty when this policy leaves it unset
+     */
+    public Optional<Integer> maxRequestsPerConnection() {
+        return Optional.ofNullable(maxRequestsPerConnection);
+    }
+
+    /**
+     * How long a client connection may live, from when it was accepted; zero, the default, for no
+     * limit (Envoy's {@code max_connection_duration}). On expiry the connection closes gracefully,
+     * as for {@link #maxRequestsPerConnection()}, once its requests in progress are done or after
+     * {@link #drainTimeout()}, counting {@code downstream_cx_max_duration_reached}. The policy of
+     * the protocol the connection starts serving applies (HTTP/1 for a session the proxy
+     * intercepts, even when it turns to HTTP/2, and for a SOCKS, transparent TLS or raw TCP
+     * connection). Tunnels count as requests in progress.
+     *
+     * @return the field's value, or empty when this policy leaves it unset
+     */
+    public Optional<Duration> maxConnectionDuration() {
+        return Optional.ofNullable(maxConnectionDuration);
+    }
+
+    /**
+     * How long a client connection that a limit ({@link #maxRequestsPerConnection()}, {@link
+     * #maxConnectionDuration()}) closes may keep its requests in progress before it is closed
+     * anyway; zero does not wait for them. They are then reset (HTTP/2, HTTP/3) or cut off
+     * (HTTP/1), with the {@code DT} response flag. The default is 5 seconds, as Envoy's {@code
+     * drain_timeout}.
+     *
+     * @return the field's value, or empty when this policy leaves it unset
+     */
+    public Optional<Duration> drainTimeout() {
+        return Optional.ofNullable(drainTimeout);
+    }
+
+    /**
+     * How long a client may take to send a whole request, head and body, from its first byte;
+     * zero, the default (Envoy's too), for no limit (Envoy's {@code request_timeout}). A request
+     * still incomplete then is answered {@code 408}, counting {@code downstream_rq_timeout}.
+     * Unlike {@link #requestHeadTimeout()}, it applies to every protocol.
+     *
+     * <p>Not enforced yet: epic #93's task T1c enforces it.
+     *
+     * @return the field's value, or empty when this policy leaves it unset
+     */
+    public Optional<Duration> requestTimeout() {
+        return Optional.ofNullable(requestTimeout);
+    }
+
+    /**
+     * How long an HTTP/2 or HTTP/3 stream may go without a frame either way before it is reset,
+     * separately from its connection (Envoy's {@code stream_idle_timeout}); zero for no limit. Left
+     * unset by the presets, so that streams keep the connection's idle timeout ({@link
+     * HttpProxyServerBootstrap#withIdleConnectionTimeout(Duration)}), as before; Envoy's default
+     * is 5 minutes. A request's filters can choose for it ({@link HttpFilters#streamIdleTimeout()}).
+     * Counts {@code downstream_rq_idle_timeout}, with the response flag {@code SI}.
+     *
+     * <p>Not enforced yet: epic #93's task T1c enforces it.
+     *
+     * @return the field's value, or empty when this policy leaves it unset
+     */
+    public Optional<Duration> streamIdleTimeout() {
+        return Optional.ofNullable(streamIdleTimeout);
+    }
+
+    /**
+     * How long a whole exchange may take, from the request's first byte to the response's last;
+     * zero, the default (Envoy's too), for no limit (Envoy's {@code max_stream_duration}). A
+     * request's filters can choose for it ({@link HttpFilters#maxStreamDuration()}). Counts {@code
+     * downstream_rq_max_duration_reached}.
+     *
+     * <p>Not enforced yet: epic #93's task T1d enforces it.
+     *
+     * @return the field's value, or empty when this policy leaves it unset
+     */
+    public Optional<Duration> maxStreamDuration() {
+        return Optional.ofNullable(maxStreamDuration);
+    }
+
+    /**
+     * How many header fields a request head may have; zero for no limit (Envoy's {@code
+     * max_headers_count}). More are answered {@code 431}, counting {@code
+     * downstream_rq_too_many_headers}; a server's response with more is answered {@code 502}. The
+     * default is 100, as Envoy's; LittleProxy's preset has no limit.
+     *
+     * <p>Not enforced yet: epic #93's task T2a enforces it.
+     *
+     * @return the field's value, or empty when this policy leaves it unset
+     */
+    public Optional<Integer> maxHeadersCount() {
+        return Optional.ofNullable(maxHeadersCount);
+    }
+
+    /**
+     * The largest request head, in KiB, from 1 to 8192, the same for HTTP/1, HTTP/2 and HTTP/3
+     * (Envoy's {@code max_request_headers_kb}); a larger head is answered {@code 431}. Left unset
+     * by the presets, so that the protocols' own limits ({@link
+     * HttpProxyServerBootstrap#withMaxHeaderSize}, {@link Http2Options#maxHeaderListSize()}) keep
+     * applying; Envoy's default is 60 KiB.
+     *
+     * <p>Not enforced yet: epic #93's task T2a enforces it.
+     *
+     * @return the field's value, or empty when this policy leaves it unset
+     */
+    public Optional<Integer> maxRequestHeadersKb() {
+        return Optional.ofNullable(maxRequestHeadersKb);
+    }
+
+    /**
+     * What the proxy does with request headers whose names contain an underscore ({@link
+     * HeadersWithUnderscoresAction}); {@link HeadersWithUnderscoresAction#ALLOW} by default, as in
+     * Envoy.
+     *
+     * <p>Not enforced yet: epic #93's task T2b enforces it.
+     *
+     * @return the field's value, or empty when this policy leaves it unset
+     */
+    public Optional<HeadersWithUnderscoresAction> headersWithUnderscoresAction() {
+        return Optional.ofNullable(headersWithUnderscoresAction);
+    }
+
+    /**
      * HTTP/1 only: whether an HTTP/1.1 request with both {@code Transfer-Encoding} and {@code
      * Content-Length} is accepted (see {@link HttpProxyServerBootstrap#withAllowChunkedLength}).
      * Set with {@link Http1PolicyBuilder#allowChunkedLength}; a policy for other protocols
@@ -365,14 +549,25 @@ public final class ProtocolPolicy {
                 && Objects.equals(allowChunkedLength, p.allowChunkedLength)
                 && generatedResponses == p.generatedResponses
                 && mitmServerHandshake == p.mitmServerHandshake
-                && mitmServerHandshakeFromPreset == p.mitmServerHandshakeFromPreset;
+                && mitmServerHandshakeFromPreset == p.mitmServerHandshakeFromPreset
+                && Objects.equals(maxRequestsPerConnection, p.maxRequestsPerConnection)
+                && Objects.equals(maxConnectionDuration, p.maxConnectionDuration)
+                && Objects.equals(drainTimeout, p.drainTimeout)
+                && Objects.equals(requestTimeout, p.requestTimeout)
+                && Objects.equals(streamIdleTimeout, p.streamIdleTimeout)
+                && Objects.equals(maxStreamDuration, p.maxStreamDuration)
+                && Objects.equals(maxHeadersCount, p.maxHeadersCount)
+                && Objects.equals(maxRequestHeadersKb, p.maxRequestHeadersKb)
+                && headersWithUnderscoresAction == p.headersWithUnderscoresAction;
     }
 
     @Override
     public int hashCode() {
         return Objects.hash(resolveBeforeProxyToServerRequest, filterConnectAnswer, servePlainHttpAfterConnect,
                 proxyProtocolDestination, tlsRetryWithoutSni, requestHeadTimeout, allowChunkedLength, generatedResponses,
-                mitmServerHandshake, mitmServerHandshakeFromPreset);
+                mitmServerHandshake, mitmServerHandshakeFromPreset, maxRequestsPerConnection, maxConnectionDuration,
+                drainTimeout, requestTimeout, streamIdleTimeout, maxStreamDuration, maxHeadersCount, maxRequestHeadersKb,
+                headersWithUnderscoresAction);
     }
 
     /**
@@ -394,8 +589,22 @@ public final class ProtocolPolicy {
                 generatedResponses == null ? null : generatedResponses.name().toLowerCase(Locale.ROOT));
         field(s, "mitm_server_handshake",
                 mitmServerHandshake == null ? null : mitmServerHandshake.name().toLowerCase(Locale.ROOT));
+        field(s, "max_requests_per_connection", maxRequestsPerConnection);
+        field(s, "max_connection_duration", millis(maxConnectionDuration));
+        field(s, "drain_timeout", millis(drainTimeout));
+        field(s, "request_timeout", millis(requestTimeout));
+        field(s, "stream_idle_timeout", millis(streamIdleTimeout));
+        field(s, "max_stream_duration", millis(maxStreamDuration));
+        field(s, "max_headers_count", maxHeadersCount);
+        field(s, "max_request_headers_kb", maxRequestHeadersKb);
+        field(s, "headers_with_underscores_action", headersWithUnderscoresAction == null ? null
+                : headersWithUnderscoresAction.name().toLowerCase(Locale.ROOT));
         if (s.charAt(s.length() - 1) == ',') s.setLength(s.length() - 1);
         return s.append(']').toString();
+    }
+
+    private static Long millis(Duration d) {
+        return d == null ? null : d.toMillis();
     }
 
     private static void field(StringBuilder s, String name, Object value) {
@@ -423,6 +632,15 @@ public final class ProtocolPolicy {
         GeneratedResponses generatedResponses;
         MitmServerHandshake mitmServerHandshake;
         boolean mitmServerHandshakeFromPreset;
+        Integer maxRequestsPerConnection;
+        Duration maxConnectionDuration;
+        Duration drainTimeout;
+        Duration requestTimeout;
+        Duration streamIdleTimeout;
+        Duration maxStreamDuration;
+        Integer maxHeadersCount;
+        Integer maxRequestHeadersKb;
+        HeadersWithUnderscoresAction headersWithUnderscoresAction;
 
         Builder() {}
 
@@ -453,6 +671,15 @@ public final class ProtocolPolicy {
                 mitmServerHandshake = p.mitmServerHandshake;
                 mitmServerHandshakeFromPreset = p.mitmServerHandshakeFromPreset;
             }
+            if (p.maxRequestsPerConnection != null) maxRequestsPerConnection = p.maxRequestsPerConnection;
+            if (p.maxConnectionDuration != null) maxConnectionDuration = p.maxConnectionDuration;
+            if (p.drainTimeout != null) drainTimeout = p.drainTimeout;
+            if (p.requestTimeout != null) requestTimeout = p.requestTimeout;
+            if (p.streamIdleTimeout != null) streamIdleTimeout = p.streamIdleTimeout;
+            if (p.maxStreamDuration != null) maxStreamDuration = p.maxStreamDuration;
+            if (p.maxHeadersCount != null) maxHeadersCount = p.maxHeadersCount;
+            if (p.maxRequestHeadersKb != null) maxRequestHeadersKb = p.maxRequestHeadersKb;
+            if (p.headersWithUnderscoresAction != null) headersWithUnderscoresAction = p.headersWithUnderscoresAction;
             if (http1Fields && p.allowChunkedLength != null) allowChunkedLength = p.allowChunkedLength;
         }
 
@@ -547,6 +774,129 @@ public final class ProtocolPolicy {
             return this;
         }
 
+        /**
+         * Sets {@link ProtocolPolicy#maxRequestsPerConnection()}.
+         *
+         * @param max the most requests a client connection may carry; zero for no limit
+         * @return this builder
+         * @throws IllegalArgumentException if it is negative
+         */
+        public Builder maxRequestsPerConnection(int max) {
+            maxRequestsPerConnection = nonNegative("max_requests_per_connection", max);
+            return this;
+        }
+
+        /**
+         * Sets {@link ProtocolPolicy#maxConnectionDuration()}.
+         *
+         * @param duration the longest a client connection may live; zero for no limit
+         * @return this builder
+         * @throws IllegalArgumentException if it is negative
+         */
+        public Builder maxConnectionDuration(Duration duration) {
+            maxConnectionDuration = nonNegative("max_connection_duration", duration);
+            return this;
+        }
+
+        /**
+         * Sets {@link ProtocolPolicy#drainTimeout()}.
+         *
+         * @param timeout how long a connection a limit closes keeps its requests in progress; zero
+         *     does not wait for them
+         * @return this builder
+         * @throws IllegalArgumentException if it is negative
+         */
+        public Builder drainTimeout(Duration timeout) {
+            drainTimeout = nonNegative("drain_timeout", timeout);
+            return this;
+        }
+
+        /**
+         * Sets {@link ProtocolPolicy#requestTimeout()}.
+         *
+         * @param timeout the longest a whole request may take to arrive; zero for no limit
+         * @return this builder
+         * @throws IllegalArgumentException if it is negative
+         */
+        public Builder requestTimeout(Duration timeout) {
+            requestTimeout = nonNegative("request_timeout", timeout);
+            return this;
+        }
+
+        /**
+         * Sets {@link ProtocolPolicy#streamIdleTimeout()}.
+         *
+         * @param timeout the longest an HTTP/2 or HTTP/3 stream may be idle; zero for no limit
+         * @return this builder
+         * @throws IllegalArgumentException if it is negative
+         */
+        public Builder streamIdleTimeout(Duration timeout) {
+            streamIdleTimeout = nonNegative("stream_idle_timeout", timeout);
+            return this;
+        }
+
+        /**
+         * Sets {@link ProtocolPolicy#maxStreamDuration()}.
+         *
+         * @param duration the longest a whole exchange may take; zero for no limit
+         * @return this builder
+         * @throws IllegalArgumentException if it is negative
+         */
+        public Builder maxStreamDuration(Duration duration) {
+            maxStreamDuration = nonNegative("max_stream_duration", duration);
+            return this;
+        }
+
+        /**
+         * Sets {@link ProtocolPolicy#maxHeadersCount()}.
+         *
+         * @param max the most header fields a request head may have; zero for no limit
+         * @return this builder
+         * @throws IllegalArgumentException if it is negative
+         */
+        public Builder maxHeadersCount(int max) {
+            maxHeadersCount = nonNegative("max_headers_count", max);
+            return this;
+        }
+
+        /**
+         * Sets {@link ProtocolPolicy#maxRequestHeadersKb()}.
+         *
+         * @param kib the largest request head in KiB, from 1 to 8192
+         * @return this builder
+         * @throws IllegalArgumentException if it is out of that range
+         */
+        public Builder maxRequestHeadersKb(int kib) {
+            if (kib < 1 || kib > MAX_REQUEST_HEADERS_KB_LIMIT) {
+                throw new IllegalArgumentException("max_request_headers_kb must be from 1 to "
+                        + MAX_REQUEST_HEADERS_KB_LIMIT + ": " + kib);
+            }
+            maxRequestHeadersKb = kib;
+            return this;
+        }
+
+        /**
+         * Sets {@link ProtocolPolicy#headersWithUnderscoresAction()}.
+         *
+         * @param action what is done with request headers whose names contain an underscore
+         * @return this builder
+         */
+        public Builder headersWithUnderscoresAction(HeadersWithUnderscoresAction action) {
+            headersWithUnderscoresAction = Objects.requireNonNull(action, "headersWithUnderscoresAction");
+            return this;
+        }
+
+        private static int nonNegative(String name, int value) {
+            if (value < 0) throw new IllegalArgumentException(name + " must not be negative: " + value);
+            return value;
+        }
+
+        private static Duration nonNegative(String name, Duration value) {
+            Objects.requireNonNull(value, name);
+            if (value.isNegative()) throw new IllegalArgumentException(name + " must not be negative: " + value);
+            return value;
+        }
+
         /** Marks what is set so far as a built-in preset's ({@link ProtocolPolicy#mitmServerHandshakeExplicit()}). */
         Builder asPreset() {
             mitmServerHandshakeFromPreset = true;
@@ -560,8 +910,12 @@ public final class ProtocolPolicy {
          * serve_plain_http_after_connect}, {@code proxy_protocol_destination} ({@code
          * local_address} or {@code server_address}), {@code tls_retry_without_sni} and {@code
          * generated_responses} ({@link GeneratedResponses#parse}), {@code mitm_server_handshake}
-         * ({@link MitmServerHandshake#parse}), {@code request_head_timeout} (milliseconds), and
-         * for HTTP/1 {@code allow_chunked_length}. Booleans are {@code true} or {@code false}.
+         * ({@link MitmServerHandshake#parse}), {@code request_head_timeout} (milliseconds), {@code
+         * max_requests_per_connection}, {@code max_connection_duration}, {@code drain_timeout},
+         * {@code request_timeout}, {@code stream_idle_timeout} and {@code max_stream_duration}
+         * (milliseconds), {@code max_headers_count}, {@code max_request_headers_kb}, {@code
+         * headers_with_underscores_action} ({@link HeadersWithUnderscoresAction#parse}), and for
+         * HTTP/1 {@code allow_chunked_length}. Booleans are {@code true} or {@code false}.
          *
          * @param name the field's name ({@code -} may stand for {@code _})
          * @param value its value
@@ -581,6 +935,16 @@ public final class ProtocolPolicy {
                 case "request_head_timeout" -> requestHeadTimeout(Duration.ofMillis(nonNegativeMillis(name, value)));
                 case "generated_responses" -> generatedResponses(GeneratedResponses.parse(value));
                 case "mitm_server_handshake" -> mitmServerHandshake(MitmServerHandshake.parse(value));
+                case "max_requests_per_connection" -> maxRequestsPerConnection(integer(name, value));
+                case "max_connection_duration" -> maxConnectionDuration(Duration.ofMillis(nonNegativeMillis(name, value)));
+                case "drain_timeout" -> drainTimeout(Duration.ofMillis(nonNegativeMillis(name, value)));
+                case "request_timeout" -> requestTimeout(Duration.ofMillis(nonNegativeMillis(name, value)));
+                case "stream_idle_timeout" -> streamIdleTimeout(Duration.ofMillis(nonNegativeMillis(name, value)));
+                case "max_stream_duration" -> maxStreamDuration(Duration.ofMillis(nonNegativeMillis(name, value)));
+                case "max_headers_count" -> maxHeadersCount(integer(name, value));
+                case "max_request_headers_kb" -> maxRequestHeadersKb(integer(name, value));
+                case "headers_with_underscores_action" ->
+                        headersWithUnderscoresAction(HeadersWithUnderscoresAction.parse(value));
                 default -> throw new IllegalArgumentException("unknown protocol policy field: " + name.strip()
                         + (token(name).equals("allow_chunked_length") ? " (HTTP/1 only)" : ""));
             }
@@ -593,6 +957,14 @@ public final class ProtocolPolicy {
                 case "false" -> false;
                 default -> throw new IllegalArgumentException(name.strip() + " must be true or false: " + value.strip());
             };
+        }
+
+        private static int integer(String name, String value) {
+            try {
+                return Integer.parseInt(value.strip());
+            } catch (NumberFormatException e) {
+                throw new IllegalArgumentException(name.strip() + " must be a number: " + value.strip(), e);
+            }
         }
 
         private static long nonNegativeMillis(String name, String value) {
@@ -613,7 +985,10 @@ public final class ProtocolPolicy {
 
     private static final List<String> NAMES = List.of("preset", "resolve_before_proxy_to_server_request",
             "filter_connect_answer", "serve_plain_http_after_connect", "proxy_protocol_destination",
-            "tls_retry_without_sni", "request_head_timeout", "generated_responses", "mitm_server_handshake");
+            "tls_retry_without_sni", "request_head_timeout", "generated_responses", "mitm_server_handshake",
+            "max_requests_per_connection", "max_connection_duration", "drain_timeout", "request_timeout",
+            "stream_idle_timeout", "max_stream_duration", "max_headers_count", "max_request_headers_kb",
+            "headers_with_underscores_action");
 
     /**
      * The configuration names {@link Builder#set} takes, {@code preset} first; {@link

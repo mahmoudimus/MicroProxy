@@ -34,6 +34,7 @@ import org.microproxy.http.HttpResponse;
 import org.microproxy.http.HttpResponseStatus;
 import org.microproxy.http.HttpVersion;
 import org.microproxy.stats.StatsRegistry;
+import org.microproxy.stats.StatsSource;
 
 /**
  * Limits how many exchanges run at once per key: per client address by default, or per user,
@@ -82,7 +83,7 @@ import org.microproxy.stats.StatsRegistry;
  * <p>The limiter only reads request heads ({@link SelectiveFilters}), so bodies keep the proxy's
  * fast path. Waiting blocks only the client connection's virtual thread.
  */
-public final class ConcurrencyLimiter implements HttpFiltersSource {
+public final class ConcurrencyLimiter implements HttpFiltersSource, StatsSource {
 
     private static final System.Logger LOG = System.getLogger(ConcurrencyLimiter.class.getName());
 
@@ -299,17 +300,27 @@ public final class ConcurrencyLimiter implements HttpFiltersSource {
      * <prefix>.waiting} (gauges), and {@code <prefix>.acquired}, {@code <prefix>.rq_blocked}
      * (requests over the limit, refused or let through in shadow mode) and {@code
      * <prefix>.reclaimed} (counters), read when the metrics are shown. A proxy with metrics
-     * registers the limiters among its filters itself, as {@code concurrency_limit}.
+     * registers the limiters among its filters itself, as {@code concurrency_limit} ({@link
+     * StatsSource}).
      *
      * @param registry the registry to add the metrics to
      * @param prefix the names' prefix, such as {@code concurrency_limit}
      */
+    @Override
     public void registerStats(StatsRegistry registry, String prefix) {
         registry.gauge(prefix + ".in_use", "Permits in use", () -> snapshot().inUse());
         registry.gauge(prefix + ".waiting", "Requests waiting for a permit", () -> snapshot().waiting());
         registry.counter(prefix + ".acquired", "Permits granted", acquired::sum);
         registry.counter(prefix + ".rq_blocked", "Requests over the limit", rejected::sum);
         registry.counter(prefix + ".reclaimed", "Permits reclaimed after the permit timeout", reclaimed::sum);
+    }
+
+    /**
+     * {@return {@code concurrency_limit}, the prefix a proxy registers the limiter's stats under}
+     */
+    @Override
+    public String statsPrefix() {
+        return "concurrency_limit";
     }
 
     // ---------------------------------------------------------------------------------------

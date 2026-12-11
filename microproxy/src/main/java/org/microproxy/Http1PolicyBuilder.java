@@ -66,6 +66,60 @@ public final class Http1PolicyBuilder extends ProtocolPolicy.Builder {
         return this;
     }
 
+    @Override
+    public Http1PolicyBuilder maxRequestsPerConnection(int max) {
+        super.maxRequestsPerConnection(max);
+        return this;
+    }
+
+    @Override
+    public Http1PolicyBuilder maxConnectionDuration(Duration duration) {
+        super.maxConnectionDuration(duration);
+        return this;
+    }
+
+    @Override
+    public Http1PolicyBuilder drainTimeout(Duration timeout) {
+        super.drainTimeout(timeout);
+        return this;
+    }
+
+    @Override
+    public Http1PolicyBuilder requestTimeout(Duration timeout) {
+        super.requestTimeout(timeout);
+        return this;
+    }
+
+    @Override
+    public Http1PolicyBuilder streamIdleTimeout(Duration timeout) {
+        super.streamIdleTimeout(timeout);
+        return this;
+    }
+
+    @Override
+    public Http1PolicyBuilder maxStreamDuration(Duration duration) {
+        super.maxStreamDuration(duration);
+        return this;
+    }
+
+    @Override
+    public Http1PolicyBuilder maxHeadersCount(int max) {
+        super.maxHeadersCount(max);
+        return this;
+    }
+
+    @Override
+    public Http1PolicyBuilder maxRequestHeadersKb(int kib) {
+        super.maxRequestHeadersKb(kib);
+        return this;
+    }
+
+    @Override
+    public Http1PolicyBuilder headersWithUnderscoresAction(HeadersWithUnderscoresAction action) {
+        super.headersWithUnderscoresAction(action);
+        return this;
+    }
+
     /**
      * Sets {@link ProtocolPolicy#allowChunkedLength()}: whether an HTTP/1.1 request with both
      * {@code Transfer-Encoding} and {@code Content-Length} is accepted, its {@code Content-Length}

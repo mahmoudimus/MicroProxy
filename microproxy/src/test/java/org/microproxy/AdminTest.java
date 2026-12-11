@@ -505,6 +505,45 @@ class AdminTest {
     }
 
     @Test
+    void theConfigDumpShowsTheConnectionStreamAndHeaderLimits() throws Exception {
+        proxy = withAdmin().withMaxRequestsPerConnection(10).withRequestTimeout(Duration.ofSeconds(20))
+                .onHttp2(p -> p.maxHeadersCount(50).streamIdleTimeout(Duration.ofMinutes(5))
+                        .headersWithUnderscoresAction(org.microproxy.HeadersWithUnderscoresAction.DROP_HEADER))
+                .withUpstreamMaxRequestsPerConnection(1000).withUpstreamMaxConnectionDuration(Duration.ofMinutes(1))
+                .start();
+        Map<?, ?> doc = (Map<?, ?>) Json.parse(get("/config_dump").body());
+        Map<?, ?> boot = (Map<?, ?>) ((Map<?, ?>) ((List<?>) doc.get("configs")).get(0)).get("bootstrap");
+        Map<?, ?> policies = (Map<?, ?>) boot.get("protocol_policies");
+        Map<?, ?> http1 = (Map<?, ?>) policies.get("http1");
+        assertEquals(10L, ((Number) http1.get("max_requests_per_connection")).longValue());
+        assertEquals("PT0S", http1.get("max_connection_duration"));
+        assertEquals("PT5S", http1.get("drain_timeout"));
+        assertEquals("PT20S", http1.get("request_timeout"));
+        assertTrue(http1.containsKey("stream_idle_timeout"));
+        assertNull(http1.get("stream_idle_timeout"), "unset: the idle connection timeout applies");
+        assertEquals("PT0S", http1.get("max_stream_duration"));
+        assertEquals(100L, ((Number) http1.get("max_headers_count")).longValue());
+        assertTrue(http1.containsKey("max_request_headers_kb"));
+        assertNull(http1.get("max_request_headers_kb"), "unset: the protocols' own limits apply");
+        assertEquals("allow", http1.get("headers_with_underscores_action"));
+        Map<?, ?> http2 = (Map<?, ?>) policies.get("http2");
+        assertEquals(50L, ((Number) http2.get("max_headers_count")).longValue());
+        assertEquals("PT5M", http2.get("stream_idle_timeout"));
+        assertEquals("drop_header", http2.get("headers_with_underscores_action"));
+        assertEquals(10L, ((Number) http2.get("max_requests_per_connection")).longValue());
+        Map<?, ?> timeouts = (Map<?, ?>) boot.get("timeouts");
+        assertEquals("PT20S", timeouts.get("request"));
+        assertEquals("PT5S", timeouts.get("drain"));
+        assertEquals("PT0S", timeouts.get("max_stream_duration"));
+        assertEquals("PT0S", timeouts.get("max_connection_duration"));
+        assertEquals("PT5M", timeouts.get("stream_idle"), "HTTP/2's: HTTP/1 ignores stream_idle_timeout");
+        Map<?, ?> upstream = (Map<?, ?>) boot.get("upstream_connection_limits");
+        assertEquals(1000L, ((Number) upstream.get("max_requests_per_connection")).longValue());
+        assertEquals("PT1M", upstream.get("max_connection_duration"));
+        assertEquals("PT5S", upstream.get("drain_timeout"));
+    }
+
+    @Test
     void loggingListsAndSetsLevels() throws Exception {
         proxy = withAdmin().start();
         Logger impl = Logger.getLogger("org.microproxy.impl");

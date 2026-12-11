@@ -147,12 +147,21 @@ final class Http2Connection extends Http2Endpoint {
     private boolean peerGoingAway;
 
     private volatile int activeStreams;
+    /** The streams the client has opened and the proxy accepted, for max_requests_per_connection; the reading thread's. */
+    private int requests;
     private volatile long lastFrameNanos = System.nanoTime();
     private volatile long lastStreamEndNanos;
     /** When the proxy's SETTINGS were sent, until the client acknowledges them; then 0. */
     private volatile long settingsSentNanos;
     /** When GOAWAY was sent; 0 before. */
     private volatile long goAwayNanos;
+    /** Set once the proxy's preface (SETTINGS) is written: GOAWAY may follow it, not precede it. */
+    private volatile boolean prefaceWritten;
+    /**
+     * Held while GOAWAY is decided on and written: whoever finds it sent then knows it was written
+     * too, and may close the connection ({@link #drainTimedOut}).
+     */
+    private final java.util.concurrent.locks.ReentrantLock goAwayLock = new java.util.concurrent.locks.ReentrantLock();
     private ScheduledFuture<?> watchdog;
 
     Http2Connection(DefaultHttpProxyServer server, ClientConnection client, Socket socket, byte[] received,
@@ -295,6 +304,12 @@ final class Http2Connection extends Http2Endpoint {
             }
             writePreface(false, ours, connectionIncrement);
             settingsSentNanos = nanoTime();
+            prefaceWritten = true;
+            if (client.goingAway()) {
+                // Told to go away (a lifetime limit, the proxy's drain) before it could say so: an
+                // intercepted session that starts after its connection's duration was up, say.
+                goAway(ErrorCode.NO_ERROR, "server stopping");
+            }
 
             reader.readClientPreface();
             Frame first = reader.readFrame();
@@ -596,6 +611,13 @@ final class Http2Connection extends Http2Endpoint {
         if (server.drainClose()) {
             // Draining: this stream is served, and GOAWAY names it the last one.
             client.drain();
+        }
+        int maxRequests = client.maxRequestsPerConnection(2);
+        if (maxRequests > 0 && ++requests >= maxRequests) {
+            // max_requests_per_connection: this stream is served, and GOAWAY names it the last one,
+            // sent before the next HEADERS is read.
+            goAway(ErrorCode.NO_ERROR, "max_requests_per_connection");
+            client.retire(ClientConnection.Retirement.MAX_REQUESTS);
         }
     }
 
@@ -1105,25 +1127,33 @@ final class Http2Connection extends Http2Endpoint {
      * period).
      */
     private void goAway(ErrorCode code, String debug) {
-        int last;
-        stateLock.lock();
+        // Before the preface nothing may be written: serve() says GOAWAY after it, if still wanted.
+        if (!prefaceWritten) return;
+        goAwayLock.lock();
         try {
-            if (goAwaySent) return;
-            goAwaySent = true;
-            last = lastStreamId;
+            int last;
+            stateLock.lock();
+            try {
+                if (goAwaySent) return;
+                goAwaySent = true;
+                last = lastStreamId;
+            } finally {
+                stateLock.unlock();
+            }
+            goAwayNanos = nanoTime();
+            if (code != ErrorCode.NO_ERROR) {
+                LOG.log(Level.DEBUG, logPrefix + "sending GOAWAY " + code + ": " + debug);
+            }
+            writeGoAway(last, code, debug);
         } finally {
-            stateLock.unlock();
+            goAwayLock.unlock();
         }
-        goAwayNanos = nanoTime();
-        if (code != ErrorCode.NO_ERROR) {
-            LOG.log(Level.DEBUG, logPrefix + "sending GOAWAY " + code + ": " + debug);
-        }
-        writeGoAway(last, code, debug);
     }
 
     /** Graceful stop: GOAWAY now, close once the open streams have finished. Does not block. */
     void stopGracefully() {
-        if (closed) return;
+        // Before the preface, serve() says GOAWAY once it is written (the client is going away).
+        if (closed || !prefaceWritten) return;
         Thread.ofVirtual().name(server.name + "-h2-stop-" + connectionFlow.getConnectionId()).start(() -> {
             goAway(ErrorCode.NO_ERROR, "server stopping");
             if (activeStreams == 0) client.close();
@@ -1132,6 +1162,28 @@ final class Http2Connection extends Http2Endpoint {
 
     boolean isIdle() {
         return activeStreams == 0;
+    }
+
+    /**
+     * The connection outlived its {@code drain_timeout} after a lifetime limit retired it: GOAWAY,
+     * if the graceful stop has not written it yet, is written first, so that it reaches the client
+     * before the connection closes; then each stream still open is reset ({@code CANCEL}) and ends
+     * with the {@code DT} response flag and {@code details}. The caller then closes the connection.
+     */
+    void drainTimedOut(String details) {
+        goAway(ErrorCode.NO_ERROR, "drain_timeout");
+        List<Http2StreamChannel> open;
+        stateLock.lock();
+        try {
+            open = new ArrayList<>(streams.values());
+        } finally {
+            stateLock.unlock();
+        }
+        for (Http2StreamChannel s : open) {
+            s.flowContext().addResponseFlag(org.microproxy.ResponseFlag.DURATION_TIMEOUT);
+            s.flowContext().defaultResponseCodeDetails(details);
+            resetStream(s.id, ErrorCode.CANCEL, new IOException("drain_timeout after " + details));
+        }
     }
 
     /**

@@ -93,4 +93,61 @@ class HttpFiltersChainTest {
         HttpFiltersSource nested = HttpFiltersChain.of(HttpFiltersChain.of(a, source("b", false, 0, true)), source("c", false, 0, true));
         assertEquals(3, ((HttpFiltersChain) nested).sources().size());
     }
+
+    /** A source whose filters choose the exchange's duration limit and stream idle timeout. */
+    private static HttpFiltersSource limits(java.time.Duration maxStreamDuration, java.time.Duration streamIdleTimeout) {
+        return new HttpFiltersSourceAdapter() {
+            @Override
+            public HttpFilters filterRequest(HttpRequest originalRequest, FlowContext ctx) {
+                return new HttpFilters() {
+                    @Override
+                    public java.time.Duration maxStreamDuration() {
+                        return maxStreamDuration;
+                    }
+
+                    @Override
+                    public java.time.Duration streamIdleTimeout() {
+                        return streamIdleTimeout;
+                    }
+                };
+            }
+        };
+    }
+
+    @Test
+    void theFirstFilterThatChoosesAStreamLimitWins() {
+        java.time.Duration oneMinute = java.time.Duration.ofMinutes(1);
+        java.time.Duration tenSeconds = java.time.Duration.ofSeconds(10);
+        HttpFilters f = HttpFiltersChain.of(limits(null, null), limits(null, tenSeconds),
+                limits(oneMinute, java.time.Duration.ZERO), limits(tenSeconds, oneMinute)).filterRequest(REQUEST, null);
+        assertEquals(oneMinute, f.maxStreamDuration(), "the first non-null, not the shortest");
+        assertEquals(tenSeconds, f.streamIdleTimeout());
+        HttpFilters zero = HttpFiltersChain.of(limits(java.time.Duration.ZERO, null), limits(oneMinute, oneMinute))
+                .filterRequest(REQUEST, null);
+        assertEquals(java.time.Duration.ZERO, zero.maxStreamDuration(), "zero turns the limit off and still wins");
+        HttpFilters none = HttpFiltersChain.of(limits(null, null), source("a", false, 0, true)).filterRequest(REQUEST, null);
+        assertNull(none.maxStreamDuration(), "null keeps the policy's");
+        assertNull(none.streamIdleTimeout());
+        assertNull(new HttpFiltersAdapter(REQUEST).maxStreamDuration());
+        assertNull(new HttpFiltersAdapter(REQUEST).streamIdleTimeout());
+    }
+
+    @Test
+    void theFiltersBuilderSetsTheStreamLimits() {
+        HttpFilters built = HttpFilters.builder().maxStreamDuration(java.time.Duration.ofSeconds(30))
+                .streamIdleTimeout(java.time.Duration.ZERO).build().filterRequest(REQUEST, null);
+        assertEquals(java.time.Duration.ofSeconds(30), built.maxStreamDuration());
+        assertEquals(java.time.Duration.ZERO, built.streamIdleTimeout());
+        HttpFilters unset = HttpFilters.builder().build().filterRequest(REQUEST, null);
+        assertNull(unset.maxStreamDuration());
+        assertNull(unset.streamIdleTimeout());
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                () -> HttpFilters.builder().maxStreamDuration(java.time.Duration.ofMillis(-1)));
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                () -> HttpFilters.builder().streamIdleTimeout(null));
+        // In a chain with a filter that keeps the policy's.
+        HttpFilters chained = HttpFiltersChain.of(limits(null, null),
+                HttpFilters.builder().streamIdleTimeout(java.time.Duration.ofSeconds(7)).build()).filterRequest(REQUEST, null);
+        assertEquals(java.time.Duration.ofSeconds(7), chained.streamIdleTimeout());
+    }
 }

@@ -19,11 +19,11 @@ import org.microproxy.HttpFiltersSource;
 import org.microproxy.ResponseFlag;
 import org.microproxy.ServerState;
 import org.microproxy.cache.HttpCache;
-import org.microproxy.extras.ConcurrencyLimiter;
 import org.microproxy.stats.Counter;
 import org.microproxy.stats.Gauge;
 import org.microproxy.stats.Histogram;
 import org.microproxy.stats.StatsRegistry;
+import org.microproxy.stats.StatsSource;
 import org.microproxy.stats.TagExtractor;
 
 /**
@@ -174,8 +174,9 @@ final class ProxyStats {
 
     /**
      * Registers the gauges and counters read from elsewhere: {@code server.*}, the shared pool's
-     * ({@code connection_pool.*}), the cache's ({@code cache.*}) and the concurrency limiters'
-     * ({@code concurrency_limit.*}) found among {@code filters}.
+     * ({@code connection_pool.*}), the cache's ({@code cache.*}) and those of every {@link
+     * StatsSource} found among {@code filters}, such as the concurrency limiters' ({@code
+     * concurrency_limit.*}), each under a prefix of its own ({@link #statsSourceNames}).
      */
     void registerServer(DefaultHttpProxyServer server, HttpCache httpCache, HttpFiltersSource filters) {
         if (!enabled) return;
@@ -219,18 +220,72 @@ final class ProxyStats {
             registry.counter("cache.revalidations", "Cached responses revalidated", () -> httpCache.stats().revalidations());
             registry.counter("cache.stale_served", "Stale responses served", () -> httpCache.stats().staleServed());
         }
-        List<ConcurrencyLimiter> limiters = new ArrayList<>();
-        limiters(filters, limiters);
-        for (int i = 0; i < limiters.size(); i++) {
-            limiters.get(i).registerStats(registry, i == 0 ? "concurrency_limit" : "concurrency_limit_" + (i + 1));
+        for (Map.Entry<StatsSource, String> source : statsSourceNames(filters)) {
+            source.getKey().registerStats(registry, source.getValue());
         }
     }
 
-    private static void limiters(HttpFiltersSource source, List<ConcurrencyLimiter> found) {
-        if (source instanceof ConcurrencyLimiter limiter) {
-            found.add(limiter);
-        } else if (source instanceof HttpFiltersChain chain) {
-            for (HttpFiltersSource s : chain.sources()) limiters(s, found);
+    /**
+     * The first parts of the names of the proxy's own stats, which no {@link StatsSource} may
+     * take: its {@link StatsSource#statsPrefix()} would mix its stats with the proxy's, or fail
+     * where both register a name as different kinds of metric.
+     */
+    static final java.util.Set<String> RESERVED_PREFIXES = java.util.Set.of("cache", "cluster", "connection_pool",
+            "hooks", "http", "http2", "http3", "listener", "listener_manager", "masque", "proxy_proto", "quic",
+            "quic_transparent", "script", "server", "socks", "tls_inspector", "tunnel", "websocket");
+
+    private static final java.util.regex.Pattern STATS_PREFIX =
+            java.util.regex.Pattern.compile("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)*");
+
+    /**
+     * Checks the {@link StatsSource}s among {@code filters} before the proxy binds anything, when
+     * it keeps metrics: {@link #registerServer} would otherwise fail on them after it has.
+     *
+     * @throws IllegalArgumentException as {@link #statsSourceNames}
+     */
+    void checkStatsSources(HttpFiltersSource filters) {
+        if (enabled) statsSourceNames(filters);
+    }
+
+    /**
+     * The {@link StatsSource}s among {@code filters}, in the order filters run, each with the
+     * prefix its stats are registered under: its {@link StatsSource#statsPrefix()}, or when an
+     * earlier source took that, the prefix with {@code _2}, {@code _3} and so on appended, the
+     * first that no earlier source took (so {@code x}, {@code x} and {@code x_2} get {@code x},
+     * {@code x_2} and {@code x_2_2}).
+     *
+     * @throws IllegalArgumentException if a prefix is null, is not letters, digits and {@code _}
+     *     in parts separated by dots, or starts with a part of {@link #RESERVED_PREFIXES}
+     */
+    static List<Map.Entry<StatsSource, String>> statsSourceNames(HttpFiltersSource filters) {
+        List<StatsSource> sources = new ArrayList<>();
+        statsSources(filters, sources);
+        List<Map.Entry<StatsSource, String>> named = new ArrayList<>(sources.size());
+        java.util.Set<String> taken = new java.util.HashSet<>();
+        for (StatsSource source : sources) {
+            String prefix = source.statsPrefix();
+            if (prefix == null || !STATS_PREFIX.matcher(prefix).matches()) {
+                throw new IllegalArgumentException("not a stats prefix: " + (prefix == null ? "null" : "'" + prefix + "'")
+                        + " (statsPrefix() of " + source.getClass().getName() + "; letters, digits and _, in parts"
+                        + " separated by dots)");
+            }
+            String first = prefix.substring(0, prefix.indexOf('.') < 0 ? prefix.length() : prefix.indexOf('.'));
+            if (RESERVED_PREFIXES.contains(first)) {
+                throw new IllegalArgumentException("stats prefix '" + prefix + "' (statsPrefix() of "
+                        + source.getClass().getName() + ") would mix its stats with the proxy's own " + first + ".*");
+            }
+            String name = prefix;
+            for (int n = 2; !taken.add(name); n++) name = prefix + "_" + n;
+            named.add(Map.entry(source, name));
+        }
+        return named;
+    }
+
+    /** The {@link StatsSource}s among {@code source}, in the order filters run. */
+    private static void statsSources(HttpFiltersSource source, List<StatsSource> found) {
+        if (source instanceof StatsSource stats) found.add(stats);
+        if (source instanceof HttpFiltersChain chain) {
+            for (HttpFiltersSource s : chain.sources()) statsSources(s, found);
         }
     }
 
@@ -263,6 +318,13 @@ final class ProxyStats {
         final Counter rqTooLarge;
         final Counter rqHeadTimeout;
         final Counter rqChunkedLength;
+        // Epic #93's limits; counted by the tasks that enforce them.
+        final Counter rqTimeout;
+        final Counter rqIdleTimeout;
+        final Counter rqMaxDurationReached;
+        final Counter rqHeadersWithUnderscoresDropped;
+        final Counter rqHeadersWithUnderscoresRejected;
+        final Counter rqTooManyHeaders;
         /** {@code downstream_rq_response_flag.<flag>}, by flag ordinal, made on first use. */
         private final AtomicReferenceArray<Counter> rqFlags = new AtomicReferenceArray<>(FLAGS.length);
         final Counter cxTotal;
@@ -278,6 +340,8 @@ final class ProxyStats {
         final Counter cxRxBytes;
         final Counter cxTxBytes;
         final Counter cxDrainClose;
+        final Counter cxMaxRequestsReached;
+        final Counter cxMaxDurationReached;
 
         HttpStats(StatsRegistry registry, String name) {
             this.registry = registry;
@@ -301,6 +365,18 @@ final class ProxyStats {
                     "HTTP/1 request heads that exceeded their total deadline");
             rqChunkedLength = registry.counter(prefix + "downstream_rq_chunked_length",
                     "HTTP/1.1 requests with both Transfer-Encoding and Content-Length, accepted with the Content-Length dropped");
+            rqTimeout = registry.counter(prefix + "downstream_rq_timeout",
+                    "Requests answered 408 because the whole request did not arrive within request_timeout");
+            rqIdleTimeout = registry.counter(prefix + "downstream_rq_idle_timeout",
+                    "HTTP/2 and HTTP/3 streams reset after stream_idle_timeout without a frame");
+            rqMaxDurationReached = registry.counter(prefix + "downstream_rq_max_duration_reached",
+                    "Exchanges ended because they exceeded max_stream_duration");
+            rqHeadersWithUnderscoresDropped = registry.counter(prefix + "downstream_rq_headers_with_underscores_dropped",
+                    "Request headers removed because their names contain an underscore");
+            rqHeadersWithUnderscoresRejected = registry.counter(prefix + "downstream_rq_headers_with_underscores_rejected",
+                    "Requests answered 400 because a header name contains an underscore");
+            rqTooManyHeaders = registry.counter(prefix + "downstream_rq_too_many_headers",
+                    "Requests answered 431 because they have more than max_headers_count headers");
             cxTotal = registry.counter(prefix + "downstream_cx_total", "Client connections");
             cxActive = registry.gauge(prefix + "downstream_cx_active", "Client connections open");
             cxHttp1 = registry.counter(prefix + "downstream_cx_http1_total", "Client connections that carried HTTP/1");
@@ -315,6 +391,10 @@ final class ProxyStats {
             cxTxBytes = registry.counter(prefix + "downstream_cx_tx_bytes_total", "Bytes written to clients");
             cxDrainClose = registry.counter(prefix + "downstream_cx_drain_close",
                     "Client connections drained: a response with Connection: close, or GOAWAY");
+            cxMaxRequestsReached = registry.counter(prefix + "downstream_cx_max_requests_reached",
+                    "Client connections closed after max_requests_per_connection requests");
+            cxMaxDurationReached = registry.counter(prefix + "downstream_cx_max_duration_reached",
+                    "Client connections closed after max_connection_duration");
         }
 
         /** Counts a request whose exchange starts on a {@code kind} channel ({@code h1}, {@code h2} or {@code h3}). */
@@ -477,6 +557,9 @@ final class ProxyStats {
         final Counter cxDestroyRemote;
         final Histogram cxLength;
         final Counter cxPoolOverflow;
+        // Epic #93's upstream connection limits; counted by the task that enforces them.
+        final Counter cxMaxRequests;
+        final Counter cxMaxDurationReached;
         final Counter rqTotal;
         final Gauge rqActive;
         private final Counter[] rqClass = new Counter[6];
@@ -517,6 +600,10 @@ final class ProxyStats {
             cxDestroyRemote = counter(p + "upstream_cx_destroy_remote", "Connections the server closed");
             cxLength = histogram(p + "upstream_cx_length_ms", "Milliseconds connections were open");
             cxPoolOverflow = counter(p + "upstream_cx_pool_overflow", "Requests refused for want of a pooled connection");
+            cxMaxRequests = counter(p + "upstream_cx_max_requests",
+                    "Connections retired after the upstream max_requests_per_connection requests");
+            cxMaxDurationReached = counter(p + "upstream_cx_max_duration_reached",
+                    "Connections retired after the upstream max_connection_duration");
             rqTotal = counter(p + "upstream_rq_total", "Requests sent to the cluster");
             rqActive = gauge(p + "upstream_rq_active", "Requests to the cluster in progress");
             rqClass[0] = StatsRegistry.NOOP.counter("none");
