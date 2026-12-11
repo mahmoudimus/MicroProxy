@@ -69,6 +69,8 @@ final class H2TestOrigin implements AutoCloseable {
         boolean wantClientAuth;
         /** Plain TCP, HTTP/2 with prior knowledge ({@code h2c}): no TLS, the preface first. */
         boolean cleartext;
+        /** Answer the client's PINGs; off, they go unanswered, as from a peer that hung. */
+        volatile boolean answerPings = true;
     }
 
     private static final Object END = new Object();
@@ -81,6 +83,8 @@ final class H2TestOrigin implements AutoCloseable {
     final AtomicInteger maxOpenStreams = new AtomicInteger();
     /** Streams refused because they went past SETTINGS_MAX_CONCURRENT_STREAMS. */
     final AtomicInteger refused = new AtomicInteger();
+    /** PINGs received from the proxy (not counting answers to the origin's own). */
+    final AtomicInteger pings = new AtomicInteger();
     /** RST_STREAM codes received from the proxy. */
     final List<ErrorCode> resets = new CopyOnWriteArrayList<>();
     /** The PROXY protocol lines connections started with ({@link Options#proxyProtocol}). */
@@ -110,6 +114,44 @@ final class H2TestOrigin implements AutoCloseable {
             serverSocket = s;
         }
         Thread.ofVirtual().name("h2-origin-accept").start(this::acceptLoop);
+    }
+
+    /**
+     * An origin with no listener of its own, which serves HTTP/2 only on connections given to
+     * {@link #serve(Socket)}: such as one it dialed itself, as a reverse-tunnel agent does.
+     */
+    H2TestOrigin(Options options, Handler handler) {
+        this.handler = handler;
+        this.options = options;
+        this.context = null;
+        this.serverSocket = null;
+    }
+
+    /**
+     * Serves HTTP/2 as the server on {@code socket}, already connected (and past any handshake of
+     * its own), on a virtual thread: the peer sends the client preface. The socket closes when the
+     * peer ends the connection, or with the origin.
+     *
+     * @return the connection
+     */
+    Conn serve(Socket socket) throws IOException {
+        Conn c = new Conn(socket);
+        connections.add(c);
+        accepts.incrementAndGet();
+        Thread.ofVirtual().name("h2-origin-served").start(() -> {
+            try {
+                c.serve();
+            } catch (IOException e) {
+                // test origin: the connection ends
+            } finally {
+                try {
+                    socket.close();
+                } catch (IOException ignored) {
+                    // closed
+                }
+            }
+        });
+        return c;
     }
 
     private static SSLParameters alpnH2(SSLParameters params) {
@@ -192,15 +234,15 @@ final class H2TestOrigin implements AutoCloseable {
 
     @Override
     public void close() throws IOException {
-        serverSocket.close();
+        if (serverSocket != null) serverSocket.close();
         for (Conn c : connections) c.transport.close();
     }
 
     /** One connection from the proxy. */
     final class Conn {
-        /** The TLS socket; null in cleartext. */
+        /** The TLS connection; null in cleartext and for one given to {@link #serve(Socket)}. */
         final SSLSocket socket;
-        /** The socket frames go over: {@link #socket}, or the plain one in cleartext. */
+        /** The connection the frames go over: {@link #socket}, the plain one in cleartext, or the one given to {@link #serve(Socket)}. */
         final Socket transport;
         private final FrameReader reader;
         private final FrameWriter writer;
@@ -215,15 +257,21 @@ final class H2TestOrigin implements AutoCloseable {
         private int lastStreamId;
         private boolean goingAway;
 
-        Conn(Socket transport) throws IOException {
-            this.transport = transport;
-            this.socket = transport instanceof SSLSocket tls ? tls : null;
-            if (socket != null) {
-                socket.startHandshake();
-                if (!"h2".equals(socket.getApplicationProtocol())) throw new IOException("no h2");
-            }
-            reader = new FrameReader(new BufferedInputStream(transport.getInputStream()));
-            writer = new FrameWriter(new BufferedOutputStream(transport.getOutputStream()));
+        Conn(SSLSocket socket) throws IOException {
+            this.socket = socket;
+            this.transport = socket;
+            socket.startHandshake();
+            if (!"h2".equals(socket.getApplicationProtocol())) throw new IOException("no h2");
+            reader = new FrameReader(new BufferedInputStream(socket.getInputStream()));
+            writer = new FrameWriter(new BufferedOutputStream(socket.getOutputStream()));
+        }
+
+        /** A connection past any handshake of its own: frames from its first byte. */
+        Conn(Socket plain) throws IOException {
+            this.socket = null;
+            this.transport = plain;
+            reader = new FrameReader(new BufferedInputStream(plain.getInputStream()));
+            writer = new FrameWriter(new BufferedOutputStream(plain.getOutputStream()));
         }
 
         void serve() throws IOException {
@@ -264,7 +312,8 @@ final class H2TestOrigin implements AutoCloseable {
                         }
                     }
                     case Frame.Ping p -> {
-                        if (!p.ack()) write(() -> writer.writePing(true, p.opaqueData()));
+                        if (!p.ack()) pings.incrementAndGet();
+                        if (!p.ack() && options.answerPings) write(() -> writer.writePing(true, p.opaqueData()));
                     }
                     case Frame.WindowUpdate w -> {
                         lock.lock();
