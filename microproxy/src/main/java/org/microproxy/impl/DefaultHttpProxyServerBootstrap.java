@@ -344,12 +344,20 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         if (p.containsKey("quic_message_error_code")) {
             withQuicFraming(quicFraming.withErrorCode(Long.decode(p.getProperty("quic_message_error_code").strip())));
         }
-        if (p.containsKey("mode")) {
+        String tunnelMode = null;
+        if (p.containsKey("mode") && TunnelSettings.isTunnelMode(p.getProperty("mode"))) {
+            // relay or agent:<uri>[,<uri>...], which have no reverse proxy upstream and serve no SOCKS.
+            tunnelMode = p.getProperty("mode").strip();
+            withReverseProxy((ReverseProxyMode) null);
+            withSocksServer(false);
+        } else if (p.containsKey("mode")) {
             String mode = p.getProperty("mode").strip();
             withReverseProxy(ReverseProxyMode.parseMode(mode));
             if (mode.equals("transparent")) withTransparent(true);
             withSocksServer(mode.equals("socks5"));
         }
+        Map<String, String> tunnel = TunnelSettings.read(p);
+        if (tunnelMode != null || !tunnel.isEmpty()) TunnelSettings.apply(this, tunnelMode, tunnel, false, null);
         if (p.containsKey("socks")) withSocksDetection(bool(p, "socks"));
         if (p.containsKey("keep_host_header")) withKeepHostHeader(bool(p, "keep_host_header"));
         if (p.containsKey("idle_connection_timeout")) {

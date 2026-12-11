@@ -102,14 +102,17 @@ public record ReverseProxyMode(String scheme, String host, int port) {
      * @param mode the mode, such as {@code reverse:https://example.com}
      * @return the reverse proxy mode, or {@code null} for {@code regular}, {@code transparent} and
      *     {@code socks5}
-     * @throws IllegalArgumentException for other modes
+     * @throws IllegalArgumentException for other modes, {@code relay} and {@code agent:} too: the
+     *     reverse-tunnel modes, which the launcher and properties files turn into {@link
+     *     HttpProxyServerBootstrap#withRelay} and {@link HttpProxyServerBootstrap#withAgent}
      */
     public static ReverseProxyMode parseMode(String mode) {
         String m = mode.strip();
         if (m.equals("regular") || m.equals("transparent") || m.equals("socks5")) return null;
         if (m.startsWith("reverse:")) return parse(m.substring("reverse:".length()));
         throw new IllegalArgumentException("unsupported mode: " + mode
-                + " (expected regular, transparent, socks5 or reverse:<scheme>://<host>[:<port>])");
+                + " (expected regular, transparent, socks5, reverse:<scheme>://<host>[:<port>], relay or"
+                + " agent:<uri>[,<uri>...])");
     }
 
     /** {@return whether the upstream is reached over TLS ({@code https})} */

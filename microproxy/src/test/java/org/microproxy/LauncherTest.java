@@ -152,7 +152,9 @@ class LauncherTest {
                 "--keep-host-header", "--allow-requests-to-origin-server", "--no-originate-tls", "--originate-tls",
                 "--admin-port", "--admin-address",
                 "--admin-token", "--admin-token-file", "--drain-time", "--drain-strategy", "--health-check-path",
-                "--health-check-pass-through", "--help")) {
+                "--health-check-pass-through", "--tunnel-port", "--tunnel-path", "--tunnel-tokens",
+                "--tunnel-default-backend", "--tunnel-backend", "--tunnel-to", "--tunnel-connections",
+                "--tunnel-token", "--tunnel-token-file", "--tunnel-token-env", "--tunnel-allow-plaintext", "--help")) {
             assertTrue(usage.contains(flag + " "), "usage lacks " + flag);
         }
         console.reset();
@@ -1334,5 +1336,271 @@ class LauncherTest {
             release.countDown();
         }
         assertEquals(200, first.get(20, java.util.concurrent.TimeUnit.SECONDS).statusCode());
+    }
+
+    // --- reverse tunnels -----------------------------------------------------------------------
+
+    private static Path file(Path dir, String name, String content) throws IOException {
+        return Files.writeString(dir.resolve(name), content);
+    }
+
+    private static TunnelPrincipal authenticate(RelayOptions relay, String backend, String token) {
+        return relay.authenticator().authenticate(new TunnelHello(backend, "Bearer " + token, null, null));
+    }
+
+    @Test
+    void relayModeParsesIntoRelayOptions(@TempDir Path dir) throws IOException {
+        Path tokens = file(dir, "tunnel-tokens", "notebooks=tok1\ngrafana=tok2\n");
+        HttpProxyServerBootstrap b = parse("--reverse", "https://a.test", "--mode", "relay", "--tunnel-tokens",
+                tokens.toString(), "--tunnel-port", "0", "--tunnel-path", "/tun/v1", "--tunnel-default-backend",
+                "notebooks").bootstrap();
+        RelayOptions relay = BootstrapView.relay(b);
+        assertNotNull(relay);
+        assertNull(BootstrapView.agent(b));
+        assertNull(BootstrapView.reverseProxy(b), "a relay has no reverse proxy upstream");
+        assertFalse(BootstrapView.socksServer(b));
+        assertEquals(0, relay.tunnelPort());
+        assertEquals("/tun/v1", relay.tunnelPath());
+        assertEquals("notebooks", relay.defaultBackend());
+        assertFalse(relay.allowPlaintextForTests());
+        assertEquals(java.util.Set.of("notebooks", "grafana"), ((TunnelTokens) relay.authenticator()).backends());
+        assertEquals("notebooks", authenticate(relay, "notebooks", "tok1").backend());
+        assertNull(authenticate(relay, "notebooks", "tok2"), "a token works for its own backend only");
+
+        RelayOptions defaults = BootstrapView.relay(parse("--mode", "relay", "--tunnel-tokens", tokens.toString())
+                .bootstrap());
+        assertEquals(-1, defaults.tunnelPort(), "agents use the listener unless --tunnel-port is given");
+        assertEquals(RelayOptions.DEFAULT_TUNNEL_PATH, defaults.tunnelPath());
+        assertNull(defaults.defaultBackend());
+        assertTrue(BootstrapView.relay(parse("--mode", "relay", "--tunnel-tokens", tokens.toString(),
+                "--tunnel-allow-plaintext").bootstrap()).allowPlaintextForTests());
+    }
+
+    @Test
+    void relayModeErrorsNameTheFlag(@TempDir Path dir) throws IOException {
+        String tokens = file(dir, "tunnel-tokens", "notebooks=tok1").toString();
+        assertEquals("--mode relay needs --tunnel-tokens, a file of the agents' backend=token entries",
+                assertThrows(IllegalArgumentException.class, () -> parse("--mode", "relay")).getMessage());
+        assertEquals("--tunnel-port needs --mode relay",
+                assertThrows(IllegalArgumentException.class, () -> parse("--tunnel-port", "9443")).getMessage());
+        assertEquals("--tunnel-tokens needs --mode relay", assertThrows(IllegalArgumentException.class,
+                () -> parse("--tunnel-tokens", tokens, "--mode", "relay", "--mode", "regular")).getMessage(),
+                "a later --mode regular turns the relay off, and its settings with it");
+        assertEquals("--tunnel-allow-plaintext needs --mode relay or --mode agent:<uri>", assertThrows(
+                IllegalArgumentException.class, () -> parse("--tunnel-allow-plaintext")).getMessage());
+        assertEquals("--tunnel-backend is an agent's setting (--mode agent:<uri>), not a relay's",
+                assertThrows(IllegalArgumentException.class, () -> parse("--mode", "relay", "--tunnel-tokens", tokens,
+                        "--tunnel-backend", "notebooks")).getMessage());
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> parse("--mode", "relay", "--tunnel-tokens",
+                tokens, "--tunnel-path", "/a/../b")).getMessage().startsWith("--tunnel-path: "));
+        assertEquals("--tunnel-port: invalid tunnel port: 70000", assertThrows(IllegalArgumentException.class,
+                () -> parse("--mode", "relay", "--tunnel-tokens", tokens, "--tunnel-port", "70000")).getMessage());
+        assertEquals("--tunnel-port: not a number: x", assertThrows(IllegalArgumentException.class,
+                () -> parse("--mode", "relay", "--tunnel-tokens", tokens, "--tunnel-port", "x")).getMessage());
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> parse("--mode", "relay", "--tunnel-tokens",
+                dir.resolve("missing").toString())).getMessage().startsWith("--tunnel-tokens: cannot read "));
+        String secret = "q3J5Vt0x9bKZr1mWl4p8sQ";
+        String bad = file(dir, "bad-tokens", "Notebooks=" + secret).toString();
+        String message = assertThrows(IllegalArgumentException.class,
+                () -> parse("--mode", "relay", "--tunnel-tokens", bad)).getMessage();
+        assertTrue(message.startsWith("--tunnel-tokens: "), message);
+        assertFalse(message.contains(secret), "errors never quote a token: " + message);
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> parse("--mode", "relay", "--tunnel-tokens",
+                tokens, "--tunnel-default-backend", "Notebooks")).getMessage().startsWith(
+                        "--tunnel-default-backend: \"Notebooks\" is not a backend name"));
+        String unsupported = assertThrows(IllegalArgumentException.class, () -> parse("--mode", "relays"))
+                .getMessage();
+        assertTrue(unsupported.endsWith("relay or agent:<uri>[,<uri>...])"), unsupported);
+    }
+
+    @Test
+    void agentModeParsesIntoAgentOptions(@TempDir Path dir) throws IOException {
+        Path token = file(dir, "token", "tok-1\nignored\n");
+        HttpProxyServerBootstrap b = parse("--reverse", "https://a.test", "--mode", "agent:https://relay.example.com", "--tunnel-backend",
+                "notebooks", "--tunnel-to", "http://localhost:8080", "--tunnel-connections", "3",
+                "--tunnel-token-file", token.toString()).bootstrap();
+        AgentOptions agent = BootstrapView.agent(b);
+        assertNotNull(agent);
+        assertNull(BootstrapView.relay(b));
+        assertNull(BootstrapView.reverseProxy(b), "--mode replaces --reverse, as the other modes do");
+        assertEquals(List.of(java.net.URI.create("https://relay.example.com")), agent.relays());
+        assertEquals("notebooks", agent.backend());
+        assertEquals(new ReverseProxyMode("http", "localhost", 8080), agent.target());
+        assertEquals(3, agent.connections());
+        assertEquals("tok-1", agent.token().get());
+        Files.writeString(token, "tok-2\n");
+        assertEquals("tok-2", agent.token().get(), "the file is read again for each tunnel");
+        assertFalse(agent.allowPlaintextForTests());
+        assertEquals("", console.toString(StandardCharsets.UTF_8), "a token file is no reason for a warning");
+
+        AgentOptions several = BootstrapView.agent(parse("--mode",
+                "agent:https://r1.example.com, https://r2.example.com:8443/tun/v1,", "--tunnel-backend", "notebooks")
+                .bootstrap());
+        assertEquals(List.of(java.net.URI.create("https://r1.example.com"),
+                java.net.URI.create("https://r2.example.com:8443/tun/v1")), several.relays());
+        assertEquals(2, several.connections(), "two tunnels by default");
+        assertNull(several.token(), "no token unless one is given");
+        assertNull(several.target(), "without --tunnel-to the target is --reverse's");
+
+        AgentOptions plaintext = BootstrapView.agent(parse("--mode", "agent:http://127.0.0.1:9000", "--tunnel-backend",
+                "b", "--tunnel-allow-plaintext").bootstrap());
+        assertTrue(plaintext.allowPlaintextForTests());
+        // The last --mode wins, as for the other modes.
+        assertNull(BootstrapView.agent(parse("--mode", "agent:https://r.example", "--mode", "regular").bootstrap()));
+        assertNotNull(BootstrapView.agent(parse("--mode", "regular", "--mode", "agent:https://r.example",
+                "--tunnel-backend", "b").bootstrap()));
+    }
+
+    @Test
+    void tunnelTokenOnTheCommandLineWarnsAndIsRedacted() throws IOException {
+        String token = "s3cr3t-t0ken";
+        HttpProxyServerBootstrap b = parse("--mode", "agent:https://relay.example.com", "--tunnel-backend", "notebooks",
+                "--tunnel-to", "http://localhost:8080", "--tunnel-token", token).bootstrap();
+        assertEquals(token, BootstrapView.agent(b).token().get());
+        String out = console.toString(StandardCharsets.UTF_8);
+        assertTrue(out.startsWith("Warning: --tunnel-token puts the agent's token on the command line"), out);
+        assertTrue(out.contains("--tunnel-token-file") && out.contains("--tunnel-token-env"), out);
+        assertFalse(out.contains(token), "the warning does not repeat the token");
+        java.util.Map<String, Object> shown = BootstrapView.redactedCommandLine(b);
+        assertEquals("[redacted]", shown.get("--tunnel-token"));
+        assertFalse(shown.toString().contains(token), "/server_info: " + shown);
+    }
+
+    @Test
+    void agentModeErrorsNameTheFlag(@TempDir Path dir) throws IOException {
+        String relay = "agent:https://relay.example.com";
+        String invalid = assertThrows(IllegalArgumentException.class,
+                () -> parse("--mode", relay, "--tunnel-backend", "Note books")).getMessage();
+        assertEquals("--tunnel-backend: \"Note books\" is not a backend name (1 to 63 of a-z, 0-9, '-' and '_',"
+                + " starting with a letter or digit)", invalid);
+        assertEquals("--mode agent:<uri> needs --tunnel-backend, the name of the backend the agent serves",
+                assertThrows(IllegalArgumentException.class, () -> parse("--mode", relay)).getMessage());
+        assertEquals("--tunnel-backend needs --mode agent:<uri>", assertThrows(IllegalArgumentException.class,
+                () -> parse("--tunnel-backend", "notebooks")).getMessage());
+        assertEquals("--tunnel-tokens is a relay's setting (--mode relay), not an agent's", assertThrows(
+                IllegalArgumentException.class, () -> parse("--mode", relay, "--tunnel-backend", "b",
+                        "--tunnel-tokens", "f")).getMessage());
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> parse("--mode", "agent:", "--tunnel-backend",
+                "b")).getMessage().startsWith("--mode agent:<uri>[,<uri>...]: an agent needs at least one relay URI"));
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> parse("--mode", "agent:ftp://r.example",
+                "--tunnel-backend", "b")).getMessage().startsWith("--mode agent:<uri>[,<uri>...]: a relay is an https://"));
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> parse("--mode", "agent:http://r.example",
+                "--tunnel-backend", "b")).getMessage().startsWith("--mode agent:<uri>: the relay http://r.example is"
+                        + " http://"), "plaintext relays need --tunnel-allow-plaintext");
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> parse("--mode", relay, "--tunnel-backend", "b",
+                "--tunnel-to", "tcp://db:5432")).getMessage().startsWith("--tunnel-to: an agent's target is an"));
+        assertEquals("--tunnel-connections: connections must be 1 to 64: 0", assertThrows(
+                IllegalArgumentException.class, () -> parse("--mode", relay, "--tunnel-backend", "b",
+                        "--tunnel-connections", "0")).getMessage());
+        Path token = file(dir, "token", "tok");
+        assertEquals("--tunnel-token, --tunnel-token-file: give the agent's token one way only", assertThrows(
+                IllegalArgumentException.class, () -> parse("--mode", relay, "--tunnel-backend", "b", "--tunnel-token",
+                        "t", "--tunnel-token-file", token.toString())).getMessage());
+        String spaced = assertThrows(IllegalArgumentException.class, () -> parse("--mode", relay, "--tunnel-backend",
+                "b", "--tunnel-token", "a\r\nX-Injected: 1")).getMessage();
+        assertTrue(spaced.startsWith("--tunnel-token: the token is not a bearer token"), spaced);
+        assertFalse(spaced.contains("Injected"), "errors never quote a token");
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> parse("--mode", relay, "--tunnel-backend", "b",
+                "--tunnel-token-file", dir.resolve("missing").toString())).getMessage().startsWith(
+                        "--tunnel-token-file: cannot read the tunnel token file "));
+        Path empty = file(dir, "empty", "\n");
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> parse("--mode", relay, "--tunnel-backend", "b",
+                "--tunnel-token-file", empty.toString())).getMessage().endsWith(" is empty"));
+        String unset = "MICROPROXY_TEST_UNSET_" + Long.toHexString(System.nanoTime());
+        assertEquals("--tunnel-token-env: the environment variable " + unset + " is not set", assertThrows(
+                IllegalArgumentException.class, () -> parse("--mode", relay, "--tunnel-backend", "b",
+                        "--tunnel-token-env", unset)).getMessage());
+    }
+
+    @Test
+    void agentTokenFromTheEnvironment() throws IOException {
+        // An environment variable that is set to a bearer-token-shaped value (a path is one).
+        String home = System.getenv("HOME");
+        org.junit.jupiter.api.Assumptions.assumeTrue(home != null && home.strip().matches("[A-Za-z0-9\\-._~+/]+=*"),
+                "HOME is not set to a bearer-token-shaped value");
+        AgentOptions agent = BootstrapView.agent(parse("--mode", "agent:https://relay.example.com", "--tunnel-backend",
+                "b", "--tunnel-token-env", "HOME").bootstrap());
+        assertEquals(home.strip(), agent.token().get());
+        assertEquals("", console.toString(StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void propertiesGiveTheSameTunnelOptionsAsTheFlags(@TempDir Path dir) throws IOException {
+        Path tokens = file(dir, "tunnel-tokens", "notebooks=tok1");
+        Path token = file(dir, "token", "tok1");
+        java.util.Properties relayProps = new java.util.Properties();
+        relayProps.setProperty("mode", "relay");
+        relayProps.setProperty("tunnel_tokens", tokens.toString());
+        relayProps.setProperty("tunnel_port", "9443");
+        relayProps.setProperty("tunnel_path", "/tun");
+        relayProps.setProperty("tunnel_default_backend", "notebooks");
+        relayProps.setProperty("tunnel_allow_plaintext", "on");
+        RelayOptions fromFile = BootstrapView.relay(BootstrapView.fromProperties(relayProps));
+        RelayOptions fromFlags = BootstrapView.relay(parse("--mode", "relay", "--tunnel-tokens", tokens.toString(),
+                "--tunnel-port", "9443", "--tunnel-path", "/tun", "--tunnel-default-backend", "notebooks",
+                "--tunnel-allow-plaintext").bootstrap());
+        assertEquals(fromFlags.toString(), fromFile.toString());
+        assertEquals("notebooks", authenticate(fromFile, "notebooks", "tok1").backend());
+
+        java.util.Properties agentProps = new java.util.Properties();
+        agentProps.setProperty("mode", "agent:https://r1.example.com,https://r2.example.com");
+        agentProps.setProperty("tunnel_backend", "notebooks");
+        agentProps.setProperty("tunnel_to", "http://localhost:8080");
+        agentProps.setProperty("tunnel_connections", "4");
+        agentProps.setProperty("tunnel_token_file", token.toString());
+        AgentOptions agentFromFile = BootstrapView.agent(BootstrapView.fromProperties(agentProps));
+        AgentOptions agentFromFlags = BootstrapView.agent(parse("--mode",
+                "agent:https://r1.example.com,https://r2.example.com", "--tunnel-backend", "notebooks", "--tunnel-to",
+                "http://localhost:8080", "--tunnel-connections", "4", "--tunnel-token-file", token.toString())
+                .bootstrap());
+        assertEquals(agentFromFlags.toString(), agentFromFile.toString());
+        assertEquals("tok1", agentFromFile.token().get());
+        java.util.Properties literal = new java.util.Properties();
+        literal.putAll(agentProps);
+        literal.remove("tunnel_token_file");
+        literal.setProperty("tunnel_token", "tok9");
+        assertEquals("tok9", BootstrapView.agent(BootstrapView.fromProperties(literal)).token().get());
+
+        // Errors name the keys.
+        java.util.Properties stray = new java.util.Properties();
+        stray.setProperty("tunnel_port", "9443");
+        assertEquals("tunnel_port needs mode=relay", assertThrows(IllegalArgumentException.class,
+                () -> BootstrapView.fromProperties(stray)).getMessage());
+        java.util.Properties noBackend = new java.util.Properties();
+        noBackend.setProperty("mode", "agent:https://r.example");
+        assertEquals("mode=agent:<uri> needs tunnel_backend, the name of the backend the agent serves",
+                assertThrows(IllegalArgumentException.class, () -> BootstrapView.fromProperties(noBackend)).getMessage());
+        java.util.Properties badBackend = new java.util.Properties();
+        badBackend.putAll(agentProps);
+        badBackend.setProperty("tunnel_backend", "UPPER");
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> BootstrapView.fromProperties(badBackend))
+                .getMessage().startsWith("tunnel_backend: \"UPPER\" is not a backend name"));
+    }
+
+    @Test
+    void tunnelFlagsChangeTheTunnelOfTheConfigFile(@TempDir Path dir) throws IOException {
+        Path tokens = file(dir, "tunnel-tokens", "notebooks=tok1");
+        Path relayConfig = file(dir, "relay.properties", "mode=relay\ntunnel_tokens=" + tokens.toString()
+                .replace("\\", "\\\\") + "\ntunnel_path=/tun\n");
+        RelayOptions relay = BootstrapView.relay(parse("--config", relayConfig.toString(), "--tunnel-port", "9443")
+                .bootstrap());
+        assertEquals(9443, relay.tunnelPort(), "the flag");
+        assertEquals("/tun", relay.tunnelPath(), "the file's, kept");
+        assertEquals("notebooks", authenticate(relay, "notebooks", "tok1").backend(), "the file's tokens, kept");
+        assertNull(BootstrapView.relay(parse("--config", relayConfig.toString(), "--mode", "regular").bootstrap()));
+
+        Path agentConfig = file(dir, "agent.properties", "mode=agent:https://r.example\ntunnel_backend=notebooks\n"
+                + "tunnel_to=http://localhost:8080\n");
+        AgentOptions agent = BootstrapView.agent(parse("--config", agentConfig.toString(), "--mode",
+                "agent:https://other.example", "--tunnel-connections", "5").bootstrap());
+        assertEquals(List.of(java.net.URI.create("https://other.example")), agent.relays());
+        assertEquals("notebooks", agent.backend());
+        assertEquals(5, agent.connections());
+        assertEquals("--tunnel-tokens is a relay's setting (--mode relay), not an agent's", assertThrows(
+                IllegalArgumentException.class, () -> parse("--config", agentConfig.toString(), "--tunnel-tokens",
+                        tokens.toString())).getMessage());
+        assertEquals("--mode relay needs --tunnel-tokens, a file of the agents' backend=token entries", assertThrows(
+                IllegalArgumentException.class, () -> parse("--config", agentConfig.toString(), "--mode", "relay"))
+                .getMessage(), "an agent from the file is no base for a relay");
     }
 }
