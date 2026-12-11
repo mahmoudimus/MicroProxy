@@ -630,6 +630,11 @@ final class Http2Connection extends Http2Endpoint {
             goAway(ErrorCode.NO_ERROR, "max_requests_per_connection");
             client.retire(ClientConnection.Retirement.MAX_REQUESTS);
         }
+        if (!client.goingAway() && server.overload.acts(org.microproxy.OverloadAction.DISABLE_HTTP_KEEPALIVE)) {
+            // disable_http_keepalive: as max_requests_per_connection, this stream is the last one.
+            goAway(ErrorCode.NO_ERROR, "overload");
+            client.retire(ClientConnection.Retirement.OVERLOAD);
+        }
     }
 
     /** A stream's HEADERS after the first: trailers, which end the request. */
@@ -1351,6 +1356,11 @@ final class Http2Connection extends Http2Endpoint {
         if (goAway != 0) {
             if (now - Math.max(goAway, lastStreamEndNanos) > CLOSE_GRACE_NANOS) closeAsync();
             return;
+        }
+        if (server.overload.reducesTimeouts()) {
+            // reduce_timeouts scales the idle timeout here, not the write progress one above.
+            idle = server.clientIdleTimeoutMillis();
+            idleNanos = TimeUnit.MILLISECONDS.toNanos(idle);
         }
         if (idle > 0 && now - Math.max(lastFrameNanos, lastStreamEndNanos) > idleNanos) {
             LOG.log(Level.DEBUG, logPrefix + "HTTP/2 connection idle for " + idle + " ms");

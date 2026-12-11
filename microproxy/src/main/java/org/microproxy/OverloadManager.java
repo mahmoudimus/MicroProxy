@@ -64,6 +64,12 @@ public final class OverloadManager {
     public static final String ACTIVE_REQUESTS = "microproxy.resource_monitors.active_requests";
     /** How often the pressures are measured unless told otherwise: 1 second, as Envoy's {@code refresh_interval}. */
     public static final Duration DEFAULT_REFRESH_INTERVAL = Duration.ofSeconds(1);
+    /**
+     * The minimum {@link OverloadAction#REDUCE_TIMEOUTS} shortens a {@linkplain Timer timer} to, at
+     * full scale, when none is given for it: 2 seconds. Envoy has no default: a timer it is not
+     * given a minimum for is not scaled.
+     */
+    public static final Duration DEFAULT_TIMER_MINIMUM = Duration.ofSeconds(2);
 
     /** The short names flags and properties may use for the built-in monitors. */
     private static final Map<String, String> ALIASES = Map.of("heap", HEAP, "connections", CONNECTIONS,
@@ -78,6 +84,7 @@ public final class OverloadManager {
     private final Map<OverloadAction, List<Trigger>> actions;
     private final boolean failReadiness;
     private final Duration refreshInterval;
+    private final Map<Timer, TimerMinimum> timerMinimums;
 
     private OverloadManager(Builder b) {
         this.heap = b.heap;
@@ -91,6 +98,9 @@ public final class OverloadManager {
         this.actions = Collections.unmodifiableMap(a);
         this.failReadiness = b.failReadiness;
         this.refreshInterval = b.refreshInterval;
+        Map<Timer, TimerMinimum> minimums = new EnumMap<>(Timer.class);
+        for (Timer t : Timer.values()) minimums.put(t, b.timerMinimums.getOrDefault(t, TimerMinimum.DEFAULT));
+        this.timerMinimums = Collections.unmodifiableMap(minimums);
     }
 
     /** {@return a builder with no monitors and no actions} */
@@ -110,6 +120,9 @@ public final class OverloadManager {
         actions.forEach((action, triggers) -> b.actions.put(action, new ArrayList<>(triggers)));
         b.failReadiness = failReadiness;
         b.refreshInterval = refreshInterval;
+        timerMinimums.forEach((t, m) -> {
+            if (m != TimerMinimum.DEFAULT) b.timerMinimums.put(t, m);
+        });
         return b;
     }
 
@@ -171,10 +184,195 @@ public final class OverloadManager {
         return refreshInterval;
     }
 
+    /**
+     * {@return the minimum {@link OverloadAction#REDUCE_TIMEOUTS} shortens {@code timer} to at full
+     * scale: the one given, or {@link #DEFAULT_TIMER_MINIMUM}}
+     */
+    public TimerMinimum timerMinimum(Timer timer) {
+        return timerMinimums.get(Objects.requireNonNull(timer, "timer"));
+    }
+
+    /** {@return every timer's minimum ({@link #timerMinimum}), in the order of {@link Timer}} */
+    public Map<Timer, TimerMinimum> timerMinimums() {
+        return timerMinimums;
+    }
+
     @Override
     public String toString() {
         return "OverloadManager[monitors=" + monitorNames() + ", actions=" + actions + ", refresh=" + refreshInterval
-                + (failReadiness ? ", fail readiness" : "") + "]";
+                + (failReadiness ? ", fail readiness" : "")
+                + (actions.containsKey(OverloadAction.REDUCE_TIMEOUTS) ? ", timer minimums=" + timerMinimums : "") + "]";
+    }
+
+    /**
+     * The client timeouts {@link OverloadAction#REDUCE_TIMEOUTS} shortens, after Envoy's {@code
+     * ScaleTimersOverloadActionConfig} timers. At the action's scale {@code s}, a timeout configured
+     * as {@code t} whose {@linkplain TimerMinimum minimum} is {@code m} is {@code t - s * (t - m)}:
+     * {@code t} at scale 0 and {@code m} at full scale. A timeout at or below its minimum already,
+     * and one turned off (zero), stays as it is.
+     *
+     * <p>Each is read when a wait starts, so a scale that rises shortens the waits that start after
+     * it, not one in progress.
+     */
+    public enum Timer {
+        /**
+         * The idle connection timeout of client connections ({@code withIdleConnectionTimeout}): an
+         * HTTP/1 connection's wait for its next request (and its reads), an HTTP/2 connection's time
+         * with no stream open. Envoy's {@code HTTP_DOWNSTREAM_CONNECTION_IDLE}. Not an HTTP/3
+         * connection's: QUIC's idle timeout is fixed when the listener starts.
+         */
+        IDLE_CONNECTION("idle_connection", "HTTP_DOWNSTREAM_CONNECTION_IDLE"),
+        /** {@code request_head_timeout}, HTTP/1's deadline for a whole request head. Envoy has no such timer. */
+        REQUEST_HEAD("request_head", null),
+        /**
+         * {@code stream_idle_timeout}: how long an HTTP/2 or HTTP/3 stream's client may send nothing
+         * while its request body is read (the idle connection timeout, when it is unset). Envoy's
+         * {@code HTTP_DOWNSTREAM_STREAM_IDLE}.
+         */
+        STREAM_IDLE("stream_idle", "HTTP_DOWNSTREAM_STREAM_IDLE");
+
+        private final String shortName;
+        private final String envoyName;
+
+        Timer(String shortName, String envoyName) {
+            this.shortName = shortName;
+            this.envoyName = envoyName;
+        }
+
+        /** {@return the timer's short name, such as {@code idle_connection}, as flags and properties take it} */
+        public String shortName() {
+            return shortName;
+        }
+
+        /** {@return Envoy's name of the timer, such as {@code HTTP_DOWNSTREAM_CONNECTION_IDLE}, or null if Envoy has none} */
+        public String envoyName() {
+            return envoyName;
+        }
+
+        /**
+         * The timer named {@code name}: its short name or Envoy's, in any case, with {@code -} for
+         * {@code _} allowed.
+         *
+         * @param name such as {@code idle_connection}, {@code request-head} or {@code
+         *     HTTP_DOWNSTREAM_STREAM_IDLE}
+         * @return the timer
+         * @throws IllegalArgumentException if no timer has that name
+         */
+        public static Timer parse(String name) {
+            String n = Objects.requireNonNull(name, "name").strip().toLowerCase(Locale.ROOT).replace('-', '_');
+            for (Timer t : values()) {
+                if (t.shortName.equals(n) || (t.envoyName != null && t.envoyName.toLowerCase(Locale.ROOT).equals(n))) {
+                    return t;
+                }
+            }
+            StringBuilder known = new StringBuilder();
+            for (Timer t : values()) known.append(known.isEmpty() ? "" : ", ").append(t.shortName);
+            throw new IllegalArgumentException("not an overload timer: '" + name + "'; expected one of " + known);
+        }
+    }
+
+    /**
+     * How short {@link OverloadAction#REDUCE_TIMEOUTS} makes a {@link Timer} at full scale: a fixed
+     * time ({@link #of(Duration)}, Envoy's {@code min_timeout}) or a share of the timeout as it is
+     * configured ({@link #ofShare(double)}, Envoy's {@code min_scale}).
+     *
+     * @param timeout the fixed minimum, or null for a share
+     * @param share the share, above 0 and at most 1, when {@code timeout} is null; else 0
+     */
+    public record TimerMinimum(Duration timeout, double share) {
+
+        /** {@link #DEFAULT_TIMER_MINIMUM}. */
+        static final TimerMinimum DEFAULT = new TimerMinimum(DEFAULT_TIMER_MINIMUM, 0);
+
+        /**
+         * @throws IllegalArgumentException if {@code timeout} is not positive, or with no timeout, if
+         *     {@code share} is not above 0 and at most 1
+         */
+        public TimerMinimum {
+            if (timeout != null) {
+                if (timeout.isZero() || timeout.isNegative()) {
+                    throw new IllegalArgumentException("a timer's minimum must be positive: " + timeout);
+                }
+                share = 0;
+            } else if (!(share > 0 && share <= 1)) {
+                throw new IllegalArgumentException("a timer's minimum share must be above 0 and at most 1: " + share);
+            }
+        }
+
+        /**
+         * A fixed minimum, as Envoy's {@code min_timeout}.
+         *
+         * @param timeout the minimum, positive
+         * @return the minimum
+         */
+        public static TimerMinimum of(Duration timeout) {
+            return new TimerMinimum(Objects.requireNonNull(timeout, "timeout"), 0);
+        }
+
+        /**
+         * A minimum that is a share of the timeout as it is configured, as Envoy's {@code min_scale}:
+         * with 0.1, a 30 second timeout goes down to 3 seconds.
+         *
+         * @param share the share, above 0 and at most 1
+         * @return the minimum
+         */
+        public static TimerMinimum ofShare(double share) {
+            return new TimerMinimum(null, share);
+        }
+
+        /**
+         * Parses a minimum: milliseconds ({@code 2000}, or {@code 2000ms}), or a percentage of the
+         * configured timeout ({@code 10%}).
+         *
+         * @param spec the minimum
+         * @return the minimum
+         * @throws IllegalArgumentException if {@code spec} is neither
+         */
+        public static TimerMinimum parse(String spec) {
+            String s = Objects.requireNonNull(spec, "spec").strip().toLowerCase(Locale.ROOT);
+            try {
+                if (s.endsWith("%")) {
+                    double percent = Double.parseDouble(s.substring(0, s.length() - 1).strip());
+                    if (percent > 0 && percent <= 100) return ofShare(percent / 100);
+                } else {
+                    if (s.endsWith("ms")) s = s.substring(0, s.length() - 2).strip();
+                    long millis = Long.parseLong(s);
+                    if (millis > 0) return of(Duration.ofMillis(millis));
+                }
+            } catch (NumberFormatException e) {
+                // below
+            }
+            throw new IllegalArgumentException("not a timer minimum: '" + spec + "'; expected milliseconds above 0"
+                    + " (such as 2000) or a percentage of the configured timeout above 0 and at most 100 (such as 10%)");
+        }
+
+        /**
+         * {@return the minimum, in nanoseconds, of a timeout configured as {@code configuredNanos}}
+         * At least 1.
+         *
+         * @param configuredNanos the timeout as configured, positive
+         */
+        public long minimumNanos(long configuredNanos) {
+            if (timeout != null) {
+                try {
+                    return Math.max(1, timeout.toNanos());
+                } catch (ArithmeticException tooLong) {
+                    return Long.MAX_VALUE;
+                }
+            }
+            return Math.max(1, (long) (configuredNanos * share));
+        }
+
+        /** {@return the minimum as {@link #parse} takes it: {@code 2000ms} or {@code 10%}} */
+        @Override
+        public String toString() {
+            if (timeout != null) {
+                long millis = timeout.toMillis() + (timeout.toNanosPart() % 1_000_000 == 0 ? 0 : 1);
+                return millis + "ms";
+            }
+            double percent = share * 100;
+            return (percent == Math.rint(percent) ? String.valueOf((long) percent) : String.valueOf(percent)) + "%";
+        }
     }
 
     /**
@@ -364,6 +562,7 @@ public final class OverloadManager {
         private final Map<OverloadAction, List<Trigger>> actions = new EnumMap<>(OverloadAction.class);
         private boolean failReadiness;
         private Duration refreshInterval = DEFAULT_REFRESH_INTERVAL;
+        private final Map<Timer, TimerMinimum> timerMinimums = new EnumMap<>(Timer.class);
 
         private Builder() {}
 
@@ -559,6 +758,50 @@ public final class OverloadManager {
                 }
             }
             return action(action, trigger);
+        }
+
+        /**
+         * How short {@link OverloadAction#REDUCE_TIMEOUTS} makes {@code timer} at full scale
+         * (default {@link #DEFAULT_TIMER_MINIMUM}). It has no effect without a trigger for that
+         * action.
+         *
+         * @param timer the timer
+         * @param minimum its minimum
+         * @return this builder
+         */
+        public Builder timerMinimum(Timer timer, TimerMinimum minimum) {
+            timerMinimums.put(Objects.requireNonNull(timer, "timer"), Objects.requireNonNull(minimum, "minimum"));
+            return this;
+        }
+
+        /**
+         * {@link #timerMinimum(Timer, TimerMinimum)} with a fixed minimum, as Envoy's {@code min_timeout}.
+         *
+         * @param timer the timer
+         * @param minimum its minimum, positive
+         * @return this builder
+         * @throws IllegalArgumentException if {@code minimum} is not positive
+         */
+        public Builder timerMinimum(Timer timer, Duration minimum) {
+            return timerMinimum(timer, TimerMinimum.of(minimum));
+        }
+
+        /**
+         * Sets a timer's minimum as {@code --overload-timer-minimum} and the properties {@code
+         * overload.timer_minimum.<timer>} take it: {@code <timer>=<millis>} or {@code
+         * <timer>=<percent>%}, the timer as {@link Timer#parse} takes it.
+         *
+         * @param spec such as {@code request_head=2000} or {@code stream_idle=10%}
+         * @return this builder
+         * @throws IllegalArgumentException if {@code spec} is not a timer and a minimum
+         */
+        public Builder timerMinimum(String spec) {
+            int eq = Objects.requireNonNull(spec, "spec").indexOf('=');
+            if (eq < 0) {
+                throw new IllegalArgumentException("not an overload timer minimum: '" + spec
+                        + "'; expected <timer>=<millis> or <timer>=<percent>%");
+            }
+            return timerMinimum(Timer.parse(spec.substring(0, eq)), TimerMinimum.parse(spec.substring(eq + 1)));
         }
 
         /**

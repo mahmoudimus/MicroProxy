@@ -47,6 +47,30 @@ public final class OverloadProbe {
         return overload(proxy).scale(action);
     }
 
+    /** {@code proxy}'s idle connection timeout of client connections now, in ms, as {@code reduce_timeouts} makes it. */
+    public static int clientIdleTimeoutMillis(HttpProxyServer proxy) {
+        return ((DefaultHttpProxyServer) proxy).clientIdleTimeoutMillis();
+    }
+
+    /** {@code proxy}'s HTTP/1 {@code request_head_timeout} now, as {@code reduce_timeouts} makes it. */
+    public static java.time.Duration requestHeadTimeout(HttpProxyServer proxy) {
+        return ((DefaultHttpProxyServer) proxy).requestHeadTimeout();
+    }
+
+    /**
+     * The idle timeout, in ms, a client stream of HTTP {@code version} (2 or 3) of {@code proxy}
+     * waits for its body now: its policy's {@code stream_idle_timeout} (the idle connection timeout
+     * when unset), as {@code reduce_timeouts} makes it.
+     */
+    public static long streamIdleTimeoutMillis(HttpProxyServer proxy, int version) {
+        DefaultHttpProxyServer server = (DefaultHttpProxyServer) proxy;
+        int configured = Http2StreamChannel.readTimeoutMillis(server.policy(version).streamIdleTimeout(),
+                server.idleTimeoutMillis());
+        return configured <= 0 ? configured
+                : java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(
+                        server.streamIdleTimeoutNanos(java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(configured)));
+    }
+
     /** How many garbage collectors {@code proxy}'s overload manager listens to. */
     public static int gcListeners(HttpProxyServer proxy) {
         return overload(proxy).gcListeners();
@@ -158,6 +182,16 @@ public final class OverloadProbe {
 
         public boolean saturated(OverloadAction action) {
             return overload.saturated(action);
+        }
+
+        /** Whether {@code action} acts on one request, by the chance its scale gives. */
+        public boolean acts(OverloadAction action) {
+            return overload.acts(action);
+        }
+
+        /** {@code timer}'s timeout of {@code millis} as {@code reduce_timeouts} makes it now. */
+        public int reduceMillis(OverloadManager.Timer timer, int millis) {
+            return overload.reduceMillis(timer, millis);
         }
 
         public double pressure(String monitor) {

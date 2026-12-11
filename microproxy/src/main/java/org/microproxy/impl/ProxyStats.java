@@ -346,6 +346,10 @@ final class ProxyStats {
         final Counter cxDrainClose;
         final Counter cxMaxRequestsReached;
         final Counter cxMaxDurationReached;
+        /** Requests the overload manager's {@code stop_accepting_requests} answered {@code 503}. */
+        final Counter rqOverloadClose;
+        /** Client connections the overload manager's {@code disable_http_keepalive} closed after a request. */
+        final Counter cxOverloadDisableKeepalive;
 
         HttpStats(StatsRegistry registry, String name) {
             this.registry = registry;
@@ -403,6 +407,10 @@ final class ProxyStats {
                     "Client connections closed after max_requests_per_connection requests");
             cxMaxDurationReached = registry.counter(prefix + "downstream_cx_max_duration_reached",
                     "Client connections closed after max_connection_duration");
+            rqOverloadClose = registry.counter(prefix + "downstream_rq_overload_close",
+                    "Requests answered 503 (OM) by the overload manager's stop_accepting_requests");
+            cxOverloadDisableKeepalive = registry.counter(prefix + "downstream_cx_overload_disable_keepalive",
+                    "Client connections closed after a request by the overload manager's disable_http_keepalive");
         }
 
         /** Counts a request whose exchange starts on a {@code kind} channel ({@code h1}, {@code h2} or {@code h3}). */
@@ -468,6 +476,8 @@ final class ProxyStats {
         final Counter cxOverflow;
         /** Connections closed as accepted, over {@code max_connections_per_client}. */
         final Counter cxOverflowPerClient;
+        /** Connections closed as accepted by the overload manager's {@code reject_incoming_connections}. */
+        final Counter cxOverloadReject;
 
         ListenerStats(StatsRegistry registry, String address) {
             String p = "listener." + address + ".";
@@ -482,6 +492,8 @@ final class ProxyStats {
                     "Connections closed as accepted: the proxy held global_downstream_max_connections already");
             cxOverflowPerClient = registry.counter(p + "downstream_cx_overflow_per_client",
                     "Connections closed as accepted: their client held max_connections_per_client already");
+            cxOverloadReject = registry.counter(p + "downstream_cx_overload_reject",
+                    "Connections closed as accepted by the overload manager's reject_incoming_connections");
         }
     }
 

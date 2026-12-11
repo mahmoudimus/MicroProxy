@@ -705,6 +705,8 @@ final class Http3StreamReader {
             int timeout = readTimeoutMillis;
             long idleNanos = timeout < 0 ? endpoint.readTimeoutNanos()
                     : timeout == 0 ? Long.MAX_VALUE : TimeUnit.MILLISECONDS.toNanos(timeout);
+            // A client's stream: its idle timeout as reduce_timeouts makes it now.
+            if (!response && idleNanos != Long.MAX_VALUE) idleNanos = endpoint.server.streamIdleTimeoutNanos(idleNanos);
             long waitStarted = System.nanoTime();
             lock.lock();
             try {

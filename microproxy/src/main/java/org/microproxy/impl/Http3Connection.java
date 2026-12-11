@@ -368,6 +368,10 @@ final class Http3Connection extends Http3Endpoint {
             // the next stream is accepted) names the next one as the first refused.
             client.retire(ClientConnection.Retirement.MAX_REQUESTS);
         }
+        if (!client.goingAway() && server.overload.acts(org.microproxy.OverloadAction.DISABLE_HTTP_KEEPALIVE)) {
+            // disable_http_keepalive: as max_requests_per_connection, the next stream is the first refused.
+            client.retire(ClientConnection.Retirement.OVERLOAD);
+        }
     }
 
     private void runStream(Http3StreamChannel s) {

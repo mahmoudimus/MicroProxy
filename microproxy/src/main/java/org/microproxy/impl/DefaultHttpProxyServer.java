@@ -766,6 +766,11 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                 LOG.log(Level.WARNING, "accept failed", e);
                 continue;
             }
+            if (!overloadAdmits(socket.getRemoteSocketAddress())) {
+                // stop_accepting_connections ended by the listener's closing, or reject_incoming_connections.
+                Tls.closeQuietly(socket);
+                continue;
+            }
             DownstreamConnectionLimits.Permit permit = downstreamLimits.admit(socket.getInetAddress());
             if (!permit.admitted()) {
                 // Over a limit: closed before anything is read from it.
@@ -784,6 +789,28 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                 Tls.closeQuietly(socket);
             }
         }
+    }
+
+    /**
+     * The overload actions on a client connection an acceptor has just accepted: while {@code
+     * stop_accepting_connections} is saturated the acceptor holds it, and accepts nothing more,
+     * until the action clears; then, while {@code reject_incoming_connections} is saturated, it is
+     * refused, before anything is read from it, and counted in {@code
+     * downstream_cx_overload_reject}. Whether it may be served; if not, the caller closes it.
+     */
+    boolean overloadAdmits(Object client) {
+        try {
+            if (!overload.awaitAcceptingConnections(this::refusesNewConnections)) return false;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+        if (overload.saturated(org.microproxy.OverloadAction.REJECT_INCOMING_CONNECTIONS)) {
+            stats.listener().cxOverloadReject.inc();
+            LOG.log(Level.DEBUG, "{0} refused a connection from {1}: reject_incoming_connections", name, client);
+            return false;
+        }
+        return true;
     }
 
     /** Counts a connection refused by {@code permit}'s limit, which the caller closes. */
@@ -839,6 +866,13 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     /** Serves a QUIC connection the HTTP/3 listener accepted, as a client connection of its own. */
     void acceptHttp3(io.github.mahmoudimus.quic.QuicConnection quic) {
         InetSocketAddress client = quic.remoteAddress();
+        if (overload.saturated(org.microproxy.OverloadAction.REJECT_INCOMING_CONNECTIONS)) {
+            // reject_incoming_connections: closed before any of its streams is read.
+            stats.listener().cxOverloadReject.inc();
+            LOG.log(Level.DEBUG, "{0} refused a connection from {1}: reject_incoming_connections", name, client);
+            quic.close(H3_EXCESSIVE_LOAD, "overloaded");
+            return;
+        }
         DownstreamConnectionLimits.Permit permit = downstreamLimits.admit(client == null ? null : client.getAddress());
         if (!permit.admitted()) {
             // Over a limit: closed before any of its streams is read.
@@ -1133,6 +1167,29 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     int idleTimeoutMillis() {
         Duration d = idleConnectionTimeout;
         return d == null || d.isZero() || d.isNegative() ? 0 : (int) Math.min(Integer.MAX_VALUE, d.toMillis());
+    }
+
+    /**
+     * The idle connection timeout of client connections, in ms (0 for none), as the overload
+     * manager's {@code reduce_timeouts} makes it now: read when a wait starts, so that a scale that
+     * rises shortens the waits that start after it.
+     */
+    int clientIdleTimeoutMillis() {
+        return overload.reduceMillis(org.microproxy.OverloadManager.Timer.IDLE_CONNECTION, idleTimeoutMillis());
+    }
+
+    /** HTTP/1's {@code request_head_timeout} as {@code reduce_timeouts} makes it now (zero for none). */
+    Duration requestHeadTimeout() {
+        return overload.reduce(org.microproxy.OverloadManager.Timer.REQUEST_HEAD, policy(1).requestHeadTimeout());
+    }
+
+    /**
+     * A client stream's idle timeout ({@code stream_idle_timeout}, or the idle connection timeout
+     * when it is unset) of {@code nanos}, as {@code reduce_timeouts} makes it now; 0 or less (none)
+     * stays as it is.
+     */
+    long streamIdleTimeoutNanos(long nanos) {
+        return overload.reduceNanos(org.microproxy.OverloadManager.Timer.STREAM_IDLE, nanos);
     }
 
     @Override

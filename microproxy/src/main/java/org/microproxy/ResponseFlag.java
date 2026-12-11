@@ -80,7 +80,10 @@ public enum ResponseFlag {
     UPSTREAM_PROTOCOL_ERROR("UPE", "UpstreamProtocolError"),
     /** {@code NC}: no upstream cluster was found. Not set by the proxy. */
     NO_CLUSTER_FOUND("NC", "NoClusterFound"),
-    /** {@code OM}: the request was refused under overload. Not set by the proxy. */
+    /**
+     * {@code OM}: the request was refused under overload: the overload manager's {@code
+     * stop_accepting_requests} answered it {@code 503} (details {@code overload}).
+     */
     OVERLOAD_MANAGER("OM", "OverloadManagerTerminated"),
     /** {@code DF}: the server's name did not resolve. */
     DNS_RESOLUTION_FAILED("DF", "DnsResolutionFailed"),

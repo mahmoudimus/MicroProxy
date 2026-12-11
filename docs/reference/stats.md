@@ -42,6 +42,7 @@ cardinality](../observability/metrics.md#clusters-and-cardinality)).
 | `listener.<address>.ssl.handshake`, `ssl.connection_error` | counter | TLS handshakes with clients that succeeded / failed (the TLS listener and intercepted sessions) |
 | `listener.<address>.downstream_cx_overflow` | counter | connections closed as accepted, before any read, because the proxy held `global_downstream_max_connections` already (TCP, and QUIC connections of the HTTP/3 listener); not in `downstream_cx_total` |
 | `listener.<address>.downstream_cx_overflow_per_client` | counter | MicroProxy's: connections closed as accepted because their client address held `max_connections_per_client` already |
+| `listener.<address>.downstream_cx_overload_reject` | counter | connections closed as accepted, before any read, by the [overload manager](../guides/overload-manager.md#actions-in-the-data-path)'s `reject_incoming_connections` (TCP, and QUIC connections of the HTTP/3 listener) |
 | `cluster.<cluster>.upstream_cx_total`, `_active` | counter, gauge | connections to servers or chained proxies |
 | `cluster.<cluster>.upstream_cx_connect_fail`, `_connect_timeout` | counter | connection attempts that failed (TCP, TLS, a chained proxy's refusal) / timed out |
 | `cluster.<cluster>.upstream_cx_connect_ms` | histogram | TCP connect time (QUIC: the handshake) |
@@ -82,6 +83,8 @@ cardinality](../observability/metrics.md#clusters-and-cardinality)).
 | `server.uptime`, `live`, `concurrency`, `memory_allocated`, `memory_heap_size`, `total_connections` | gauge | seconds running, 1 while `LIVE` (0 once draining or stopping), processors, heap used and committed (`MemoryMXBean`), client connections open |
 | `server.state` | gauge | Envoy's numbers: 0 live, 1 draining, 2 pre-initializing, 3 initializing (4 stopped) |
 | `http.<name>.downstream_cx_drain_close` | counter | client connections told to go away while draining or with a failed health check (`Connection: close`, GOAWAY) |
+| `http.<name>.downstream_rq_overload_close` | counter | requests the [overload manager](../guides/overload-manager.md#actions-in-the-data-path)'s `stop_accepting_requests` answered `503` (`OM`, details `overload`) |
+| `http.<name>.downstream_cx_overload_disable_keepalive` | counter | client connections the overload manager's `disable_http_keepalive` closed after a request (`Connection: close`, GOAWAY); a connection counts once, under what first told it to go away |
 | `listener_manager.total_listeners_active`, `total_listeners_draining` / `listener_stopped` | gauge / counter | listeners accepting, those accepting while the proxy drains / listeners closed |
 | `overload.<monitor>.pressure` / `failed_updates` | gauge / counter | the [overload manager](../guides/overload-manager.md)'s monitors (`envoy.resource_monitors.fixed_heap`, `envoy.resource_monitors.global_downstream_max_connections`, `microproxy.resource_monitors.active_requests`, your own): pressure as a rounded percentage (100 = the monitor's maximum, more past it) / measurements that threw |
 | `overload.<action>.active`, `scale_percent` | gauge | each configured overload action (`envoy.overload_actions.reduce_timeouts`, ...): 1 while saturated, else 0; its scale as a percentage, 0 to 99 while scaling, 100 saturated |

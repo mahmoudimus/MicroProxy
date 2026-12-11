@@ -785,8 +785,8 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     /**
      * The overload manager's keys: {@code overload.heap_max}, {@code overload.connections}, {@code
      * overload.max_active_requests}, {@code overload.action.<action>} for each action, {@code
-     * overload.refresh_interval} and {@code overload.fail_readiness}; they add to an overload
-     * manager set already.
+     * overload.refresh_interval}, {@code overload.fail_readiness} and {@code
+     * overload.timer_minimum.<timer>} for each timer; they add to an overload manager set already.
      */
     private void applyOverloadProperties(Properties p) {
         org.microproxy.OverloadManager.Builder b = null;
@@ -811,6 +811,12 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         }
         if (p.containsKey("overload.fail_readiness")) {
             b = overloadBuilder(b).failReadinessOnStopAcceptingRequests(bool(p, "overload.fail_readiness"));
+        }
+        for (org.microproxy.OverloadManager.Timer timer : org.microproxy.OverloadManager.Timer.values()) {
+            String key = "overload.timer_minimum." + timer.shortName();
+            if (p.containsKey(key)) {
+                b = overloadBuilder(b).timerMinimum(timer, org.microproxy.OverloadManager.TimerMinimum.parse(p.getProperty(key)));
+            }
         }
         if (b == null) return;
         try {
