@@ -40,6 +40,10 @@ class OutlierDetectorTest {
     }
 
     private OutlierDetector detector(OutlierDetection config) {
+        return detector(config, OutlierDetector.MAX_UPSTREAMS);
+    }
+
+    private OutlierDetector detector(OutlierDetection config, int maxUpstreams) {
         OutlierDetector d = new OutlierDetector(config, (proxy, host) -> proxy == null ? "direct" : "proxy",
                 (proxy, host) -> new OutlierDetector.Counters() {
                     @Override
@@ -56,7 +60,7 @@ class OutlierDetectorTest {
                     public void overflow() {
                         events.add("overflow");
                     }
-                });
+                }, maxUpstreams);
         d.clock(now::get);
         return d;
     }
@@ -216,5 +220,48 @@ class OutlierDetectorTest {
         now.addAndGet(TimeUnit.MINUTES.toNanos(30));
         for (int i = 0; i < 1100; i++) d.result(null, "other" + i + ":80", 500, null);
         assertTrue(d.upstreams() <= 1100, "the idle ones dropped: " + d.upstreams());
+    }
+
+    @Test
+    void howManyUpstreamsAreKeptHasACap() {
+        OutlierDetector d = detector(OutlierDetection.builder().maxEjectionPercent(100).build());
+        // An ejected server and a chained proxy with failures counted, which a flood must not push out.
+        fail(d, null, 503, 5, null);
+        assertTrue(d.ejected(null, HOST));
+        fail(d, a, 503, 4, route);
+        // Many servers failing once each, faster than they go idle: 0.1 ms apart, 4.9 s in all.
+        int flood = 3 * OutlierDetector.MAX_UPSTREAMS;
+        for (int i = 0; i < flood; i++) {
+            d.result(null, "h" + i + ".example:80", 503, null);
+            now.addAndGet(TimeUnit.MICROSECONDS.toNanos(100));
+            if (d.upstreams() > OutlierDetector.MAX_UPSTREAMS) {
+                throw new AssertionError("kept " + d.upstreams() + " after " + (i + 1));
+            }
+        }
+        assertTrue(d.ejected(null, HOST), "the ejection outlived the flood");
+        d.result(a, HOST, 503, route);
+        assertTrue(d.ejected(a, HOST), "the chained proxy kept its count");
+        // A server new after the flood is still counted.
+        for (int i = 0; i < 5; i++) d.result(null, "late.example:80", 503, null);
+        assertTrue(d.ejected(null, "late.example:80"));
+    }
+
+    @Test
+    void whenTheEjectedFillTheRoomNewUpstreamsGoUncountedUntilTheyWearOff() {
+        OutlierDetector d = detector(OutlierDetection.builder().maxEjectionPercent(100).build(), 8);
+        for (int h = 0; h < 8; h++) {
+            for (int i = 0; i < 5; i++) d.result(null, "e" + h + ".example:80", 503, null);
+        }
+        assertEquals(8, d.upstreams());
+        for (int i = 0; i < 5; i++) d.result(null, "new.example:80", 503, null);
+        assertFalse(d.ejected(null, "new.example:80"), "no room to count it");
+        assertEquals(8, d.upstreams());
+        for (int h = 0; h < 8; h++) assertTrue(d.ejected(null, "e" + h + ".example:80"));
+
+        // Once the ejections and their counts have worn off (30 s, then 10 s), there is room again.
+        now.addAndGet(TimeUnit.SECONDS.toNanos(41));
+        for (int i = 0; i < 5; i++) d.result(null, "new.example:80", 503, null);
+        assertTrue(d.ejected(null, "new.example:80"));
+        assertEquals(1, d.upstreams());
     }
 }

@@ -415,8 +415,12 @@ final class ClientConnection implements Runnable {
 
     /** A TLS handshake with the server or a chained proxy failed; the cause is the handshake's error. */
     private static class TlsHandshakeFailed extends IOException {
-        TlsHandshakeFailed(IOException cause) {
+        /** Whether the handshake was the server's (over the tunnel when through a chained proxy), not a chained proxy's. */
+        final boolean withServer;
+
+        TlsHandshakeFailed(IOException cause, boolean withServer) {
             super("TLS handshake failed: " + cause.getMessage(), cause);
+            this.withServer = withServer;
         }
     }
 
@@ -436,7 +440,7 @@ final class ClientConnection implements Runnable {
 
         SniRejected(IOException cause, String serverName, ProxyStats.ClusterStats cluster,
                 FullFlowContext serverContext) {
-            super(cause);
+            super(cause, true);
             this.serverName = serverName;
             this.cluster = cluster;
             this.serverContext = serverContext;
@@ -4404,7 +4408,9 @@ final class ClientConnection implements Runnable {
             // The same account of a failed attempt as the connect loop keeps for one.
             if (failed.cluster != null) failed.cluster.connectFailed(cause);
             if (failed.chainedProxy != null) failed.chainedProxy.connectionFailed(cause);
-            outlierResult(ex, failed.chainedProxy, hostAndPort, connectFailureStatus(cause));
+            if (!serverTlsThroughProxy(failed.chainedProxy, e)) {
+                outlierResult(ex, failed.chainedProxy, hostAndPort, connectFailureStatus(cause));
+            }
             reportServerFailure(failed.flowContext, cause);
             traceAttemptEnded(ex, ClientFlowContext.failureKind(connectFailure(hostAndPort, e)));
         }
@@ -5919,9 +5925,10 @@ final class ClientConnection implements Runnable {
                 if (proxy != null) {
                     proxy.connectionFailed(cause);
                 }
-                // (A name that did not resolve, or a client that left, is no failure of the upstream.)
+                // (A name that did not resolve, or a client that left, is no failure of the upstream;
+                // nor is the server's TLS handshake through a chained proxy one of the proxy.)
                 if (!(e instanceof UnknownHostException || e instanceof UnresolvedChainedProxy
-                        || e instanceof ClientFailure)) {
+                        || e instanceof ClientFailure || serverTlsThroughProxy(proxy, e))) {
                     outlierResult(ex, proxy, hostAndPort, connectFailureStatus(cause));
                 }
                 FullFlowContext failed = ex.attempt != null ? ex.attempt
@@ -6041,6 +6048,17 @@ final class ClientConnection implements Runnable {
         OutlierDetector outliers = server.outlierDetector;
         if (outliers == null || via != null || hostAndPort == null) return;
         outliers.result(proxy, hostAndPort, status, () -> routeFor(ex, hostAndPort));
+    }
+
+    /**
+     * Whether {@code e}, an attempt's failure through {@code proxy}, is the server's failed TLS
+     * handshake inside the tunnel the chained proxy made: the server's failure, not the proxy's,
+     * so outlier detection does not count it against the proxy (it keys what goes through a
+     * chained proxy by the proxy alone). Through no proxy, it is the server's and counts.
+     */
+    private static boolean serverTlsThroughProxy(ChainedProxy proxy, IOException e) {
+        return proxy != null && proxy != ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION
+                && e instanceof TlsHandshakeFailed failed && failed.withServer;
     }
 
     /**
@@ -6349,7 +6367,7 @@ final class ClientConnection implements Runnable {
                     cluster.sslConnectionError.inc();
                     ex.flow.transportFailure(e);
                     server.trackers.fire(t -> t.tlsHandshakeFailed(serverContext, false, e));
-                    throw new TlsHandshakeFailed(e);
+                    throw new TlsHandshakeFailed(e, false);
                 }
             }
             boolean http2 = proxyKey != null
@@ -6686,7 +6704,7 @@ final class ClientConnection implements Runnable {
             }
             server.trackers.fire(t -> t.tlsHandshakeFailed(serverContext, false, e));
             ex.flow.transportFailure(e);
-            throw new TlsHandshakeFailed(e);
+            throw new TlsHandshakeFailed(e, true);
         }
     }
 

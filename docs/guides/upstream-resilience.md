@@ -250,7 +250,11 @@ off), every result is an HTTP status:
 A `5xx` adds to the upstream's `consecutive_5xx` count; a `502`, `503` or `504` adds to its
 `consecutive_gateway_failure` count too, and any other `5xx` ends that one. Any other status ends
 both. A name that does not resolve and an open circuit breaker are no failure of the upstream, nor
-is a kept-alive connection the server had closed (which the proxy sends again on its own).
+is a kept-alive connection the server had closed (which the proxy sends again on its own). Nor is
+a failed TLS handshake with the server inside the tunnel a chained proxy made (an intercepted
+request whose server's certificate is not trusted, say) a failure of that chained proxy: through a
+chained proxy only the proxy is counted, and its tunnel worked. Reached directly, the server's
+failed handshake is its own, and counts as a `503`.
 
 ### Ejection
 
@@ -303,7 +307,10 @@ Differences from Envoy:
   manager whose answer changes from call to call (round robin, say) is consulted an extra time.
 - An upstream's state is kept only while it has failures to count, an ejection, or an ejection
   count still wearing off; those idle for longer than any ejection lasts are dropped once more than
-  1024 upstreams are kept.
+  1024 upstreams are kept. At most 16384 are kept at once: when that many are, a new upstream's
+  failure first drops the servers that have only a failure count (whose counts start again);
+  while ejected or backed-off upstreams still fill the room, new ones are not counted until some
+  wear off.
 
 ### Configuring
 
