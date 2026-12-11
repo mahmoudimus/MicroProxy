@@ -64,7 +64,9 @@ import org.microproxy.thirdparty.jaybrotli.config.EncoderOptions;
  *   <li>its {@code Cache-Control} has no {@code no-transform}, and its {@code Transfer-Encoding}
  *       names no coding but {@code chunked};
  *   <li>its {@code Content-Length}, when it has one, is at least {@linkplain
- *       Builder#minContentLength the minimum} (30 bytes by default), and not 0;
+ *       Builder#minContentLength the minimum} (30 bytes by default), and not 0; a response without
+ *       one is held until its first body bytes arrive, as Envoy does, and left alone when its body
+ *       turns out empty;
  *   <li>its media type is {@linkplain Builder#contentTypes listed} ({@link
  *       #DEFAULT_CONTENT_TYPES} by default). A response without {@code Content-Type} is left
  *       alone, where Envoy would compress it.
@@ -77,7 +79,11 @@ import org.microproxy.thirdparty.jaybrotli.config.EncoderOptions;
  * the headers that described the uncompressed bytes: {@code Content-MD5}, {@code Digest}, {@code
  * Content-Digest}, {@code Repr-Digest} and {@code Accept-Ranges}. A response that would have been
  * compressed for a client that allowed a coding gets {@code Vary: Accept-Encoding} too, so caches
- * keep the two apart.
+ * keep the two apart. A {@code 304} for a client that allows a coding gets the same weak {@code
+ * ETag} and loses the same headers, since what it revalidates may be a compressed response (a
+ * cache merging the {@code 304} into it would otherwise restore the strong {@code ETag}), unless
+ * its own headers rule compression out ({@code no-transform}, {@code Content-Encoding}, a short
+ * {@code Content-Length}, or a {@code Content-Type} not listed).
  *
  * <p>{@code gzip} and {@code deflate} (zlib-wrapped) use {@link Deflater} at {@linkplain
  * Builder#compressionLevel zlib's default level}, with a sync flush after each piece of the body;
@@ -93,7 +99,8 @@ import org.microproxy.thirdparty.jaybrotli.config.EncoderOptions;
  * compressor} ({@link StatsSource}): for each coding {@code compressor.<coding>.compressed},
  * {@code .not_compressed} (responses not compressed although the client allowed that coding
  * first), {@code .total_uncompressed_bytes} and {@code .total_compressed_bytes}, plus {@code
- * compressor.no_accept_header} and {@code compressor.content_length_too_small}.
+ * compressor.no_accept_header} and {@code compressor.content_length_too_small}, counted as Envoy
+ * counts them (see {@link Snapshot}).
  */
 public final class ResponseCompressor implements HttpFiltersSource, StatsSource {
 
@@ -136,9 +143,11 @@ public final class ResponseCompressor implements HttpFiltersSource, StatsSource 
      * The counts since the compressor was built.
      *
      * @param codings each coding's counts, in order of preference
-     * @param noAcceptHeader requests without {@code Accept-Encoding}
-     * @param contentLengthTooSmall responses not compressed because their {@code Content-Length}
-     *     was below the minimum
+     * @param noAcceptHeader responses with a body to requests without {@code Accept-Encoding},
+     *     unless their {@code Content-Length} is below the minimum, whatever their type (Envoy's
+     *     rule)
+     * @param contentLengthTooSmall responses whose {@code Content-Length} is below the minimum,
+     *     whatever the request's {@code Accept-Encoding} (Envoy's rule)
      */
     public record Snapshot(Map<String, CodingStats> codings, long noAcceptHeader, long contentLengthTooSmall) {}
 
@@ -227,8 +236,9 @@ public final class ResponseCompressor implements HttpFiltersSource, StatsSource 
             registry.counter(p + ".total_compressed_bytes", "Body bytes compressed with " + coding
                     + ", after compression", c.compressedBytes::sum);
         });
-        registry.counter(prefix + ".no_accept_header", "Requests without Accept-Encoding", noAcceptHeader::sum);
-        registry.counter(prefix + ".content_length_too_small", "Responses shorter than the minimum length",
+        registry.counter(prefix + ".no_accept_header",
+                "Responses long enough to compress, to requests without Accept-Encoding", noAcceptHeader::sum);
+        registry.counter(prefix + ".content_length_too_small", "Responses whose Content-Length is below the minimum",
                 contentLengthTooSmall::sum);
     }
 
@@ -244,8 +254,8 @@ public final class ResponseCompressor implements HttpFiltersSource, StatsSource 
         if (HttpMethod.HEAD.equals(method) || HttpMethod.CONNECT.equals(method)) return null;
         // Read now, before other filters can change what the server is told the client accepts.
         List<String> accepted = originalRequest.headers().getAllElements(HttpHeaderNames.ACCEPT_ENCODING);
-        if (!originalRequest.headers().contains(HttpHeaderNames.ACCEPT_ENCODING)) noAcceptHeader.increment();
-        return new Exchange(choose(accepted, codings));
+        boolean acceptHeader = originalRequest.headers().contains(HttpHeaderNames.ACCEPT_ENCODING);
+        return new Exchange(choose(accepted, codings), acceptHeader);
     }
 
     /**
@@ -305,12 +315,26 @@ public final class ResponseCompressor implements HttpFiltersSource, StatsSource 
         return q;
     }
 
+    /** Whether a response with this status has a body ({@code 1xx}, {@code 204} and {@code 304} have none). */
+    private static boolean hasBody(int code) {
+        return code >= 200 && code != 204 && code != 304;
+    }
+
     /** Why a response is not compressed, or null when it may be. */
     private String ineligible(HttpResponse response, long length) {
         int code = response.status().code();
-        if (code < 200 || code == 204 || code == 304) return "no body";
+        if (!hasBody(code)) return "no body";
         if (code == 206) return "partial content";
         if (length == 0) return "empty";
+        return unsuitable(response, length, false);
+    }
+
+    /**
+     * Why the representation a response describes is not compressed, judged by its headers alone,
+     * or null when it may be; {@code untypedPasses} lets a response without {@code Content-Type}
+     * pass, as a {@code 304} usually is.
+     */
+    private String unsuitable(HttpResponse response, long length, boolean untypedPasses) {
         HttpHeaders headers = response.headers();
         for (String coding : headers.getAllElements(HttpHeaderNames.CONTENT_ENCODING)) {
             if (!coding.equalsIgnoreCase("identity")) return "already encoded";
@@ -322,6 +346,7 @@ public final class ResponseCompressor implements HttpFiltersSource, StatsSource 
             if (directive.strip().equalsIgnoreCase("no-transform")) return "no-transform";
         }
         if (length >= 0 && length < minContentLength) return "content length too small";
+        if (untypedPasses && !headers.contains(HttpHeaderNames.CONTENT_TYPE)) return null;
         String type = HttpBodies.mediaType(response);
         if (!exactTypes.contains(type) && typePrefixes.stream().noneMatch(type::startsWith)) return "content type";
         return null;
@@ -353,6 +378,14 @@ public final class ResponseCompressor implements HttpFiltersSource, StatsSource 
         headers.remove(HttpHeaderNames.CONTENT_LENGTH);
         headers.set(HttpHeaderNames.CONTENT_ENCODING, coding);
         addVary(headers);
+        describeCompressed(headers);
+    }
+
+    /**
+     * Makes the validator weak and removes the headers that describe the uncompressed bytes, for a
+     * compressed response or a {@code 304} that may revalidate one.
+     */
+    private static void describeCompressed(HttpHeaders headers) {
         String etag = headers.get("ETag");
         if (etag != null && !etag.strip().regionMatches(true, 0, "W/", 0, 2)) {
             headers.set("ETag", "W/" + etag.strip());
@@ -386,12 +419,29 @@ public final class ResponseCompressor implements HttpFiltersSource, StatsSource 
     private final class Exchange implements SelectiveFilters {
         /** The coding the client allows, or null. */
         private final String coding;
+        /** Whether the request had {@code Accept-Encoding}. */
+        private final boolean acceptHeader;
+        /** Set when the response, of unknown length, was held for its first body bytes. */
+        private boolean held;
         /** Set once the response is being compressed piece by piece. */
         private BodyEncoder encoder;
         private Counters counts;
 
-        Exchange(String coding) {
+        Exchange(String coding, boolean acceptHeader) {
             this.coding = coding;
+            this.acceptHeader = acceptHeader;
+        }
+
+        /**
+         * Holds a response that would be compressed but has no {@code Content-Length} until its
+         * first body bytes arrive, as Envoy does: the proxy then hands over the head with the
+         * pieces read so far or, when the whole body fit, the response whole, so an empty body is
+         * seen to be empty and not given a coding.
+         */
+        @Override
+        public int responseBufferSizeInBytes(HttpResponse response) {
+            held = coding != null && declaredLength(response) < 0 && ineligible(response, -1) == null;
+            return held ? 1 : 0;
         }
 
         @Override
@@ -418,12 +468,28 @@ public final class ResponseCompressor implements HttpFiltersSource, StatsSource 
             }
             boolean full = response instanceof FullHttpMessage;
             long length = full ? ((FullHttpMessage) response).content().length : declaredLength(response);
-            String why = ineligible(response, length);
+            // Held whole: the origin declared no length, so no minimum applies to what arrived.
+            boolean heldWhole = full && held;
+            held = false;
+            long declared = heldWhole ? -1 : length;
+            int code = response.status().code();
+            // Envoy's rules: too small whenever Content-Length is below the minimum; no Accept-Encoding
+            // counted only for responses with a body that are long enough to compress.
+            boolean tooSmall = declared >= 0 && declared < minContentLength;
+            if (tooSmall) contentLengthTooSmall.increment();
+            if (!acceptHeader && !tooSmall && hasBody(code) && length != 0) noAcceptHeader.increment();
+            String why = heldWhole && length == 0 ? "empty" : ineligible(response, declared);
             if (why != null) {
                 if (coding != null) {
                     counters.get(coding).notCompressed.increment();
-                    if (why.equals("content length too small")) contentLengthTooSmall.increment();
+                    if (code == 304 && unsuitable(response, declaredLength(response), true) == null) {
+                        // What it revalidates may be a response compressed here, whose ETag was
+                        // weakened: a cache merging this 304 must not get the strong one back.
+                        describeCompressed(response.headers());
+                    }
                 }
+                // Envoy adds Vary before it holds the head, so an empty body keeps it.
+                if (heldWhole && length == 0) addVary(response.headers());
                 return response;
             }
             if (coding == null) {
@@ -638,7 +704,7 @@ public final class ResponseCompressor implements HttpFiltersSource, StatsSource 
         /**
          * The smallest {@code Content-Length} compressed (default 30, as Envoy's {@code
          * min_content_length}). Bodies without a {@code Content-Length} are compressed whatever
-         * their size.
+         * their size, unless empty.
          *
          * @param bytes the minimum, 0 or more
          * @return this builder

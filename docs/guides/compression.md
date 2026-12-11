@@ -41,11 +41,17 @@ A response is compressed only when all of these hold:
 | there is no `Content-Encoding`, or only `identity` | |
 | `Cache-Control` has no `no-transform` | |
 | `Transfer-Encoding` names no coding but `chunked` | |
-| `Content-Length`, when present, is at least the minimum and not `0`; a body without one is compressed whatever its size | `30` (Envoy's `min_content_length`) |
+| `Content-Length`, when present, is at least the minimum and not `0`; a body without one is compressed whatever its size, unless it is empty | `30` (Envoy's `min_content_length`) |
 | the media type, compared without parameters and case, is listed; `type/*` covers a whole top-level type | `text/*`, `application/javascript`, `application/x-javascript`, `application/ecmascript`, `application/json`, `application/x-json`, `application/xml`, `application/xhtml+xml`, `image/svg+xml` |
 
 The default types are Envoy's defaults plus every other `text/*` type and a few synonyms. A
 response without `Content-Type` is left alone, where Envoy would compress it.
+
+A response without `Content-Length` is held until its first body bytes arrive, as Envoy does
+(`compressor_skip_empty_body`). When the body turns out to be empty, the response is sent
+without a coding, with `Vary: Accept-Encoding` added. The head of a server-sent events stream
+therefore reaches the client with the first event. When the server sends a single byte first,
+the head waits for the next piece or the end of the body.
 
 ## What changes in a compressed response
 
@@ -62,6 +68,14 @@ response without `Content-Type` is left alone, where Envoy would compress it.
 A response that would have been compressed if the client had accepted a coding still gets
 `Vary: Accept-Encoding`, so that caches keep the compressed and uncompressed versions apart.
 This also matches Envoy.
+
+A `304 Not Modified` has no body to compress, but it may revalidate a response that was
+compressed. For a client that accepts a coding, a strong `ETag` in the `304` is made weak too,
+and the same headers are removed, so that a cache that merges the `304` into its stored
+compressed response keeps the weak `ETag`. A `304` rarely says what it revalidates, so this
+happens unless its own headers rule compression out: `no-transform`, a `Content-Encoding`, a
+`Content-Length` below the minimum, or a `Content-Type` that is not listed. Envoy passes the `304`
+unchanged.
 
 ## Streaming
 
@@ -126,9 +140,13 @@ For each coding, such as `compressor.gzip.*`:
 
 Two stats are not per coding:
 
-- `compressor.no_accept_header`: requests without `Accept-Encoding`.
-- `compressor.content_length_too_small`: responses not compressed because their `Content-Length`
-  was below the minimum.
+- `compressor.no_accept_header`: responses to requests without `Accept-Encoding` that have a
+  body and no `Content-Length` below the minimum, whatever their type.
+- `compressor.content_length_too_small`: responses whose `Content-Length` is below the minimum,
+  whatever the request's `Accept-Encoding`.
+
+Both follow Envoy's rules for its stats of the same names. A `304` counts as not compressed for
+the client's coding, as in Envoy.
 
 `snapshot()` returns the same counts without metrics.
 
