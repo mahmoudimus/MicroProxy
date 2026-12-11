@@ -1107,8 +1107,10 @@ relay that stayed up after another restarted.
 A relay (`withRelay`) serves its users as a reverse proxy does: `DefaultHttpProxyServer.reverseProxy`
 is `RELAY_ORIGIN` (`http://relay.invalid`, never connected to) and `keepHostHeader` is on, so every
 check of reverse mode applies unchanged to its user requests. They are made origin-form
-(`reverseProxyTarget`), keeping the user's `Host`. `CONNECT` is refused with 400, so MITM never
-engages, and there is no CONNECT-UDP (`connectUdpTemplate` is null; a relay that sets
+(`reverseProxyTarget`), keeping the user's `Host`; `proxyToTunnel` gives one without a `Host` the
+backend's name, so the agent never sees `tunnel:<backend>` as `:authority`. `CONNECT` is refused
+with 400, so MITM never engages: `DefaultHttpProxyServer.mitmManager` is null, and the admin's
+`mitm` feature false. There is no CONNECT-UDP (`connectUdpTemplate` is null; a relay that sets
 `withManInTheMiddle` or `withConnectUdp` logs a warning). HTTP/3 is served in the `REVERSE` role,
 without datagrams, next to the TLS listener only, and TCP responses advertise it in `Alt-Svc`.
 The admin's `reverse_proxy` feature stays false.
@@ -1126,6 +1128,15 @@ is null. `proxyRequest` then differs only in how it gets its connection:
 - A stream the agent left unprocessed (`REFUSED_STREAM`, or above a GOAWAY's last stream id) is
   sent again once, preferring another tunnel. A stream that fails after the agent may have seen
   it, such as one whose tunnel dropped, is answered 502 and not sent again.
+- A streamed request body is read through a `ReplayableBody`, which keeps a copy of the bytes
+  read, up to `TUNNEL_REPLAY_LIMIT` (64 KiB), so `Exchange.bodyReplayable()` holds and the request
+  may go again. On the retry the attempt loop calls `rewind()`: reads return the copy, then the
+  rest from the user. It also drops `Expect: 100-continue` once the user has begun sending. The
+  copy is dropped past the limit, and when filters read the body piece by piece (`next()`), since
+  they have seen those pieces. `send` lets a streamed body go again only when it is still kept
+  after relaying: on the exchange's thread, or for a `RequestPump` once its thread has ended
+  (`endedReplayable`). A pump stopped in a read from the user for 100 ms is not waited for, and
+  the request is answered 502.
 - A WebSocket for an agent without `SETTINGS_ENABLE_CONNECT_PROTOCOL` is answered 502 rather than
   tried on another connection, since the tunnel is the only way to the backend.
 
