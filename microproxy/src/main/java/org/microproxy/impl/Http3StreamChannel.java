@@ -67,6 +67,8 @@ final class Http3StreamChannel implements ClientChannel, StreamSocket.Stream, Ud
      * the tunnel, not a request it gave up on.
      */
     volatile boolean tunnelOpen;
+    /** When the stream opened: where its request's {@code request_timeout} counts from. */
+    private final long startedNanos = System.nanoTime();
 
     // The stream thread's own.
     private boolean headersSent;
@@ -95,6 +97,11 @@ final class Http3StreamChannel implements ClientChannel, StreamSocket.Stream, Ud
         this.protocol = protocol;
         this.scheme = scheme;
         this.expectsContinue = HttpUtil.is100ContinueExpected(request);
+        long timeout = ByteReader.nanos(connection.server.policy(3).requestTimeout());
+        if (timeout != 0 && protocol == null && !ProxyUtils.isCONNECT(request)) {
+            // From the stream's opening, as from an HTTP/1 request's first byte; not for tunnels.
+            reader.requestDeadline(startedNanos, timeout);
+        }
     }
 
     /** Whether the whole response has been sent (not reset). */
@@ -229,6 +236,7 @@ final class Http3StreamChannel implements ClientChannel, StreamSocket.Stream, Ud
             headers.remove(HttpHeaderNames.TRANSFER_ENCODING);
             this.bodyAllowed = true;
             headersSent = true;
+            reader.endRequestDeadline();
             // Before the HEADERS go out: the client may reset the stream as soon as it reads them.
             tunnelOpen = true;
             writer.headers(Http3Messages.responseFields(code == 101 ? 200 : code, headers), false);
@@ -462,6 +470,8 @@ final class Http3StreamChannel implements ClientChannel, StreamSocket.Stream, Ud
         int code = response.status().code();
         if (code == 101) throw new IOException("101 Switching Protocols is invalid in HTTP/3");
         headersSent = true;
+        // The response starts: the rest of the request is no longer under its request_timeout.
+        reader.endRequestDeadline();
         writer.headers(Http3Messages.responseFields(code, response.headers()), end);
     }
 

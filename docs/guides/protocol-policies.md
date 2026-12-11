@@ -77,8 +77,8 @@ properties key with the same name as the policy field:
 | `maxRequestsPerConnection` / `max_requests_per_connection` (`withMaxRequestsPerConnection`, `--max-requests-per-connection`) | requests a client connection may carry; after them HTTP/1 answers `Connection: close`, HTTP/2 and HTTP/3 send GOAWAY and drain (`downstream_cx_max_requests_reached`) | `0`, no limit | none |
 | `maxConnectionDuration` / `max_connection_duration` (`withMaxConnectionDuration`, `--max-connection-duration`) | how long a client connection lives; then it closes as above (`downstream_cx_max_duration_reached`) | zero, no limit | none |
 | `drainTimeout` / `drain_timeout` (`withDrainTimeout`, `--drain-timeout`) | how long a connection those two limits close keeps its requests in progress; then they are reset with `DT` | 5 seconds | 5 seconds |
-| `requestTimeout` / `request_timeout` (`withRequestTimeout`, `--request-timeout`) | how long a whole request, head and body, may take to arrive; `408` after (`downstream_rq_timeout`) | zero, no limit | none |
-| `streamIdleTimeout` / `stream_idle_timeout` (`withStreamIdleTimeout`, `--stream-idle-timeout`) | how long an HTTP/2 or HTTP/3 stream may go without a frame (`downstream_rq_idle_timeout`, `SI`); zero for no limit | unset: the idle connection timeout | 5 minutes |
+| `requestTimeout` / `request_timeout` (`withRequestTimeout`, `--request-timeout`) | how long a whole request, head and body, may take to arrive; `408` after (`downstream_rq_timeout`; [request and stream timeouts](#request-and-stream-timeouts)) | zero, no limit | none |
+| `streamIdleTimeout` / `stream_idle_timeout` (`withStreamIdleTimeout`, `--stream-idle-timeout`) | how long an HTTP/2 or HTTP/3 stream's client may send nothing while its body is read (`downstream_rq_idle_timeout`, `SI`); zero for no limit | unset: the idle connection timeout | 5 minutes |
 | `maxStreamDuration` / `max_stream_duration` (`withMaxStreamDuration`, `--max-stream-duration`) | how long a whole exchange may take, response included (`downstream_rq_max_duration_reached`) | zero, no limit | none |
 | `maxHeadersCount` / `max_headers_count` (`withMaxHeadersCount`, `--max-headers-count`) | header fields a request may have; `431` over (`downstream_rq_too_many_headers`); a server's response with more gets `502` | 100 | 100 |
 | `maxRequestHeadersKb` / `max_request_headers_kb` (`withMaxRequestHeadersKb`, `--max-request-headers-kb`) | the size of a request head in KiB, 1 to 8192, one limit for every protocol; `431` over | unset: `withMaxHeaderSize` for HTTP/1 and `Http2Options.maxHeaderListSize` for HTTP/2 | 60 KiB |
@@ -109,7 +109,49 @@ policy's, zero turns the limit off, and the first filter of a chain that chooses
     work of [#93](https://github.com/mahmoudimus/MicroProxy/issues/93) lands. Until then they do
     not change how traffic is handled: no request is refused, no header is dropped and no
     connection is closed for them. Do not rely on `headers_with_underscores_action` or
-    `max_headers_count` to protect a server yet.
+    `max_headers_count` to protect a server yet. `request_timeout` and `stream_idle_timeout` are
+    enforced: see [Request and stream timeouts](#request-and-stream-timeouts).
+
+### Request and stream timeouts
+
+`request_timeout` bounds how long a client takes to send a whole request, head and body, and
+`stream_idle_timeout` how long the client of an HTTP/2 or HTTP/3 stream may send nothing while
+the proxy reads its body. Both are deadlines on the proxy's reads from the client, as Envoy's
+are: no timer thread writes to a connection.
+
+- `request_timeout` counts from the request head's first byte (HTTP/1) or from the stream's
+  request head (HTTP/2, HTTP/3). On HTTP/1 the head's own deadline is the sooner of it and
+  `request_head_timeout`: a head that is still incomplete at `request_timeout` is answered `408`
+  as `request_overall_timeout`, not `downstream_rq_head_timeout`. It applies only while the proxy
+  waits for bytes the client has not sent yet: a request whose whole body has arrived never times
+  out, however long the server takes. As in Envoy, it ends once the response starts, so a stream
+  whose body and response flow together (gRPC streaming) is not cut off by it. `CONNECT` tunnels
+  and WebSockets are not under it.
+- `stream_idle_timeout` is each HTTP/2 or HTTP/3 stream's own read timeout: a wait for the
+  client's next DATA, on a request body or a tunnel, ends after it. Unset, it is the idle
+  connection timeout, as before. HTTP/1 has no streams and ignores it. A request's filters can
+  choose it with `HttpFilters.streamIdleTimeout()`; the proxy asks once the filters are made, and
+  the value applies from then on. An HTTP/3 stream to a server keeps the idle connection timeout.
+
+When either expires before the response has started, the client gets `408 Request Timeout`, and
+the stream is then reset (HTTP/2, HTTP/3) or the connection closed (HTTP/1), since the rest of the
+request is never read. When the response has started, the stream is reset or the connection
+closed without one. The access log and the stats tell the two apart:
+
+| Expired | Status | Response flag | Details | Stat |
+|---|---|---|---|---|
+| `request_timeout` | `408` | none (`LR` after the response started) | `request_overall_timeout` | `downstream_rq_timeout` |
+| `stream_idle_timeout` | `408` | `SI` | `stream_idle_timeout` | `downstream_rq_idle_timeout` |
+
+```bash
+java -jar microproxy.jar --http2-cleartext --request-timeout 30000 --stream-idle-timeout 300000
+```
+
+```properties
+request_timeout=30000
+policy.http2.stream_idle_timeout=300000
+policy.http3.stream_idle_timeout=300000
+```
 
 ## Connection lifetime
 
