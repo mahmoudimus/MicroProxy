@@ -221,7 +221,7 @@ def main():
             raise RuntimeError('No genuine semantic failure for '+name)
         if only:
             mutant_lines = target.read_text().splitlines()
-            at = [int(n) for n in re.findall(r'^'+re.escape(str(target))+r'\((\d+),\d+\): Error',output,re.M)]
+            at = [int(n) for n in re.findall(r'^(?:.*/)?'+re.escape(target.name)+r'\((\d+),\d+\): Error',output,re.M)]
             if len(at) != int(match[2]) or any(mutant_lines[n-1].strip() != only[0] for n in at):
                 raise RuntimeError('Control '+name+' failed outside '+only[0])
         receipt['controls'][name] = {'verified':int(match[1]),'errors':int(match[2])}
