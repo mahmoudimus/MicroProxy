@@ -1,5 +1,6 @@
 package org.microproxy.impl;
 
+import java.io.IOException;
 import java.time.Duration;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
@@ -96,6 +97,25 @@ record UpstreamConnectionLimits(int maxRequests, long maxDurationNanos, long dra
     /** Nanoseconds left before a connection opened at {@code openedAt} expires (at least 1); only with a duration. */
     long untilExpiry(long openedAt, long now) {
         return Math.max(1, maxDurationNanos - (now - openedAt));
+    }
+
+    /**
+     * What a stream that the drain timeout of its retired HTTP/2 or HTTP/3 connection cut fails
+     * with: the proxy ended it, not the server, so outlier detection does not count it ({@link
+     * #drainCut}).
+     */
+    static final class DrainTimedOut extends IOException {
+        DrainTimedOut(String message) {
+            super(message);
+        }
+    }
+
+    /** Whether {@code e} is, or was caused by, a {@link DrainTimedOut}. */
+    static boolean drainCut(Throwable e) {
+        for (Throwable t = e; t != null; t = t.getCause() == t ? null : t.getCause()) {
+            if (t instanceof DrainTimedOut) return true;
+        }
+        return false;
     }
 
     /**

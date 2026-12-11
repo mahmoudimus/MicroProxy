@@ -3439,8 +3439,11 @@ final class ClientConnection implements Runnable {
             IOException reason = e.reason();
             // (Outlier detection counts a reset before the response head as a 503, unless the
             // proxy caused it: it closed this client connection, at its drain_timeout say, and
-            // with it the server connections it owns.)
-            if (!headRead && !closedByProxy()) outlierResult(ex, chainedProxy, conn.hostAndPort, 503);
+            // with it the server connections it owns, or the drain timeout of the retired
+            // connection to the server cut the stream.)
+            if (!headRead && !closedByProxy() && !UpstreamConnectionLimits.drainCut(reason)) {
+                outlierResult(ex, chainedProxy, conn.hostAndPort, 503);
+            }
             if (ex.responseStarted || ClientFlowContext.serverClosedEarly(reason)) {
                 cluster.rqRxReset.inc();
                 conn.closedByServer = true;

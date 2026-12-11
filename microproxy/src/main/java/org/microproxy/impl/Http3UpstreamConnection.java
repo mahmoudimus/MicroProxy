@@ -212,12 +212,15 @@ final class Http3UpstreamConnection extends Http3Endpoint {
         } finally {
             stateLock.unlock();
         }
+        IOException cause = new UpstreamConnectionLimits.DrainTimedOut(
+                "the HTTP/3 connection to " + hostAndPort + " closed: " + why);
         if (!tunnels) {
+            // (Their reads fail with cause first, not with the connection's closing after.)
+            for (Http3UpstreamStream s : cut) s.connectionClosed(cause);
             if (retiredClosing.compareAndSet(false, true)) shutdown(why);
             return;
         }
         LOG.log(Level.DEBUG, logPrefix + why + ": " + cut.size() + " streams cut, waiting for its WebSockets");
-        IOException cause = new IOException("the HTTP/3 connection to " + hostAndPort + " closed: " + why);
         for (Http3UpstreamStream s : cut) s.cut(cause);
     }
 

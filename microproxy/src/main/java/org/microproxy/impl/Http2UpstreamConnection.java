@@ -1072,7 +1072,8 @@ final class Http2UpstreamConnection extends Http2Endpoint {
             }
             if (tunnels) {
                 drained = true;
-                IOException cause = new IOException("the HTTP/2 connection to the server closed: " + why);
+                IOException cause = new UpstreamConnectionLimits.DrainTimedOut(
+                        "the HTTP/2 connection to the server closed: " + why);
                 for (StreamState s : cut) s.markReset(cause);
                 windowOpened.signalAll();
             }
@@ -1080,7 +1081,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
             stateLock.unlock();
         }
         if (!tunnels) {
-            shutdown(why);
+            shutdown(why, new UpstreamConnectionLimits.DrainTimedOut("HTTP/2 connection to the server closed: " + why));
             return;
         }
         LOG.log(Level.DEBUG, logPrefix + why + ": " + cut.size() + " streams cut, waiting for its tunnels");
@@ -1443,9 +1444,14 @@ final class Http2UpstreamConnection extends Http2Endpoint {
 
     /** Ends the connection politely: GOAWAY, then closes it (open streams fail). */
     void shutdown(String why) {
+        shutdown(why, new IOException("HTTP/2 connection to the server closed: " + why));
+    }
+
+    /** As {@link #shutdown(String)}, its streams still open failing with {@code cause}. */
+    private void shutdown(String why, IOException cause) {
         if (closed) return;
         writeGoAway(0, ErrorCode.NO_ERROR, why);
-        close(new IOException("HTTP/2 connection to the server closed: " + why));
+        close(cause);
     }
 
     /**

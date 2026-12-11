@@ -437,6 +437,27 @@ class UpstreamConnectionLimitsTest {
     }
 
     @Test
+    void aStreamTheHttp2DrainTimeoutCutsDoesNotCountAgainstItsServer() throws Exception {
+        CountDownLatch held = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        closeables.add(release::countDown);
+        H2TestOrigin origin = h2Origin(holding(held, release));
+        Duration drain = Duration.ofMillis(300);
+        // Outlier detection ejecting at the first failure: the proxy cutting the stream is not one.
+        proxy = http2Mitm().withUpstreamMaxConnectionDuration(Duration.ofMillis(300)).withUpstreamDrainTimeout(drain)
+                .withOutlierDetection(OutlierDetection.builder().consecutive5xx(1).maxEjectionPercent(100).build())
+                .start();
+
+        CompletableFuture<HttpResponse<String>> hung = client().sendAsync(request(origin, "/hold"),
+                HttpResponse.BodyHandlers.ofString());
+        assertTrue(held.await(20, TimeUnit.SECONDS), "the stream reached the origin");
+        awaitStat(MAX_DURATION, 1);
+        assertTrue(hung.get(20, TimeUnit.SECONDS).statusCode() >= 500, "cut at the drain timeout");
+        HttpResponse<String> next = TestSupport.send(client(), request(origin, "/next"));
+        assertEquals(200, next.statusCode(), "the server was not ejected");
+    }
+
+    @Test
     void anHttp2ConnectionRetiredForItsRequestsHasNoDrainTimeout() throws Exception {
         CountDownLatch held = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
@@ -649,6 +670,27 @@ class UpstreamConnectionLimitsTest {
         assertEquals(1, origin.udp().connections.get());
         assertEquals(1, origin.udp().requests.get(), "over HTTP/3 once, not again over TCP");
         awaitStat("cluster.direct.upstream_cx_destroy", 1);
+    }
+
+    @Test
+    void aStreamTheHttp3DrainTimeoutCutsDoesNotCountAgainstItsServer() throws Exception {
+        TestSupport.SamePort<H3TestOrigin> origin = h3Origin();
+        closeables.add(origin.udp().release::countDown);
+        Duration drain = Duration.ofMillis(300);
+        // Outlier detection ejecting at the first failure: the proxy cutting the stream is not one.
+        proxy = http3Mitm().withUpstreamMaxConnectionDuration(Duration.ofMillis(300)).withUpstreamDrainTimeout(drain)
+                .withOutlierDetection(OutlierDetection.builder().consecutive5xx(1).maxEjectionPercent(100).build())
+                .start();
+
+        CompletableFuture<HttpResponse<String>> hung = client().sendAsync(
+                HttpRequest.newBuilder(URI.create(TestSupport.localhostUrl(origin.tcp(), "/hold")))
+                        .timeout(Duration.ofSeconds(30)).build(), HttpResponse.BodyHandlers.ofString());
+        assertTrue(origin.udp().held.await(20, TimeUnit.SECONDS), "the stream reached the origin");
+        awaitStat(MAX_DURATION, 1);
+        assertTrue(hung.get(20, TimeUnit.SECONDS).statusCode() >= 500, "cut at the drain timeout");
+        HttpResponse<String> next = TestSupport.get(client(), TestSupport.localhostUrl(origin.tcp(), "/hello"));
+        assertEquals(200, next.statusCode(), "the server was not ejected");
+        assertEquals("hello over h3", next.body());
     }
 
     @Test

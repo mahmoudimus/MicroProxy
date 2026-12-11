@@ -250,7 +250,9 @@ off), every result is an HTTP status:
 A `5xx` adds to the upstream's `consecutive_5xx` count; a `502`, `503` or `504` adds to its
 `consecutive_gateway_failure` count too, and any other `5xx` ends that one. Any other status ends
 both. A name that does not resolve and an open circuit breaker are no failure of the upstream, nor
-is a kept-alive connection the server had closed (which the proxy sends again on its own). Nor is
+is a kept-alive connection the server had closed (which the proxy sends again on its own), nor a
+connection or stream the proxy cut itself: the server connection of a client connection closed at
+its `drain_timeout`, or a stream cut at the upstream drain timeout of a retired connection. Nor is
 a failed TLS handshake with the server inside the tunnel a chained proxy made (an intercepted
 request whose server's certificate is not trusted, say) a failure of that chained proxy: through a
 chained proxy only the proxy is counted, and its tunnel worked. Reached directly, the server's
