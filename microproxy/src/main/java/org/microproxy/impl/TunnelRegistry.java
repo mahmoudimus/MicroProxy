@@ -9,6 +9,9 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.LockSupport;
 import org.microproxy.TunnelPrincipal;
 
 /**
@@ -18,8 +21,10 @@ import org.microproxy.TunnelPrincipal;
  * <p>The connections are kept in an {@link Http2Origins} of the relay's own ({@link
  * Http2Origins#forTunnels}), under the backend's key ({@link #key}): a stream goes to the agent of
  * its backend with the fewest streams that has room, and never to another backend's. Nothing
- * makes a connection on demand, so a request for a backend whose agents are all full, or that has
- * none, gets no stream and does not wait: {@link #hasAgents} tells the two apart.
+ * makes a connection on demand, so a request for a backend that has no agent gets no stream at
+ * once, and one whose agents are all full waits a while for a stream to end ({@link #stream(String,
+ * ServerConnection, ClientFlowContext, String, boolean, long)}): {@link #hasAgents} tells the two
+ * apart.
  *
  * <p>Thread-safe.
  */
@@ -42,7 +47,14 @@ final class TunnelRegistry {
     /** What the registry knows of a connection besides what the connection itself does. */
     private record Entry(TunnelPrincipal principal, InetSocketAddress remoteAddress, Instant connectedAt) {}
 
+    /** How long a request waiting for a stream first pauses before it looks again, in nanoseconds. */
+    static final long FIRST_PAUSE_NANOS = TimeUnit.MILLISECONDS.toNanos(1);
+    /** The longest pause between two looks, in nanoseconds: how late a waiting request may see a free stream. */
+    static final long MAX_PAUSE_NANOS = TimeUnit.MILLISECONDS.toNanos(20);
+
     private final Http2Origins origins;
+    /** The requests waiting for a stream now (for tests). */
+    private final AtomicInteger waiting = new AtomicInteger();
     /** The tunnels taken over and not yet seen closed. */
     private final Map<Http2UpstreamConnection, Entry> agents = new ConcurrentHashMap<>();
 
@@ -98,6 +110,58 @@ final class TunnelRegistry {
         // back at once, so no other request waits for it.
         if (stream == null) origins.connectFailed(key);
         return stream;
+    }
+
+    /**
+     * A stream for a user request on a tunnel of {@code backend}: on the one with the fewest
+     * streams that has room, other than {@code avoid}'s unless no other has room. When the backend
+     * has agents but every one is at its SETTINGS_MAX_CONCURRENT_STREAMS, waits up to {@code
+     * waitMillis} for a stream to end (or an agent to connect), looking again after pauses that
+     * grow from {@link #FIRST_PAUSE_NANOS} to {@link #MAX_PAUSE_NANOS}: a tunnel says nothing when
+     * one of its streams ends. Gives up at once when the backend has no agent left.
+     *
+     * @param avoid the carrier of a tunnel that left the request unprocessed ({@code
+     *     REFUSED_STREAM}, or a {@code GOAWAY} below its stream), to use only when no other has
+     *     room; null for none
+     * @param flow the user's exchange
+     * @param log the exchange's log prefix
+     * @param headRequest whether the request is a {@code HEAD}
+     * @param waitMillis how long to wait for room, 0 not to
+     * @return the stream, or null if the backend has no agent ({@link #hasAgents} false), or none
+     *     had room within {@code waitMillis}
+     * @throws IOException if the relay is stopping, or the thread is interrupted while it waits
+     */
+    ServerConnection stream(String backend, ServerConnection avoid, ClientFlowContext flow, String log,
+            boolean headRequest, long waitMillis) throws IOException {
+        Http2Origins.Key key = key(backend);
+        String hostAndPort = hostAndPort(backend);
+        ServerConnection stream = origins.tunnelStream(key, avoid, flow, hostAndPort, log, headRequest);
+        if (stream != null || waitMillis <= 0) return stream;
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(waitMillis);
+        long pause = FIRST_PAUSE_NANOS;
+        waiting.incrementAndGet();
+        try {
+            while (hasAgents(backend)) {
+                long left = deadline - System.nanoTime();
+                if (left <= 0) return null;
+                LockSupport.parkNanos(Math.min(pause, left));
+                if (Thread.interrupted()) {
+                    Thread.currentThread().interrupt();
+                    throw new java.io.InterruptedIOException("interrupted waiting for a tunnel stream to " + backend);
+                }
+                stream = origins.tunnelStream(key, avoid, flow, hostAndPort, log, headRequest);
+                if (stream != null) return stream;
+                pause = Math.min(pause * 2, MAX_PAUSE_NANOS);
+            }
+            return null;
+        } finally {
+            waiting.decrementAndGet();
+        }
+    }
+
+    /** {@return the requests waiting for a stream now (for tests)} */
+    int waiting() {
+        return waiting.get();
     }
 
     /** {@return whether {@code backend} has a tunnel that takes new streams, full or not} */

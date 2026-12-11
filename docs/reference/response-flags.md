@@ -21,7 +21,7 @@ as it did; trackers, filters, scripts (`ctx.failure`, `ctx.response_flags`,
 | the server closed before its response head was complete | `UC` | `proxy_failure:bad_server_response` |
 | the server reset or closed mid-response | `UR` | `upstream_reset_after_response_started` |
 | nowhere to send it (`NoRoute`) | `NR` | `proxy_failure:no_route` |
-| the shared pool was exhausted, or an upstream's [circuit breaker](../guides/upstream-resilience.md#circuit-breakers) was open (`NoConnectionAvailable`) | `UO` | `proxy_failure:no_connection_available` |
+| the shared pool was exhausted, an upstream's [circuit breaker](../guides/upstream-resilience.md#circuit-breakers) was open, or a relay's agents stayed full (`NoConnectionAvailable`) | `UO` | `proxy_failure:no_connection_available` |
 | a relay's backend had no tunnel agent connected (`NoTunnelAgent`, `503`) | `UH` | `proxy_failure:no_tunnel_agent` |
 | [outlier detection](../guides/upstream-resilience.md#outlier-detection) has ejected every route of the request, such as the server it goes straight to (`NoHealthyUpstream`) | `UH` | `proxy_failure:no_healthy_upstream` |
 | a refused or malformed request (`BadRequest`), or one too large (`RequestTooLarge`) | `DPE` | `proxy_failure:bad_request`, `proxy_failure:request_too_large`, `downstream_protocol_error` |
