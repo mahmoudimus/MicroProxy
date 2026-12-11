@@ -2,7 +2,10 @@ package org.microproxy.impl;
 
 import java.io.IOException;
 import java.io.InterruptedIOException;
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -54,6 +57,12 @@ import org.microproxy.FullFlowContext;
  * any server: there a key's authority is the chained proxy's, its isolation the proxy itself (its
  * TLS, credentials and local address), and connections are never coalesced.
  *
+ * <p>A relay keeps a third ({@link #forTunnels}) for its reverse tunnels: connections it accepted
+ * from agents and took over as the HTTP/2 client ({@link #adoptTunnel}), never made by an
+ * exchange. There a key is a backend's ({@link #TUNNEL_ISOLATION}, {@code tunnel:<backend>}), an
+ * exchange takes a stream on the connection with the fewest streams, and connections are never
+ * coalesced, closed for being idle, or made on demand.
+ *
  * <p>All state is guarded by {@link #lock}, which may be held while taking a connection's state
  * lock (or its {@link Http2Coalescing.Peer}'s), never the other way round.
  */
@@ -69,6 +78,13 @@ final class Http2Origins {
     static final long CLIENT_HELLO_GRACE_NANOS = TimeUnit.MILLISECONDS.toNanos(200);
 
     /**
+     * The isolation of a relay's tunnels ({@link #forTunnels}), whose authorities are backend
+     * names ({@code tunnel:<backend>}) and kept exactly as given: as a {@code host:port}, {@code
+     * tunnel:0443} would normalize to {@code tunnel:443}, another backend's.
+     */
+    static final String TUNNEL_ISOLATION = "tunnel|relay";
+
+    /**
      * What an exchange's HTTP/2 connection must match: the server's {@code authority} and its
      * {@code isolation}, everything else that keeps connections apart (mode, route or hop, MITM
      * manager, owning client connection). Connections are coalesced only within one isolation.
@@ -76,13 +92,16 @@ final class Http2Origins {
      * @param isolation what besides the authority two exchanges must have in common to share a
      *     connection
      * @param authority the server's {@code host:port}, kept as {@link Http2Coalescing#authority}
-     *     normalizes it (the host in lower case)
+     *     normalizes it (the host in lower case); in {@link #TUNNEL_ISOLATION}, a backend's {@code
+     *     tunnel:<backend>}, kept as it is
      */
     record Key(String isolation, String authority) {
 
         Key {
-            String normalized = Http2Coalescing.authority(authority);
-            authority = normalized != null ? normalized : authority.toLowerCase(Locale.ROOT);
+            if (!TUNNEL_ISOLATION.equals(isolation)) {
+                String normalized = Http2Coalescing.authority(authority);
+                authority = normalized != null ? normalized : authority.toLowerCase(Locale.ROOT);
+            }
         }
 
         @Override
@@ -94,6 +113,12 @@ final class Http2Origins {
     private final DefaultHttpProxyServer server;
     /** Whether the connections go to chained proxies ({@link #forChainedProxies}), not to origin servers. */
     final boolean chainedProxies;
+    /** Whether the connections are a relay's tunnels to its agents ({@link #forTunnels}). */
+    final boolean tunnels;
+    /** With {@link #tunnels}: how long a tunnel goes between PINGs, in nanoseconds; else 0. */
+    final long keepaliveNanos;
+    /** With {@link #tunnels}: how long a tunnel's PING may go unanswered before it closes, in nanoseconds; else 0. */
+    final long pingAckTimeoutNanos;
     private final ReentrantLock lock = new ReentrantLock();
     /** Signalled when a connection is made, or making one ended. */
     private final Condition changed = lock.newCondition();
@@ -124,6 +149,17 @@ final class Http2Origins {
     private Http2Origins(DefaultHttpProxyServer server, boolean chainedProxies) {
         this.server = server;
         this.chainedProxies = chainedProxies;
+        this.tunnels = false;
+        this.keepaliveNanos = 0;
+        this.pingAckTimeoutNanos = 0;
+    }
+
+    private Http2Origins(DefaultHttpProxyServer server, Duration keepalive, Duration pingAckTimeout) {
+        this.server = server;
+        this.chainedProxies = false;
+        this.tunnels = true;
+        this.keepaliveNanos = keepalive.toNanos();
+        this.pingAckTimeoutNanos = pingAckTimeout.toNanos();
     }
 
     /**
@@ -133,6 +169,20 @@ final class Http2Origins {
      */
     static Http2Origins forChainedProxies(DefaultHttpProxyServer server) {
         return new Http2Origins(server, true);
+    }
+
+    /**
+     * A relay's reverse tunnels: the connections agents opened and upgraded, which the relay took
+     * over as the HTTP/2 client ({@link #adoptTunnel}), keyed by backend ({@link
+     * #TUNNEL_ISOLATION}). An exchange takes a stream on the one with the fewest streams that has
+     * room. They are never coalesced, never closed for being idle, and PINGed every {@code
+     * keepalive}; one whose PING goes unanswered for {@code pingAckTimeout} is closed.
+     *
+     * @param keepalive how long a tunnel goes between PINGs, positive
+     * @param pingAckTimeout how long a PING may go unanswered, positive
+     */
+    static Http2Origins forTunnels(DefaultHttpProxyServer server, Duration keepalive, Duration pingAckTimeout) {
+        return new Http2Origins(server, keepalive, pingAckTimeout);
     }
 
     /**
@@ -271,15 +321,38 @@ final class Http2Origins {
         }
     }
 
-    /** A stream on one of {@code list}'s connections with room for it; null if none. Holds lock. */
+    /**
+     * A stream on one of {@code list}'s connections with room for it; null if none. The first in
+     * the list with room, but with {@link #tunnels}, the one with the fewest streams (the first of
+     * those). Holds lock.
+     */
     private ServerConnection reserve(List<Http2UpstreamConnection> list, Key key, ClientFlowContext flow,
             String hostAndPort, String log, boolean headRequest) {
+        if (tunnels) list = leastLoadedFirst(list);
         for (Http2UpstreamConnection c : list) {
             boolean coalesced = !c.key.authority().equals(key.authority());
             ServerConnection stream = streamOn(c, coalesced, flow, hostAndPort, log, headRequest);
             if (stream != null) return stream;
         }
         return null;
+    }
+
+    /**
+     * {@code list} by the streams each connection has (reserved or open), fewest first, in list
+     * order among equals. The counts are taken once, so they cannot change during the sort.
+     */
+    private static List<Http2UpstreamConnection> leastLoadedFirst(List<Http2UpstreamConnection> list) {
+        if (list.size() < 2) return list;
+        int[] counts = new int[list.size()];
+        Integer[] order = new Integer[list.size()];
+        for (int i = 0; i < counts.length; i++) {
+            counts[i] = list.get(i).streamCount();
+            order[i] = i;
+        }
+        Arrays.sort(order, Comparator.comparingInt(i -> counts[i]));
+        List<Http2UpstreamConnection> sorted = new ArrayList<>(list.size());
+        for (int i : order) sorted.add(list.get(i));
+        return sorted;
     }
 
     /**
@@ -339,6 +412,46 @@ final class Http2Origins {
             throw new IOException("the server allows no HTTP/2 streams (SETTINGS_MAX_CONCURRENT_STREAMS 0)");
         }
         return first;
+    }
+
+    /**
+     * Takes over {@code carrier}, an agent's connection the relay answered {@code 101} on ({@link
+     * #forTunnels}): starts HTTP/2 on it as the client, which reads the agent's SETTINGS, and keeps
+     * it under {@code key} for exchanges.
+     *
+     * @return the connection
+     * @throws IOException if HTTP/2 could not be started, or the relay is stopping (the carrier is
+     *     closed)
+     */
+    Http2UpstreamConnection adoptTunnel(ServerConnection carrier, Key key) throws IOException {
+        if (!tunnels) throw new IllegalStateException("not a relay's tunnels");
+        Http2UpstreamConnection c = new Http2UpstreamConnection(server, this, carrier, key, null);
+        // (start closes the carrier when it fails.)
+        c.start();
+        boolean late;
+        lock.lock();
+        try {
+            late = closed;
+            if (!late) index(c, key.authority());
+            changed.signalAll();
+        } finally {
+            lock.unlock();
+        }
+        if (late) {
+            c.shutdown("the relay is stopping");
+            throw new IOException("the relay is stopping");
+        }
+        return c;
+    }
+
+    /** {@return the connections made for {@code key} that take new streams, full or not} */
+    List<Http2UpstreamConnection> connections(Key key) {
+        lock.lock();
+        try {
+            return served(key, true);
+        } finally {
+            lock.unlock();
+        }
     }
 
     /** The connection made for {@code lookupKey} chose HTTP/1.1: its exchanges stop waiting for each other. */
