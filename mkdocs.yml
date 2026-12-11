@@ -85,6 +85,7 @@ nav:
       - Upstream resilience: guides/upstream-resilience.md
       - Fault injection: guides/fault-injection.md
       - Response compression: guides/compression.md
+      - External authorization: guides/external-authorization.md
       - Chained proxies: guides/chained-proxies.md
       - Transparent mode: guides/transparent-mode.md
       - Reverse proxy: guides/reverse-proxy.md

@@ -38,6 +38,7 @@ as it did; trackers, filters, scripts (`ctx.failure`, `ctx.response_flags`,
 | an exchange, tunnel or flow still in progress when its client connection's `drain_timeout` was up after its `max_connection_duration` or `max_requests_per_connection` ([connection lifetime](../guides/protocol-policies.md#connection-lifetime)) | `DT` | `max_connection_duration_reached`, `max_requests_per_connection_reached` |
 | the whole request did not arrive within `request_timeout` (`408` before the response) | none (`LR` if the response had started) | `request_overall_timeout` |
 | the proxy authenticator refused the client (`407`) | `UAEX` | `auth_rejected` |
+| an [external authorization](../guides/external-authorization.md) service refused the request (its answer) / did not answer in time, failed or answered `5xx` (`403`) | `UAEX` (none with failure mode allow) | `ext_authz_denied` / `ext_authz_error` |
 | a filter aborted the exchange (returned `null`) | `LR` | `filter_aborted` |
 | `425 Too Early` for a request in 0-RTT data | none | `too_early` |
 | [path normalization](../guides/reverse-proxy.md#path-normalization) refused the request (`400`) or redirected it (`307`) | none | `path_normalization_failed` |

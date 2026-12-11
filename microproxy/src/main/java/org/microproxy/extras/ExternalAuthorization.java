@@ -1,0 +1,908 @@
+package org.microproxy.extras;
+
+import java.io.IOException;
+import java.lang.System.Logger.Level;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpResponse.BodyHandler;
+import java.net.http.HttpResponse.BodySubscriber;
+import java.net.http.HttpResponse.BodySubscribers;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Flow;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.LongAdder;
+import java.util.function.BiPredicate;
+import java.util.function.LongSupplier;
+import org.microproxy.FlowContext;
+import org.microproxy.HttpFilters;
+import org.microproxy.HttpFiltersBuilder.Body;
+import org.microproxy.HttpFiltersChain;
+import org.microproxy.HttpFiltersSource;
+import org.microproxy.ResponseFlag;
+import org.microproxy.SelectiveFilters;
+import org.microproxy.http.DefaultFullHttpResponse;
+import org.microproxy.http.FullHttpResponse;
+import org.microproxy.http.HttpHeaderNames;
+import org.microproxy.http.HttpMethod;
+import org.microproxy.http.HttpObject;
+import org.microproxy.http.HttpRequest;
+import org.microproxy.http.HttpResponse;
+import org.microproxy.http.HttpResponseStatus;
+import org.microproxy.http.HttpVersion;
+import org.microproxy.stats.StatsRegistry;
+import org.microproxy.stats.StatsSource;
+
+/**
+ * Asks an HTTP authorization service whether each request may proceed, as Envoy's {@code
+ * ext_authz} filter does with an {@code http_service}. The service gets the request's method and
+ * path and the headers {@linkplain Builder#allowedRequestHeaders chosen to be sent}, without the
+ * body:
+ *
+ * <ul>
+ *   <li>{@code 200}: the request proceeds, with the {@linkplain Builder#allowedUpstreamHeaders
+ *       chosen headers} of the answer set on it.
+ *   <li>Any other status below {@code 500}: the client gets that answer, its status, headers and
+ *       body, with the {@code UAEX} response flag and the details {@code ext_authz_denied}.
+ *   <li>No answer within the {@linkplain Builder#timeout timeout}, a connection or protocol
+ *       failure, an answer over 1 MiB, or a {@code 5xx} (as in Envoy): the client gets {@code 403}
+ *       with {@code UAEX} and {@code ext_authz_error}, unless {@linkplain Builder#failureModeAllow
+ *       failure mode allow} lets the request proceed.
+ * </ul>
+ *
+ * <pre>{@code
+ * ExternalAuthorization authz = ExternalAuthorization.builder()
+ *         .service(URI.create("http://authz.internal:9000/check"))
+ *         .allowedRequestHeaders("authorization", "cookie")
+ *         .allowedUpstreamHeaders("x-user", "x-tenant")
+ *         .cacheKeyHeaders("authorization")              // answers depend on this header only
+ *         .cacheTtl(Duration.ofSeconds(30))
+ *         .build();
+ * MicroProxy.bootstrap().plusFiltersSource(authz).start();
+ * }</pre>
+ *
+ * <p>The request to the service: its method is the client's ({@code GET} for a {@code CONNECT},
+ * which the JDK's HTTP client cannot send), its path is the service URI's path followed by the
+ * client's path and query ({@code /check/orders?id=1} for {@code /orders?id=1}; the service path
+ * alone for a {@code CONNECT} or {@code *}), and it has no body. It carries {@code
+ * X-Forwarded-Method}, {@code X-Forwarded-Host} (the client's {@code Host}, which the JDK's client
+ * cannot set), {@code X-Forwarded-Uri} (the client's request target) and {@code X-Forwarded-For}
+ * (the client's address), as Traefik's {@code forwardAuth} and nginx's {@code auth_request} do,
+ * then the allowed headers of the client's request. Envoy also sends {@code Authorization} by
+ * default; here only the headers named are sent.
+ *
+ * <p>The check runs in {@link HttpFilters#clientToProxyRequest} for the request head, after proxy
+ * authentication, on the exchange's virtual thread, which waits for the answer (no longer than
+ * the timeout). A {@code CONNECT} is checked like any request, and so are the requests inside an
+ * intercepted session. The filter reads request heads only ({@link SelectiveFilters}), so bodies
+ * keep the proxy's fast path. Stats: {@code ext_authz.ok}, {@code .denied}, {@code .error}, {@code
+ * .failure_mode_allowed} and {@code .cache_hits} ({@link StatsSource}).
+ */
+public final class ExternalAuthorization implements HttpFiltersSource, StatsSource, AutoCloseable {
+
+    private static final System.Logger LOG = System.getLogger(ExternalAuthorization.class.getName());
+
+    /** The largest answer body kept; a larger one is an error. */
+    static final int MAX_BODY = 1 << 20;
+
+    /** Headers the JDK's HTTP client refuses to send, or that describe one hop only. */
+    private static final Set<String> NOT_SENT = Set.of("connection", "content-length", "expect", "host", "upgrade",
+            "keep-alive", "proxy-connection", "te", "trailer", "transfer-encoding", "proxy-authorization",
+            "proxy-authenticate");
+
+    /** Headers of a denial not copied to the client: one hop's, or recomputed. */
+    private static final Set<String> NOT_RELAYED = Set.of("connection", "content-length", "keep-alive",
+            "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade");
+
+    private final URI service;
+    private final Duration timeout;
+    private final boolean failureModeAllow;
+    private final List<String> allowedRequestHeaders;
+    private final List<String> allowedUpstreamHeaders;
+    private final List<String> cacheKeyHeaders;
+    private final Duration cacheTtl;
+    private final int cacheMaxEntries;
+    private final BiPredicate<HttpRequest, FlowContext> when;
+    private final HttpClient ownClient;
+    private final boolean closesClient;
+    private final Map<List<String>, Cached> cache;
+    private final LongSupplier clock;
+
+    private final LongAdder ok = new LongAdder();
+    private final LongAdder denied = new LongAdder();
+    private final LongAdder error = new LongAdder();
+    private final LongAdder failureModeAllowed = new LongAdder();
+    private final LongAdder cacheHits = new LongAdder();
+    private volatile HttpClient client;
+
+    private ExternalAuthorization(Builder b) {
+        service = b.service;
+        timeout = b.timeout;
+        failureModeAllow = b.failureModeAllow;
+        allowedRequestHeaders = b.allowedRequestHeaders;
+        allowedUpstreamHeaders = b.allowedUpstreamHeaders;
+        cacheKeyHeaders = b.cacheKeyHeaders;
+        cacheTtl = b.cacheTtl;
+        cacheMaxEntries = b.cacheMaxEntries;
+        when = b.when;
+        ownClient = b.httpClient;
+        closesClient = b.httpClient == null;
+        clock = b.clock;
+        int max = cacheMaxEntries;
+        cache = cacheTtl.isZero() ? null : new LinkedHashMap<>(16, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<List<String>, Cached> eldest) {
+                return size() > max;
+            }
+        };
+    }
+
+    /**
+     * Starts a builder; {@link Builder#service(URI)} must be set.
+     *
+     * @return a new builder with the default settings
+     */
+    public static Builder builder() {
+        return new Builder();
+    }
+
+    /**
+     * A builder with this filter's settings, to change some of them. The new filter shares nothing
+     * with this one: it has its own cache, stats and HTTP client (unless one was given).
+     *
+     * @return a builder with this filter's settings
+     */
+    public Builder toBuilder() {
+        Builder b = new Builder();
+        b.service = service;
+        b.timeout = timeout;
+        b.failureModeAllow = failureModeAllow;
+        b.allowedRequestHeaders = allowedRequestHeaders;
+        b.allowedUpstreamHeaders = allowedUpstreamHeaders;
+        b.cacheKeyHeaders = cacheKeyHeaders;
+        b.cacheTtl = cacheTtl;
+        b.cacheMaxEntries = cacheMaxEntries;
+        b.when = when;
+        b.httpClient = ownClient;
+        b.clock = clock;
+        return b;
+    }
+
+    /**
+     * The first {@code ExternalAuthorization} among {@code filters}, a chain's sources or the
+     * source itself.
+     *
+     * @param filters a filters source, possibly an {@link HttpFiltersChain}, or {@code null}
+     * @return the filter, or {@code null} if there is none
+     */
+    public static ExternalAuthorization find(HttpFiltersSource filters) {
+        if (filters instanceof ExternalAuthorization authz) return authz;
+        if (filters instanceof HttpFiltersChain chain) {
+            for (HttpFiltersSource s : chain.sources()) {
+                if (s instanceof ExternalAuthorization authz) return authz;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * {@code filters} with this filter in it: in place of the {@code ExternalAuthorization}s
+     * already there (at the first one's position), or else after the {@link ConcurrencyLimiter}s
+     * at the front and before every other filter, so that requests over a concurrency limit never
+     * reach the service and other filters do no work for refused requests.
+     *
+     * @param filters a filters source, possibly an {@link HttpFiltersChain}, or {@code null}
+     * @return the filters with this one placed among them
+     */
+    public HttpFiltersSource placeIn(HttpFiltersSource filters) {
+        List<HttpFiltersSource> sources = new ArrayList<>();
+        if (filters instanceof HttpFiltersChain chain) {
+            sources.addAll(chain.sources());
+        } else if (filters != null) {
+            sources.add(filters);
+        }
+        int at = -1;
+        for (int i = sources.size() - 1; i >= 0; i--) {
+            if (sources.get(i) instanceof ExternalAuthorization) {
+                sources.remove(i);
+                at = i;
+            }
+        }
+        if (at < 0) {
+            at = 0;
+            while (at < sources.size() && sources.get(at) instanceof ConcurrencyLimiter) at++;
+        }
+        sources.add(at, this);
+        return HttpFiltersChain.of(sources.toArray(HttpFiltersSource[]::new));
+    }
+
+    /** {@return the authorization service's URI} */
+    public URI service() {
+        return service;
+    }
+
+    /** {@return how long a check may take before it counts as an error} */
+    public Duration timeout() {
+        return timeout;
+    }
+
+    /** {@return whether requests proceed when the service fails (fail open)} */
+    public boolean failureModeAllow() {
+        return failureModeAllow;
+    }
+
+    /** {@return the client's request headers sent to the service, lower-cased} */
+    public List<String> allowedRequestHeaders() {
+        return allowedRequestHeaders;
+    }
+
+    /** {@return the headers of a {@code 200} answer set on the request, lower-cased} */
+    public List<String> allowedUpstreamHeaders() {
+        return allowedUpstreamHeaders;
+    }
+
+    /** {@return the request headers answers are cached by, lower-cased; empty without a cache} */
+    public List<String> cacheKeyHeaders() {
+        return cacheKeyHeaders;
+    }
+
+    /** {@return how long a cached answer is used; zero without a cache} */
+    public Duration cacheTtl() {
+        return cacheTtl;
+    }
+
+    /** {@return the most answers cached} */
+    public int cacheMaxEntries() {
+        return cacheMaxEntries;
+    }
+
+    /**
+     * The filter's counts since it was built.
+     *
+     * @param ok requests the service allowed ({@code 200}), cached answers included
+     * @param denied requests the service refused, cached answers included
+     * @param error checks that failed: timed out, unreachable, a {@code 5xx} or an answer too large
+     * @param failureModeAllowed failed checks whose request proceeded through failure mode allow
+     * @param cacheHits requests answered from the cache, without a call to the service
+     */
+    public record Stats(long ok, long denied, long error, long failureModeAllowed, long cacheHits) {}
+
+    /** {@return the counts since this filter was built} */
+    public Stats stats() {
+        return new Stats(ok.sum(), denied.sum(), error.sum(), failureModeAllowed.sum(), cacheHits.sum());
+    }
+
+    /**
+     * Registers {@code <prefix>.ok}, {@code <prefix>.denied}, {@code <prefix>.error}, {@code
+     * <prefix>.failure_mode_allowed} (Envoy's names) and {@code <prefix>.cache_hits}, counters read
+     * when the metrics are shown. A proxy with metrics registers the filter itself, as {@code
+     * ext_authz} ({@link StatsSource}).
+     *
+     * @param registry the registry to add the stats to
+     * @param prefix the names' prefix, such as {@code ext_authz}
+     */
+    @Override
+    public void registerStats(StatsRegistry registry, String prefix) {
+        registry.counter(prefix + ".ok", "Requests the authorization service allowed", ok::sum);
+        registry.counter(prefix + ".denied", "Requests the authorization service denied", denied::sum);
+        registry.counter(prefix + ".error", "Authorization checks that failed", error::sum);
+        registry.counter(prefix + ".failure_mode_allowed", "Requests let through after a failed check",
+                failureModeAllowed::sum);
+        registry.counter(prefix + ".cache_hits", "Requests answered from the authorization cache", cacheHits::sum);
+    }
+
+    /** {@return {@code ext_authz}, the prefix a proxy registers the filter's stats under} */
+    @Override
+    public String statsPrefix() {
+        return "ext_authz";
+    }
+
+    @Override
+    public HttpFilters filterRequest(HttpRequest originalRequest, FlowContext flowContext) {
+        return new Exchange(flowContext);
+    }
+
+    /** Stops the HTTP client this filter made, aborting the checks in progress. */
+    @Override
+    public void close() {
+        HttpClient c = client;
+        if (c != null && closesClient) c.shutdownNow();
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Checks
+    // ---------------------------------------------------------------------------------------
+
+    /** The service's answer: a {@code 200}'s headers, or a denial to send to the client. */
+    record Answer(int status, List<Map.Entry<String, String>> headers, byte[] body) {
+        boolean allows() {
+            return status == 200;
+        }
+    }
+
+    private record Cached(Answer answer, long expiresAt) {}
+
+    private HttpClient client() {
+        HttpClient c = client;
+        if (c != null) return c;
+        synchronized (this) {
+            if (client == null) {
+                client = ownClient != null ? ownClient : HttpClient.newBuilder()
+                        .connectTimeout(timeout)
+                        .followRedirects(HttpClient.Redirect.NEVER)
+                        .proxy(HttpClient.Builder.NO_PROXY)
+                        .build();
+            }
+            return client;
+        }
+    }
+
+    /** The cache key: the values of the key headers, null for an absent one; null without a cache. */
+    private List<String> cacheKey(HttpRequest request) {
+        if (cache == null) return null;
+        String[] values = new String[cacheKeyHeaders.size()];
+        for (int i = 0; i < values.length; i++) {
+            List<String> all = request.headers().getAll(cacheKeyHeaders.get(i));
+            values[i] = all.isEmpty() ? null : String.join("\n", all);
+        }
+        return Arrays.asList(values);
+    }
+
+    private Answer cached(List<String> key) {
+        if (key == null) return null;
+        synchronized (cache) {
+            Cached c = cache.get(key);
+            if (c == null) return null;
+            if (clock.getAsLong() - c.expiresAt >= 0) {
+                cache.remove(key);
+                return null;
+            }
+            return c.answer;
+        }
+    }
+
+    private void remember(List<String> key, Answer answer) {
+        if (key == null) return;
+        long expiresAt = clock.getAsLong() + cacheTtl.toNanos();
+        synchronized (cache) {
+            cache.put(key, new Cached(answer, expiresAt));
+        }
+    }
+
+    /** Asks the service about {@code request}; throws on any failure, a {@code 5xx} included. */
+    Answer ask(HttpRequest request, FlowContext flow) throws IOException, InterruptedException, TimeoutException {
+        java.net.http.HttpRequest check = checkRequest(request, flow);
+        CompletableFuture<java.net.http.HttpResponse<byte[]>> pending = client().sendAsync(check, BODY);
+        java.net.http.HttpResponse<byte[]> response;
+        try {
+            response = pending.get(timeout.toNanos(), TimeUnit.NANOSECONDS);
+        } catch (TimeoutException | InterruptedException e) {
+            pending.cancel(true);
+            throw e;
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof IOException io) throw io;
+            throw new IOException(cause);
+        }
+        int status = response.statusCode();
+        if (status >= 500) throw new IOException("the authorization service answered " + status);
+        List<Map.Entry<String, String>> headers = new ArrayList<>();
+        response.headers().map().forEach((name, values) -> {
+            if (name.startsWith(":")) return;
+            for (String v : values) headers.add(Map.entry(name, v));
+        });
+        return new Answer(status, List.copyOf(headers), response.body());
+    }
+
+    /** The request sent to the service for the client's {@code request}. */
+    java.net.http.HttpRequest checkRequest(HttpRequest request, FlowContext flow) {
+        String method = request.method().name();
+        String target = request.uri();
+        boolean connect = HttpMethod.CONNECT.equals(request.method());
+        String pathAndQuery = connect ? null : pathAndQuery(target);
+        String base = service.getRawPath() == null ? "" : service.getRawPath();
+        String path;
+        if (pathAndQuery == null) {
+            path = base.isEmpty() ? "/" : base;
+        } else {
+            path = (base.endsWith("/") ? base.substring(0, base.length() - 1) : base) + pathAndQuery;
+        }
+        URI uri = URI.create(service.getScheme() + "://" + service.getRawAuthority() + encode(path));
+        java.net.http.HttpRequest.Builder b = java.net.http.HttpRequest.newBuilder(uri)
+                .timeout(timeout)
+                .method(connect ? "GET" : method, java.net.http.HttpRequest.BodyPublishers.noBody());
+        if ("http".equalsIgnoreCase(service.getScheme())) b.version(HttpClient.Version.HTTP_1_1);
+        for (String name : allowedRequestHeaders) {
+            for (String value : request.headers().getAll(name)) b.header(name, value);
+        }
+        b.setHeader("X-Forwarded-Method", method);
+        String host = connect ? target : authority(target, request);
+        if (host != null && !host.isEmpty()) b.setHeader("X-Forwarded-Host", host);
+        b.setHeader("X-Forwarded-Uri", target);
+        InetSocketAddress client = flow != null ? flow.getClientAddress() : null;
+        if (client != null) {
+            b.setHeader("X-Forwarded-For", client.getAddress() != null
+                    ? client.getAddress().getHostAddress() : client.getHostString());
+        }
+        return b.build();
+    }
+
+    /** The path and query of a request target, or null for one without a path ({@code *}). */
+    static String pathAndQuery(String target) {
+        if (target.startsWith("/")) return stripFragment(target);
+        int scheme = target.indexOf("://");
+        if (scheme > 0) {
+            int slash = target.indexOf('/', scheme + 3);
+            int query = target.indexOf('?', scheme + 3);
+            if (slash < 0 || (query >= 0 && query < slash)) {
+                return "/" + (query >= 0 ? stripFragment(target.substring(query)) : "");
+            }
+            return stripFragment(target.substring(slash));
+        }
+        return null;
+    }
+
+    private static String stripFragment(String s) {
+        int hash = s.indexOf('#');
+        return hash >= 0 ? s.substring(0, hash) : s;
+    }
+
+    /** The authority the client asked for: an absolute URI's, else the {@code Host} header. */
+    private static String authority(String target, HttpRequest request) {
+        int scheme = target.indexOf("://");
+        if (scheme > 0 && !target.startsWith("/")) {
+            int start = scheme + 3;
+            int end = start;
+            while (end < target.length() && "/?#".indexOf(target.charAt(end)) < 0) end++;
+            String authority = target.substring(start, end);
+            int at = authority.lastIndexOf('@');
+            return at >= 0 ? authority.substring(at + 1) : authority;
+        }
+        return request.headers().get(HttpHeaderNames.HOST);
+    }
+
+    /** {@code path} with every character a URI may not hold there percent-encoded. */
+    static String encode(String path) {
+        StringBuilder sb = null;
+        byte[] bytes = path.getBytes(StandardCharsets.UTF_8);
+        for (int i = 0; i < bytes.length; i++) {
+            int c = bytes[i] & 0xff;
+            boolean keep = c < 0x80 && (Character.isLetterOrDigit(c) || "-._~!$&'()*+,;=:@/?".indexOf(c) >= 0
+                    || (c == '%' && i + 2 < bytes.length && hex(bytes[i + 1]) && hex(bytes[i + 2])));
+            if (keep && sb == null) continue;
+            if (sb == null) sb = new StringBuilder(new String(bytes, 0, i, StandardCharsets.US_ASCII));
+            if (keep) {
+                sb.append((char) c);
+            } else {
+                sb.append('%').append(Character.toUpperCase(Character.forDigit(c >> 4, 16)))
+                        .append(Character.toUpperCase(Character.forDigit(c & 0xf, 16)));
+            }
+        }
+        return sb == null ? path : sb.toString();
+    }
+
+    private static boolean hex(byte b) {
+        return Character.digit(b, 16) >= 0 && b < 0x80;
+    }
+
+    /** Keeps the body of answers other than {@code 200}, up to {@link #MAX_BODY} bytes. */
+    private static final BodyHandler<byte[]> BODY = info -> info.statusCode() == 200
+            ? BodySubscribers.replacing(new byte[0]) : new LimitedBody();
+
+    /** Collects a body, failing once it exceeds {@link #MAX_BODY}. */
+    private static final class LimitedBody implements BodySubscriber<byte[]> {
+        private final CompletableFuture<byte[]> result = new CompletableFuture<>();
+        private final List<ByteBuffer> parts = new ArrayList<>();
+        private Flow.Subscription subscription;
+        private int size;
+
+        @Override
+        public CompletionStage<byte[]> getBody() {
+            return result;
+        }
+
+        @Override
+        public void onSubscribe(Flow.Subscription subscription) {
+            this.subscription = subscription;
+            subscription.request(Long.MAX_VALUE);
+        }
+
+        @Override
+        public void onNext(List<ByteBuffer> items) {
+            if (result.isDone()) return;
+            for (ByteBuffer b : items) {
+                size += b.remaining();
+                if (size > MAX_BODY) {
+                    subscription.cancel();
+                    result.completeExceptionally(new IOException("authorization answer over " + MAX_BODY + " bytes"));
+                    return;
+                }
+                parts.add(b);
+            }
+        }
+
+        @Override
+        public void onError(Throwable throwable) {
+            result.completeExceptionally(throwable);
+        }
+
+        @Override
+        public void onComplete() {
+            byte[] all = new byte[size];
+            int at = 0;
+            for (ByteBuffer b : parts) {
+                int n = b.remaining();
+                b.get(all, at, n);
+                at += n;
+            }
+            result.complete(all);
+        }
+    }
+
+    /** The client's answer for a denial. */
+    private static HttpResponse denial(Answer answer) {
+        FullHttpResponse response = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1,
+                HttpResponseStatus.valueOf(answer.status()), answer.body());
+        for (Map.Entry<String, String> h : answer.headers()) {
+            if (!NOT_RELAYED.contains(h.getKey().toLowerCase(Locale.ROOT))) {
+                response.headers().add(h.getKey(), h.getValue());
+            }
+        }
+        int status = answer.status();
+        if (status != 204 && status != 304 && status >= 200) {
+            response.headers().set(HttpHeaderNames.CONTENT_LENGTH, answer.body().length);
+        }
+        return response;
+    }
+
+    private static HttpResponse forbidden() {
+        FullHttpResponse response = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.FORBIDDEN,
+                "Forbidden\n");
+        response.headers().set(HttpHeaderNames.CONTENT_TYPE, "text/plain; charset=utf-8");
+        response.headers().set(HttpHeaderNames.CONTENT_LENGTH, response.content().length);
+        return response;
+    }
+
+    /** Applies an answer to the request: null to let it proceed, else the client's response. */
+    private HttpResponse apply(Answer answer, HttpRequest request, FlowContext flow) {
+        if (answer.allows()) {
+            ok.increment();
+            for (String name : allowedUpstreamHeaders) {
+                List<String> values = new ArrayList<>();
+                for (Map.Entry<String, String> h : answer.headers()) {
+                    if (h.getKey().equalsIgnoreCase(name)) values.add(h.getValue());
+                }
+                if (!values.isEmpty()) request.headers().set(name, values);
+            }
+            return null;
+        }
+        denied.increment();
+        flow.addResponseFlag(ResponseFlag.UNAUTHORIZED_EXTERNAL_SERVICE);
+        flow.setResponseCodeDetails("ext_authz_denied");
+        return denial(answer);
+    }
+
+    /** The filter's hooks for one exchange. */
+    private final class Exchange implements SelectiveFilters {
+        private final FlowContext flow;
+        private boolean checked;
+
+        Exchange(FlowContext flow) {
+            this.flow = flow;
+        }
+
+        @Override
+        public boolean sees(Body stream) {
+            return false;
+        }
+
+        @Override
+        public HttpResponse clientToProxyRequest(HttpObject httpObject) {
+            if (!(httpObject instanceof HttpRequest request) || checked) return null;
+            checked = true;
+            try {
+                if (when != null && !when.test(request, flow)) return null;
+            } catch (RuntimeException e) {
+                LOG.log(Level.WARNING, "ext_authz condition failed; checking the request", e);
+            }
+            List<String> key = cacheKey(request);
+            Answer answer = cached(key);
+            if (answer != null) {
+                cacheHits.increment();
+                return apply(answer, request, flow);
+            }
+            try {
+                answer = ask(request, flow);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return failed(request, e);
+            } catch (IOException | TimeoutException | RuntimeException e) {
+                return failed(request, e);
+            }
+            remember(key, answer);
+            return apply(answer, request, flow);
+        }
+
+        private HttpResponse failed(HttpRequest request, Exception e) {
+            error.increment();
+            if (LOG.isLoggable(Level.DEBUG)) {
+                LOG.log(Level.DEBUG, "[conn " + flow.getConnectionId() + "] ext_authz check for " + request.method()
+                        + " " + request.uri() + " failed: " + (e instanceof TimeoutException
+                                ? "no answer within " + timeout.toMillis() + " ms" : e));
+            }
+            if (failureModeAllow) {
+                failureModeAllowed.increment();
+                return null;
+            }
+            flow.addResponseFlag(ResponseFlag.UNAUTHORIZED_EXTERNAL_SERVICE);
+            flow.setResponseCodeDetails("ext_authz_error");
+            return forbidden();
+        }
+    }
+
+    /** Configures an {@link ExternalAuthorization}. */
+    public static final class Builder {
+        /** The names {@link #set} takes besides {@code service}, in the order the reference lists them. */
+        public static final List<String> SETTINGS = List.of("timeout", "failure_mode_allow", "allowed_headers",
+                "allowed_upstream_headers", "cache_key_headers", "cache_ttl", "cache_max_entries");
+
+        private URI service;
+        private Duration timeout = Duration.ofMillis(200);
+        private boolean failureModeAllow;
+        private List<String> allowedRequestHeaders = List.of();
+        private List<String> allowedUpstreamHeaders = List.of();
+        private List<String> cacheKeyHeaders = List.of();
+        private Duration cacheTtl = Duration.ZERO;
+        private int cacheMaxEntries = 10_000;
+        private BiPredicate<HttpRequest, FlowContext> when;
+        private HttpClient httpClient;
+        private LongSupplier clock = System::nanoTime;
+
+        private Builder() {}
+
+        /** The nanosecond clock cached answers expire by; for tests. */
+        Builder clock(LongSupplier nanos) {
+            this.clock = Objects.requireNonNull(nanos);
+            return this;
+        }
+
+        /**
+         * The authorization service: an {@code http} or {@code https} URI with a host, whose path
+         * (if any) prefixes the client's path, and without a query or fragment. Required.
+         *
+         * @param service the service's URI
+         * @return this builder
+         * @throws IllegalArgumentException if the URI is not such a URI
+         */
+        public Builder service(URI service) {
+            Objects.requireNonNull(service, "service");
+            String scheme = service.getScheme();
+            if (scheme == null || !(scheme.equalsIgnoreCase("http") || scheme.equalsIgnoreCase("https"))
+                    || service.getHost() == null) {
+                throw new IllegalArgumentException("ext_authz service must be an http or https URI with a host: "
+                        + service);
+            }
+            if (service.getRawQuery() != null || service.getRawFragment() != null) {
+                throw new IllegalArgumentException("ext_authz service URI may not have a query or fragment: "
+                        + service);
+            }
+            this.service = service;
+            return this;
+        }
+
+        /**
+         * How long a check may take, from sending the request to the end of the answer, before
+         * it counts as an error (default 200 ms, Envoy's). Also the connect timeout of the HTTP
+         * client the filter makes.
+         *
+         * @param timeout a positive duration
+         * @return this builder
+         */
+        public Builder timeout(Duration timeout) {
+            if (timeout.isNegative() || timeout.isZero()) {
+                throw new IllegalArgumentException("ext_authz timeout must be positive: " + timeout);
+            }
+            this.timeout = timeout;
+            return this;
+        }
+
+        /**
+         * Whether a request proceeds when its check fails (timed out, unreachable service, a
+         * {@code 5xx}): fail open. Default false, as in Envoy: such requests get {@code 403}.
+         *
+         * @param allow whether to let requests through when the service fails
+         * @return this builder
+         */
+        public Builder failureModeAllow(boolean allow) {
+            this.failureModeAllow = allow;
+            return this;
+        }
+
+        /**
+         * The client's request headers sent to the service, by name (case-insensitive). None by
+         * default. {@code Host}, {@code Content-Length}, {@code Proxy-Authorization} and
+         * hop-by-hop headers cannot be sent ({@code X-Forwarded-Host} carries the host).
+         *
+         * @param names header names
+         * @return this builder
+         * @throws IllegalArgumentException for a header that cannot be sent
+         */
+        public Builder allowedRequestHeaders(String... names) {
+            this.allowedRequestHeaders = names(names, "request");
+            return this;
+        }
+
+        /**
+         * The headers of a {@code 200} answer set on the request before it goes on, by name
+         * (case-insensitive), replacing the client's values. None by default. A client can send
+         * these headers itself; when the service does not always answer with them, remove them
+         * from requests first (as {@code --strip-request-headers} does).
+         *
+         * @param names header names
+         * @return this builder
+         * @throws IllegalArgumentException for {@code Host}, {@code Content-Length} or a hop-by-hop header
+         */
+        public Builder allowedUpstreamHeaders(String... names) {
+            this.allowedUpstreamHeaders = names(names, "upstream");
+            return this;
+        }
+
+        /**
+         * Caches the service's answers, keyed by the values of these request headers alone (an
+         * absent header is a value of its own): use it only when the answers depend on nothing
+         * else, such as a bearer token's. Needs {@link #cacheTtl}. Errors are never cached.
+         *
+         * @param names header names
+         * @return this builder
+         */
+        public Builder cacheKeyHeaders(String... names) {
+            List<String> list = new ArrayList<>();
+            for (String n : names) {
+                String name = Objects.requireNonNull(n).strip().toLowerCase(Locale.ROOT);
+                if (name.isEmpty()) throw new IllegalArgumentException("empty ext_authz cache key header");
+                if (!list.contains(name)) list.add(name);
+            }
+            this.cacheKeyHeaders = List.copyOf(list);
+            return this;
+        }
+
+        /**
+         * How long a cached answer is used (default 0: no cache). Needs {@link #cacheKeyHeaders}.
+         *
+         * @param ttl a non-negative duration
+         * @return this builder
+         */
+        public Builder cacheTtl(Duration ttl) {
+            if (ttl.isNegative()) throw new IllegalArgumentException("negative ext_authz cache TTL: " + ttl);
+            this.cacheTtl = ttl;
+            return this;
+        }
+
+        /**
+         * The most answers cached; the least recently used goes first (default 10000).
+         *
+         * @param max a positive number
+         * @return this builder
+         */
+        public Builder cacheMaxEntries(int max) {
+            if (max <= 0) throw new IllegalArgumentException("ext_authz cache size must be positive: " + max);
+            this.cacheMaxEntries = max;
+            return this;
+        }
+
+        /**
+         * Checks only the requests {@code condition} accepts (all by default), as Envoy's
+         * per-route {@code disabled} does for the others. It runs on the request head, after
+         * proxy authentication; if it throws, the request is checked.
+         *
+         * @param condition which requests to check
+         * @return this builder
+         */
+        public Builder when(BiPredicate<HttpRequest, FlowContext> condition) {
+            this.when = Objects.requireNonNull(condition);
+            return this;
+        }
+
+        /**
+         * The HTTP client to call the service with, such as one with a TLS context for a private
+         * CA. It is not closed by {@link ExternalAuthorization#close()}, and its own timeouts,
+         * redirects and proxy apply. By default the filter makes one: no proxy, no redirects, the
+         * check timeout as connect timeout.
+         *
+         * @param client the client
+         * @return this builder
+         */
+        public Builder httpClient(HttpClient client) {
+            this.httpClient = Objects.requireNonNull(client);
+            return this;
+        }
+
+        /**
+         * Sets one setting by its configuration name, as the properties keys {@code
+         * ext_authz_<name>} and the flags {@code --ext-authz-<name>} do: {@code service} (a URI),
+         * {@code timeout} and {@code cache_ttl} (milliseconds), {@code failure_mode_allow} ({@code
+         * true} or {@code false}), {@code allowed_headers}, {@code allowed_upstream_headers} and
+         * {@code cache_key_headers} (comma-separated names) and {@code cache_max_entries}.
+         *
+         * @param name the setting's name, one of {@link #SETTINGS} or {@code service}
+         * @param value its value
+         * @return this builder
+         * @throws IllegalArgumentException for an unknown name or a bad value, naming the
+         *     setting as {@code ext_authz_<name>}
+         */
+        public Builder set(String name, String value) {
+            String key = name.equals("service") ? "ext_authz" : "ext_authz_" + name;
+            String v = Objects.requireNonNull(value, key).strip();
+            try {
+                switch (name) {
+                    case "service" -> service(URI.create(v));
+                    case "timeout" -> timeout(Duration.ofMillis(Long.parseLong(v)));
+                    case "failure_mode_allow" -> failureModeAllow(bool(v));
+                    case "allowed_headers" -> allowedRequestHeaders(list(v));
+                    case "allowed_upstream_headers" -> allowedUpstreamHeaders(list(v));
+                    case "cache_key_headers" -> cacheKeyHeaders(list(v));
+                    case "cache_ttl" -> cacheTtl(Duration.ofMillis(Long.parseLong(v)));
+                    case "cache_max_entries" -> cacheMaxEntries(Integer.parseInt(v));
+                    default -> throw new IllegalArgumentException("unknown setting");
+                }
+            } catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException(key + "=" + v + ": " + e.getMessage(), e);
+            }
+            return this;
+        }
+
+        private static boolean bool(String v) {
+            return switch (v.toLowerCase(Locale.ROOT)) {
+                case "true", "on", "1" -> true;
+                case "false", "off", "0" -> false;
+                default -> throw new IllegalArgumentException("expected true or false");
+            };
+        }
+
+        private static String[] list(String v) {
+            return Arrays.stream(v.split(",")).map(String::strip).filter(s -> !s.isEmpty()).toArray(String[]::new);
+        }
+
+        private static List<String> names(String[] names, String kind) {
+            List<String> list = new ArrayList<>();
+            for (String n : names) {
+                String name = Objects.requireNonNull(n).strip().toLowerCase(Locale.ROOT);
+                if (name.isEmpty()) throw new IllegalArgumentException("empty ext_authz " + kind + " header name");
+                if (NOT_SENT.contains(name)) {
+                    throw new IllegalArgumentException("ext_authz cannot pass the " + kind + " header " + name);
+                }
+                if (!list.contains(name)) list.add(name);
+            }
+            return List.copyOf(list);
+        }
+
+        /**
+         * Creates the filter.
+         *
+         * @return the configured filter
+         * @throws IllegalStateException if no service was set, or only one of the cache key
+         *     headers and the cache TTL was
+         */
+        public ExternalAuthorization build() {
+            if (service == null) throw new IllegalStateException("ext_authz needs a service URI");
+            if (cacheKeyHeaders.isEmpty() != cacheTtl.isZero()) {
+                throw new IllegalStateException("ext_authz caching needs both cache key headers and a cache TTL");
+            }
+            return new ExternalAuthorization(this);
+        }
+    }
+}

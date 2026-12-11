@@ -54,6 +54,7 @@ import org.microproxy.cache.MemoryCacheStore;
 import org.microproxy.dns.DnssecHostResolver;
 import org.microproxy.extras.ActivityLogger;
 import org.microproxy.extras.ConcurrencyLimiter;
+import org.microproxy.extras.ExternalAuthorization;
 import org.microproxy.extras.HttpLogger;
 import org.microproxy.extras.LogFormat;
 import org.microproxy.extras.ResponseCompressor;
@@ -683,6 +684,20 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
                     .shadow(bool(p, "local_rate_limit_shadow")).build());
         } else if (bool(p, "local_rate_limit_shadow")) {
             throw new IllegalArgumentException("local_rate_limit_shadow needs local_rate_limit");
+        }
+        if (p.containsKey("ext_authz")) {
+            ExternalAuthorization.Builder authz = ExternalAuthorization.builder().set("service", p.getProperty("ext_authz"));
+            for (String name : ExternalAuthorization.Builder.SETTINGS) {
+                if (p.containsKey("ext_authz_" + name)) authz.set(name, p.getProperty("ext_authz_" + name));
+            }
+            // After a concurrency limiter, before the other filters, so they do no work for refused requests.
+            withFiltersSource(authz.build().placeIn(filtersSource));
+        } else {
+            for (String name : ExternalAuthorization.Builder.SETTINGS) {
+                if (p.containsKey("ext_authz_" + name)) {
+                    throw new IllegalArgumentException("ext_authz_" + name + " needs ext_authz");
+                }
+            }
         }
         if (p.containsKey("log_http")) {
             String level = p.getProperty("log_http").strip();

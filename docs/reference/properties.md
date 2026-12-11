@@ -100,6 +100,14 @@ replay](../guides/addons.md)), and so are `--mitm` and its CA options.
 | `fault_header_control` | let the `x-envoy-fault-*` request headers add faults to a request, never remove the configured ones | `false` |
 | `compress_responses` | compress text responses the server sent uncompressed with `br`, `gzip` or `deflate`, as they stream (see [Response compression](../guides/compression.md)) | `false` |
 | `compress_responses_min_length` | the smallest `Content-Length` compressed; needs `compress_responses=true` | `30` |
+| `ext_authz` | URL of an HTTP authorization service asked about each request: a `200` lets it through, any other answer is the client's (see [External authorization](../guides/external-authorization.md)) | off |
+| `ext_authz_timeout` | milliseconds to wait for the service's answer before a `403` | `200` |
+| `ext_authz_failure_mode_allow` | let requests through when the service times out or fails | `false` |
+| `ext_authz_allowed_headers` | client request headers sent to the service, comma-separated | none |
+| `ext_authz_allowed_upstream_headers` | headers of a `200` answer set on the request, comma-separated | none |
+| `ext_authz_cache_key_headers` | cache answers keyed by these request headers alone (needs `ext_authz_cache_ttl`) | none |
+| `ext_authz_cache_ttl` | milliseconds a cached answer is used | `0` (no cache) |
+| `ext_authz_cache_max_entries` | answers cached at most | `10000` |
 | `pool_idle_timeout` | seconds before idle pooled connections close | none |
 | `upstream_max_requests_per_connection` | requests a connection to a server or chained proxy may carry before it is retired (`0` = no limit; see [upstream connection limits](../guides/forward-proxy.md#upstream-connection-limits)) | `0` |
 | `upstream_max_connection_duration` | milliseconds a connection to a server or chained proxy lives before it is retired (`0` = no limit) | `0` |

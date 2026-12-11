@@ -23,7 +23,7 @@ class StatsSourcePrefixesTest {
 
     /** The prefixes of stats sources, which the reference lists among the proxy's. */
     private static final Set<String> SOURCES = Set.of("concurrency_limit", "http_local_rate_limit", "fault", "compressor",
-            "mirror");
+            "mirror", "ext_authz");
 
     @Test
     void everyFamilyOfTheProxysStatsIsReserved() throws IOException {

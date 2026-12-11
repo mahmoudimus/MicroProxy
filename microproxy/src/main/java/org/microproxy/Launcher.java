@@ -10,8 +10,10 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Deque;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.ServiceLoader;
 import java.util.function.Consumer;
 import org.microproxy.cache.DiskCacheStore;
@@ -28,6 +30,7 @@ import org.microproxy.extras.AntiCache;
 import org.microproxy.extras.BlockList;
 import org.microproxy.extras.ClientReplay;
 import org.microproxy.extras.ConcurrencyLimiter;
+import org.microproxy.extras.ExternalAuthorization;
 import org.microproxy.extras.FaultInjection;
 import org.microproxy.extras.FlowFilter;
 import org.microproxy.extras.HarRecorder;
@@ -298,6 +301,18 @@ public final class Launcher {
                                            uncompressed, as br, gzip or deflate (the best the
                                            client accepts), as they stream; bodies of at least
                                            min-length bytes (default 30)
+              --ext-authz <url>            ask an HTTP authorization service about each request:
+                                           200 lets it through, any other answer is the client's
+              --ext-authz-timeout <millis>  longest wait for its answer (default 200); then 403
+              --ext-authz-failure-mode-allow  let requests through when the service fails
+              --ext-authz-allowed-headers <names>  client headers sent to the service
+                                           (comma-separated; default none)
+              --ext-authz-allowed-upstream-headers <names>  headers of a 200 answer set on the
+                                           request (comma-separated; default none)
+              --ext-authz-cache-key-headers <names>  cache answers keyed by these headers
+                                           (needs --ext-authz-cache-ttl)
+              --ext-authz-cache-ttl <millis>  how long a cached answer is used (default 0 = no cache)
+              --ext-authz-cache-max-entries <n>  answers cached at most (default 10000)
               --cache-dir <dir>            cache responses on disk (RFC 9111); survives restarts
               --cache-size <MB>            disk cache limit (default 1024)
               --cache-memory <MB>          cache responses in memory instead
@@ -588,6 +603,7 @@ public final class Launcher {
         String faultAbort = null;
         boolean faultHeaderControl = false;
         int compressMinLength = -1;
+        Map<String, String> extAuthz = new LinkedHashMap<>();
         int http2MaxStreams = 0;
         boolean http2Coalesce = false;
         int http3MaxStreams = 0;
@@ -827,6 +843,11 @@ public final class Launcher {
                     compressMinLength = next != null && next.strip().matches("\\d{1,9}")
                             ? Integer.parseInt(queue.pollFirst().strip()) : ResponseCompressor.DEFAULT_MIN_CONTENT_LENGTH;
                 }
+                case "--ext-authz" -> extAuthz.put("service", value(queue, arg));
+                case "--ext-authz-timeout", "--ext-authz-allowed-headers", "--ext-authz-allowed-upstream-headers",
+                        "--ext-authz-cache-key-headers", "--ext-authz-cache-ttl", "--ext-authz-cache-max-entries" ->
+                        extAuthz.put(arg.substring("--ext-authz-".length()).replace('-', '_'), value(queue, arg));
+                case "--ext-authz-failure-mode-allow" -> extAuthz.put("failure_mode_allow", "true");
                 case "--cache-dir" -> cacheDir = Path.of(value(queue, arg));
                 case "--cache-size" -> cacheSizeMb = longValue(queue, arg);
                 case "--cache-memory" -> cacheMemoryMb = longValue(queue, arg);
@@ -1026,6 +1047,23 @@ public final class Launcher {
             bootstrap.withFiltersSource(withFaults(bootstrap.getFiltersSource(), faultDelay, faultAbort,
                     faultHeaderControl));
         }
+        if (!extAuthz.isEmpty()) {
+            // Changes the filter from the properties file, if any, keeping its place; else after a
+            // concurrency limiter and before the other filters.
+            ExternalAuthorization fromConfig = ExternalAuthorization.find(bootstrap.getFiltersSource());
+            if (fromConfig == null && !extAuthz.containsKey("service")) {
+                throw new IllegalArgumentException("--ext-authz-* options need --ext-authz <url>");
+            }
+            ExternalAuthorization.Builder authz = fromConfig != null ? fromConfig.toBuilder() : ExternalAuthorization.builder();
+            try {
+                extAuthz.forEach(authz::set);
+                bootstrap.withFiltersSource(authz.build().placeIn(bootstrap.getFiltersSource()));
+            } catch (IllegalArgumentException | IllegalStateException e) {
+                throw new IllegalArgumentException("--ext-authz: " + e.getMessage(), e);
+            }
+        }
+        ExternalAuthorization authorization = ExternalAuthorization.find(bootstrap.getFiltersSource());
+        if (authorization != null) resources.add(authorization);
         if (warcDir != null) {
             // First among the filters, so it records messages before others change them.
             WarcRecorder recorder = WarcRecorder.builder(warcDir).build();
