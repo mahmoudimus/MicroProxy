@@ -2156,7 +2156,9 @@ final class ClientConnection implements Runnable {
         if (priorKnowledge) key += "|h2c";
         boolean webSocket = ProxyUtils.isSwitchingToWebSocketProtocol(ex.request);
         if (webSocket || "websocket".equals(ex.channel.tunnelProtocol())) ex.kind = FlowRecord.Kind.WEBSOCKET;
-        boolean pooled = !webSocket && !ex.proxyForm && !priorKnowledge && usesPool(mode);
+        // (An h2c:// upstream's connections count against the shared pool's limits, as other
+        // connections to the host do; being HTTP/2's from their first byte, none is ever idle in it.)
+        boolean pooled = !webSocket && !ex.proxyForm && usesPool(mode);
         // Concurrent exchanges (HTTP/2 streams) never share an HTTP/1.1 server connection: each
         // takes an idle one of the client's for the exchange, or makes one.
         boolean multiplexed = ex.channel.multiplexed();
@@ -2287,7 +2289,7 @@ final class ClientConnection implements Runnable {
                         // tunnel through an HTTP chained proxy, which would take it for its own.)
                         // (So does HTTP/2 with prior knowledge, which a chained HTTP proxy would
                         // take for requests of its own.)
-                        conn = pooled ? lease(hostAndPort, ex, route, mode)
+                        conn = pooled ? lease(hostAndPort, ex, route, mode, priorKnowledge)
                                 : connect(hostAndPort, ex, route, ex.proxyForm && mode == Mode.PLAIN || priorKnowledge
                                         ? Mode.TUNNEL : mode);
                     } catch (SharedConnectionPool.PoolExhaustedException e) {
@@ -2464,13 +2466,15 @@ final class ClientConnection implements Runnable {
     }
 
     /**
-     * Whether the proxy speaks TLS to the server of {@code ex} on {@code conn}: a stream of an HTTP/2
-     * or HTTP/3 connection always does, and an HTTP/1.1 connection when the exchange's mode is TLS
-     * (an {@code https} origin, an intercepted session, a reverse proxy's {@code https://} upstream),
-     * whether or not it goes through a chained proxy.
+     * Whether the proxy speaks TLS to the server of {@code ex} on {@code conn}: a stream of an HTTP/3
+     * connection always does, one of an HTTP/2 connection unless it has prior knowledge over plain
+     * TCP (a reverse proxy's {@code h2c://} upstream), and an HTTP/1.1 connection when the
+     * exchange's mode is TLS (an {@code https} origin, an intercepted session, a reverse proxy's
+     * {@code https://} upstream), whether or not it goes through a chained proxy.
      */
     private static boolean upstreamTls(Exchange ex, ServerConnection conn) {
-        return ex.upstreamTls || conn instanceof Http2UpstreamStream || conn instanceof Http3UpstreamStream;
+        return ex.upstreamTls || conn instanceof Http3UpstreamStream
+                || conn instanceof Http2UpstreamStream stream && !stream.carrier().priorKnowledge;
     }
 
     /** The protocol {@code conn} speaks to the server. */
@@ -5303,9 +5307,25 @@ final class ClientConnection implements Runnable {
      */
     private ServerConnection lease(String hostAndPort, Exchange ex, List<ChainedProxy> route, Mode mode,
             int priorFailures, IOException prior, boolean reserved) throws IOException {
+        return lease(hostAndPort, ex, route, mode, priorFailures, prior, reserved, false);
+    }
+
+    /**
+     * Leases as {@link #lease(String, Exchange, List, Mode)} does, or, with {@code priorKnowledge}
+     * (a reverse proxy's {@code h2c://} upstream, {@code mode} plain), a connection for HTTP/2 with
+     * prior knowledge: made as a tunnel (through an HTTP chained proxy, a {@code CONNECT}), and
+     * pooled apart from HTTP/1.1 connections, though the per-host limit counts them all.
+     */
+    private ServerConnection lease(String hostAndPort, Exchange ex, List<ChainedProxy> route, Mode mode,
+            boolean priorKnowledge) throws IOException {
+        return lease(hostAndPort, ex, route, mode, 0, null, false, priorKnowledge);
+    }
+
+    private ServerConnection lease(String hostAndPort, Exchange ex, List<ChainedProxy> route, Mode mode,
+            int priorFailures, IOException prior, boolean reserved, boolean priorKnowledge) throws IOException {
         String hostKey = mode + "|" + hostAndPort;
         // (The TLS identity keeps connections apart, but the per-host limit counts them all.)
-        String managerKey = mitmPoolKey(mode) + tlsIdentityKey(ex, mode, hostAndPort);
+        String managerKey = mitmPoolKey(mode) + tlsIdentityKey(ex, mode, hostAndPort) + (priorKnowledge ? "|h2c" : "");
         ServerConnection conn = reserved ? null : server.pool.acquire(
                 hostKey + "|" + routeKey(route.getFirst()) + managerKey, hostKey, Math.max(1000, server.getConnectTimeout()));
         if (conn != null) {
@@ -5317,7 +5337,8 @@ final class ClientConnection implements Runnable {
                     leased::serverSslSession);
         } else {
             try {
-                conn = connect(hostAndPort, ex, route, mode, via, priorFailures, prior);
+                conn = connect(hostAndPort, ex, route, priorKnowledge ? Mode.TUNNEL : mode, via, priorFailures,
+                        prior);
             } catch (IOException | RuntimeException e) {
                 server.pool.cancel(hostKey);
                 throw e;

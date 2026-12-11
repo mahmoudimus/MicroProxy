@@ -39,7 +39,8 @@ scheme `https` by default, the port 443 for `https` and 80 for `http` and `h2c`.
   over plain TCP, as a cleartext gRPC server or an `h2c` sidecar expects
   (`--mode reverse:h2c://127.0.0.1:50051`, `withReverseProxy("h2c://127.0.0.1:50051")`).
   Requests share one connection as streams up to the upstream's `SETTINGS_MAX_CONCURRENT_STREAMS`,
-  carry `:scheme http`, and keep their trailers, so gRPC works through it. There is no
+  carry `:scheme http`, and keep their trailers, so gRPC works through it. With the shared pool
+  on, the connections count against its per-host and total limits as an `http://` upstream's do. There is no
   negotiation and no fallback: an upstream that does not answer the preface with HTTP/2 fails the
   request with `502`. A WebSocket goes as an extended `CONNECT` stream (RFC 8441), so the upstream
   must send `SETTINGS_ENABLE_CONNECT_PROTOCOL`; otherwise it gets `502` too. HTTP/2 to servers
