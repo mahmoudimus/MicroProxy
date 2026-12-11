@@ -5,6 +5,9 @@ MicroProxy as if it were that server. Use this page to put MicroProxy in front o
 to clients is described in [Serving HTTP/3 in reverse
 mode](http3.md#serving-http3-in-reverse-mode).
 
+A backend that accepts no inbound connections can be served through a relay instead, by an agent
+that dials out to it: see [Reverse tunnels](reverse-tunnels.md).
+
 ## Reverse proxy mode
 
 `--mode reverse:https://example.com` (or `--reverse https://example.com`,
