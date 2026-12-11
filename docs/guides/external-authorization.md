@@ -89,7 +89,8 @@ like any request, and so are the requests inside an intercepted session. The fil
 heads only, so bodies keep the proxy's fast path. Put it first among your filters, or after a
 [concurrency limiter](concurrency-limiting.md), so that the others do no work for refused
 requests; `authz.placeIn(filters)` does that for you. The command line and properties file place
-it so.
+it so, in any mix of the two: after the limiter of `max_concurrent_per_client`, before the
+[fault injection](fault-injection.md) filter of `--fault-*`.
 
 ## Command line and properties
 

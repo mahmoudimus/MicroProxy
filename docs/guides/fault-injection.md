@@ -55,7 +55,10 @@ java -jar microproxy.jar --fault-delay 10:500 --fault-abort 5:503
 ```
 
 The flags change a fault filter that a properties file (`--config`) set up, else add one after
-the concurrency limiter of `--max-concurrent-per-client`, or first among the filters.
+the concurrency limiter of `--max-concurrent-per-client` and the
+[external authorization](external-authorization.md) filter, or first among the filters. Wherever
+the settings come from, the command line or the properties file, the order is the same: the
+limiter, then the authorization check, then the faults, so a refused request gets no fault.
 
 ## Header control
 

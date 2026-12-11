@@ -18,6 +18,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.microproxy.extras.ConcurrencyLimiter;
+import org.microproxy.extras.ExternalAuthorization;
 import org.microproxy.extras.FaultInjection;
 import org.microproxy.extras.HttpLogger;
 import org.microproxy.impl.BootstrapView;
@@ -79,6 +80,29 @@ class FaultFlagsTest {
         List<HttpFiltersSource> chain = sources(filters("--max-concurrent-per-client", "4", "--fault-abort", "50:503"));
         assertInstanceOf(ConcurrencyLimiter.class, chain.get(0));
         assertInstanceOf(FaultInjection.class, chain.get(1));
+    }
+
+    @Test
+    void theFilterGoesAfterExternalAuthorizationWhereverEitherComesFrom(@TempDir Path dir) throws IOException {
+        // The limiter, then ext_authz, then the faults: from the command line, the properties
+        // file, or one from each, in either order.
+        Path both = dir.resolve("both.properties");
+        Files.writeString(both, "max_concurrent_per_client=2\next_authz=http://authz:9000/v1\nfault_abort=5:503\n");
+        Path authz = dir.resolve("authz.properties");
+        Files.writeString(authz, "max_concurrent_per_client=2\next_authz=http://authz:9000/v1\n");
+        Path faults = dir.resolve("faults.properties");
+        Files.writeString(faults, "max_concurrent_per_client=2\nfault_abort=5:503\n");
+        List<List<String>> cases = List.of(
+                List.of("--max-concurrent-per-client", "2", "--ext-authz", "http://authz:9000/v1", "--fault-abort", "5:503"),
+                List.of("--config", both.toString()),
+                List.of("--config", authz.toString(), "--fault-abort", "5:503"),
+                List.of("--config", faults.toString(), "--ext-authz", "http://authz:9000/v1"));
+        for (List<String> args : cases) {
+            List<Class<?>> order = sources(filters(args.toArray(String[]::new))).stream()
+                    .<Class<?>>map(Object::getClass).toList();
+            assertEquals(List.of(ConcurrencyLimiter.class, ExternalAuthorization.class, FaultInjection.class), order,
+                    String.join(" ", args));
+        }
     }
 
     @Test

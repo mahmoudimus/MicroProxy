@@ -1057,7 +1057,8 @@ public final class Launcher {
                     ConcurrencyLimiter.builder().permits(maxConcurrentPerClient).build()));
         }
         if (faultDelay != null || faultAbort != null || faultHeaderControl) {
-            // Changes a fault filter from the properties file, else goes after the concurrency limiters.
+            // Changes a fault filter from the properties file, else goes after the concurrency
+            // limiters and an ext_authz filter from the properties file.
             bootstrap.withFiltersSource(withFaults(bootstrap.getFiltersSource(), faultDelay, faultAbort,
                     faultHeaderControl));
         }
@@ -1492,7 +1493,8 @@ public final class Launcher {
 
     /**
      * {@code source} with its fault filter changed by the {@code --fault-*} flags, or with a new
-     * one after its concurrency limiters (first if it has none).
+     * one after its concurrency limiters and its {@link ExternalAuthorization} (first if it has
+     * neither), where the properties file and {@link ExternalAuthorization#placeIn} put it too.
      */
     private static HttpFiltersSource withFaults(HttpFiltersSource source, String delay, String abort,
             boolean headerControl) {
@@ -1511,7 +1513,9 @@ public final class Launcher {
         if (at < 0) {
             at = 0;
             for (int i = 0; i < sources.size(); i++) {
-                if (sources.get(i) instanceof ConcurrencyLimiter) at = i + 1;
+                if (sources.get(i) instanceof ConcurrencyLimiter || sources.get(i) instanceof ExternalAuthorization) {
+                    at = i + 1;
+                }
             }
         }
         sources.add(at, faults.build());
