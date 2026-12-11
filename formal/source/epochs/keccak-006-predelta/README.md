@@ -47,7 +47,7 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `formal/crypto/NativeSampling.dfy` | `c6c9eebf…` | `5b317ae3…` | NativeSampling ghost source traces (declared releases) |
 | `formal/crypto/NativeJdkHash.dfy` | `464bd262…` | `c14bfafa…` | provider-call ghost trace axioms (public lengths) |
 | `formal/crypto/native_sampling_domain.dfy` | `86a51509…` | `b98afbcb…` | binds NativeSampling's ghost trace results |
-| `formal/crypto/native_kem_checks.py` | `7c0bedc9…` | `87b49f48…` | short-sampler control anchor follows the new binding |
+| `formal/crypto/native_kem_checks.py` | `7c0bedc9…` | `58a81771…` | short-sampler control anchor follows the new binding; short-sampler anchor follows the new binding; 600 s hang guard; runs on the current checkout |
 | `formal/crypto/native_codec_checks.py` | `ad980f9c…` | `dfa3070e…` | Feed control anchors follow the trace packets and signature |
 
 The NativeShake traces are ghost-only: `dafny-shake-source-traces` requires a fresh translation to

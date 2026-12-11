@@ -32,10 +32,11 @@ ROOT = Path(__file__).resolve().parents[3]
 # Flags follow formal/crypto/native_kem_checks.py: native kernels use smt.case_split=0, the owned ML-KEM
 # composition (NativeMlKem + NativeJdkHash + native_kem_domain) uses the plain composition flags.
 # The 50M resource limit is the bound: it does not depend on the machine. The wall-clock limit is only a hang
-# guard. At 30 s it failed proofs that fit the resource limit whenever the machine was loaded: NativeMlKem.Decaps
-# (7.5M-12.5M RU per batch) timed out on a CI runner (PR #182, NativeMlKem.dfy unchanged from main), and
-# NativeCodec.LowBits on a host with load average 33. A time-out is a failure, never an acceptance, so the
-# longer guard admits nothing the resource limit would not.
+# guard. At 30 s it failed proofs that fit the resource limit whenever the machine was loaded: main's
+# NativeMlKem.Decaps (largest batch 9.17M RU, 18% of the limit) timed out on a CI runner (PR #182), and on
+# this tree, whose largest Decaps batch is 12,549,240 RU (25.1% of the limit; Decaps sum +5.04% over main),
+# 5 Decaps batches timed out at 30 s on haskell at load average 34-51. A time-out is a failure, never an
+# acceptance, so the longer guard admits nothing the resource limit would not.
 BASE = ['--verification-time-limit', '600', '--resource-limit', '50000000']
 KERNEL = [*BASE, '--solver-option', 'O:smt.case_split=0']
 FLAGS = KERNEL
@@ -205,7 +206,7 @@ def controls(dafny, z3, cores, out, root):
 
 METHOD_ROOTS = {'NativeSampling.IsPrefix', 'NativeSampling.Cbd2', 'NativeSampling.Feed', 'NativeJdkHash.Hash',
                 'NativeJdkHash.Expand'}
-MIN_CONTROLS = 55
+MIN_CONTROLS = 79
 
 
 def coverage(dafny, dotnet_args, out, root):

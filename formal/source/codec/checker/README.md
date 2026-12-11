@@ -39,6 +39,16 @@ adapted from `../../shake/checker/ShakeMethodCoverage.cs`. On `formal/crypto/Nat
   formals, other variables and any other argument inside a released call are rejected. For `Wipe` and the
   untraced functions every trace-function parameter must be a declared public formal of that root
   (`Wipe`: `length`), and call-site binding uses only those.
+- Variable-time operations (`CMC016`): a shift is admitted only on `bv64` (the generated Java's
+  `dafny.Helpers.bv64ShiftRight`/`Left` are branch-free on the payload; the `bv8`/`bv16`/`bv32` helpers
+  branch on it) with a literal or public distance, and `/` and `%` only when both operands are public:
+  literals, for-loop indices, array lengths, the root's declared public formals, the reviewed
+  operand-public formals (`Extract.shift`, `Shift.shift`, both operands of `PublicDiv` and `PublicMod`),
+  arithmetic and pure calls of public operands, method locals with one public definition outside every
+  `if`, and function `let` bindings of a public value outside every conditional branch. Every call of
+  `Extract`, `Shift`, `PublicDiv` or `PublicMod` must pass public arguments for those formals.
+- Slices (`a[i..]`, `a[..j]`, `a[..]`) are rejected in executable code (`CMC008`): they allocate and copy,
+  which one `Read` event does not describe.
 - No hidden ghost writes to the trace; unknown statement or expression forms, extra executable members and
   internal checker faults (`CMC999`) all reject.
 
@@ -67,6 +77,7 @@ verification results or Java generation. A control's `Dafny resolve` success is 
 | CMC013 | returns and packet placement |
 | CMC014 | derived trace functions: bindings and if-expressions |
 | CMC015 | public-only published traces |
+| CMC016 | variable-time operations: shift width/distance, `/` and `%` operands, metadata-helper arguments |
 | CMC999 | internal checker fault |
 
 ## Build and run
@@ -88,7 +99,8 @@ trace function bodies the checker derives (the generator of the trace functions 
 `SourceTrace.dfy`): dropped/swapped events, wrong site/target/arity/role/Ops count/address/bound, removed
 or swapped child traces, wrong untraced trace functions, unrecorded reads/writes/branches/operations,
 loop and allocation mutations, returns and trace resets, inventory and signature mutations, public-only
-ensures violations and a tampered marker. `../controls/run_controls.py` builds nothing:
+ensures violations, a tampered marker, a `bv16` shift, a secret shift distance, a secret division, a
+secret `PublicDiv` argument and an executable slice. `../controls/run_controls.py` builds nothing:
 
 ```sh
 python3 formal/source/codec/controls/run_controls.py \

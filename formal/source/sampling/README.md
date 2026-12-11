@@ -12,8 +12,8 @@ Java is byte-identical.
 | Path | What it is |
 | --- | --- |
 | `NativeSamplingTraceHarness.dfy` | Two-run harness: each method on two inputs with equal lengths and equal released values and otherwise arbitrary contents; proves `t1 == t2`. |
-| `checker/` | `SamplingMethodCoverage`, a Dafny resolved-AST plugin derived from the NativeCodec checker: every recorded event must match an executed operation, read, write, branch, call, loop bound, loop check or allocation, in order; each published trace may mention only public formals, array lengths and the approved released forms; the NativeJdkHash axioms must have their exact form. Error codes `SMP001`-`SMP016`. See its README. |
-| `controls/` | 55 single-mutation controls the checker must reject for their stated reason. |
+| `checker/` | `SamplingMethodCoverage`, a Dafny resolved-AST plugin derived from the NativeCodec checker: every recorded event must match an executed operation, read, write, branch, call, loop bound, loop check or allocation, in order; each published trace may mention only public formals, array lengths and the approved released forms; the NativeJdkHash axioms must have their exact form. Error codes `SMP001`-`SMP013`, `SMP015`-`SMP017` (no `SMP014`), `SMP999` internal fault. See its README. |
+| `controls/` | 79 single-mutation controls the checker must reject for their stated reason. |
 | `replay.py` | The current-source replay (verification, Java identity, secrecy and release-necessity controls, checker, controls). |
 
 ## Roots and trace conventions
@@ -46,7 +46,12 @@ A `while` loop (Feed's rejection loop) records, at every evaluation of its guard
 ## Declassification (released information)
 
 The released values are named in the checker's root table and are the only non-length arguments it
-admits (`SMP015`), each in one exact form.
+admits (`SMP015`), each in one exact form. Their definitions are pinned as well: the checker holds the
+canonical text of the resolved declarations of `FirstNegative`, `AcceptPattern`, `N.FirstInvalid`, its
+helper `N.FirstInvalidFrom`, `S.First`, `S.Second` and the `T.Ints`/`T.Bytes` wrappers, and rejects any
+change to their signature, contract or body and any call to an unpinned function, so a release cannot be
+widened (for example `FirstNegative` also answering `f[0] == 7` for a valid prefix) without failing the
+checker.
 
 | Method | Released | Why the trace needs it |
 | --- | --- | --- |
@@ -60,8 +65,14 @@ admits (`SMP015`), each in one exact form.
 Not released: candidate values, accepted coefficient values, byte contents. The rejected-candidate
 values never reach a branch or an address except through `x < 3329` / `y < 3329`, which is the pattern.
 The release-necessity controls in `replay.py` drop each released equality from a harness precondition
-and require the two-run proof to fail at `assert t1 == t2`, so the released values are really observed,
-not over-declared.
+and require the two-run proof to fail at `assert t1 == t2`, so each released value is observed in part.
+They do not show that every released bit is observed. `AcceptPattern` over-declares: `FeedTrace` stops
+using the pattern once 256 coefficients are accepted (`FeedFrom` stops recursing and `FeedExitAppend`
+does not take the pattern), so the acceptance bits of every 3-byte group after that point are declared
+released but never appear in the trace. For `SamplePrefix`'s 840-byte input the loop usually stops
+before the last of the 280 groups. The error is conservative: the harness theorem assumes equality of
+the whole pattern, so it covers fewer input pairs than the trace distinguishes, and nothing outside the
+declared release leaks.
 
 ## Callers (NativeMlKem.dfy)
 
@@ -101,9 +112,12 @@ No claim is made that internal schedules of two runs are equal beyond what the h
 Their new postcondition `trace == HashTrace(input.Length)` / `ExpandTrace(input.Length)` is an axiom,
 not a proof: it states that, at the source level, a call reveals one provider call with its digest
 length, no key and the input length. Input and digest bytes never appear. The JDK `MessageDigest`
-implementation's own timing and memory behaviour are outside the claim. The checker pins the exact form
-(`SMP016`): bodiless static extern `{:axiom}`, `(input: array<bv8>) returns (output: array<bv8>, ghost
-trace: seq<int>)`, the trace function body, and exactly one ensures `trace == XTrace(input.Length)`.
+implementation's own timing and memory behaviour are outside the claim. Every clause of an `{:axiom}`
+is assumed at each call, so the checker pins the whole contract (`SMP016`): bodiless static extern
+`{:axiom}`, `(input: array<bv8>) returns (output: array<bv8>, ghost trace: seq<int>)`, the trace
+function body, no requires/modifies/reads, and exactly the four ensures clauses in order (fresh output of
+the digest length, `output[..] == H/G(input[..])`, input unchanged, `trace == XTrace(input.Length)`).
+An added or altered clause, such as `trace != (if input[0] == 0 then ... else [])`, is rejected.
 
 ## Resource use
 
@@ -121,10 +135,29 @@ with `O:smt.case_split=0`), measured on the base commit and on this change:
 Feed's per-iteration step is split into three opaque parts (`FeedHead`, `FeedAcceptFirst`,
 `FeedAcceptSecond`), each revealed only where it is matched; a first version with the step as one
 function ran out of resources at 50M. `HashTrace` and `ExpandTrace` are opaque so that callers carry
-the provider axiom without unfolding the canonical encoder: with transparent definitions the slowest
-`NativeMlKem.Decaps` assertion batch took 30.1s against the 30s limit (14.3M RU, base 9.2M); opaque, the
-largest Decaps assertion batch measured 7.5M-12.5M RU across three runs (base 9.2M), the summed Decaps RU
-was 4.3% above the base in a same-load run, and every batch stays far below the 50M limit.
+the provider axiom without unfolding the canonical encoder: with transparent definitions the largest
+`NativeMlKem.Decaps` assertion batch took 14,252,442 RU (base 9,167,939).
+
+NativeMlKem composition (`NativeMlKem.dfy NativeJdkHash.dfy native_kem_domain.dfy`, 2782 verified,
+0 errors in both runs, every batch passed; RU is deterministic for a given source), symbols whose
+resource use changed. Percentages are (head - base) / base over complete runs only; runs with timed-out
+batches are excluded because a timed-out batch reports truncated RU.
+
+| Symbol | Batches | Largest batch base -> head | Sum base -> head |
+| --- | --- | --- | --- |
+| `NativeMlKem.Decaps` | 353 | 9,167,939 -> 12,549,240 (+36.88%) | 353,991,645 -> 371,818,475 (+5.04%) |
+| `NativeMlKem.Encaps` | 174 | 8,297,717 -> 11,899,917 (+43.41%) | 105,020,508 -> 111,868,497 (+6.52%) |
+| `NativeMlKem.KeyGen` | 204 | 3,465,188 -> 3,284,173 (-5.22%) | 67,458,279 -> 72,823,926 (+7.95%) |
+| `NativeMlKem.Parse` | 138 | 756,433 -> 805,300 (+6.46%) | 37,848,467 -> 39,358,553 (+3.99%) |
+| `NativeMlKem.Noise` | 2 | 891,828 -> 934,365 (+4.77%) | 1,038,604 -> 1,081,141 (+4.10%) |
+| `NativeMlKem.EncodePublic` | 28 | 376,143 -> 379,752 (+0.96%) | 2,372,439 -> 2,536,641 (+6.92%) |
+| `NativeMlKem.SamplePrefix` | 2 | 221,739 -> 336,893 (+51.93%) | 302,283 -> 417,437 (+38.09%) |
+| `NativeJdkHash.Hash` / `Expand` | 1 | 16,966 -> 46,729 / 46,765 | |
+
+Within `Decaps`, batch 220 grows 5,907,770 -> 12,549,240 and batch 214 4,013,275 -> 10,908,236. The
+largest batch is 25.1% of the 50M limit. Under heavy host load (load average 34-86) these batches exceed
+a 30 s wall clock, so the replay bounds proofs by the resource limit and keeps a 600 s wall clock only as
+a hang guard.
 
 ## Replay
 

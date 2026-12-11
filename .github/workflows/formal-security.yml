@@ -23,7 +23,7 @@ permissions:
 env:
   # SHA-256 of formal/source/epochs/keccak-006-predelta/pre-release.json, the reviewed pre-release delta. Both the
   # keccak-004 historical preparation and the keccak-006 current-epoch gate run on the view it materializes.
-  KECCAK_PREDELTA_SHA256: 133d0a703a7c14f029951ecd803b249b6b2da48ed15155ddb35e2235897cc49d
+  KECCAK_PREDELTA_SHA256: dc1f8f6f56365bf29e9dc5346cb2fc126161ec6ecff4f5d3ff1daa99cbb011ac
 
 jobs:
   keccak-current-epoch:
@@ -47,8 +47,8 @@ jobs:
       # its declared paths to their 0.10.0 bytes in a detached worktree; every other byte stays as
       # committed, so undeclared drift still fails the unchanged keccak-006 gate. The delta's new bytes
       # are proved by the jobs pre-release.json names (dafny-hkdf-source-traces, dafny-shake-source-traces,
-      # dafny-native-codec-source-traces, dafny-sampling-source-traces and the ci.yml test job). The next
-      # release epoch absorbs it.
+      # dafny-native-codec-source-traces, dafny-sampling-source-traces, dafny-native-kem-current,
+      # dafny-native-codec-sampling and the ci.yml test job). The next release epoch absorbs it.
       - name: Materialize the declared keccak-006 pre-release delta view
         id: predelta
         run: |
@@ -712,6 +712,45 @@ jobs:
         with:
           name: dafny-native-codec-sampling-jdk-21-and-25
           path: target/dafny-native-codec/
+          if-no-files-found: ignore
+
+  dafny-native-kem-current:
+    # Current-source scope: runs formal/crypto/native_kem_checks.py on this checkout (the keccak-004
+    # historical job runs the released runner on released sources). --scope owned proves the owned ML-KEM
+    # composition (NativeMlKem, NativeJdkHash, native_kem_domain), the provider audit, the semantic mutation
+    # controls, the runtime-bytecode guards and the Java tests on JDK 21 and 25; the dependency kernels are
+    # proved by their own jobs.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: ./.github/actions/maven-cache
+      - uses: actions/setup-java@v6.0.1
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Retain JDK 21 for compilation and replay
+        run: echo "CRYPTO_JAVA_21=$JAVA_HOME" >> "$GITHUB_ENV"
+      - uses: actions/setup-java@v6.0.1
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: actions/setup-python@v6.0.0
+        with:
+          python-version: '3.13'
+      - name: Install Dafny's Linux globalization dependency
+        run: sudo apt-get update && sudo apt-get install --yes libicu74
+      - name: Install the pinned Dafny
+        run: python -I -B "$GITHUB_WORKSPACE/scripts/ci/workflow.py" install-dafny --cache "$HOME/.cache/microproxy-formal" --github-env KEM_CURRENT_DAFNY
+      - name: Fetch the pinned Dafny runtime
+        run: mvn -q org.apache.maven.plugins:maven-dependency-plugin:3.8.1:get -Dartifact=org.dafny:DafnyRuntime:4.9.1
+      - name: Prove the owned composition, run the mutation controls and test both JDKs
+        run: python -I -B formal/crypto/native_kem_checks.py --scope owned --dafny "$KEM_CURRENT_DAFNY" --output target/dafny-native-kem-current --java-home "$CRYPTO_JAVA_21" --java-home "$JAVA_HOME" --runtime "$HOME/.m2/repository/org/dafny/DafnyRuntime/4.9.1/DafnyRuntime-4.9.1.jar"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: dafny-native-kem-current
+          path: target/dafny-native-kem-current/
           if-no-files-found: ignore
 
   dafny-kem-composition:

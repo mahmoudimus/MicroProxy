@@ -630,14 +630,19 @@ first out-of-range coefficient and its sign. The only key-path caller of `Feed` 
 `rho`, which the encapsulation key publishes; when key generation fails its rejection limit (estimated
 `2^-258` under a uniform-SHAKE assumption) the pattern of an unpublished `rho` is released, and this is
 declared rather than excluded. `Decaps` never calls `Feed`, so its hidden match bit is not affected.
+The released functions and the functions they call are pinned to their exact resolved definitions, so a
+release cannot be widened silently. The acceptance pattern is over-declared: bits for groups after the
+256th accepted coefficient are declared released but never appear in the trace.
 
 `NativeJdkHash`'s two JDK SHA-3 bindings gain a ghost trace axiom: one provider call with its digest
-length and the input length. It is an `{:extern} {:axiom}` statement at the trust boundary; the JDK
+length and the input length. It is an `{:extern} {:axiom}` statement at the trust boundary, so the
+checker pins the binding's whole contract (no clause can assume a fact about the input); the JDK
 provider's own timing is outside the claim.
 
 The [two-run harness](https://github.com/mahmoudimus/MicroProxy/tree/main/formal/source/sampling)
 proves the traces equal for arbitrary contents with equal released values; a resolved-AST coverage
-checker, extended with while loops, multiple allocations and cross-module callees, rejects all 55 of its
+checker, extended with while loops, multiple allocations and cross-module callees, which admits shifts only
+on `bv64` with a literal distance and `/`/`%` only on public operands, rejects all 79 of its
 single-mutation controls; five secrecy controls and five release-necessity controls each make the
 harness fail at its two-run assertion. `dafny-sampling-source-traces` runs this on the current checkout
 with the generated-Java identity check and reports `qualification: false`. It does not cover the

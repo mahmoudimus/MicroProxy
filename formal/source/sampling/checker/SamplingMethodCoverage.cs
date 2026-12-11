@@ -381,7 +381,7 @@ public sealed class SamplingMethodCoverageRewriter : Rewriter {
     if (a is MemberSelectExpr ma && b is MemberSelectExpr mb)
       return ReferenceEquals(ma.Member, mb.Member) && TypedEq(ma.Obj, mb.Obj);
     if (a is SeqSelectExpr qa && b is SeqSelectExpr qb)
-      return qa.E1 == null && qb.E1 == null && TypedEq(qa.Seq, qb.Seq) && TypedEq(qa.E0, qb.E0);
+      return qa.SelectOne && qb.SelectOne && qa.E1 == null && qb.E1 == null && TypedEq(qa.Seq, qb.Seq) && TypedEq(qa.E0, qb.E0);
     if (a is FunctionCallExpr fa && b is FunctionCallExpr fb) {
       if (!ReferenceEquals(fa.Function, fb.Function) || fa.Args.Count != fb.Args.Count) return false;
       for (int i = 0; i < fa.Args.Count; i++) if (!TypedEq(fa.Args[i], fb.Args[i])) return false;
@@ -486,8 +486,8 @@ public sealed class SamplingMethodCoverageRewriter : Rewriter {
     var released = Roots.Where(r => r.Released.Length > 0).Select(r => r.Name + "->" + string.Join("+", r.Released));
     Console.WriteLine("SAMPLING-METHOD-COVERAGE OK: exact methods [" + string.Join(",", Roots.Select(r => r.Label)) +
       "]; external callees [" + string.Join(",", Externals.Select(r => r.Label + "=" + r.Id)) +
-      "]; provider axioms [NativeJdkHash.Hash,NativeJdkHash.Expand]; released declassification [" + string.Join(",", released) +
-      "]; qualification=false");
+      "]; provider axioms [NativeJdkHash.Hash,NativeJdkHash.Expand] (contract pinned); released declassification [" + string.Join(",", released) +
+      "]; pinned released definitions " + PinnedReleased.Length + "; qualification=false");
   }
   void CheckVocabulary(ModuleDefinition module, DefaultClassDecl def) {
     var encoders = def.Members.OfType<Function>().Where(f => f.Name == "Encode").ToList();
@@ -674,14 +674,102 @@ public sealed class SamplingMethodCoverageRewriter : Rewriter {
       r.Trace = tf;
       byTraceFn[tf] = r;
     }
-    // The released declassification functions must be the exact ghost definitions.
-    foreach (var (mod, name) in new[] { (CodecModule, "FirstInvalid"), (SamplingModule, "FirstNegative"), (SamplingModule, "AcceptPattern") }) {
-      if (mod == SamplingModule) {
-        var fn = ExactGhostFunction(def, mod, name, "seq<" + (name == "AcceptPattern" ? "bool" : "int") + ">");
-        if (fn != null && (fn.Ins.Count != 1 || TypeSig(fn.Ins[0].Type) != (name == "AcceptPattern" ? "seq<bv8>" : "seq<int>") ||
-            Attributes.Contains(fn.Attributes, "opaque") || fn.IsOpaque))
-          Err("SMP015", fn.Tok, "released function " + name + " must be a transparent one-argument ghost function");
-      }
+    CheckReleasedBodies(program);
+  }
+
+  // ------------------------------------------------- released definitions
+
+  // The released declassification functions, the functions they call and the
+  // T.Ints/T.Bytes wrappers of the approved released forms are pinned to their
+  // exact resolved declarations (signature, requires, reads, ensures, body) in
+  // the canonical text below; the closure is checked: every function they call
+  // is itself pinned.  Widening a release (a new disjunct, another coefficient)
+  // changes the text and is rejected.
+  static readonly (string name, string text)[] PinnedReleased = {
+    ("NativeCodec._default.FirstInvalid", 
+      "ghost function NativeCodec._default.FirstInvalid(f:seq<int>):int ensures ((0:int Le NativeCodec._default.FirstInvalid(f)) And (NativeCodec._default.FirstInvalid(f) Le SeqLength(f))) { NativeCodec._default.FirstInvalidFrom(f,0:int) }"),
+    ("NativeCodec._default.FirstInvalidFrom", 
+      "ghost function NativeCodec._default.FirstInvalidFrom(f:seq<int>,i:int):int requires (i Le SeqLength(f)) ensures ((i Le NativeCodec._default.FirstInvalidFrom(f,i)) And (NativeCodec._default.FirstInvalidFrom(f,i) Le SeqLength(f))) ensures (forall j:int :: (((i Le j) And (j Lt NativeCodec._default.FirstInvalidFrom(f,i))) Imp ((0:int Le f[j]) And (f[j] Lt 3329:int)))) ensures ((NativeCodec._default.FirstInvalidFrom(f,i) Lt SeqLength(f)) Imp BoolNot(((0:int Le f[NativeCodec._default.FirstInvalidFrom(f,i)]) And (f[NativeCodec._default.FirstInvalidFrom(f,i)] Lt 3329:int)))) { (if (i EqCommon SeqLength(f)) then i else (if ((0:int Le f[i]) And (f[i] Lt 3329:int)) then NativeCodec._default.FirstInvalidFrom(f,(i Add 1:int)) else i)) }"),
+    ("NativeSampling._default.FirstNegative", 
+      "ghost function NativeSampling._default.FirstNegative(f:seq<int>):bool { ((NativeCodec._default.FirstInvalid(f) Lt SeqLength(f)) And (f[NativeCodec._default.FirstInvalid(f)] Lt 0:int)) }"),
+    ("NativeSampling._default.AcceptPattern", 
+      "ghost function NativeSampling._default.AcceptPattern(bytes:seq<bv8>):seq<bool> ensures (SeqLength(NativeSampling._default.AcceptPattern(bytes)) EqCommon (2:int Mul (SeqLength(bytes) Div 3:int))) { seq((2:int Mul (SeqLength(bytes) Div 3:int)),(k:int requires ((0:int Le k) And (k Lt (2:int Mul (SeqLength(bytes) Div 3:int)))) => (if ((k Mod 2:int) EqCommon 0:int) then (SamplingSpec._default.First(bytes,(3:int Mul (k Div 2:int))) Lt 3329:int) else (SamplingSpec._default.Second(bytes,(3:int Mul (k Div 2:int))) Lt 3329:int)))) }"),
+    ("SamplingSpec._default.First", 
+      "function SamplingSpec._default.First(b:seq<bv8>,off:int):int requires ((0:int Le off) And ((off Add 3:int) Le SeqLength(b))) ensures ((0:int Le SamplingSpec._default.First(b,off)) And (SamplingSpec._default.First(b,off) Lt 4096:int)) { ((b[off] as int) Add (256:int Mul ((b[(off Add 1:int)] as int) Mod 16:int))) }"),
+    ("SamplingSpec._default.Second", 
+      "function SamplingSpec._default.Second(b:seq<bv8>,off:int):int requires ((0:int Le off) And ((off Add 3:int) Le SeqLength(b))) ensures ((0:int Le SamplingSpec._default.Second(b,off)) And (SamplingSpec._default.Second(b,off) Lt 4096:int)) { (((b[(off Add 1:int)] as int) Div 16:int) Add (16:int Mul (b[(off Add 2:int)] as int))) }"),
+    ("NativeTypes._default.Ints", 
+      "ghost function NativeTypes._default.Ints(a:array<NativeTypes.I>):seq<int> reads a ensures (SeqLength(NativeTypes._default.Ints(a)) EqCommon a.Length) { seq(a.Length,(i:int requires ((0:int Le i) And (i Lt a.Length)) reads a => (a[i] as int))) }"),
+    ("NativeTypes._default.Bytes", 
+      "ghost function NativeTypes._default.Bytes(a:array<bv8>):seq<bv8> reads a ensures (SeqLength(NativeTypes._default.Bytes(a)) EqCommon a.Length) { a[..] }"),
+  };
+
+  void CheckReleasedBodies(Program program) {
+    var all = program.Modules().SelectMany(m => m.TopLevelDecls.OfType<DefaultClassDecl>()).SelectMany(d => d.Members.OfType<Function>()).ToList();
+    var pinned = PinnedReleased.Select(x => x.name).ToHashSet();
+    foreach (var (name, text) in PinnedReleased) {
+      var fs = all.Where(f => f.FullName == name).ToList();
+      if (fs.Count != 1) { Err("SMP015", program.GetStartOfFirstFileToken(), "released function " + name + " is missing or duplicated"); continue; }
+      var fn = fs[0];
+      var actual = CanonFunction(fn);
+      if (actual != text)
+        Err("SMP015", fn.Tok, "released function " + name + " differs from its pinned definition; actual: " + actual);
+      foreach (var call in FunctionExprs(fn).SelectMany(x => x.DescendantsAndSelf).OfType<FunctionCallExpr>())
+        if (call.Function == null || !pinned.Contains(call.Function.FullName))
+          Err("SMP015", call.Tok, "released function " + name + " calls the unpinned function " + (call.Function?.FullName ?? "<unresolved>"));
+    }
+  }
+
+  static IEnumerable<Expression> FunctionExprs(Function f) {
+    foreach (var r in f.Req) yield return r.E;
+    foreach (var fe in f.Reads.Expressions) yield return fe.E;
+    foreach (var e in f.Ens) yield return e.E;
+    if (f.Body != null) yield return f.Body;
+  }
+
+  static string CanonFunction(Function f) {
+    var sb = new StringBuilder();
+    sb.Append(f.IsGhost ? "ghost " : "").Append(f is Predicate ? "predicate " : "function ").Append(f.FullName);
+    if (f.IsOpaque || Attributes.Contains(f.Attributes, "opaque")) sb.Append(" opaque");
+    if (f.HasExternAttribute || f.ByMethodDecl != null || f.TypeArgs.Count != 0) sb.Append(" UNSUPPORTED");
+    sb.Append('(').Append(string.Join(",", f.Ins.Select(x => (x.IsGhost ? "ghost " : "") + x.Name + ":" + TypeSig(x.Type)))).Append("):").Append(TypeSig(f.ResultType));
+    foreach (var r in f.Req) sb.Append(" requires ").Append(Canon(r.E));
+    foreach (var fe in f.Reads.Expressions) sb.Append(" reads ").Append(Canon(fe.E)).Append(fe.FieldName == null ? "" : "`" + fe.FieldName);
+    foreach (var e in f.Ens) sb.Append(" ensures ").Append(Canon(e.E));
+    sb.Append(" { ").Append(f.Body == null ? "<none>" : Canon(f.Body)).Append(" }");
+    return sb.ToString();
+  }
+
+  // Canonical text of a resolved expression: resolved operators, full callee names,
+  // explicit conversions and types of bound variables.  Every other form prints as
+  // an unsupported marker, so it can never equal a pinned text by accident.
+  static string Canon(Expression e) {
+    if (e == null) return "_";
+    e = Strip(e);
+    switch (e) {
+      case LiteralExpr lit:
+        return lit.Value is bool bv ? (bv ? "true" : "false") : lit.Value == null ? "null" : lit.Value.ToString() + ":" + TypeSig(lit.Type);
+      case IdentifierExpr id: return id.Var.Name;
+      case BinaryExpr b: return "(" + Canon(b.E0) + " " + b.ResolvedOp + " " + Canon(b.E1) + ")";
+      case FreshExpr fr: return "fresh(" + Canon(fr.E) + ")";
+      case UnaryOpExpr u: return u.ResolvedOp + "(" + Canon(u.E) + ")";
+      case ConversionExpr c: return "(" + Canon(c.E) + " as " + TypeSig(c.Type) + ")";
+      case SeqSelectExpr q: return Canon(q.Seq) + "[" + (q.SelectOne ? Canon(q.E0) : (q.E0 == null ? "" : Canon(q.E0)) + ".." + (q.E1 == null ? "" : Canon(q.E1))) + "]";
+      case MemberSelectExpr ms: return Canon(ms.Obj) + "." + ms.MemberName;
+      case FunctionCallExpr fc: return (fc.Function?.FullName ?? "<unresolved>") + "(" + string.Join(",", fc.Args.Select(Canon)) + ")";
+      case ITEExpr ite: return "(if " + Canon(ite.Test) + " then " + Canon(ite.Thn) + " else " + Canon(ite.Els) + ")";
+      case SeqConstructionExpr sc: return "seq(" + Canon(sc.N) + "," + Canon(sc.Initializer) + ")";
+      case LambdaExpr lam:
+        return "(" + string.Join(",", lam.BoundVars.Select(x => x.Name + ":" + TypeSig(x.Type))) +
+               (lam.Range == null ? "" : " requires " + Canon(lam.Range)) +
+               string.Concat(lam.Reads.Expressions.Select(fe => " reads " + Canon(fe.E))) + " => " + Canon(lam.Term) + ")";
+      case OldExpr old: return "old(" + Canon(old.E) + ")";
+      case QuantifierExpr qe:
+        return "(" + (qe is ForallExpr ? "forall " : qe is ExistsExpr ? "exists " : "<unsupported quantifier> ") +
+               string.Join(",", qe.BoundVars.Select(x => x.Name + ":" + TypeSig(x.Type))) +
+               (qe.Range == null ? "" : " | " + Canon(qe.Range)) + " :: " + Canon(qe.Term) + ")";
+      case ThisExpr: return "this";
+      default: return "<unsupported " + e.GetType().Name + ">";
     }
   }
 
@@ -795,21 +883,26 @@ public sealed class SamplingMethodCoverageRewriter : Rewriter {
         Err("SMP016", tf.Tok, "NativeJdkHash." + traceName + " must be exactly Encode(ProviderCall(1,1700," + op + "," + digest + ",0,length," + digest + "))");
         continue;
       }
-      int found = 0;
-      foreach (var raw in m.Ens.Select(e => e.E)) {
-        var e = Strip(raw);
-        if (e is not BinaryExpr eq || (eq.ResolvedOp != BinaryExpr.ResolvedOpcode.SeqEq && eq.ResolvedOp != BinaryExpr.ResolvedOpcode.EqCommon)) continue;
-        if (!ReferenceEquals(AsVar(eq.E0), m.Outs[1])) continue;
-        found++;
-        if (Strip(eq.E1) is not FunctionCallExpr call || !ReferenceEquals(call.Function, tf) || call.Args.Count != 1 ||
-            Strip(call.Args[0]) is not MemberSelectExpr ln || ln.MemberName != "Length" || !ReferenceEquals(AsVar(ln.Obj), m.Ins[0]))
-          Err("SMP016", raw.Tok, "NativeJdkHash." + name + ": the trace axiom must be exactly trace == " + traceName + "(input.Length)");
+      // An {:axiom} ensures clause is assumed at every call: the complete contract is
+      // pinned (no requires/modifies/reads, exactly these ensures clauses in order),
+      // so no clause can state a fact about the secret input through the trace.
+      var want = new[] {
+        "(fresh(output) And (output.Length EqCommon " + digest + ":int))",
+        "(output[..] SeqEq JdkHash._default." + (name == "Hash" ? "H" : "G") + "(input[..]))",
+        "(input[..] SeqEq old(input[..]))",
+        "(trace SeqEq NativeJdkHash._default." + traceName + "(input.Length))",
+      };
+      var ens = m.Ens.Select(e => Canon(e.E)).ToList();
+      if (m.Req.Count != 0 || m.Mod.Expressions.Count != 0 || m.Reads.Expressions.Count != 0)
+        Err("SMP016", m.Tok, "NativeJdkHash." + name + ": the provider binding may not have requires, modifies or reads clauses");
+      if (ens.Count != want.Length) {
+        Err("SMP016", m.Tok, "NativeJdkHash." + name + ": expected exactly " + want.Length + " pinned ensures clauses (one trace axiom trace == " + traceName + "(input.Length)), found " + ens.Count);
+        continue;
       }
-      if (found != 1) Err("SMP016", m.Tok, "NativeJdkHash." + name + ": expected exactly one ensures clause trace == " + traceName + "(input.Length)");
-      foreach (var raw in m.Ens.Select(e => e.E))
-        foreach (var x in raw.DescendantsAndSelf)
-          if (AsVar(x) is IVariable v && ReferenceEquals(v, m.Outs[1]) && !(Strip(raw) is BinaryExpr b0 && ReferenceEquals(AsVar(b0.E0), v)))
-            Err("SMP016", raw.Tok, "NativeJdkHash." + name + ": the trace may appear only in its single axiom");
+      for (int i = 0; i < want.Length; i++)
+        if (ens[i] != want[i])
+          Err("SMP016", m.Ens[i].E.Tok, "NativeJdkHash." + name + ": ensures clause " + i + " is not the pinned " +
+              (i == want.Length - 1 ? "trace axiom" : "provider contract clause") + " " + want[i] + "; actual: " + ens[i]);
     }
   }
   // ------------------------------------------------------- untraced Wipe
@@ -1299,7 +1392,7 @@ public sealed class SamplingMethodCoverageRewriter : Rewriter {
       }
       EvalExpr(er.Expr, events);
       if (reporter.HasErrors) return;
-    } else if (lhs is SeqSelectExpr sel && sel.E1 == null) {
+    } else if (lhs is SeqSelectExpr sel && sel.SelectOne && sel.E1 == null) {
       var role = RoleOf(sel.Seq);
       if (role < 0) { Err("SMP010", sel.Seq.Tok, "array write target has no registered role identity"); return; }
       if (!IsSimpleIndex(sel.E0)) { Err("SMP004", sel.E0.Tok, "array write index must be a literal or simple non-ghost variable"); return; }
@@ -1662,9 +1755,15 @@ public sealed class SamplingMethodCoverageRewriter : Rewriter {
         Err("SMP008", b.Tok, "non-numeric runtime operation operand");
         return;
       }
+      CheckVariableTime(b);
+      if (reporter.HasErrors) return;
       EvalExpr(b.E0, events);
       EvalExpr(b.E1, events);
       events.Add(new Expected { Kind = "Ops", Ops = OpCounts(b.ResolvedOp) });
+      return;
+    }
+    if (e is SeqSelectExpr slice && !slice.SelectOne) {
+      Err("SMP008", slice.Tok, "array/sequence slice is not admitted in executable code (it allocates and copies)");
       return;
     }
     if (e is SeqSelectExpr sel && sel.E1 == null) {
@@ -1713,9 +1812,75 @@ public sealed class SamplingMethodCoverageRewriter : Rewriter {
   // Extract/PublicDiv/PublicMod are untraced: the caller records the call marker
   // followed by the public trace function CheckUntracedTrace derived from the body.
   void ProcessUntracedCall(FunctionCallExpr call, Root callee, List<Expected> events) {
+    CheckOperandPublicArgs(call);
+    if (reporter.HasErrors) return;
     foreach (var arg in call.Args) EvalExpr(arg, events);
     events.Add(new Expected { Kind = "Call", Site = Site(call), Target = callee.Id, Arity = call.Args.Count });
     events.Add(new Expected { Kind = "PureTrace", CallExpr = call, CallArgs = call.Args, Callee = callee });
+  }
+
+  // ------------------------------------------------- variable-time operands
+
+  // Shifts are admitted only on bv64 with a literal distance (the generated Java's
+  // dafny.Helpers.bv64ShiftRight/Left are branch-free on the payload; the narrower
+  // bv8/bv16/bv32 helpers branch on it), and / and % only on public operands.  The
+  // metadata helpers NativeCodec.Extract/Shift (distance) and PublicDiv/PublicMod
+  // (both operands) are checked by the NativeCodec checker with those formals
+  // public; every NativeSampling call site must therefore pass public arguments.
+  static readonly Dictionary<string, string[]> OperandPublic = new() {
+    ["NativeCodec._default.Extract"] = new[] { "shift" }, ["NativeCodec._default.Shift"] = new[] { "shift" },
+    ["NativeCodec._default.PublicDiv"] = new[] { "value", "divisor" },
+    ["NativeCodec._default.PublicMod"] = new[] { "value", "divisor" },
+  };
+
+  void CheckVariableTime(BinaryExpr b) {
+    switch (b.ResolvedOp) {
+      case BinaryExpr.ResolvedOpcode.LeftShift:
+      case BinaryExpr.ResolvedOpcode.RightShift:
+        if (TypeSig(b.Type) != "bv64" || TypeSig(b.E0.Type) != "bv64")
+          Err("SMP017", b.Tok, current.Label + ": shift outside bv64 (" + TypeSig(b.Type) + "); only bv64 shifts are branch-free on the payload");
+        else if (!TryInt(b.E1, out _))
+          Err("SMP017", b.Tok, current.Label + ": shift distance is not a literal");
+        return;
+      case BinaryExpr.ResolvedOpcode.Div:
+      case BinaryExpr.ResolvedOpcode.Mod:
+        if (!IsPublicOperand(b.E0, null) || !IsPublicOperand(b.E1, null))
+          Err("SMP017", b.Tok, current.Label + ": / or % on a non-public operand");
+        return;
+    }
+  }
+
+  void CheckOperandPublicArgs(FunctionCallExpr call) {
+    if (call.Function == null || !OperandPublic.TryGetValue(call.Function.FullName, out var names)) return;
+    for (int i = 0; i < call.Function.Ins.Count && i < call.Args.Count; i++)
+      if (names.Contains(call.Function.Ins[i].Name) && !IsPublicOperand(call.Args[i], null))
+        Err("SMP017", call.Args[i].Tok, current.Label + ": non-public argument " + call.Function.Ins[i].Name + " of " + call.Function.Name);
+  }
+
+  // Public operands: literals, for-loop indices, array lengths, declared public
+  // formals, arithmetic and pure calls of public operands, and locals with exactly
+  // one definition, a public initializer, outside every if statement.
+  bool IsPublicOperand(Expression e, HashSet<IVariable> seen) {
+    e = Strip(e);
+    if (TryInt(e, out _)) return true;
+    switch (e) {
+      case ConversionExpr cv: return IsNumericType(cv.Type) && IsNumericType(cv.E.Type) && IsPublicOperand(cv.E, seen);
+      case BinaryExpr bx when IsArithmetic(bx.ResolvedOp): return IsPublicOperand(bx.E0, seen) && IsPublicOperand(bx.E1, seen);
+      case MemberSelectExpr ms: return ms.MemberName == "Length" && ms.Obj.Type.NormalizeExpand() is UserDefinedType ut && ut.IsArrayType;
+      case FunctionCallExpr fc:
+        return fc.Function != null && !fc.Function.IsGhost && byFunction.ContainsKey(fc.Function) && fc.Args.All(a => IsPublicOperand(a, seen));
+    }
+    var v = AsVar(e);
+    if (v == null || v.IsGhost) return false;
+    var m = current.M;
+    if (v is Formal f && m.Ins.Contains(f)) return current.Public.Contains(f.Name);
+    if (m.Body.DescendantsAndSelf.OfType<ForLoopStmt>().Any(fl => ReferenceEquals(fl.LoopIndex, v))) return true;
+    seen ??= new HashSet<IVariable>(ReferenceEqualityComparer.Instance);
+    if (!seen.Add(v)) return false;
+    if (!definitions.TryGetValue(v, out var defs) || defs.Count != 1) return false;
+    if (defs[0].Stmt is not AssignStatement a || a.Lhss.Count != 1 || a.Rhss.Count != 1 || a.Rhss[0] is not ExprRhs er) return false;
+    if (m.Body.DescendantsAndSelf.OfType<IfStmt>().Any(ifs => IsWithin(a, ifs))) return false;
+    return IsPublicOperand(er.Expr, seen);
   }
 
   // ------------------------------------------------------- leaf matching

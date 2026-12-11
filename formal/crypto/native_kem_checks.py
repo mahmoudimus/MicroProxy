@@ -127,7 +127,10 @@ def main():
     before = {str(f.relative_to(ROOT)):sha(f) for f in inputs}
     (out/'input-digests-start.json').write_text(json.dumps(before,indent=2)+'\n')
     solver = args.dafny.parent/'z3/bin/z3-4.12.1'
-    flags = ['--cores','2','--verification-time-limit','30','--resource-limit','50000000','--solver-path',str(solver)]
+    # The 50M resource limit bounds every proof; the 600 s wall clock is only a hang guard (a
+    # time-out is a failure). At 30 s the composition failed on loaded hosts with batches far
+    # below the resource limit (formal/source/sampling/README.md, Resource use).
+    flags = ['--cores','2','--verification-time-limit','600','--resource-limit','50000000','--solver-path',str(solver)]
     receipt = {'scope':args.scope,'commands':[],'proofs':{},'controls':{},'java':[],
                'limitations':['Proposed 280-iteration sampling cap requires production policy review; owned source writes are proved, physical erasure is a compiler/JIT/provider assumption.',
                               'JVM timing, compiler/runtime/provider correctness, entropy and cryptographic security are not proved.',

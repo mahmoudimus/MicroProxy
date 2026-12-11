@@ -391,7 +391,7 @@ public sealed class CodecMethodCoverageRewriter : Rewriter {
     if (a is MemberSelectExpr ma && b is MemberSelectExpr mb)
       return ReferenceEquals(ma.Member, mb.Member) && TypedEq(ma.Obj, mb.Obj);
     if (a is SeqSelectExpr qa && b is SeqSelectExpr qb)
-      return qa.E1 == null && qb.E1 == null && TypedEq(qa.Seq, qb.Seq) && TypedEq(qa.E0, qb.E0);
+      return qa.SelectOne && qb.SelectOne && qa.E1 == null && qb.E1 == null && TypedEq(qa.Seq, qb.Seq) && TypedEq(qa.E0, qb.E0);
     if (a is FunctionCallExpr fa && b is FunctionCallExpr fb) {
       if (!ReferenceEquals(fa.Function, fb.Function) || fa.Args.Count != fb.Args.Count) return false;
       for (int i = 0; i < fa.Args.Count; i++) if (!TypedEq(fa.Args[i], fb.Args[i])) return false;
@@ -1494,7 +1494,7 @@ public sealed class CodecMethodCoverageRewriter : Rewriter {
       }
       EvalExpr(er.Expr, events);
       if (reporter.HasErrors) return;
-    } else if (lhs is SeqSelectExpr sel && sel.E1 == null) {
+    } else if (lhs is SeqSelectExpr sel && sel.SelectOne && sel.E1 == null) {
       var role = RoleOf(sel.Seq);
       if (role < 0) { Err("CMC010", sel.Seq.Tok, "array write target has no registered role identity"); return; }
       if (!IsSimpleIndex(sel.E0)) { Err("CMC004", sel.E0.Tok, "array write index must be a literal or simple non-ghost variable"); return; }
@@ -1808,9 +1808,15 @@ public sealed class CodecMethodCoverageRewriter : Rewriter {
         Err("CMC008", b.Tok, "non-numeric runtime operation operand");
         return;
       }
+      CheckVariableTime(b);
+      if (reporter.HasErrors) return;
       EvalExpr(b.E0, events);
       EvalExpr(b.E1, events);
       events.Add(new Expected { Kind = "Ops", Ops = OpCounts(b.ResolvedOp) });
+      return;
+    }
+    if (e is SeqSelectExpr slice && !slice.SelectOne) {
+      Err("CMC008", slice.Tok, "array/sequence slice is not admitted in executable code (it allocates and copies)");
       return;
     }
     if (e is SeqSelectExpr sel && sel.E1 == null) {
@@ -1861,9 +1867,85 @@ public sealed class CodecMethodCoverageRewriter : Rewriter {
   // Extract/PublicDiv/PublicMod are untraced: the caller records the call marker
   // followed by the public trace function CheckUntracedTrace derived from the body.
   void ProcessUntracedCall(FunctionCallExpr call, Root callee, List<Expected> events) {
+    CheckOperandPublicArgs(call, callee);
+    if (reporter.HasErrors) return;
     foreach (var arg in call.Args) EvalExpr(arg, events);
     events.Add(new Expected { Kind = "Call", Site = Site(call), Target = callee.Id, Arity = call.Args.Count });
     events.Add(new Expected { Kind = "PureTrace", CallExpr = call, CallArgs = call.Args, Callee = callee });
+  }
+
+  // ------------------------------------------------- variable-time operands
+
+  // Shifts are admitted only on bv64 (the generated Java's dafny.Helpers.bv64ShiftRight/Left
+  // are branch-free on the payload; the narrower bv8/bv16/bv32 helpers branch on it) with a
+  // literal or public distance, and / and % only on public operands.  The reviewed
+  // operand-public formals below are public inside their function, and every call site
+  // must pass public arguments for them.
+  static readonly Dictionary<string, string[]> OperandPublic = new() {
+    ["Extract"] = new[] { "shift" }, ["Shift"] = new[] { "shift" },
+    ["PublicDiv"] = new[] { "value", "divisor" }, ["PublicMod"] = new[] { "value", "divisor" },
+  };
+
+  void CheckVariableTime(BinaryExpr b) {
+    switch (b.ResolvedOp) {
+      case BinaryExpr.ResolvedOpcode.LeftShift:
+      case BinaryExpr.ResolvedOpcode.RightShift:
+        if (TypeSig(b.Type) != "bv64" || TypeSig(b.E0.Type) != "bv64")
+          Err("CMC016", b.Tok, "NativeCodec." + current.Name + ": shift outside bv64 (" + TypeSig(b.Type) + "); only bv64 shifts are branch-free on the payload");
+        else if (!TryInt(b.E1, out _) && !IsPublicOperand(b.E1, null))
+          Err("CMC016", b.Tok, "NativeCodec." + current.Name + ": shift distance is neither a literal nor public");
+        return;
+      case BinaryExpr.ResolvedOpcode.Div:
+      case BinaryExpr.ResolvedOpcode.Mod:
+        if (!IsPublicOperand(b.E0, null) || !IsPublicOperand(b.E1, null))
+          Err("CMC016", b.Tok, "NativeCodec." + current.Name + ": / or % on a non-public operand");
+        return;
+    }
+  }
+
+  void CheckOperandPublicArgs(FunctionCallExpr call, Root callee) {
+    if (!OperandPublic.TryGetValue(callee.Name, out var names)) return;
+    for (int i = 0; i < call.Function.Ins.Count && i < call.Args.Count; i++)
+      if (names.Contains(call.Function.Ins[i].Name) && !IsPublicOperand(call.Args[i], null))
+        Err("CMC016", call.Args[i].Tok, "NativeCodec." + current.Name + ": non-public argument " + call.Function.Ins[i].Name + " of " + callee.Name);
+  }
+
+  // Public operands: literals, for-loop indices, array lengths, the root's declared
+  // public formals and reviewed operand-public formals, arithmetic and pure calls of
+  // public operands, method locals with exactly one definition (a public initializer,
+  // outside every if statement), and function let bindings of a public value outside
+  // every conditional branch.
+  bool IsPublicOperand(Expression e, HashSet<IVariable> seen) {
+    e = Strip(e);
+    if (TryInt(e, out _)) return true;
+    switch (e) {
+      case ConversionExpr cv: return IsNumericType(cv.Type) && IsNumericType(cv.E.Type) && IsPublicOperand(cv.E, seen);
+      case BinaryExpr bx when IsArithmetic(bx.ResolvedOp): return IsPublicOperand(bx.E0, seen) && IsPublicOperand(bx.E1, seen);
+      case MemberSelectExpr ms: return ms.MemberName == "Length" && ms.Obj.Type.NormalizeExpand() is UserDefinedType ut && ut.IsArrayType;
+      case FunctionCallExpr fc:
+        return fc.Function != null && !fc.Function.IsGhost && byFunction.ContainsKey(fc.Function) && fc.Args.All(a => IsPublicOperand(a, seen));
+    }
+    var v = AsVar(e);
+    if (v == null || v.IsGhost) return false;
+    var formals = current.IsMethod ? current.M.Ins : current.Fn.Ins;
+    if (v is Formal f && formals.Contains(f))
+      return current.Public.Contains(f.Name) || OperandPublic.TryGetValue(current.Name, out var op) && op.Contains(f.Name);
+    seen ??= new HashSet<IVariable>(ReferenceEqualityComparer.Instance);
+    if (!seen.Add(v)) return false;
+    if (current.IsMethod) {
+      var m = current.M;
+      if (m.Body.DescendantsAndSelf.OfType<ForLoopStmt>().Any(fl => ReferenceEquals(fl.LoopIndex, v))) return true;
+      if (!definitions.TryGetValue(v, out var defs) || defs.Count != 1) return false;
+      if (defs[0].Stmt is not AssignStatement a || a.Lhss.Count != 1 || a.Rhss.Count != 1 || a.Rhss[0] is not ExprRhs er) return false;
+      if (m.Body.DescendantsAndSelf.OfType<IfStmt>().Any(ifs => IsWithin(a, ifs))) return false;
+      return IsPublicOperand(er.Expr, seen);
+    }
+    var body = current.Fn.Body;
+    var lets = body.DescendantsAndSelf.OfType<LetExpr>().Where(l => l.Exact && l.LHSs.Count == 1 && l.RHSs.Count == 1 && ReferenceEquals(l.LHSs[0].Var, v)).ToList();
+    if (lets.Count != 1) return false;
+    foreach (var ite in body.DescendantsAndSelf.OfType<ITEExpr>())
+      if (ite.Thn.DescendantsAndSelf.Contains(lets[0]) || ite.Els.DescendantsAndSelf.Contains(lets[0])) return false;
+    return IsPublicOperand(lets[0].RHSs[0], seen);
   }
 
   // ------------------------------------------------------- leaf matching

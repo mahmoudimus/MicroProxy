@@ -186,7 +186,7 @@ METHOD_ROOTS = {'NativeCodec.' + n for n in (
     'PublicMod', 'Compress', 'DecompressionScale', 'Decompress', 'GroupValue', 'EncodeTenByte', 'EncodeTwelveByte',
     'DecodeTenWord', 'DecodeTwelveWord', 'EncodedByte', 'Encode', 'ByteGroup', 'DecodedWord', 'IsCanonical', 'Decode',
     'CompressAndEncode', 'DecodeAndDecompress')}
-MIN_CONTROLS = 53
+MIN_CONTROLS = 58
 
 
 def coverage(dafny, dotnet_args, out, root):
