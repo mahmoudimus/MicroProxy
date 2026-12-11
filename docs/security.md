@@ -114,8 +114,12 @@ leaves both limits off so that existing deployments keep working, and documents 
 - The client address is the TCP or UDP peer's, as accepted. Behind a load balancer that sends a
   PROXY header, the per-client limit counts the load balancer, since the header has not been read
   yet; use the load balancer's own limits there.
-- The limits are per proxy server: a server's clone (`HttpProxyServer.clone()`) gets the same
-  limits and counts its own connections against them.
+- A server and its clones (`HttpProxyServer.clone()`) share both limits and their counts, as
+  Envoy's limit counts all the listeners of its process: a connection to either takes one of the
+  same slots. A clone given limits of its own (`withGlobalDownstreamMaxConnections` or
+  `withMaxConnectionsPerClient` on the cloned bootstrap) counts its own connections instead.
+  Servers started from separate bootstraps in one JVM count separately; the command line starts
+  one server, so there the limits cover the whole process.
 
 ## Which servers clients can reach (SSRF)
 

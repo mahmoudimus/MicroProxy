@@ -19,6 +19,8 @@ import java.util.concurrent.locks.ReentrantLock;
  * proxy makes up inside them (an intercepted HTTP/2 {@code CONNECT} stream, QUIC inside a
  * CONNECT-UDP flow) and the transparent QUIC listener's flows do not.
  *
+ * <p>A server and its clones share one instance, so its counts cover all their listeners.
+ *
  * <p>The client address is the TCP or UDP peer's, as accepted: behind a load balancer that sends a
  * PROXY header, every client is the load balancer, since the header has not been read yet.
  *

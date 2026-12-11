@@ -139,6 +139,12 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     /** The most client connections at once, and from one client address; 0 for no limit. */
     int globalDownstreamMaxConnections;
     int maxConnectionsPerClient;
+    /**
+     * The connection limits of the server this bootstrap was cloned from, which a server started
+     * from it counts its connections against too; null for limits of its own. Setting either limit
+     * clears it.
+     */
+    DownstreamConnectionLimits sharedDownstreamLimits;
     Duration poolIdleTimeout;
     /** Epic #93's upstream connection limits: requests per connection (0 = none), lifetime (zero = none), drain. */
     int upstreamMaxRequestsPerConnection;
@@ -268,6 +274,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         c.maxConnections = maxConnections;
         c.globalDownstreamMaxConnections = globalDownstreamMaxConnections;
         c.maxConnectionsPerClient = maxConnectionsPerClient;
+        c.sharedDownstreamLimits = sharedDownstreamLimits;
         c.poolIdleTimeout = poolIdleTimeout;
         c.upstreamMaxRequestsPerConnection = upstreamMaxRequestsPerConnection;
         c.upstreamMaxConnectionDuration = upstreamMaxConnectionDuration;
@@ -1504,12 +1511,14 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     @Override
     public HttpProxyServerBootstrap withGlobalDownstreamMaxConnections(int maxConnections) {
         this.globalDownstreamMaxConnections = nonNegativeLimit(maxConnections);
+        this.sharedDownstreamLimits = null;
         return this;
     }
 
     @Override
     public HttpProxyServerBootstrap withMaxConnectionsPerClient(int maxConnections) {
         this.maxConnectionsPerClient = nonNegativeLimit(maxConnections);
+        this.sharedDownstreamLimits = null;
         return this;
     }
 

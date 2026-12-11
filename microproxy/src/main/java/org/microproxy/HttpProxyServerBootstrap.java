@@ -1504,6 +1504,12 @@ public interface HttpProxyServerBootstrap {
      * <p>Zero, the default, sets no limit. Envoy has no default either, and warns at startup that
      * without one the proxy can run out of file descriptors or memory.
      *
+     * <p>A server and its clones ({@link HttpProxyServer#clone()}) count their connections against
+     * one limit, as Envoy's counts all the listeners of its process: a bootstrap from {@code
+     * clone()} keeps the server's limits and counts, until this method or {@link
+     * #withMaxConnectionsPerClient} gives it limits of its own. Servers started from separate
+     * bootstraps count separately.
+     *
      * @param maxConnections the most client connections at once, or 0 for no limit
      * @return this bootstrap
      * @throws IllegalArgumentException if {@code maxConnections} is negative
@@ -1515,7 +1521,8 @@ public interface HttpProxyServerBootstrap {
      * #withGlobalDownstreamMaxConnections}. Over the limit, the client's new connection is accepted
      * and closed at once, and counted in {@code listener.<address>.downstream_cx_overflow_per_client}.
      * The address is the TCP or UDP peer's, before any PROXY header is read: behind a load balancer,
-     * every client is the load balancer. Envoy has no such limit; zero, the default, sets none.
+     * every client is the load balancer. Envoy has no such limit; zero, the default, sets none. A
+     * server and its clones share it as they share the global limit.
      *
      * @param maxConnections the most connections at once from one client address, or 0 for no limit
      * @return this bootstrap

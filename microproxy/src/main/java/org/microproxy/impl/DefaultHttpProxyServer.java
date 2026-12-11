@@ -221,7 +221,10 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     volatile java.util.function.LongConsumer backoffSleeper;
 
     private final Set<ClientConnection> connections = ConcurrentHashMap.newKeySet();
-    /** The limits on client connections held at once, which the listeners' connections are admitted by. */
+    /**
+     * The limits on client connections held at once, which the listeners' connections are admitted
+     * by; one for a server and its clones, as Envoy's limit counts all of a process's listeners.
+     */
     final DownstreamConnectionLimits downstreamLimits;
     private ServerSocket serverSocket;
     private ExecutorService executor;
@@ -363,7 +366,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         this.idleConnectionTimeout = b.idleConnectionTimeout;
         this.connectTimeoutMs = b.connectTimeoutMs;
         this.socketBuffers = b.socketBuffers;
-        this.downstreamLimits = new DownstreamConnectionLimits(b.globalDownstreamMaxConnections, b.maxConnectionsPerClient);
+        this.downstreamLimits = b.sharedDownstreamLimits != null ? b.sharedDownstreamLimits
+                : new DownstreamConnectionLimits(b.globalDownstreamMaxConnections, b.maxConnectionsPerClient);
         this.tlsHandshakeTimeout = b.tlsHandshakeTimeout;
         this.policies = new EffectivePolicy[] {null, EffectivePolicy.of(b.effectivePolicy(1)),
                 EffectivePolicy.of(b.effectivePolicy(2)), EffectivePolicy.of(b.effectivePolicy(3))};
@@ -1085,6 +1089,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         copy.withIdleConnectionTimeout(idleConnectionTimeout);
         copy.withConnectTimeout(connectTimeoutMs);
         copy.withThrottling(readLimiter.rate(), writeLimiter.rate());
+        // The clone's connections count against this server's limits, unless it is given its own.
+        copy.sharedDownstreamLimits = downstreamLimits;
         // An admin listener on a fixed port is this server's alone; one on any free port is cloned.
         if (config.adminAddress != null && config.adminAddress.getPort() != 0) copy.withAdmin(null);
         if (config.statsAddress != null && config.statsAddress.getPort() != 0) copy.withStatsListener(null);

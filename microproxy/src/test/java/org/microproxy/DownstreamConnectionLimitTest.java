@@ -1,7 +1,8 @@
 package org.microproxy;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.microproxy.MetricsAssertions.awaitValue;
 import static org.microproxy.MetricsAssertions.value;
@@ -10,12 +11,20 @@ import static org.microproxy.TestSupport.eventually;
 import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
 import com.sun.net.httpserver.HttpsServer;
+import io.github.mahmoudimus.quic.QuicClient;
+import io.github.mahmoudimus.quic.QuicConnection;
+import io.github.mahmoudimus.quic.QuicConnectionException;
+import io.github.mahmoudimus.quic.connection.ClientConfig;
+import io.github.mahmoudimus.quic.connection.ConnectionError;
+import io.github.mahmoudimus.quic.tls.TlsConfig;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.security.cert.X509Certificate;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
@@ -46,9 +55,11 @@ class DownstreamConnectionLimitTest {
     private HttpsServer httpsOrigin;
     private HttpProxyServer proxy;
     private final List<Socket> sockets = new ArrayList<>();
+    private final List<HttpProxyServer> clones = new ArrayList<>();
 
     @AfterEach
     void tearDown() {
+        for (HttpProxyServer clone : clones) clone.abort();
         for (Socket s : sockets) {
             try {
                 s.close();
@@ -92,16 +103,30 @@ class DownstreamConnectionLimitTest {
     }
 
     private Socket open() throws IOException {
-        Socket s = RawProxyClient.open(proxy.getListenAddress());
+        return open(proxy);
+    }
+
+    private Socket open(HttpProxyServer server) throws IOException {
+        Socket s = RawProxyClient.open(server.getListenAddress());
         sockets.add(s);
         return s;
     }
 
     /** A connection that is served: a request through it is answered {@code 200}. */
     private Socket served(String path) throws IOException {
-        Socket s = open();
+        return served(proxy, path);
+    }
+
+    private Socket served(HttpProxyServer server, String path) throws IOException {
+        Socket s = open(server);
         assertEquals(200, RawProxyClient.exchange(s, getRequest(path)).status(), path);
         return s;
+    }
+
+    private HttpProxyServer startClone(HttpProxyServerBootstrap clone) {
+        HttpProxyServer started = clone.start();
+        clones.add(started);
+        return started;
     }
 
     /**
@@ -217,6 +242,51 @@ class DownstreamConnectionLimitTest {
     }
 
     @Test
+    void aCloneCountsAgainstItsServersGlobalLimit() throws IOException {
+        forwardProxy(2, -1);
+        HttpProxyServer clone = startClone(proxy.clone());
+        assertNotEquals(proxy.getListenAddress(), clone.getListenAddress());
+        Socket onOriginal = served("/1");
+        Socket onClone = served(clone, "/2");
+        assertEquals(2, ConnectionLimitsProbe.current(proxy), "one count for the server and its clone");
+        assertEquals(2, ConnectionLimitsProbe.current(clone));
+
+        // The limit is reached on both listeners, not on each.
+        assertRefused(open(clone), getRequest("/3"));
+        assertRefused(open(), getRequest("/4"));
+        awaitListenerStat(proxy.getStats(), "downstream_cx_overflow", 2);
+        assertEquals(2, originRequests.get());
+
+        // A slot freed on one server is free on the other.
+        onOriginal.close();
+        awaitAdmitted(1);
+        served(clone, "/5");
+        assertRefused(open(), getRequest("/6"));
+        onClone.close();
+
+        // A clone given limits of its own counts its own connections.
+        HttpProxyServer own = startClone(proxy.clone().withGlobalDownstreamMaxConnections(1));
+        assertEquals(0, ConnectionLimitsProbe.current(own));
+        served(own, "/7");
+        assertRefused(open(own), getRequest("/8"));
+        assertEquals(1, ConnectionLimitsProbe.current(own));
+        assertEquals(4, originRequests.get());
+    }
+
+    @Test
+    void aCloneCountsAgainstItsServersPerClientLimit() throws IOException {
+        forwardProxy(0, 1);
+        HttpProxyServer clone = startClone(proxy.clone());
+        Socket first = served("/1");
+        assertRefused(open(clone), getRequest("/2"));
+        awaitListenerStat(clone.getStats(), "downstream_cx_overflow_per_client", 1);
+        first.close();
+        awaitAdmitted(0);
+        served(clone, "/3");
+        assertEquals(2, originRequests.get());
+    }
+
+    @Test
     void zeroIsNoLimit() throws IOException {
         forwardProxy(0, 0);
         List<Socket> open = new ArrayList<>();
@@ -259,6 +329,28 @@ class DownstreamConnectionLimitTest {
         }
     }
 
+    /**
+     * Connects a QUIC client with ALPN {@code h3} that sends nothing, and returns why the proxy
+     * closed it: whether the close arrives before the handshake completes on the client or after.
+     */
+    private static ConnectionError refusedQuicConnection(InetSocketAddress address, X509Certificate anchor)
+            throws IOException {
+        TlsConfig tls = TlsConfig.builder().alpnProtocols("h3").serverName("localhost")
+                .trustManager(H3TestClient.trusting(anchor)).build();
+        try (QuicClient client = QuicClient.create(ClientConfig.builder(tls).build())) {
+            QuicConnection quic;
+            try {
+                quic = client.connect(address, "localhost", Duration.ofSeconds(10));
+            } catch (QuicConnectionException closedDuringHandshake) {
+                assertNotNull(closedDuringHandshake.error(), closedDuringHandshake.toString());
+                return closedDuringHandshake.error();
+            }
+            ConnectionError closed = quic.awaitClosed(Duration.ofSeconds(10));
+            assertNotNull(closed, "the proxy closed the connection over the limit");
+            return closed;
+        }
+    }
+
     @Test
     void anHttp3ConnectionOverTheLimitIsClosed() throws Exception {
         origin = TestSupport.origin(counting());
@@ -277,11 +369,9 @@ class DownstreamConnectionLimitTest {
             assertEquals(200, first.get("/1").status());
             assertEquals(200, second.get("/2").status());
             assertEquals(2, ConnectionLimitsProbe.current(proxy));
-            try (H3TestClient third = H3TestClient.connect(h3, "localhost", tls.getCertificate())) {
-                assertThrows(IOException.class, () -> third.get("/3"), "the third connection is closed");
-            } catch (IOException closedDuringConnect) {
-                // closed before the client finished connecting
-            }
+            ConnectionError refused = refusedQuicConnection(h3, tls.getCertificate());
+            assertEquals(ConnectionError.Kind.APPLICATION_CLOSED, refused.kind(), refused.toString());
+            assertEquals(0x0107, refused.code(), "closed with H3_EXCESSIVE_LOAD: " + refused);
             assertEquals(2, originRequests.get());
             awaitListenerStat(proxy.getStats(), "downstream_cx_overflow", 1);
             assertEquals(2, ConnectionLimitsProbe.current(proxy));
