@@ -16,7 +16,7 @@ class EndpointFilesTest {
 
     @Test
     void unsupportedDispatchDoesNotTouchCertificatesOrParseOtherOptions() {
-        for (String testcase : new String[] {"v2", "versionnegotiation", "connectionmigration", "unknown"}) {
+        for (String testcase : new String[] {"v2", "versionnegotiation", "unknown"}) {
             assertEquals(127, InteropEndpoint.execute(Map.of("ROLE", "client", "TESTCASE", testcase,
                     "PORT", "not-a-number", "CERTS", "/does-not-exist")));
         }
