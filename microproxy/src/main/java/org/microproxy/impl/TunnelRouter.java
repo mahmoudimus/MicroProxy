@@ -1,12 +1,21 @@
 package org.microproxy.impl;
 
+import static java.nio.charset.StandardCharsets.UTF_8;
+
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Predicate;
+import org.microproxy.AuthResult;
+import org.microproxy.FlowContext;
+import org.microproxy.ProxyAuthenticator;
 import org.microproxy.RelayOptions;
 import org.microproxy.RelayOptions.Route;
 import org.microproxy.TunnelPrincipal;
@@ -71,6 +80,8 @@ final class TunnelRouter {
     private final Set<String> known;
     private final Map<String, RelayOptions.Access> backendAccess;
     private final RelayOptions.Access defaultAccess;
+    private final ProxyAuthenticator userAuthenticator;
+    private final boolean originBasicUserAuth;
     /** The headers removed from every request: those routes read, and {@code MicroProxy-Backend}. */
     private final List<String> routingHeaders;
     private final boolean pathRoutes;
@@ -80,7 +91,9 @@ final class TunnelRouter {
         this.defaultBackend = options.defaultBackend();
         this.known = options.knownBackends();
         this.backendAccess = options.backendAccess();
-        this.defaultAccess = options.userAuthenticator() != null
+        this.userAuthenticator = options.userAuthenticator();
+        this.originBasicUserAuth = userAuthenticator != null && usesDefaultRequestAuth(userAuthenticator);
+        this.defaultAccess = userAuthenticator != null
                 ? RelayOptions.Access.AUTHENTICATED : RelayOptions.Access.PUBLIC;
         Set<String> headers = new LinkedHashSet<>();
         headers.add(Route.BACKEND_HEADER.toLowerCase(Locale.ROOT));
@@ -96,6 +109,79 @@ final class TunnelRouter {
     /** The effective access rule for {@code backend}: its own, else the relay's default. */
     RelayOptions.Access access(String backend) {
         return backendAccess.getOrDefault(backend, defaultAccess);
+    }
+
+    /**
+     * Authenticates {@code request} with the relay's {@link RelayOptions#userAuthenticator()}. A
+     * 2-arg {@link ProxyAuthenticator} that inherits the interface's default {@link
+     * ProxyAuthenticator#authenticate(HttpRequest, FlowContext)} (which reads {@code
+     * Proxy-Authorization}) is instead read as origin-style HTTP Basic from {@code Authorization}
+     * (RFC 7617), matching the relay's {@code 401 WWW-Authenticate: Basic} challenge; an
+     * authenticator that overrides {@code authenticate(HttpRequest, FlowContext)} runs as written.
+     */
+    AuthResult authenticateUser(HttpRequest request, FlowContext flow) {
+        if (userAuthenticator == null) {
+            return AuthResult.reject();
+        }
+        if (!originBasicUserAuth) {
+            return userAuthenticator.authenticate(request, flow);
+        }
+        return authenticateOriginBasic(request, userAuthenticator);
+    }
+
+    private static boolean usesDefaultRequestAuth(ProxyAuthenticator authenticator) {
+        try {
+            return authenticator.getClass()
+                    .getMethod("authenticate", HttpRequest.class, FlowContext.class)
+                    .getDeclaringClass() == ProxyAuthenticator.class;
+        } catch (NoSuchMethodException e) {
+            return false;
+        }
+    }
+
+    private static AuthResult authenticateOriginBasic(HttpRequest request, ProxyAuthenticator authenticator) {
+        List<String> values = request.headers().getAll(HttpHeaderNames.AUTHORIZATION);
+        if (values.size() != 1) {
+            return AuthResult.reject();
+        }
+        String value = values.getFirst().strip();
+        if (!value.regionMatches(true, 0, "Basic ", 0, 6)) {
+            return AuthResult.reject();
+        }
+        byte[] bytes;
+        try {
+            bytes = Base64.getDecoder().decode(value.substring(6).strip());
+        } catch (IllegalArgumentException e) {
+            return AuthResult.reject();
+        }
+        String decoded;
+        try {
+            decoded = UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(bytes))
+                    .toString();
+        } catch (CharacterCodingException e) {
+            return AuthResult.reject();
+        }
+        int colon = decoded.indexOf(':');
+        if (colon < 0) {
+            return AuthResult.reject();
+        }
+        String user = decoded.substring(0, colon);
+        String password = decoded.substring(colon + 1);
+        if (hasControlChar(user) || hasControlChar(password)) {
+            return AuthResult.reject();
+        }
+        return authenticator.authenticate(user, password) ? AuthResult.accept(user) : AuthResult.reject();
+    }
+
+    private static boolean hasControlChar(String value) {
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c < 0x20 || c == 0x7f) return true;
+        }
+        return false;
     }
 
     /**

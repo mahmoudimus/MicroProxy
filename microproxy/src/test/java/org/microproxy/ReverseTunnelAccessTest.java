@@ -757,4 +757,198 @@ class ReverseTunnelAccessTest {
         assertEquals(OriginBasicAuthenticator.class.getName(), r.get("user_authenticator"));
         assertEquals(Map.of("priv", "users:alice", "pub", "public"), r.get("backend_access"));
     }
+
+    @Test
+    void twoArgProxyAuthenticatorReadsAuthorizationAndRejectsProxyAuthorization() throws Exception {
+        Origin pubOrigin = origin();
+        Origin privOrigin = origin();
+        AtomicInteger lambdaCalls = new AtomicInteger();
+        HttpProxyServer lambdaRelay = relay(r -> r
+                .route(Route.hostSuffix(".relay.test"))
+                .userAuthenticator((u, p) -> {
+                    lambdaCalls.incrementAndGet();
+                    return ("alice".equals(u) && "pw".equals(p)) || ("bob".equals(u) && "bpw".equals(p));
+                })
+                .backend("pub").access(Access.PUBLIC)
+                .backend("priv").access(Access.users("alice")),
+                null);
+        agent(lambdaRelay, "pub", "pub-t0ken", pubOrigin, a -> a.forwardUser(true));
+        agent(lambdaRelay, "priv", "priv-t0ken", privOrigin, a -> a.forwardUser(true).stripAuthorization(true));
+
+        // Public backend stays open and never invokes the 2-arg authenticator.
+        Reply pub = exchange(lambdaRelay, "GET", "pub.relay.test", "/open");
+        assertEquals(200, pub.status());
+        assertEquals(0, lambdaCalls.get(), "public backend skips 2-arg userAuthenticator");
+
+        // Unauthenticated request to private backend gets 401 WWW-Authenticate: Basic.
+        Reply unauth = exchange(lambdaRelay, "GET", "priv.relay.test", "/1");
+        assertEquals(401, unauth.status());
+        assertEquals("Basic realm=\"Restricted\", charset=\"UTF-8\"", unauth.header("www-authenticate"));
+        assertNull(unauth.header("proxy-authenticate"));
+        assertEquals(0, privOrigin.count.get());
+
+        // Retrying with Authorization: Basic (matching the 401 challenge) succeeds and forwards MicroProxy-User.
+        Reply ok = exchange(lambdaRelay, "GET", "priv.relay.test", "/2",
+                "Authorization: " + basic("alice", "pw"));
+        assertEquals(200, ok.status(), "2-arg userAuthenticator must accept Authorization: Basic");
+        assertEquals(1, privOrigin.count.get());
+        assertEquals("alice", privOrigin.seen.getFirst().userHeader());
+        assertNull(privOrigin.seen.getFirst().authHeader());
+
+        // Proxy-Authorization alone must NOT satisfy an origin-style 401 endpoint.
+        Reply proxyAuth = exchange(lambdaRelay, "GET", "priv.relay.test", "/3",
+                "Proxy-Authorization: " + basic("alice", "pw"));
+        assertEquals(401, proxyAuth.status(), "Proxy-Authorization must not authenticate a relay userAuthenticator");
+        assertEquals("Basic realm=\"Restricted\", charset=\"UTF-8\"", proxyAuth.header("www-authenticate"));
+        assertEquals(1, privOrigin.count.get());
+
+        // Wrong user authenticated via Authorization gets 403.
+        Reply wrongUser = exchange(lambdaRelay, "GET", "priv.relay.test", "/4",
+                "Authorization: " + basic("bob", "bpw"));
+        assertEquals(403, wrongUser.status());
+        assertEquals(1, privOrigin.count.get());
+
+        // Control characters in Basic credentials are rejected before calling the 2-arg validator.
+        int callsBeforeCtl = lambdaCalls.get();
+        Reply ctl = exchange(lambdaRelay, "GET", "priv.relay.test", "/5",
+                "Authorization: " + basic("alice\r\nbad", "pw"));
+        assertEquals(401, ctl.status());
+        assertEquals(callsBeforeCtl, lambdaCalls.get(), "CTL credentials rejected before calling validator");
+        assertEquals(1, privOrigin.count.get());
+
+        // Custom-realm 2-arg ProxyAuthenticator (migrated from withProxyAuthenticator) preserves its realm.
+        Origin realmOrigin = origin();
+        ProxyAuthenticator legacyBasic = new ProxyAuthenticator() {
+            @Override
+            public boolean authenticate(String u, String p) {
+                return "alice".equals(u) && "pw".equals(p);
+            }
+
+            @Override
+            public String getRealm() {
+                return "Legacy \"Basic\"";
+            }
+        };
+        HttpProxyServer realmRelay = relay(r -> r
+                .route(Route.hostSuffix(".relay.test"))
+                .userAuthenticator(legacyBasic)
+                .backend("priv").access(Access.users("alice")),
+                null);
+        agent(realmRelay, "priv", "priv-t0ken", realmOrigin, a -> a.forwardUser(true));
+
+        Reply realmUnauth = exchange(realmRelay, "GET", "priv.relay.test", "/r1");
+        assertEquals(401, realmUnauth.status());
+        assertEquals("Basic realm=\"Legacy \\\"Basic\\\"\", charset=\"UTF-8\"", realmUnauth.header("www-authenticate"));
+        assertEquals(200, exchange(realmRelay, "GET", "priv.relay.test", "/r2",
+                "Authorization: " + basic("alice", "pw")).status());
+        assertEquals(401, exchange(realmRelay, "GET", "priv.relay.test", "/r3",
+                "Proxy-Authorization: " + basic("alice", "pw")).status());
+        assertEquals(1, realmOrigin.count.get());
+        assertEquals("alice", realmOrigin.seen.getFirst().userHeader());
+
+        // CONNECT with a 2-arg userAuthenticator also uses Authorization: Basic and rejects Proxy-Authorization.
+        AtomicInteger tcpCount = new AtomicInteger();
+        TestSupport.RawServer echo = TestSupport.rawServer(s -> {
+            tcpCount.incrementAndGet();
+            s.getInputStream().transferTo(s.getOutputStream());
+            s.shutdownOutput();
+        });
+        closing.add(echo);
+        Origin tcpOrigin = origin();
+        HttpProxyServer tcpRelay = relay(r -> r
+                .route(Route.hostSuffix(".relay.test"))
+                .userAuthenticator((u, p) -> "alice".equals(u) && "pw".equals(p))
+                .backend("priv").access(Access.users("alice")),
+                null);
+        agent(tcpRelay, "priv", "priv-t0ken", tcpOrigin, a -> a.tcpPorts(Set.of(echo.port())));
+        String target = "priv.relay.test:" + echo.port();
+        assertEquals(401, exchange(tcpRelay, "CONNECT", target, target,
+                "Proxy-Authorization: " + basic("alice", "pw")).status());
+        assertEquals(0, tcpCount.get());
+        try (Socket s = new Socket(TestSupport.LOOPBACK, tcpRelay.getListenAddress().getPort())) {
+            s.setSoTimeout(20_000);
+            Reply okConnect = exchangeOn(s, "CONNECT", target, target,
+                    "Authorization: " + basic("alice", "pw"));
+            assertEquals(200, okConnect.status());
+            OutputStream out = s.getOutputStream();
+            out.write("hi".getBytes(UTF_8));
+            out.flush();
+            s.shutdownOutput();
+            assertEquals("hi", new String(s.getInputStream().readAllBytes(), UTF_8));
+        }
+        assertEquals(1, tcpCount.get());
+    }
+
+    @Test
+    void originBasicRejectsControlCharactersPerRfc7617() throws Exception {
+        // ofUsers rejects ASCII control characters (0x00-0x1F, 0x7F) in user names and passwords.
+        for (String bad : List.of("alice\r\nbad", "alice\0", "alice\t", "alice\u001f", "alice\u007f")) {
+            assertThrows(IllegalArgumentException.class, () -> OriginBasicAuthenticator.ofUsers(Map.of(bad, "pw")),
+                    "ofUsers must reject CTL in user name: " + bad);
+            assertThrows(IllegalArgumentException.class, () -> OriginBasicAuthenticator.ofUsers(Map.of("alice", bad)),
+                    "ofUsers must reject CTL in password: " + bad);
+        }
+
+        // Direct authenticate(user, password) and request authenticate(req, flow) reject CTLs before invoking validator.
+        AtomicInteger calls = new AtomicInteger();
+        OriginBasicAuthenticator permissive = OriginBasicAuthenticator.of((u, p) -> {
+            calls.incrementAndGet();
+            return true;
+        });
+        assertFalse(permissive.authenticate("alice\r\nbad", "pw"));
+        assertFalse(permissive.authenticate("alice", "pw\0"));
+        assertFalse(permissive.authenticate("alice", "pw\t"));
+        assertFalse(permissive.authenticate("alice\u007f", "pw"));
+        assertFalse(permissive.authenticate("bad:user", "pw"));
+        assertEquals(0, calls.get(), "validator must not be called for CTL or ':' inputs");
+
+        for (String[] pair : List.of(
+                new String[] {"alice\r\n/fake 200 admin", "pw"},
+                new String[] {"alice\0", "pw"},
+                new String[] {"alice\t", "pw"},
+                new String[] {"alice\u001f", "pw"},
+                new String[] {"alice\u007f", "pw"},
+                new String[] {"alice", "pw\r\nbad"},
+                new String[] {"alice", "pw\0"},
+                new String[] {"alice", "pw\t"},
+                new String[] {"alice", "pw\u007f"})) {
+            HttpRequest req = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/");
+            req.headers().set(HttpHeaderNames.AUTHORIZATION, basic(pair[0], pair[1]));
+            assertTrue(permissive.authenticate(req, null) instanceof AuthResult.Rejected,
+                    "RFC 7617 rejects CTL in Basic credentials");
+        }
+        HttpRequest badUtf8 = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/");
+        badUtf8.headers().set(HttpHeaderNames.AUTHORIZATION,
+                "Basic " + Base64.getEncoder().encodeToString(new byte[] {(byte) 0xff, ':', 'p', 'w'}));
+        assertTrue(permissive.authenticate(badUtf8, null) instanceof AuthResult.Rejected,
+                "malformed UTF-8 in Basic credentials is rejected");
+        assertEquals(0, calls.get(), "validator must not be called for rejected Basic headers");
+
+        // End-to-end on a relay: CTL user-id gets 401 instead of 200 with omitted MicroProxy-User.
+        Origin privOrigin = origin();
+        HttpProxyServer relay = relay(r -> r
+                .route(Route.hostSuffix(".relay.test"))
+                .userAuthenticator(permissive)
+                .backend("priv").access(Access.AUTHENTICATED),
+                null);
+        agent(relay, "priv", "priv-t0ken", privOrigin, a -> a.forwardUser(true));
+
+        Reply crlfUser = exchange(relay, "GET", "priv.relay.test", "/ctl-user",
+                "Authorization: " + basic("alice\r\n/fake 200 admin", "pw"));
+        assertEquals(401, crlfUser.status(), "CTL user-id must be rejected with 401");
+        assertNotNull(crlfUser.header("www-authenticate"));
+        assertEquals(0, privOrigin.count.get(), "origin must not receive CTL-authenticated request");
+
+        Reply nulPw = exchange(relay, "GET", "priv.relay.test", "/ctl-pw",
+                "Authorization: " + basic("alice", "pw\0bad"));
+        assertEquals(401, nulPw.status(), "CTL password must be rejected with 401");
+        assertEquals(0, privOrigin.count.get());
+
+        // Printable ASCII spaces remain valid per RFC 7617 and forward MicroProxy-User.
+        Reply validSpace = exchange(relay, "GET", "priv.relay.test", "/ok-space",
+                "Authorization: " + basic("alice", "pw with spaces"));
+        assertEquals(200, validSpace.status());
+        assertEquals(1, privOrigin.count.get());
+        assertEquals("alice", privOrigin.seen.getFirst().userHeader());
+    }
 }

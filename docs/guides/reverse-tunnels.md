@@ -692,30 +692,35 @@ MicroProxy.bootstrap()
 
 - **Rules.** `Access.PUBLIC` needs no credentials and never invokes `userAuthenticator`.
   `Access.AUTHENTICATED` allows any user accepted by `userAuthenticator` (or named by a
-  `clientToProxyRequest` filter or script) and is the default for unlisted backends whenever
+  `clientToProxyRequest` filter) and is the default for unlisted backends whenever
   `userAuthenticator` is set. `Access.users(...)` allows only the named users (exact,
   case-sensitive match). Any backend named with `backend(name)` is also a known backend for routing.
 - **Origin-style `401` and `403`.** Because access rules depend on the routed backend,
   `userAuthenticator` runs after routing (with `FlowContext.tunnelBackend()` already set) on both
   HTTP requests and `CONNECT`. Missing or invalid credentials answer `401 Unauthorized` with
-  `WWW-Authenticate` (never `407`), using `OriginBasicAuthenticator` for HTTP Basic in
-  `Authorization`, a custom `AuthResult.reject(HttpResponse)` for Bearer tokens or other schemes,
-  or a default `401` Basic challenge when `AuthResult.reject()` carries no response. An
-  authenticated user who is not listed for the backend gets `403 Forbidden`. Refused requests never
-  open a tunnel stream or reach the agent's origin.
+  `WWW-Authenticate` (never `407`), using `OriginBasicAuthenticator` or any 2-arg
+  `ProxyAuthenticator` (such as a `(user, password) -> ...` lambda migrated from
+  `withProxyAuthenticator`) for HTTP Basic in `Authorization` (RFC 7617), a custom
+  `AuthResult.reject(HttpResponse)` for Bearer tokens or other schemes, or a default `401` Basic
+  challenge when `AuthResult.reject()` carries no response. An authenticated user who is not listed
+  for the backend gets `403 Forbidden`. Refused requests never open a tunnel stream or reach the
+  agent's origin.
 - **Per-request isolation and identity.** Every non-public request is checked independently (never
   cached across HTTP/1.1 keep-alive requests or HTTP/2 and HTTP/3 streams). The accepted user name
   is recorded on the exchange's `ClientDetails`, so `MicroProxy-User` (see
   [User identity](#user-identity)) and `%MP_USER%` receive it; a `403` refusal also records the
   denied user in `%MP_USER%` with flag `UAEX` and details `access_denied`.
-- **Filters, scripts, and global `withProxyAuthenticator`.** Without `userAuthenticator`, a
-  `clientToProxyRequest` filter or script that sets `ClientDetails.setUserName(...)` satisfies
+- **Filters, scripts, and global `withProxyAuthenticator`.** Without `userAuthenticator`, a Java
+  `clientToProxyRequest` filter that sets `ClientDetails.setUserName(...)` satisfies
   `Access.AUTHENTICATED` and `Access.users(...)` (unauthenticated requests to those backends get
-  `401`, wrong users `403`). Setting `withProxyAuthenticator` alone on a relay still authenticates
-  every backend globally before routing with proxy-style `407`, and cannot be combined with
-  `userAuthenticator` or `backend(...).access(...)`. A relay with `userAuthenticator` or non-public
-  backend access rules also refuses to start with an HTTP cache, which would otherwise answer
-  before routing and access checks.
+  `401`, wrong users `403`). A Starlark script's `ctx.user` is read-only; to authenticate from a
+  Starlark script per backend, define `authenticate(req, ctx)` and pass the `ScriptedProxy` to
+  `RelayOptions.Builder.userAuthenticator(...)` rather than `withProxyAuthenticator`. Setting
+  `withProxyAuthenticator` alone on a relay still authenticates every backend globally before
+  routing with proxy-style `407`, and cannot be combined with `userAuthenticator` or
+  `backend(...).access(...)`. A relay with `userAuthenticator` or non-public backend access rules
+  also refuses to start with an HTTP cache, which would otherwise answer before routing and access
+  checks.
 
 Per-backend access rules and `userAuthenticator` are API options in this version. There are no
 command-line flags or properties for them yet.

@@ -1,5 +1,6 @@
 package org.microproxy.impl;
 
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -7,15 +8,21 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.Base64;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
 import org.junit.jupiter.api.Test;
+import org.microproxy.AuthResult;
+import org.microproxy.FlowContext;
+import org.microproxy.ProxyAuthenticator;
 import org.microproxy.RelayOptions;
 import org.microproxy.RelayOptions.Route;
 import org.microproxy.TunnelAuthenticator;
 import org.microproxy.TunnelTokens;
 import org.microproxy.http.DefaultHttpRequest;
+import org.microproxy.http.HttpHeaderNames;
 import org.microproxy.http.HttpMethod;
 import org.microproxy.http.HttpRequest;
 import org.microproxy.http.HttpVersion;
@@ -331,5 +338,65 @@ class TunnelRouterTest {
         assertEquals(RelayOptions.Access.users("alice", "bob"), withAuth.access("nb"));
         assertEquals(RelayOptions.Access.AUTHENTICATED, withAuth.access("grafana"),
                 "with userAuthenticator, unlisted backends default to AUTHENTICATED");
+    }
+
+    @Test
+    void twoArgUserAuthenticatorUsesOriginBasicFromAuthorization() {
+        AtomicInteger calls = new AtomicInteger();
+        TunnelRouter lambdaRouter = router(RelayOptions.builder().authenticator(TOKENS)
+                .userAuthenticator((u, pw) -> {
+                    calls.incrementAndGet();
+                    return "alice".equals(u) && "pw".equals(pw);
+                }));
+        String aliceBasic = "Basic " + Base64.getEncoder().encodeToString("alice:pw".getBytes(UTF_8));
+
+        HttpRequest authReq = request("/", "nb.relay.test");
+        authReq.headers().set(HttpHeaderNames.AUTHORIZATION, aliceBasic);
+        assertEquals(AuthResult.accept("alice"), lambdaRouter.authenticateUser(authReq, null));
+        assertEquals(1, calls.get());
+
+        // Proxy-Authorization alone is ignored by a 2-arg relay userAuthenticator.
+        HttpRequest proxyAuthReq = request("/", "nb.relay.test");
+        proxyAuthReq.headers().set(HttpHeaderNames.PROXY_AUTHORIZATION, aliceBasic);
+        assertInstanceOf(AuthResult.Rejected.class, lambdaRouter.authenticateUser(proxyAuthReq, null));
+        assertEquals(1, calls.get());
+
+        // Duplicate Authorization headers, CTL characters, and malformed UTF-8 are rejected before calling validator.
+        HttpRequest dupReq = request("/", "nb.relay.test");
+        dupReq.headers().add(HttpHeaderNames.AUTHORIZATION, aliceBasic);
+        dupReq.headers().add(HttpHeaderNames.AUTHORIZATION, aliceBasic);
+        assertInstanceOf(AuthResult.Rejected.class, lambdaRouter.authenticateUser(dupReq, null));
+
+        HttpRequest ctlReq = request("/", "nb.relay.test");
+        ctlReq.headers().set(HttpHeaderNames.AUTHORIZATION,
+                "Basic " + Base64.getEncoder().encodeToString("alice\r\n:pw".getBytes(UTF_8)));
+        assertInstanceOf(AuthResult.Rejected.class, lambdaRouter.authenticateUser(ctlReq, null));
+
+        HttpRequest badUtf8 = request("/", "nb.relay.test");
+        badUtf8.headers().set(HttpHeaderNames.AUTHORIZATION,
+                "Basic " + Base64.getEncoder().encodeToString(new byte[] {(byte) 0xff, ':', 'p', 'w'}));
+        assertInstanceOf(AuthResult.Rejected.class, lambdaRouter.authenticateUser(badUtf8, null));
+        assertEquals(1, calls.get(), "rejected headers do not invoke 2-arg validator");
+
+        // An authenticator overriding authenticate(HttpRequest, FlowContext) is invoked directly.
+        AtomicInteger customCalls = new AtomicInteger();
+        TunnelRouter customRouter = router(RelayOptions.builder().authenticator(TOKENS)
+                .userAuthenticator(new ProxyAuthenticator() {
+                    @Override
+                    public boolean authenticate(String u, String pw) {
+                        throw new AssertionError("2-arg overload should not be used");
+                    }
+
+                    @Override
+                    public AuthResult authenticate(HttpRequest request, FlowContext flow) {
+                        customCalls.incrementAndGet();
+                        String key = request.headers().get("X-Api-Key");
+                        return "secret".equals(key) ? AuthResult.accept("api-user") : AuthResult.reject();
+                    }
+                }));
+        HttpRequest apiReq = request("/", "nb.relay.test");
+        apiReq.headers().set("X-Api-Key", "secret");
+        assertEquals(AuthResult.accept("api-user"), customRouter.authenticateUser(apiReq, null));
+        assertEquals(1, customCalls.get());
     }
 }

@@ -2,6 +2,9 @@ package org.microproxy.extras;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Base64;
@@ -25,9 +28,10 @@ import org.microproxy.http.HttpVersion;
  * A {@link ProxyAuthenticator} for origin-style HTTP Basic authentication (RFC 7617), meant for a
  * reverse-tunnel relay's {@link org.microproxy.RelayOptions.Builder#userAuthenticator
  * userAuthenticator}: it reads {@code Authorization: Basic ...} rather than {@code
- * Proxy-Authorization}, checks credentials on every request, and answers missing or invalid
- * credentials with {@code 401 Unauthorized} and {@code WWW-Authenticate: Basic realm="...",
- * charset="UTF-8"} rather than {@code 407}.
+ * Proxy-Authorization}, rejects credentials containing ASCII control characters ({@code 0x00}-{@code
+ * 0x1F}, {@code 0x7F}, per RFC 7617 Section 2) or invalid UTF-8, checks credentials on every
+ * request, and answers missing or invalid credentials with {@code 401 Unauthorized} and {@code
+ * WWW-Authenticate: Basic realm="...", charset="UTF-8"} rather than {@code 407}.
  *
  * <p>Credentials created with {@link #ofUsers(Map)} or {@link #ofUsers(String, Map)} are stored
  * only as SHA-256 digests and compared in constant time ({@link MessageDigest#isEqual}), including
@@ -86,9 +90,11 @@ public final class OriginBasicAuthenticator implements ProxyAuthenticator {
      * user -> password}, advertising {@value #DEFAULT_REALM} as the realm. Passwords are stored
      * only as SHA-256 digests and compared in constant time.
      *
-     * @param users map of user names to passwords (user names must be non-blank and contain no {@code :})
+     * @param users map of user names to passwords (user names must be non-blank and contain no {@code :};
+     *     neither user names nor passwords may contain ASCII control characters)
      * @return the authenticator
-     * @throws IllegalArgumentException if {@code users} is empty, or a user name is blank or contains {@code :}
+     * @throws IllegalArgumentException if {@code users} is empty, a user name is blank or contains
+     *     {@code :}, or a user name or password contains an ASCII control character
      * @throws NullPointerException if {@code users}, a user name, or a password is null
      */
     public static OriginBasicAuthenticator ofUsers(Map<String, String> users) {
@@ -101,10 +107,12 @@ public final class OriginBasicAuthenticator implements ProxyAuthenticator {
      * stored only as SHA-256 digests and compared in constant time.
      *
      * @param realm the authentication realm (no control characters)
-     * @param users map of user names to passwords (user names must be non-blank and contain no {@code :})
+     * @param users map of user names to passwords (user names must be non-blank and contain no {@code :};
+     *     neither user names nor passwords may contain ASCII control characters)
      * @return the authenticator
      * @throws IllegalArgumentException if {@code realm} contains a control character, {@code users}
-     *     is empty, or a user name is blank or contains {@code :}
+     *     is empty, a user name is blank or contains {@code :}, or a user name or password contains
+     *     an ASCII control character
      * @throws NullPointerException if {@code realm}, {@code users}, a user name, or a password is null
      */
     public static OriginBasicAuthenticator ofUsers(String realm, Map<String, String> users) {
@@ -121,6 +129,12 @@ public final class OriginBasicAuthenticator implements ProxyAuthenticator {
             }
             if (user.indexOf(':') >= 0) {
                 throw new IllegalArgumentException("a Basic auth user name cannot contain ':'");
+            }
+            if (hasControlChar(user)) {
+                throw new IllegalArgumentException("a Basic auth user name must not contain control characters");
+            }
+            if (hasControlChar(password)) {
+                throw new IllegalArgumentException("a Basic auth password must not contain control characters");
             }
             digests.put(user, sha256(password));
         });
@@ -139,6 +153,11 @@ public final class OriginBasicAuthenticator implements ProxyAuthenticator {
 
     @Override
     public boolean authenticate(String userName, String password) {
+        if (userName == null || password == null
+                || userName.indexOf(':') >= 0
+                || hasControlChar(userName) || hasControlChar(password)) {
+            return false;
+        }
         return validator.test(userName, password);
     }
 
@@ -162,10 +181,8 @@ public final class OriginBasicAuthenticator implements ProxyAuthenticator {
         if (!value.regionMatches(true, 0, "Basic ", 0, 6)) {
             return challenge();
         }
-        String decoded;
-        try {
-            decoded = new String(Base64.getDecoder().decode(value.substring(6).strip()), UTF_8);
-        } catch (IllegalArgumentException e) {
+        String decoded = decodeUtf8Base64(value.substring(6).strip());
+        if (decoded == null) {
             return challenge();
         }
         int colon = decoded.indexOf(':');
@@ -174,6 +191,9 @@ public final class OriginBasicAuthenticator implements ProxyAuthenticator {
         }
         String user = decoded.substring(0, colon);
         String password = decoded.substring(colon + 1);
+        if (hasControlChar(user) || hasControlChar(password)) {
+            return challenge();
+        }
         return authenticate(user, password) ? AuthResult.accept(user) : challenge();
     }
 
@@ -189,6 +209,34 @@ public final class OriginBasicAuthenticator implements ProxyAuthenticator {
     @Override
     public String toString() {
         return "OriginBasicAuthenticator[realm=" + realm + "]";
+    }
+
+    /** Decodes Base64 as strict UTF-8; returns {@code null} on malformed Base64 or UTF-8. */
+    private static String decodeUtf8Base64(String token) {
+        byte[] bytes;
+        try {
+            bytes = Base64.getDecoder().decode(token);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+        try {
+            return UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(bytes))
+                    .toString();
+        } catch (CharacterCodingException e) {
+            return null;
+        }
+    }
+
+    /** RFC 7617 Section 2: user-id and password MUST NOT contain US-ASCII CTLs ({@code 0x00}-{@code 0x1F}, {@code 0x7F}). */
+    private static boolean hasControlChar(String value) {
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c < 0x20 || c == 0x7f) return true;
+        }
+        return false;
     }
 
     private static String checkRealm(String realm) {

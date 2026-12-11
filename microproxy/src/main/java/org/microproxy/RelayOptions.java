@@ -412,15 +412,16 @@ public final class RelayOptions {
     /**
      * Who may reach a relay's backend ({@link BackendBuilder#access}): {@link #PUBLIC} (open
      * without credentials), {@link #AUTHENTICATED} (any user accepted by {@link
-     * Builder#userAuthenticator}, or set by a filter/script), or {@link #users(Collection)} (only
-     * the named users; any other authenticated user receives {@code 403}).
+     * Builder#userAuthenticator}, or set by a {@code clientToProxyRequest} filter), or {@link
+     * #users(Collection)} (only the named users; any other authenticated user receives {@code
+     * 403}).
      */
     public sealed interface Access {
 
         /** Open without credentials: the relay's user authenticator is not called. */
         Access PUBLIC = new Public();
 
-        /** Any authenticated user: accepted by the user authenticator, or named by a filter/script. */
+        /** Any authenticated user: accepted by the user authenticator, or named by a {@code clientToProxyRequest} filter. */
         Access AUTHENTICATED = new Authenticated();
 
         /**
@@ -1110,7 +1111,8 @@ public final class RelayOptions {
         /**
          * Authenticates users after routing, for every backend whose {@linkplain
          * RelayOptions#access(String) access rule} is not {@link Access#PUBLIC}; null (the default)
-         * authenticates none unless a filter or script sets the user on the exchange.
+         * authenticates none unless a {@code clientToProxyRequest} filter sets {@link
+         * ClientDetails#setUserName(String)} on the exchange.
          *
          * <p>Unlike {@link HttpProxyServerBootstrap#withProxyAuthenticator}, which runs before
          * routing and answers {@code 407} for every backend, this authenticator runs after routing
@@ -1118,10 +1120,16 @@ public final class RelayOptions {
          * backends, authenticates every non-public request independently (never caching
          * authentication across keep-alive requests or HTTP/2 streams), and defaults to an
          * origin-style {@code 401 Unauthorized} with {@code WWW-Authenticate} when {@link
-         * AuthResult#reject()} carries no response. Use {@link
-         * org.microproxy.extras.OriginBasicAuthenticator} for HTTP Basic credentials in {@code
-         * Authorization}, or a custom {@link ProxyAuthenticator} returning {@link
-         * AuthResult#reject(org.microproxy.http.HttpResponse)} for Bearer tokens or other schemes.
+         * AuthResult#reject()} carries no response. A 2-arg {@link ProxyAuthenticator} that
+         * inherits the default {@link ProxyAuthenticator#authenticate(org.microproxy.http.HttpRequest, FlowContext)}
+         * (such as a lambda {@code (user, password) -> ...} or a Basic authenticator migrated from
+         * {@code withProxyAuthenticator}) automatically reads HTTP Basic credentials from {@code
+         * Authorization} (RFC 7617) rather than {@code Proxy-Authorization}. Use {@link
+         * org.microproxy.extras.OriginBasicAuthenticator} for constant-time SHA-256 static user
+         * tables, or override {@link ProxyAuthenticator#authenticate(org.microproxy.http.HttpRequest, FlowContext)}
+         * (for example returning {@link AuthResult#reject(org.microproxy.http.HttpResponse)} for
+         * Bearer tokens or passing a Starlark {@code ScriptedProxy} defining {@code
+         * authenticate(req, ctx)}) for custom schemes.
          *
          * <p>The accepted user name is recorded on the exchange's {@link ClientDetails} (so {@code
          * MicroProxy-User} and {@code %MP_USER%} use it) and checked against the backend's {@link

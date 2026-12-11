@@ -8596,9 +8596,11 @@ final class ClientConnection implements Runnable {
      * Enforces the relay's per-backend access rule ({@link org.microproxy.RelayOptions#access}) for
      * {@code backend}: {@link org.microproxy.RelayOptions.Access.Public} needs no credentials;
      * anything else authenticates with {@link org.microproxy.RelayOptions#userAuthenticator()} when
-     * set (otherwise taking the user a {@code clientToProxyRequest} filter or script set on the
-     * exchange), answering {@code 401} with {@code WWW-Authenticate} (or the authenticator's
-     * challenge) when unauthenticated and {@code 403} when the authenticated user is not listed.
+     * set (via {@link TunnelRouter#authenticateUser}, which adapts a 2-arg {@link
+     * org.microproxy.ProxyAuthenticator} to read HTTP Basic from {@code Authorization}, otherwise
+     * taking the user a {@code clientToProxyRequest} filter set on the exchange), answering {@code
+     * 401} with {@code WWW-Authenticate} (or the authenticator's challenge) when unauthenticated
+     * and {@code 403} when the authenticated user is not listed.
      * The accepted user is recorded on the exchange's own {@link ClientDetails}, never on the
      * connection's, so concurrent HTTP/2 or HTTP/3 streams and later keep-alive requests stay
      * independent.
@@ -8617,7 +8619,7 @@ final class ClientConnection implements Runnable {
         org.microproxy.ProxyAuthenticator userAuth = relay.userAuthenticator();
         String user;
         if (userAuth != null) {
-            AuthResult result = userAuth.authenticate(ex.request, ex.flow);
+            AuthResult result = server.tunnelRouter.authenticateUser(ex.request, ex.flow);
             // Proxy-Authorization is never forwarded, whatever scheme the authenticator read.
             ex.request.headers().remove(HttpHeaderNames.PROXY_AUTHORIZATION);
             if (result instanceof AuthResult.Accepted ok) {
