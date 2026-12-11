@@ -295,6 +295,24 @@ class QuicModelManifestTest(unittest.TestCase):
                     self.assertEqual("property" in case, "(exit 13)" in rest, name)
 
 
+    def test_readme_java_columns_name_the_commit_they_read(self):
+        # A "Rule | Model | Java" table records the Java read at one commit. Its header must name that commit,
+        # the one the paragraph below the table gives, rather than claim to describe the current main.
+        lines = (check_quic_models.ROOT / "formal/tla/README.md").read_text().splitlines()
+        header = re.compile(r"^\| Rule \| Model \| Java (.+) \|$")
+        tables = [(index, match.group(1)) for index, line in enumerate(lines) if (match := header.match(line))]
+        self.assertEqual(2, len(tables))
+        for index, label in tables:
+            with self.subTest(line=index + 1):
+                named = re.fullmatch(r"at `([0-9a-f]{8,40})`", label)
+                self.assertIsNotNone(named, f"Java column header {label!r} does not name a commit")
+                end = next(i for i in range(index + 2, len(lines)) if not lines[i].startswith("|"))
+                below = " ".join(lines[end:end + 4])
+                read = re.search(r"The Java column records the code read at (?:commit )?([0-9a-f]{8,40})", below)
+                self.assertIsNotNone(read, below)
+                self.assertEqual(read.group(1), named.group(1))
+
+
 class QuicModelResultTest(unittest.TestCase):
     def test_complete_pass_and_named_counterexample_are_accepted(self):
         summary = classify(SAFE, 0, PASS_OUTPUT)
