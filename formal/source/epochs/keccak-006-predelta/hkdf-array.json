@@ -1,0 +1,34 @@
+{
+  "schema": "microproxy.keccak006-predelta/1",
+  "epoch": "keccak-006",
+  "policy": "formal/source/epochs/keccak-006/parent/policy.json",
+  "policy_sha256": "b359649f8d9ca2e1a546814a7cf49983498129e07e0cc4e660ca8d7ebab831fa",
+  "release": {
+    "version": "0.10.0",
+    "commit": "b80932f387b69b50276fd6a4d87bd65a6156955b",
+    "tree": "8231287a8a3b1c1ccb13a20c5bdfc4cd26169909"
+  },
+  "reason": "HKDF array entry points snapshot caller arrays in verified Dafny (CopyInput/ExtractArrays/ExpandArrays/LabelInfoArray) and the bridge calls the generated array entries instead of cloning in handwritten Java. keccak-006 still seals the 0.10.0 bytes of these paths; the next release epoch absorbs them.",
+  "verified_by": [
+    "formal-security.yml dafny-hkdf-source-traces: verifies the current Hkdf.dfy units and controls, checks the committed generated VerifiedHkdf/__default.java, and runs the JDK 21/25 HKDF runtime suites",
+    "ci.yml test: runs HkdfArrayInputTest with the full quic test suite"
+  ],
+  "paths": {
+    "formal/dafny/hkdf/Hkdf.dfy": {
+      "release": "caea4393f1e85e77f717dbf47f635bc1851b4182b7b4f9d011eb66fddfaf3ddb",
+      "current": "4ff0be35f814b7ad396fb8d643098a856c7e0c55c5d6b411931f58e20f9ac6d3"
+    },
+    "quic/src/main/java/io/github/mahmoudimus/quic/internal/verifiedhkdf/HkdfBridge.java": {
+      "release": "ddd8d59fa08271e66d69e3826190ad3acad98fcda5a7d8c795f2d87e05b1b160",
+      "current": "1c2af7421f63cbff3c742adb4b7f0583d9a1fcd7d995ccf982f900ee26e71105"
+    },
+    "quic/src/main/java/io/github/mahmoudimus/quic/internal/verifiedhkdf/VerifiedHkdf/__default.java": {
+      "release": "e03016973f0e0700a760a780cbeb55a255a4dbac93ac6c847b14a1ad5032864a",
+      "current": "4d44ac808e9f19c40de01c3201d229c265a503a63c7afa8bacf4dbbfe9230891"
+    },
+    "quic/src/test/java/io/github/mahmoudimus/quic/HkdfArrayInputTest.java": {
+      "release": null,
+      "current": "36da90751e388ac643689edece6b3e9c1efa54150ee9bfdbc452c8ea1e608da3"
+    }
+  }
+}
