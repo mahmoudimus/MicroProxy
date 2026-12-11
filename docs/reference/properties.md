@@ -38,9 +38,18 @@ replay](../guides/addons.md)), and so are `--mitm` and its CA options.
 | `transparent_tls_port` | the port SNI-routed transparent TLS (and QUIC) goes to | `443` |
 | `transparent_quic_port` | with `transparent`, a UDP port for redirected QUIC, intercepted or relayed by its SNI (see [Transparent QUIC](../guides/transparent-mode.md#transparent-quic)) | none |
 | `transparent_quic_relay_idle_timeout` | seconds a relayed QUIC flow lives without a datagram | `60` |
-| `mode` | `regular`, `transparent`, `socks5` (see [SOCKS5 mode](../guides/socks.md#socks5-mode)), or `reverse:<scheme>://<host>[:<port>]` with `http`, `https`, `h2c` or `tcp` (see [Reverse proxy mode](../guides/reverse-proxy.md#reverse-proxy-mode)) | `regular` |
+| `mode` | `regular`, `transparent`, `socks5` (see [SOCKS5 mode](../guides/socks.md#socks5-mode)), `reverse:<scheme>://<host>[:<port>]` with `http`, `https`, `h2c` or `tcp` (see [Reverse proxy mode](../guides/reverse-proxy.md#reverse-proxy-mode)), or the reverse-tunnel modes `relay` and `agent:<uri>[,<uri>...]` (see [Reverse tunnels](cli.md#reverse-tunnels)) | `regular` |
 | `socks` | also serve SOCKS5 and SOCKS4(a) clients on the regular listener, told apart by their first byte | `false` |
 | `keep_host_header` | in reverse mode, keep the client's `Host` | `false` |
+| `tunnel_port` | with `mode=relay`, the port agents connect on instead of the listener (`0` = any free port) | the listener |
+| `tunnel_path` | with `mode=relay`, the path agents upgrade at | `/.well-known/microproxy-tunnel` |
+| `tunnel_tokens` | with `mode=relay` (required), a file of the agents' `backend=token` entries | none |
+| `tunnel_default_backend` | with `mode=relay`, the backend of user requests that routing gives none | none: `502` |
+| `tunnel_backend` | with `mode=agent:<uri>` (required), the backend the agent serves | none |
+| `tunnel_to` | with `mode=agent:<uri>`, where the agent sends requests: `[scheme://]host[:port]`, `http` or `https` | none |
+| `tunnel_connections` | with `mode=agent:<uri>`, tunnels kept open, 1 to 64 | `2` |
+| `tunnel_token` / `tunnel_token_file` / `tunnel_token_env` | with `mode=agent:<uri>`, the agent's bearer token: the value / the first line of a file, read for each tunnel / an environment variable; one of the three | none |
+| `tunnel_allow_plaintext` | for tests only: a relay takes agents without TLS, an agent dials `http://` relays | `false` |
 | `ignore_hosts` / `allow_hosts` | comma-separated regular expressions for `host:port` names (CONNECT target, SNI) whose TLS is tunnelled untouched / the only ones intercepted (see [Ignoring and allowing hosts](../guides/mitm.md#ignoring-and-allowing-hosts)) | none |
 | `tcp_hosts` | comma-separated regular expressions for host names (CONNECT target, SNI) relayed as raw TCP even when they look like HTTP (see [Raw TCP streams](../guides/tcp-hooks.md#raw-tcp-streams)) | none |
 | `quic_hosts` | comma-separated regular expressions for host names (server, SNI) whose intercepted QUIC is relayed stream by stream, even HTTP/3 (see [QUIC stream hooks](../guides/quic-hooks.md)) | none |
