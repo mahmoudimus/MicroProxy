@@ -1,0 +1,105 @@
+{
+  "schema": 1,
+  "date": "2026-01-01",
+  "scope": "Release gate fixture: not a runner result.",
+  "source_commit": "0123456789abcdef0123456789abcdef01234567",
+  "image": "mahmoudimus/microproxy-quic-interop:fixture",
+  "image_digest": "sha256:d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4",
+  "runner_commit": "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5",
+  "peer_images": {
+    "aioquic": "aiortc/aioquic-qns@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "quic-go": "martenseemann/quic-go-interop@sha256:b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+    "simulator": "martenseemann/quic-network-simulator@sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
+  },
+  "passed_test_role_pairs": 6,
+  "runs": [
+    {
+      "name": "aioquic_client",
+      "servers": [
+        "aioquic"
+      ],
+      "clients": [
+        "microproxy"
+      ],
+      "quic_version": "0x1",
+      "results": [
+        {
+          "abbr": "H",
+          "name": "handshake",
+          "result": "succeeded"
+        },
+        {
+          "abbr": "DC",
+          "name": "transfer",
+          "result": "succeeded"
+        },
+        {
+          "abbr": "V2",
+          "name": "v2",
+          "result": "unsupported"
+        }
+      ]
+    },
+    {
+      "name": "aioquic_server",
+      "servers": [
+        "microproxy"
+      ],
+      "clients": [
+        "aioquic"
+      ],
+      "quic_version": "0x1",
+      "results": [
+        {
+          "abbr": "H",
+          "name": "handshake",
+          "result": "succeeded"
+        },
+        {
+          "abbr": "DC",
+          "name": "transfer",
+          "result": "succeeded"
+        },
+        {
+          "abbr": "V2",
+          "name": "v2",
+          "result": "unsupported"
+        }
+      ]
+    },
+    {
+      "name": "quic_go_client",
+      "servers": [
+        "quic-go"
+      ],
+      "clients": [
+        "microproxy"
+      ],
+      "quic_version": "0x1",
+      "results": [
+        {
+          "abbr": "H",
+          "name": "handshake",
+          "result": "succeeded"
+        }
+      ]
+    },
+    {
+      "name": "quic_go_server",
+      "servers": [
+        "microproxy"
+      ],
+      "clients": [
+        "quic-go"
+      ],
+      "quic_version": "0x1",
+      "results": [
+        {
+          "abbr": "H",
+          "name": "handshake",
+          "result": "succeeded"
+        }
+      ]
+    }
+  ]
+}
