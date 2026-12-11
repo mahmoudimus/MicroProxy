@@ -38,7 +38,10 @@ All are optional.
   `url`) is the absolute URI's for a request that has one, `https` for one the proxy fetches over
   TLS of its own ([TLS origination](../guides/forward-proxy.md#tls-origination-https-uris-without-connect)), and stays so in
   `on_response` and `on_failure`, after the proxy has made the request origin-form for the server;
-  an origin-form request's is the client connection's.
+  an origin-form request's is the client connection's. `mirror` (assignable in `on_request`)
+  decides whether [request mirrors](../guides/mirroring.md#per-request-from-filters-and-scripts)
+  copy the request: `True`, `False`, a target (`"http://host:port"` or `"host:port"`) to copy it
+  there instead, or `None` (the default) to leave it to their share and condition.
 - `res`: `status`, `reason` (assignable), and `headers`, `body`, `text`, plus `source` and
   `upstream_status` (below).
 - `body` and `text`: the decoded body as bytes or as a string. Both are `None` when the body was

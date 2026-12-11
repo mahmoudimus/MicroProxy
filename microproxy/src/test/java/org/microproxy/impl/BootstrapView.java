@@ -303,6 +303,16 @@ public record BootstrapView(
         return DefaultHttpProxyServerBootstrap.fromProperties(properties);
     }
 
+    /** The request mirror as configured ({@code withRequestMirror}), or null. */
+    public static org.microproxy.extras.RequestMirror requestMirror(HttpProxyServerBootstrap bootstrap) {
+        return ((DefaultHttpProxyServerBootstrap) bootstrap).requestMirror;
+    }
+
+    /** The filters a running server runs: its filters sources, then the request mirror, then the cache. */
+    public static HttpFiltersSource serverFilters(HttpProxyServer server) {
+        return ((DefaultHttpProxyServer) server).filtersSource;
+    }
+
     /** The settings a running server was started with. */
     public static BootstrapView of(HttpProxyServer server) {
         return of(((DefaultHttpProxyServer) server).config);

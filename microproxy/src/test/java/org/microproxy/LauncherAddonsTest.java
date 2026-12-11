@@ -173,8 +173,10 @@ class LauncherAddonsTest {
     private List<RequestMirror> mirrors(Launcher.Parsed parsed) {
         HttpFiltersSource source = BootstrapView.of(parsed.bootstrap()).filtersSource();
         List<HttpFiltersSource> sources = source instanceof HttpFiltersChain c ? c.sources() : List.of(source);
-        assertInstanceOf(RequestMirror.class, sources.getLast(), "the mirror runs last");
-        return sources.stream().filter(RequestMirror.class::isInstance).map(RequestMirror.class::cast).toList();
+        assertTrue(sources.stream().noneMatch(RequestMirror.class::isInstance),
+                "the mirror is the bootstrap's (withRequestMirror), which runs it after the filters");
+        RequestMirror mirror = BootstrapView.requestMirror(parsed.bootstrap());
+        return mirror == null ? List.of() : List.of(mirror);
     }
 
     @Test

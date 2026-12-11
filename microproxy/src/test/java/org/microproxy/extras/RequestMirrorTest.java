@@ -32,26 +32,36 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.SplittableRandom;
 import java.util.TreeMap;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.microproxy.HttpFilters;
 import org.microproxy.HttpFiltersBuilder.Body;
+import org.microproxy.HttpFiltersChain;
+import org.microproxy.HttpFiltersSource;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.HttpProxyServerBootstrap;
 import org.microproxy.MetricsAssertions;
 import org.microproxy.MicroProxy;
 import org.microproxy.SelectiveFilters;
 import org.microproxy.TestSupport;
+import org.microproxy.cache.HttpCache;
+import org.microproxy.cache.MemoryCacheStore;
+import org.microproxy.http.DefaultFullHttpResponse;
 import org.microproxy.http.DefaultHttpRequest;
+import org.microproxy.http.DefaultLastHttpContent;
 import org.microproxy.http.HttpMethod;
+import org.microproxy.http.HttpResponseStatus;
 import org.microproxy.http.HttpVersion;
+import org.microproxy.impl.BootstrapView;
 import org.microproxy.stats.StatsRegistry;
 
 class RequestMirrorTest {
@@ -115,6 +125,17 @@ class RequestMirrorTest {
         return mirror(0, s -> {
             InputStream in = s.getInputStream();
             Received r = readRequest(in);
+            received.add(r);
+            s.getOutputStream().write("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".getBytes(ISO_8859_1));
+            s.getOutputStream().flush();
+        });
+    }
+
+    /** A recording mirror that also counts the connections it accepts in {@code accepted}. */
+    private ServerSocket countingMirror(BlockingQueue<Received> received, AtomicInteger accepted) throws IOException {
+        return mirror(0, s -> {
+            accepted.incrementAndGet();
+            Received r = readRequest(s.getInputStream());
             received.add(r);
             s.getOutputStream().write("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".getBytes(ISO_8859_1));
             s.getOutputStream().flush();
@@ -328,6 +349,285 @@ class RequestMirrorTest {
         eventually("the copy to count as sent", () -> mirror.sent() == 1);
     }
 
+    @Test
+    void trailersOfAChunkedBodyAreCopied() throws Exception {
+        BlockingQueue<Received> received = new LinkedBlockingQueue<>();
+        ServerSocket mirrorServer = recordingMirror(received);
+        // A raw origin (the JDK's server does not take request trailers), which gets them too.
+        BlockingQueue<Received> atOrigin = new LinkedBlockingQueue<>();
+        ServerSocket origin = mirror(0, s -> {
+            atOrigin.add(readRequest(s.getInputStream()));
+            s.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                    .getBytes(ISO_8859_1));
+            s.getOutputStream().flush();
+        });
+        RequestMirror mirror = RequestMirror.builder().target(target(mirrorServer)).build();
+        HttpProxyServer proxy = start(MicroProxy.bootstrap().withRequestMirror(mirror));
+        try (Socket client = new Socket(TestSupport.LOOPBACK, proxy.getListenAddress().getPort())) {
+            client.setSoTimeout(20_000);
+            TestSupport.write(client.getOutputStream(), "POST " + target(origin) + "/trailers"
+                    + " HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\nTrailer: X-Checksum\r\n"
+                    + "Connection: close\r\n\r\n5\r\nhello\r\n0\r\nX-Checksum: abc123\r\n\r\n");
+            String response = new String(client.getInputStream().readAllBytes(), ISO_8859_1);
+            assertTrue(response.startsWith("HTTP/1.1 200"), response);
+        }
+        assertEquals("abc123", atOrigin.poll(20, TimeUnit.SECONDS).header("trailer:x-checksum"));
+        Received copy = received.poll(20, TimeUnit.SECONDS);
+        assertNotNull(copy);
+        assertEquals("chunked", copy.header("Transfer-Encoding"));
+        assertEquals("hello", new String(copy.body(), ISO_8859_1));
+        assertEquals("abc123", copy.header("trailer:x-checksum"), "the trailer follows the last chunk");
+        assertNull(copy.header("Trailer"), "Trailer is hop by hop");
+    }
+
+    /**
+     * Headers the request's {@code Connection} names are hop by hop, as are {@code Keep-Alive},
+     * {@code TE} and {@code Expect}: the copy has none of them, whatever the filters before the
+     * mirror left in the request (here, driven without a proxy, all of them).
+     */
+    @Test
+    void headersNamedInConnectionAndOtherHopByHopHeadersAreNotCopied() throws Exception {
+        BlockingQueue<Received> received = new LinkedBlockingQueue<>();
+        ServerSocket mirrorServer = recordingMirror(received);
+        RequestMirror mirror = RequestMirror.builder().target(target(mirrorServer)).build();
+        DefaultHttpRequest request = request(HttpMethod.GET, "/hop");
+        request.headers().set("Host", "api.example.com");
+        request.headers().set("Connection", "keep-alive, X-Hop-Secret");
+        request.headers().set("X-Hop-Secret", "for the next hop only");
+        request.headers().set("Keep-Alive", "timeout=5");
+        request.headers().set("TE", "trailers");
+        request.headers().set("Expect", "100-continue");
+        request.headers().set("Proxy-Authorization", "Basic dTpw");
+        request.headers().set("X-Kept", "end to end");
+        HttpFilters filters = mirror.filterRequest(request, null);
+        // The hooks a request goes through, in the proxy's order.
+        filters.clientToProxyRequest(request);
+        filters.proxyToServerRequest(request);
+        filters.clientToProxyRequest(new DefaultLastHttpContent());
+        filters.proxyToServerRequest(new DefaultLastHttpContent());
+        filters.exchangeEnded(true);
+        Received copy = received.poll(20, TimeUnit.SECONDS);
+        assertNotNull(copy);
+        assertEquals("GET /hop HTTP/1.1", copy.requestLine());
+        assertEquals("api.example.com-shadow", copy.header("Host"));
+        assertEquals("end to end", copy.header("X-Kept"));
+        for (String hop : List.of("X-Hop-Secret", "Keep-Alive", "TE", "Expect", "Proxy-Authorization")) {
+            assertNull(copy.header(hop), hop + " is not copied");
+        }
+        assertEquals("close", copy.header("Connection"), "the copy's own");
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // A copy does not depend on the real server
+    // ---------------------------------------------------------------------------------------
+
+    /** Envoy starts the shadow request on its own: a bodiless request is copied in full even when the server cannot be reached. */
+    @Test
+    void aBodilessRequestIsCopiedWhenTheServerCannotBeReached() throws Exception {
+        BlockingQueue<Received> received = new LinkedBlockingQueue<>();
+        ServerSocket mirrorServer = recordingMirror(received);
+        try (Socket refusing = TestSupport.refusingPort()) {
+            RequestMirror mirror = RequestMirror.builder().target(target(mirrorServer)).build();
+            HttpProxyServer proxy = start(MicroProxy.bootstrap().withRequestMirror(mirror));
+            HttpResponse<String> response = TestSupport.get(client(proxy),
+                    "http://127.0.0.1:" + refusing.getLocalPort() + "/unreachable");
+            assertEquals(502, response.statusCode());
+            Received copy = received.poll(20, TimeUnit.SECONDS);
+            assertNotNull(copy, "the mirror got the request");
+            assertEquals("GET /unreachable HTTP/1.1", copy.requestLine());
+            eventually("the copy to count as sent", () -> mirror.sent() == 1);
+            eventually("the copy's thread to end", () -> mirror.active() == 0);
+            assertEquals(0, mirror.dropped());
+            assertEquals(0, mirror.failed());
+        }
+    }
+
+    /**
+     * The proxy reads a request body only while it sends it to the server: when the server cannot
+     * be reached, the copy's head still reaches the mirror at once, and the copy is dropped
+     * without its body.
+     */
+    @Test
+    void aBodyTheProxyNeverReadsLeavesTheCopyWithItsHeadAndDropsIt() throws Exception {
+        BlockingQueue<String> heads = new LinkedBlockingQueue<>();
+        ServerSocket mirrorServer = mirror(0, s -> {
+            InputStream in = s.getInputStream();
+            StringBuilder head = new StringBuilder();
+            for (String h = line(in); !h.isEmpty(); h = line(in)) head.append(h).append('\n');
+            heads.add(head.toString());
+            in.readAllBytes();
+        });
+        try (Socket refusing = TestSupport.refusingPort()) {
+            RequestMirror mirror = RequestMirror.builder().target(target(mirrorServer)).build();
+            HttpProxyServer proxy = start(MicroProxy.bootstrap().withRequestMirror(mirror));
+            HttpResponse<String> response = post(client(proxy),
+                    "http://127.0.0.1:" + refusing.getLocalPort() + "/upload", "hello".getBytes(ISO_8859_1), false);
+            assertEquals(502, response.statusCode());
+            String head = heads.poll(20, TimeUnit.SECONDS);
+            assertNotNull(head, "the copy's head reached the mirror");
+            assertTrue(head.startsWith("POST /upload HTTP/1.1\n"), head);
+            assertTrue(head.contains("Content-Length: 5\n"), head);
+            eventually("the copy to be dropped", () -> mirror.dropped() == 1);
+            eventually("the copy's thread to end", () -> mirror.active() == 0);
+            assertEquals(0, mirror.sent());
+            assertEquals(0, mirror.failed());
+        }
+    }
+
+    /** As in Envoy, whose cache filter runs before the router: a cache hit is not copied, and opens no connection to the mirror. */
+    @Test
+    void aCacheHitIsNotCopied() throws Exception {
+        BlockingQueue<Received> received = new LinkedBlockingQueue<>();
+        AtomicInteger accepted = new AtomicInteger();
+        ServerSocket mirrorServer = countingMirror(received, accepted);
+        HttpServer origin = TestSupport.origin(exchange -> {
+            byte[] out = "cached".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Cache-Control", "max-age=600");
+            exchange.sendResponseHeaders(200, out.length);
+            exchange.getResponseBody().write(out);
+            exchange.close();
+        });
+        closeables.add(() -> origin.stop(0));
+        RequestMirror mirror = RequestMirror.builder().target(target(mirrorServer)).build();
+        HttpProxyServer proxy = start(MicroProxy.bootstrap().withRequestMirror(mirror)
+                .withHttpCache(HttpCache.builder().store(new MemoryCacheStore(1 << 20)).build()));
+        HttpClient client = client(proxy);
+        assertEquals("cached", TestSupport.get(client, TestSupport.url(origin, "/c")).body());
+        assertEquals("GET /c HTTP/1.1", received.poll(20, TimeUnit.SECONDS).requestLine());
+        HttpResponse<String> hit = TestSupport.get(client, TestSupport.url(origin, "/c"));
+        assertEquals("cached", hit.body());
+        assertTrue(hit.headers().firstValue("Cache-Status").orElse("").contains("hit"), hit.headers().toString());
+        assertEquals(200, TestSupport.get(client, TestSupport.url(origin, "/after")).statusCode());
+        assertEquals("GET /after HTTP/1.1", received.poll(20, TimeUnit.SECONDS).requestLine());
+        eventually("both copies to count as sent", () -> mirror.sent() == 2);
+        eventually("the copies' threads to end", () -> mirror.active() == 0);
+        assertEquals(0, mirror.dropped(), "the cache hit started no copy");
+        assertEquals(2, accepted.get(), "the mirror saw no connection for the cache hit");
+    }
+
+    /** A request a filter after the mirror answers never leaves the filters: it is not copied. */
+    @Test
+    void aRequestAFilterAfterTheMirrorAnswersIsNotCopied() throws Exception {
+        BlockingQueue<Received> received = new LinkedBlockingQueue<>();
+        AtomicInteger accepted = new AtomicInteger();
+        ServerSocket mirrorServer = countingMirror(received, accepted);
+        HttpServer origin = origin();
+        RequestMirror mirror = RequestMirror.builder().target(target(mirrorServer)).build();
+        HttpFiltersSource answering = (request, flow) -> new HttpFilters() {
+            @Override
+            public org.microproxy.http.HttpResponse clientToProxyRequest(org.microproxy.http.HttpObject o) {
+                return o instanceof org.microproxy.http.HttpRequest r && r.uri().endsWith("/answered")
+                        ? new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK) : null;
+            }
+        };
+        HttpProxyServer proxy = start(MicroProxy.bootstrap().plusFiltersSource(mirror).plusFiltersSource(answering));
+        HttpClient client = client(proxy);
+        assertEquals(200, TestSupport.get(client, TestSupport.url(origin, "/answered")).statusCode());
+        assertEquals(200, TestSupport.get(client, TestSupport.url(origin, "/real")).statusCode());
+        assertEquals("GET /real HTTP/1.1", received.poll(20, TimeUnit.SECONDS).requestLine());
+        eventually("the copy to count as sent", () -> mirror.sent() == 1);
+        eventually("the copies' threads to end", () -> mirror.active() == 0);
+        assertEquals(0, mirror.dropped(), "the answered request started no copy");
+        assertEquals(1, accepted.get());
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Choices for one request, from filters and scripts
+    // ---------------------------------------------------------------------------------------
+
+    /**
+     * A filter's choice comes before the mirror's share and condition, as Envoy's per-route
+     * mirror policy: copy, do not copy, or copy elsewhere; it lasts one exchange.
+     */
+    @Test
+    void filtersChooseWhetherAndWhereARequestIsCopied() throws Exception {
+        BlockingQueue<Received> atMirror = new LinkedBlockingQueue<>();
+        BlockingQueue<Received> atOther = new LinkedBlockingQueue<>();
+        ServerSocket mirrorServer = recordingMirror(atMirror);
+        ServerSocket otherServer = recordingMirror(atOther);
+        HttpServer origin = origin();
+        // The mirror's own condition: only /auto requests.
+        RequestMirror mirror = RequestMirror.builder().target(target(mirrorServer))
+                .when((request, flow) -> request.uri().contains("/auto")).build();
+        List<RequestMirror.Choice> seen = new java.util.concurrent.CopyOnWriteArrayList<>();
+        HttpFiltersSource choosing = (original, flow) -> new HttpFilters() {
+            @Override
+            public org.microproxy.http.HttpResponse clientToProxyRequest(org.microproxy.http.HttpObject o) {
+                if (!(o instanceof org.microproxy.http.HttpRequest r)) return null;
+                seen.add(Objects.requireNonNullElse(RequestMirror.choice(flow), RequestMirror.Choice.SKIP));
+                if (r.uri().endsWith("/copy")) RequestMirror.choose(flow, RequestMirror.Choice.COPY);
+                if (r.uri().endsWith("/auto-skip")) RequestMirror.choose(flow, RequestMirror.Choice.SKIP);
+                if (r.uri().endsWith("/elsewhere")) {
+                    RequestMirror.choose(flow, RequestMirror.Choice.copyTo(target(otherServer)));
+                }
+                return null;
+            }
+        };
+        HttpProxyServer proxy = start(MicroProxy.bootstrap().withRequestMirror(mirror).plusFiltersSource(choosing));
+        HttpClient client = client(proxy);
+        for (String path : List.of("/copy", "/plain", "/auto-skip", "/auto", "/elsewhere")) {
+            assertEquals(200, TestSupport.get(client, TestSupport.url(origin, path)).statusCode(), path);
+        }
+        eventually("three copies to count as sent", () -> mirror.sent() == 3);
+        eventually("the copies' threads to end", () -> mirror.active() == 0);
+        List<String> lines = new ArrayList<>();
+        for (Received r = atMirror.poll(); r != null; r = atMirror.poll()) lines.add(r.requestLine());
+        lines.sort(null);
+        assertEquals(List.of("GET /auto HTTP/1.1", "GET /copy HTTP/1.1"), lines,
+                "/copy despite the condition; neither /plain after it nor /auto-skip");
+        Received elsewhere = atOther.poll(20, TimeUnit.SECONDS);
+        assertNotNull(elsewhere);
+        assertEquals("GET /elsewhere HTTP/1.1", elsewhere.requestLine());
+        assertNull(atOther.poll(), "only that one went elsewhere");
+        assertEquals(0, mirror.dropped());
+        assertEquals(List.of(RequestMirror.Choice.SKIP), seen.stream().distinct().toList(),
+                "no exchange starts with an earlier exchange's choice");
+    }
+
+    @Test
+    void choicesNameAValidTarget() {
+        RequestMirror.Choice there = RequestMirror.Choice.copyTo("http://shadow.internal:8081");
+        assertTrue(there.copies());
+        assertEquals("shadow.internal:8081", there.target().orElseThrow());
+        assertEquals(there, RequestMirror.Choice.copyTo("shadow.internal:8081"));
+        assertEquals("[::1]:9", RequestMirror.Choice.copyTo("[::1]:9").target().orElseThrow());
+        assertTrue(RequestMirror.Choice.COPY.copies());
+        assertTrue(RequestMirror.Choice.COPY.target().isEmpty());
+        assertFalse(RequestMirror.Choice.SKIP.copies());
+        for (String bad : List.of("https://example.com", "example.com", "http://example.com/path", "")) {
+            assertThrows(IllegalArgumentException.class, () -> RequestMirror.Choice.copyTo(bad), bad);
+        }
+        assertThrows(NullPointerException.class, () -> RequestMirror.choose(null, RequestMirror.Choice.COPY));
+        assertNull(RequestMirror.choice(null));
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // The bootstrap method
+    // ---------------------------------------------------------------------------------------
+
+    /** {@code withRequestMirror} puts the mirror after the filters, whichever order they come in, and before the cache. */
+    @Test
+    void withRequestMirrorRunsAfterTheFiltersAndBeforeTheCache() throws Exception {
+        RequestMirror mirror = RequestMirror.of("127.0.0.1:9,25");
+        HttpFiltersSource first = (request, flow) -> null;
+        HttpFiltersSource second = (request, flow) -> null;
+        HttpCache cache = HttpCache.builder().store(new MemoryCacheStore(1 << 20)).build();
+        HttpProxyServer proxy = start(MicroProxy.bootstrap().withMetrics(true).plusFiltersSource(first)
+                .withRequestMirror(mirror).plusFiltersSource(second).withHttpCache(cache)
+                .withAdmin(new InetSocketAddress(TestSupport.LOOPBACK, 0)));
+        HttpFiltersSource chain = BootstrapView.serverFilters(proxy);
+        assertEquals(List.of(first, second, mirror, cache), assertInstanceOf(HttpFiltersChain.class, chain).sources());
+        assertNotNull(proxy.getStats().get("mirror.sent"), "its stats are registered");
+
+        InetSocketAddress admin = proxy.getAdminAddress();
+        HttpResponse<String> dump = HttpClient.newHttpClient().send(java.net.http.HttpRequest.newBuilder(
+                URI.create("http://127.0.0.1:" + admin.getPort() + "/config_dump")).timeout(Duration.ofSeconds(15))
+                .build(), HttpResponse.BodyHandlers.ofString());
+        List<?> configs = (List<?>) ((Map<?, ?>) Json.parse(dump.body())).get("configs");
+        Map<?, ?> bootstrap = (Map<?, ?>) ((Map<?, ?>) configs.get(0)).get("bootstrap");
+        assertEquals(Map.of("target", "127.0.0.1:9", "percent", 25.0), bootstrap.get("mirror"));
+    }
+
     // ---------------------------------------------------------------------------------------
     // Which requests are copied
     // ---------------------------------------------------------------------------------------
@@ -339,8 +639,8 @@ class RequestMirrorTest {
         RequestMirror always = RequestMirror.builder().target("127.0.0.1:9").percent(100)
                 .random(new SplittableRandom(1)).build();
         for (int i = 0; i < 1000; i++) {
-            assertNull(never.filterRequest(request(HttpMethod.GET, "/" + i), null));
-            assertNotNull(always.filterRequest(request(HttpMethod.GET, "/" + i), null));
+            assertFalse(RequestMirror.drawn(never.filterRequest(request(HttpMethod.GET, "/" + i), null)));
+            assertTrue(RequestMirror.drawn(always.filterRequest(request(HttpMethod.GET, "/" + i), null)));
         }
     }
 
@@ -352,7 +652,7 @@ class RequestMirrorTest {
         RequestMirror mirror = RequestMirror.builder().target("127.0.0.1:9").percent(30)
                 .random(new SplittableRandom(42)).build();
         for (int i = 0; i < 1000; i++) {
-            if (mirror.filterRequest(request(HttpMethod.GET, "/" + i), null) != null) copied++;
+            if (RequestMirror.drawn(mirror.filterRequest(request(HttpMethod.GET, "/" + i), null))) copied++;
             if (reference.nextDouble() * 100 < 30) expected++;
         }
         assertEquals(expected, copied);
@@ -367,29 +667,56 @@ class RequestMirrorTest {
         DefaultHttpRequest upgrade = request(HttpMethod.GET, "/ws");
         upgrade.headers().set("Upgrade", "websocket");
         assertNull(mirror.filterRequest(upgrade, null));
-        assertNull(mirror.filterRequest(request(HttpMethod.GET, "/private/x"), null));
-        assertNotNull(mirror.filterRequest(request(HttpMethod.GET, "/public"), null));
+        assertFalse(RequestMirror.drawn(mirror.filterRequest(request(HttpMethod.GET, "/private/x"), null)));
+        assertTrue(RequestMirror.drawn(mirror.filterRequest(request(HttpMethod.GET, "/public"), null)));
 
         RequestMirror throwing = RequestMirror.builder().target("127.0.0.1:9")
                 .when((request, flow) -> {
                     throw new IllegalStateException("boom");
                 }).build();
-        assertNull(throwing.filterRequest(request(HttpMethod.GET, "/"), null), "a failing condition copies nothing");
+        assertFalse(RequestMirror.drawn(throwing.filterRequest(request(HttpMethod.GET, "/"), null)),
+                "a failing condition copies nothing");
     }
 
+    /**
+     * The mirror's filters read a request body only while its copy waits for it: requests that
+     * are not copied, and requests without a body, keep the fast path.
+     */
     @Test
-    void copiedRequestsReadOnlyRequestBodiesAndOthersKeepTheFastPath() {
-        RequestMirror mirror = RequestMirror.builder().target("127.0.0.1:9").percent(0).build();
-        assertNull(mirror.filterRequest(request(HttpMethod.POST, "/"), null),
-                "no filters at all for a request that is not copied: its body is relayed raw");
-        HttpFilters filters = RequestMirror.builder().target("127.0.0.1:9").build()
-                .filterRequest(request(HttpMethod.POST, "/"), null);
-        SelectiveFilters selective = assertInstanceOf(SelectiveFilters.class, filters);
-        assertTrue(selective.sees(Body.REQUEST));
-        assertFalse(selective.sees(Body.RESPONSE));
-        assertFalse(selective.sees(Body.WEBSOCKET_FRAMES));
-        assertFalse(selective.sees(Body.WEBSOCKET_MESSAGES));
-        assertFalse(selective.sees(Body.OBSERVED_WEBSOCKET_FRAMES));
+    void requestBodiesAreReadOnlyWhileACopyWaitsForThem() throws Exception {
+        BlockingQueue<Received> received = new LinkedBlockingQueue<>();
+        ServerSocket mirrorServer = recordingMirror(received);
+        SelectiveFilters notCopied = assertInstanceOf(SelectiveFilters.class, RequestMirror.builder()
+                .target(target(mirrorServer)).percent(0).build().filterRequest(request(HttpMethod.POST, "/"), null));
+        assertFalse(notCopied.sees(Body.REQUEST), "a request that is not copied: its body is relayed raw");
+
+        RequestMirror mirror = RequestMirror.builder().target(target(mirrorServer)).build();
+        DefaultHttpRequest post = request(HttpMethod.POST, "/post");
+        post.headers().set("Host", "example.com");
+        post.headers().set("Content-Length", "5");
+        SelectiveFilters copied = assertInstanceOf(SelectiveFilters.class, mirror.filterRequest(post, null));
+        assertFalse(copied.sees(Body.REQUEST), "not before the request leaves the filters");
+        assertNull(copied.proxyToServerRequest(post));
+        assertTrue(copied.sees(Body.REQUEST), "while the copy waits for the body");
+        assertFalse(copied.sees(Body.RESPONSE));
+        assertFalse(copied.sees(Body.WEBSOCKET_FRAMES));
+        assertFalse(copied.sees(Body.WEBSOCKET_MESSAGES));
+        assertFalse(copied.sees(Body.OBSERVED_WEBSOCKET_FRAMES));
+        copied.proxyToServerRequest(new DefaultLastHttpContent("hello".getBytes(ISO_8859_1)));
+        assertFalse(copied.sees(Body.REQUEST), "not once the body is whole");
+        copied.exchangeEnded(true);
+        Received copy = received.poll(20, TimeUnit.SECONDS);
+        assertNotNull(copy);
+        assertEquals("hello", new String(copy.body(), ISO_8859_1));
+
+        DefaultHttpRequest get = request(HttpMethod.GET, "/get");
+        get.headers().set("Host", "example.com");
+        SelectiveFilters bodiless = assertInstanceOf(SelectiveFilters.class, mirror.filterRequest(get, null));
+        bodiless.proxyToServerRequest(get);
+        assertFalse(bodiless.sees(Body.REQUEST), "a request without a body is whole with its head");
+        bodiless.exchangeEnded(true);
+        assertEquals("GET /get HTTP/1.1", received.poll(20, TimeUnit.SECONDS).requestLine());
+        eventually("both copies to count as sent", () -> mirror.sent() == 2);
     }
 
     // ---------------------------------------------------------------------------------------
@@ -416,7 +743,7 @@ class RequestMirrorTest {
         assertEquals(Integer.toString(body.length), response.body());
         assertTrue(stalled.await(20, TimeUnit.SECONDS), "the mirror accepted the copy's connection");
         assertEquals(1, release.getCount(), "the mirror was still stalled when the real response came");
-        assertTrue(millis < 10_000, "the real exchange took " + millis + " ms");
+        assertTrue(millis < 2_000, "the real exchange took " + millis + " ms while the mirror stalled");
         eventually("the copy to be dropped", () -> mirror.dropped() == 1);
         eventually("the copy's thread to end", () -> mirror.active() == 0);
         assertEquals(0, mirror.sent());

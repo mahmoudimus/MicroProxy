@@ -360,9 +360,10 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         this.proxyAuthenticator = b.proxyAuthenticator;
         this.chainProxyManager = b.chainProxyManager;
         this.mitmManager = b.mitmManager;
-        // The cache runs last, so other filters see requests before it answers them.
-        this.filtersSource = b.httpCache == null ? b.filtersSource
-                : HttpFiltersChain.of(b.filtersSource, b.httpCache);
+        // The cache runs last, so other filters see requests before it answers them; the mirror
+        // just before it, so it copies requests as they leave the other filters.
+        this.filtersSource = b.httpCache == null && b.requestMirror == null ? b.filtersSource
+                : HttpFiltersChain.of(b.filtersSource, b.requestMirror, b.httpCache);
         stats.checkStatsSources(filtersSource);
         this.failureResponder = b.failureResponder;
         this.serverResolver = b.serverResolver;

@@ -13,10 +13,13 @@ import java.net.Socket;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.time.Duration;
+import java.util.Collections;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
+import java.util.WeakHashMap;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
@@ -34,6 +37,7 @@ import org.microproxy.HttpFilters;
 import org.microproxy.HttpFiltersBuilder.Body;
 import org.microproxy.HttpFiltersSource;
 import org.microproxy.SelectiveFilters;
+import org.microproxy.http.FullHttpRequest;
 import org.microproxy.http.HttpContent;
 import org.microproxy.http.HttpHeaderNames;
 import org.microproxy.http.HttpHeaders;
@@ -56,20 +60,27 @@ import org.microproxy.stats.StatsSource;
  *         .percent(10)                                   // default 100
  *         .when((request, flow) -> !request.method().equals(HttpMethod.DELETE))
  *         .build();
- * MicroProxy.bootstrap().plusFiltersSource(mirror).start();
+ * MicroProxy.bootstrap().withRequestMirror(mirror).start();
  * }</pre>
  *
  * <p>What a copy is:
  *
  * <ul>
- *   <li>The request as it leaves the filters before the mirror, sent over HTTP/1.1 on a connection
- *       of its own ({@code Connection: close}) to the target, in origin form ({@code GET /path
+ *   <li>The request as it leaves the filters for the server ({@link
+ *       org.microproxy.HttpFilters#proxyToServerRequest}), sent over HTTP/1.1 on a connection of its
+ *       own ({@code Connection: close}) to the target, in origin form ({@code GET /path
  *       HTTP/1.1}). Its {@code Host} is the request's with {@code -shadow} appended to the host
  *       name, before any port ({@code api.example.com:8443} becomes {@code
  *       api.example.com-shadow:8443}), as Envoy does; {@link Builder#hostSuffix(boolean)
  *       hostSuffix(false)} keeps it as it is. Hop-by-hop headers are not copied.
- *   <li>The body is copied piece by piece as the proxy reads it, and sent as it arrives: a known
- *       {@code Content-Length} is kept, otherwise a body is sent chunked (with its trailers).
+ *   <li>The copy starts when the proxy is about to contact the server, before it connects: its head
+ *       goes to the mirror at once, and a request without a body is complete then, so it is
+ *       copied whether or not the server can be reached.
+ *   <li>The body is copied piece by piece as the proxy reads it for the server, and sent as it
+ *       arrives: a known {@code Content-Length} is kept, otherwise a body is sent chunked (with its
+ *       trailers). The proxy reads a request body only while it sends it to the server, so a body
+ *       it never reads (the server could not be reached, or answered before the body) cannot be
+ *       copied in full: that copy is dropped.
  *   <li>The mirror's response is read and thrown away; the client only ever sees the real one.
  * </ul>
  *
@@ -82,15 +93,22 @@ import org.microproxy.stats.StatsSource;
  * as a failure, and changes nothing for the client either.
  *
  * <p>{@code CONNECT} requests and upgrades (WebSocket) are never copied; the requests inside an
- * intercepted session are, one by one. Requests that are not copied keep the proxy's fast path
- * for their bodies ({@link SelectiveFilters}); copied ones have their request bodies read piece by
- * piece, and their response bodies keep it. Place the mirror last among the filters: then it copies
- * the request as the server gets it, and requests that earlier filters answer themselves are not
- * copied.
+ * intercepted session are, one by one, decrypted: the target is plain HTTP, so their {@code
+ * Cookie} and {@code Authorization} headers and bodies cross the network to the mirror in
+ * cleartext. Requests answered before the proxy contacts a server (by a filter, or by the {@link
+ * org.microproxy.cache.HttpCache cache}, as in Envoy, where the cache filter runs before the
+ * router) are not copied. Requests that are not copied keep the proxy's fast path for their bodies
+ * ({@link SelectiveFilters}); copied ones have their request bodies read piece by piece, and their
+ * response bodies keep it.
+ *
+ * <p>Filters and scripts can decide for one request, as Envoy's per-route mirror policies do:
+ * {@link #choose(FlowContext, Choice)} copies it ({@link Choice#COPY}), whatever the share and
+ * condition say, does not ({@link Choice#SKIP}), or copies it to another target ({@link
+ * Choice#copyTo(String)}); Starlark scripts assign {@code req.mirror}.
  *
  * <p>Stats ({@link StatsSource}, prefix {@code mirror}): {@code mirror.sent} (copies sent in full
  * whose response head arrived), {@code mirror.dropped} (abandoned when the buffer filled, when too
- * many copies were in flight, or when the client's request never completed), {@code
+ * many copies were in flight, or when the proxy did not read the whole request body), {@code
  * mirror.failed} (the mirror refused the connection, broke it, sent no valid response in time) and
  * the gauge {@code mirror.active} (copies in flight).
  */
@@ -109,8 +127,15 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
     /** Tells a copy's thread to stop. */
     private static final Object ABORT = new Object();
 
-    private final String targetHost;
-    private final int targetPort;
+    /**
+     * The choices filters and scripts made for the exchanges in progress ({@link #choose}), by
+     * flow: contexts are equal per connection and stream, so a mirror forgets an entry when the
+     * flow's next exchange starts and when its exchange ends. Weak, so a proxy without a mirror
+     * keeps none.
+     */
+    private static final Map<FlowContext, Choice> CHOICES = Collections.synchronizedMap(new WeakHashMap<>());
+
+    private final Endpoint target;
     private final double percent;
     private final long bufferBytes;
     private final int maxInFlight;
@@ -126,8 +151,7 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
     private final AtomicInteger active = new AtomicInteger();
 
     private RequestMirror(Builder b) {
-        targetHost = b.targetHost;
-        targetPort = b.targetPort;
+        target = b.target;
         percent = b.percent;
         bufferBytes = b.bufferBytes;
         maxInFlight = b.maxInFlight;
@@ -185,7 +209,39 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
 
     /** {@return the mirror's address, as {@code host:port}} */
     public String target() {
-        return (targetHost.indexOf(':') >= 0 ? "[" + targetHost + "]" : targetHost) + ":" + targetPort;
+        return target.toString();
+    }
+
+    /**
+     * Decides for the exchange in progress on {@code flow} whether mirrors copy its request, and
+     * where to, instead of their share ({@link Builder#percent}) and condition ({@link
+     * Builder#when}): Envoy's per-route mirror policy. Call it from a hook of the exchange ({@link
+     * org.microproxy.HttpFilters#clientToProxyRequest}, or {@code proxyToServerRequest} of a filter
+     * before the mirror), with the flow its {@link HttpFiltersSource#filterRequest} was given;
+     * mirrors read it when the request leaves the filters for the server, and forget it when the
+     * exchange ends. It applies to every mirror of the proxy. Starlark scripts set it with {@code
+     * req.mirror}.
+     *
+     * @param flow the exchange's flow context
+     * @param choice the choice, or null to leave the request to each mirror's share and condition
+     */
+    public static void choose(FlowContext flow, Choice choice) {
+        Objects.requireNonNull(flow, "flow");
+        if (choice == null) {
+            CHOICES.remove(flow);
+        } else {
+            CHOICES.put(flow, choice);
+        }
+    }
+
+    /**
+     * {@return the choice made with {@link #choose} for the exchange in progress on {@code flow},
+     * or null when none was}
+     *
+     * @param flow the exchange's flow context, or null
+     */
+    public static Choice choice(FlowContext flow) {
+        return flow == null ? null : CHOICES.get(flow);
     }
 
     /** {@return the share of requests copied, in percent} */
@@ -199,8 +255,9 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
     }
 
     /**
-     * {@return copies abandoned: their buffer filled, too many were in flight, or the client's
-     * request never completed}
+     * {@return copies abandoned: their buffer filled, too many were in flight, or the proxy did not
+     * read the whole request body (the client went away, or the request was answered before its
+     * body was read)}
      */
     public long dropped() {
         return dropped.sum();
@@ -227,7 +284,7 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
     @Override
     public void registerStats(StatsRegistry registry, String prefix) {
         registry.counter(prefix + ".sent", "Requests copied to the mirror in full", sent::sum);
-        registry.counter(prefix + ".dropped", "Copies abandoned: buffer full, too many in flight or request incomplete",
+        registry.counter(prefix + ".dropped", "Copies abandoned: buffer full, too many in flight or body not read",
                 dropped::sum);
         registry.counter(prefix + ".failed", "Copies the mirror refused, broke off or did not answer in time",
                 failed::sum);
@@ -240,22 +297,40 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
         return "mirror";
     }
 
+    /**
+     * {@inheritDoc}
+     *
+     * <p>Filters for every request but {@code CONNECT}s and upgrades, so that filters and scripts
+     * may still choose to copy it ({@link #choose}); they read the request's body only when it is
+     * copied.
+     */
     @Override
     public HttpFilters filterRequest(HttpRequest originalRequest, FlowContext flowContext) {
+        // A choice left from the flow's previous exchange is not this one's.
+        if (flowContext != null) CHOICES.remove(flowContext);
         if (HttpMethod.CONNECT.equals(originalRequest.method())
                 || originalRequest.headers().contains(HttpHeaderNames.UPGRADE)) {
             return null;
         }
-        if (when != null) {
-            try {
-                if (!when.test(originalRequest, flowContext)) return null;
-            } catch (RuntimeException e) {
-                LOG.log(Level.WARNING, "mirror condition failed; not copying this request", e);
-                return null;
-            }
+        return new Exchange(flowContext, accepted(originalRequest, flowContext) && sampled());
+    }
+
+    private boolean accepted(HttpRequest request, FlowContext flow) {
+        if (when == null) return true;
+        try {
+            return when.test(request, flow);
+        } catch (RuntimeException e) {
+            LOG.log(Level.WARNING, "mirror condition failed; not copying this request", e);
+            return false;
         }
-        // Not sampled: no filters at all, so the request keeps the fast path.
-        return sampled() ? new Exchange() : null;
+    }
+
+    /**
+     * Whether {@code filters}, as {@link #filterRequest} made them, copy the request unless a
+     * filter chooses otherwise. For tests.
+     */
+    static boolean drawn(HttpFilters filters) {
+        return filters instanceof RequestMirror.Exchange exchange && exchange.drawn;
     }
 
     private boolean sampled() {
@@ -279,24 +354,42 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
     // The copy of one request
     // ---------------------------------------------------------------------------------------
 
-    /** The mirror's filters for one exchange: they read the request and feed its copy. */
+    /**
+     * The mirror's filters for one exchange: when the request leaves the filters for the server,
+     * they decide whether to copy it, and then feed its copy.
+     */
     private final class Exchange implements SelectiveFilters {
-        private boolean headSeen;
+        private final FlowContext flow;
+        /** The condition and the share chose the request (a filter's {@link Choice} comes first). */
+        final boolean drawn;
+        private boolean decided;
         private Copy copy;
 
+        Exchange(FlowContext flow, boolean drawn) {
+            this.flow = flow;
+            this.drawn = drawn;
+        }
+
+        /** Request bodies only while a copy waits for them: other requests keep the fast path. */
         @Override
         public boolean sees(Body stream) {
-            return stream == Body.REQUEST;
+            Copy c = copy;
+            return stream == Body.REQUEST && c != null && !c.ended && !c.settled.get();
         }
 
         @Override
-        public HttpResponse clientToProxyRequest(HttpObject httpObject) {
-            if (httpObject instanceof HttpRequest request && !headSeen) {
-                headSeen = true;
-                copy = start(request);
+        public HttpResponse proxyToServerRequest(HttpObject httpObject) {
+            if (!decided) {
+                if (!(httpObject instanceof HttpRequest request)) return null;
+                decided = true;
+                Choice choice = choice(flow);
+                if (choice != null ? !choice.copy : !drawn) return null;
+                copy = start(request, choice != null && choice.target != null ? choice.target : target);
+                // Without a body the request is whole now, whatever happens to it on the way to the server.
+                if (copy != null && !(request instanceof FullHttpRequest) && copy.length == 0) copy.end(null);
             }
             Copy c = copy;
-            if (c == null) return null;
+            if (c == null || c.ended) return null;
             if (httpObject instanceof HttpContent content) c.offer(content.content());
             if (httpObject instanceof LastHttpContent last) c.end(last.trailingHeaders());
             return null;
@@ -304,17 +397,19 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
 
         @Override
         public void exchangeEnded(boolean completed) {
+            if (flow != null) CHOICES.remove(flow);
             Copy c = copy;
-            // The client's request never came in full: neither can its copy.
-            if (c != null && !c.ended) c.abandon("the request did not complete");
+            // The proxy never read the whole body (the client left, or the request was answered
+            // before it): neither can its copy have it.
+            if (c != null && !c.ended) c.abandon("the proxy did not read the whole request body");
         }
     }
 
-    /** Starts copying {@code request}, or returns null when it cannot be copied. */
-    private Copy start(HttpRequest request) {
+    /** Starts copying {@code request} to {@code to}, or returns null when it cannot be copied. */
+    private Copy start(HttpRequest request, Endpoint to) {
         String head;
         try {
-            head = head(request);
+            head = head(request, to);
         } catch (IllegalArgumentException e) {
             LOG.log(Level.DEBUG, "not mirroring " + request.method() + " " + request.uri() + ": " + e.getMessage());
             return null;
@@ -329,8 +424,7 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
             }
             if (active.compareAndSet(now, now + 1)) break;
         }
-        long contentLength = contentLength(request.headers());
-        Copy copy = new Copy(head, request.method(), contentLength);
+        Copy copy = new Copy(head, request.method(), bodyLength(request), to);
         try {
             Thread.ofVirtual().name("microproxy-mirror").start(copy);
         } catch (RuntimeException | OutOfMemoryError e) {
@@ -342,7 +436,7 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
     }
 
     /** The copy's request line and headers, without framing headers or the closing empty line. */
-    private String head(HttpRequest request) {
+    private String head(HttpRequest request, Endpoint to) {
         String uri = request.uri();
         String target;
         String authority = null;
@@ -367,7 +461,7 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
         HttpHeaders headers = request.headers();
         String host = headers.get(HttpHeaderNames.HOST);
         if (host == null || host.isBlank()) host = authority;
-        if (host == null || host.isBlank()) host = target();
+        if (host == null || host.isBlank()) host = to.toString();
         host = host.strip();
         if (hostSuffix) host = shadowHost(host);
         String method = request.method().name();
@@ -405,11 +499,19 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
         return portStart < 0 ? host + "-shadow" : host.substring(0, portStart) + "-shadow" + host.substring(portStart);
     }
 
-    /** The request's {@code Content-Length}, or -1 when it has none it can be framed by. */
-    private static long contentLength(HttpHeaders headers) {
+    /**
+     * The length of the request's body as its head says: a whole request's content, a single
+     * {@code Content-Length}, 0 without either framing header (an HTTP/2 or HTTP/3 request whose
+     * body has no declared length reaches the filters as {@code Transfer-Encoding: chunked}), or -1
+     * for a body of unknown length.
+     */
+    static long bodyLength(HttpRequest request) {
+        if (request instanceof FullHttpRequest full) return full.content().length;
+        HttpHeaders headers = request.headers();
         if (headers.contains(HttpHeaderNames.TRANSFER_ENCODING)) return -1;
         String value = headers.get(HttpHeaderNames.CONTENT_LENGTH);
-        if (value == null || headers.count(HttpHeaderNames.CONTENT_LENGTH) != 1) return -1;
+        if (value == null) return 0;
+        if (headers.count(HttpHeaderNames.CONTENT_LENGTH) != 1) return -1;
         try {
             long n = Long.parseLong(value.strip());
             return n >= 0 ? n : -1;
@@ -434,21 +536,24 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
     private final class Copy implements Runnable {
         private final String head;
         private final HttpMethod method;
-        private final long contentLength;
+        /** The body's length as the request's head gives it ({@link #bodyLength}): -1 for chunked. */
+        final long length;
+        private final Endpoint to;
         private final LinkedBlockingQueue<Object> pieces = new LinkedBlockingQueue<>();
         /** Bytes queued and not yet written to the mirror. */
         private final AtomicLong buffered = new AtomicLong();
         /** Whether the outcome has been counted; a copy has exactly one. */
-        private final AtomicBoolean settled = new AtomicBoolean();
+        final AtomicBoolean settled = new AtomicBoolean();
         private volatile Socket socket;
         private volatile ScheduledFuture<?> deadline;
         /** The request's last piece has been seen (the connection's thread only). */
         volatile boolean ended;
 
-        Copy(String head, HttpMethod method, long contentLength) {
+        Copy(String head, HttpMethod method, long length, Endpoint to) {
             this.head = head;
             this.method = method;
-            this.contentLength = contentLength;
+            this.length = length;
+            this.to = to;
         }
 
         /** On the connection's thread: queues a copy of {@code content}, or abandons the copy. */
@@ -464,6 +569,7 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
 
         /** On the connection's thread: the request is complete; the copy has its timeout from now. */
         void end(HttpHeaders trailers) {
+            if (ended) return;
             ended = true;
             if (settled.get()) return;
             pieces.add(new End(trailers == null || trailers.isEmpty() ? null : trailers.copy()));
@@ -498,7 +604,7 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
             pieces.clear();
             pieces.add(ABORT);
             if (outcome != Outcome.SENT && LOG.isLoggable(Level.DEBUG)) {
-                LOG.log(Level.DEBUG, "mirror copy " + firstLine() + " to " + target() + " "
+                LOG.log(Level.DEBUG, "mirror copy " + firstLine() + " to " + to + " "
                         + outcome.name().toLowerCase(Locale.ROOT) + ": " + why);
             }
             return true;
@@ -545,32 +651,27 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
             socket = s;
             if (settled.get()) return;
             int millis = (int) Math.min(Integer.MAX_VALUE, Math.max(1, timeout.toMillis()));
-            s.connect(new InetSocketAddress(targetHost, targetPort), millis);
+            s.connect(new InetSocketAddress(to.host(), to.port()), millis);
             s.setSoTimeout(millis);
             OutputStream out = new BufferedOutputStream(s.getOutputStream(), 16 * 1024);
-            Object first = next(out);
-            if (first == ABORT) return;
+            // The head goes at once, framed as the request's head says: it does not wait for the
+            // body, which the proxy reads only as it sends it to the server.
             StringBuilder framing = new StringBuilder(head);
-            boolean chunked = false;
-            if (contentLength >= 0) {
-                framing.append("Content-Length: ").append(contentLength).append("\r\n");
-            } else if (first instanceof End) {
-                if (HttpMethod.POST.equals(method) || HttpMethod.PUT.equals(method)
-                        || HttpMethod.PATCH.equals(method)) {
-                    framing.append("Content-Length: 0\r\n");
-                }
-            } else {
-                chunked = true;
+            boolean chunked = length < 0;
+            if (chunked) {
                 framing.append("Transfer-Encoding: chunked\r\n");
+            } else if (length > 0 || HttpMethod.POST.equals(method) || HttpMethod.PUT.equals(method)
+                    || HttpMethod.PATCH.equals(method)) {
+                framing.append("Content-Length: ").append(length).append("\r\n");
             }
             framing.append("Connection: close\r\n\r\n");
             out.write(framing.toString().getBytes(ISO_8859_1));
             long written = 0;
-            for (Object piece = first; ; piece = next(out)) {
+            for (Object piece = next(out); ; piece = next(out)) {
                 if (piece == ABORT) return;
                 if (piece instanceof End end) {
-                    if (contentLength >= 0 && written != contentLength) {
-                        throw new IOException("body of " + written + " bytes, Content-Length " + contentLength);
+                    if (length >= 0 && written != length) {
+                        throw new IOException("body of " + written + " bytes, Content-Length " + length);
                     }
                     if (chunked) writeLastChunk(out, end.trailers());
                     out.flush();
@@ -578,8 +679,8 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
                 }
                 byte[] bytes = (byte[]) piece;
                 written += bytes.length;
-                if (contentLength >= 0 && written > contentLength) {
-                    throw new IOException("body longer than its Content-Length " + contentLength);
+                if (length >= 0 && written > length) {
+                    throw new IOException("body longer than its Content-Length " + length);
                 }
                 if (chunked) out.write((Integer.toHexString(bytes.length) + "\r\n").getBytes(ISO_8859_1));
                 out.write(bytes);
@@ -650,10 +751,114 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
         return s.endsWith("\r") ? s.substring(0, s.length() - 1) : s;
     }
 
+    /** A mirror's address: a host name or IP address (an IPv6 one without brackets) and a port. */
+    private record Endpoint(String host, int port) {
+
+        /** {@code http://host[:port]}, port 80 by default, without a path, query or credentials. */
+        static Endpoint of(URI target) {
+            Objects.requireNonNull(target, "target");
+            if (!"http".equalsIgnoreCase(target.getScheme())) {
+                throw new IllegalArgumentException("mirror target must be an http:// URL: " + target);
+            }
+            if (target.getHost() == null || target.getHost().isEmpty()) {
+                throw new IllegalArgumentException("mirror target has no host: " + target);
+            }
+            if (target.getRawUserInfo() != null || target.getRawQuery() != null || target.getRawFragment() != null
+                    || (target.getRawPath() != null && !target.getRawPath().isEmpty()
+                            && !target.getRawPath().equals("/"))) {
+                throw new IllegalArgumentException("mirror target is a host and port only: " + target);
+            }
+            String host = target.getHost();
+            if (host.startsWith("[") && host.endsWith("]")) host = host.substring(1, host.length() - 1);
+            return new Endpoint(host, target.getPort() < 0 ? 80 : target.getPort());
+        }
+
+        /** {@code http://host[:port]} or {@code host:port} ({@code [v6]:port}). */
+        static Endpoint parse(String target) {
+            Objects.requireNonNull(target, "target");
+            String t = target.strip();
+            if (!t.contains("://")) {
+                int colon = t.lastIndexOf(':');
+                if (colon <= 0 || colon < t.lastIndexOf(']')) {
+                    throw new IllegalArgumentException("mirror target needs a port, or a URL: " + target);
+                }
+                t = "http://" + t;
+            }
+            try {
+                return of(new URI(t));
+            } catch (URISyntaxException e) {
+                throw new IllegalArgumentException("bad mirror target: " + target, e);
+            }
+        }
+
+        /** {@return {@code host:port}, {@code [v6]:port} for an IPv6 address} */
+        @Override
+        public String toString() {
+            return (host.indexOf(':') >= 0 ? "[" + host + "]" : host) + ":" + port;
+        }
+    }
+
+    /**
+     * What a filter or script decided about copying one request ({@link #choose}): {@link #COPY},
+     * {@link #SKIP}, or {@link #copyTo(String) copyTo(target)}.
+     */
+    public static final class Choice {
+        /** Copy the request to each mirror's target, whatever their share and condition say. */
+        public static final Choice COPY = new Choice(true, null);
+        /** Do not copy the request. */
+        public static final Choice SKIP = new Choice(false, null);
+
+        private final boolean copy;
+        /** Where to copy the request instead of each mirror's own target; null for theirs. */
+        private final Endpoint target;
+
+        private Choice(boolean copy, Endpoint target) {
+            this.copy = copy;
+            this.target = target;
+        }
+
+        /**
+         * Copies the request to {@code target} instead of each mirror's own target, whatever their
+         * share and condition say, as Envoy's per-route mirror {@code cluster}.
+         *
+         * @param target {@code http://host[:port]} or {@code host:port}, as {@link
+         *     Builder#target(String)} takes
+         * @return the choice
+         * @throws IllegalArgumentException if {@code target} is not such an address
+         */
+        public static Choice copyTo(String target) {
+            return new Choice(true, Endpoint.parse(target));
+        }
+
+        /** {@return whether the request is copied} */
+        public boolean copies() {
+            return copy;
+        }
+
+        /** {@return the target the request is copied to instead of the mirrors' own, as {@code host:port}} */
+        public Optional<String> target() {
+            return Optional.ofNullable(target).map(Endpoint::toString);
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof Choice c && c.copy == copy && Objects.equals(c.target, target);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(copy, target);
+        }
+
+        @Override
+        public String toString() {
+            return !copy ? "skip" : target == null ? "copy" : "copy to " + target;
+        }
+    }
+
     /** Configures a {@link RequestMirror}. */
     public static final class Builder {
-        private String targetHost;
-        private int targetPort;
+        private Endpoint target;
         private double percent = 100;
         private long bufferBytes = 1 << 20;
         private int maxInFlight = 1024;
@@ -673,22 +878,7 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
          * @throws IllegalArgumentException if it is not such a URL
          */
         public Builder target(URI target) {
-            Objects.requireNonNull(target, "target");
-            if (!"http".equalsIgnoreCase(target.getScheme())) {
-                throw new IllegalArgumentException("mirror target must be an http:// URL: " + target);
-            }
-            if (target.getHost() == null || target.getHost().isEmpty()) {
-                throw new IllegalArgumentException("mirror target has no host: " + target);
-            }
-            if (target.getRawUserInfo() != null || target.getRawQuery() != null || target.getRawFragment() != null
-                    || (target.getRawPath() != null && !target.getRawPath().isEmpty()
-                            && !target.getRawPath().equals("/"))) {
-                throw new IllegalArgumentException("mirror target is a host and port only: " + target);
-            }
-            String host = target.getHost();
-            if (host.startsWith("[") && host.endsWith("]")) host = host.substring(1, host.length() - 1);
-            this.targetHost = host;
-            this.targetPort = target.getPort() < 0 ? 80 : target.getPort();
+            this.target = Endpoint.of(target);
             return this;
         }
 
@@ -701,20 +891,8 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
          * @throws IllegalArgumentException if it is neither
          */
         public Builder target(String target) {
-            Objects.requireNonNull(target, "target");
-            String t = target.strip();
-            if (!t.contains("://")) {
-                int colon = t.lastIndexOf(':');
-                if (colon <= 0 || colon < t.lastIndexOf(']')) {
-                    throw new IllegalArgumentException("mirror target needs a port, or a URL: " + target);
-                }
-                t = "http://" + t;
-            }
-            try {
-                return target(new URI(t));
-            } catch (URISyntaxException e) {
-                throw new IllegalArgumentException("bad mirror target: " + target, e);
-            }
+            this.target = Endpoint.parse(target);
+            return this;
         }
 
         /**
@@ -789,6 +967,7 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
         /**
          * Copies only requests {@code condition} accepts, asked before sampling with the request
          * head as the client sent it. A condition that throws is logged and the request not copied.
+         * A filter's or script's {@link RequestMirror#choose choice} for a request comes before it.
          *
          * @param condition which requests may be copied
          * @return this builder
@@ -817,7 +996,7 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
          * @throws IllegalStateException if no target was set
          */
         public RequestMirror build() {
-            if (targetHost == null) throw new IllegalStateException("mirror target not set");
+            if (target == null) throw new IllegalStateException("mirror target not set");
             return new RequestMirror(this);
         }
     }
