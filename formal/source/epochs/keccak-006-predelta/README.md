@@ -39,7 +39,7 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `formal/crypto/NativeCodec.dfy` | `b25e91ee…` | `0a013302…` | NativeCodec ghost source traces |
 | `formal/crypto/native_codec_domain.dfy` | `64ed991f…` | `17dc6c88…` | binds NativeCodec's ghost trace results |
 | `quic/.../quic/QuicConnection.java` | `4c4bf8a9…` | `9f49c8cc…` | server validates the path from its preferred address (stats Javadoc) |
-| `quic/.../quic/connection/Connection.java` | `4e25d6b8…` | `ec8c532d…` | server validates the path from its preferred address |
+| `quic/.../quic/connection/Connection.java` | `4e25d6b8…` | `a9ee03b3…` | server validates the path from its preferred address |
 | `quic/src/test/.../MigrationLoopbackTest.java` | `a3403530…` | `92b39a7a…` | server validates the path from its preferred address |
 | `quic/src/test/.../connection/MigrationTest.java` | `f3ba6f26…` | `711d13bf…` | server validates the path from its preferred address |
 | `quic/src/test/.../connection/Pair.java` | `530179f1…` | `71971b75…` | server validates the path from its preferred address (bytes and datagrams per endpoint address) |
@@ -51,7 +51,7 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `formal/crypto/native_codec_checks.py` | `ad980f9c…` | `e0fe957e…` | Feed control anchors follow the trace packets and signature; 600 s hang guard |
 | `formal/crypto/native_kem_domain.dfy` | `30bda846…` | `8fba0e1b…` | binds NativeMlKem's ghost trace results |
 | `quic/.../quic/QuicStream.java` | `69a570d3…` | `b4415263…` | stream send priorities (#116 F4) |
-| `quic/.../connection/Connection.java` | `4e25d6b8…` | `ec8c532d…` | stream send priorities (#116 F4); RESET_STREAM_AT (#116 F5) |
+| `quic/.../connection/Connection.java` | `4e25d6b8…` | `a9ee03b3…` | stream send priorities (#116 F4); RESET_STREAM_AT (#116 F5); #116 F1 |
 | `quic/.../connection/PendingStreamsQueue.java` | `007e7307…` | `60fdc03b…` | stream send priorities (#116 F4) |
 | `quic/.../connection/StreamsState.java` | `590546f6…` | `ae971361…` | stream send priorities (#116 F4); RESET_STREAM_AT (#116 F5) |
 | `quic/src/test/.../StreamPriorityLoopbackTest.java` | absent | `7b58c2b2…` | stream send priorities (#116 F4) |
@@ -68,6 +68,14 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `quic/src/test/.../ResetStreamAtFrameTest.java` | absent | `f6d87ce8…` | RESET_STREAM_AT (#116 F5) |
 | `quic/src/test/.../ResetStreamAtParameterTest.java` | absent | `81ed47d0…` | RESET_STREAM_AT (#116 F5) |
 | `quic/src/test/.../TestTickets.java` | absent | `90bd8b17…` | RESET_STREAM_AT (#116 F5) |
+| `quic/.../quic/EndpointDriver.java` | `744e2fbb…` | `f8be7624…` | #116 F1 |
+| `quic/.../quic/QuicClient.java` | `5185846f…` | `e87a4d2a…` | #116 F1 |
+| `quic/.../connection/ClientConfig.java` | `7f0d08b3…` | `8fb8cb2d…` | #116 F1 |
+| `quic/.../connection/Endpoint.java` | `15012012…` | `00e8b845…` | #116 F1 |
+| `quic/src/test/.../AioquicInteropTest.java` | `73bae20d…` | `e355865b…` | #116 F1 |
+| `quic/src/test/.../VersionNegotiationRestartLoopbackTest.java` | absent | `8fefe516…` | #116 F1 |
+| `quic/src/test/.../CompatibleVersionNegotiationTest.java` | absent | `5fa24342…` | #116 F1 |
+| `quic/src/test/resources/interop/echo_server.py` | `03471def…` | `d3cfcb6f…` | #116 F1 |
 
 The NativeShake traces are ghost-only: `dafny-shake-source-traces` requires a fresh translation to
 equal the committed `verifiedcrypto` Java byte for byte, so no delivered class changes.
