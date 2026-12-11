@@ -858,6 +858,18 @@ class CommittedRowsFollowTheCodeTest(unittest.TestCase):
             if 'QuicVersion' not in (ROOT / (QUIC_MAIN + path)).read_text(encoding='utf-8'):
                 self.assertNotEqual('supported', tickets['status'], path)
 
+    def test_server_version_rows_follow_server_compatible_negotiation(self):
+        config = QUIC_MAIN + 'connection/ServerConfig.java'
+        if not declares(config, 'compatibleVersionNegotiation'):
+            return
+        tests = QUIC_TEST + 'connection/ServerVersionNegotiationTest.java'
+        for name in ('vn.server.selection', 'vn.server.version-information'):
+            row = self.rows[name]
+            with self.subTest(row=name):
+                self.assertNotEqual('unsupported', row['status'], row['notes'])
+                self.assertTrue(any(test.startswith(tests + '#') for test in row['tests']), row['tests'])
+                self.assertNotIn('never', row['notes'])
+
 
 if __name__ == '__main__':
     unittest.main()

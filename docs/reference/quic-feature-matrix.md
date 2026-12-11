@@ -53,16 +53,18 @@ incompatible Version Negotiation packet is `vn.client.restart`.
 Supported: the server's Version Negotiation packet (`vn.server.vn-packet`), how the client handles
 one (`vn.client.vn-packet`), and v2's packet format and keys (`rfc9369.packet-format`,
 `rfc9369.cryptography`). A forced v2 handshake is not evidence of compatible negotiation.
+With `ServerConfig.Builder.compatibleVersionNegotiation` on (off by default), the server moves a
+client to a compatible version it offered (`vn.server.selection`) and sends and checks
+`version_information` (`vn.server.version-information`). Session tickets and Retry and NEW_TOKEN
+tokens count only in the QUIC version they were issued in, on both sides and with negotiation on or
+off (`vn.v2.tickets-and-tokens`).
 
 | Gap | Role | Level | Status | Detail |
 |---|---|---|---|---|
 | `vn.client.compatible-follow` | client | MUST | `partial` | `Connection.followVersion` follows one v1/v2 switch, only when a transport parameter profile offers versions; one happy-path test against aioquic |
 | `vn.client.downgrade-validation` | client | MUST | `partial` | The server's chosen version is checked only when versions were offered; no negative connection test |
 | `vn.client.restart` | client | MUST | `unsupported` | A Version Negotiation packet ends the attempt with `VERSION_MISMATCH`; no new first flight |
-| `vn.server.selection` | server | SHOULD | `unsupported` | The server keeps the client's Initial version |
-| `vn.server.version-information` | server | MUST | `unsupported` | The server never sends or validates `version_information` |
-| `vn.v2.version-information` | both | MUST | `partial` | RFC 9369 requires `version_information` from any v2 endpoint; only profiled clients send it |
-| `vn.v2.tickets-and-tokens` | both | MUST | `partial` | The client caches tickets and tokens per QUIC version; the server's tickets and tokens carry no version, and it does not check the version they were issued under |
+| `vn.v2.version-information` | both | MUST | `partial` | RFC 9369 requires `version_information` from any v2 endpoint; only profiled clients, and servers with compatible version negotiation on, send it |
 
 ## TLS and packet protection (RFC 9001)
 
