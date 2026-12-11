@@ -616,18 +616,58 @@ public final class StreamsState {
      *
      * @param frame the frame
      * @return true if a MAX_DATA should be queued
-     * @throws QuicException as for {@link #received}
+     * @throws QuicException as for {@link #received}, and {@code STREAM_STATE_ERROR} for an error
+     *     code other than an earlier RESET_STREAM_AT's (draft-ietf-quic-reliable-stream-reset-11
+     *     section 5.2)
      */
     public boolean receivedReset(Frame.ResetStream frame) throws QuicException {
         StreamId id = new StreamId(frame.streamId());
-        long finalOffset = frame.finalSize();
+        validateReceiveId(id);
+        insertRemote(id);
+        if (!recv.containsKey(id)) {
+            return false; // the stream is closed
+        }
+        return applyReset(id, recvFor(id), frame.errorCode(), frame.finalSize(), false);
+    }
+
+    /**
+     * Processes a RESET_STREAM_AT frame (draft-ietf-quic-reliable-stream-reset-11), which only a
+     * receiver that advertised {@code reset_stream_at} gets. It takes effect as RESET_STREAM does
+     * when no unread byte below its Reliable Size remains: the Reliable Size is at most what the
+     * application already read, the application stopped reading, or the stream was already reset
+     * (a larger Reliable Size than before is ignored, section 5.2). With every byte of the stream
+     * received it is ignored, so all of it stays readable (RFC 9000 section 3.2). Otherwise the
+     * reliable prefix would have to be delivered first, which is not implemented: after the final
+     * size, flow control and error code checks pass, it fails with {@code INTERNAL_ERROR}.
+     *
+     * @param frame the frame
+     * @return true if a MAX_DATA should be queued
+     * @throws QuicException as for {@link #receivedReset}, and {@code INTERNAL_ERROR} for a reliable
+     *     prefix still to deliver
+     */
+    public boolean receivedResetAt(Frame.ResetStreamAt frame) throws QuicException {
+        StreamId id = new StreamId(frame.streamId());
         validateReceiveId(id);
         insertRemote(id);
         if (!recv.containsKey(id)) {
             return false; // the stream is closed
         }
         Recv rs = recvFor(id);
-        if (!rs.reset(frame.errorCode(), finalOffset, dataRecvd, localMaxData)) {
+        if (!rs.stopped && !rs.resetReceived && frame.reliableSize() > rs.assembler.bytesRead()) {
+            rs.checkReset(frame.errorCode(), frame.finalSize(), true, dataRecvd, localMaxData);
+            rs.recordResetAt(frame.errorCode());
+            if (rs.state() == RecvState.DATA_RECVD) {
+                return false; // every byte, the reliable prefix included, is here to read
+            }
+            throw new QuicException(QuicException.INTERNAL_ERROR,
+                    "RESET_STREAM_AT with an undelivered Reliable Size is not supported");
+        }
+        return applyReset(id, rs, frame.errorCode(), frame.finalSize(), true);
+    }
+
+    private boolean applyReset(StreamId id, Recv rs, long errorCode, long finalOffset, boolean resetAt)
+            throws QuicException {
+        if (!rs.reset(errorCode, finalOffset, resetAt, dataRecvd, localMaxData)) {
             return false; // redundant
         }
         long bytesRead = rs.assembler.bytesRead();

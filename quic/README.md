@@ -79,8 +79,9 @@ runner's negotiation case remain unverified. Direct v2 alone does not establish
 the extension. Reliable stream resets with partial delivery
 (draft-ietf-quic-reliable-stream-reset-11) are partial: the `RESET_STREAM_AT` frame (0x24) and
 the empty `reset_stream_at` transport parameter (0x1d) are encoded, decoded and validated, but
-reliable-prefix delivery, retransmission and a sending API are not implemented, so connections
-never advertise the parameter. See the [completion roadmap](../docs/project/2026-10-28-quic-crypto-assurance-design.md).
+reliable-prefix delivery, retransmission and a sending API are not implemented, so the
+transport configuration never advertises the parameter. The captured Firefox 159 client profile
+sends it anyway, as Firefox does. See the [completion roadmap](../docs/project/2026-10-28-quic-crypto-assurance-design.md).
 
 ### Limits and choices
 
@@ -111,12 +112,22 @@ never advertise the parameter. See the [completion roadmap](../docs/project/2026
   `reset_stream_at` parameter with a value is a `TRANSPORT_PARAMETER_ERROR`. The parameter is
   remembered for 0-RTT: a server whose parameters drop it refuses 0-RTT (`allowsResumptionFrom`),
   and a client whose accepted 0-RTT lost it closes with `PROTOCOL_VIOLATION`
-  (`validateResumptionFrom`). A connection that did not advertise the parameter, which is every
-  connection with the public configuration, closes on a RESET_STREAM_AT with
-  `FRAME_ENCODING_ERROR`, the error for a frame type it does not understand (RFC 9000 section
-  12.4); the draft names no other. The captured Firefox 159 profile still sends an empty
-  `reset_stream_at` as part of its fingerprint, so a client using it advertises a frame it then
-  rejects.
+  (`validateResumptionFrom`).
+- A connection accepts RESET_STREAM_AT only if the transport parameters it sent carried
+  `reset_stream_at`. With the public configuration that is a client using the Firefox 159 profile,
+  whose fixed parameters include it; any other connection, or a Chrome-profile client, does not
+  advertise it. To a connection that did not, 0x24 is an unknown frame type: the decoder rejects
+  the whole packet with `FRAME_ENCODING_ERROR` (RFC 9000 section 12.4) in every packet type,
+  before any of its frames apply, as before the frame type existed. The draft names no other
+  error.
+- A connection that advertised it takes a RESET_STREAM_AT as a RESET_STREAM when no unread byte
+  below the Reliable Size is left: a Reliable Size of 0 or at most what the application has read,
+  a stream the application stopped reading, or one already reset, whose larger Reliable Size is
+  ignored (draft section 5.2). When every byte of the stream has arrived, the frame leaves the data
+  readable (RFC 9000 section 3.2). A reliable prefix still to deliver is not supported and closes
+  the connection with `INTERNAL_ERROR`, after the checks the draft requires: a changed Final Size
+  is a `FINAL_SIZE_ERROR`, one beyond the flow control limits a `FLOW_CONTROL_ERROR`, and an error
+  code other than an earlier RESET_STREAM_AT's, in either frame, a `STREAM_STATE_ERROR`.
 
 ## TLS 1.3 handshake
 

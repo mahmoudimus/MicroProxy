@@ -148,6 +148,35 @@ class ResetStreamAtFrameTest {
     }
 
     @Test
+    void unadvertisedItIsAnUnknownFrameTypeInEveryPacketType() throws FrameException {
+        // A receiver that did not advertise reset_stream_at decodes 0x24 as before the frame
+        // existed: FRAME_ENCODING_ERROR for the whole payload, ahead of the packet type check
+        byte[] frame = encode(new Frame.ResetStreamAt(4, 9, 100, 10));
+        byte[] afterPing = new byte[frame.length + 1];
+        afterPing[0] = 0x01;
+        System.arraycopy(frame, 0, afterPing, 1, frame.length);
+        for (PacketType p : new PacketType[] {PacketType.INITIAL, PacketType.HANDSHAKE, PacketType.ZERO_RTT,
+                PacketType.ONE_RTT}) {
+            for (byte[] payload : List.of(frame, afterPing)) {
+                FrameException e = assertThrows(FrameException.class,
+                        () -> FrameDecoder.decodeAll(ByteBuffer.wrap(payload), p, false));
+                assertEquals(QuicException.FRAME_ENCODING_ERROR, e.code(), p.toString());
+                assertEquals(0x24, e.frameType(), p.toString());
+                assertTrue(e.getMessage().startsWith("unknown frame type"), e.getMessage());
+            }
+        }
+        // Advertised, it decodes as the two-argument form does
+        assertEquals(List.of(new Frame.Ping(), new Frame.ResetStreamAt(4, 9, 100, 10)),
+                FrameDecoder.decodeAll(ByteBuffer.wrap(afterPing), PacketType.ONE_RTT, true));
+        FrameException e = assertThrows(FrameException.class,
+                () -> FrameDecoder.decodeAll(ByteBuffer.wrap(frame), PacketType.HANDSHAKE, true));
+        assertEquals(QuicException.PROTOCOL_VIOLATION, e.code());
+        // Other frames are unaffected
+        assertEquals(List.of(new Frame.Ping()), FrameDecoder.decodeAll(ByteBuffer.wrap(new byte[] {1}),
+                PacketType.HANDSHAKE, false));
+    }
+
+    @Test
     void onlyCode0x24IsRecognized() {
         assertNull(FrameType.forCode(0x20));
         assertNull(FrameType.forCode(0x23));

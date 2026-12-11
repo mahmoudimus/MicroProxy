@@ -3,6 +3,7 @@ package io.github.mahmoudimus.quic.connection;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -33,8 +34,11 @@ import org.junit.jupiter.api.Test;
 /**
  * Negotiation of RESET_STREAM_AT (draft-ietf-quic-reliable-stream-reset-11 section 3) between
  * in-memory endpoints: the default configuration never advertises {@code reset_stream_at}; an
- * endpoint that did not advertise it closes on the frame with {@code FRAME_ENCODING_ERROR}; and the
- * parameter is remembered for 0-RTT on both sides.
+ * endpoint whose encoded transport parameters did not carry it rejects the frame's packet as one of
+ * an unknown frame type, {@code FRAME_ENCODING_ERROR}, in any packet type and before any of the
+ * packet's frames apply; one whose parameters carried it, including through a browser profile,
+ * takes it; the draft's error rules for repeated resets (section 5.2) and flow control (section 4)
+ * hold; and the parameter is remembered for 0-RTT on both sides.
  */
 class ResetStreamAtNegotiationTest {
 
@@ -144,15 +148,75 @@ class ResetStreamAtNegotiationTest {
     }
 
     @Test
-    void firefoxProfileClientAdvertisesItButStillRejectsTheFrame() throws Exception {
-        // The captured profile sends an empty reset_stream_at whatever the configuration says; the
-        // receive gate is the configuration, so the client closes as one that never advertised it
+    void unadvertisedReceiptInAHandshakePacketIsFrameEncodingError() throws Exception {
+        // As before the frame type existed: 0x24 is unknown, so the decoder rejects it before the
+        // packet type check that would make it a PROTOCOL_VIOLATION
+        Pair pair = new Pair();
+        Connection client = pair.beginConnect(Pair.clientConfig());
+        pair.driveClient(); // the client's Initial
+        pair.driveServer(); // the server's Initial and Handshake flight
+        pair.client.drive(pair.time); // the client takes it; its Finished is not delivered yet
+        Connection server = pair.serverConnection();
+        Keys keys = client.recovery().space(SpaceId.HANDSHAKE).keys();
+        assertNotNull(keys, "the client has Handshake keys");
+        assertNotNull(server.recovery().space(SpaceId.HANDSHAKE).keys(), "the server still has Handshake keys");
+        long pn = client.recovery().nextPacketNumber(SpaceId.HANDSHAKE);
+        ByteBuffer buf = ByteBuffer.allocate(Pair.DEFAULT_MTU);
+        PacketBuilder builder = new PacketBuilder(buf, Pair.DEFAULT_MTU);
+        ByteBuffer out = builder.begin(new PacketHeader.Handshake(client.version(), client.remoteCid(),
+                client.handshakeCid(), pn, 4), keys.local());
+        new Frame.ResetStreamAt(0, 7, 0, 0).encode(out);
+        builder.finish();
+        server.handleDatagram(pair.time, pair.client.address, 0, builder.datagram());
+        ConnectionError reason = server.closeReason();
+        assertNotNull(reason, "the server closed");
+        assertEquals(ConnectionError.Kind.TRANSPORT_ERROR, reason.kind(), reason.toString());
+        assertEquals(QuicException.FRAME_ENCODING_ERROR, reason.code(), reason.toString());
+        assertEquals(0x24, reason.frameType(), reason.toString());
+    }
+
+    @Test
+    void unadvertisedReceiptRejectsTheWholePacket() throws Exception {
+        // The STREAM frame before the RESET_STREAM_AT must not apply: the packet is malformed
+        Pair pair = new Pair();
+        Connection client = pair.connect();
+        Connection server = pair.serverConnection();
+        StreamId s = new StreamId(0); // the client's first bidirectional stream, not yet opened
+        assertNull(server.recvState(s));
+        inject(pair, client, server, new Frame.Stream(s.value(), 0, ByteBuffer.wrap(DATA), false),
+                new Frame.MaxData(1L << 40), new Frame.ResetStreamAt(s.value(), 7, DATA.length, 0));
+        assertClosedBy(server, client, pair, QuicException.FRAME_ENCODING_ERROR, 0x24);
+        assertNull(server.recvState(s), "the STREAM frame of the rejected packet was not applied");
+    }
+
+    @Test
+    void firefoxProfileClientTakesTheFrameItAdvertised() throws Exception {
+        // The captured profile sends an empty reset_stream_at whatever the configuration says, so a
+        // server may send RESET_STREAM_AT (section 3); the receive gate is what went on the wire
         Pair pair = new Pair();
         Connection client = pair.connect(ClientConfig.builder(Pair.clientTls())
                 .transportParameterProfile(TransportParameterProfile.firefox159()).build());
         Connection server = pair.serverConnection();
         assertTrue(client.isEstablished(), String.valueOf(client.closeReason()));
+        assertFalse(TransportConfig.defaults().resetStreamAt, "the configuration does not advertise it");
         assertTrue(server.peerParams().resetStreamAt(), "the profile put 0x1d on the wire");
+        StreamId s = streamWithData(pair, client);
+        inject(pair, server, client, pair.server.address, new Frame.ResetStreamAt(s.value(), 7, 0, 0));
+        assertFalse(client.isClosed(), String.valueOf(client.closeReason()));
+        StreamException e = assertThrows(StreamException.class, () -> client.read(s, ByteBuffer.allocate(64)));
+        assertEquals(StreamException.Kind.RESET, e.kind());
+        assertEquals(7, e.errorCode());
+    }
+
+    @Test
+    void profileThatLeavesItOutRejectsTheFrameWhateverTheConfiguration() throws Exception {
+        // The switch is on, but Chrome's profile lists no 0x1d: nothing was advertised, so nothing is taken
+        Pair pair = new Pair();
+        Connection client = pair.connect(ClientConfig.builder(Pair.clientTls()).transport(advertising())
+                .transportParameterProfile(TransportParameterProfile.chrome156()).build());
+        Connection server = pair.serverConnection();
+        assertTrue(client.isEstablished(), String.valueOf(client.closeReason()));
+        assertFalse(server.peerParams().resetStreamAt(), "the profile left 0x1d off the wire");
         StreamId s = streamWithData(pair, client);
         inject(pair, server, client, pair.server.address, new Frame.ResetStreamAt(s.value(), 7, 0, 0));
         assertClosedBy(client, server, pair, QuicException.FRAME_ENCODING_ERROR, 0x24);
@@ -196,6 +260,137 @@ class ResetStreamAtNegotiationTest {
         ConnectionError reason = server.closeReason();
         assertNotNull(reason);
         assertEquals(QuicException.INTERNAL_ERROR, reason.code(), reason.toString());
+    }
+
+    /** Injects frames on an advertising pair's stream with data and returns the server's close reason. */
+    private static ConnectionError afterResets(boolean fin, Frame... frames) throws Exception {
+        Pair pair = pair(advertising());
+        Connection client = pair.connect();
+        Connection server = pair.serverConnection();
+        StreamId s = streamWithData(pair, client);
+        if (fin) {
+            client.finish(s);
+            pair.drive();
+        }
+        for (Frame f : frames) {
+            inject(pair, client, server, f);
+        }
+        return server.closeReason();
+    }
+
+    private static void assertTransportError(ConnectionError reason, long code) {
+        assertNotNull(reason, "closed");
+        assertEquals(ConnectionError.Kind.TRANSPORT_ERROR, reason.kind(), reason.toString());
+        assertEquals(code, reason.code(), reason.toString());
+    }
+
+    @Test
+    void negotiatedErrorCodeCannotChange() throws Exception {
+        // Section 5.2: a changed Application Protocol Error Code is a STREAM_STATE_ERROR, whichever
+        // of the two frames carries it
+        long id = 0;
+        assertTransportError(afterResets(false, new Frame.ResetStreamAt(id, 7, DATA.length, 0),
+                new Frame.ResetStreamAt(id, 8, DATA.length, 0)), QuicException.STREAM_STATE_ERROR);
+        assertTransportError(afterResets(false, new Frame.ResetStreamAt(id, 7, DATA.length, 0),
+                new Frame.ResetStream(id, 9, DATA.length)), QuicException.STREAM_STATE_ERROR);
+        assertTransportError(afterResets(false, new Frame.ResetStream(id, 7, DATA.length),
+                new Frame.ResetStreamAt(id, 8, DATA.length, 0)), QuicException.STREAM_STATE_ERROR);
+        // A RESET_STREAM_AT left without effect because every byte arrived still fixes the code
+        assertTransportError(afterResets(true, new Frame.ResetStreamAt(id, 7, DATA.length, 4),
+                new Frame.ResetStream(id, 8, DATA.length)), QuicException.STREAM_STATE_ERROR);
+        // The same code again is a duplicate, and two RESET_STREAMs stay RFC 9000's business
+        assertNull(afterResets(false, new Frame.ResetStreamAt(id, 7, DATA.length, 0),
+                new Frame.ResetStreamAt(id, 7, DATA.length, 0), new Frame.ResetStream(id, 7, DATA.length)));
+        assertNull(afterResets(false, new Frame.ResetStream(id, 7, DATA.length),
+                new Frame.ResetStream(id, 8, DATA.length)));
+    }
+
+    @Test
+    void negotiatedNonzeroReliableSizeChecksFlowControlFirst() throws Exception {
+        // Section 4: a Final Size beyond the receiver's limits is a FLOW_CONTROL_ERROR, not the
+        // INTERNAL_ERROR of the missing delivery path
+        long beyond = TransportConfig.defaults().streamReceiveWindow + 1;
+        assertTransportError(afterResets(false, new Frame.ResetStreamAt(0, 7, beyond, 4)),
+                QuicException.FLOW_CONTROL_ERROR);
+        assertTransportError(afterResets(false, new Frame.ResetStreamAt(0, 7, beyond, 0)),
+                QuicException.FLOW_CONTROL_ERROR);
+    }
+
+    @Test
+    void negotiatedNonzeroReliableSizeChecksTheFinalSizeFirst() throws Exception {
+        // Section 5.2 and RFC 9000 section 4.5: a Final Size other than the FIN's, or below data
+        // already received, is a FINAL_SIZE_ERROR
+        assertTransportError(afterResets(true, new Frame.ResetStreamAt(0, 7, DATA.length + 1, 4)),
+                QuicException.FINAL_SIZE_ERROR);
+        assertTransportError(afterResets(false, new Frame.ResetStreamAt(0, 7, DATA.length - 1, 4)),
+                QuicException.FINAL_SIZE_ERROR);
+    }
+
+    @Test
+    void negotiatedReliableSizeIncreaseIsIgnored() throws Exception {
+        // Section 5.2: the receiver ignores an increase and keeps the smallest Reliable Size
+        Pair pair = pair(advertising());
+        Connection client = pair.connect();
+        Connection server = pair.serverConnection();
+        StreamId s = streamWithData(pair, client);
+        assertEquals(s, server.acceptStream(Dir.BI));
+        inject(pair, client, server, new Frame.ResetStreamAt(s.value(), 7, DATA.length, 0));
+        inject(pair, client, server, new Frame.ResetStreamAt(s.value(), 7, DATA.length, 4));
+        assertFalse(server.isClosed(), String.valueOf(server.closeReason()));
+        StreamException e = assertThrows(StreamException.class, () -> server.read(s, ByteBuffer.allocate(64)));
+        assertEquals(StreamException.Kind.RESET, e.kind());
+        assertEquals(7, e.errorCode());
+    }
+
+    @Test
+    void negotiatedReliableSizeAlreadyDeliveredResetsAtOnce() throws Exception {
+        // The application read past the Reliable Size: the promised prefix is delivered, so the
+        // reset applies as RESET_STREAM's does
+        Pair pair = pair(advertising());
+        Connection client = pair.connect();
+        Connection server = pair.serverConnection();
+        StreamId s = streamWithData(pair, client);
+        assertEquals(s, server.acceptStream(Dir.BI));
+        assertEquals(DATA.length, server.read(s, ByteBuffer.allocate(64)));
+        inject(pair, client, server, new Frame.ResetStreamAt(s.value(), 7, DATA.length, 4));
+        assertFalse(server.isClosed(), String.valueOf(server.closeReason()));
+        StreamException e = assertThrows(StreamException.class, () -> server.read(s, ByteBuffer.allocate(64)));
+        assertEquals(StreamException.Kind.RESET, e.kind());
+        assertEquals(7, e.errorCode());
+    }
+
+    @Test
+    void negotiatedResetAtAfterEveryByteArrivedLeavesTheDataReadable() throws Exception {
+        // Section 5.1: RESET_STREAM_AT may follow the FIN. With every byte received the reliable
+        // prefix is already here, and RFC 9000 section 3.2 lets the receiver deliver all of it
+        Pair pair = pair(advertising());
+        Connection client = pair.connect();
+        Connection server = pair.serverConnection();
+        StreamId s = streamWithData(pair, client);
+        client.finish(s);
+        pair.drive();
+        assertEquals(RecvState.DATA_RECVD, server.recvState(s));
+        inject(pair, client, server, new Frame.ResetStreamAt(s.value(), 7, DATA.length, 4));
+        assertFalse(server.isClosed(), String.valueOf(server.closeReason()));
+        assertEquals(s, server.acceptStream(Dir.BI));
+        ByteBuffer got = ByteBuffer.allocate(64);
+        assertEquals(DATA.length, server.read(s, got));
+        assertEquals(new String(DATA, StandardCharsets.US_ASCII),
+                new String(got.array(), 0, got.position(), StandardCharsets.US_ASCII));
+    }
+
+    @Test
+    void negotiatedResetAtOnAStoppedStreamResetsIt() throws Exception {
+        // The application stopped reading, so there is no prefix to deliver
+        Pair pair = pair(advertising());
+        Connection client = pair.connect();
+        Connection server = pair.serverConnection();
+        StreamId s = streamWithData(pair, client);
+        assertEquals(s, server.acceptStream(Dir.BI));
+        server.stopSending(s, 3);
+        inject(pair, client, server, new Frame.ResetStreamAt(s.value(), 7, DATA.length, 4));
+        assertFalse(server.isClosed(), String.valueOf(server.closeReason()));
+        assertNull(server.recvState(s), "a stopped stream goes when it is reset");
     }
 
     // 0-RTT: both endpoints remember reset_stream_at (section 3)

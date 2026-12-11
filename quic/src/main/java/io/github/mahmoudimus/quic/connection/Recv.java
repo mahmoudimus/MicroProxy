@@ -17,9 +17,14 @@ final class Recv {
     boolean stopped;
     /** The final size, or -1 while unknown. */
     long finalSize = -1;
-    /** Whether a RESET_STREAM arrived. */
+    /** Whether a RESET_STREAM arrived, or a RESET_STREAM_AT that took effect as one. */
     boolean resetReceived;
     long resetErrorCode = -1;
+    /**
+     * The error code of the first RESET_STREAM_AT, whether or not it took effect, which every later
+     * reset must repeat (draft-ietf-quic-reliable-stream-reset-11 section 5.2); -1 before one.
+     */
+    long resetAtErrorCode = -1;
     /** Offsets received, to tell {@link RecvState#DATA_RECVD} from {@link RecvState#SIZE_KNOWN}. */
     private final RangeSet received = new RangeSet();
 
@@ -117,11 +122,17 @@ final class Recv {
     }
 
     /**
-     * Processes RESET_STREAM.
+     * Checks a RESET_STREAM or RESET_STREAM_AT against the stream and changes nothing: the final
+     * size (RFC 9000 section 4.5), flow control (RFC 9000 section 4.1,
+     * draft-ietf-quic-reliable-stream-reset-11 section 4) and, once either frame is a
+     * RESET_STREAM_AT, an unchanged error code (draft section 5.2).
      *
-     * @return false if the reset was redundant
+     * @param resetAt whether the frame is a RESET_STREAM_AT
+     * @throws QuicException {@code FINAL_SIZE_ERROR}, {@code FLOW_CONTROL_ERROR} or {@code
+     *     STREAM_STATE_ERROR}, in that order
      */
-    boolean reset(long errorCode, long finalOffset, long received, long maxData) throws QuicException {
+    void checkReset(long errorCode, long finalOffset, boolean resetAt, long received, long maxData)
+            throws QuicException {
         long known = finalSize;
         if (known >= 0) {
             if (known != finalOffset) {
@@ -131,6 +142,37 @@ final class Recv {
             throw new QuicException(QuicException.FINAL_SIZE_ERROR, "final size lower than high water mark");
         }
         creditConsumedBy(finalOffset, received, maxData);
+        long expected = resetAtErrorCode >= 0 ? resetAtErrorCode : resetAt && resetReceived ? resetErrorCode : -1;
+        if (expected >= 0 && errorCode != expected) {
+            throw new QuicException(QuicException.STREAM_STATE_ERROR,
+                    "reset error code changed from " + expected + " to " + errorCode);
+        }
+    }
+
+    /**
+     * Records a RESET_STREAM_AT's error code for {@link #checkReset}, after the frame passed it.
+     *
+     * @param errorCode the frame's error code
+     */
+    void recordResetAt(long errorCode) {
+        if (resetAtErrorCode < 0) {
+            resetAtErrorCode = errorCode;
+        }
+    }
+
+    /**
+     * Processes RESET_STREAM, or a RESET_STREAM_AT that takes effect as one.
+     *
+     * @param resetAt whether the frame is a RESET_STREAM_AT
+     * @return false if the reset was redundant
+     * @throws QuicException as {@link #checkReset} does
+     */
+    boolean reset(long errorCode, long finalOffset, boolean resetAt, long received, long maxData)
+            throws QuicException {
+        checkReset(errorCode, finalOffset, resetAt, received, maxData);
+        if (resetAt) {
+            recordResetAt(errorCode);
+        }
         if (resetReceived) {
             return false;
         }
