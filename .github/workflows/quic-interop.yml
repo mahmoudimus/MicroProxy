@@ -2,6 +2,7 @@ name: QUIC Interop Runner endpoint
 
 on:
   push:
+    branches: [main]
     paths: ['pom.xml', 'quic/**', 'http3-codec/**', 'quic-interop/**', '.github/workflows/quic-interop.yml']
   pull_request:
     paths: ['pom.xml', 'quic/**', 'http3-codec/**', 'quic-interop/**', '.github/workflows/quic-interop.yml']
@@ -10,6 +11,13 @@ on:
     # them every job falls back to another job's cache and downloads the rest from Central, which refuses the runners
     # (HTTP 429).
     - cron: '17 6 * * 1,4'
+
+# One run per pull request: a newer push to the pull request cancels its older run. Pushes to main and
+# scheduled runs are never cancelled. Pull request branches are built only by the pull_request event, so
+# a pushed branch does not also start a duplicate push run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
