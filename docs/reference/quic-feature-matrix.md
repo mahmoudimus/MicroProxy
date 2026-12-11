@@ -116,7 +116,7 @@ These are tested on the in-memory pair, on loopback, and against aioquic where i
 | Gap | Role | Level | Status | Detail |
 |---|---|---|---|---|
 | `migration.preferred-address.fallback` | client | MUST | `unverified` | No test of an unreachable or late-validating preferred address |
-| `migration.preferred-address.runner` | server | promised-optional | `unsupported` | The runner sends `connectionmigration` only to the server, and the adapter exits 127; no trace shows the path and connection ID change |
+| `migration.preferred-address.runner` | server | promised-optional | `unsupported` | The runner sends `connectionmigration` only to the server, and the adapter exits 127: with the case enabled, the server's first packet on the new path carried no PATH_CHALLENGE (RFC 9000 section 9.6.3) |
 
 ## DATAGRAM (RFC 9221)
 
@@ -159,11 +159,13 @@ passed in both roles in the
 [2026-10-28 local run](https://github.com/mahmoudimus/MicroProxy/blob/main/quic-interop/results/2026-10-28.json):
 handshake, transfer, chacha20, retry, resumption, zerortt, keyupdate, http3 and ipv6 against
 aioquic, and handshake and transfer against quic-go. http3 and ipv6 are outside the baseline.
+The client role of `connectionmigration` is `supported` from the
+[2026-12-11 connectionmigration run](https://github.com/mahmoudimus/MicroProxy/blob/main/quic-interop/results/2026-12-11-connectionmigration.json):
+it passed against picoquic, and the runner traced the path and connection ID change.
 
 `unsupported`: `v2` (the adapter exits 127 in both roles), the server role of
 `connectionmigration` (the adapter exits 127) and `ecn`. `unverified`, because the 2026-10-28
-image never ran them: the client role of `connectionmigration` (the client gets `transfer` and
-follows the server's preferred address by default), multiplexing, longrtt, amplificationlimit, blackhole,
+image never ran them: multiplexing, longrtt, amplificationlimit, blackhole,
 handshakeloss, transferloss, handshakecorruption, transfercorruption, rebind-port and rebind-addr.
 The complete functional matrix is #116's F7. These are local runs of the upstream runner, not
 results from the public interop service. The
