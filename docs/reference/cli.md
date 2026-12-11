@@ -30,6 +30,10 @@ See [Quick start](../getting-started/quick-start.md), [configuration properties]
 | `--name <name>` | server name for logs and threads | `name` |
 | `--idle-timeout <seconds>` | idle connection timeout (default 70, 0 = none) | `idle_connection_timeout` |
 | `--connect-timeout <millis>` | outbound connect timeout (default 40000) | `connect_timeout` |
+| `--socket-upstream-receive-buffer <bytes>` | `SO_RCVBUF` of the connections to servers and chained proxies, set before they connect (default unset: the system's autotuning; see [bounding the kernel's share](../project/performance.md#bounding-the-kernels-share-of-a-slow-readers-memory)) | `socket_upstream_receive_buffer` |
+| `--socket-upstream-send-buffer <bytes>` | `SO_SNDBUF` of those connections (default unset) | `socket_upstream_send_buffer` |
+| `--socket-client-send-buffer <bytes>` | `SO_SNDBUF` of accepted client connections (default unset) | `socket_client_send_buffer` |
+| `--socket-client-receive-buffer <bytes>` | `SO_RCVBUF` of accepted client connections, set on the listening socket before it binds (default unset) | `socket_client_receive_buffer` |
 | `--request-head-timeout <millis>` | longest HTTP/1 request head (default 30000, 0 = none); expired heads receive 408 and the connection closes | `request_head_timeout` |
 | `--tls-handshake-timeout <millis>` | longest TLS handshake (default 10000, 0 = none) | `tls_handshake_timeout` |
 | `--tls-protocols <list>` | TLS versions allowed on every TLS connection (default TLSv1.3,TLSv1.2; "" = JDK defaults) | `tls_protocols` |

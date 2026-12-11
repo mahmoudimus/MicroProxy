@@ -63,6 +63,12 @@ final class AdminConfigDump {
         timeouts.put("request_head", duration(server.policy(1).requestHeadTimeout()));
         timeouts.put("tls_handshake", duration(b.tlsHandshakeTimeout));
         boot.put("timeouts", timeouts);
+        Map<String, Object> socketBuffers = new LinkedHashMap<>();
+        socketBuffers.put("upstream_receive", b.socketBuffers.upstreamReceive());
+        socketBuffers.put("upstream_send", b.socketBuffers.upstreamSend());
+        socketBuffers.put("client_receive", b.socketBuffers.clientReceive());
+        socketBuffers.put("client_send", b.socketBuffers.clientSend());
+        boot.put("socket_buffers", socketBuffers);
         boot.put("tls_protocols", b.tlsProtocols);
         boot.put("tls_retry_without_sni", b.retriesTlsWithoutSni());
         Map<String, Object> policies = new LinkedHashMap<>();

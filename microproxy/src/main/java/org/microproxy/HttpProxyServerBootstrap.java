@@ -392,6 +392,53 @@ public interface HttpProxyServerBootstrap {
     HttpProxyServerBootstrap withConnectTimeout(int connectTimeoutMs);
 
     /**
+     * Sets {@code SO_RCVBUF} on the connections to origin servers and chained proxies, before they
+     * connect so that the TCP window scale is negotiated for it. Once the proxy stops reading
+     * because a client is slow, the server keeps sending until this buffer and its own send buffer
+     * are full: this is the largest share of the kernel memory a slow client holds. Zero, the
+     * default, leaves the size to the operating system, whose autotuning a fixed size turns off
+     * for the socket: a connection then carries at most the buffer per round trip.
+     *
+     * @param bytes the buffer size in bytes, or zero for the operating system's choice
+     * @return this bootstrap
+     * @throws IllegalArgumentException if {@code bytes} is negative
+     */
+    HttpProxyServerBootstrap withUpstreamReceiveBufferSize(int bytes);
+
+    /**
+     * Sets {@code SO_SNDBUF} on the connections to origin servers and chained proxies: what the
+     * proxy has written of a request body that the server has not read yet. Zero, the default,
+     * leaves the size to the operating system.
+     *
+     * @param bytes the buffer size in bytes, or zero for the operating system's choice
+     * @return this bootstrap
+     * @throws IllegalArgumentException if {@code bytes} is negative
+     */
+    HttpProxyServerBootstrap withUpstreamSendBufferSize(int bytes);
+
+    /**
+     * Sets {@code SO_SNDBUF} on accepted client connections: what the proxy has written of a
+     * response that the client has not read yet. Zero, the default, leaves the size to the
+     * operating system, whose autotuning a fixed size turns off for the socket.
+     *
+     * @param bytes the buffer size in bytes, or zero for the operating system's choice
+     * @return this bootstrap
+     * @throws IllegalArgumentException if {@code bytes} is negative
+     */
+    HttpProxyServerBootstrap withClientSendBufferSize(int bytes);
+
+    /**
+     * Sets {@code SO_RCVBUF} on accepted client connections, on the listening socket before it
+     * binds so that the TCP window scale is negotiated for it: what a slow upload leaves unread in
+     * the kernel. Zero, the default, leaves the size to the operating system.
+     *
+     * @param bytes the buffer size in bytes, or zero for the operating system's choice
+     * @return this bootstrap
+     * @throws IllegalArgumentException if {@code bytes} is negative
+     */
+    HttpProxyServerBootstrap withClientReceiveBufferSize(int bytes);
+
+    /**
      * The longest a TLS handshake may take, with clients and with servers (default 10 seconds;
      * zero for no limit). The idle timeout alone does not bound it, since it restarts with every
      * byte received.

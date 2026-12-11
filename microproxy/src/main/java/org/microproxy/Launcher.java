@@ -84,6 +84,11 @@ public final class Launcher {
               --keep-host-header           in reverse mode, keep the client's Host
               --idle-timeout <seconds>     idle connection timeout (default 70, 0 = none)
               --connect-timeout <millis>   outbound connect timeout (default 40000)
+              --socket-upstream-receive-buffer <bytes>  SO_RCVBUF of connections to servers and
+                                           chained proxies (default: the system's autotuning)
+              --socket-upstream-send-buffer <bytes>  SO_SNDBUF of those connections
+              --socket-client-send-buffer <bytes>  SO_SNDBUF of accepted client connections
+              --socket-client-receive-buffer <bytes>  SO_RCVBUF of accepted client connections
               --request-head-timeout <millis>  longest HTTP/1 request head (default 30000, 0 = none)
               --tls-handshake-timeout <millis>  longest TLS handshake (default 10000, 0 = none)
               --tls-protocols <list>       TLS versions allowed on every TLS connection
@@ -563,6 +568,10 @@ public final class Launcher {
                 case "--keep-host-header" -> bootstrap.withKeepHostHeader(true);
                 case "--idle-timeout" -> bootstrap.withIdleConnectionTimeout(intValue(queue, arg));
                 case "--connect-timeout" -> bootstrap.withConnectTimeout(intValue(queue, arg));
+                case "--socket-upstream-receive-buffer" -> bootstrap.withUpstreamReceiveBufferSize(intValue(queue, arg));
+                case "--socket-upstream-send-buffer" -> bootstrap.withUpstreamSendBufferSize(intValue(queue, arg));
+                case "--socket-client-send-buffer" -> bootstrap.withClientSendBufferSize(intValue(queue, arg));
+                case "--socket-client-receive-buffer" -> bootstrap.withClientReceiveBufferSize(intValue(queue, arg));
                 case "--littleproxy-compat" -> bootstrap.withLittleProxyCompatibility(true);
                 case "--policy" -> {
                     String v = value(queue, arg);

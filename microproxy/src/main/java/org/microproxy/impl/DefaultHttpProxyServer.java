@@ -129,6 +129,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
 
     private volatile Duration idleConnectionTimeout;
     private volatile int connectTimeoutMs;
+    final SocketBuffers socketBuffers;
     final Duration tlsHandshakeTimeout;
     /** The protocol policies of HTTP/1, HTTP/2 and HTTP/3 clients, by major version (index 0 unused). */
     private final EffectivePolicy[] policies;
@@ -351,6 +352,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         this.poolPerRequestInMitm = b.poolSharedMitmConnections && b.poolPerRequestInMitm;
         this.idleConnectionTimeout = b.idleConnectionTimeout;
         this.connectTimeoutMs = b.connectTimeoutMs;
+        this.socketBuffers = b.socketBuffers;
         this.tlsHandshakeTimeout = b.tlsHandshakeTimeout;
         this.policies = new EffectivePolicy[] {null, EffectivePolicy.of(b.effectivePolicy(1)),
                 EffectivePolicy.of(b.effectivePolicy(2)), EffectivePolicy.of(b.effectivePolicy(3))};
@@ -511,6 +513,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             try {
                 serverSocket = new ServerSocket();
                 serverSocket.setReuseAddress(true);
+                socketBuffers.listener(serverSocket);
                 serverSocket.bind(requested, 1024);
             } catch (IOException e) {
                 Tls.closeQuietly(serverSocket);

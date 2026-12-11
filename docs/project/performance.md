@@ -308,6 +308,50 @@ baseline, divided by the workload's connections:
 
 <!-- /perf:memory -->
 
+### Bounding the kernel's share of a slow reader's memory
+
+By default the kernel sizes each socket's buffers itself, and a slow reader can hold megabytes of
+them: the bytes MicroProxy has stopped reading wait in the socket buffers (see
+[the architecture page](../architecture.md)). Where the memory limit counts socket buffers, as
+cgroup v2 does, four options fix their sizes instead, all unset by default:
+
+| Option (flag / property / builder) | Socket | What it bounds |
+|---|---|---|
+| `--socket-upstream-receive-buffer` / `socket_upstream_receive_buffer` / `withUpstreamReceiveBufferSize` | `SO_RCVBUF` of connections to servers and chained proxies | what a server sends while the proxy has stopped reading, the largest share of a slow download |
+| `--socket-client-send-buffer` / `socket_client_send_buffer` / `withClientSendBufferSize` | `SO_SNDBUF` of accepted client connections | what the proxy has written and the client has not read |
+| `--socket-upstream-send-buffer` / `socket_upstream_send_buffer` / `withUpstreamSendBufferSize` | `SO_SNDBUF` of connections to servers and chained proxies | the same for a slow upload |
+| `--socket-client-receive-buffer` / `socket_client_receive_buffer` / `withClientReceiveBufferSize` | `SO_RCVBUF` of accepted client connections | what a slow upload leaves unread |
+
+The receive buffers are set before the connect, or on the listening socket before the bind, so
+that the TCP window scale is negotiated for them. A size of `0` leaves the socket to the system.
+
+Setting either buffer of a socket turns off the operating system's autotuning for it, so the
+buffer caps the socket's throughput at about the buffer divided by the round-trip time: 256 KiB at
+50 ms is about 5 MB/s. Pick a size from the bandwidth-delay product of the slowest link you need
+to fill (rate times round-trip time), and the per-reader memory you can afford: the sizes are
+per socket, so the readers a container can hold is its memory limit over what each holds. On
+Linux, the kernel doubles the value for its bookkeeping and caps it at `net.core.rmem_max` and
+`net.core.wmem_max`. QUIC and HTTP/3 are unaffected: they use UDP, whose datagram buffers are
+sized separately.
+
+A fixed size can also *raise* memory. Autotuning grows a buffer only as far as the connection needs,
+so a fixed size above what it would have reached costs more, and Linux's doubling makes that easy
+to do. On one Linux 7.3 machine (20 CPUs, `tcp_rmem` maximum 32 MiB, `rmem_max`/`wmem_max`
+16 MiB), the memory scenario's slow readers (200 readers, 16 MB each at 8 KB/s, 40 s) had the
+proxy's TCP sockets peak at these sizes, as summed by `ss -tm` every 500 ms over two runs each
+([`socket_buffer_sample.py`](https://github.com/mahmoudimus/MicroProxy/blob/main/loadtest/competitors/socket_buffer_sample.py)):
+
+| Upstream receive and client send buffer | Peak socket memory | Per reader | Against unset |
+|---|---|---|---|
+| unset (autotuning) | 81.0 MiB | 415 KiB | |
+| 65536 (the kernel keeps 128 KiB) | 43.1 MiB | 221 KiB | -46.8% |
+| 262144 (the kernel keeps 512 KiB) | 131.2 MiB | 672 KiB | +62.0% |
+
+The autotuned baseline there is far below the 2.6 to 2.9 MB a reader held on the campaign's
+machine, so the sizes that help depend on the kernel and the link. These were not cgroup
+measurements and did not check throughput; before relying on a size, run the memory scenario
+with `--attack-cgroup-sockets include` and the rate sweep on the deployment's own kernel.
+
 ### Slowloris past a request head timeout
 
 A client that sends a request head a header line at a time, every few seconds, never trips an
