@@ -7,6 +7,7 @@ package io.github.mahmoudimus.quic.token;
 
 import io.github.mahmoudimus.quic.ConnectionId;
 import io.github.mahmoudimus.quic.QuicException;
+import io.github.mahmoudimus.quic.QuicVersion;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.time.Duration;
@@ -19,11 +20,14 @@ import java.util.random.RandomGenerator;
  * Issues and checks a server's address validation tokens (RFC 9000 section 8.1): Retry tokens,
  * bound to the client's address and port and valid for {@code retryTokenLifetime}, and NEW_TOKEN
  * tokens, bound to its IP address, valid for {@code validationTokenLifetime} and logged against
- * reuse.
+ * reuse. Both name the QUIC version they were issued in, and count only in a client Initial of
+ * that version (RFC 9369 section 5).
  *
  * <p>A token the server cannot open is ignored, since it may come from another server or version
- * (RFC 9000 section 8.1.3); but an authentic Retry token that does not match the client's address
- * or has expired fails the connection with {@code INVALID_TOKEN}.
+ * (RFC 9000 section 8.1.3), and an authentic NEW_TOKEN token of another QUIC version leaves the
+ * address unvalidated (RFC 9369 section 5); but an authentic Retry token that does not match the
+ * client's address or QUIC version, or has expired, fails the connection with {@code INVALID_TOKEN},
+ * since the client accepts no second Retry (RFC 9000 section 8.1.2).
  *
  * <p>Wall-clock time comes from an injectable {@link InstantSource}, so tests can control expiry.
  *
@@ -69,10 +73,12 @@ public final class TokenValidator {
      *
      * @param client the client's address and port
      * @param originalDestinationId the Destination Connection ID of the client's Initial
+     * @param version the QUIC version of the client's Initial and of the Retry packet
      * @return the sealed token
      */
-    public byte[] retryToken(InetSocketAddress client, ConnectionId originalDestinationId) {
-        return Token.create(new TokenPayload.Retry(client, originalDestinationId, clock.instant()), random).encode(key);
+    public byte[] retryToken(InetSocketAddress client, ConnectionId originalDestinationId, QuicVersion version) {
+        return Token.create(new TokenPayload.Retry(client, originalDestinationId, version, clock.instant()), random)
+                .encode(key);
     }
 
     /**
@@ -80,10 +86,12 @@ public final class TokenValidator {
      * that receives both cannot reuse one token twice.
      *
      * @param client the client's IP address
+     * @param version the QUIC version of the connection that sends it: after compatible version
+     *     negotiation, the negotiated version (RFC 9369 section 5)
      * @return the sealed token
      */
-    public byte[] validationToken(InetAddress client) {
-        return Token.create(new TokenPayload.Validation(client, clock.instant()), random).encode(key);
+    public byte[] validationToken(InetAddress client, QuicVersion version) {
+        return Token.create(new TokenPayload.Validation(client, version, clock.instant()), random).encode(key);
     }
 
     /**
@@ -92,13 +100,15 @@ public final class TokenValidator {
      * @param token the token, empty if none
      * @param destinationId the Initial's Destination Connection ID
      * @param remote the client's address and port
+     * @param version the QUIC version of the Initial; a token issued in another counts as none
+     *     (RFC 9369 section 5)
      * @return whether the address is validated, and the connection IDs to authenticate in the
      *     transport parameters
      * @throws QuicException {@code INVALID_TOKEN} for an authentic Retry token from another address
-     *     or past its lifetime
+     *     or QUIC version, or past its lifetime
      */
-    public IncomingToken validate(byte[] token, ConnectionId destinationId, InetSocketAddress remote)
-            throws QuicException {
+    public IncomingToken validate(byte[] token, ConnectionId destinationId, InetSocketAddress remote,
+            QuicVersion version) throws QuicException {
         IncomingToken unvalidated = IncomingToken.unvalidated(destinationId);
         if (token.length == 0) {
             return unvalidated;
@@ -113,6 +123,9 @@ public final class TokenValidator {
                 if (!r.address().equals(remote)) {
                     throw new QuicException(QuicException.INVALID_TOKEN, "Retry token for another address");
                 }
+                if (r.version() != version) {
+                    throw new QuicException(QuicException.INVALID_TOKEN, "Retry token of another QUIC version");
+                }
                 if (r.issued().plus(retryTokenLifetime).isBefore(now)) {
                     throw new QuicException(QuicException.INVALID_TOKEN, "expired Retry token");
                 }
@@ -121,6 +134,9 @@ public final class TokenValidator {
             case TokenPayload.Validation v -> {
                 if (!v.ip().equals(remote.getAddress())) {
                     return unvalidated;
+                }
+                if (v.version() != version) {
+                    return unvalidated; // RFC 9369 section 5: another version's token
                 }
                 if (v.issued().plus(validationTokenLifetime).isBefore(now)) {
                     return unvalidated;

@@ -1,0 +1,2353 @@
+{
+  "schema": 1,
+  "date": "2026-12-11",
+  "scope": "Local upstream-runner execution of the v2 case only (RFC 9368 compatible version negotiation from QUIC v1 to v2, RFC 9369), both MicroProxy roles against pinned ngtcp2, picoquic, aioquic and quic-go, Linux amd64 containers on a shared Linux host. Not a public-service result, not F7 release evidence and not a security proof.",
+  "case_scope": [
+    "v2"
+  ],
+  "source_commit": "90563f0b6c15cd8d9be4494444f1e3c6edee0180",
+  "image": "mahmoudimus/microproxy-quic-interop:90563f0b6c15",
+  "image_reference": "mahmoudimus/microproxy-quic-interop@sha256:205c9f92ddacffe37a2aaaee64a4073e6cb5cb0b06e4b7998afa87c81ddab0a8",
+  "image_id": "sha256:205c9f92ddacffe37a2aaaee64a4073e6cb5cb0b06e4b7998afa87c81ddab0a8",
+  "image_digest": "sha256:205c9f92ddacffe37a2aaaee64a4073e6cb5cb0b06e4b7998afa87c81ddab0a8",
+  "image_digest_kind": "Local containerd OCI image index digest of an unpublished build (docker build of quic-interop/Dockerfile at source_commit with SOURCE_REVISION=source_commit), the same value as image_id on this containerd-snapshotter host. Not pushed; a registry push may produce a different index digest.",
+  "jar_sha256": "80294c2bc1dded91242ae1a0c0274315d22d581b610d8bdeca7825c3c90f67a1",
+  "runner_commit": "a1004d4b60a6894ea33736a555f294c663e54b22",
+  "runner_local_changes": "implementations_quic.json gains a 'microproxy' entry (role both) naming the image by digest, and docker-compose.yml names the simulator by digest instead of its tag; no other change.",
+  "runner_invocation": "python run.py -d -s <server> -c <client> -t v2 -r microproxy=<image_reference>,<peer>=<pin> -n <server>,<client> -f 1 -l <dir> -j <file>, one server and one client per invocation, each holding flock on the shared runner lock. -n has no effect with one server and one client (default): every result is the runner's own label.",
+  "harness": {
+    "baseline": "Runner process as uid 1000 inside the local runner image sha256:0bab415abfca509f94a781162db68dc9e9b5ca6aca7ff7de7abe2c8725825d8b (tshark and editcap 4.6.4), the harness of the 2026-12-11 baseline and connectionmigration results.",
+    "image_binding": "Every image reaches the runner as a digest reference: MicroProxy as image_reference, the peers as peer_images, the simulator through the runner's docker-compose.yml. After each attempt, still holding the runner lock, the harness inspects the sim, server and client containers the runner created; each attempt's 'containers' records the reference each was created from, its image ID and its creation time, which falls inside the attempt's attempt_window_epoch (harness clock before and after run.py).",
+    "host_load": "The host was shared with other agents' Maven and Dafny work; 1-minute load averages at each attempt's start and end are in loadavg_start/loadavg_end."
+  },
+  "peer_images": {
+    "aioquic": "aiortc/aioquic-qns@sha256:38040fdcc628e0a13b8cd1b1cd4a9aeba4018cbc99c41e3ff85dff1b7956abba",
+    "ngtcp2": "ghcr.io/ngtcp2/ngtcp2-interop@sha256:187fcbddae6c199b387fded62f4b4fb040142376a89b510ad690247017837a9e",
+    "picoquic": "privateoctopus/picoquic@sha256:4d1da8e8557cbe526fda8ea7741ff9278aafb7f7c37d3f96a3e38441cfd9ccce",
+    "quic-go": "martenseemann/quic-go-interop@sha256:d48f40277fc5187c55098a4684fe388ebfe4c8b131c2177a422e208880a0de8d",
+    "simulator": "martenseemann/quic-network-simulator@sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9"
+  },
+  "peer_v2_support": {
+    "ngtcp2": "run_endpoint.sh accepts v2: the client adds --available-versions v2,v1, the server --preferred-versions v2.",
+    "picoquic": "run_endpoint.sh accepts v2: the client adds -U 6b3343cf; the server runs unchanged.",
+    "aioquic": "run_endpoint.sh accepts v2: the client adds --negotiate-v2; the server runs unchanged.",
+    "quic-go": "The pinned image's client and server print 'unsupported test case: v2' and exit 127."
+  },
+  "runner_mapping": "The runner sends TESTCASE=v2 to both endpoints. Its check: the client's Initials include v1, the server's Initials include v2, and all Handshake packets of each side are v2.",
+  "endpoint_support": {
+    "client": "supported",
+    "server": "supported"
+  },
+  "wire_evidence": "Each measured attempt's 'wire' is read from the simulator pcaps with tshark 4.6.4 and both endpoints' key logs (pcap_versions.py in the evidence archive): client packets from trace_node_left.pcap and server packets from trace_node_right.pcap, as the runner reads them. Every succeeded attempt shows a v1 first client Initial whose ClientHello carries version_information with chosen version v1 and v2 available, a v2 first server Initial, only v2 server Initials, only v2 Handshake packets both ways, and v2 as the chosen version in the server's EncryptedExtensions; both pcaps agree.",
+  "passed_test_role_pairs": 6,
+  "baseline_result_counts": {
+    "succeeded": 6,
+    "unsupported": 2
+  },
+  "repetition_policy": "Every pair the peers support ran 3 times in the baseline harness (runs plus repetition_runs). quic-go's unsupported pairs ran once: the peer exits 127 before any packet.",
+  "runs": [
+    {
+      "name": "srv-ngtcp2",
+      "condition": "baseline",
+      "attempt_dir": "p1",
+      "microproxy_role": "server",
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "loadavg_start": [
+        45.07,
+        44.15,
+        45.03
+      ],
+      "loadavg_end": [
+        44.75,
+        44.13,
+        45.01
+      ],
+      "attempt_window_epoch": [
+        1797005137.758754,
+        1797005151.651495
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "image_id": "sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "created_epoch": 1797005142.86142
+        },
+        "server": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:205c9f92ddacffe37a2aaaee64a4073e6cb5cb0b06e4b7998afa87c81ddab0a8",
+          "image_id": "sha256:205c9f92ddacffe37a2aaaee64a4073e6cb5cb0b06e4b7998afa87c81ddab0a8",
+          "created_epoch": 1797005143.18197
+        },
+        "client": {
+          "reference": "ghcr.io/ngtcp2/ngtcp2-interop@sha256:187fcbddae6c199b387fded62f4b4fb040142376a89b510ad690247017837a9e",
+          "image_id": "sha256:187fcbddae6c199b387fded62f4b4fb040142376a89b510ad690247017837a9e",
+          "created_epoch": 1797005143.161193
+        }
+      },
+      "servers": [
+        "microproxy"
+      ],
+      "clients": [
+        "ngtcp2"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1797005138.088231,
+      "end_time": 1797005151.618692,
+      "results": [
+        {
+          "abbr": "V2",
+          "name": "v2",
+          "result": "succeeded",
+          "seconds": 9.3,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        }
+      ],
+      "runner_check_line": "Test: v2 took 9.255864s, status: TestResult.SUCCEEDED",
+      "raw_result_sha256": "b19693d88d35b0b274db6728db67e2a278b09d694c64f78e3ac010f729a1e043",
+      "wire": {
+        "pcap_sha256": {
+          "trace_node_left.pcap": "cdfe51bdb40dad0cf9f8ee643d707579d2374049db6491a27f4619972b5314ff",
+          "trace_node_right.pcap": "db658290471c6f5aaf3ad56b8c2043534a730df9c8bcc909199dbe64b5e615fa"
+        },
+        "client_first_long_header": [
+          "initial",
+          "0x1"
+        ],
+        "client_initial_versions": [
+          "0x1",
+          "0x6b3343cf"
+        ],
+        "client_handshake_versions": [
+          "0x6b3343cf"
+        ],
+        "client_handshake_packets": 1,
+        "client_hello_version_information": [
+          {
+            "chosen": "0x1",
+            "available": [
+              "0x6b3343cf",
+              "0x1"
+            ]
+          }
+        ],
+        "server_first_long_header": [
+          "initial",
+          "0x6b3343cf"
+        ],
+        "server_initial_versions": [
+          "0x6b3343cf"
+        ],
+        "server_handshake_versions": [
+          "0x6b3343cf"
+        ],
+        "server_handshake_packets": 1,
+        "encrypted_extensions_version_information": [
+          {
+            "chosen": "0x6b3343cf",
+            "available": [
+              "0x6b3343cf",
+              "0x1"
+            ]
+          }
+        ],
+        "both_pcaps_agree": true
+      }
+    },
+    {
+      "name": "cli-ngtcp2",
+      "condition": "baseline",
+      "attempt_dir": "p1",
+      "microproxy_role": "client",
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "loadavg_start": [
+        44.75,
+        44.13,
+        45.01
+      ],
+      "loadavg_end": [
+        44.01,
+        44.0,
+        44.94
+      ],
+      "attempt_window_epoch": [
+        1797005152.619256,
+        1797005176.437814
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "image_id": "sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "created_epoch": 1797005157.186167
+        },
+        "server": {
+          "reference": "ghcr.io/ngtcp2/ngtcp2-interop@sha256:187fcbddae6c199b387fded62f4b4fb040142376a89b510ad690247017837a9e",
+          "image_id": "sha256:187fcbddae6c199b387fded62f4b4fb040142376a89b510ad690247017837a9e",
+          "created_epoch": 1797005157.455446
+        },
+        "client": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:205c9f92ddacffe37a2aaaee64a4073e6cb5cb0b06e4b7998afa87c81ddab0a8",
+          "image_id": "sha256:205c9f92ddacffe37a2aaaee64a4073e6cb5cb0b06e4b7998afa87c81ddab0a8",
+          "created_epoch": 1797005157.472993
+        }
+      },
+      "servers": [
+        "ngtcp2"
+      ],
+      "clients": [
+        "microproxy"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1797005152.835354,
+      "end_time": 1797005176.403182,
+      "results": [
+        {
+          "abbr": "V2",
+          "name": "v2",
+          "result": "succeeded",
+          "seconds": 19.7,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        }
+      ],
+      "runner_check_line": "Test: v2 took 19.680957s, status: TestResult.SUCCEEDED",
+      "raw_result_sha256": "32a3f787d3d5683a3423e8f87a2eda9d96c03369fe537dc7f035b2bcbaa4f7f5",
+      "wire": {
+        "pcap_sha256": {
+          "trace_node_left.pcap": "3a977bdf7ca5ba0796a89e415c38bd3145bc583c1e6a53523953c1a03786037f",
+          "trace_node_right.pcap": "dd58a61d257fdc6145456932314c3487b5aef87f4a09909697e85e79e1d910e0"
+        },
+        "client_first_long_header": [
+          "initial",
+          "0x1"
+        ],
+        "client_initial_versions": [
+          "0x1",
+          "0x6b3343cf"
+        ],
+        "client_handshake_versions": [
+          "0x6b3343cf"
+        ],
+        "client_handshake_packets": 1,
+        "client_hello_version_information": [
+          {
+            "chosen": "0x1",
+            "available": [
+              "0x6b3343cf",
+              "0x1"
+            ]
+          }
+        ],
+        "server_first_long_header": [
+          "initial",
+          "0x6b3343cf"
+        ],
+        "server_initial_versions": [
+          "0x6b3343cf"
+        ],
+        "server_handshake_versions": [
+          "0x6b3343cf"
+        ],
+        "server_handshake_packets": 2,
+        "encrypted_extensions_version_information": [
+          {
+            "chosen": "0x6b3343cf",
+            "available": [
+              "0x6b3343cf"
+            ]
+          }
+        ],
+        "both_pcaps_agree": true
+      }
+    },
+    {
+      "name": "srv-picoquic",
+      "condition": "baseline",
+      "attempt_dir": "p1",
+      "microproxy_role": "server",
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "loadavg_start": [
+        44.01,
+        44.0,
+        44.94
+      ],
+      "loadavg_end": [
+        45.14,
+        44.28,
+        45.01
+      ],
+      "attempt_window_epoch": [
+        1797005178.499204,
+        1797005196.141547
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "image_id": "sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "created_epoch": 1797005182.82224
+        },
+        "server": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:205c9f92ddacffe37a2aaaee64a4073e6cb5cb0b06e4b7998afa87c81ddab0a8",
+          "image_id": "sha256:205c9f92ddacffe37a2aaaee64a4073e6cb5cb0b06e4b7998afa87c81ddab0a8",
+          "created_epoch": 1797005183.202589
+        },
+        "client": {
+          "reference": "privateoctopus/picoquic@sha256:4d1da8e8557cbe526fda8ea7741ff9278aafb7f7c37d3f96a3e38441cfd9ccce",
+          "image_id": "sha256:4d1da8e8557cbe526fda8ea7741ff9278aafb7f7c37d3f96a3e38441cfd9ccce",
+          "created_epoch": 1797005183.157859
+        }
+      },
+      "servers": [
+        "microproxy"
+      ],
+      "clients": [
+        "picoquic"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1797005178.886976,
+      "end_time": 1797005195.969487,
+      "results": [
+        {
+          "abbr": "V2",
+          "name": "v2",
+          "result": "succeeded",
+          "seconds": 13.3,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        }
+      ],
+      "runner_check_line": "Test: v2 took 13.341223s, status: TestResult.SUCCEEDED",
+      "raw_result_sha256": "fac2d7b39caeee5561d2beace513b45928807932bc5f00820c9ac14df02be86e",
+      "wire": {
+        "pcap_sha256": {
+          "trace_node_left.pcap": "73cecfeadec2139bcba412688459d7a4a7daddc01e20b2f8d55e9946d0a1ca56",
+          "trace_node_right.pcap": "6d14c9c5bf7f6d55df6fe253868c238de3203d93c15f7ca379cf34b70064ed47"
+        },
+        "client_first_long_header": [
+          "initial",
+          "0x1"
+        ],
+        "client_initial_versions": [
+          "0x1"
+        ],
+        "client_handshake_versions": [
+          "0x6b3343cf"
+        ],
+        "client_handshake_packets": 1,
+        "client_hello_version_information": [
+          {
+            "chosen": "0x1",
+            "available": [
+              "0x6b3343cf",
+              "0x1"
+            ]
+          }
+        ],
+        "server_first_long_header": [
+          "initial",
+          "0x6b3343cf"
+        ],
+        "server_initial_versions": [
+          "0x6b3343cf"
+        ],
+        "server_handshake_versions": [
+          "0x6b3343cf"
+        ],
+        "server_handshake_packets": 1,
+        "encrypted_extensions_version_information": [
+          {
+            "chosen": "0x6b3343cf",
+            "available": [
+              "0x6b3343cf",
+              "0x1"
+            ]
+          }
+        ],
+        "both_pcaps_agree": true
+      }
+    },
+    {
+      "name": "cli-picoquic",
+      "condition": "baseline",
+      "attempt_dir": "p1",
+      "microproxy_role": "client",
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "loadavg_start": [
+        45.14,
+        44.28,
+        45.01
+      ],
+      "loadavg_end": [
+        44.96,
+        44.31,
+        45.0
+      ],
+      "attempt_window_epoch": [
+        1797005197.730491,
+        1797005224.830442
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "image_id": "sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "created_epoch": 1797005206.91457
+        },
+        "server": {
+          "reference": "privateoctopus/picoquic@sha256:4d1da8e8557cbe526fda8ea7741ff9278aafb7f7c37d3f96a3e38441cfd9ccce",
+          "image_id": "sha256:4d1da8e8557cbe526fda8ea7741ff9278aafb7f7c37d3f96a3e38441cfd9ccce",
+          "created_epoch": 1797005207.279609
+        },
+        "client": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:205c9f92ddacffe37a2aaaee64a4073e6cb5cb0b06e4b7998afa87c81ddab0a8",
+          "image_id": "sha256:205c9f92ddacffe37a2aaaee64a4073e6cb5cb0b06e4b7998afa87c81ddab0a8",
+          "created_epoch": 1797005207.353196
+        }
+      },
+      "servers": [
+        "picoquic"
+      ],
+      "clients": [
+        "microproxy"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1797005197.988745,
+      "end_time": 1797005224.770831,
+      "results": [
+        {
+          "abbr": "V2",
+          "name": "v2",
+          "result": "succeeded",
+          "seconds": 18.6,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        }
+      ],
+      "runner_check_line": "Test: v2 took 18.565218s, status: TestResult.SUCCEEDED",
+      "raw_result_sha256": "cd5f8bf34006d7624c3eef18b14019b9f00a0f7dff20d0ac9435042cc1dcd538",
+      "wire": {
+        "pcap_sha256": {
+          "trace_node_left.pcap": "dc5a13ab6f76f2c4743585063f999209c48e65b37d4a5b0fd9308150ccfd4c0b",
+          "trace_node_right.pcap": "1165b220d66a59729176c4b5c131a37414ca1eeb42e4132f808256b56df72f47"
+        },
+        "client_first_long_header": [
+          "initial",
+          "0x1"
+        ],
+        "client_initial_versions": [
+          "0x1",
+          "0x6b3343cf"
+        ],
+        "client_handshake_versions": [
+          "0x6b3343cf"
+        ],
+        "client_handshake_packets": 1,
+        "client_hello_version_information": [
+          {
+            "chosen": "0x1",
+            "available": [
+              "0x6b3343cf",
+              "0x1"
+            ]
+          }
+        ],
+        "server_first_long_header": [
+          "initial",
+          "0x6b3343cf"
+        ],
+        "server_initial_versions": [
+          "0x6b3343cf"
+        ],
+        "server_handshake_versions": [
+          "0x6b3343cf"
+        ],
+        "server_handshake_packets": 2,
+        "encrypted_extensions_version_information": [
+          {
+            "chosen": "0x6b3343cf",
+            "available": [
+              "0x1",
+              "0x6b3343cf",
+              "0x709a50c4",
+              "0xff000022",
+              "0xff000021",
+              "0xff000020",
+              "0xff00001f",
+              "0xff00001d",
+              "0xff00001e",
+              "0xff00001c",
+              "0xff00001b",
+              "0x50435131",
+              "0x50435130"
+            ]
+          }
+        ],
+        "both_pcaps_agree": true
+      }
+    },
+    {
+      "name": "srv-aioquic",
+      "condition": "baseline",
+      "attempt_dir": "p1",
+      "microproxy_role": "server",
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "loadavg_start": [
+        44.96,
+        44.31,
+        45.0
+      ],
+      "loadavg_end": [
+        44.81,
+        44.31,
+        44.99
+      ],
+      "attempt_window_epoch": [
+        1797005225.61825,
+        1797005239.626364
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "image_id": "sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "created_epoch": 1797005230.251422
+        },
+        "server": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:205c9f92ddacffe37a2aaaee64a4073e6cb5cb0b06e4b7998afa87c81ddab0a8",
+          "image_id": "sha256:205c9f92ddacffe37a2aaaee64a4073e6cb5cb0b06e4b7998afa87c81ddab0a8",
+          "created_epoch": 1797005230.501715
+        },
+        "client": {
+          "reference": "aiortc/aioquic-qns@sha256:38040fdcc628e0a13b8cd1b1cd4a9aeba4018cbc99c41e3ff85dff1b7956abba",
+          "image_id": "sha256:38040fdcc628e0a13b8cd1b1cd4a9aeba4018cbc99c41e3ff85dff1b7956abba",
+          "created_epoch": 1797005230.488459
+        }
+      },
+      "servers": [
+        "microproxy"
+      ],
+      "clients": [
+        "aioquic"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1797005225.922792,
+      "end_time": 1797005239.591232,
+      "results": [
+        {
+          "abbr": "V2",
+          "name": "v2",
+          "result": "succeeded",
+          "seconds": 9.7,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        }
+      ],
+      "runner_check_line": "Test: v2 took 9.730784s, status: TestResult.SUCCEEDED",
+      "raw_result_sha256": "e26588b1572c67b1f4bbea1cd3aaf84be86550141b486cb3c16309977968001a",
+      "wire": {
+        "pcap_sha256": {
+          "trace_node_left.pcap": "2314ed0d5b5b92babea764c412b30e8dfaf60186bdec83389e508575724a836d",
+          "trace_node_right.pcap": "8cd6a3fdd85efc9ce5909206e2c76a99424bb20f47fe17a0412e21e80d6a12bc"
+        },
+        "client_first_long_header": [
+          "initial",
+          "0x1"
+        ],
+        "client_initial_versions": [
+          "0x1",
+          "0x6b3343cf"
+        ],
+        "client_handshake_versions": [
+          "0x6b3343cf"
+        ],
+        "client_handshake_packets": 1,
+        "client_hello_version_information": [
+          {
+            "chosen": "0x1",
+            "available": [
+              "0x6b3343cf",
+              "0x1"
+            ]
+          }
+        ],
+        "server_first_long_header": [
+          "initial",
+          "0x6b3343cf"
+        ],
+        "server_initial_versions": [
+          "0x6b3343cf"
+        ],
+        "server_handshake_versions": [
+          "0x6b3343cf"
+        ],
+        "server_handshake_packets": 1,
+        "encrypted_extensions_version_information": [
+          {
+            "chosen": "0x6b3343cf",
+            "available": [
+              "0x6b3343cf",
+              "0x1"
+            ]
+          }
+        ],
+        "both_pcaps_agree": true
+      }
+    },
+    {
+      "name": "cli-aioquic",
+      "condition": "baseline",
+      "attempt_dir": "p1",
+      "microproxy_role": "client",
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "loadavg_start": [
+        44.81,
+        44.31,
+        44.99
+      ],
+      "loadavg_end": [
+        44.03,
+        44.16,
+        44.92
+      ],
+      "attempt_window_epoch": [
+        1797005240.329322,
+        1797005262.022491
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "image_id": "sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "created_epoch": 1797005244.47383
+        },
+        "server": {
+          "reference": "aiortc/aioquic-qns@sha256:38040fdcc628e0a13b8cd1b1cd4a9aeba4018cbc99c41e3ff85dff1b7956abba",
+          "image_id": "sha256:38040fdcc628e0a13b8cd1b1cd4a9aeba4018cbc99c41e3ff85dff1b7956abba",
+          "created_epoch": 1797005244.775064
+        },
+        "client": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:205c9f92ddacffe37a2aaaee64a4073e6cb5cb0b06e4b7998afa87c81ddab0a8",
+          "image_id": "sha256:205c9f92ddacffe37a2aaaee64a4073e6cb5cb0b06e4b7998afa87c81ddab0a8",
+          "created_epoch": 1797005244.788402
+        }
+      },
+      "servers": [
+        "aioquic"
+      ],
+      "clients": [
+        "microproxy"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1797005240.529422,
+      "end_time": 1797005261.988465,
+      "results": [
+        {
+          "abbr": "V2",
+          "name": "v2",
+          "result": "succeeded",
+          "seconds": 18.0,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        }
+      ],
+      "runner_check_line": "Test: v2 took 17.958179s, status: TestResult.SUCCEEDED",
+      "raw_result_sha256": "5121d373a1b8b244bc575006ce1591244e5a17035d5c5617c8fc3e5b752c4b83",
+      "wire": {
+        "pcap_sha256": {
+          "trace_node_left.pcap": "d03b6fede5971699491c274bfbf7367edf86d7c1cb1fcf6f69bec208a413f287",
+          "trace_node_right.pcap": "fbad67fb8125ca6d341f4a08d51b6f1aff9c3367b43245e1379cfd7f0a52abfd"
+        },
+        "client_first_long_header": [
+          "initial",
+          "0x1"
+        ],
+        "client_initial_versions": [
+          "0x1",
+          "0x6b3343cf"
+        ],
+        "client_handshake_versions": [
+          "0x6b3343cf"
+        ],
+        "client_handshake_packets": 1,
+        "client_hello_version_information": [
+          {
+            "chosen": "0x1",
+            "available": [
+              "0x6b3343cf",
+              "0x1"
+            ]
+          }
+        ],
+        "server_first_long_header": [
+          "initial",
+          "0x6b3343cf"
+        ],
+        "server_initial_versions": [
+          "0x6b3343cf"
+        ],
+        "server_handshake_versions": [
+          "0x6b3343cf"
+        ],
+        "server_handshake_packets": 2,
+        "encrypted_extensions_version_information": [
+          {
+            "chosen": "0x6b3343cf",
+            "available": [
+              "0x1",
+              "0x6b3343cf"
+            ]
+          }
+        ],
+        "both_pcaps_agree": true
+      }
+    },
+    {
+      "name": "srv-quic-go",
+      "condition": "baseline",
+      "attempt_dir": "p1",
+      "microproxy_role": "server",
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "loadavg_start": [
+        44.03,
+        44.16,
+        44.92
+      ],
+      "loadavg_end": [
+        43.65,
+        44.07,
+        44.88
+      ],
+      "attempt_window_epoch": [
+        1797005262.646331,
+        1797005277.242402
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "image_id": "sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "created_epoch": 1797005266.899916
+        },
+        "server": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:205c9f92ddacffe37a2aaaee64a4073e6cb5cb0b06e4b7998afa87c81ddab0a8",
+          "image_id": "sha256:205c9f92ddacffe37a2aaaee64a4073e6cb5cb0b06e4b7998afa87c81ddab0a8",
+          "created_epoch": 1797005267.233994
+        },
+        "client": {
+          "reference": "martenseemann/quic-go-interop@sha256:d48f40277fc5187c55098a4684fe388ebfe4c8b131c2177a422e208880a0de8d",
+          "image_id": "sha256:d48f40277fc5187c55098a4684fe388ebfe4c8b131c2177a422e208880a0de8d",
+          "created_epoch": 1797005267.236184
+        }
+      },
+      "servers": [
+        "microproxy"
+      ],
+      "clients": [
+        "quic-go"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1797005262.794595,
+      "end_time": 1797005277.188232,
+      "results": [
+        {
+          "abbr": "V2",
+          "name": "v2",
+          "result": "unsupported",
+          "seconds": 10.7,
+          "container_exits": {
+            "client": 127,
+            "server": 143,
+            "sim": 143
+          },
+          "cause": "Peer: the pinned quic-go image's endpoint prints 'unsupported test case: v2' and exits 127 in this role."
+        }
+      ],
+      "runner_check_line": "Test: v2 took 10.652356s, status: TestResult.UNSUPPORTED",
+      "raw_result_sha256": "c4d35e9c495140deaa50e398341edd7232f1b4162fd542e6e96658ec3346a226"
+    },
+    {
+      "name": "cli-quic-go",
+      "condition": "baseline",
+      "attempt_dir": "p1",
+      "microproxy_role": "client",
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "loadavg_start": [
+        43.68,
+        44.07,
+        44.88
+      ],
+      "loadavg_end": [
+        43.57,
+        44.03,
+        44.85
+      ],
+      "attempt_window_epoch": [
+        1797005279.142781,
+        1797005302.803805
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "image_id": "sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "created_epoch": 1797005288.762684
+        },
+        "server": {
+          "reference": "martenseemann/quic-go-interop@sha256:d48f40277fc5187c55098a4684fe388ebfe4c8b131c2177a422e208880a0de8d",
+          "image_id": "sha256:d48f40277fc5187c55098a4684fe388ebfe4c8b131c2177a422e208880a0de8d",
+          "created_epoch": 1797005289.230139
+        },
+        "client": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:205c9f92ddacffe37a2aaaee64a4073e6cb5cb0b06e4b7998afa87c81ddab0a8",
+          "image_id": "sha256:205c9f92ddacffe37a2aaaee64a4073e6cb5cb0b06e4b7998afa87c81ddab0a8",
+          "created_epoch": 1797005289.210885
+        }
+      },
+      "servers": [
+        "quic-go"
+      ],
+      "clients": [
+        "microproxy"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1797005279.768306,
+      "end_time": 1797005302.756292,
+      "results": [
+        {
+          "abbr": "V2",
+          "name": "v2",
+          "result": "unsupported",
+          "seconds": 14.7,
+          "container_exits": {
+            "server": 127,
+            "sim": 1,
+            "client": 137
+          },
+          "cause": "Peer: the pinned quic-go image's endpoint prints 'unsupported test case: v2' and exits 127 in this role."
+        }
+      ],
+      "runner_check_line": "Test: v2 took 14.727681s, status: TestResult.UNSUPPORTED",
+      "raw_result_sha256": "ef0edb1620646aee783be0b482aac35f5d9725688fa33eced63083548a8d0eb5"
+    }
+  ],
+  "repetition_runs": [
+    {
+      "name": "srv-ngtcp2",
+      "condition": "baseline",
+      "attempt_dir": "p2",
+      "microproxy_role": "server",
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "loadavg_start": [
+        43.57,
+        44.03,
+        44.85
+      ],
+      "loadavg_end": [
+        43.52,
+        44.0,
+        44.82
+      ],
+      "attempt_window_epoch": [
+        1797005303.579281,
+        1797005317.159422
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "image_id": "sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "created_epoch": 1797005308.815618
+        },
+        "server": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:205c9f92ddacffe37a2aaaee64a4073e6cb5cb0b06e4b7998afa87c81ddab0a8",
+          "image_id": "sha256:205c9f92ddacffe37a2aaaee64a4073e6cb5cb0b06e4b7998afa87c81ddab0a8",
+          "created_epoch": 1797005309.11166
+        },
+        "client": {
+          "reference": "ghcr.io/ngtcp2/ngtcp2-interop@sha256:187fcbddae6c199b387fded62f4b4fb040142376a89b510ad690247017837a9e",
+          "image_id": "sha256:187fcbddae6c199b387fded62f4b4fb040142376a89b510ad690247017837a9e",
+          "created_epoch": 1797005309.071617
+        }
+      },
+      "servers": [
+        "microproxy"
+      ],
+      "clients": [
+        "ngtcp2"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1797005303.800218,
+      "end_time": 1797005317.11411,
+      "results": [
+        {
+          "abbr": "V2",
+          "name": "v2",
+          "result": "succeeded",
+          "seconds": 9.0,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        }
+      ],
+      "runner_check_line": "Test: v2 took 8.957275s, status: TestResult.SUCCEEDED",
+      "raw_result_sha256": "ae1d9d7c58e38b8aeb65809f06655063a49daea0fded869fb7b25f153272ce86",
+      "wire": {
+        "pcap_sha256": {
+          "trace_node_left.pcap": "6b58acebf06be004b8479b9ff608d5eaf8be1cca9da7a24485aae8db40254b15",
+          "trace_node_right.pcap": "962f31877c0f55bff279dde2e3b91472457e00f2047bdd6fdb14928aa28a39f0"
+        },
+        "client_first_long_header": [
+          "initial",
+          "0x1"
+        ],
+        "client_initial_versions": [
+          "0x1",
+          "0x6b3343cf"
+        ],
+        "client_handshake_versions": [
+          "0x6b3343cf"
+        ],
+        "client_handshake_packets": 1,
+        "client_hello_version_information": [
+          {
+            "chosen": "0x1",
+            "available": [
+              "0x6b3343cf",
+              "0x1"
+            ]
+          }
+        ],
+        "server_first_long_header": [
+          "initial",
+          "0x6b3343cf"
+        ],
+        "server_initial_versions": [
+          "0x6b3343cf"
+        ],
+        "server_handshake_versions": [
+          "0x6b3343cf"
+        ],
+        "server_handshake_packets": 1,
+        "encrypted_extensions_version_information": [
+          {
+            "chosen": "0x6b3343cf",
+            "available": [
+              "0x6b3343cf",
+              "0x1"
+            ]
+          }
+        ],
+        "both_pcaps_agree": true
+      }
+    },
+    {
+      "name": "cli-ngtcp2",
+      "condition": "baseline",
+      "attempt_dir": "p2",
+      "microproxy_role": "client",
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "loadavg_start": [
+        43.52,
+        44.0,
+        44.82
+      ],
+      "loadavg_end": [
+        43.8,
+        44.0,
+        44.8
+      ],
+      "attempt_window_epoch": [
+        1797005317.912514,
+        1797005345.576612
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "image_id": "sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "created_epoch": 1797005323.354174
+        },
+        "server": {
+          "reference": "ghcr.io/ngtcp2/ngtcp2-interop@sha256:187fcbddae6c199b387fded62f4b4fb040142376a89b510ad690247017837a9e",
+          "image_id": "sha256:187fcbddae6c199b387fded62f4b4fb040142376a89b510ad690247017837a9e",
+          "created_epoch": 1797005323.580025
+        },
+        "client": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:205c9f92ddacffe37a2aaaee64a4073e6cb5cb0b06e4b7998afa87c81ddab0a8",
+          "image_id": "sha256:205c9f92ddacffe37a2aaaee64a4073e6cb5cb0b06e4b7998afa87c81ddab0a8",
+          "created_epoch": 1797005323.595285
+        }
+      },
+      "servers": [
+        "ngtcp2"
+      ],
+      "clients": [
+        "microproxy"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1797005318.444042,
+      "end_time": 1797005345.451992,
+      "results": [
+        {
+          "abbr": "V2",
+          "name": "v2",
+          "result": "succeeded",
+          "seconds": 22.5,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        }
+      ],
+      "runner_check_line": "Test: v2 took 22.465523s, status: TestResult.SUCCEEDED",
+      "raw_result_sha256": "c3300739c015477f458d5ba5809a7c4bf0ad28945dd28b837fa376c785f37c5f",
+      "wire": {
+        "pcap_sha256": {
+          "trace_node_left.pcap": "20aa888144d8c02587d5a91a1430fa1016bdc11abe4b11067a530b4b14c68661",
+          "trace_node_right.pcap": "98e4155d798896d22b358d2eec294c2cf1f52ad1b4d28cbba8c3eaecf8f33cf9"
+        },
+        "client_first_long_header": [
+          "initial",
+          "0x1"
+        ],
+        "client_initial_versions": [
+          "0x1",
+          "0x6b3343cf"
+        ],
+        "client_handshake_versions": [
+          "0x6b3343cf"
+        ],
+        "client_handshake_packets": 2,
+        "client_hello_version_information": [
+          {
+            "chosen": "0x1",
+            "available": [
+              "0x6b3343cf",
+              "0x1"
+            ]
+          }
+        ],
+        "server_first_long_header": [
+          "initial",
+          "0x6b3343cf"
+        ],
+        "server_initial_versions": [
+          "0x6b3343cf"
+        ],
+        "server_handshake_versions": [
+          "0x6b3343cf"
+        ],
+        "server_handshake_packets": 2,
+        "encrypted_extensions_version_information": [
+          {
+            "chosen": "0x6b3343cf",
+            "available": [
+              "0x6b3343cf"
+            ]
+          }
+        ],
+        "both_pcaps_agree": true
+      }
+    },
+    {
+      "name": "srv-picoquic",
+      "condition": "baseline",
+      "attempt_dir": "p2",
+      "microproxy_role": "server",
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "loadavg_start": [
+        43.8,
+        44.0,
+        44.8
+      ],
+      "loadavg_end": [
+        49.41,
+        45.2,
+        45.17
+      ],
+      "attempt_window_epoch": [
+        1797005347.129352,
+        1797005364.212908
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "image_id": "sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "created_epoch": 1797005355.812432
+        },
+        "server": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:205c9f92ddacffe37a2aaaee64a4073e6cb5cb0b06e4b7998afa87c81ddab0a8",
+          "image_id": "sha256:205c9f92ddacffe37a2aaaee64a4073e6cb5cb0b06e4b7998afa87c81ddab0a8",
+          "created_epoch": 1797005356.115674
+        },
+        "client": {
+          "reference": "privateoctopus/picoquic@sha256:4d1da8e8557cbe526fda8ea7741ff9278aafb7f7c37d3f96a3e38441cfd9ccce",
+          "image_id": "sha256:4d1da8e8557cbe526fda8ea7741ff9278aafb7f7c37d3f96a3e38441cfd9ccce",
+          "created_epoch": 1797005356.067356
+        }
+      },
+      "servers": [
+        "microproxy"
+      ],
+      "clients": [
+        "picoquic"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1797005347.992364,
+      "end_time": 1797005364.092545,
+      "results": [
+        {
+          "abbr": "V2",
+          "name": "v2",
+          "result": "succeeded",
+          "seconds": 8.8,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        }
+      ],
+      "runner_check_line": "Test: v2 took 8.821399s, status: TestResult.SUCCEEDED",
+      "raw_result_sha256": "b216055d6c11d4843fcd469914e081c2a3aa1e97ae3842dc6017d5fc99295f61",
+      "wire": {
+        "pcap_sha256": {
+          "trace_node_left.pcap": "34d6672e030f618d8f25c4d4bb828b666faeddf2a719859bd228ce6426e7788f",
+          "trace_node_right.pcap": "79e969fb5e86e2ad373c5c486bb57d9d6402cbda5083bf46135235d377ed3a71"
+        },
+        "client_first_long_header": [
+          "initial",
+          "0x1"
+        ],
+        "client_initial_versions": [
+          "0x1"
+        ],
+        "client_handshake_versions": [
+          "0x6b3343cf"
+        ],
+        "client_handshake_packets": 1,
+        "client_hello_version_information": [
+          {
+            "chosen": "0x1",
+            "available": [
+              "0x6b3343cf",
+              "0x1"
+            ]
+          }
+        ],
+        "server_first_long_header": [
+          "initial",
+          "0x6b3343cf"
+        ],
+        "server_initial_versions": [
+          "0x6b3343cf"
+        ],
+        "server_handshake_versions": [
+          "0x6b3343cf"
+        ],
+        "server_handshake_packets": 1,
+        "encrypted_extensions_version_information": [
+          {
+            "chosen": "0x6b3343cf",
+            "available": [
+              "0x6b3343cf",
+              "0x1"
+            ]
+          }
+        ],
+        "both_pcaps_agree": true
+      }
+    },
+    {
+      "name": "cli-picoquic",
+      "condition": "baseline",
+      "attempt_dir": "p2",
+      "microproxy_role": "client",
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "loadavg_start": [
+        49.41,
+        45.2,
+        45.17
+      ],
+      "loadavg_end": [
+        48.31,
+        45.23,
+        45.18
+      ],
+      "attempt_window_epoch": [
+        1797005365.315246,
+        1797005387.342968
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "image_id": "sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "created_epoch": 1797005369.426684
+        },
+        "server": {
+          "reference": "privateoctopus/picoquic@sha256:4d1da8e8557cbe526fda8ea7741ff9278aafb7f7c37d3f96a3e38441cfd9ccce",
+          "image_id": "sha256:4d1da8e8557cbe526fda8ea7741ff9278aafb7f7c37d3f96a3e38441cfd9ccce",
+          "created_epoch": 1797005369.678143
+        },
+        "client": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:205c9f92ddacffe37a2aaaee64a4073e6cb5cb0b06e4b7998afa87c81ddab0a8",
+          "image_id": "sha256:205c9f92ddacffe37a2aaaee64a4073e6cb5cb0b06e4b7998afa87c81ddab0a8",
+          "created_epoch": 1797005369.715046
+        }
+      },
+      "servers": [
+        "picoquic"
+      ],
+      "clients": [
+        "microproxy"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1797005365.424807,
+      "end_time": 1797005387.286557,
+      "results": [
+        {
+          "abbr": "V2",
+          "name": "v2",
+          "result": "succeeded",
+          "seconds": 18.3,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        }
+      ],
+      "runner_check_line": "Test: v2 took 18.268144s, status: TestResult.SUCCEEDED",
+      "raw_result_sha256": "69fab50d0a36839b68cb05b2863570a7644165b8f001e7821a584fe7626996f0",
+      "wire": {
+        "pcap_sha256": {
+          "trace_node_left.pcap": "dcdc7b05e3283f71a112d749c0cab736a3cc3442bd2c62730d1fb6e3fb221859",
+          "trace_node_right.pcap": "61866c06f5a10e8942ad208ab104e84a94fc55f63eee2d4fea4d4dd020b08f40"
+        },
+        "client_first_long_header": [
+          "initial",
+          "0x1"
+        ],
+        "client_initial_versions": [
+          "0x1",
+          "0x6b3343cf"
+        ],
+        "client_handshake_versions": [
+          "0x6b3343cf"
+        ],
+        "client_handshake_packets": 1,
+        "client_hello_version_information": [
+          {
+            "chosen": "0x1",
+            "available": [
+              "0x6b3343cf",
+              "0x1"
+            ]
+          }
+        ],
+        "server_first_long_header": [
+          "initial",
+          "0x6b3343cf"
+        ],
+        "server_initial_versions": [
+          "0x6b3343cf"
+        ],
+        "server_handshake_versions": [
+          "0x6b3343cf"
+        ],
+        "server_handshake_packets": 2,
+        "encrypted_extensions_version_information": [
+          {
+            "chosen": "0x6b3343cf",
+            "available": [
+              "0x1",
+              "0x6b3343cf",
+              "0x709a50c4",
+              "0xff000022",
+              "0xff000021",
+              "0xff000020",
+              "0xff00001f",
+              "0xff00001d",
+              "0xff00001e",
+              "0xff00001c",
+              "0xff00001b",
+              "0x50435131",
+              "0x50435130"
+            ]
+          }
+        ],
+        "both_pcaps_agree": true
+      }
+    },
+    {
+      "name": "srv-aioquic",
+      "condition": "baseline",
+      "attempt_dir": "p2",
+      "microproxy_role": "server",
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "loadavg_start": [
+        48.31,
+        45.23,
+        45.18
+      ],
+      "loadavg_end": [
+        47.04,
+        45.18,
+        45.17
+      ],
+      "attempt_window_epoch": [
+        1797005388.137487,
+        1797005411.109162
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "image_id": "sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "created_epoch": 1797005393.497344
+        },
+        "server": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:205c9f92ddacffe37a2aaaee64a4073e6cb5cb0b06e4b7998afa87c81ddab0a8",
+          "image_id": "sha256:205c9f92ddacffe37a2aaaee64a4073e6cb5cb0b06e4b7998afa87c81ddab0a8",
+          "created_epoch": 1797005393.934332
+        },
+        "client": {
+          "reference": "aiortc/aioquic-qns@sha256:38040fdcc628e0a13b8cd1b1cd4a9aeba4018cbc99c41e3ff85dff1b7956abba",
+          "image_id": "sha256:38040fdcc628e0a13b8cd1b1cd4a9aeba4018cbc99c41e3ff85dff1b7956abba",
+          "created_epoch": 1797005393.901297
+        }
+      },
+      "servers": [
+        "microproxy"
+      ],
+      "clients": [
+        "aioquic"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1797005388.24515,
+      "end_time": 1797005410.97013,
+      "results": [
+        {
+          "abbr": "V2",
+          "name": "v2",
+          "result": "succeeded",
+          "seconds": 18.0,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        }
+      ],
+      "runner_check_line": "Test: v2 took 18.03445s, status: TestResult.SUCCEEDED",
+      "raw_result_sha256": "0399d3f2ded2183c1bc12d09b475085f84fbccd6e3a91cd1e90194bee630e5eb",
+      "wire": {
+        "pcap_sha256": {
+          "trace_node_left.pcap": "2c98b64b1ab6d0f1c50102b972fe44560aa1e3664faba729e94b2d962ce66790",
+          "trace_node_right.pcap": "44bc742c1e641573308833a4c72d586693d44ad21a0b17e751ec9e5c48a50f92"
+        },
+        "client_first_long_header": [
+          "initial",
+          "0x1"
+        ],
+        "client_initial_versions": [
+          "0x1",
+          "0x6b3343cf"
+        ],
+        "client_handshake_versions": [
+          "0x6b3343cf"
+        ],
+        "client_handshake_packets": 1,
+        "client_hello_version_information": [
+          {
+            "chosen": "0x1",
+            "available": [
+              "0x6b3343cf",
+              "0x1"
+            ]
+          }
+        ],
+        "server_first_long_header": [
+          "initial",
+          "0x6b3343cf"
+        ],
+        "server_initial_versions": [
+          "0x6b3343cf"
+        ],
+        "server_handshake_versions": [
+          "0x6b3343cf"
+        ],
+        "server_handshake_packets": 1,
+        "encrypted_extensions_version_information": [
+          {
+            "chosen": "0x6b3343cf",
+            "available": [
+              "0x6b3343cf",
+              "0x1"
+            ]
+          }
+        ],
+        "both_pcaps_agree": true
+      }
+    },
+    {
+      "name": "cli-aioquic",
+      "condition": "baseline",
+      "attempt_dir": "p2",
+      "microproxy_role": "client",
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "loadavg_start": [
+        47.04,
+        45.18,
+        45.17
+      ],
+      "loadavg_end": [
+        45.25,
+        44.94,
+        45.09
+      ],
+      "attempt_window_epoch": [
+        1797005412.94697,
+        1797005441.418106
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "image_id": "sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "created_epoch": 1797005421.326995
+        },
+        "server": {
+          "reference": "aiortc/aioquic-qns@sha256:38040fdcc628e0a13b8cd1b1cd4a9aeba4018cbc99c41e3ff85dff1b7956abba",
+          "image_id": "sha256:38040fdcc628e0a13b8cd1b1cd4a9aeba4018cbc99c41e3ff85dff1b7956abba",
+          "created_epoch": 1797005421.842957
+        },
+        "client": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:205c9f92ddacffe37a2aaaee64a4073e6cb5cb0b06e4b7998afa87c81ddab0a8",
+          "image_id": "sha256:205c9f92ddacffe37a2aaaee64a4073e6cb5cb0b06e4b7998afa87c81ddab0a8",
+          "created_epoch": 1797005421.88194
+        }
+      },
+      "servers": [
+        "aioquic"
+      ],
+      "clients": [
+        "microproxy"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1797005413.263293,
+      "end_time": 1797005441.372305,
+      "results": [
+        {
+          "abbr": "V2",
+          "name": "v2",
+          "result": "succeeded",
+          "seconds": 20.6,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        }
+      ],
+      "runner_check_line": "Test: v2 took 20.596318s, status: TestResult.SUCCEEDED",
+      "raw_result_sha256": "8322778982d526ed838d2bd442a1bf2290f7448c6f128af53dfea6d4e360f990",
+      "wire": {
+        "pcap_sha256": {
+          "trace_node_left.pcap": "46192f2b2d8a559a44518618e9b1666d0dccac1cf5fe37bfa3edea8b1488a55f",
+          "trace_node_right.pcap": "6c4e1a3e879083f7df59de681443b2a446f137fb7d33b4a286d2dd4188e03407"
+        },
+        "client_first_long_header": [
+          "initial",
+          "0x1"
+        ],
+        "client_initial_versions": [
+          "0x1",
+          "0x6b3343cf"
+        ],
+        "client_handshake_versions": [
+          "0x6b3343cf"
+        ],
+        "client_handshake_packets": 1,
+        "client_hello_version_information": [
+          {
+            "chosen": "0x1",
+            "available": [
+              "0x6b3343cf",
+              "0x1"
+            ]
+          }
+        ],
+        "server_first_long_header": [
+          "initial",
+          "0x6b3343cf"
+        ],
+        "server_initial_versions": [
+          "0x6b3343cf"
+        ],
+        "server_handshake_versions": [
+          "0x6b3343cf"
+        ],
+        "server_handshake_packets": 2,
+        "encrypted_extensions_version_information": [
+          {
+            "chosen": "0x6b3343cf",
+            "available": [
+              "0x1",
+              "0x6b3343cf"
+            ]
+          }
+        ],
+        "both_pcaps_agree": true
+      }
+    },
+    {
+      "name": "srv-ngtcp2",
+      "condition": "baseline",
+      "attempt_dir": "p3",
+      "microproxy_role": "server",
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "loadavg_start": [
+        45.25,
+        44.94,
+        45.09
+      ],
+      "loadavg_end": [
+        46.08,
+        45.14,
+        45.15
+      ],
+      "attempt_window_epoch": [
+        1797005442.359155,
+        1797005455.286698
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "image_id": "sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "created_epoch": 1797005447.334973
+        },
+        "server": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:205c9f92ddacffe37a2aaaee64a4073e6cb5cb0b06e4b7998afa87c81ddab0a8",
+          "image_id": "sha256:205c9f92ddacffe37a2aaaee64a4073e6cb5cb0b06e4b7998afa87c81ddab0a8",
+          "created_epoch": 1797005447.645108
+        },
+        "client": {
+          "reference": "ghcr.io/ngtcp2/ngtcp2-interop@sha256:187fcbddae6c199b387fded62f4b4fb040142376a89b510ad690247017837a9e",
+          "image_id": "sha256:187fcbddae6c199b387fded62f4b4fb040142376a89b510ad690247017837a9e",
+          "created_epoch": 1797005447.627777
+        }
+      },
+      "servers": [
+        "microproxy"
+      ],
+      "clients": [
+        "ngtcp2"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1797005442.649458,
+      "end_time": 1797005455.250866,
+      "results": [
+        {
+          "abbr": "V2",
+          "name": "v2",
+          "result": "succeeded",
+          "seconds": 8.5,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        }
+      ],
+      "runner_check_line": "Test: v2 took 8.47677s, status: TestResult.SUCCEEDED",
+      "raw_result_sha256": "52f9a2926f784566c856806e2cb2d27d06eacda981947a18d4511538ee499f1c",
+      "wire": {
+        "pcap_sha256": {
+          "trace_node_left.pcap": "f3a27d42719aa6ff9e6a0e13fb7b738ccefe54aa2f73b58a5f8e8481446902ab",
+          "trace_node_right.pcap": "a91dae60a778928752fb9841f86d10987dd0fefdf12dc0bc901859ba8f61e9c0"
+        },
+        "client_first_long_header": [
+          "initial",
+          "0x1"
+        ],
+        "client_initial_versions": [
+          "0x1",
+          "0x6b3343cf"
+        ],
+        "client_handshake_versions": [
+          "0x6b3343cf"
+        ],
+        "client_handshake_packets": 1,
+        "client_hello_version_information": [
+          {
+            "chosen": "0x1",
+            "available": [
+              "0x6b3343cf",
+              "0x1"
+            ]
+          }
+        ],
+        "server_first_long_header": [
+          "initial",
+          "0x6b3343cf"
+        ],
+        "server_initial_versions": [
+          "0x6b3343cf"
+        ],
+        "server_handshake_versions": [
+          "0x6b3343cf"
+        ],
+        "server_handshake_packets": 1,
+        "encrypted_extensions_version_information": [
+          {
+            "chosen": "0x6b3343cf",
+            "available": [
+              "0x6b3343cf",
+              "0x1"
+            ]
+          }
+        ],
+        "both_pcaps_agree": true
+      }
+    },
+    {
+      "name": "cli-ngtcp2",
+      "condition": "baseline",
+      "attempt_dir": "p3",
+      "microproxy_role": "client",
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "loadavg_start": [
+        46.08,
+        45.14,
+        45.15
+      ],
+      "loadavg_end": [
+        45.28,
+        45.04,
+        45.12
+      ],
+      "attempt_window_epoch": [
+        1797005455.99176,
+        1797005485.38297
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "image_id": "sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "created_epoch": 1797005459.768967
+        },
+        "server": {
+          "reference": "ghcr.io/ngtcp2/ngtcp2-interop@sha256:187fcbddae6c199b387fded62f4b4fb040142376a89b510ad690247017837a9e",
+          "image_id": "sha256:187fcbddae6c199b387fded62f4b4fb040142376a89b510ad690247017837a9e",
+          "created_epoch": 1797005459.989512
+        },
+        "client": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:205c9f92ddacffe37a2aaaee64a4073e6cb5cb0b06e4b7998afa87c81ddab0a8",
+          "image_id": "sha256:205c9f92ddacffe37a2aaaee64a4073e6cb5cb0b06e4b7998afa87c81ddab0a8",
+          "created_epoch": 1797005460.004628
+        }
+      },
+      "servers": [
+        "ngtcp2"
+      ],
+      "clients": [
+        "microproxy"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1797005456.123036,
+      "end_time": 1797005485.231601,
+      "results": [
+        {
+          "abbr": "V2",
+          "name": "v2",
+          "result": "succeeded",
+          "seconds": 25.7,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        }
+      ],
+      "runner_check_line": "Test: v2 took 25.6585s, status: TestResult.SUCCEEDED",
+      "raw_result_sha256": "184034c9d6dd2f0380af7afc5676b84a239e5722d445e5580e7f06003323a181",
+      "wire": {
+        "pcap_sha256": {
+          "trace_node_left.pcap": "c2736bdf32a15ff26065d285cc9cb67d9e3c9f6a79375fe3548891bc47c4b230",
+          "trace_node_right.pcap": "0fa059df5303baefc3f5926739cadf066484c66657b160e303aa38b43e4c7cc5"
+        },
+        "client_first_long_header": [
+          "initial",
+          "0x1"
+        ],
+        "client_initial_versions": [
+          "0x1",
+          "0x6b3343cf"
+        ],
+        "client_handshake_versions": [
+          "0x6b3343cf"
+        ],
+        "client_handshake_packets": 1,
+        "client_hello_version_information": [
+          {
+            "chosen": "0x1",
+            "available": [
+              "0x6b3343cf",
+              "0x1"
+            ]
+          }
+        ],
+        "server_first_long_header": [
+          "initial",
+          "0x6b3343cf"
+        ],
+        "server_initial_versions": [
+          "0x6b3343cf"
+        ],
+        "server_handshake_versions": [
+          "0x6b3343cf"
+        ],
+        "server_handshake_packets": 1,
+        "encrypted_extensions_version_information": [
+          {
+            "chosen": "0x6b3343cf",
+            "available": [
+              "0x6b3343cf"
+            ]
+          }
+        ],
+        "both_pcaps_agree": true
+      }
+    },
+    {
+      "name": "srv-picoquic",
+      "condition": "baseline",
+      "attempt_dir": "p3",
+      "microproxy_role": "server",
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "loadavg_start": [
+        45.28,
+        45.04,
+        45.12
+      ],
+      "loadavg_end": [
+        44.48,
+        44.88,
+        45.06
+      ],
+      "attempt_window_epoch": [
+        1797005486.386361,
+        1797005500.027973
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "image_id": "sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "created_epoch": 1797005491.493951
+        },
+        "server": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:205c9f92ddacffe37a2aaaee64a4073e6cb5cb0b06e4b7998afa87c81ddab0a8",
+          "image_id": "sha256:205c9f92ddacffe37a2aaaee64a4073e6cb5cb0b06e4b7998afa87c81ddab0a8",
+          "created_epoch": 1797005491.835065
+        },
+        "client": {
+          "reference": "privateoctopus/picoquic@sha256:4d1da8e8557cbe526fda8ea7741ff9278aafb7f7c37d3f96a3e38441cfd9ccce",
+          "image_id": "sha256:4d1da8e8557cbe526fda8ea7741ff9278aafb7f7c37d3f96a3e38441cfd9ccce",
+          "created_epoch": 1797005491.761287
+        }
+      },
+      "servers": [
+        "microproxy"
+      ],
+      "clients": [
+        "picoquic"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1797005486.729464,
+      "end_time": 1797005499.92386,
+      "results": [
+        {
+          "abbr": "V2",
+          "name": "v2",
+          "result": "succeeded",
+          "seconds": 8.8,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        }
+      ],
+      "runner_check_line": "Test: v2 took 8.804461s, status: TestResult.SUCCEEDED",
+      "raw_result_sha256": "a6d706e068739c1d8f0f33acb2089ae0848d11910000fbf48ca5c9fa546188e7",
+      "wire": {
+        "pcap_sha256": {
+          "trace_node_left.pcap": "df7718b4db9ddf44f810f0f11e4da440efc64197100fb2cae84b0ca3129886b1",
+          "trace_node_right.pcap": "2072a613d585907821b3ab9465573e691d2cbd5b980c56de047d2cfcc23237a5"
+        },
+        "client_first_long_header": [
+          "initial",
+          "0x1"
+        ],
+        "client_initial_versions": [
+          "0x1"
+        ],
+        "client_handshake_versions": [
+          "0x6b3343cf"
+        ],
+        "client_handshake_packets": 1,
+        "client_hello_version_information": [
+          {
+            "chosen": "0x1",
+            "available": [
+              "0x6b3343cf",
+              "0x1"
+            ]
+          }
+        ],
+        "server_first_long_header": [
+          "initial",
+          "0x6b3343cf"
+        ],
+        "server_initial_versions": [
+          "0x6b3343cf"
+        ],
+        "server_handshake_versions": [
+          "0x6b3343cf"
+        ],
+        "server_handshake_packets": 1,
+        "encrypted_extensions_version_information": [
+          {
+            "chosen": "0x6b3343cf",
+            "available": [
+              "0x6b3343cf",
+              "0x1"
+            ]
+          }
+        ],
+        "both_pcaps_agree": true
+      }
+    },
+    {
+      "name": "cli-picoquic",
+      "condition": "baseline",
+      "attempt_dir": "p3",
+      "microproxy_role": "client",
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "loadavg_start": [
+        44.48,
+        44.88,
+        45.06
+      ],
+      "loadavg_end": [
+        44.09,
+        44.77,
+        45.02
+      ],
+      "attempt_window_epoch": [
+        1797005500.853064,
+        1797005525.998334
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "image_id": "sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "created_epoch": 1797005506.134688
+        },
+        "server": {
+          "reference": "privateoctopus/picoquic@sha256:4d1da8e8557cbe526fda8ea7741ff9278aafb7f7c37d3f96a3e38441cfd9ccce",
+          "image_id": "sha256:4d1da8e8557cbe526fda8ea7741ff9278aafb7f7c37d3f96a3e38441cfd9ccce",
+          "created_epoch": 1797005506.420552
+        },
+        "client": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:205c9f92ddacffe37a2aaaee64a4073e6cb5cb0b06e4b7998afa87c81ddab0a8",
+          "image_id": "sha256:205c9f92ddacffe37a2aaaee64a4073e6cb5cb0b06e4b7998afa87c81ddab0a8",
+          "created_epoch": 1797005506.484205
+        }
+      },
+      "servers": [
+        "picoquic"
+      ],
+      "clients": [
+        "microproxy"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1797005501.129523,
+      "end_time": 1797005525.949313,
+      "results": [
+        {
+          "abbr": "V2",
+          "name": "v2",
+          "result": "succeeded",
+          "seconds": 20.6,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        }
+      ],
+      "runner_check_line": "Test: v2 took 20.601527s, status: TestResult.SUCCEEDED",
+      "raw_result_sha256": "f14ece777340f536eff989e16fd20a128d89c71084fe2d9cc2d990c7c62d802a",
+      "wire": {
+        "pcap_sha256": {
+          "trace_node_left.pcap": "b6af527ef2b93a1bd838f99790ebdfd738c106edeace748f0a7627bf809c27da",
+          "trace_node_right.pcap": "179bcdde72c937ae417746688ab3fd73278e47464fbf19d45b8d938ef104e250"
+        },
+        "client_first_long_header": [
+          "initial",
+          "0x1"
+        ],
+        "client_initial_versions": [
+          "0x1",
+          "0x6b3343cf"
+        ],
+        "client_handshake_versions": [
+          "0x6b3343cf"
+        ],
+        "client_handshake_packets": 1,
+        "client_hello_version_information": [
+          {
+            "chosen": "0x1",
+            "available": [
+              "0x6b3343cf",
+              "0x1"
+            ]
+          }
+        ],
+        "server_first_long_header": [
+          "initial",
+          "0x6b3343cf"
+        ],
+        "server_initial_versions": [
+          "0x6b3343cf"
+        ],
+        "server_handshake_versions": [
+          "0x6b3343cf"
+        ],
+        "server_handshake_packets": 2,
+        "encrypted_extensions_version_information": [
+          {
+            "chosen": "0x6b3343cf",
+            "available": [
+              "0x1",
+              "0x6b3343cf",
+              "0x709a50c4",
+              "0xff000022",
+              "0xff000021",
+              "0xff000020",
+              "0xff00001f",
+              "0xff00001d",
+              "0xff00001e",
+              "0xff00001c",
+              "0xff00001b",
+              "0x50435131",
+              "0x50435130"
+            ]
+          }
+        ],
+        "both_pcaps_agree": true
+      }
+    },
+    {
+      "name": "srv-aioquic",
+      "condition": "baseline",
+      "attempt_dir": "p3",
+      "microproxy_role": "server",
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "loadavg_start": [
+        44.09,
+        44.77,
+        45.02
+      ],
+      "loadavg_end": [
+        43.66,
+        44.62,
+        44.97
+      ],
+      "attempt_window_epoch": [
+        1797005526.729529,
+        1797005544.218195
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "image_id": "sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "created_epoch": 1797005530.579809
+        },
+        "server": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:205c9f92ddacffe37a2aaaee64a4073e6cb5cb0b06e4b7998afa87c81ddab0a8",
+          "image_id": "sha256:205c9f92ddacffe37a2aaaee64a4073e6cb5cb0b06e4b7998afa87c81ddab0a8",
+          "created_epoch": 1797005530.848833
+        },
+        "client": {
+          "reference": "aiortc/aioquic-qns@sha256:38040fdcc628e0a13b8cd1b1cd4a9aeba4018cbc99c41e3ff85dff1b7956abba",
+          "image_id": "sha256:38040fdcc628e0a13b8cd1b1cd4a9aeba4018cbc99c41e3ff85dff1b7956abba",
+          "created_epoch": 1797005530.826342
+        }
+      },
+      "servers": [
+        "microproxy"
+      ],
+      "clients": [
+        "aioquic"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1797005526.920061,
+      "end_time": 1797005544.101787,
+      "results": [
+        {
+          "abbr": "V2",
+          "name": "v2",
+          "result": "succeeded",
+          "seconds": 13.7,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        }
+      ],
+      "runner_check_line": "Test: v2 took 13.741451s, status: TestResult.SUCCEEDED",
+      "raw_result_sha256": "1ab690cd9419b3f4a038be742a9b2d8ae1af0c99ce31dc490de1cfb22183494d",
+      "wire": {
+        "pcap_sha256": {
+          "trace_node_left.pcap": "2f1a298f58b7462a2f96bf69c8e4f316607af54ccecd09e848aa124c10efba65",
+          "trace_node_right.pcap": "1fdfd4090cee3173eb6c8f020c8a4fc52c2aa431a88782b1de76f58cb04d67aa"
+        },
+        "client_first_long_header": [
+          "initial",
+          "0x1"
+        ],
+        "client_initial_versions": [
+          "0x1",
+          "0x6b3343cf"
+        ],
+        "client_handshake_versions": [
+          "0x6b3343cf"
+        ],
+        "client_handshake_packets": 1,
+        "client_hello_version_information": [
+          {
+            "chosen": "0x1",
+            "available": [
+              "0x6b3343cf",
+              "0x1"
+            ]
+          }
+        ],
+        "server_first_long_header": [
+          "initial",
+          "0x6b3343cf"
+        ],
+        "server_initial_versions": [
+          "0x6b3343cf"
+        ],
+        "server_handshake_versions": [
+          "0x6b3343cf"
+        ],
+        "server_handshake_packets": 1,
+        "encrypted_extensions_version_information": [
+          {
+            "chosen": "0x6b3343cf",
+            "available": [
+              "0x6b3343cf",
+              "0x1"
+            ]
+          }
+        ],
+        "both_pcaps_agree": true
+      }
+    },
+    {
+      "name": "cli-aioquic",
+      "condition": "baseline",
+      "attempt_dir": "p3",
+      "microproxy_role": "client",
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "loadavg_start": [
+        43.66,
+        44.62,
+        44.97
+      ],
+      "loadavg_end": [
+        43.13,
+        44.4,
+        44.88
+      ],
+      "attempt_window_epoch": [
+        1797005545.772088,
+        1797005576.219593
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "image_id": "sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "created_epoch": 1797005556.114331
+        },
+        "server": {
+          "reference": "aiortc/aioquic-qns@sha256:38040fdcc628e0a13b8cd1b1cd4a9aeba4018cbc99c41e3ff85dff1b7956abba",
+          "image_id": "sha256:38040fdcc628e0a13b8cd1b1cd4a9aeba4018cbc99c41e3ff85dff1b7956abba",
+          "created_epoch": 1797005556.422571
+        },
+        "client": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:205c9f92ddacffe37a2aaaee64a4073e6cb5cb0b06e4b7998afa87c81ddab0a8",
+          "image_id": "sha256:205c9f92ddacffe37a2aaaee64a4073e6cb5cb0b06e4b7998afa87c81ddab0a8",
+          "created_epoch": 1797005556.452036
+        }
+      },
+      "servers": [
+        "aioquic"
+      ],
+      "clients": [
+        "microproxy"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1797005546.052464,
+      "end_time": 1797005576.168016,
+      "results": [
+        {
+          "abbr": "V2",
+          "name": "v2",
+          "result": "succeeded",
+          "seconds": 21.7,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        }
+      ],
+      "runner_check_line": "Test: v2 took 21.717216s, status: TestResult.SUCCEEDED",
+      "raw_result_sha256": "a3851f6b4765893e850c144e8f5d912f45f4237a0213d738e223a22df222c8b3",
+      "wire": {
+        "pcap_sha256": {
+          "trace_node_left.pcap": "512212dcee7189b6f6b45ad6304abc4bb32d8bdbc195d5fcce288967459a6a6c",
+          "trace_node_right.pcap": "b1f8d15a38c2f07c00b32b2e8cee393ec3ffc35b987f78da42ee815f3040acd7"
+        },
+        "client_first_long_header": [
+          "initial",
+          "0x1"
+        ],
+        "client_initial_versions": [
+          "0x1",
+          "0x6b3343cf"
+        ],
+        "client_handshake_versions": [
+          "0x6b3343cf"
+        ],
+        "client_handshake_packets": 1,
+        "client_hello_version_information": [
+          {
+            "chosen": "0x1",
+            "available": [
+              "0x6b3343cf",
+              "0x1"
+            ]
+          }
+        ],
+        "server_first_long_header": [
+          "initial",
+          "0x6b3343cf"
+        ],
+        "server_initial_versions": [
+          "0x6b3343cf"
+        ],
+        "server_handshake_versions": [
+          "0x6b3343cf"
+        ],
+        "server_handshake_packets": 2,
+        "encrypted_extensions_version_information": [
+          {
+            "chosen": "0x6b3343cf",
+            "available": [
+              "0x1",
+              "0x6b3343cf"
+            ]
+          }
+        ],
+        "both_pcaps_agree": true
+      }
+    }
+  ],
+  "repetition_summary": [
+    {
+      "condition": "baseline",
+      "run": "srv-ngtcp2",
+      "test": "v2",
+      "attempts": 3,
+      "valid_attempts": 3,
+      "succeeded": 3
+    },
+    {
+      "condition": "baseline",
+      "run": "cli-ngtcp2",
+      "test": "v2",
+      "attempts": 3,
+      "valid_attempts": 3,
+      "succeeded": 3
+    },
+    {
+      "condition": "baseline",
+      "run": "srv-picoquic",
+      "test": "v2",
+      "attempts": 3,
+      "valid_attempts": 3,
+      "succeeded": 3
+    },
+    {
+      "condition": "baseline",
+      "run": "cli-picoquic",
+      "test": "v2",
+      "attempts": 3,
+      "valid_attempts": 3,
+      "succeeded": 3
+    },
+    {
+      "condition": "baseline",
+      "run": "srv-aioquic",
+      "test": "v2",
+      "attempts": 3,
+      "valid_attempts": 3,
+      "succeeded": 3
+    },
+    {
+      "condition": "baseline",
+      "run": "cli-aioquic",
+      "test": "v2",
+      "attempts": 3,
+      "valid_attempts": 3,
+      "succeeded": 3
+    }
+  ],
+  "supersedes": {
+    "archive_sha256": "2f36e16c02379584f81075c1c2fa2d3e5c433f390fa0f4acddd2df78d6c35317",
+    "reason": "The first record of this case (attempts c1-c3 and the r1-r3 bring-up, 2026-12-11) gave the runner MicroProxy's image by tag and the simulator by its compose tag, and recorded no image ID at run time. This record replaces it: the same image, run by digest, with the image ID of every container that ran. That archive stays on both hosts next to this one."
+  },
+  "before_this_change": {
+    "manifest": "2026-12-11-baseline.json",
+    "source_commit": "92c49ef2c8c1a7f7f83d6a2ca7a633d18c68b29a",
+    "image_digest": "sha256:400b272cd1a599666e3b7080d373aab18788673c795bfbe93c3d823a2bb6c2cc",
+    "v2_results": [
+      {
+        "name": "aioquic_server",
+        "servers": [
+          "microproxy"
+        ],
+        "clients": [
+          "aioquic"
+        ],
+        "result": "unsupported",
+        "container_exits": {
+          "server": 127,
+          "sim": 1,
+          "client": 137
+        },
+        "cause": "microproxy_exit_127"
+      },
+      {
+        "name": "quic_go_server",
+        "servers": [
+          "microproxy"
+        ],
+        "clients": [
+          "quic-go"
+        ],
+        "result": "unsupported",
+        "container_exits": {
+          "server": 127,
+          "sim": 1,
+          "client": 137
+        },
+        "cause": "microproxy_exit_127"
+      },
+      {
+        "name": "aioquic_client",
+        "servers": [
+          "aioquic"
+        ],
+        "clients": [
+          "microproxy"
+        ],
+        "result": "unsupported",
+        "container_exits": {
+          "client": 127,
+          "server": 137,
+          "sim": 143
+        },
+        "cause": "microproxy_exit_127"
+      },
+      {
+        "name": "quic_go_client",
+        "servers": [
+          "quic-go"
+        ],
+        "clients": [
+          "microproxy"
+        ],
+        "result": "unsupported",
+        "container_exits": {
+          "server": 127,
+          "client": 127,
+          "sim": 1
+        },
+        "cause": "microproxy_exit_127"
+      }
+    ]
+  },
+  "raw_evidence": {
+    "location": "The archive below (outside the repository): runner JSON, full -d logs, per-attempt client/server/sim logs, both simulator pcaps, key logs and qlogs, the harness clock window and the docker inspect output of the sim, server and client containers of every attempt (p1-p3), the harness scripts, the runner's local diff, pcap_versions.py and this manifest's generator make_results_pinned.py, the image build log and the adapter mutation results. The unpacked run directory on the run host is not retained evidence.",
+    "contains_test_secrets": true,
+    "retention": "Two checked copies, listed in copies, each inside a per-host work root (evidence/, not tmp/) that the host's cleanup deletes as a whole. Neither is public, so only the maintainer can verify the hash. Publishing the archive (it holds test-only TLS secrets) is an owner decision.",
+    "archive_sha256": "5ee47697222ab9486b3087ef6007b35df6c8f4f1f26e6167ea5a84e4f0ff9d35",
+    "archive_bytes": 356948,
+    "copies": [
+      {
+        "host": "haskell.local",
+        "path": "~/microproxy-formal-117/evidence/e116-t4/e116-t4-v2-pinned-evidence.tar.zst",
+        "sha256_checked": "5ee47697222ab9486b3087ef6007b35df6c8f4f1f26e6167ea5a84e4f0ff9d35",
+        "bytes_checked": 356948,
+        "checked_at": "2026-12-11"
+      },
+      {
+        "host": "pascal.local",
+        "path": "/Volumes/nocache/microproxy-formal-117/evidence/e116-t4/e116-t4-v2-pinned-evidence.tar.zst",
+        "sha256_checked": "5ee47697222ab9486b3087ef6007b35df6c8f4f1f26e6167ea5a84e4f0ff9d35",
+        "bytes_checked": 356948,
+        "checked_at": "2026-12-11"
+      }
+    ]
+  }
+}

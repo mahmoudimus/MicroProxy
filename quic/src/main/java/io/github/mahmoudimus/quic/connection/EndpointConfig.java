@@ -150,7 +150,12 @@ public final class EndpointConfig {
         }
 
         /**
-         * The QUIC versions to accept. A server answers others with Version Negotiation.
+         * The QUIC versions to accept. A server answers others with Version Negotiation; with
+         * {@link ServerConfig.Builder#compatibleVersionNegotiation compatible version negotiation}
+         * on, a connection takes the first of these, in this order, that is either the client's
+         * version or a compatible one the client offers that is also among the server's
+         * {@linkplain ServerConfig.Builder#fullyDeployedVersions Fully Deployed Versions} (all of
+         * these by default).
          *
          * @param versions one or more versions, in preference order
          * @return this builder

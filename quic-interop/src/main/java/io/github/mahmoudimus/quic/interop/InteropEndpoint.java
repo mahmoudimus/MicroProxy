@@ -5,6 +5,7 @@ import io.github.mahmoudimus.quic.QuicClient;
 import io.github.mahmoudimus.quic.QuicConnection;
 import io.github.mahmoudimus.quic.QuicServer;
 import io.github.mahmoudimus.quic.QuicStream;
+import io.github.mahmoudimus.quic.QuicVersion;
 import io.github.mahmoudimus.quic.connection.ClientConfig;
 import io.github.mahmoudimus.quic.connection.EndpointConfig;
 import io.github.mahmoudimus.quic.connection.KeyLog;
@@ -47,7 +48,8 @@ import java.util.concurrent.atomic.AtomicReference;
 /** Optional QUIC Interop Runner application. It does not participate in proxy routing. */
 public final class InteropEndpoint {
     private static final Set<String> BOTH = Set.of("handshake", "transfer", "retry", "chacha20",
-            "multiconnect", "resumption", "zerortt", "http3", "rebind-port", "rebind-addr", "connectionmigration");
+            "multiconnect", "resumption", "zerortt", "http3", "rebind-port", "rebind-addr", "connectionmigration",
+            "v2");
     // The runner sends the server connectionmigration and the client transfer; the client also
     // accepts connectionmigration and follows the preferred address in every case.
     private static final Set<String> CLIENT_ONLY = Set.of("keyupdate");
@@ -104,6 +106,7 @@ public final class InteropEndpoint {
 
         boolean h3() { return testcase.equals("http3"); }
         boolean early() { return testcase.equals("zerortt"); }
+        boolean v2() { return testcase.equals("v2"); }
         String alpn() { return h3() ? "h3" : "hq-interop"; }
 
         private static Path optionalPath(Map<String, String> env, String name) {
@@ -147,7 +150,15 @@ public final class InteropEndpoint {
             InetSocketAddress[] preferred = preferredAddresses(bind.getAddress(), interfaceAddresses());
             server.preferredAddress(preferred[0], preferred[1]);
         }
-        return new EndpointServer(QuicServer.bind(bind, server.build()), root, options.h3());
+        EndpointConfig endpoint = EndpointConfig.defaults();
+        if (options.v2()) {
+            // The runner's v2 case (RFC 9368, RFC 9369): the client starts in version 1 and offers
+            // version 2, and the server moves the connection to version 2 during the handshake.
+            // Other cases keep the default, which never leaves the client's version.
+            server.compatibleVersionNegotiation(true).fullyDeployedVersions(QuicVersion.V2, QuicVersion.V1);
+            endpoint = EndpointConfig.builder().supportedVersions(QuicVersion.V2, QuicVersion.V1).build();
+        }
+        return new EndpointServer(QuicServer.bind(bind, server.build(), endpoint), root, options.h3());
     }
 
     /**
@@ -300,8 +311,12 @@ public final class InteropEndpoint {
         };
         // The runner's connectionmigration client runs as transfer: follow a server's preferred
         // address in every case, as the library does by default.
-        ClientConfig config = ClientConfig.builder(tls.build()).transport(transport(options, "client"))
-                .sessionCache(new SessionCache(tickets, memory.tokens())).preferredAddress(true).build();
+        ClientConfig.Builder builder = ClientConfig.builder(tls.build()).transport(transport(options, "client"))
+                .sessionCache(new SessionCache(tickets, memory.tokens())).preferredAddress(true);
+        // The runner's v2 case: start in version 1 and offer version 2, which the server may choose
+        // (RFC 9368 compatible version negotiation). A connection forced into version 2 would not pass.
+        if (options.v2()) builder.version(QuicVersion.V1).compatibleVersions(QuicVersion.V2);
+        ClientConfig config = builder.build();
         long deadline = System.nanoTime() + CLIENT_TIMEOUT.toNanos();
         try (QuicClient client = QuicClient.create(config, bind, EndpointConfig.defaults())) {
             InetSocketAddress address = new InetSocketAddress(remote, first.port());

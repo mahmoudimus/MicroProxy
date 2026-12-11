@@ -243,6 +243,7 @@ final class ServerHandshake implements Handshake {
         session.serverName(serverName);
         session.alpn(alpn);
         session.peerTransportParameters(parameters);
+        session.selectTransportParameters(parameters);
         session.negotiated(suite, group);
 
         keySchedule = resuming != null ? new KeySchedule(suite, resuming.ticket().psk()) : new KeySchedule(suite);
@@ -303,6 +304,9 @@ final class ServerHandshake implements Handshake {
             long serverAge = Duration.between(ticket.issued(), now).toMillis();
             if (serverAge < 0 || serverAge > ticket.lifetimeSeconds() * 1000) {
                 continue; // expired
+            }
+            if (ticket.quicVersion() != session.quicVersion) {
+                continue; // another QUIC version's ticket (RFC 9369 section 5): a full handshake
             }
             if (prefix == null) {
                 prefix = Arrays.copyOf(raw, raw.length - offer.bindersLength());
@@ -575,7 +579,7 @@ final class ServerHandshake implements Handshake {
         long maxEarlyData = config.earlyData ? SessionTicket.QUIC_MAX_EARLY_DATA : 0;
         ServerTicket state = new ServerTicket(suite, KeySchedule.resumptionPsk(suite, resumptionMaster, nonce), ageAdd,
                 config.clock.instant(), lifetime, maxEarlyData, session.serverName(), session.negotiatedAlpn(),
-                session.localTransportParameters, id);
+                session.localTransportParameters, session.quicVersion, id);
         byte[] ticket = config.ticketer.encrypt(state.encode());
         List<Extension> extensions = config.earlyData
                 ? List.of(new Extension(ExtensionType.EARLY_DATA, Extensions.encodeMaxEarlyDataSize(maxEarlyData)))

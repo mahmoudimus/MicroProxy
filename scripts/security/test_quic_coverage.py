@@ -669,6 +669,14 @@ def wrapper_exit(role: str, testcase: str) -> int:
                               timeout=10).returncode
 
 
+def peer_refused(result: dict, role: str) -> bool:
+    """Whether a runner result is the peer's exit 127 rather than MicroProxy's: the peer's container exited 127
+    and MicroProxy's (the container of its role) did not. Results without container exits count as MicroProxy's."""
+    exits = result.get('container_exits', {})
+    peer = 'client' if role == 'server' else 'server'
+    return exits.get(peer) == 127 and role in exits and exits[role] != 127
+
+
 class CommittedRunnerRowsTest(unittest.TestCase):
     """Each runner row's status must follow from the TESTCASE its role receives: unsupported exactly
     where the wrapper exits 127."""
@@ -735,6 +743,8 @@ class CommittedRunnerRowsTest(unittest.TestCase):
                 role = 'server' if run['servers'] == ['microproxy'] else 'client'
                 for result in run['results']:
                     status = {'succeeded': 'supported', 'unsupported': 'unsupported'}.get(result['result'])
+                    if status == 'unsupported' and peer_refused(result, role):
+                        status = None
                     rows = [row for case, row in self.runner_rows() if case == result['name'] and role in roles(row)]
                     self.assertTrue(rows, (path.name, run['name']))
                     for row in rows:
@@ -745,9 +755,17 @@ class CommittedRunnerRowsTest(unittest.TestCase):
                             checked += 1
         self.assertGreaterEqual(checked, 3)
 
+    def test_only_the_endpoints_own_exit_127_makes_a_result_unsupported_for_it(self):
+        # A peer that exits 127 says nothing about MicroProxy's support for the case.
+        self.assertTrue(peer_refused({'container_exits': {'client': 127, 'server': 143}}, 'server'))
+        self.assertTrue(peer_refused({'container_exits': {'server': 127, 'client': 137}}, 'client'))
+        self.assertFalse(peer_refused({'container_exits': {'server': 127, 'client': 137}}, 'server'))
+        self.assertFalse(peer_refused({'container_exits': {'server': 127, 'client': 127}}, 'client'))
+        self.assertFalse(peer_refused({}, 'server'))
+
     def test_the_wrapper_probe_tells_the_two_outcomes_apart(self):
         self.assertEqual(0, wrapper_exit('client', 'transfer'))
-        self.assertEqual(127, wrapper_exit('client', 'v2'))
+        self.assertEqual(127, wrapper_exit('client', 'versionnegotiation'))
         self.assertEqual(127, wrapper_exit('server', 'keyupdate'))
 
 
@@ -857,6 +875,53 @@ class CommittedRowsFollowTheCodeTest(unittest.TestCase):
         for path in ('tls/ServerTicket.java', 'token/TokenPayload.java'):
             if 'QuicVersion' not in (ROOT / (QUIC_MAIN + path)).read_text(encoding='utf-8'):
                 self.assertNotEqual('supported', tickets['status'], path)
+
+    def test_server_version_rows_follow_server_compatible_negotiation(self):
+        config = QUIC_MAIN + 'connection/ServerConfig.java'
+        if not declares(config, 'compatibleVersionNegotiation'):
+            return
+        tests = QUIC_TEST + 'connection/ServerVersionNegotiationTest.java'
+        for name in ('vn.server.selection', 'vn.server.version-information'):
+            row = self.rows[name]
+            with self.subTest(row=name):
+                self.assertNotEqual('unsupported', row['status'], row['notes'])
+                self.assertTrue(any(test.startswith(tests + '#') for test in row['tests']), row['tests'])
+                self.assertNotIn('never', row['notes'])
+
+    def test_client_version_rows_follow_client_compatible_negotiation(self):
+        # The client gained compatible versions without a profile and a bounded Version Negotiation restart
+        # (ClientConfig); the rows, the feature matrix and the endpoint README may not describe the client before it.
+        config = QUIC_MAIN + 'connection/ClientConfig.java'
+        if not declares(config, 'compatibleVersions'):
+            return
+        tests = QUIC_TEST + 'connection/CompatibleVersionNegotiationTest.java'
+        follow = self.rows['vn.client.compatible-follow']
+        info = self.rows['vn.v2.version-information']
+        validation = self.rows['vn.client.downgrade-validation']
+        for row in (follow, info, validation):
+            with self.subTest(row=row['id']):
+                self.assertIn(config + '#compatibleVersions', row['implementation'])
+                self.assertTrue(any(test.startswith(tests + '#') for test in row['tests']), row['tests'])
+                self.assertNotIn('offers none', row['notes'])
+                self.assertNotIn('Only a client with a transport parameter profile', row['notes'])
+                self.assertNotIn('only when offered versions are non-empty', row['notes'])
+                self.assertNotIn('no test covers', row['notes'])
+                self.assertNotIn('no connection test covers', row['notes'])
+        matrix = FEATURE_MATRIX.read_text(encoding='utf-8')
+        self.assertNotIn('only when a transport parameter profile offers versions', matrix)
+        self.assertNotIn('only profiled clients', matrix)
+        self.assertNotIn('only when versions were offered', matrix)
+        if declares(config, 'versionNegotiationRestart'):
+            restart = self.rows['vn.client.restart']
+            self.assertNotEqual('unsupported', restart['status'], restart['notes'])
+            self.assertIn(QUIC_MAIN + 'connection/Endpoint.java#restartAfterVersionNegotiation',
+                          restart['implementation'])
+            self.assertIn(QUIC_TEST + 'VersionNegotiationRestartLoopbackTest.java'
+                          '#connectRestartsInVersion1AfterVersionNegotiation', restart['tests'])
+            self.assertNotIn('never selects', restart['notes'])
+            self.assertNotIn('no new first flight', matrix)
+            readme = (ROOT / 'quic-interop' / 'README.md').read_text(encoding='utf-8')
+            self.assertNotIn('without automatic retry', readme)
 
 
 if __name__ == '__main__':

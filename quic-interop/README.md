@@ -13,10 +13,13 @@ resumption, 0-RTT, DATAGRAM, and client/server migration machinery. Stream send
 priorities are exposed on the sans-I/O `Connection` and on the blocking `QuicStream`.
 
 Basic Version Negotiation includes server responses and client version-mismatch
-detection, without automatic retry. The library also has partial client-side
-RFC 9368 compatible-version following and chosen-version validation. Complete
-client/server conformance and the adapter's `v2` case remain unverified;
-direct v2 alone does not satisfy that test. Reliable stream resets with partial
+detection; a client restarts once after a Version Negotiation packet only with
+`ClientConfig.Builder.versionNegotiationRestart` on. The library implements
+RFC 9368 compatible-version following and chosen-version validation on the
+client (`ClientConfig.Builder.compatibleVersions`) and compatible version
+selection on the server (`ServerConfig.Builder.compatibleVersionNegotiation`).
+Complete client/server conformance remains unverified. The adapter's `v2` case
+negotiates from v1 to v2 in both roles; direct v2 alone does not satisfy that test. Reliable stream resets with partial
 delivery (RESET_STREAM_AT) are implemented in the library, off by default; the
 endpoint does not advertise them and the runner has no case for them.
 
@@ -32,7 +35,8 @@ endpoint does not advertise them and the runner has no case for them.
 | `http3` | yes | yes | Static QPACK, control stream, framed file response |
 | `rebind-port`, `rebind-addr` | yes | yes | Ordinary transfer; runner normally sends `transfer` and mutates the network |
 | `connectionmigration` | yes | yes | The server advertises a preferred address and validates the path from it; the runner sends the client `transfer`, and the client follows preferred addresses in every case |
-| `v2`, unknown cases/roles | unsupported | unsupported | Exit 127 before configuration or network setup; library version negotiation is partial |
+| `v2` | yes | yes | Client starts in version 1 and offers version 2; server negotiates compatibly (RFC 9368) with version 2 preferred; other cases never leave version 1. Passed in both roles against ngtcp2, picoquic and aioquic, with pcap evidence ([2026-12-11 manifest](results/2026-12-11-v2.json)) |
+| Unknown cases/roles | unsupported | unsupported | Exit 127 before configuration or network setup |
 
 For the server's `connectionmigration` case the adapter advertises the first
 IPv4 and IPv6 interface address that is not loopback, link-local, wildcard or
@@ -80,7 +84,12 @@ recorded as `invalid` (the runner's own label is kept in `runner_result`) and is
 not counted as a pass, failure or unsupported case. `test_result_manifests.py`
 checks every manifest in `results/` against the 2026-10-28 keys and types, and
 checks that counts, repetition summaries, exemptions and evidence copies agree
-with the recorded attempts.
+with the recorded attempts. Every manifest but the 2026-10-28, 2026-12-11 baseline
+and 2026-12-11 connectionmigration ones must also bind each
+attempt to the images that ran: it names MicroProxy's image by digest in
+`image_reference`, and each attempt's `containers` records, for the sim, server
+and client containers the runner created, the digest reference given, the image
+ID and a creation time inside the attempt's `attempt_window_epoch`.
 
 ## Build and run
 

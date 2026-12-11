@@ -1,6 +1,7 @@
 package io.github.mahmoudimus.quic.interop;
 
 import io.github.mahmoudimus.quic.CipherSuite;
+import io.github.mahmoudimus.quic.QuicVersion;
 import io.github.mahmoudimus.quic.crypto.DirectionalKeys;
 import io.github.mahmoudimus.quic.frame.Frame;
 import io.github.mahmoudimus.quic.frame.FrameDecoder;
@@ -10,6 +11,7 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.channels.DatagramChannel;
+import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.HashMap;
 import java.util.List;
@@ -19,6 +21,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 final class DatagramCapture implements AutoCloseable {
     private final DatagramChannel socket;
     private final List<byte[]> clientPackets = new CopyOnWriteArrayList<>();
+    private final List<byte[]> serverPackets = new CopyOnWriteArrayList<>();
     private final Thread receiver;
 
     DatagramCapture(InetSocketAddress server) throws IOException {
@@ -32,12 +35,13 @@ final class DatagramCapture implements AutoCloseable {
                     InetSocketAddress from = (InetSocketAddress) socket.receive(packet);
                     packet.flip();
                     if (from.equals(server)) {
-                        if (client != null) socket.send(packet, client);
+                        if (client != null) {
+                            serverPackets.add(copy(packet));
+                            socket.send(packet, client);
+                        }
                     } else {
                         client = from;
-                        byte[] copy = new byte[packet.remaining()];
-                        packet.duplicate().get(copy);
-                        clientPackets.add(copy);
+                        clientPackets.add(copy(packet));
                         socket.send(packet, server);
                     }
                 }
@@ -45,6 +49,12 @@ final class DatagramCapture implements AutoCloseable {
                 // close() releases the blocking receive.
             }
         });
+    }
+
+    private static byte[] copy(ByteBuffer packet) {
+        byte[] copy = new byte[packet.remaining()];
+        packet.duplicate().get(copy);
+        return copy;
     }
 
     int port() throws IOException { return ((InetSocketAddress) socket.getLocalAddress()).getPort(); }
@@ -75,6 +85,28 @@ final class DatagramCapture implements AutoCloseable {
             }
         }
         return new Bytes(received.values().stream().mapToLong(BitSet::cardinality).sum(), oneRtt);
+    }
+
+    /** A long-header packet as it crossed the wire: its type and the version in its header. */
+    record LongHeader(PacketType type, QuicVersion version) {}
+
+    /**
+     * The long-header packets one side sent, in the order the capture forwarded them, coalesced
+     * packets in datagram order. Parsing stops at a datagram's first short header, which runs to
+     * the datagram's end.
+     *
+     * @param fromClient the client's packets, or else the server's
+     */
+    List<LongHeader> longHeaders(boolean fromClient) throws Exception {
+        List<LongHeader> headers = new ArrayList<>();
+        for (byte[] datagram : fromClient ? clientPackets : serverPackets) {
+            ByteBuffer input = ByteBuffer.wrap(datagram.clone());
+            while (input.hasRemaining() && (input.get(input.position()) & 0x80) != 0) {
+                ProtectedPacket packet = ProtectedPacket.parse(input, 8, true);
+                headers.add(new LongHeader(packet.type(), packet.version()));
+            }
+        }
+        return headers;
     }
 
     @Override public void close() throws IOException {

@@ -7,6 +7,7 @@ package io.github.mahmoudimus.quic.tls;
 import io.github.mahmoudimus.quic.CipherSuite;
 import io.github.mahmoudimus.quic.EncryptionLevel;
 import io.github.mahmoudimus.quic.QuicException;
+import io.github.mahmoudimus.quic.QuicVersion;
 import io.github.mahmoudimus.quic.Secrets;
 import java.nio.ByteBuffer;
 import java.security.cert.X509Certificate;
@@ -70,7 +71,8 @@ public final class TlsSession {
 
     private final boolean client;
     final TlsConfig config;
-    final byte[] localTransportParameters;
+    /** The encoded local transport parameters; a server's {@link #transportParametersSelector} may replace them. */
+    byte[] localTransportParameters;
     private Handshake handshake;
 
     private final Map<EncryptionLevel, byte[]> outgoing = new EnumMap<>(EncryptionLevel.class);
@@ -101,6 +103,29 @@ public final class TlsSession {
     private final ArrayDeque<SessionTicket> newTickets = new ArrayDeque<>();
     /** A server's check of the transport parameters a ticket remembers, before accepting 0-RTT. */
     Predicate<byte[]> earlyDataParameters;
+    /** A server's QUIC version, sealed in its tickets and required of those it resumes; null for none named. */
+    QuicVersion quicVersion;
+    /** A server's choice of its transport parameters from the client's; null to send those given at creation. */
+    TransportParametersSelector transportParametersSelector;
+
+    /**
+     * How a server picks the transport parameters it sends once it has read the client's: QUIC
+     * compatible version negotiation (RFC 9368 section 2.3) chooses the connection's version there
+     * and names it in {@code version_information}.
+     */
+    @FunctionalInterface
+    public interface TransportParametersSelector {
+
+        /**
+         * Chooses the server's transport parameters.
+         *
+         * @param clientParameters the client's encoded transport parameters, from the ClientHello
+         *     the server answers
+         * @return the server's encoded transport parameters, at most 65535 bytes
+         * @throws QuicException to fail the handshake with this error
+         */
+        byte[] select(byte[] clientParameters) throws QuicException;
+    }
 
     private TlsSession(boolean client, TlsConfig config, byte[] transportParameters) {
         this.client = client;
@@ -206,6 +231,62 @@ public final class TlsSession {
         session.earlyDataParameters = earlyDataParameters;
         session.handshake = new ServerHandshake(session);
         return session;
+    }
+
+    /**
+     * Server: lets the connection layer see the client's transport parameters before its first
+     * flight is written, for QUIC compatible version negotiation (RFC 9368, RFC 9369). Call before
+     * any ClientHello is read.
+     *
+     * <p>{@code selector}, if not null, runs once the ClientHello the server answers is read, its
+     * offered tickets checked and its ALPN protocol and certificate chosen, before 0-RTT is decided
+     * and anything is written (not on a ClientHello answered with a HelloRetryRequest): it returns
+     * the encoded transport parameters the server sends in EncryptedExtensions and seals in its
+     * tickets, in place of those given at creation, or throws to fail the handshake with its error.
+     *
+     * @param selector chooses the server's parameters, or null to send those given at creation
+     * @throws IllegalStateException on a client
+     */
+    public void serverTransportParameters(TransportParametersSelector selector) {
+        if (client) {
+            throw new IllegalStateException("a client sends the transport parameters it was created with");
+        }
+        this.transportParametersSelector = selector;
+    }
+
+    /**
+     * Server: the QUIC version of the connection, for RFC 9369 section 5. A ticket is resumed (and
+     * its 0-RTT data accepted) only if it was issued under the version set when the ClientHello
+     * offering it is read; any other is passed over, so the handshake is a full one. Each ticket
+     * this session issues records the version set when it is sent, after the handshake. A server
+     * that moves the connection to another version sets that version from its {@linkplain
+     * #serverTransportParameters selector}, which runs after the offered tickets are checked. With
+     * none set, tickets record none and only such tickets are resumed.
+     *
+     * @param version the connection's QUIC version
+     * @throws IllegalStateException on a client
+     */
+    public void quicVersion(QuicVersion version) {
+        if (client) {
+            throw new IllegalStateException("a client's tickets are kept per version by its session cache");
+        }
+        this.quicVersion = Objects.requireNonNull(version, "version");
+    }
+
+    /**
+     * The server's transport parameters once the client's are known: those the {@linkplain
+     * #serverTransportParameters selector} picks, else those given at creation.
+     */
+    void selectTransportParameters(byte[] clientParameters) throws QuicException {
+        if (transportParametersSelector == null) {
+            return;
+        }
+        byte[] chosen = Objects.requireNonNull(transportParametersSelector.select(clientParameters.clone()),
+                "selected transport parameters");
+        if (chosen.length > 0xffff) {
+            throw new IllegalStateException("transport parameters longer than 65535 bytes");
+        }
+        localTransportParameters = chosen.clone();
     }
 
     /**

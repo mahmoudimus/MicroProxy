@@ -53,16 +53,20 @@ incompatible Version Negotiation packet is `vn.client.restart`.
 Supported: the server's Version Negotiation packet (`vn.server.vn-packet`), how the client handles
 one (`vn.client.vn-packet`), and v2's packet format and keys (`rfc9369.packet-format`,
 `rfc9369.cryptography`). A forced v2 handshake is not evidence of compatible negotiation.
+With `ServerConfig.Builder.compatibleVersionNegotiation` on (off by default), the server moves a
+client to a compatible version it offered (`vn.server.selection`) and sends and checks
+`version_information` (`vn.server.version-information`). Session tickets and Retry and NEW_TOKEN
+tokens count only in the QUIC version they were issued in, on both sides and with negotiation on or
+off (`vn.v2.tickets-and-tokens`).
+A client that offers versions, through `ClientConfig.Builder.compatibleVersions` or a transport
+parameter profile, follows the server to one of them once (`vn.client.compatible-follow`) and checks
+the server's `version_information` (`vn.client.downgrade-validation`). With
+`ClientConfig.Builder.versionNegotiationRestart` on (off by default), a Version Negotiation packet
+leads to one new attempt in a version both sides support (`vn.client.restart`).
 
 | Gap | Role | Level | Status | Detail |
 |---|---|---|---|---|
-| `vn.client.compatible-follow` | client | MUST | `partial` | `Connection.followVersion` follows one v1/v2 switch, only when a transport parameter profile offers versions; one happy-path test against aioquic |
-| `vn.client.downgrade-validation` | client | MUST | `partial` | The server's chosen version is checked only when versions were offered; no negative connection test |
-| `vn.client.restart` | client | MUST | `unsupported` | A Version Negotiation packet ends the attempt with `VERSION_MISMATCH`; no new first flight |
-| `vn.server.selection` | server | SHOULD | `unsupported` | The server keeps the client's Initial version |
-| `vn.server.version-information` | server | MUST | `unsupported` | The server never sends or validates `version_information` |
-| `vn.v2.version-information` | both | MUST | `partial` | RFC 9369 requires `version_information` from any v2 endpoint; only profiled clients send it |
-| `vn.v2.tickets-and-tokens` | both | MUST | `partial` | The client caches tickets and tokens per QUIC version; the server's tickets and tokens carry no version, and it does not check the version they were issued under |
+| `vn.v2.version-information` | both | MUST | `partial` | RFC 9369 requires `version_information` from any v2 endpoint; a version 1 client that offers no versions, and a server with compatible version negotiation off, send none |
 
 ## TLS and packet protection (RFC 9001)
 
@@ -169,8 +173,12 @@ the server passed against the ngtcp2 and picoquic clients and the client against
 runner traced the path and connection ID change. The server failed against the quic-go client,
 which did not move to the preferred address, and the client failed against the ngtcp2 server,
 whose first packet from its preferred address carries no PATH_CHALLENGE.
+`v2` is `supported` in both roles from the
+[2026-12-11 v2 run](https://github.com/mahmoudimus/MicroProxy/blob/main/quic-interop/results/2026-12-11-v2.json):
+it passed against ngtcp2, picoquic and aioquic, and each pcap shows the client starting in v1 and
+the server moving the connection to v2.
 
-`unsupported`: `v2` (the adapter exits 127 in both roles) and `ecn`. `unverified`, because the 2026-10-28
+`unsupported`: `ecn`. `unverified`, because the 2026-10-28
 image never ran them: multiplexing, longrtt, amplificationlimit, blackhole,
 handshakeloss, transferloss, handshakecorruption, transfercorruption, rebind-port and rebind-addr.
 The complete functional matrix is #116's F7. These are local runs of the upstream runner, not
