@@ -6133,7 +6133,7 @@ final class ClientConnection implements Runnable {
      * ChainedProxyConnectException#closed}. Anything else (a timeout, the stream cancelled by the
      * proxy itself, a malformed answer, a failed write) is {@code e}.
      */
-    private static IOException chainedProxyEnded(IOException e) {
+    static IOException chainedProxyEnded(IOException e) {
         for (Throwable t = e; t != null; t = t.getCause()) {
             if (t instanceof Http2UpstreamConnection.PeerEnded p) {
                 return p.kind == Http2UpstreamConnection.PeerEnded.Kind.RESET
