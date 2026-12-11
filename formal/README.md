@@ -97,7 +97,9 @@ reuses the same checksum-pinned TLC jar. They model protocol designs rather than
 they are deliberately outside `formal/assurance.json` and its source pinning; their README
 states what each model does and does not claim. The runner refuses a model that has no
 positive control or no negative control, and runs mutation cases that delete one modeled rule
-from a copy of the module and must be refuted.
+from a copy of the module and must be refuted. A negative control may be a liveness
+counterexample, and a positive control that declares a temporal property must show TLC checked
+it over the complete state space.
 
 `formal/assurance.json` maps model theorems to source snapshots. A changed Java source fails the
 hash check until deliberately renewed after reviewing the code, model, theorem, assumptions

@@ -147,6 +147,18 @@ as MicroProxy's does, is not exposed to it. The
 [model notes](https://github.com/mahmoudimus/MicroProxy/blob/main/formal/tla/README.md) give the
 attacker, mapping and limits.
 
+`formal/tla/PartialReset.tla` is a bounded model of reliable stream reset
+(`RESET_STREAM_AT`, draft-ietf-quic-reliable-stream-reset-11) for issue #116: a sender that must
+keep retransmitting the reliable prefix after a reset, a network that loses, reorders and
+duplicates frames, and a receiver that reassembles the stream. Its safe configuration checks
+that a reset is never reported as a clean end of stream, that the application sees the reset
+only after the reliable prefix, that the prefix always stays recoverable, and that both sides
+hold bounded state. Under stated weak fairness and finite loss it also checks the liveness
+property that both sides finish and release that state. A sender that frees the prefix when it
+resets must produce a safety and a liveness counterexample, and mutation cases drop one sender
+or receiver rule at a time. Main does not implement `RESET_STREAM_AT` yet; the model notes map
+each rule to the Java that exists.
+
 ## Connection to the implementation
 
 The formal runner invokes production classes through test fixtures, recording budget/cache
