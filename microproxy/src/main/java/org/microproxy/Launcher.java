@@ -28,6 +28,7 @@ import org.microproxy.extras.AntiCache;
 import org.microproxy.extras.BlockList;
 import org.microproxy.extras.ClientReplay;
 import org.microproxy.extras.ConcurrencyLimiter;
+import org.microproxy.extras.FaultInjection;
 import org.microproxy.extras.FlowFilter;
 import org.microproxy.extras.HarRecorder;
 import org.microproxy.extras.HttpLogger;
@@ -286,6 +287,11 @@ public final class Launcher {
                                            429; runs after scripts, which may set the key header
               --local-rate-limit-shadow    count requests over --local-rate-limit (or the
                                            local_rate_limit of --config), refuse none
+              --fault-delay <percent>:<millis>  delay that percentage of requests by millis
+                                           (Envoy's fault filter; DI response flag)
+              --fault-abort <percent>:<status>  answer that percentage of requests with status
+                                           instead of forwarding them (FI response flag)
+              --fault-header-control       let the x-envoy-fault-* request headers choose faults
               --cache-dir <dir>            cache responses on disk (RFC 9111); survives restarts
               --cache-size <MB>            disk cache limit (default 1024)
               --cache-memory <MB>          cache responses in memory instead
@@ -569,6 +575,9 @@ public final class Launcher {
         int maxConcurrentPerClient = 0;
         LocalRateLimiter.Builder localRateLimit = null;
         boolean localRateLimitShadow = false;
+        String faultDelay = null;
+        String faultAbort = null;
+        boolean faultHeaderControl = false;
         int http2MaxStreams = 0;
         boolean http2Coalesce = false;
         int http3MaxStreams = 0;
@@ -798,6 +807,9 @@ public final class Launcher {
                 }
                 case "--local-rate-limit" -> localRateLimit = LocalRateLimiter.parse(value(queue, arg));
                 case "--local-rate-limit-shadow" -> localRateLimitShadow = true;
+                case "--fault-delay" -> faultDelay = value(queue, arg);
+                case "--fault-abort" -> faultAbort = value(queue, arg);
+                case "--fault-header-control" -> faultHeaderControl = true;
                 case "--cache-dir" -> cacheDir = Path.of(value(queue, arg));
                 case "--cache-size" -> cacheSizeMb = longValue(queue, arg);
                 case "--cache-memory" -> cacheMemoryMb = longValue(queue, arg);
@@ -990,6 +1002,11 @@ public final class Launcher {
             // they do no work for refused requests; recorders and loggers added below still see those.
             bootstrap.withFiltersSource(withLimiter(bootstrap.getFiltersSource(),
                     ConcurrencyLimiter.builder().permits(maxConcurrentPerClient).build()));
+        }
+        if (faultDelay != null || faultAbort != null || faultHeaderControl) {
+            // Changes a fault filter from the properties file, else goes after the concurrency limiters.
+            bootstrap.withFiltersSource(withFaults(bootstrap.getFiltersSource(), faultDelay, faultAbort,
+                    faultHeaderControl));
         }
         if (warcDir != null) {
             // First among the filters, so it records messages before others change them.
@@ -1395,6 +1412,34 @@ public final class Launcher {
                 sources.add(shadow && !l.shadow() ? l.toBuilder().shadow(true).build() : l);
             }
         }
+        return HttpFiltersChain.of(sources.toArray(HttpFiltersSource[]::new));
+    }
+
+    /**
+     * {@code source} with its fault filter changed by the {@code --fault-*} flags, or with a new
+     * one after its concurrency limiters (first if it has none).
+     */
+    private static HttpFiltersSource withFaults(HttpFiltersSource source, String delay, String abort,
+            boolean headerControl) {
+        List<HttpFiltersSource> sources = source == null ? new ArrayList<>()
+                : source instanceof HttpFiltersChain chain ? new ArrayList<>(chain.sources())
+                : new ArrayList<>(List.of(source));
+        int at = -1;
+        for (int i = 0; i < sources.size() && at < 0; i++) {
+            if (sources.get(i) instanceof FaultInjection) at = i;
+        }
+        FaultInjection.Builder faults = at >= 0 ? ((FaultInjection) sources.remove(at)).toBuilder()
+                : FaultInjection.builder();
+        if (delay != null) faults.delay(delay);
+        if (abort != null) faults.abort(abort);
+        if (headerControl) faults.headerControl(true);
+        if (at < 0) {
+            at = 0;
+            for (int i = 0; i < sources.size(); i++) {
+                if (sources.get(i) instanceof ConcurrencyLimiter) at = i + 1;
+            }
+        }
+        sources.add(at, faults.build());
         return HttpFiltersChain.of(sources.toArray(HttpFiltersSource[]::new));
     }
 

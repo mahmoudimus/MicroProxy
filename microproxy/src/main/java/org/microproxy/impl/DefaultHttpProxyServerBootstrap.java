@@ -658,6 +658,14 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
             }
             plusActivityTracker(logger.build());
         }
+        if (p.containsKey("fault_delay") || p.containsKey("fault_abort") || p.containsKey("fault_header_control")) {
+            org.microproxy.extras.FaultInjection.Builder faults = org.microproxy.extras.FaultInjection.builder();
+            if (p.containsKey("fault_delay")) faults.delay(p.getProperty("fault_delay"));
+            if (p.containsKey("fault_abort")) faults.abort(p.getProperty("fault_abort"));
+            if (p.containsKey("fault_header_control")) faults.headerControl(bool(p, "fault_header_control"));
+            // Before the other filters; a concurrency limiter from max_concurrent_per_client goes before it.
+            withFiltersSource(HttpFiltersChain.of(faults.build(), filtersSource));
+        }
         if (p.containsKey("max_concurrent_per_client")) {
             int n = Integer.parseInt(p.getProperty("max_concurrent_per_client").strip());
             if (n <= 0) throw new IllegalArgumentException("max_concurrent_per_client must be positive: " + n);

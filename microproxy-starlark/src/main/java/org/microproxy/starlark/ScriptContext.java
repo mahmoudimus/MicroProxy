@@ -9,8 +9,11 @@ import org.microproxy.FlowContext;
 import org.microproxy.FlowTimings;
 import org.microproxy.ResponseFlag;
 import org.microproxy.ScriptUsage;
+import org.microproxy.thirdparty.starlark.annot.Param;
 import org.microproxy.thirdparty.starlark.annot.StarlarkBuiltin;
+import org.microproxy.thirdparty.starlark.annot.StarlarkMethod;
 import org.microproxy.thirdparty.starlark.eval.Dict;
+import org.microproxy.thirdparty.starlark.eval.EvalException;
 import org.microproxy.thirdparty.starlark.eval.Mutability;
 import org.microproxy.thirdparty.starlark.eval.StarlarkList;
 import org.microproxy.thirdparty.starlark.eval.Printer;
@@ -43,6 +46,8 @@ import org.microproxy.thirdparty.starlark.syntax.TypeConstructor;
  * ({@code "proxy_failure:connect_failed"}, ...) or {@code None}. {@code trace_id} and {@code
  * span_id} are the exchange's trace id and the proxy's span id for it, in hex, with a tracer
  * ({@code microproxy-otel}), else {@code None}; the {@code trace} module adds to that span.
+ * {@code add_response_flag(flag)} adds an Envoy response flag to the exchange, as {@link
+ * FlowContext#addResponseFlag} does for filters.
  */
 @StarlarkBuiltin(name = "context", doc = "The client and per-request scratch space.")
 public final class ScriptContext implements Structure {
@@ -133,6 +138,32 @@ public final class ScriptContext implements Structure {
             case "span_id" -> orNone(flow == null ? null : flow.trace().spanId());
             default -> null;
         };
+    }
+
+    /**
+     * Adds an Envoy response flag to the exchange, as a filter does with {@link
+     * FlowContext#addResponseFlag}: it shows in the access log's {@code %RESPONSE_FLAGS%}, in
+     * {@code downstream_rq_response_flag.<flag>} and in {@code ctx.response_flags}. A script that
+     * injects a fault of its own marks it {@code "FI"} (or {@code "DI"} for a delay).
+     *
+     * @param flag the flag's short code ({@code "FI"}), long name ({@code "FaultInjected"}) or
+     *     constant name ({@code "FAULT_INJECTED"}), in any case
+     * @throws EvalException if no flag has that name, or the hook has no exchange ({@code
+     *     upstream})
+     */
+    @StarlarkMethod(
+            name = "add_response_flag",
+            doc = "Adds an Envoy response flag (\"FI\", \"DI\", ...) to the exchange, for the access log and stats.",
+            parameters = {@Param(name = "flag")})
+    public void addResponseFlag(String flag) throws EvalException {
+        if (flow == null) throw Starlark.errorf("add_response_flag: this hook has no exchange");
+        ResponseFlag f;
+        try {
+            f = ResponseFlag.of(flag);
+        } catch (IllegalArgumentException e) {
+            throw Starlark.errorf("add_response_flag: %s", e.getMessage());
+        }
+        flow.addResponseFlag(f);
     }
 
     private static Object orNone(String s) {
