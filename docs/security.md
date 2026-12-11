@@ -102,7 +102,14 @@ It applies to every client request over HTTP/1, HTTP/2 and HTTP/3, intercepted o
 before anything else sees the request: trackers, the access log, the proxy authenticator, the
 health check, filters and scripts get it with the fields already removed. A refused request
 reaches none of them; only its access-log record (`ActivityTracker.flowEnded`) is made. HTTP/2 and HTTP/3 pseudo-headers are never affected;
-request trailers and response headers are not checked. Envoy resets an HTTP/2 stream it refuses
+response headers are not checked.
+
+Request trailers get the same action, as Envoy's codecs give it to every header block, once the
+body has been read and before the trailers go on to the server or a filter sees them: `drop_header`
+removes the fields (counted as above), and `reject_request` stops the request before its trailers
+(the server connection or stream is closed, so the server sees it cut off) and answers `400` with
+the same flag and details, or resets the stream or connection if the response has begun. A request
+that a filter buffers is refused before the server is contacted. Envoy resets an HTTP/2 stream it refuses
 for this; MicroProxy answers `400` on every protocol, and an HTTP/2 or HTTP/3 connection carries
 on with its other streams. Set it with `--headers-with-underscores
 <allow|drop|reject>`, `headers_with_underscores_action` in a properties file,

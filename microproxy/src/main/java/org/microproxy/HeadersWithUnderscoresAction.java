@@ -11,7 +11,9 @@ package org.microproxy;
  * trackers, the proxy authenticator and the filters see the request, counting {@code
  * downstream_rq_headers_with_underscores_dropped} (per field removed) and {@code
  * downstream_rq_headers_with_underscores_rejected} (per request refused). HTTP/2 and HTTP/3
- * pseudo-headers are never affected, and request trailers are not checked.
+ * pseudo-headers are never affected. Request trailers get the same action once the body has been
+ * read, before they go on: a refused request is cut off before its trailers and answered {@code
+ * 400} unless its response has begun (then its stream or connection is reset).
  */
 public enum HeadersWithUnderscoresAction {
     /** Such headers pass as any other. The default. */
