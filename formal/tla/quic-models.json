@@ -1,0 +1,36 @@
+{
+  "schema": "microproxy.quic-models/1",
+  "scope": "Bounded TLC models of the intended QUIC protocol design, not extractions of or refinement proofs for the Java code. See formal/tla/README.md for each model's mapping, attacker, abstractions and limits.",
+  "cases": [
+    {
+      "module": "formal/tla/VersionSelection.tla",
+      "config": "formal/tla/VersionSelection-safe.cfg",
+      "expect": "pass",
+      "min_distinct_states": 1000000
+    },
+    {
+      "module": "formal/tla/VersionSelection.tla",
+      "config": "formal/tla/VersionSelection-weak.cfg",
+      "expect": "counterexample",
+      "invariant": "ChosenIsAuthenticated"
+    },
+    {
+      "module": "formal/tla/VersionSelection.tla",
+      "config": "formal/tla/VersionSelection-weak-vn.cfg",
+      "expect": "counterexample",
+      "invariant": "VnChoiceAuthentic"
+    },
+    {
+      "module": "formal/tla/VersionSelection.tla",
+      "config": "formal/tla/VersionSelection-forced-vn.cfg",
+      "expect": "counterexample",
+      "invariant": "ClientRankNoDowngrade"
+    },
+    {
+      "module": "formal/tla/VersionSelection.tla",
+      "config": "formal/tla/VersionSelection-witness.cfg",
+      "expect": "counterexample",
+      "invariant": "NoCoverageWitness"
+    }
+  ]
+}

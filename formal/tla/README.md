@@ -114,3 +114,142 @@ caps, TLS 1.2, application thread misuse, or all exceptions. It provides bounded
 evidence for the lifecycle abstraction above and a negative control showing that
 the nonce invariant can detect reset-without-rekey. It is not evidence of full
 TLS correctness or security parity with an established TLS implementation.
+
+# QUIC protocol models
+
+QUIC protocol models are listed in `quic-models.json` and run by
+`scripts/security/check_quic_models.py`, separately from `formal_check.py` and the
+source-pinned `formal/assurance.json`. The runner uses the TLC jar that
+`install_formal_tools.py` caches and refuses one whose SHA-256 differs from
+`formal/tools.json`. It runs every case with the flags above (`-workers 1 -seed 1 -fp 0`)
+and fails closed:
+
+- every listed module needs at least one `pass` and one `counterexample` case;
+- a `pass` case needs exit 0, the completed-search message, zero states left on the queue,
+  and more than zero distinct states (at least `min_distinct_states` when set);
+- a `counterexample` case needs exit 12, a trace, and exactly the named invariant violated,
+  which its `.cfg` must check; a configuration that passes is a failure.
+
+```sh
+python3 -m unittest discover -s scripts/security -p 'test_quic_models.py' -v
+python3 scripts/security/install_formal_tools.py
+python3 scripts/security/check_quic_models.py
+```
+
+Logs and `report.json` (counts, depth and log SHA-256 per case) go to
+`target/formal-security/quic-models` (override with `--output`). A failed run deletes the
+previous report first.
+
+## Version selection (`VersionSelection.tla`)
+
+A bounded model of the version-selection **design** for issue #116 (F1/F2), not of the Java
+code: most of the server side does not exist yet. It covers the client's Original, Chosen and
+active (packet protection) versions; its offer (Available Versions); the server's parse,
+Retry and compatible selection; incompatible negotiation with one new attempt; and the
+TLS-authenticated Version Information each side sends.
+
+Configurations: versions 1 and 2 stand for QUIC v1 and v2, which are compatible in both
+directions (RFC 9369 section 4); version 3 is compatible with neither. `Init` enumerates every
+client (Original Version, supported set, preference order) and every single-instance server
+(deployed set, preference) up to the 1/2 symmetry: 198 initial states.
+
+Attacker: on path, it reads every packet and, up to `MaxForgeries` = 2 times, injects a
+Version Negotiation packet listing any versions, a server Initial or a Retry in any version,
+or a copy of a client first flight with a rewritten long-header Version. It cannot change
+either side's Version Information. The network may drop, delay, reorder and duplicate.
+
+Packet protection is **not** credited with binding the version: a handshake completes
+whatever version each side's keys use. That gives the attacker more power than it has against
+v1/v2, whose HKDF labels differ (RFC 9369 section 3.3.2), so the checks below are shown to be
+sufficient without that barrier, as for any pair of compatible versions RFC 9368 allows.
+
+| Rule | Model | Java on `main` |
+| --- | --- | --- |
+| Ignore a VN after another server packet, one listing the Original Version, or any VN in an attempt a VN started (RFC 9000 section 6.2, RFC 9368 section 4) | `ClientVersionNegotiation` guards | `Connection.handleVersionNegotiation` ignores a VN that lists the current version or arrives after an authenticated packet |
+| Pick the most preferred common version and make a new attempt; abort when there is none (RFC 9368 section 2.1) | `ClientVersionNegotiation` | Not implemented: a VN ends the connection (`VERSION_MISMATCH`); F1 |
+| Retry in the client's Chosen Version only, and the answer keeps it (RFC 9369 section 4.1) | `ServerRetry`, `ClientRetry` | `handleRetry` checks the integrity tag with the packet's own version (`ProtectedPacket.verifyRetry`); no comparison with the connection's version was found (code reading, not tested) |
+| One compatible switch to an offered version (RFC 9368 section 2.3) | `ClientInitial` | `Connection.followVersion` |
+| Server: client's Chosen Version equals the version in use, then select a supported, compatible, offered version (RFC 9368 sections 2.3 and 4) | `ServerAccept` | Not implemented: the server parses a client's `version_information` (`TransportParameters` validation) but neither compares its Chosen Version with the version in use nor selects or sends its own; F2 |
+| Client: server's Chosen Version was offered and equals the negotiated version (RFC 9368 section 4) | `ClientTransportParameters` (`notOffered`, `wrongChosen`) | `Connection.handlePeerParams` (`VERSION_NEGOTIATION_ERROR`) |
+| Client after a VN: it would have chosen the same version from the server's Available Versions plus the Negotiated Version (RFC 9368 section 4) | `ClientTransportParameters` (`downgraded`) | Not implemented; F1 |
+
+The Java column records the code read at commit 92c49ef2. The model makes no claim about the
+Java until F1/F2 implement these rules and their tests map to these actions.
+
+Properties of the safe configuration:
+
+- `ServerSelectsOffered`: the server negotiates only a deployed version the client offered and
+  its parsed Chosen Version is compatible with.
+- `ChosenIsAuthenticated`: a connected client uses the version the genuine server negotiated
+  for that attempt, which is the Chosen Version it authenticated.
+- `VnChoiceAuthentic`: after acting on a VN, the client's Chosen Version is the one it would
+  pick from the server's real versions.
+- `NoDowngrade`: a connected client has the attack-free outcome, or the outcome of a genuine
+  incompatible negotiation to its own most preferred version among the server's.
+- `SingleFamilyNoDowngrade`: a client whose versions are all mutually compatible (MicroProxy's:
+  v1 and v2) always gets exactly the attack-free outcome.
+
+| Configuration | Change | Expected result |
+| --- | --- | --- |
+| `VersionSelection-safe.cfg` | All checks | Complete search, exit 0 |
+| `VersionSelection-weak.cfg` | Client skips the Chosen = negotiated check (`CheckChosenVersion = FALSE`) | `ChosenIsAuthenticated` violation, exit 12 |
+| `VersionSelection-weak-vn.cfg` | Client skips the Available Versions validation (`CheckVnDowngrade = FALSE`) | `VnChoiceAuthentic` violation, exit 12 |
+| `VersionSelection-forced-vn.cfg` | All checks, client-preference property | `ClientRankNoDowngrade` violation, exit 12 |
+| `VersionSelection-witness.cfg` | All checks, reachability | `NoCoverageWitness` violation, exit 12 |
+
+Recorded run on 2026-12-10 with OpenJDK 21.0.13 and the pinned jar (TLC2 2.19):
+
+| Configuration | Generated states | Distinct states | Depth | Exit / observation |
+| --- | ---: | ---: | ---: | --- |
+| safe | 4,840,516 | 1,382,412 | 12 | 0; complete graph, no errors |
+| weak | 323,284 | 136,161 | 5 | 12; `ChosenIsAuthenticated` |
+| weak-vn | 840,735 | 331,210 | 6 | 12; `VnChoiceAuthentic` |
+| forced-vn | 1,455,728 | 541,209 | 6 | 12; `ClientRankNoDowngrade` |
+| witness | 3,275,736 | 1,053,198 | 8 | 12; `NoCoverageWitness` |
+
+The expected failures stop at their counterexamples, so their counts are partial. TLC
+estimated a fingerprint-collision probability of 1.6e-7 for the safe search. The same counts
+came out on OpenJDK 25.0.5.1 and over three repeated runs. An ad hoc search with
+`MaxForgeries = 3` also completed without an error (61,718,338 states generated, 15,213,571
+distinct, depth 13, four workers); the committed budget stays at 2 to keep CI short.
+
+Counterexamples (shortest, from the run above):
+
+- weak: client offers {v1, v2}, the server deploys only v1 and negotiates v1. The attacker
+  injects a v2 server Initial, the client follows it, and the server's authenticated
+  Chosen Version (v1) is accepted although the client now uses v2.
+- weak-vn: client and server both prefer v1. A forged VN listing only v2 sends the client to
+  a v2 attempt; without the validation it completes after choosing a version it would not
+  have picked from the server's real list.
+- witness: with no attacker packet, a server that cannot parse version 3 sends VN {1, 2}; the
+  client retries with v1, accepts a Retry in v1, follows the server's switch to v2, passes the
+  Available Versions validation and connects. So the safe search reaches the VN, Retry,
+  compatible-switch and validation branches it is credited with.
+
+### RFC 9368 limitation found by `forced-vn`
+
+RFC 9368's checks cannot detect a forged VN that omits the Original Version when the server
+could have parsed that version: the validation only confirms the client's choice from the
+VN. In the shortest counterexample the client supports versions 1, 2 and 3, prefers
+1 > 3 > 2 and starts with 3; the server deploys all three and prefers 2 over 1. Attack-free,
+the server accepts 3. A forged VN listing only 1 makes the client retry with 1 (offering 1
+and 2); the server switches to its preferred 2; every check passes, since 1 is the client's
+first choice from {1, 2, 3}. The client ends on its least preferred version. `NoDowngrade`
+states what does hold.
+
+MicroProxy's client offers only v1 and v2, a single compatible family, so
+`SingleFamilyNoDowngrade` applies to it. A client configuration that adds an incompatible
+version reaches this case; that choice belongs to the F1/F2 version policy.
+
+### Bounds and limits
+
+- Three versions, one VN-triggered attempt (RFC 9368 section 4 ignores later VNs), at most two
+  attacker packets per behavior, and a single server instance whose Acceptable, Offered and
+  Fully Deployed versions are equal. RFC 9368 section 5 notes that downgrade is possible
+  during rollout windows; they are not modeled.
+- The server always sends Version Information. A server that omits it (allowed by RFC 9368)
+  is out of scope, as is a client that offers only its Chosen Version.
+- Not modeled: 0-RTT, ALPN, tokens and session tickets, connection-ID authentication of a
+  Retry, and liveness. `ClientTimeout` lets any handshake end, so no state is a deadlock.
+- Bounded model checking of a design model, not a proof about the Java implementation or
+  about unbounded versions or attacker budgets.

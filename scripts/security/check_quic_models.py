@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""Run the bounded QUIC protocol TLC models listed in formal/tla/quic-models.json.
+
+Every listed module needs at least one configuration TLC must pass and at least one it must
+refute with a named invariant, so a model whose properties cannot fail is rejected. TLC is the
+checksum-pinned jar install_formal_tools.py caches; this runner never downloads it.
+"""
+import argparse
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+
+from install_formal_tools import digest, tool_paths
+
+ROOT = Path(__file__).resolve().parents[2]
+MANIFEST = "formal/tla/quic-models.json"
+SCHEMA = "microproxy.quic-models/1"
+EXPECTATIONS = {"pass", "counterexample"}
+TLC_COUNTEREXAMPLE_EXIT = 12
+TLC_TIMEOUT_SECONDS = 1800
+COMPLETED = "Model checking completed. No error has been found."
+TRACE = "The behavior up to this point is:"
+SUMMARY = re.compile(r"^(\d+) states generated, (\d+) distinct states found, (\d+) states left on queue\.$",
+                     re.MULTILINE)
+DEPTH = re.compile(r"^The depth of the complete state graph search is (\d+)\.$", re.MULTILINE)
+VIOLATED = re.compile(r"^Error: Invariant (\w+) is violated\.$", re.MULTILINE)
+CFG_SECTION = re.compile(r"^\s*(INVARIANTS?|SPECIFICATION|CONSTANTS?|INIT|NEXT|PROPERTY|PROPERTIES|"
+                         r"CONSTRAINTS?|ACTION_CONSTRAINTS?|SYMMETRY|VIEW|CHECK_DEADLOCK|POSTCONDITION|"
+                         r"ALIAS)\b(.*)$")
+
+
+def declared_invariants(cfg_text):
+    """The invariant names a TLC configuration file checks."""
+    names, section = [], None
+    for line in cfg_text.splitlines():
+        line = line.split("\\*", 1)[0]
+        match = CFG_SECTION.match(line)
+        if match:
+            section, line = match.group(1), match.group(2)
+        if section in {"INVARIANT", "INVARIANTS"}:
+            names.extend(re.findall(r"\w+", line))
+    return names
+
+
+def load_manifest(path, root=ROOT):
+    """Validates the manifest; returns its cases. Raises ValueError naming the first defect."""
+    try:
+        manifest = json.loads(Path(path).read_text())
+    except json.JSONDecodeError as error:
+        raise ValueError(f"QUIC model manifest is not JSON: {error}") from error
+    if not isinstance(manifest, dict) or manifest.get("schema") != SCHEMA:
+        raise ValueError(f"QUIC model manifest schema must be {SCHEMA}")
+    if not isinstance(manifest.get("scope"), str) or not manifest["scope"].strip():
+        raise ValueError("QUIC model manifest needs a scope statement")
+    cases = manifest.get("cases")
+    if not isinstance(cases, list) or not cases:
+        raise ValueError("QUIC model manifest lists no cases")
+    tla_root = (Path(root) / "formal/tla").resolve()
+    seen, controls = set(), {}
+    for case in cases:
+        if not isinstance(case, dict):
+            raise ValueError("Each QUIC model case must be an object")
+        unknown = set(case) - {"module", "config", "expect", "invariant", "min_distinct_states"}
+        if unknown:
+            raise ValueError(f"Unknown QUIC model case fields: {sorted(unknown)}")
+        for key in ("module", "config"):
+            value = case.get(key)
+            if not isinstance(value, str):
+                raise ValueError(f"QUIC model case needs a {key} path")
+            resolved = (Path(root) / value).resolve()
+            if not resolved.is_relative_to(tla_root) or not resolved.is_file():
+                raise ValueError(f"QUIC model {key} must be an existing file under formal/tla: {value}")
+        if not case["module"].endswith(".tla") or not case["config"].endswith(".cfg"):
+            raise ValueError(f"QUIC model case needs a .tla module and a .cfg config: {case['config']}")
+        if case["config"] in seen:
+            raise ValueError(f"Duplicate QUIC model config: {case['config']}")
+        seen.add(case["config"])
+        expect = case.get("expect")
+        if expect not in EXPECTATIONS:
+            raise ValueError(f"QUIC model case expect must be pass or counterexample: {case['config']}")
+        minimum = case.get("min_distinct_states", 1)
+        if type(minimum) is not int or minimum < 1:
+            raise ValueError(f"min_distinct_states must be a positive integer: {case['config']}")
+        declared = declared_invariants((Path(root) / case["config"]).read_text())
+        if not declared:
+            raise ValueError(f"QUIC model config checks no invariant: {case['config']}")
+        if expect == "counterexample":
+            if not isinstance(case.get("invariant"), str) or case["invariant"] not in declared:
+                raise ValueError(f"Counterexample case must name an invariant its config checks: {case['config']}")
+        elif "invariant" in case:
+            raise ValueError(f"A pass case names no expected invariant violation: {case['config']}")
+        controls.setdefault(case["module"], set()).add(expect)
+    for module, kinds in sorted(controls.items()):
+        if kinds != EXPECTATIONS:
+            missing = "negative" if "counterexample" not in kinds else "positive"
+            raise ValueError(f"Model {module} lacks a {missing} control: it needs both a pass and a "
+                             "counterexample configuration")
+    return cases
+
+
+def classify(case, returncode, text):
+    """Checks one TLC result against its expectation; returns its summary or raises RuntimeError."""
+    name = Path(case["config"]).stem
+    summaries = SUMMARY.findall(text)
+    if not summaries:
+        raise RuntimeError(f"Incomplete TLC output, no state summary: {name}")
+    generated, distinct, queued = (int(value) for value in summaries[-1])
+    if distinct <= 0:
+        raise RuntimeError(f"Vacuous TLC result, no distinct states: {name}")
+    violated = VIOLATED.findall(text)
+    if case["expect"] == "pass":
+        if returncode != 0:
+            raise RuntimeError(f"TLC exit {returncode} for a configuration that must pass: {name}")
+        if COMPLETED not in text or violated or queued != 0:
+            raise RuntimeError(f"Incomplete/vacuous TLC result: {name}")
+        if distinct < case.get("min_distinct_states", 1):
+            raise RuntimeError(f"TLC explored {distinct} distinct states, fewer than the reviewed "
+                               f"{case['min_distinct_states']}: {name}")
+    else:
+        if returncode == 0 or COMPLETED in text:
+            raise RuntimeError(f"Expected counterexample was not found; the configuration passed: {name}")
+        if returncode != TLC_COUNTEREXAMPLE_EXIT:
+            raise RuntimeError(f"TLC exit {returncode} is not a counterexample: {name}")
+        if violated != [case["invariant"]] or TRACE not in text:
+            raise RuntimeError(f"TLC negative control did not find its expected {case['invariant']} "
+                               f"counterexample (violated: {violated}): {name}")
+    depth = DEPTH.findall(text)
+    return {"case": name, "module": case["module"], "config": case["config"], "expect": case["expect"],
+            "invariant": case.get("invariant"), "states_generated": generated, "distinct_states": distinct,
+            "states_left_on_queue": queued, "depth": int(depth[-1]) if depth else None}
+
+
+def snapshot(cases, root=ROOT):
+    paths = {path for case in cases for path in (case["module"], case["config"])}
+    return {path: digest(Path(root) / path) for path in sorted(paths)}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cache", type=Path, default=Path(os.environ.get(
+        "MICROPROXY_FORMAL_CACHE", Path.home() / ".cache/microproxy-formal")))
+    parser.add_argument("--manifest", type=Path, default=ROOT / MANIFEST)
+    parser.add_argument("--output", type=Path, default=ROOT / "target/formal-security/quic-models")
+    args = parser.parse_args(argv)
+    output = args.output.resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    # A failed run must never leave a previous success report beside refreshed logs.
+    (output / "report.json").unlink(missing_ok=True)
+    (output / "report.partial").unlink(missing_ok=True)
+    started = datetime.now(timezone.utc).isoformat()
+    cases = load_manifest(args.manifest)
+    tools, _, _, tlc = tool_paths(args.cache.expanduser().resolve())
+    if not tlc.is_file() or digest(tlc) != tools["tlc"]["sha256"]:
+        raise RuntimeError("TLC jar missing or checksum mismatch; run install_formal_tools.py")
+    models = snapshot(cases)
+    java = Path(os.environ["JAVA_HOME"]) / "bin/java" if "JAVA_HOME" in os.environ else Path("java")
+    report = {"schema": SCHEMA, "started_utc": started, "tlc_sha256": tools["tlc"]["sha256"],
+              "model_sha256": models, "cases": []}
+    for case in cases:
+        name = Path(case["config"]).stem
+        log, states = output / (name + ".log"), output / ("states-" + name)
+        shutil.rmtree(states, ignore_errors=True)
+        command = [java, "-XX:+UseParallelGC", "-Xmx2g", "-cp", tlc, "tlc2.TLC", "-workers", "1", "-seed", "1",
+                   "-fp", "0", "-metadir", states, "-config", ROOT / case["config"], ROOT / case["module"]]
+        with log.open("w") as stream:
+            completed = subprocess.run([str(part) for part in command], cwd=ROOT, stdout=stream,
+                                       stderr=subprocess.STDOUT, timeout=TLC_TIMEOUT_SECONDS)
+        result = classify(case, completed.returncode, log.read_text())
+        result["log_sha256"] = digest(log)
+        report["cases"].append(result)
+        print(f"TLC checked: {name} ({case['expect']}"
+              + (f" {case['invariant']}" if case.get("invariant") else "")
+              + f"; {result['distinct_states']} distinct states)", flush=True)
+    if snapshot(cases) != models:
+        raise RuntimeError("A QUIC model changed during the run")
+    report["java_runtime"] = subprocess.check_output([str(java), "--version"], text=True).strip()
+    report["completed_utc"] = datetime.now(timezone.utc).isoformat()
+    partial = output / "report.partial"
+    partial.write_text(json.dumps(report, indent=2) + "\n")
+    partial.replace(output / "report.json")
+    print(f"QUIC protocol models checked; scope and limits: formal/tla/README.md. Evidence: {output}")
+
+
+if __name__ == "__main__":
+    main()
