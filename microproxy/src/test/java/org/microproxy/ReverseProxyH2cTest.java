@@ -15,6 +15,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
@@ -167,6 +170,91 @@ class ReverseProxyH2cTest {
                     chained.firstHeads.toString());
         }
         assertEquals(1, origin.prefaces.get());
+    }
+
+    @Test
+    void aPooledConnectionThroughAChainedHttpProxyIsATunnelToo() throws Exception {
+        origin = new H2TestOrigin(null, cleartext(), s -> {
+            s.respond(200, false);
+            s.data(s.header(":path").getBytes(StandardCharsets.UTF_8), true);
+        });
+        try (ChainTestSupport.RecordingConnectProxy chained = new ChainTestSupport.RecordingConnectProxy()) {
+            HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap()
+                    .withReverseProxy("h2c://127.0.0.1:" + origin.port())
+                    .withChainProxyManager(ChainTestSupport.always(ChainTestSupport.http(chained.address())))
+                    .withSharedServerConnectionPool(true));
+            for (String path : List.of("/one", "/two")) {
+                String response = TestSupport.rawExchange(proxy.getListenAddress(),
+                        "GET " + path + " HTTP/1.1\r\nHost: proxy.test\r\nConnection: close\r\n\r\n");
+                assertTrue(response.startsWith("HTTP/1.1 200"), response);
+                assertTrue(response.contains(path), response);
+            }
+            // One CONNECT: the pooled HTTP/2 connection carries both requests.
+            assertEquals(1, chained.firstHeads.size());
+            assertTrue(chained.firstHeads.getFirst().startsWith("CONNECT 127.0.0.1:" + origin.port() + " HTTP/1.1"),
+                    chained.firstHeads.toString());
+        }
+        assertEquals(1, origin.prefaces.get());
+    }
+
+    @Test
+    void theSharedPoolLimitsCountH2cConnections() throws Exception {
+        H2TestOrigin.Options options = cleartext();
+        options.maxConcurrentStreams = 1;
+        CountDownLatch held = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        origin = new H2TestOrigin(null, options, s -> {
+            s.readBody();
+            if ("/hold".equals(s.header(":path"))) {
+                held.countDown();
+                if (!release.await(30, TimeUnit.SECONDS)) throw new AssertionError("never released");
+            }
+            s.respond(200, false);
+            s.data(s.header(":path").getBytes(StandardCharsets.UTF_8), true);
+        });
+        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap()
+                .withReverseProxy("h2c://127.0.0.1:" + origin.port())
+                .withSharedServerConnectionPool(true).withMaxConnectionsPerHost(1).withMaxConnections(1)
+                .withConnectTimeout(1000));
+        try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<String> first = executor.submit(() -> TestSupport.rawExchange(proxy.getListenAddress(),
+                    "GET /hold HTTP/1.1\r\nHost: proxy.test\r\nConnection: close\r\n\r\n"));
+            assertTrue(held.await(20, TimeUnit.SECONDS), "the first request never reached the upstream");
+            // The one connection the pool allows has no room for another stream, and the pool
+            // allows no second connection: the request waits for one, then gets 503.
+            String second = TestSupport.rawExchange(proxy.getListenAddress(),
+                    "GET /second HTTP/1.1\r\nHost: proxy.test\r\nConnection: close\r\n\r\n");
+            assertTrue(second.startsWith("HTTP/1.1 503"), second);
+            assertEquals(1, origin.accepts.get());
+            release.countDown();
+            String response = first.get(20, TimeUnit.SECONDS);
+            assertTrue(response.startsWith("HTTP/1.1 200"), response);
+            assertTrue(response.contains("/hold"), response);
+        } finally {
+            release.countDown();
+        }
+        assertEquals(1, origin.accepts.get());
+    }
+
+    @Test
+    void tracesSayTheUpstreamIsNotTls() throws Exception {
+        origin = new H2TestOrigin(null, cleartext(), s -> {
+            s.readBody();
+            s.respond(200, false);
+            s.data("traced".getBytes(StandardCharsets.UTF_8), true);
+        });
+        FlowTracerTest.Recording tracer = new FlowTracerTest.Recording();
+        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap()
+                .withReverseProxy("h2c://127.0.0.1:" + origin.port()).withTracer(tracer));
+        String response = TestSupport.rawExchange(proxy.getListenAddress(),
+                "GET /traced HTTP/1.1\r\nHost: proxy.test\r\nConnection: close\r\n\r\n");
+        assertTrue(response.startsWith("HTTP/1.1 200"), response);
+        assertEquals(1, tracer.traces.size());
+        List<String> events = tracer.traces.getFirst().events;
+        // HTTP/2 with prior knowledge is plain TCP: an OpenTelemetry client span's url.full is http://.
+        assertTrue(events.contains("start 127.0.0.1:" + origin.port() + " direct tls=false"), events.toString());
+        assertTrue(events.contains("request tls=false HTTP/2.0"), events.toString());
+        assertFalse(events.stream().anyMatch(e -> e.contains("tls=true")), events.toString());
     }
 
     @Test
