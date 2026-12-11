@@ -2,7 +2,9 @@
 """Generates llms.txt and llms-full.txt (https://llmstxt.org) from mkdocs.yml and docs/.
 
 llms.txt is the site's title, a summary and a link list of every page in the navigation, each
-with the first sentence of the page's summary paragraph (the paragraph right after its H1).
+with the first sentence of the page's summary paragraph (the paragraph right after its H1),
+followed by the first sentence of a paragraph that starts with **Status:** before the page's
+first H2, when there is one (a page about something not yet released says so there).
 llms-full.txt is every page's Markdown, in navigation order, with relative links made absolute.
 
     python3 docs/scripts/gen_llms.py write          # rewrite docs/llms.txt (committed)
@@ -90,6 +92,22 @@ def title_and_summary(markdown):
     return title, " ".join(paragraph)
 
 
+def lead_status(markdown):
+    """The paragraph that starts with **Status:** before the page's first H2, or None."""
+    paragraph, fence = [], False
+    for line in markdown.splitlines():
+        if line.lstrip().startswith("```"):
+            fence = not fence
+            continue
+        if fence:
+            continue
+        if line.startswith("## ") or (paragraph and not line.strip()):
+            break
+        if paragraph or line.startswith("**Status:**"):
+            paragraph.append(line.strip())
+    return " ".join(paragraph) or None
+
+
 def strip_markdown(text):
     text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)
     return text.replace("**", "")
@@ -133,8 +151,12 @@ def llms_txt(config, root=ROOT):
     ]
     sections, optional = {}, []
     for section, title, path in nav_pages(config["nav"]):
-        page_title, summary = title_and_summary(read_page(docs_dir, path))
+        markdown = read_page(docs_dir, path)
+        page_title, summary = title_and_summary(markdown)
         entry = "- [%s](%s): %s" % (title or page_title, page_url(site_url, path), first_sentence(summary))
+        status = lead_status(markdown)
+        if status:
+            entry += " " + first_sentence(status)
         if section in OPTIONAL_SECTIONS:
             optional.append(entry)
         else:
