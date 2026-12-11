@@ -29,6 +29,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.zip.DataFormatException;
@@ -72,6 +73,8 @@ class ResponseCompressorTest {
     private final List<AutoCloseable> closeables = new ArrayList<>();
     /** Released by the test to let the held origin send the rest of its body. */
     private final CountDownLatch release = new CountDownLatch(1);
+    /** The If-None-Match of each request for /revalidate ("null" when absent). */
+    private final List<String> ifNoneMatch = new CopyOnWriteArrayList<>();
 
     @AfterEach
     void tearDown() throws Exception {
@@ -124,6 +127,31 @@ class ResponseCompressorTest {
                         Thread.currentThread().interrupt();
                     }
                     out.write(BIG, HELD_PREFIX, BIG.length - HELD_PREFIX);
+                }
+            }
+            case "/revalidate" -> {
+                // Always stale; the validator answers a conditional request with 304, as origins do.
+                String validator = exchange.getRequestHeaders().getFirst("If-None-Match");
+                ifNoneMatch.add(String.valueOf(validator));
+                h.set("ETag", "\"v1\"");
+                h.set("Cache-Control", "max-age=0");
+                if (validator != null) {
+                    h.remove("Content-Type");
+                    exchange.sendResponseHeaders(304, -1);
+                    exchange.close();
+                    return;
+                }
+                byte[] body = Arrays.copyOf(BIG, 4096);
+                exchange.sendResponseHeaders(200, body.length);
+                try (OutputStream out = exchange.getResponseBody()) {
+                    out.write(body);
+                }
+            }
+            case "/empty-chunked", "/one-chunked" -> {
+                // Chunked, so without Content-Length: the proxy learns the length only from the body.
+                exchange.sendResponseHeaders(200, 0);
+                try (OutputStream out = exchange.getResponseBody()) {
+                    if (path.equals("/one-chunked")) out.write('x');
                 }
             }
             default -> {
@@ -447,6 +475,61 @@ class ResponseCompressorTest {
     }
 
     @Test
+    void aRevalidatedCachedResponseKeepsItsWeakETag() throws Exception {
+        HttpServer origin = origin();
+        HttpProxyServer proxy = MicroProxy.bootstrap().withPort(0)
+                .withHttpCache(org.microproxy.cache.HttpCache.builder()
+                        .store(new org.microproxy.cache.MemoryCacheStore(8 << 20)).build())
+                .plusFiltersSource(ResponseCompressor.create())
+                .start();
+        closeables.add(proxy::abort);
+        HttpClient client = TestSupport.client(proxy);
+        String url = TestSupport.url(origin, "/revalidate");
+        byte[] plain = Arrays.copyOf(BIG, 4096);
+
+        HttpResponse<byte[]> first = get(client, url, "gzip");
+        assertEquals("gzip", header(first, "Content-Encoding"));
+        assertEquals("W/\"v1\"", header(first, "ETag"));
+        assertTrue(header(first, "Cache-Status").endsWith("stored"), header(first, "Cache-Status"));
+        for (int i = 0; i < 2; i++) {
+            // Stale: the cache asks with the stored validator, the origin answers 304 with its own.
+            HttpResponse<byte[]> again = get(client, url, "gzip");
+            assertTrue(header(again, "Cache-Status").contains("fwd-status=304"), header(again, "Cache-Status"));
+            assertEquals("gzip", header(again, "Content-Encoding"));
+            assertEquals("W/\"v1\"", header(again, "ETag"), "a gzip body never carries the plain body's strong ETag");
+            assertArrayEquals(plain, HttpBodies.decode("gzip", again.body(), 1 << 20));
+        }
+        // The stored response kept the weak validator: the next revalidation sent it again.
+        assertEquals(List.of("null", "W/\"v1\"", "W/\"v1\""), ifNoneMatch);
+
+        HttpResponse<byte[]> none = get(client, url, null);
+        assertNull(header(none, "Content-Encoding"));
+        assertEquals("\"v1\"", header(none, "ETag"), "the plain variant keeps the strong ETag");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"br", "gzip", "deflate"})
+    void anEmptyBodyWithoutContentLengthGetsNoCoding(String coding) throws Exception {
+        HttpServer origin = origin();
+        ResponseCompressor compressor = ResponseCompressor.create();
+        HttpProxyServer proxy = proxy(compressor);
+        HttpClient client = TestSupport.client(proxy);
+
+        HttpResponse<byte[]> empty = get(client, TestSupport.url(origin, "/empty-chunked"), coding);
+        assertEquals(200, empty.statusCode());
+        assertNull(header(empty, "Content-Encoding"));
+        assertEquals(0, empty.body().length);
+        assertEquals(List.of("Accept-Encoding"), empty.headers().allValues("Vary"), "a body would have been compressed");
+
+        // A body that is there, however short, is compressed: without Content-Length there is no minimum.
+        HttpResponse<byte[]> one = get(client, TestSupport.url(origin, "/one-chunked"), coding);
+        assertEquals(coding, header(one, "Content-Encoding"));
+        assertArrayEquals(new byte[] {'x'}, HttpBodies.decode(coding, one.body(), 1 << 10));
+        assertEquals(new ResponseCompressor.CodingStats(1, 1, 1, one.body().length),
+                compressor.snapshot().codings().get(coding));
+    }
+
+    @Test
     void anHttp10ClientGetsACloseDelimitedCompressedBody() throws Exception {
         HttpServer origin = origin();
         HttpProxyServer proxy = proxy(ResponseCompressor.create());
@@ -600,6 +683,117 @@ class ResponseCompressorTest {
         gzipTransfer.headers().set("Transfer-Encoding", "gzip, chunked");
         f.serverToProxyResponse(gzipTransfer);
         assertNull(gzipTransfer.headers().get("Content-Encoding"));
+    }
+
+    private static DefaultHttpResponse head(int status, String type, String length) {
+        DefaultHttpResponse head = new DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.valueOf(status));
+        if (type != null) head.headers().set("Content-Type", type);
+        if (length != null) head.headers().set("Content-Length", length);
+        return head;
+    }
+
+    /** Runs {@code response} through a fresh exchange for a GET with {@code acceptEncoding}. */
+    private static void respond(ResponseCompressor compressor, String acceptEncoding,
+            org.microproxy.http.HttpResponse response) {
+        HttpFilters f = filters(compressor, HttpMethod.GET, acceptEncoding);
+        f.serverToProxyResponse(response);
+        f.exchangeEnded(true);
+    }
+
+    @Test
+    void aNotModifiedForAClientThatAcceptsACodingCarriesAWeakETag() {
+        ResponseCompressor compressor = ResponseCompressor.create();
+        // A 304 seldom says what it revalidates: the response held may be one this compressor compressed.
+        DefaultHttpResponse bare = head(304, null, null);
+        bare.headers().set("ETag", "\"v1\"");
+        bare.headers().set("Accept-Ranges", "bytes");
+        bare.headers().set("Repr-Digest", "sha-256=:AAAA:");
+        respond(compressor, "gzip", bare);
+        assertEquals("W/\"v1\"", bare.headers().get("ETag"));
+        assertNull(bare.headers().get("Accept-Ranges"));
+        assertNull(bare.headers().get("Repr-Digest"));
+        assertNull(bare.headers().get("Content-Encoding"), "still a 304");
+        assertNull(bare.headers().get("Content-Length"));
+
+        DefaultHttpResponse typed = head(304, "text/html", null);
+        typed.headers().set("ETag", "\"v2\"");
+        respond(compressor, "br", typed);
+        assertEquals("W/\"v2\"", typed.headers().get("ETag"));
+
+        DefaultHttpResponse weak = head(304, null, null);
+        weak.headers().set("ETag", "W/\"v3\"");
+        respond(compressor, "gzip", weak);
+        assertEquals("W/\"v3\"", weak.headers().get("ETag"));
+
+        // Left strong when the client was sent the plain body, or the 304 itself rules compression out.
+        DefaultHttpResponse noCoding = head(304, null, null);
+        DefaultHttpResponse png = head(304, "image/png", null);
+        DefaultHttpResponse noTransform = head(304, null, null);
+        noTransform.headers().set("Cache-Control", "no-transform");
+        DefaultHttpResponse encoded = head(304, null, null);
+        encoded.headers().set("Content-Encoding", "br");
+        DefaultHttpResponse tooShort = head(304, null, "29");
+        for (DefaultHttpResponse r : List.of(noCoding, png, noTransform, encoded, tooShort)) {
+            r.headers().set("ETag", "\"v1\"");
+            r.headers().set("Accept-Ranges", "bytes");
+            respond(compressor, r == noCoding ? "identity" : "gzip", r);
+            assertEquals("\"v1\"", r.headers().get("ETag"), r.headers().toString());
+            assertEquals("bytes", r.headers().get("Accept-Ranges"));
+        }
+        // Envoy counts a 304 as not compressed: it has no body.
+        assertEquals(new ResponseCompressor.CodingStats(0, 6, 0, 0), compressor.snapshot().codings().get("gzip"));
+    }
+
+    @Test
+    void noAcceptHeaderAndContentLengthTooSmallAreCountedAsEnvoyCountsThem() {
+        ResponseCompressor compressor = ResponseCompressor.create();
+        // Without Accept-Encoding: a response with a body long enough to compress counts, whatever its type...
+        respond(compressor, null, head(200, "image/png", "4096"));
+        respond(compressor, null, head(200, "text/plain", null));
+        assertEquals(2, compressor.snapshot().noAcceptHeader());
+        // ...but not one without a body, or one too short, which counts as too short instead.
+        respond(compressor, null, head(304, "text/plain", null));
+        respond(compressor, null, head(204, null, null));
+        respond(compressor, null, head(200, "text/plain", "29"));
+        respond(compressor, null, head(200, "text/plain", "0"));
+        assertEquals(2, compressor.snapshot().noAcceptHeader());
+        assertEquals(2, compressor.snapshot().contentLengthTooSmall());
+        // Too short whatever the client accepts and whatever the type.
+        respond(compressor, "zstd", head(200, "text/plain", "29"));
+        respond(compressor, "gzip", head(200, "image/png", "29"));
+        respond(compressor, "gzip", head(200, "text/plain", "30"));
+        respond(compressor, "gzip", head(200, "text/plain", null));
+        assertEquals(4, compressor.snapshot().contentLengthTooSmall());
+        assertEquals(2, compressor.snapshot().noAcceptHeader());
+        assertEquals(2, compressor.snapshot().codings().get("gzip").compressed());
+    }
+
+    @Test
+    void aHeadWithoutContentLengthIsHeldUntilTheBodyShowsUp() {
+        ResponseCompressor compressor = ResponseCompressor.create();
+        assertEquals(1, filters(compressor, HttpMethod.GET, "gzip").responseBufferSizeInBytes(
+                head(200, "text/plain", null)), "held for its first body bytes, as Envoy holds the headers");
+        assertEquals(0, filters(compressor, HttpMethod.GET, "gzip").responseBufferSizeInBytes(
+                head(200, "text/plain", "4096")), "the length is known");
+        assertEquals(0, filters(compressor, HttpMethod.GET, null).responseBufferSizeInBytes(
+                head(200, "text/plain", null)), "no coding to apply");
+        assertEquals(0, filters(compressor, HttpMethod.GET, "gzip").responseBufferSizeInBytes(
+                head(200, "image/png", null)));
+        assertEquals(0, filters(compressor, HttpMethod.GET, "gzip").responseBufferSizeInBytes(
+                head(304, "text/plain", null)));
+
+        // The body was empty: the proxy hands over the whole response, which is left uncompressed.
+        HttpFilters f = filters(compressor, HttpMethod.GET, "gzip");
+        f.responseBufferSizeInBytes(head(200, "text/plain", null));
+        FullHttpResponse empty = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK, new byte[0]);
+        empty.headers().set("Content-Type", "text/plain");
+        empty.headers().set("Content-Length", "0");
+        assertSame(empty, f.serverToProxyResponse(empty));
+        assertNull(empty.headers().get("Content-Encoding"));
+        assertEquals("0", empty.headers().get("Content-Length"));
+        assertEquals("Accept-Encoding", empty.headers().get("Vary"));
+        assertEquals(new ResponseCompressor.CodingStats(0, 1, 0, 0), compressor.snapshot().codings().get("gzip"));
+        assertEquals(0, compressor.snapshot().contentLengthTooSmall(), "the origin sent no Content-Length");
     }
 
     @Test
