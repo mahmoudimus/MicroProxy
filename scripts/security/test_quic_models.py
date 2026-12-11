@@ -7,7 +7,8 @@ import unittest
 from unittest.mock import patch
 
 import check_quic_models
-from check_quic_models import classify, declared_invariants, load_manifest, main, mutated_module
+from check_quic_models import (case_name, classify, declared_invariants, declared_properties, load_manifest, main,
+                               mutated_module)
 
 PASS_OUTPUT = ("Model checking completed. No error has been found.\n"
                "  Estimates of the probability that TLC did not check all reachable states\n"
@@ -27,6 +28,17 @@ CFG = "SPECIFICATION Spec\nCONSTANTS\n    Check = TRUE\nINVARIANTS\n    TypeOK\n
 MODULE = "---- MODULE M ----\nGuard == x = 1 /\\ y = 2\n====\n"
 MUTANT = dict(WEAK, config="formal/tla/M-safe.cfg", name="M-mutant-no-y",
               mutation=[{"replace": " /\\ y = 2", "with": ""}])
+LIVE_CFG = "SPECIFICATION LiveSpec\nINVARIANTS\n    TypeOK\nPROPERTY\n    EventuallyDone\n"
+LIVE = {"module": "formal/tla/M.tla", "config": "formal/tla/M-live.cfg", "expect": "counterexample",
+        "property": "EventuallyDone"}
+LIVE_PASS_OUTPUT = PASS_OUTPUT.replace(
+    "Model checking completed.",
+    "Checking temporal properties for the complete state space with 1685108 total distinct states at "
+    "(2026-12-11 02:23:41)\nFinished checking temporal properties in 16s\nModel checking completed.")
+TEMPORAL_OUTPUT = ("Checking temporal properties for the complete state space with 3 total distinct states\n"
+                   "Error: Temporal properties were violated.\n"
+                   "Error: The following behavior constitutes a counter-example:\nState 1: <Initial predicate>\n"
+                   "State 2: Stuttering\n6 states generated, 3 distinct states found, 0 states left on queue.\n")
 
 
 class QuicModelManifestTest(unittest.TestCase):
@@ -146,6 +158,31 @@ class QuicModelManifestTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Duplicate"):
             load_manifest(self.manifest([SAFE, WEAK, dict(MUTANT, name="M-safe")]), self.root)
 
+    def test_accepts_a_temporal_counterexample_whose_config_checks_only_that_property(self):
+        (self.root / "formal/tla/M-live.cfg").write_text(LIVE_CFG)
+        self.assertEqual([SAFE, LIVE], load_manifest(self.manifest([SAFE, LIVE]), self.root))
+
+    def test_rejects_a_temporal_counterexample_tlc_could_not_attribute(self):
+        # TLC does not name the violated property, so the config must check exactly the expected one
+        for cfg in ("SPECIFICATION LiveSpec\nINVARIANT TypeOK\n",
+                    "SPECIFICATION LiveSpec\nINVARIANT TypeOK\nPROPERTY Other\n",
+                    LIVE_CFG + "PROPERTIES Other\n"):
+            (self.root / "formal/tla/M-live.cfg").write_text(cfg)
+            with self.subTest(cfg=cfg), self.assertRaisesRegex(ValueError, "exactly its property"):
+                load_manifest(self.manifest([SAFE, LIVE]), self.root)
+        (self.root / "formal/tla/M-live.cfg").write_text(LIVE_CFG)
+        with self.assertRaisesRegex(ValueError, "exactly its property"):
+            load_manifest(self.manifest([SAFE, dict(LIVE, property=["EventuallyDone"])]), self.root)
+
+    def test_rejects_a_case_naming_both_an_invariant_and_a_property(self):
+        (self.root / "formal/tla/M-live.cfg").write_text(LIVE_CFG)
+        with self.assertRaisesRegex(ValueError, "not both"):
+            load_manifest(self.manifest([SAFE, dict(LIVE, invariant="TypeOK")]), self.root)
+
+    def test_pass_case_may_not_name_an_expected_property_violation(self):
+        with self.assertRaisesRegex(ValueError, "names no expected invariant"):
+            load_manifest(self.manifest([dict(SAFE, property="EventuallyDone"), WEAK]), self.root)
+
     def test_committed_manifest_is_valid(self):
         cases = load_manifest(check_quic_models.ROOT / check_quic_models.MANIFEST)
         modules = {case["module"] for case in cases}
@@ -159,7 +196,8 @@ class QuicModelManifestTest(unittest.TestCase):
         # Each RFC rule the README credits the model with must be needed by the safe configuration:
         # dropping it from a copy of the module must produce a named counterexample.
         cases = load_manifest(check_quic_models.ROOT / check_quic_models.MANIFEST)
-        mutants = {case["name"]: case for case in cases if "mutation" in case}
+        mutants = {case["name"]: case for case in cases
+                   if "mutation" in case and case["module"].endswith("VersionSelection.tla")}
         expected = {
             "VersionSelection-mutant-vn-lists-original": ("original \\notin m.vs", "VnNeedsEarlyForgery"),
             "VersionSelection-mutant-vn-after-packet": ("~cGotPacket /\\ ~cActedOnVn", "VnNeedsEarlyForgery"),
@@ -175,6 +213,52 @@ class QuicModelManifestTest(unittest.TestCase):
                 self.assertTrue(case["config"].endswith("VersionSelection-safe.cfg"))
                 self.assertEqual(invariant, case["invariant"])
                 original = (check_quic_models.ROOT / case["module"]).read_text()
+                self.assertIn(guard, original)
+                self.assertNotIn(guard, mutated_module(case))
+
+    def test_committed_partial_reset_cases(self):
+        # The safe configuration checks the liveness property under the fair specification; the
+        # unsafe sender that frees the reliable prefix is refuted both as safety and as liveness.
+        cases = load_manifest(check_quic_models.ROOT / check_quic_models.MANIFEST)
+        mine = {case_name(case): case for case in cases if case["module"] == "formal/tla/PartialReset.tla"}
+        root = check_quic_models.ROOT
+        safe = (root / "formal/tla/PartialReset-safe.cfg").read_text()
+        self.assertEqual("pass", mine["PartialReset-safe"]["expect"])
+        self.assertIn("SPECIFICATION LiveSpec", safe)
+        self.assertIn("EarlyRelease = FALSE", safe)
+        self.assertEqual(["EventuallyClosed"], declared_properties(safe))
+        for invariant in ("NoPrematureEOF", "PrefixDeliveredBeforeReset", "PrefixRecoverable",
+                          "ReceiverCanFinish", "SenderBounded", "ReceiverBounded", "NoProtocolError"):
+            self.assertIn(invariant, declared_invariants(safe))
+        for name, expected in (("PartialReset-early-release", ("invariant", "PrefixRecoverable")),
+                               ("PartialReset-early-release-liveness", ("property", "EventuallyClosed"))):
+            with self.subTest(name=name):
+                self.assertEqual(expected[1], mine[name][expected[0]])
+                self.assertIn("EarlyRelease = TRUE", (root / mine[name]["config"]).read_text())
+        mutants = {name: case for name, case in mine.items() if "mutation" in case}
+        # name: (text of the rule the mutant deletes or weakens, invariant or property, expected violation)
+        prefix, invariant, prop = "PartialReset-mutant-", "invariant", "property"
+        expected = {
+            "reset-before-prefix": ("rRel # None /\\ rRead >= rRel", invariant, "PrefixDeliveredBeforeReset"),
+            "reset-as-eof": ("rApp' = \"reset\"", invariant, "NoPrematureEOF"),
+            "receiver-raises-reliable-size": ("Min(rRel, r)", invariant, "ReceiverCanFinish"),
+            "sender-raises-reliable-size": ("r < sRel", invariant, "PrefixRecoverable"),
+            "sender-keeps-past-reliable": ("{o \\in buf : o < r}", invariant, "SenderBounded"),
+            "reset-ack-any-size": ("/\\ r = sRel", invariant, "ReceiverCanFinish"),
+            "final-size-ignores-reliable": ("Max(sSentHigh, r)", invariant, "NoProtocolError"),
+            "final-size-is-reliable": ("Max(sSentHigh, r)", invariant, "NoProtocolError"),
+            "receiver-keeps-past-reliable": ("(rRel = None \\/ o < rRel)", invariant, "ReceiverBounded"),
+            "stop-sending-ignored": ("/\\ Live /\\ rApp = \"stopped\"", prop, "EventuallyClosed"),
+            "reset-retransmission-unfair": ("WF_vars(RetransmitReset)", prop, "EventuallyClosed"),
+        }
+        expected = {prefix + name: value for name, value in expected.items()}
+        self.assertEqual(set(expected), set(mutants))
+        original = (root / "formal/tla/PartialReset.tla").read_text()
+        for name, (guard, kind, target) in expected.items():
+            case = mutants[name]
+            with self.subTest(name=name):
+                self.assertTrue(case["config"].endswith("PartialReset-safe.cfg"))
+                self.assertEqual(target, case[kind])
                 self.assertIn(guard, original)
                 self.assertNotIn(guard, mutated_module(case))
 
@@ -241,6 +325,41 @@ class QuicModelResultTest(unittest.TestCase):
     def test_pass_below_reviewed_minimum_is_rejected(self):
         with self.assertRaisesRegex(RuntimeError, "fewer than the reviewed"):
             classify(dict(SAFE, min_distinct_states=2_000_000), 0, PASS_OUTPUT)
+
+    def test_temporal_counterexample_is_accepted_and_reported(self):
+        summary = classify(LIVE, 13, TEMPORAL_OUTPUT)
+        self.assertEqual(("EventuallyDone", None, 3), (summary["property"], summary["invariant"],
+                                                       summary["distinct_states"]))
+
+    def test_temporal_counterexample_requires_exit_thirteen_violation_and_trace(self):
+        for code, text in (
+            (12, TEMPORAL_OUTPUT),
+            (1, TEMPORAL_OUTPUT),
+            (-9, TEMPORAL_OUTPUT),
+            (13, TEMPORAL_OUTPUT.replace("Error: Temporal properties were violated.\n", "")),
+            (13, TEMPORAL_OUTPUT.replace("Error: The following behavior constitutes a counter-example:\n", "")),
+            (13, "Error: Invariant TypeOK is violated.\n" + TEMPORAL_OUTPUT),
+            (13, COUNTEREXAMPLE_OUTPUT),
+        ):
+            with self.subTest(code=code, text=text[:60]), self.assertRaises(RuntimeError):
+                classify(LIVE, code, text)
+        with self.assertRaisesRegex(RuntimeError, "configuration passed"):
+            classify(LIVE, 0, LIVE_PASS_OUTPUT)
+
+    def test_pass_with_properties_requires_a_complete_temporal_check(self):
+        summary = classify(SAFE, 0, LIVE_PASS_OUTPUT, ["EventuallyDone"])
+        self.assertEqual(1685108, summary["distinct_states"])
+        for text in (PASS_OUTPUT,
+                     LIVE_PASS_OUTPUT.replace("for the complete state space", "for the current state space")):
+            with self.subTest(text=text[:80]), self.assertRaisesRegex(RuntimeError, "temporal properties"):
+                classify(SAFE, 0, text, ["EventuallyDone"])
+        self.assertEqual(1685108, classify(SAFE, 0, PASS_OUTPUT, [])["distinct_states"])
+
+    def test_declared_properties_reads_only_property_sections(self):
+        text = ("SPECIFICATION LiveSpec \\* Live in a comment\nINVARIANTS\n    TypeOK\nPROPERTY Live\n"
+                "PROPERTIES\n    A \\* trailing\n    B\nCONSTANTS\n    C = 1\n")
+        self.assertEqual(["Live", "A", "B"], declared_properties(text))
+        self.assertEqual(["TypeOK"], declared_invariants(text))
 
     def test_declared_invariants_reads_only_invariant_sections(self):
         text = ("SPECIFICATION Spec \\* TypeOK here is a comment\nCONSTANTS\n    Check = TRUE\n"
