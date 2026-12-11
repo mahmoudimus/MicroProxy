@@ -2,6 +2,7 @@ package org.microproxy;
 
 import java.net.InetSocketAddress;
 import java.util.Locale;
+import java.util.Set;
 import javax.net.ssl.SSLSession;
 
 /**
@@ -18,7 +19,8 @@ import javax.net.ssl.SSLSession;
  * </pre>
  *
  * <p>The values are the agent's, unchecked: an authenticator must not trust {@code backend} beyond
- * what the credentials prove.
+ * what the credentials prove. {@link #toString()} shows the authorization's scheme only, never its
+ * credentials, so a hello may be logged.
  *
  * @param backend the {@code MicroProxy-Backend} field, stripped of surrounding whitespace, or null
  *     when the request has none
@@ -45,4 +47,28 @@ public record TunnelHello(String backend, String authorization, InetSocketAddres
         String token = value.substring(7).strip();
         return token.isEmpty() ? null : token;
     }
+
+    /**
+     * {@return the fields, with the authorization's credentials hidden: {@code Bearer <hidden>} for
+     * a registered scheme (RFC 9110 section 16.4.1), {@code <hidden>} for anything else, since a
+     * value without a known scheme may be all credentials}
+     */
+    @Override
+    public String toString() {
+        return "TunnelHello[backend=" + backend + ", authorization=" + hidden(authorization)
+                + ", remoteAddress=" + remoteAddress + ", sslSession=" + sslSession + "]";
+    }
+
+    private static String hidden(String authorization) {
+        if (authorization == null) return "null";
+        String value = authorization.strip();
+        int space = value.indexOf(' ');
+        if (space < 0) return "<hidden>";
+        String scheme = value.substring(0, space);
+        return SCHEMES.contains(scheme.toLowerCase(Locale.ROOT)) ? scheme + " <hidden>" : "<hidden>";
+    }
+
+    /** The IANA HTTP Authentication Schemes, in lower case: the schemes a hello may show. */
+    private static final Set<String> SCHEMES = Set.of("basic", "bearer", "concealed", "digest", "dpop",
+            "gnap", "hoba", "mutual", "negotiate", "oauth", "privatetoken", "scram-sha-1", "scram-sha-256", "vapid");
 }

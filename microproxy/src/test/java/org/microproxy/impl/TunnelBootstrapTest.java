@@ -10,6 +10,9 @@ import java.net.URI;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -192,24 +195,58 @@ class TunnelBootstrapTest {
 
     // ---- when the server starts and stops its tunnels -----------------------------------------
 
-    /** A {@link TunnelService} that records its calls, and what the server looked like at start. */
-    private static final class Recorder implements TunnelService {
+    /**
+     * A {@link TunnelService} that records its calls, what the server looked like at start (bound,
+     * its state, its health check's status), and whether two calls ever overlapped.
+     */
+    private static class Recorder implements TunnelService {
         final List<String> calls = new CopyOnWriteArrayList<>();
         final AtomicReference<DefaultHttpProxyServer> server = new AtomicReference<>();
+        final AtomicInteger inCall = new AtomicInteger();
+        final AtomicInteger overlaps = new AtomicInteger();
         RuntimeException failStart;
         RuntimeException failStop;
 
         @Override
         public void start() {
-            DefaultHttpProxyServer s = server.get();
-            calls.add("start bound=" + (s.getListenAddress() != null) + " " + s.state());
-            if (failStart != null) throw failStart;
+            enter();
+            try {
+                DefaultHttpProxyServer s = server.get();
+                calls.add("start bound=" + (s.getListenAddress() != null) + " " + s.state() + " "
+                        + s.healthCheckResponse().status().code());
+                if (failStart != null) throw failStart;
+            } finally {
+                inCall.decrementAndGet();
+            }
+        }
+
+        @Override
+        public void stopAccepting() {
+            enter();
+            try {
+                calls.add("stopAccepting");
+            } finally {
+                inCall.decrementAndGet();
+            }
         }
 
         @Override
         public void stop(Duration drain) {
-            calls.add("stop " + drain);
-            if (failStop != null) throw failStop;
+            enter();
+            try {
+                calls.add("stop " + drain);
+                stopping(drain);
+                if (failStop != null) throw failStop;
+            } finally {
+                inCall.decrementAndGet();
+            }
+        }
+
+        /** Called inside {@link #stop}, while the call is in progress. */
+        void stopping(Duration drain) {}
+
+        private void enter() {
+            if (inCall.incrementAndGet() > 1) overlaps.incrementAndGet();
         }
     }
 
@@ -226,12 +263,112 @@ class TunnelBootstrapTest {
     }
 
     @Test
-    void theTunnelsStartOnceTheListenersAreBound() {
+    void theTunnelsStartOnceTheListenersAreBoundBeforeTheProxyIsReady() {
         Recorder recorder = new Recorder();
         HttpProxyServer server = start(recorder, Duration.ofSeconds(5));
-        assertEquals(List.of("start bound=true LIVE"), recorder.calls);
+        assertEquals(List.of("start bound=true INITIALIZING 503"), recorder.calls);
         assertSame(server, recorder.server.get());
         assertSame(recorder, recorder.server.get().tunnel);
+        // Ready once the tunnels have started, not before.
+        assertEquals(ServerState.LIVE, server.state());
+        assertEquals(200, recorder.server.get().healthCheckResponse().status().code());
+    }
+
+    @Test
+    void stoppingTheListenersStopsTheTunnelsAcceptingAndLeavesTheOpenOnes() {
+        Recorder recorder = new Recorder();
+        HttpProxyServer server = start(recorder, Duration.ofMillis(100));
+        server.stopListeners();
+        assertEquals(List.of("start bound=true INITIALIZING 503", "stopAccepting"), recorder.calls);
+        assertEquals(ServerState.DRAINING, server.state());
+        server.stop();
+        assertEquals(List.of("start bound=true INITIALIZING 503", "stopAccepting", "stop PT0.1S", "stop PT0S"),
+                recorder.calls);
+    }
+
+    @Test
+    void theTunnelsAreNeverCalledConcurrently() throws Exception {
+        // The drain's stop waits in the service until the abort's stop arrives, or a while.
+        CountDownLatch inDrainStop = new CountDownLatch(1);
+        CountDownLatch secondCall = new CountDownLatch(1);
+        Recorder recorder = new Recorder() {
+            @Override
+            void stopping(Duration drain) {
+                if (inDrainStop.getCount() == 0) {
+                    secondCall.countDown();
+                    return;
+                }
+                inDrainStop.countDown();
+                try {
+                    secondCall.await(500, TimeUnit.MILLISECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        };
+        HttpProxyServer server = start(recorder, Duration.ofSeconds(5));
+        Thread drain = Thread.ofVirtual().start(() -> server.drain(Duration.ofSeconds(30)));
+        assertTrue(inDrainStop.await(10, TimeUnit.SECONDS));
+        server.abort(); // from another thread, while the drain's stop is in progress
+        drain.join(10_000);
+        assertEquals(0, recorder.overlaps.get(), recorder.calls.toString());
+        assertEquals("stop PT30S", recorder.calls.get(1));
+        assertTrue(recorder.calls.subList(2, recorder.calls.size()).stream().allMatch("stop PT0S"::equals),
+                recorder.calls.toString());
+    }
+
+    @Test
+    void aRelaysIdleTimeoutStaysAboveItsKeepaliveIntervalWhileItRuns() {
+        Recorder recorder = new Recorder();
+        DefaultHttpProxyServerBootstrap b = (DefaultHttpProxyServerBootstrap) tlsProxy()
+                .withRelay(relay().keepaliveInterval(Duration.ofSeconds(20)).build());
+        b.tunnelServiceForTests = server -> {
+            recorder.server.set(server);
+            return recorder;
+        };
+        HttpProxyServer server = b.start();
+        started.add(server);
+        String e = assertThrows(IllegalArgumentException.class,
+                () -> server.setIdleConnectionTimeout(Duration.ofSeconds(20))).getMessage();
+        assertTrue(e.contains("keepalive interval (PT20S) must be below the idle timeout (PT20S)"), e);
+        assertThrows(IllegalArgumentException.class, () -> server.setIdleConnectionTimeout(Duration.ofSeconds(5)));
+        assertEquals(Duration.ofSeconds(70), server.getIdleConnectionTimeout(), "the refused timeouts were not set");
+        server.setIdleConnectionTimeout(Duration.ofSeconds(21));
+        assertEquals(Duration.ofSeconds(21), server.getIdleConnectionTimeout());
+        server.setIdleConnectionTimeout(Duration.ZERO); // no idle timeout: nothing to stay below
+        assertEquals(Duration.ZERO, server.getIdleConnectionTimeout());
+        server.setIdleConnectionTimeout(null);
+        assertEquals(Duration.ZERO, server.getIdleConnectionTimeout());
+    }
+
+    @Test
+    void aProxyThatIsNoRelayTakesAnyIdleTimeout() {
+        HttpProxyServer server = start(new Recorder(), Duration.ofSeconds(1));
+        server.setIdleConnectionTimeout(Duration.ofSeconds(1));
+        assertEquals(Duration.ofSeconds(1), server.getIdleConnectionTimeout());
+    }
+
+    @Test
+    void aClonedRelayTakesAnyFreeTunnelPortForAFixedOne() {
+        for (int port : new int[] {8443, 0, -1}) {
+            Recorder recorder = new Recorder();
+            RelayOptions options = relay().tunnelPort(port).build();
+            DefaultHttpProxyServerBootstrap b = (DefaultHttpProxyServerBootstrap) tlsProxy().withRelay(options);
+            b.tunnelServiceForTests = server -> {
+                recorder.server.set(server);
+                return recorder;
+            };
+            HttpProxyServer server = b.start();
+            started.add(server);
+            RelayOptions cloned = ((DefaultHttpProxyServerBootstrap) server.clone()).relay;
+            if (port > 0) {
+                assertEquals(0, cloned.tunnelPort());
+                assertEquals(options.toBuilder().tunnelPort(0).build().toString(), cloned.toString(),
+                        "only the port changes");
+            } else {
+                assertSame(options, cloned, "port " + port);
+            }
+        }
     }
 
     @Test
@@ -239,7 +376,7 @@ class TunnelBootstrapTest {
         Recorder recorder = new Recorder();
         HttpProxyServer server = start(recorder, Duration.ofMillis(1500));
         server.stop();
-        assertEquals(List.of("start bound=true LIVE", "stop PT1.5S", "stop PT0S"), recorder.calls);
+        assertEquals(List.of("start bound=true INITIALIZING 503", "stop PT1.5S", "stop PT0S"), recorder.calls);
         assertEquals(ServerState.STOPPED, server.state());
     }
 
@@ -248,7 +385,7 @@ class TunnelBootstrapTest {
         Recorder recorder = new Recorder();
         HttpProxyServer server = start(recorder, Duration.ofSeconds(5));
         server.abort();
-        assertEquals(List.of("start bound=true LIVE", "stop PT0S", "stop PT0S"), recorder.calls);
+        assertEquals(List.of("start bound=true INITIALIZING 503", "stop PT0S", "stop PT0S"), recorder.calls);
     }
 
     @Test
@@ -256,7 +393,7 @@ class TunnelBootstrapTest {
         Recorder recorder = new Recorder();
         HttpProxyServer server = start(recorder, Duration.ofSeconds(5));
         server.drain(Duration.ofMillis(50));
-        assertEquals(List.of("start bound=true LIVE", "stop PT0.05S", "stop PT0S"), recorder.calls);
+        assertEquals(List.of("start bound=true INITIALIZING 503", "stop PT0.05S", "stop PT0S"), recorder.calls);
         assertEquals(ServerState.DRAINING, server.state());
     }
 
@@ -274,7 +411,7 @@ class TunnelBootstrapTest {
         DefaultHttpProxyServer server = recorder.server.get();
         assertNotNull(server);
         assertEquals(ServerState.STOPPED, server.state());
-        assertEquals("start bound=true LIVE", recorder.calls.get(0));
+        assertEquals("start bound=true INITIALIZING 503", recorder.calls.get(0));
         assertTrue(recorder.calls.subList(1, recorder.calls.size()).stream().allMatch("stop PT0S"::equals),
                 recorder.calls.toString());
         assertTrue(recorder.calls.size() > 1, recorder.calls.toString());
@@ -287,7 +424,7 @@ class TunnelBootstrapTest {
         HttpProxyServer server = start(recorder, Duration.ofMillis(100));
         server.stop();
         assertEquals(ServerState.STOPPED, server.state());
-        assertEquals(List.of("start bound=true LIVE", "stop PT0.1S", "stop PT0S"), recorder.calls);
+        assertEquals(List.of("start bound=true INITIALIZING 503", "stop PT0.1S", "stop PT0S"), recorder.calls);
     }
 
     @Test

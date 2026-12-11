@@ -48,8 +48,11 @@ public final class RelayOptions {
     /** The path agents ask to upgrade at, unless {@link Builder#tunnelPath} names another. */
     public static final String DEFAULT_TUNNEL_PATH = "/.well-known/microproxy-tunnel";
 
-    /** One or more {@code /segment}s of RFC 3986 path characters ({@code pchar}). */
-    private static final Pattern PATH = Pattern.compile("(?:/[A-Za-z0-9\\-._~!$&'()*+,;=:@%]+)+");
+    /**
+     * One or more {@code /segment}s of RFC 3986 path characters ({@code pchar}), whose
+     * percent-encodings are well formed and in upper case.
+     */
+    private static final Pattern PATH = Pattern.compile("(?:/(?:[A-Za-z0-9\\-._~!$&'()*+,;=:@]|%[0-9A-F]{2})+)+");
 
     private final int tunnelPort;
     private final String tunnelPath;
@@ -167,6 +170,42 @@ public final class RelayOptions {
         return defaultBackend;
     }
 
+    /**
+     * Checks a tunnel path (see {@link Builder#tunnelPath}).
+     *
+     * @param path the path
+     * @param what what the path is, for the error message
+     * @return the path
+     * @throws IllegalArgumentException if the path is not a tunnel path
+     */
+    static String checkTunnelPath(String path, String what) {
+        Objects.requireNonNull(path, "path");
+        if (!PATH.matcher(path).matches()) {
+            throw new IllegalArgumentException(what + " must be /segment[/segment...] of URI path characters, without"
+                    + " a query, and with percent-encodings as % and two upper-case hex digits: \"" + path + "\"");
+        }
+        for (String segment : path.substring(1).split("/")) {
+            if (segment.equals(".") || segment.equals("..")) {
+                throw new IllegalArgumentException(what + " has a . or .. segment: \"" + path + "\"");
+            }
+        }
+        for (int i = path.indexOf('%'); i >= 0; i = path.indexOf('%', i + 3)) {
+            char c = (char) Integer.parseInt(path.substring(i + 1, i + 3), 16);
+            boolean unreserved = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+                    || "-._~".indexOf(c) >= 0;
+            String encoding = path.substring(i, i + 3);
+            if (unreserved) {
+                throw new IllegalArgumentException(what + " percent-encodes an unreserved character (" + encoding
+                        + "), which path normalization decodes; write the character itself: \"" + path + "\"");
+            }
+            if (c == '/' || c == '\\') {
+                throw new IllegalArgumentException(what + " percent-encodes a slash or backslash (" + encoding
+                        + "), which a relay that normalizes paths refuses or turns into a separator: \"" + path + "\"");
+            }
+        }
+        return path;
+    }
+
     @Override
     public String toString() {
         return "RelayOptions[tunnelPort=" + tunnelPort + ", tunnelPath=" + tunnelPath
@@ -206,25 +245,20 @@ public final class RelayOptions {
 
         /**
          * The path agents ask to upgrade at (default {@link #DEFAULT_TUNNEL_PATH}): one or more
-         * {@code /segment}s of URI path characters, without a query, {@code .} or {@code ..}
-         * segments. Requests for it are never routed to a backend.
+         * non-empty {@code /segment}s of URI path characters, without a query, and already in the
+         * normal form path normalization gives (RFC 3986 section 6.2.2), so that it matches the
+         * path agents send whether or not the relay normalizes paths: no {@code .} or {@code ..}
+         * segments, and percent-encodings only as {@code %} and two upper-case hex digits, never
+         * of an unreserved character (letters, digits and {@code -._~}, such as {@code %2E}) or of
+         * a slash or backslash ({@code %2F}, {@code %5C}). Requests for it are never routed to a
+         * backend.
          *
          * @param path the path, such as {@code /.well-known/microproxy-tunnel}
          * @return this builder
          * @throws IllegalArgumentException if the path is not such a path
          */
         public Builder tunnelPath(String path) {
-            Objects.requireNonNull(path, "path");
-            if (!PATH.matcher(path).matches()) {
-                throw new IllegalArgumentException("the tunnel path must be /segment[/segment...] of URI path"
-                        + " characters, without a query: \"" + path + "\"");
-            }
-            for (String segment : path.substring(1).split("/")) {
-                if (segment.equals(".") || segment.equals("..")) {
-                    throw new IllegalArgumentException("the tunnel path has a . or .. segment: \"" + path + "\"");
-                }
-            }
-            tunnelPath = path;
+            tunnelPath = checkTunnelPath(path, "the tunnel path");
             return this;
         }
 

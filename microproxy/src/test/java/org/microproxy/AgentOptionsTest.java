@@ -97,6 +97,22 @@ class AgentOptionsTest {
     }
 
     @Test
+    void aRelaysPathIsATunnelPathTheRelayWouldAccept() {
+        AgentOptions.Builder b = minimal();
+        for (String bad : new String[] {"https://r.example/a/../b", "https://r.example//", "https://r.example/tun/",
+                "https://r.example/a//b", "https://r.example/./a", "https://r.example/a/%2e%2e", "https://r.example/a%2Fb",
+                "https://r.example/%7Ea", "https://r.example/a%2fb"}) {
+            String e = assertThrows(IllegalArgumentException.class, () -> b.relay(URI.create(bad)), bad).getMessage();
+            assertTrue(e.startsWith("the path of the relay " + bad), e);
+        }
+        assertEquals(List.of(RELAY), b.build().relays(), "nothing changed");
+        for (String good : new String[] {"https://r.example", "https://r.example/", "https://r.example:8443/agents/tunnel",
+                "https://r.example/.well-known/microproxy-tunnel"}) {
+            assertEquals(List.of(URI.create(good)), minimal().relay(URI.create(good)).build().relays(), good);
+        }
+    }
+
+    @Test
     void relayCredentialsAreRefusedWithoutBeingEchoed() {
         String e = assertThrows(IllegalArgumentException.class,
                 () -> minimal().relay(URI.create("https://agent:hunter2@relay.example.com"))).getMessage();

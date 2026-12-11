@@ -97,7 +97,25 @@ class RelayOptionsTest {
             assertThrows(IllegalArgumentException.class, () -> b.tunnelPath(bad), bad);
         }
         assertThrows(NullPointerException.class, () -> b.tunnelPath(null));
-        assertEquals("/a/b.c/%7Ed", b.tunnelPath("/a/b.c/%7Ed").authenticator(NOBODY).build().tunnelPath());
+        assertEquals("/a/b.c/~d%20e", b.tunnelPath("/a/b.c/~d%20e").authenticator(NOBODY).build().tunnelPath());
+    }
+
+    @Test
+    void theTunnelPathIsAlreadyNormalized() {
+        // Percent-encodings that are malformed, in lower case, of an unreserved character (which
+        // normalization decodes, so %2e%2e is a .. segment) or of a slash.
+        RelayOptions.Builder b = RelayOptions.builder();
+        for (String bad : new String[] {"/%", "/a%", "/%2", "/%zz", "/%g0", "/a/%2e%2e", "/a/%2E%2E", "/%2E", "/%7Ed",
+                "/%41", "/a%2Fb", "/a%2fb", "/a%5Cb", "/a%5cb", "/a%20b%2f"}) {
+            assertThrows(IllegalArgumentException.class, () -> b.tunnelPath(bad), bad);
+        }
+        String e = assertThrows(IllegalArgumentException.class, () -> b.tunnelPath("/a/%2E%2E")).getMessage();
+        assertTrue(e.contains("unreserved character (%2E)"), e);
+        e = assertThrows(IllegalArgumentException.class, () -> b.tunnelPath("/a%2Fb")).getMessage();
+        assertTrue(e.contains("slash or backslash (%2F)"), e);
+        assertEquals(RelayOptions.DEFAULT_TUNNEL_PATH, b.authenticator(NOBODY).build().tunnelPath(), "nothing changed");
+        // Encodings of other characters are kept.
+        assertEquals("/a%20b/%C3%A9", b.tunnelPath("/a%20b/%C3%A9").build().tunnelPath());
     }
 
     @Test

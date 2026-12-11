@@ -14,6 +14,7 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -104,16 +105,52 @@ class TunnelTokensTest {
     @Test
     void invalidEntriesAreErrorsThatNeverShowTheToken() {
         assertError("t line 2: expected backend=token", "a=x1\nno-equals-sign\n");
-        assertError("t line 1: \"Bad\" is not a valid backend name", "Bad=secret-1");
-        assertError("t line 1: \"\" is not a valid backend name", "=secret-1");
-        assertError("t line 1: the token for a is empty", "a=");
-        assertError("t line 3: the token for a is not a bearer token", "\n\na=sec ret-1");
-        assertError("t line 1: the token for a is not a bearer token", "a=sec\"ret-1");
-        assertError("t line 2: the token for b is also a token for a", "a=shared-1\nb=shared-1");
+        assertError("t line 1: the backend name is not valid", "Bad=secret-1");
+        assertError("t line 1: the backend name is not valid", "=secret-1");
+        assertError("t line 1: the token is empty", "a=");
+        assertError("t line 3: the token is not a bearer token", "\n\na=sec ret-1");
+        assertError("t line 1: the token is not a bearer token", "a=sec\"ret-1");
+        assertError("t line 3: the token is also the token of another backend, on line 1",
+                "a=shared-1\nc=x2\nb=shared-1");
         assertError("t has no backend=token entries", "# nothing\n\n");
         assertError("t has no backend=token entries", "");
         assertThrows(IllegalArgumentException.class, () -> TunnelTokens.parse("a=x", " "));
         assertThrows(IllegalArgumentException.class, () -> TunnelTokens.parse("a=x", "line\nbreak"));
+    }
+
+    @Test
+    void aHelloShowsTheSchemeOfItsAuthorizationButNeverTheCredentials() {
+        assertEquals("TunnelHello[backend=notebooks, authorization=Bearer <hidden>, remoteAddress=" + AGENT
+                + ", sslSession=null]", hello("notebooks", "Bearer s3cr3t-t0ken").toString());
+        for (String authorization : new String[] {"Bearer s3cr3t-t0ken", "  bearer   s3cr3t-t0ken ", "s3cr3t-t0ken",
+                "Basic czNjcjN0LXQwa2Vu", "s3cr3t-t0ken more", "Bearer"}) {
+            String s = hello("notebooks", authorization).toString();
+            assertFalse(s.contains("s3cr3t") || s.contains("czNjcjN0"), s);
+        }
+        assertTrue(hello("notebooks", "Basic czNjcjN0LXQwa2Vu").toString().contains("authorization=Basic <hidden>"));
+        assertTrue(hello("notebooks", null).toString().contains("authorization=null"));
+    }
+
+    @Test
+    void anEntryThatIsATokenIsNotQuotedInTheError() {
+        // A bare base64 token: it splits at its = padding, and the "backend" is the token's body.
+        String bare = "q3J5Vt0x9bKZr1mWl4p8sQ2nH7cYfD6eAuGiO0jXkLw=";
+        String body = bare.substring(0, bare.length() - 1);
+        for (String text : new String[] {bare + "\n", "a=x1\n" + bare, bare.toLowerCase(Locale.ROOT)}) {
+            String e = assertThrows(IllegalArgumentException.class,
+                    () -> TunnelTokens.parse(text, "$MICROPROXY_TUNNEL_TOKENS")).getMessage();
+            assertTrue(e.startsWith("$MICROPROXY_TUNNEL_TOKENS line "), e);
+            assertFalse(e.toLowerCase(Locale.ROOT).contains(body.substring(0, 8).toLowerCase(Locale.ROOT)), e);
+        }
+        // A lowercase hex token with padding: a valid backend name, then an empty token.
+        String e = assertThrows(IllegalArgumentException.class, () -> TunnelTokens.parse("3f9a2bc4d5e6f7=", "t"))
+                .getMessage();
+        assertTrue(e.startsWith("t line 1: the token is empty"), e);
+        assertFalse(e.contains("3f9a2bc4"), e);
+        // The same token for two backends names neither of them, only the lines.
+        e = assertThrows(IllegalArgumentException.class,
+                () -> TunnelTokens.parse("3f9a2bc4d5e6f7=shared-1\nb=shared-1", "t")).getMessage();
+        assertFalse(e.contains("3f9a2bc4"), e);
     }
 
     private static void assertError(String expected, String text) {

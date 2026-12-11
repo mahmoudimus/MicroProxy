@@ -172,8 +172,9 @@ public final class AgentOptions {
 
         /**
          * The relays the agent dials (required), replacing earlier ones: each an absolute {@code
-         * https} URI with a host, and without user information, a query or a fragment. The
-         * agent's tunnels are spread over them.
+         * https} URI with a host, and without user information, a query or a fragment. A path
+         * other than empty or {@code /} must be one a relay accepts as its tunnel path (see
+         * {@link RelayOptions.Builder#tunnelPath}). The agent's tunnels are spread over them.
          *
          * @param relays the relays, at least one
          * @return this builder
@@ -333,6 +334,11 @@ public final class AgentOptions {
             }
             if (relay.getRawQuery() != null || relay.getRawFragment() != null) {
                 throw new IllegalArgumentException("the relay " + relay + " has a query or fragment");
+            }
+            String path = relay.getRawPath();
+            if (path != null && !path.isEmpty() && !path.equals("/")) {
+                // The relay's tunnel path, which a relay accepts only in this form.
+                RelayOptions.checkTunnelPath(path, "the path of the relay " + relay);
             }
             return relay;
         }

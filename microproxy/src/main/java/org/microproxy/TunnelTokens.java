@@ -41,7 +41,9 @@ import java.util.regex.Pattern;
  *       -._~+/}, then any {@code =} padding), and belongs to one backend only.
  * </ul>
  *
- * <p>Error messages name the source and the line, never a token. Tokens are kept only as their
+ * <p>Error messages name the source and the line, and quote nothing from the entry: an entry
+ * that is not a {@code backend=token} pair, such as a bare token whose {@code =} padding looks like
+ * the separator, may be all token. Tokens are kept only as their
  * SHA-256 digests, which are compared in constant time ({@link MessageDigest#isEqual}), each
  * presented token with every token of its backend, so neither the time an answer takes nor where
  * a match is tells an attacker anything about the tokens. The {@link TunnelPrincipal#agentId()}
@@ -61,6 +63,9 @@ public final class TunnelTokens implements TunnelAuthenticator {
 
     /** A known token: its digest, and the agent identity it grants. */
     private record Token(byte[] digest, String agentId) {}
+
+    /** The entry a token was first seen in, while parsing. */
+    private record Owner(String backend, int line) {}
 
     private final Map<String, List<Token>> byBackend;
     private final String source;
@@ -130,7 +135,7 @@ public final class TunnelTokens implements TunnelAuthenticator {
             throw new IllegalArgumentException("the source must be a name without control characters");
         }
         Map<String, List<Token>> byBackend = new LinkedHashMap<>();
-        Map<String, String> owners = new java.util.HashMap<>(); // digest (hex) -> backend
+        Map<String, Owner> owners = new java.util.HashMap<>(); // digest (hex) -> first entry
         int count = 0;
         String[] lines = text.split("\r\n|\r|\n", -1);
         for (int i = 0; i < lines.length; i++) {
@@ -145,21 +150,23 @@ public final class TunnelTokens implements TunnelAuthenticator {
                 if (eq < 0) throw new IllegalArgumentException(where + ": expected backend=token");
                 String backend = entry.substring(0, eq).strip();
                 String token = entry.substring(eq + 1).strip();
+                // The messages quote nothing of the entry: what looks like a backend may be a
+                // token, as in a bare base64 token, which splits at its = padding.
                 if (!TunnelPrincipal.isValidBackend(backend)) {
-                    throw new IllegalArgumentException(where + ": \"" + backend + "\" is not a valid backend name"
-                            + " (1 to 63 of a-z, 0-9, '-' and '_', starting with a letter or digit)");
+                    throw new IllegalArgumentException(where + ": the backend name is not valid (1 to 63 of a-z,"
+                            + " 0-9, '-' and '_', starting with a letter or digit), or the line is not backend=token");
                 }
                 if (!B64TOKEN.matcher(token).matches()) {
-                    throw new IllegalArgumentException(where + ": the token for " + backend + " is "
+                    throw new IllegalArgumentException(where + ": the token is "
                             + (token.isEmpty() ? "empty" : "not a bearer token (letters, digits and -._~+/, then any =)"));
                 }
                 byte[] digest = sha256(token);
                 String key = java.util.HexFormat.of().formatHex(digest);
-                String owner = owners.putIfAbsent(key, backend);
+                Owner owner = owners.putIfAbsent(key, new Owner(backend, i + 1));
                 if (owner != null) {
-                    if (owner.equals(backend)) continue; // listed twice: once is enough
-                    throw new IllegalArgumentException(where + ": the token for " + backend
-                            + " is also a token for " + owner + "; a token belongs to one backend");
+                    if (owner.backend.equals(backend)) continue; // listed twice: once is enough
+                    throw new IllegalArgumentException(where + ": the token is also the token of another backend, on line "
+                            + owner.line + "; a token belongs to one backend");
                 }
                 count++;
                 byBackend.computeIfAbsent(backend, b -> new ArrayList<>()).add(new Token(digest, source + "#" + count));
