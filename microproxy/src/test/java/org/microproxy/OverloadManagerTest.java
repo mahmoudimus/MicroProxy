@@ -235,19 +235,40 @@ class OverloadManagerTest {
 
     @Test
     void theRealGarbageCollectorsAreListenedToUntilStopped() {
-        OverloadProbe.Handle o = OverloadProbe.create(OverloadManager.builder().heapMonitor(Long.MAX_VALUE / 2).build(), 0,
-                () -> 1, -1, StatsRegistry.create());
+        // Counts the heap samples: a started manager without a timer refresh (a long interval)
+        // samples only when a collection is notified, or when described.
+        AtomicLong samples = new AtomicLong();
+        OverloadManager config = OverloadManager.builder().heapMonitor(Long.MAX_VALUE / 2)
+                .refreshInterval(Duration.ofDays(1)).build();
+        OverloadProbe.Handle o = OverloadProbe.create(config, 0, samples::incrementAndGet, -1, StatsRegistry.create());
         o.start();
         try {
             assertTrue(o.gcListeners() > 0, "listens to the JVM's collectors");
+            long before = samples.get();
             eventually("a collection is noticed", () -> {
                 System.gc();
-                return Boolean.TRUE.equals(((Map<?, ?>) monitor(o.describe(), 0)).get("sampled_after_gc"));
+                return samples.get() > before;
             });
         } finally {
             o.stop();
         }
         assertEquals(0, o.gcListeners(), "stopped listening");
+        long afterStop = samples.get();
+        // A second manager, still listening, shows when a collection has been notified; the
+        // stopped one must not have been told of it.
+        AtomicLong sentinel = new AtomicLong();
+        OverloadProbe.Handle s = OverloadProbe.create(config, 0, sentinel::incrementAndGet, -1, StatsRegistry.create());
+        s.start();
+        try {
+            long sentinelBefore = sentinel.get();
+            eventually("the second manager notices a collection", () -> {
+                System.gc();
+                return sentinel.get() > sentinelBefore;
+            });
+        } finally {
+            s.stop();
+        }
+        assertEquals(afterStop, samples.get(), "a stopped manager is no longer told of collections");
         // Without the heap monitor there is nothing to listen for.
         OverloadProbe.Handle noHeap = OverloadProbe.create(OverloadManager.builder().monitor(FAKE, () -> 0).build(), 0,
                 () -> 1, -1, StatsRegistry.create());
