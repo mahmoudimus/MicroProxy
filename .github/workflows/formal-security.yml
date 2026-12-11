@@ -3,6 +3,11 @@ name: Scoped security proofs
 on:
   push:
   pull_request:
+  schedule:
+    # Twice a week, so main's per-job Maven caches (evicted after 7 days unused) outlive a week without pushes. Without
+    # them every job falls back to another job's cache and downloads the rest from Central, which refuses the runners
+    # (HTTP 429).
+    - cron: '17 6 * * 1,4'
 
 permissions:
   contents: read
@@ -256,6 +261,7 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7.0.1
+      - uses: ./.github/actions/maven-cache
       - uses: actions/setup-python@v6.0.0
         with:
           python-version: '3.13'
@@ -275,7 +281,8 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install --yes libicu74
           bash scripts/security/install_select_jdks.sh
-          JAVA_HOME="$SELECT_JDK21" mvn -B dependency:get -Dartifact=org.dafny:DafnyRuntime:4.9.1
+          JAVA_HOME="$SELECT_JDK21" mvn -B org.apache.maven.plugins:maven-dependency-plugin:3.8.1:get \
+            -Dartifact=org.dafny:DafnyRuntime:4.9.1
       - name: Verify the current eight-root HKDF unit and all original controls
         env:
           HKDF_INPUTS_SHA256: e4e184d2449ac3802de24392243cbccafe9e8f88618a45cdab44ef98ba9e041c
@@ -726,6 +733,10 @@ jobs:
       - uses: actions/setup-python@v6.0.0
         with:
           python-version: '3.13'
+      # test_replay.py (pinned) runs `mvn -pl quic clean` under a 60 s timeout. Resolve the clean plugin here first,
+      # where a refused download can use the whole retry schedule.
+      - name: Resolve the module clean plugin
+        run: mvn --batch-mode -pl quic clean
       - name: Test packet proof and code-bridge gates
         run: python -m unittest discover -s formal/packet -p 'test_*.py' -v
       - name: Install Dafny's Linux globalization dependency
