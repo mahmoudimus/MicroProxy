@@ -50,7 +50,19 @@ public final class TunnelProbe {
         d.tunnelServiceForTests = server -> new TunnelAgent(server, d.agent, n -> {
             failures.add(n);
             return delays.apply(n);
-        }, healthyAfter);
+        }, healthyAfter, TunnelAgent.KEEPALIVE, TunnelAgent.PING_ACK_TIMEOUT);
+        return b;
+    }
+
+    /**
+     * Makes {@code b}'s agent send a PING after {@code keepalive} without a frame from the relay,
+     * and close the tunnel when {@code pingAckTimeout} more passes without one.
+     */
+    public static HttpProxyServerBootstrap keepalive(HttpProxyServerBootstrap b, Duration keepalive,
+            Duration pingAckTimeout) {
+        DefaultHttpProxyServerBootstrap d = (DefaultHttpProxyServerBootstrap) b;
+        d.tunnelServiceForTests = server -> new TunnelAgent(server, d.agent, d.agent.backoff()::delay,
+                TunnelAgent.HEALTHY_AFTER, keepalive, pingAckTimeout);
         return b;
     }
 }
