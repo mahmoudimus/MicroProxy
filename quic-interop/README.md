@@ -57,6 +57,16 @@ those earlier passes are excluded from the 22-case final-image count. The comple
 loss/corruption/measurement matrix has not been rerun here. Logs, packet captures
 and test traffic secrets remain outside the repository.
 
+The [2026-12-11 baseline manifest](results/2026-12-11-baseline.json) records all 22
+functional runner cases in both roles against both peers for a later source revision,
+with every failure, its cause, the repetition counts and the cases left unrepeated
+with the reason. An attempt disturbed by another runner on the same host is
+recorded as `invalid` (the runner's own label is kept in `runner_result`) and is
+not counted as a pass, failure or unsupported case. `test_result_manifests.py`
+checks every manifest in `results/` against the 2026-10-28 keys and types, and
+checks that counts, repetition summaries, exemptions and evidence copies agree
+with the recorded attempts.
+
 ## Build and run
 
 From the repository root, with JDK 21 and Maven:
