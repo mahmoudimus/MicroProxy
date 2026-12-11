@@ -558,6 +558,38 @@ final class EndpointDriver implements AutoCloseable {
         return driver;
     }
 
+    /**
+     * Starts the one new attempt the endpoint allows after Version Negotiation ended {@code failed}
+     * ({@link io.github.mahmoudimus.quic.connection.Endpoint#restartAfterVersionNegotiation}).
+     *
+     * @return the new attempt's driver, started; or null if there is none to make
+     */
+    ConnectionDriver restartAfterVersionNegotiation(ConnectionDriver failed) throws IOException {
+        if (closed) {
+            throw new ClosedChannelException();
+        }
+        ConnectionDriver driver;
+        failed.lock.lock();
+        try {
+            endpointLock.lock();
+            try {
+                Connection conn = endpoint.restartAfterVersionNegotiation(clock.nanoTime(), failed.connection());
+                if (conn == null) {
+                    return null;
+                }
+                driver = new ConnectionDriver(this, conn, false);
+                driver.useSocket(acquirePrimary());
+                drivers.put(conn, driver);
+            } finally {
+                endpointLock.unlock();
+            }
+        } finally {
+            failed.lock.unlock();
+        }
+        driver.start();
+        return driver;
+    }
+
     int connectionCount() {
         return drivers.size();
     }
