@@ -152,6 +152,7 @@ class ResponseCompressorTest {
                         h.set("Content-MD5", "bm90IHRoZSByZWFsIG1kNQ==");
                     }
                     case "/etag-weak" -> h.set("ETag", "W/\"v1\"");
+                    case "/cacheable" -> h.set("Cache-Control", "max-age=600");
                     default -> { }
                 }
                 if (exchange.getRequestMethod().equals("HEAD")) {
@@ -414,6 +415,35 @@ class ResponseCompressorTest {
         // The listed type matches without its parameters and case.
         HttpResponse<byte[]> json = get(client, TestSupport.url(origin, "/json"), "gzip");
         assertEquals("gzip", header(json, "Content-Encoding"));
+    }
+
+    @Test
+    void theHttpCacheKeepsCompressedAndPlainVariantsApart() throws Exception {
+        HttpServer origin = origin();
+        HttpProxyServer proxy = MicroProxy.bootstrap().withPort(0)
+                .withHttpCache(org.microproxy.cache.HttpCache.builder()
+                        .store(new org.microproxy.cache.MemoryCacheStore(8 << 20)).build())
+                .plusFiltersSource(ResponseCompressor.create())
+                .start();
+        closeables.add(proxy::abort);
+        HttpClient client = TestSupport.client(proxy);
+        String url = TestSupport.url(origin, "/cacheable");
+        byte[] plain = originBody("/cacheable");
+
+        HttpResponse<byte[]> first = get(client, url, "gzip");
+        assertEquals("gzip", header(first, "Content-Encoding"));
+        assertTrue(header(first, "Cache-Status").endsWith("stored"), header(first, "Cache-Status"));
+        HttpResponse<byte[]> hit = get(client, url, "gzip");
+        assertTrue(header(hit, "Cache-Status").contains("hit"), header(hit, "Cache-Status"));
+        assertEquals("gzip", header(hit, "Content-Encoding"));
+        assertArrayEquals(plain, HttpBodies.decode("gzip", hit.body(), 1 << 20), "not compressed twice");
+
+        HttpResponse<byte[]> other = get(client, url, "br");
+        assertEquals("br", header(other, "Content-Encoding"), "another Accept-Encoding is another variant");
+        assertArrayEquals(plain, HttpBodies.decode("br", other.body(), 1 << 20));
+        HttpResponse<byte[]> none = get(client, url, null);
+        assertNull(header(none, "Content-Encoding"));
+        assertArrayEquals(plain, none.body());
     }
 
     @Test
