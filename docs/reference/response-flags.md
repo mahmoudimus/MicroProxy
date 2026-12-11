@@ -30,6 +30,7 @@ as it did; trackers, filters, scripts (`ctx.failure`, `ctx.response_flags`,
 | an exchange, tunnel or CONNECT-UDP flow sat idle for the idle timeout | `SI` | `stream_idle_timeout` |
 | the proxy authenticator refused the client (`407`) | `UAEX` | `auth_rejected` |
 | an [external authorization](../guides/external-authorization.md) service refused the request (its answer) / did not answer in time, failed or answered `5xx` (`403`) | `UAEX` (none with failure mode allow) | `ext_authz_denied` / `ext_authz_error` |
+| the [external authorization](../guides/external-authorization.md) check cannot carry the client's request (a control character in a header sent to the service) (`400`) | `DPE` | `ext_authz_invalid_request` |
 | a filter aborted the exchange (returned `null`) | `LR` | `filter_aborted` |
 | `425 Too Early` for a request in 0-RTT data | none | `too_early` |
 | served from the cache, or by a filter's short-circuit, or from a replay | none | `cache`, `filter`, `replay` |

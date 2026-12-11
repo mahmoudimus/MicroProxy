@@ -235,6 +235,144 @@ class ExternalAuthorizationTest {
         assertEquals(1, checks.size());
     }
 
+    @Test
+    void clientCopiesOfTheUpstreamHeadersNeverPassWhateverTheOutcome() {
+        HttpServer origin = origin();
+        HttpServer service = service();
+        ExternalAuthorization authz = ExternalAuthorization.builder().service(uri(service, ""))
+                .allowedUpstreamHeaders("x-user").failureModeAllow(true)
+                .when((request, flow) -> !request.uri().contains("/public/")).build();
+        HttpClient client = client(start(authz));
+
+        answer = exchange -> respond(exchange, 200, Map.of("X-Other", "1"), "");
+        HttpResponse<String> allowed = get(client, TestSupport.url(origin, "/a"), "X-User", "mallory");
+        assertEquals(200, allowed.statusCode());
+        assertEquals(List.of(), TestSupport.echoedHeader(allowed.body(), "x-user"),
+                "a 200 without the header removes the client's");
+
+        answer = exchange -> respond(exchange, 503, Map.of(), "");
+        HttpResponse<String> failedOpen = get(client, TestSupport.url(origin, "/a"), "X-User", "mallory");
+        assertEquals(200, failedOpen.statusCode());
+        assertEquals(List.of(), TestSupport.echoedHeader(failedOpen.body(), "x-user"),
+                "failure mode allow does not let the client's through");
+
+        HttpResponse<String> skipped = get(client, TestSupport.url(origin, "/public/a"), "X-User", "mallory");
+        assertEquals(200, skipped.statusCode());
+        assertEquals(List.of(), TestSupport.echoedHeader(skipped.body(), "x-user"),
+                "nor does a request the condition skips");
+
+        answer = exchange -> respond(exchange, 200, Map.of("X-User", "alice"), "");
+        HttpResponse<String> set = get(client, TestSupport.url(origin, "/a"), "X-User", "mallory", "X-User", "eve");
+        assertEquals(List.of("alice"), TestSupport.echoedHeader(set.body(), "x-user"));
+        assertEquals(new ExternalAuthorization.Stats(2, 0, 1, 1, 0), authz.stats());
+        assertEquals(3, checks.size());
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Client input the check request cannot carry
+    // -----------------------------------------------------------------------------------------
+
+    /** An origin that takes any request head, so that what reaches it is the proxy's choice. */
+    private TestSupport.RawServer lenientOrigin() {
+        TestSupport.RawServer server = TestSupport.rawServer(s -> {
+            TestSupport.readUntil(s.getInputStream(), "\r\n\r\n");
+            originHits.incrementAndGet();
+            s.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\norigin"
+                    .getBytes(StandardCharsets.ISO_8859_1));
+        });
+        closeables.add(server);
+        return server;
+    }
+
+    private static String rawGet(HttpProxyServer proxy, TestSupport.RawServer origin, String header)
+            throws IOException {
+        String authority = "127.0.0.1:" + origin.port();
+        return TestSupport.rawExchange(proxy.getListenAddress(), "GET http://" + authority + "/x HTTP/1.1\r\nHost: "
+                + authority + "\r\n" + header + "\r\nConnection: close\r\n\r\n");
+    }
+
+    @Test
+    void aHeaderValueTheServiceCannotBeSentIsABadRequestNotAServiceFailure() throws Exception {
+        TestSupport.RawServer origin = lenientOrigin();
+        HttpServer service = service();
+        answer = exchange -> respond(exchange, 403, Map.of(), "");
+        ExternalAuthorization open = ExternalAuthorization.builder().service(uri(service, ""))
+                .allowedRequestHeaders("authorization").failureModeAllow(true).timeout(Duration.ofSeconds(10))
+                .build();
+        HttpProxyServer proxy = start(open);
+
+        assertTrue(rawGet(proxy, origin, "Authorization: ab").startsWith("HTTP/1.1 403"));
+        assertEquals(1, checks.size());
+        for (String bad : List.of("a\u0001b", "a\u007fb")) {
+            String reply = rawGet(proxy, origin, "Authorization: " + bad);
+            assertTrue(reply.startsWith("HTTP/1.1 400"), "refused, not let through by failure mode allow: " + reply);
+        }
+        assertEquals(0, originHits.get(), "never reaches the origin");
+        assertEquals(1, checks.size(), "nor the service");
+        assertEquals(new ExternalAuthorization.Stats(0, 1, 0, 0, 0), open.stats(),
+                "not a service failure: neither error nor failure_mode_allowed");
+        FlowRecord r = record(400);
+        assertEquals(EnumSet.of(ResponseFlag.DOWNSTREAM_PROTOCOL_ERROR), r.responseFlags());
+        assertEquals("ext_authz_invalid_request", r.responseCodeDetails());
+        assertEquals(ResponseSource.FILTER, r.source());
+
+        ExternalAuthorization closed = open.toBuilder().failureModeAllow(false).build();
+        HttpProxyServer second = start(closed);
+        assertTrue(rawGet(second, origin, "Authorization: a\u0001b").startsWith("HTTP/1.1 400"));
+        assertEquals(new ExternalAuthorization.Stats(0, 0, 0, 0, 0), closed.stats(), "ext_authz.error stays 0");
+        assertEquals(0, originHits.get());
+    }
+
+    @Test
+    void aHostTheServiceCannotBeSentFailsToBuildTheCheckAsBadInput() {
+        ExternalAuthorization authz = ExternalAuthorization.builder().service(URI.create("http://authz/check"))
+                .build();
+        DefaultHttpRequest request = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/x");
+        request.headers().set("Host", "shop\u0001.test");
+        assertThrows(IllegalArgumentException.class, () -> authz.checkRequest(request, null),
+                "the X-Forwarded-Host value is the client's, refused as bad input like any other");
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Dot segments
+    // -----------------------------------------------------------------------------------------
+
+    @Test
+    void dotSegmentsCannotLeaveTheServicePath() throws Exception {
+        HttpServer service = service();
+        answer = exchange -> respond(exchange, 403, Map.of(), "");
+        HttpProxyServer proxy = start(ExternalAuthorization.builder().service(uri(service, "/check")).build());
+        String reply = TestSupport.rawExchange(proxy.getListenAddress(),
+                "GET http://origin.test/../admin/reset HTTP/1.1\r\nHost: origin.test\r\nConnection: close\r\n\r\n");
+        assertTrue(reply.startsWith("HTTP/1.1 403"), reply);
+        Check check = checks.getFirst();
+        assertEquals("/check/admin/reset", check.uri(), "the client's path, normalized, under the service path");
+        assertEquals("http://origin.test/../admin/reset", check.header("x-forwarded-uri"), "the target as sent");
+    }
+
+    @Test
+    void theClientsPathHasItsDotSegmentsRemovedBeforeItIsJoined() {
+        ExternalAuthorization authz = ExternalAuthorization.builder().service(URI.create("http://authz/check"))
+                .build();
+        Map<String, String> cases = new java.util.LinkedHashMap<>();
+        cases.put("/../admin/reset", "/check/admin/reset");
+        cases.put("/a/./b/../c?x=/../y", "/check/a/c?x=/../y");
+        cases.put("/a/%2e%2E/%2E/admin", "/check/admin");
+        cases.put("/..;jsessionid=1/admin", "/check/admin");
+        cases.put("/a/b/..", "/check/a/");
+        cases.put("/..", "/check/");
+        cases.put("/a//../b/", "/check/a/b/");
+        cases.put("/a/..b/.c/...", "/check/a/..b/.c/...");
+        cases.put("/orders?id=1", "/check/orders?id=1");
+        cases.forEach((target, expected) -> {
+            DefaultHttpRequest request = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, target);
+            request.headers().set("Host", "origin.test");
+            assertEquals(URI.create("http://authz" + expected), authz.checkRequest(request, null).uri(), target);
+            assertEquals(target, authz.checkRequest(request, null).headers().firstValue("x-forwarded-uri")
+                    .orElse(null));
+        });
+    }
+
     // -----------------------------------------------------------------------------------------
     // Deny
     // -----------------------------------------------------------------------------------------
@@ -497,6 +635,9 @@ class ExternalAuthorizationTest {
         assertThrows(IllegalArgumentException.class, () -> b.allowedRequestHeaders("Content-Length"));
         assertThrows(IllegalArgumentException.class, () -> b.allowedUpstreamHeaders("transfer-encoding"));
         assertThrows(IllegalArgumentException.class, () -> b.allowedUpstreamHeaders(" "));
+        assertThrows(IllegalArgumentException.class, () -> b.allowedRequestHeaders("x user"),
+                "not a header name: refused here, not on every request");
+        assertThrows(IllegalArgumentException.class, () -> b.allowedUpstreamHeaders("x\u0001"));
         assertThrows(IllegalArgumentException.class, () -> b.cacheTtl(Duration.ofSeconds(-1)));
         assertThrows(IllegalArgumentException.class, () -> b.cacheMaxEntries(0));
         b.service(URI.create("http://authz:9000"));

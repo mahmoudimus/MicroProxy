@@ -28,7 +28,10 @@ MicroProxy.bootstrap().plusFiltersSource(authz).start();
   send `CONNECT`; `X-Forwarded-Method` has the real one.
 - **Path:** the service URI's path followed by the client's path and query: with
   `http://authz:9000/check`, a request for `/orders?id=1` is checked at `/check/orders?id=1`. A
-  `CONNECT` (or `OPTIONS *`) is checked at the service path alone.
+  `CONNECT` (or `OPTIONS *`) is checked at the service path alone. The client's path has its dot
+  segments removed first (also `%2e` and `..;params`), so `/../admin` is checked at
+  `/check/admin`, never outside the service path; `X-Forwarded-Uri` keeps the target as the client
+  sent it. The origin still gets the path as the client sent it.
 - **Headers:** `X-Forwarded-Method`, `X-Forwarded-Host` (the client's `Host`, which the JDK's
   client cannot set), `X-Forwarded-Uri` (the client's request target) and `X-Forwarded-For` (the
   client's address), as Traefik's `forwardAuth` and nginx's `auth_request` send them. Then the
@@ -41,18 +44,26 @@ MicroProxy.bootstrap().plusFiltersSource(authz).start();
 
 | the service answers | the request | response flag | details | stat |
 |---|---|---|---|---|
-| `200` | proceeds, with the `allowedUpstreamHeaders` of the answer set on it (replacing the client's values) | none | as the exchange ends | `ext_authz.ok` |
+| `200` | proceeds, with the `allowedUpstreamHeaders` of the answer set on it (the client's copies removed, whether or not the answer has them) | none | as the exchange ends | `ext_authz.ok` |
 | any other status below `500` (`401`, `403`, a `302` to a login page, ...) | the client gets that status, its headers and body; the request goes no further | `UAEX` | `ext_authz_denied` | `ext_authz.denied` |
 | no answer within the timeout, a connection failure, an answer body over 1 MiB, or a `5xx` | the client gets `403 Forbidden` | `UAEX` | `ext_authz_error` | `ext_authz.error` |
-| the same, with `failureModeAllow(true)` | proceeds unchanged | none | as the exchange ends | `ext_authz.error` and `ext_authz.failure_mode_allowed` |
+| the same, with `failureModeAllow(true)` | proceeds, without the client's `allowedUpstreamHeaders` | none | as the exchange ends | `ext_authz.error` and `ext_authz.failure_mode_allowed` |
+| nothing: the check cannot carry the client's request (a control character in a header sent to the service or in `Host`) | the client gets `400 Bad Request`, with or without `failureModeAllow` | `DPE` | `ext_authz_invalid_request` | none |
 
 A `5xx` from the service counts as an error, not a denial, as in Envoy: a failing service does
 not show its error pages to clients, and `failureModeAllow` covers it. Envoy's default answer to
 an error, `403`, is kept.
 
-A client can send the headers in `allowedUpstreamHeaders` itself. When the service does not
-always answer with them, remove them from requests first: with `--strip-request-headers x-user`,
-or a filter placed before this one.
+A client can send the headers in `allowedUpstreamHeaders` itself, so the filter removes the
+client's copies from every request it lets through: after a `200` (whether or not the answer has
+the header), with failure mode allow, and for requests `when` skips. Only the service's values
+reach the origin. Envoy keeps the client's value when the answer lacks the header; here it never
+passes. Do not list these headers in `--strip-request-headers`: that runs after every filter and
+would remove the service's values too.
+
+A request with a header value the check cannot carry is bad input, not a failure of the service:
+it never reaches the service, gets `400`, and does not count in `ext_authz.error`, so failure
+mode allow does not let it through.
 
 ## Timeout and failure mode
 
@@ -95,8 +106,7 @@ it so.
 
 ```sh
 microproxy --ext-authz http://127.0.0.1:9000/check \
-    --ext-authz-allowed-headers authorization --ext-authz-allowed-upstream-headers x-user \
-    --strip-request-headers x-user
+    --ext-authz-allowed-headers authorization --ext-authz-allowed-upstream-headers x-user
 ```
 
 Flags change a filter from the `--config` file, keeping the rest of its settings.
@@ -107,7 +117,8 @@ A proxy with metrics registers `ext_authz.ok`, `ext_authz.denied`, `ext_authz.er
 `ext_authz.failure_mode_allowed` (Envoy's names) and `ext_authz.cache_hits`; a second filter's go
 under `ext_authz_2`. `authz.stats()` returns the same counts. Refused requests carry the `UAEX`
 [response flag](../reference/response-flags.md) and the details `ext_authz_denied` or
-`ext_authz_error`, so `%RESPONSE_FLAGS%` and `%RESPONSE_CODE_DETAILS%` in access logs show them.
+`ext_authz_error` (`DPE` and `ext_authz_invalid_request` for a request the check cannot carry),
+so `%RESPONSE_FLAGS%` and `%RESPONSE_CODE_DETAILS%` in access logs show them.
 
 Not done yet: Envoy's gRPC `Authorization` service, and changing the check per request from a
 Starlark script.
