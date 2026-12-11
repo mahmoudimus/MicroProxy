@@ -733,8 +733,9 @@ final class ClientConnection implements Runnable {
         UpstreamCircuitBreakers.Slot requestSlot;
         /**
          * The {@code max_retries} slot of the retry in progress ({@link
-         * UpstreamCircuitBreakers#tryAcquireRetry}), held from the retry's decision until the next
-         * decision about its attempt, or the exchange's end.
+         * UpstreamCircuitBreakers#tryAcquireRetry}), held from the retry's decision until its attempt
+         * has an outcome (its final response head, an interim response relayed to the client, or a
+         * failure), or the exchange's end.
          */
         UpstreamCircuitBreakers.Slot retrySlot;
         /**
@@ -3135,7 +3136,11 @@ final class ClientConnection implements Runnable {
      * {@code upstream_rq_retry_success}.
      */
     private void retryOnStatus(Exchange ex, ServerConnection conn, HttpResponse response) throws IOException {
-        if (!retriable(ex) || ex.forwarding != null) return;
+        if (!retriable(ex) || ex.forwarding != null) {
+            // No retry can follow: the retry before, if any, is over with this head.
+            releaseRetry(ex);
+            return;
+        }
         int code = conn.responseStatus(response);
         Retries.Decision decision = ex.retries.decide(code);
         if (decision == Retries.Decision.NO && ex.retries.retried() > 0) {
@@ -3159,7 +3164,8 @@ final class ClientConnection implements Runnable {
      */
     private static void awaitPerTry(Exchange ex, ServerConnection conn) throws IOException {
         long left = ex.perTryDeadline - System.nanoTime();
-        long millis = left <= 0 ? 0 : Math.max(1, (left + 999_999) / 1_000_000);
+        // (Rounded up, without overflowing for a per-try timeout of centuries.)
+        long millis = left <= 0 ? 0 : TimeUnit.NANOSECONDS.toMillis(left - 1) + 1;
         if (millis > 0 && conn.awaitResponse((int) Math.min(Integer.MAX_VALUE, millis))) return;
         if (ex.perTryDeadline - System.nanoTime() > TimeUnit.MILLISECONDS.toNanos(10)) {
             // An HTTP/1.1 connection's own read timeout, shorter than what was left: that is the idle timeout.
@@ -3709,6 +3715,9 @@ final class ClientConnection implements Runnable {
             }
             if (code >= 100 && code < 200 && code != 101) {
                 ex.interimRelayed = true;
+                // No retry may follow it, so the retry before, if any, is over (Envoy drops its
+                // retry state on a 1xx): its max_retries slot goes back now, not when the body ends.
+                releaseRetry(ex);
                 writeToClient(() -> ex.channel.writeInformational(response));
                 continue;
             }

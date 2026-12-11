@@ -150,6 +150,31 @@ class RetryBudgetTest {
         out.flush();
     }
 
+    /** What a {@link #scripted} origin does with a request for {@code path}, the {@code n}th for it (from 0). */
+    @FunctionalInterface
+    interface Script {
+        void serve(String path, int n, Socket socket, OutputStream out) throws Exception;
+    }
+
+    /** An HTTP/1.1 origin, one request per connection, that answers as {@code script} says. */
+    private TestSupport.RawServer scripted(Script script) {
+        Map<String, AtomicInteger> seen = new java.util.concurrent.ConcurrentHashMap<>();
+        TestSupport.RawServer origin = TestSupport.rawServer(s -> {
+            InputStream in = new BufferedInputStream(s.getInputStream());
+            String head = TestSupport.readUntil(in, "\r\n\r\n");
+            if (!head.endsWith("\r\n\r\n")) return;
+            String path = URI.create(head.split(" ", 3)[1]).getPath();
+            script.serve(path, seen.computeIfAbsent(path, k -> new AtomicInteger()).getAndIncrement(), s,
+                    s.getOutputStream());
+        });
+        closeables.add(origin);
+        return origin;
+    }
+
+    private static String url(TestSupport.RawServer origin, String path) {
+        return "http://127.0.0.1:" + origin.port() + path;
+    }
+
     // ---------------------------------------------------------------------------------------
     // The proxy and its clients
     // ---------------------------------------------------------------------------------------
@@ -345,6 +370,135 @@ class RetryBudgetTest {
         assertEquals(0, stat("upstream_rq_retry"));
     }
 
+    /** Reads {@code in} up to {@code marker}; what came before it, if it does not come in time. */
+    private static String readUntil(InputStream in, String marker) throws IOException {
+        StringBuilder read = new StringBuilder();
+        try {
+            for (int b; !read.toString().endsWith(marker) && (b = in.read()) >= 0; ) read.append((char) b);
+        } catch (java.net.SocketTimeoutException e) {
+            throw new AssertionError("no " + marker.strip() + " after: " + read, e);
+        }
+        return read.toString();
+    }
+
+    private long retryOpen() {
+        return value(stats, "cluster.direct.circuit_breakers.default.rq_retry_open");
+    }
+
+    /**
+     * {@code /stream}: {@code 503} the first time; after, ({@code /stream/hints}: a {@code 103}
+     * then) a {@code 200} whose chunked body sends {@code first} and ends only once {@code
+     * bodyEnds} opens. Any other path: {@code 503} the first time, {@code 200} after.
+     */
+    private Script streamsTheRetriedBody(CountDownLatch bodyEnds) {
+        return (path, n, s, out) -> {
+            if (n == 0) {
+                TestSupport.write(out, "HTTP/1.1 503 Unavailable\r\nContent-Length: 3\r\nConnection: close\r\n\r\n503");
+            } else if (path.startsWith("/stream")) {
+                if (path.endsWith("/hints")) {
+                    TestSupport.write(out, "HTTP/1.1 103 Early Hints\r\nLink: </a.css>; rel=preload\r\n\r\n");
+                }
+                TestSupport.write(out, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+                        + "5\r\nfirst\r\n");
+                if (bodyEnds.await(20, TimeUnit.SECONDS)) TestSupport.write(out, "0\r\n\r\n");
+            } else {
+                TestSupport.write(out, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+            }
+        };
+    }
+
+    /**
+     * Sends a request for {@code path} whose retry answers with a body that streams until {@code
+     * bodyEnds}, and, while it streams, a request for another path that needs a retry too: under
+     * {@code max_retries=1}, it gets one only if the first retry gave its slot back at its head.
+     */
+    private void aSecondRetryWhileTheFirstsBodyStreams(String path) throws Exception {
+        CountDownLatch bodyEnds = new CountDownLatch(1);
+        closeables.add(bodyEnds::countDown);
+        TestSupport.RawServer origin = scripted(streamsTheRetriedBody(bodyEnds));
+        HttpProxyServer proxy = start(MicroProxy.bootstrap().withRetryPolicy(retry5xx().build())
+                .withCircuitBreakers(CircuitBreakers.of(new CircuitBreakers.Thresholds(1024, 1024, 1024, 1))));
+        try (Socket a = new Socket(TestSupport.LOOPBACK, proxy.getListenAddress().getPort())) {
+            a.setSoTimeout(20_000);
+            TestSupport.write(a.getOutputStream(), "GET " + url(origin, path) + " HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+            InputStream in = new BufferedInputStream(a.getInputStream());
+            // The 200's head has reached the client (its body has not ended: the origin holds it).
+            String head = readUntil(in, "HTTP/1.1 200") + readUntil(in, "\r\n\r\n");
+            assertEquals(path.endsWith("/hints"), head.startsWith("HTTP/1.1 103"), head);
+            assertEquals(1, stat("upstream_rq_retry"));
+            assertEquals(0, retryOpen(), "the retry's slot is back while its body streams");
+
+            HttpResponse<String> b = get(proxy, url(origin, "/other"));
+            assertEquals(200, b.statusCode(), "retried: max_retries had room");
+            assertEquals(2, stat("upstream_rq_retry"));
+            assertEquals(0, stat("upstream_rq_retry_overflow"));
+
+            bodyEnds.countDown();
+            String body = readUntil(in, "0\r\n\r\n");
+            assertTrue(body.contains("first") && body.endsWith("0\r\n\r\n"), body);
+        }
+        TestSupport.eventually("no retry in progress", () -> retryOpen() == 0);
+        TestSupport.eventually("two records", () -> flows.records.size() == 2);
+        assertEquals(0, overflowedRecords(), flows.records.toString());
+    }
+
+    @Test
+    void aRetryGivesItsSlotBackAtTheHeadItsPolicyLetsThrough() throws Exception {
+        aSecondRetryWhileTheFirstsBodyStreams("/stream");
+    }
+
+    @Test
+    void aRetryGivesItsSlotBackAtAnInterimResponse() throws Exception {
+        // Relayed, a 1xx ends any chance of a retry (Envoy drops the retry state): the retry before
+        // it is over, not held until the final response's body ends.
+        aSecondRetryWhileTheFirstsBodyStreams("/stream/hints");
+    }
+
+    @Test
+    void aRetryWhoseAttemptFailsGivesItsSlotToTheNextRetry() throws Exception {
+        // max_retries=1 and two retries of one request: the second needs the first's slot.
+        TestSupport.RawServer origin = scripted((path, n, s, out) -> {
+            if (n < 2) {
+                s.close();
+            } else {
+                TestSupport.write(out, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+            }
+        });
+        HttpProxyServer proxy = start(MicroProxy.bootstrap()
+                .withRetryPolicy(RetryPolicy.builder().retryOn(RetryOn.RESET).numRetries(2).backoff(RetryBackoff.none())
+                        .build())
+                .withCircuitBreakers(CircuitBreakers.of(new CircuitBreakers.Thresholds(1024, 1024, 1024, 1))));
+        HttpResponse<String> response = get(proxy, url(origin, "/reset"));
+        assertEquals(200, response.statusCode());
+        assertEquals("ok", response.body());
+        assertEquals(2, stat("upstream_rq_retry"));
+        assertEquals(0, stat("upstream_rq_retry_overflow"));
+        TestSupport.eventually("no retry in progress", () -> retryOpen() == 0);
+        // The next request's retry finds the slot free too.
+        assertEquals(200, get(proxy, url(origin, "/reset/again")).statusCode());
+        assertEquals(4, stat("upstream_rq_retry"));
+        assertEquals(0, stat("upstream_rq_retry_overflow"));
+    }
+
+    @Test
+    void aRetryBudgetOverridesTheMaxRetriesBreaker() throws Exception {
+        // Envoy: "If this field is set, the retry budget will override any configured retry
+        // circuit breaker." max_retries=1, and the budget's minimum of 3 retries 3 of 10.
+        Origin origin = new Origin(10);
+        HttpProxyServer proxy = start(MicroProxy.bootstrap()
+                .withRetryPolicy(retry5xx().budget(Budget.defaults()).build())
+                .withCircuitBreakers(CircuitBreakers.of(new CircuitBreakers.Thresholds(1024, 1024, 1024, 1))));
+        List<CompletableFuture<HttpResponse<String>>> sent = sendAll(proxy, origin.url("/fail"), 10);
+        TestSupport.eventually("7 refused retries answered 503", () -> done(sent, 503) == 7);
+        TestSupport.eventually("the 3 retries at the origin", () -> origin.arrivals.get() == 13);
+        assertEquals(1, retryOpen(), "at or over max_retries while they are in progress");
+        origin.releaseRetries();
+        assertEquals(sorted(3, 7), statuses(sent));
+        assertEquals(3, stat("upstream_rq_retry"));
+        assertEquals(7, stat("upstream_rq_retry_overflow"));
+        TestSupport.eventually("the breaker closed", () -> retryOpen() == 0);
+    }
+
     // ---------------------------------------------------------------------------------------
     // A request's own retry policy
     // ---------------------------------------------------------------------------------------
@@ -435,6 +589,23 @@ class RetryBudgetTest {
                 }));
         assertEquals(200, get(proxy, origin.url("/once")).statusCode());
         assertEquals(1, stat("upstream_rq_retry"));
+    }
+
+    @Test
+    void aPerTryTimeoutTooLongToCountInNanosecondsNeverRunsOut() throws Exception {
+        // 10^13 ms is past Long.MAX_VALUE ns (about 292 years): it saturates, as the other timeouts do.
+        Origin origin = new Origin(0);
+        HttpProxyServer proxy = start(MicroProxy.bootstrap().withFiltersSource(
+                policyFor("/once", retry5xx().perTryTimeout(Duration.ofMillis(10_000_000_000_000L)).build())));
+        HttpResponse<String> response = get(proxy, origin.url("/once"));
+        assertEquals(200, response.statusCode());
+        assertEquals("200", response.body());
+        assertEquals(1, stat("upstream_rq_retry"));
+        assertEquals(0, stat("upstream_rq_per_try_timeout"));
+        HttpProxyServer forever = start(MicroProxy.bootstrap().withRetryPolicy(retry5xx()
+                .perTryTimeout(Duration.ofSeconds(Long.MAX_VALUE)).build()));
+        assertEquals(200, get(forever, origin.url("/once/forever")).statusCode());
+        assertEquals(0, stat("upstream_rq_per_try_timeout"));
     }
 
     // ---------------------------------------------------------------------------------------

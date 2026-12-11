@@ -142,7 +142,9 @@ public final class RetryPolicy {
      * {@code minRetryConcurrency} ({@link #maxRetries(long)}). A retry the budget has no room for
      * is not sent: the attempt's failure or response stands, with the {@code UO} response flag,
      * and counts as {@code upstream_rq_retry_overflow}, as a retry the upstream's {@code
-     * max_retries} circuit breaker refuses does. Both apply: a retry needs room in each.
+     * max_retries} circuit breaker refuses does. As in Envoy, a budget overrides {@code
+     * max_retries}: a retry under a policy with one needs room in the budget only (its retries
+     * still count against {@code max_retries}, for retries under policies without a budget).
      *
      * <p>Envoy's defaults, which a budget set without them takes ({@link #defaults()}), are 20%
      * and 3. Envoy keeps the budget with the cluster's circuit breakers, so a route's own retry
@@ -357,7 +359,7 @@ public final class RetryPolicy {
     /**
      * The retry budget: how many retries may be in progress to an upstream, as a share of its
      * requests in progress; empty for none (the default), when only the upstream's {@code
-     * max_retries} circuit breaker limits them.
+     * max_retries} circuit breaker limits them. A budget overrides {@code max_retries}.
      *
      * @return the budget, or empty
      */

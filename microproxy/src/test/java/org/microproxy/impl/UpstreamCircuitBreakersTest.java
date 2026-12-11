@@ -272,4 +272,35 @@ class UpstreamCircuitBreakersTest {
         assertSame(UpstreamCircuitBreakers.NONE, b.tryAcquireRetry(requests.get(9), budget));
         assertEquals(0, open.open("a.example:443", Resource.RETRIES), "no gauge without a max_retries limit");
     }
+
+    @Test
+    void aRetryBudgetOverridesMaxRetries() {
+        // Envoy: "If this field is set, the retry budget will override any configured retry circuit breaker."
+        UpstreamCircuitBreakers b = breakers(CircuitBreakers.of(new Thresholds(1024, 1024, 1024, 1)));
+        org.microproxy.RetryPolicy.Budget budget = new org.microproxy.RetryPolicy.Budget(20, 3);
+        List<Slot> requests = new ArrayList<>();
+        for (int i = 0; i < 10; i++) requests.add(b.tryAcquire(Resource.REQUESTS, null, "a.example:443"));
+        List<Slot> retries = new ArrayList<>();
+        for (int i = 0; i < 3; i++) {
+            Slot retry = b.tryAcquireRetry(requests.get(i), budget);
+            assertNotNull(retry, "the budget's minimum of 3, over max_retries=1: retry " + i);
+            retries.add(retry);
+        }
+        assertNull(b.tryAcquireRetry(requests.get(3), budget), "the budget's own limit");
+        assertNull(b.tryAcquireRetry(requests.get(3), null), "a retry without a budget still meets max_retries");
+        assertEquals(3, b.inUse(Resource.RETRIES, null, "a.example:443"));
+        assertEquals(1, open.open("a.example:443", Resource.RETRIES), "the gauge: at or over max_retries");
+        retries.get(0).release();
+        retries.get(1).release();
+        assertEquals(1, open.open("a.example:443", Resource.RETRIES), "still at max_retries");
+        retries.get(2).release();
+        assertEquals(0, open.open("a.example:443", Resource.RETRIES), "under max_retries again");
+        Slot plain = b.tryAcquireRetry(requests.get(3), null);
+        assertNotNull(plain, "max_retries has room again");
+        assertEquals(1, open.open("a.example:443", Resource.RETRIES));
+        plain.release();
+        for (Slot r : requests) r.release();
+        assertEquals(0, open.open("a.example:443", Resource.RETRIES));
+        assertEquals(0, b.upstreams());
+    }
 }

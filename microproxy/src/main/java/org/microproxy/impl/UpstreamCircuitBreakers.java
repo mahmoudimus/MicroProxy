@@ -194,9 +194,12 @@ final class UpstreamCircuitBreakers {
 
     /**
      * Takes a {@link Resource#RETRIES} slot of the upstream that {@code request}, a {@link
-     * Resource#REQUESTS} slot, is charged to: refused when that upstream's {@code max_retries}
-     * breaker is open, or, with {@code budget}, when its retries in progress have reached {@link
-     * RetryPolicy.Budget#maxRetries(long) what the budget allows} for its requests in progress.
+     * Resource#REQUESTS} slot, is charged to: refused, without {@code budget}, when that
+     * upstream's {@code max_retries} breaker is open, or, with it, when its retries in progress
+     * have reached {@link RetryPolicy.Budget#maxRetries(long) what the budget allows} for its
+     * requests in progress. A budget replaces {@code max_retries}, as Envoy's {@code retry_budget}
+     * overrides the retry circuit breaker; the retries it admits still count, so a retry without
+     * one sees them.
      *
      * @param request the retrying request's slot; null or uncounted ({@link #NONE}) admits the
      *     retry without counting it
@@ -214,8 +217,10 @@ final class UpstreamCircuitBreakers {
             present[0] = true;
             int i = Resource.RETRIES.ordinal();
             int max = Resource.RETRIES.max(u.thresholds);
-            if (u.inUse[i] >= max) return u;
-            if (budget != null && u.inUse[i] >= budget.maxRetries(u.inUse[Resource.REQUESTS.ordinal()])) return u;
+            long limit = budget == null ? max : budget.maxRetries(u.inUse[Resource.REQUESTS.ordinal()]);
+            if (u.inUse[i] >= limit) return u;
+            // (The gauge says max_retries is reached when the count gets to it, budget or not; it
+            // stays open past it, and closes when the count falls back under it: release.)
             if (++u.inUse[i] == max) open.add(u.cluster, Resource.RETRIES, 1);
             admitted[0] = true;
             return u;

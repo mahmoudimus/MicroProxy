@@ -155,6 +155,22 @@ class ScriptedUpstreamPolicyTest {
     }
 
     @Test
+    void aPerTryTimeoutTooLongToCountInNanosecondsIsAcceptedAndNeverRunsOut() throws Exception {
+        // 10^13 ms is past what a long counts in nanoseconds (about 292 years): it saturates.
+        Origin origin = origin();
+        HttpProxyServer proxy = start("""
+                def upstream_policy(req, ctx):
+                    return {"retry_on": "5xx", "per_try_timeout_ms": 10000000000000}
+                """, MicroProxy.bootstrap());
+        HttpResponse<String> response = get(proxy, origin.url("/huge"));
+        assertEquals(200, response.statusCode(), response.body());
+        assertEquals("ok", response.body());
+        assertEquals(2, origin.arrivals.get());
+        assertEquals(1, stat("upstream_rq_retry"));
+        assertEquals(0, stat("upstream_rq_per_try_timeout"));
+    }
+
+    @Test
     void aScriptsPolicyReplacesTheProxys() throws Exception {
         Origin origin = origin();
         HttpProxyServer proxy = start("""

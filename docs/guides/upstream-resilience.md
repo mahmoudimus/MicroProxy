@@ -18,7 +18,7 @@ defaults are Envoy's, but the breakers are off until you set them (see below):
 | `max_connections` | connections open to the upstream, idle ones included: TCP connections (whatever they carry: HTTP/1.1, an HTTP/2 connection's streams, a `CONNECT` tunnel), and each tunnel or request stream through an HTTP/2 chained proxy. A request that needs a new connection is refused; one that finds an idle connection (its client's, or a pooled one) is not | `1024` |
 | `max_pending_requests` | requests and `CONNECT`s waiting for a connection: connecting, waiting for a pooled connection (`--shared-pool` with its per-host limit), or for a stream on an HTTP/2 connection being made | `1024` |
 | `max_requests` | requests in progress to the upstream, from the moment the proxy starts looking for a connection until the response is relayed (`CONNECT` tunnels count as connections, not requests) | `1024` |
-| `max_retries` | retries in progress to the upstream, for the [retry policy](#retry-policy): a retry counts from when it is decided until its attempt has an outcome (a response head the policy lets through, or a failure), or the request ends. A retry it refuses is not sent: the attempt's answer stands, with `UO` | `3` |
+| `max_retries` | retries in progress to the upstream, for the [retry policy](#retry-policy): a retry counts from when it is decided until its attempt has an outcome (its final response head, an interim `1xx` relayed to the client, or a failure), or the request ends. A retry it refuses is not sent: the attempt's answer stands, with `UO`. A policy with a [retry budget](#retry-budget) is limited by the budget instead | `3` |
 
 An upstream is:
 
@@ -178,15 +178,18 @@ where the requests in progress are those counted for `max_requests` (the retryin
 them). Envoy's values are `budget_percent` 20 and `min_retry_concurrency` 3: with ten requests
 failing together, three are retried; with a hundred, twenty. A retry the budget has no room for is
 not sent: the attempt's answer stands, with the `UO` response flag, and counts as
-`upstream_rq_retry_overflow`. A retry, once sent, counts until its attempt has an outcome.
+`upstream_rq_retry_overflow`. A retry, once sent, counts until its attempt has an outcome: its
+final response head, an interim `1xx` relayed to the client (no retry can follow one), or a
+failure.
 
-There is no budget by default (`retry_budget` is unset in Envoy too). The budget and the
-upstream's `max_retries` [circuit breaker](#circuit-breakers) both apply: a retry needs room in
-each. In Envoy a budget replaces `max_retries`; here the budget belongs to the retry policy, so the
-breaker, which the proxy's operator sets per upstream, still bounds what any policy retries. With
-the breakers off, the proxy starts counting requests per upstream when it first sees a policy with
-a budget; until the requests already in progress end, it counts fewer than there are, so the
-budget is stricter than it says (its minimum still holds).
+There is no budget by default (`retry_budget` is unset in Envoy too). As in Envoy, a budget
+overrides the upstream's `max_retries` [circuit breaker](#circuit-breakers): a retry under a
+policy with a budget needs room in the budget only. Its retries still count against `max_retries`,
+so a retry under a policy without a budget (a request's own, say) finds less room there, and the
+`rq_retry_open` gauge reads 1 while the retries in progress are at `max_retries` or over it,
+whatever the budget allows. With the breakers off, the proxy starts counting requests per
+upstream when it first sees a policy with a budget; until the requests already in progress end,
+it counts fewer than there are, so the budget is stricter than it says (its minimum still holds).
 
 ### Per-try timeout
 
