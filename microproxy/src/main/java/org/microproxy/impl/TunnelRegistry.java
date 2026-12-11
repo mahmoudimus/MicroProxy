@@ -13,6 +13,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.concurrent.locks.LockSupport;
+import java.util.function.Consumer;
 import org.microproxy.TunnelPrincipal;
 
 /**
@@ -70,6 +71,11 @@ final class TunnelRegistry {
     private final Map<Http2UpstreamConnection, Entry> agents = new ConcurrentHashMap<>();
     /** The relay's {@code reverse_tunnel.<backend>.*} stats. */
     private final ProtocolStats.ReverseTunnels stats;
+    /**
+     * Runs in {@link #adopt} once the tunnel can take streams, with its connection; null for
+     * nothing. Replaceable by tests, to see what the registry shows at that moment.
+     */
+    volatile Consumer<Http2UpstreamConnection> afterAdopt;
 
     /**
      * @param keepalive how long a tunnel goes between PINGs
@@ -111,10 +117,16 @@ final class TunnelRegistry {
      */
     Http2UpstreamConnection adopt(ServerConnection carrier, TunnelPrincipal principal, InetSocketAddress remoteAddress)
             throws IOException {
-        Http2UpstreamConnection c = origins.adoptTunnel(carrier, key(principal.backend()));
         agents.keySet().removeIf(Http2UpstreamConnection::isClosed);
-        agents.put(c, new Entry(principal, remoteAddress, Instant.now(), new LongAdder()));
-        stats.backend(principal.backend()).cxTotal.inc();
+        // Made before the origins' lock is taken: the stats have a lock of their own.
+        ProtocolStats.ReverseTunnelStats counted = stats.backend(principal.backend());
+        // Listed and counted before the tunnel can take a stream, so its agent's requests miss none.
+        Http2UpstreamConnection c = origins.adoptTunnel(carrier, key(principal.backend()), adopted -> {
+            agents.put(adopted, new Entry(principal, remoteAddress, Instant.now(), new LongAdder()));
+            counted.cxTotal.inc();
+        });
+        Consumer<Http2UpstreamConnection> hook = afterAdopt;
+        if (hook != null) hook.accept(c);
         return c;
     }
 

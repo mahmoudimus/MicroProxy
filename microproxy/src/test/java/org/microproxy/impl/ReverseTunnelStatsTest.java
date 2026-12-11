@@ -22,6 +22,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocket;
@@ -45,6 +46,7 @@ import org.microproxy.stats.Metric;
 import org.microproxy.stats.StatsFormatter;
 import org.microproxy.stats.StatsRegistry;
 import org.microproxy.stats.Tag;
+import org.microproxy.stats.TagExtractor;
 import org.microproxy.tls.CertificateAuthority;
 
 /**
@@ -60,7 +62,7 @@ class ReverseTunnelStatsTest {
     private static final SSLContext AGENT_TLS = CA.clientContext();
     private static final String TOKEN = "n0tebooks-st4ts-t0ken";
     private static final TunnelTokens TOKENS = TunnelTokens.parse("notebooks=" + TOKEN
-            + "\nalpha=alpha-t0ken\nbeta=beta-t0ken\ngamma=gamma-t0ken", "test");
+            + "\nalpha=alpha-t0ken\nbeta=beta-t0ken\ngamma=gamma-t0ken\nreplies=replies-t0ken", "test");
     private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
 
     private final List<AutoCloseable> closing = new CopyOnWriteArrayList<>();
@@ -277,6 +279,50 @@ class ReverseTunnelStatsTest {
         // The byte tunnels keep their own tag, and are not taken for a backend.
         assertEquals(List.of(new Tag("microproxy_tunnel_kind", "h2_connect")),
                 stats.tagExtractor().extract("tunnel.h2_connect.total").tags());
+    }
+
+    @Test
+    void aBackendNamedLikeAnotherTagsWordIsStillTheBackend() {
+        // The rules that read the end of a name (replies.<reply>, flow_rejected.<reason>, ...) would
+        // take reverse_tunnel.replies.cx_total for a SOCKS reply "cx_total" if they ran first.
+        TagExtractor extractor = TagExtractor.envoyDefaults();
+        for (String backend : List.of("replies", "flow_rejected", "handshake_failures", "congestion_controller",
+                "dropped_initials", "close_codes", "budget_exceeded", "downstream_rq_response_flag", "notebooks")) {
+            for (String stat : List.of("cx_active", "cx_total", "rq_active", "rq_total", "no_agent", "reconnects")) {
+                TagExtractor.Result r = extractor.extract("reverse_tunnel." + backend + "." + stat);
+                assertEquals("reverse_tunnel." + stat, r.tagExtractedName(), backend + "." + stat);
+                assertEquals(List.of(new Tag("microproxy_tunnel_backend", backend)), r.tags(), backend + "." + stat);
+            }
+        }
+    }
+
+    @Test
+    void aBackendCalledRepliesKeepsItsCountersInPrometheus() throws Exception {
+        StatsRegistry stats = StatsRegistry.create();
+        DefaultHttpProxyServer relay = relay(stats);
+        agent(relay, "replies", "replies-t0ken", -1);
+        String prometheus = StatsFormatter.prometheus(stats, x -> true);
+        // A counter and a gauge in one family would leave the counters out.
+        assertTrue(prometheus.contains("envoy_reverse_tunnel_cx_total{microproxy_tunnel_backend=\"replies\"} 1\n"),
+                prometheus);
+        assertTrue(prometheus.contains("envoy_reverse_tunnel_cx_active{microproxy_tunnel_backend=\"replies\"} 1\n"),
+                prometheus);
+        assertFalse(prometheus.contains("envoy_reverse_tunnel_replies"), prometheus);
+    }
+
+    @Test
+    void aTunnelIsListedAndCountedBeforeItTakesStreams() throws Exception {
+        StatsRegistry stats = StatsRegistry.create();
+        DefaultHttpProxyServer relay = relay(stats);
+        TunnelRegistry registry = relay.tunnels;
+        // What the registry shows the moment the tunnel can take a user's stream.
+        AtomicReference<String> seen = new AtomicReference<>();
+        registry.afterAdopt = c -> seen.set("routable=" + registry.tunnels("notebooks").contains(c)
+                + " listed=" + registry.snapshot().size()
+                + " cx_total=" + value(stats, "reverse_tunnel.notebooks.cx_total"));
+        agent(relay);
+        TestSupport.eventually("the tunnel adopted", () -> seen.get() != null);
+        assertEquals("routable=true listed=1 cx_total=1", seen.get());
     }
 
     @Test

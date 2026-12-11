@@ -1045,7 +1045,10 @@ the one the request names. Then it answers `101` and hands the socket to `Tunnel
   isolation, `Key` keeps the authority exactly as given. Normalized as a `host:port`,
   `tunnel:0443` would become `tunnel:443`, which is another backend's key.
 - **Adopting.** `adoptTunnel` starts `Http2UpstreamConnection` (preface and SETTINGS) on the
-  carrier. No exchange claimed the making of that connection.
+  carrier. No exchange claimed the making of that connection. Its `adopted` callback runs under
+  the origins' lock just before the connection is indexed: `TunnelRegistry.adopt` lists the
+  tunnel there and counts `cx_total`, so no stream is handed out on a tunnel that the listing and
+  the agent's `requests` do not know yet.
 - **Streams.** `reserve` tries the tunnels with the fewest `streamCount()` first. It takes the
   counts once before sorting, and keeps list order among equal counts. Other `Http2Origins`
   instances keep their first-with-room order.
@@ -1064,7 +1067,10 @@ the one the request names. Then it answers `101` and hands the socket to `Tunnel
   it connected, streams, whether it is going away, and the streams handed out on it (`requests`).
   The admin's `/tunnels` shows it, and `/listeners` the tunnel port as `<name>_tunnel`.
 - **Stats.** `reverse_tunnel.<backend>.*` (`ProtocolStats.ReverseTunnelStats`, bounded by
-  `ProtocolStats.ReverseTunnels` as clusters are). `adopt` counts `cx_total`; `stream` counts
+  `ProtocolStats.ReverseTunnels` as clusters are). The `microproxy_tunnel_backend` tag rule runs
+  right after `envoy_cluster_name`, before the rules that read the end of a name
+  (`replies.<reply>`, ...), so a backend called `replies` keeps its tag. `adopt` counts
+  `cx_total`; `stream` counts
   `rq_total` for each stream it hands out and `no_agent` when it hands out none and the backend
   has no agent, which is when `ClientConnection.noTunnelStream` answers 503 `UH`, so
   `ClientConnection` counts nothing itself. `cx_active` and `rq_active` are gauges read from the

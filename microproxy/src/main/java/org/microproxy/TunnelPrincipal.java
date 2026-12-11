@@ -9,8 +9,8 @@ import java.util.regex.Pattern;
  *
  * <p>A backend name is 1 to 63 characters of lower-case ASCII letters, digits, {@code -} and
  * {@code _}, starting with a letter or digit: it appears in host names ({@code
- * <backend>.relay.example.com}), in stat names ({@code tunnel.<backend>.cx_active}) and in token
- * files ({@code <backend>=<token>}), so it is kept to what all three accept unchanged.
+ * <backend>.relay.example.com}), in stat names ({@code reverse_tunnel.<backend>.cx_active}) and
+ * in token files ({@code <backend>=<token>}), so it is kept to what all three accept unchanged.
  *
  * @param backend the backend the agent serves
  * @param agentId the agent's identity for logs and stats, never the credential itself: a token's
