@@ -191,6 +191,30 @@ class WorkflowTest(unittest.TestCase):
         finally:
             os.chdir(cwd)
 
+    def test_apt_install(self):
+        from unittest import mock
+        calls = []
+
+        def fake(argv, **kwargs):
+            calls.append(argv)
+            if argv[0] == 'dpkg-query':
+                status = 'install ok installed' if argv[-1] == 'have' else ''
+                return subprocess.CompletedProcess(argv, 0 if status else 1, stdout=status, stderr='')
+            if argv[:3] == ['sudo', 'apt-get', 'update']:
+                return subprocess.CompletedProcess(argv, 100)
+            if kwargs.get('check') and argv[-1] == 'broken':
+                raise subprocess.CalledProcessError(100, argv)
+            return subprocess.CompletedProcess(argv, 0)
+
+        with mock.patch.object(workflow.subprocess, 'run', side_effect=fake):
+            workflow.main(['apt-install', 'have'])
+            self.assertEqual([c[0] for c in calls], ['dpkg-query'])
+            calls.clear()
+            workflow.main(['apt-install', 'have', 'need'])
+            self.assertEqual(calls[2:], [['sudo', 'apt-get', 'update'], ['sudo', 'apt-get', 'install', '--yes', 'need']])
+            with self.assertRaises(subprocess.CalledProcessError):
+                workflow.main(['apt-install', 'broken'])
+
     def test_cli_runs_isolated(self):
         f = write(self.root / 'x', 'y')
         result = subprocess.run([sys.executable, '-I', '-B', str(HERE / 'workflow.py'), 'sha256', str(f)],
