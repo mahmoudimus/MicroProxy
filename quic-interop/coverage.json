@@ -2197,9 +2197,9 @@
         "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#bothRolesSupportV2",
         "quic-interop/test_endpoint_contract.py#test_v2_reaches_the_endpoint_in_both_roles"
       ],
-      "status": "unverified",
+      "status": "supported",
       "issue": 116,
-      "notes": "Both roles run v2: the client starts in version 1 and offers version 2, and the server negotiates with version 2 preferred (vn.client.compatible-follow, vn.server.selection). The adapter test reads the versions on the wire. Not yet run in the upstream runner; a forced v2 handshake is not evidence. Issue #116 F2."
+      "notes": "Both roles run v2: the client starts in version 1 and offers version 2, and the server negotiates with version 2 preferred (vn.client.compatible-follow, vn.server.selection). The adapter test reads the versions on the wire. In 2026-12-11-v2.json the upstream runner passed v2 3 times in each role against ngtcp2, picoquic and aioquic (quic-go exits 127); each pcap shows a v1 first client Initial with version_information, v2 server Initials and only v2 Handshake packets. A forced v2 handshake is not evidence. Issue #116 F2."
     },
     {
       "id": "runner.zerortt",
