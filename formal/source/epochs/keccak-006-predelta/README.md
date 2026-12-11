@@ -9,7 +9,9 @@ selection.
 checks the current bytes and the 0.10.0 bytes against their pinned SHA-256 values, then writes the
 0.10.0 bytes back (or removes a path the release does not have). Nothing else in the view changes,
 so the unchanged keccak-006 `prepare`/`check` that runs on it still rejects any undeclared drift.
-The workflow pins both `delta.py` and `pre-release.json` by SHA-256 literals.
+The workflow pins `delta.py` by a SHA-256 literal and `pre-release.json` by `KECCAK_PREDELTA_SHA256`, set once in
+`formal-security.yml`. The keccak-004 historical preparation (`.github/actions/keccak-historical`) also pins
+current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so it runs on the same view.
 
 ## What this does and does not establish
 
