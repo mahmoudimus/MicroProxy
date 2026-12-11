@@ -34,7 +34,10 @@ public enum ResponseFlag {
     UPSTREAM_CONNECTION_FAILURE("UF", "UpstreamConnectionFailure"),
     /** {@code UC}: the server closed the connection before its response head was complete. */
     UPSTREAM_CONNECTION_TERMINATION("UC", "UpstreamConnectionTermination"),
-    /** {@code UO}: no server connection was available (the shared pool was exhausted). */
+    /**
+     * {@code UO}: no server connection was available (the shared pool was exhausted, or a relay's
+     * agents were all full).
+     */
     UPSTREAM_OVERFLOW("UO", "UpstreamOverflow"),
     /** {@code NR}: there was nowhere to send the request. */
     NO_ROUTE_FOUND("NR", "NoRouteFound"),

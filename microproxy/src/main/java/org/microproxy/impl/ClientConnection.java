@@ -581,6 +581,8 @@ final class ClientConnection implements Runnable {
         boolean ended;
         /** The connect timeout for this exchange, once asked; -1 before. */
         int connectTimeoutMillis = -1;
+        /** The backend a relay's user request goes to, down one of its agents' tunnels; null otherwise. */
+        String tunnelBackend;
         /** The upstream TLS handshake timeout for this exchange, once asked; null before. */
         java.time.Duration tlsHandshakeTimeout;
         /** Whether TLS connections made for the exchange offer HTTP/2 (ALPN {@code h2}). */
@@ -1987,6 +1989,8 @@ final class ClientConnection implements Runnable {
         }
 
         if (server.reverseProxy != null && mitmHostAndPort == null && !redirected(ex)) {
+            // A relay's go down the tunnels of their backend.
+            if (server.relay != null) return proxyToTunnel(ex);
             // Every request goes to the one upstream, unless a filter pointed it at an absolute URI
             // of its own (as in an intercepted session, below); its TLS is set up as an
             // intercepted server's.
@@ -2192,7 +2196,8 @@ final class ClientConnection implements Runnable {
         ServerConnection conn = http3 && server.http3Origins.http3Port(hostAndPort) >= 0 && directRoute(ex, hostAndPort)
                 ? http3Stream(ex, hostAndPort) : null;
         // Per-request leases always come fresh from the pool; otherwise reuse this client's own.
-        if (conn == null) {
+        // (A relay's request takes a new tunnel stream, below.)
+        if (conn == null && ex.tunnelBackend == null) {
             conn = pooled && leasesPerRequest(mode) ? null
                     : multiplexed ? takeStreamConnection(key, ex, hostAndPort) : serverConnections.get(key);
         }
@@ -2204,6 +2209,9 @@ final class ClientConnection implements Runnable {
         boolean nextHopOrigin;
         if (conn != null) {
             nextHopOrigin = conn.nextHopIsOrigin();
+        } else if (ex.tunnelBackend != null) {
+            // The agent serves it as the backend's origin; no chained proxy is on the way.
+            nextHopOrigin = true;
         } else {
             route = routeFor(ex, hostAndPort);
             if (route == null) {
@@ -2236,7 +2244,7 @@ final class ClientConnection implements Runnable {
             }
         }
 
-        if (ex.policy.resolveBeforeProxyToServerRequest() && conn == null && via == null
+        if (ex.policy.resolveBeforeProxyToServerRequest() && conn == null && via == null && ex.tunnelBackend == null
                 && route.getFirst() == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION) {
             // LittleProxy resolves the server before proxyToServerRequest, and answers 502 without
             // calling it when the name does not resolve.
@@ -2263,8 +2271,14 @@ final class ClientConnection implements Runnable {
         boolean replayable = ex.request instanceof FullHttpRequest || !ex.body.hasBody();
         // A request a coalesced HTTP/2 connection answered 421 goes again on one of its own.
         boolean coalesce = true;
+        // The stream a relay's tunnel left unprocessed: the request goes again, on another tunnel if it can.
+        ServerConnection unprocessed = null;
         for (int attempt = 0; ; attempt++) {
             Http2Origins.Key http2Key = null;
+            if (conn == null && ex.tunnelBackend != null) {
+                conn = tunnelStream(ex, unprocessed);
+                if (conn == null) return respondFailure(ex, noTunnelStream(ex, hostAndPort), false);
+            }
             if (conn == null) {
                 if (route == null) {
                     route = routeFor(ex, hostAndPort);
@@ -2357,6 +2371,12 @@ final class ClientConnection implements Runnable {
                     adjustUriForNextHop(ex.request, hostAndPort, nextHopOrigin);
                 }
             }
+            if (webSocket && ex.tunnelBackend != null && !conn.supportsWebSockets()) {
+                // The tunnel is the only way to the backend.
+                conn.close();
+                return respondFailure(ex, new ProxyFailure.BadServerResponse(hostAndPort, new IOException(
+                        "the agent takes no WebSockets (SETTINGS_ENABLE_CONNECT_PROTOCOL)")), false);
+            }
             if (webSocket && priorKnowledge && conn.multiplexed() && !conn.supportsWebSockets()) {
                 // An h2c:// upstream gets the WebSocket as an extended CONNECT stream or not at
                 // all: HTTP/1.1 is never tried on it.
@@ -2377,10 +2397,11 @@ final class ClientConnection implements Runnable {
             }
             try {
                 // Reused connections may have been closed by the server while idle: retry those
-                // (a few times, since a pool can hold several stale ones).
-                return exchange(ex, conn, attempt < 3 && conn.used && replayable);
+                // (a few times, since a pool can hold several stale ones; a relay's, once).
+                return exchange(ex, conn, attempt < (ex.tunnelBackend != null ? 1 : 3) && conn.used && replayable);
             } catch (StaleConnection e) {
                 conn.cluster.rqRetry.inc();
+                unprocessed = conn;
                 if (e.getCause() instanceof Misdirected) {
                     LOG.log(Level.DEBUG, ex.log + "retrying on a connection of its own after 421 on " + conn);
                     server.stats.http2Upstream.misdirectedRetry.inc();
@@ -2398,6 +2419,64 @@ final class ClientConnection implements Runnable {
                 route = null;
             }
         }
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // A relay's user requests
+    // ---------------------------------------------------------------------------------------
+
+    /**
+     * Sends a relay's user request down a tunnel of its backend, as a reverse proxy sends its
+     * requests to its upstream: in origin-form, with the user's {@code Host}, for the agent to
+     * serve as the backend's origin. The backend is {@link org.microproxy.RelayOptions#defaultBackend()};
+     * without one, the request is answered {@code 502} ({@link ProxyFailure.NoRoute}).
+     */
+    private boolean proxyToTunnel(Exchange ex) throws IOException {
+        String backend = server.relay.defaultBackend();
+        if (backend == null) return respondFailure(ex, new ProxyFailure.NoRoute(null), false);
+        ex.tunnelBackend = backend;
+        return proxyRequest(ex, TunnelRegistry.hostAndPort(backend), false);
+    }
+
+    /**
+     * A stream down a tunnel of {@code ex}'s backend, on the agent with the fewest streams, waiting
+     * up to the connect timeout (at least a second, as for a stream to an HTTP/2 server) while
+     * every agent of the backend is at its SETTINGS_MAX_CONCURRENT_STREAMS; null if there is none
+     * ({@link #noTunnelStream} says why).
+     *
+     * @param unprocessed the stream a tunnel left unprocessed, which the request is sent again
+     *     for: its tunnel is used only if no other has room; null on the first attempt
+     */
+    private ServerConnection tunnelStream(Exchange ex, ServerConnection unprocessed) {
+        TunnelRegistry tunnels = server.tunnels;
+        if (tunnels == null) return null;
+        ServerConnection avoid = unprocessed instanceof Http2UpstreamStream stream ? stream.carrier() : null;
+        try {
+            ServerConnection stream = tunnels.stream(ex.tunnelBackend, avoid, ex.flow, ex.log,
+                    ProxyUtils.isHEAD(ex.request), Math.max(1000, connectTimeoutMillis(ex)));
+            if (stream != null && LOG.isLoggable(Level.DEBUG)) {
+                LOG.log(Level.DEBUG, ex.log + "new stream on a tunnel of " + ex.tunnelBackend
+                        + (avoid != null ? " (again, after an unprocessed one)" : ""));
+            }
+            return stream;
+        } catch (IOException e) {
+            LOG.log(Level.DEBUG, ex.log + "no tunnel stream to " + ex.tunnelBackend + ": " + e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * Why a relay's request got no tunnel stream: its backend has no agent connected ({@code 503},
+     * {@code UH}), or every agent stayed at its SETTINGS_MAX_CONCURRENT_STREAMS ({@code 503},
+     * {@code UO}).
+     */
+    private ProxyFailure noTunnelStream(Exchange ex, String hostAndPort) {
+        TunnelRegistry tunnels = server.tunnels;
+        if (tunnels == null || !tunnels.hasAgents(ex.tunnelBackend)) {
+            return new ProxyFailure.NoTunnelAgent(ex.tunnelBackend);
+        }
+        server.stats.cluster(null, hostAndPort).cxPoolOverflow.inc();
+        return new ProxyFailure.NoConnectionAvailable(hostAndPort);
     }
 
     /** Whether {@code ex}'s request to {@code hostAndPort} goes straight to the server, through no chained proxy. */
