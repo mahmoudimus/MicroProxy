@@ -165,23 +165,28 @@ exchange's own thread ends it.
 - Before the response starts, the timer closes the server connection in use (an HTTP/2 or HTTP/3
   stream to a server is reset; its connection goes on), and the client gets `408 Request
   Timeout`, body `downstream duration timeout`, as Envoy answers. The stream is then reset
-  (HTTP/2, HTTP/3) if the request is unread, or the HTTP/1 connection closed. While the proxy is
-  still connecting, or reading a request body that filters buffer, there is no server connection
-  to close: the exchange ends with the `408` when that step does (the connect timeout and
-  `request_timeout` bound those).
+  (HTTP/2, HTTP/3) if the request is unread, or the HTTP/1 connection closed. Reads of the
+  request body are under the same deadline, whether the body is streamed to the server or
+  buffered for filters: a client that stops sending its body gets the `408` at the deadline, even
+  with no idle timeout. While the proxy is still connecting there is no server connection to
+  close: the exchange ends with the `408` when the connection is made or fails (the connect
+  timeout bounds that).
 - Once the response has started, the client's stream is reset (HTTP/2, HTTP/3) or its HTTP/1
   connection closed, so the client sees a truncated response, and the server connection is
   closed. A connection to a server that an expired timer closed is never reused.
 - A response written in full stops the timer: a kept-alive HTTP/1 connection is never closed
   under its next request.
-- Tunnels are not under it, as they are not under the two deadlines above: a `CONNECT` (and so
-  a WebSocket over HTTP/2 or HTTP/3, or a CONNECT-UDP flow) is never timed, and an HTTP/1
-  WebSocket upgrade's timer stops once the `101` is relayed. The requests inside an intercepted
-  `CONNECT` are exchanges of their own, each under the limit.
+- An established tunnel is not under it, as it is not under the two deadlines above. A `CONNECT`
+  to a host is never timed. An upgrade is timed until it is answered: an HTTP/1 `Upgrade`, and a
+  WebSocket or CONNECT-UDP flow over HTTP/2 or HTTP/3 (an extended `CONNECT`, which the proxy
+  sends on as a `GET` with `Upgrade`), gets the `408` if the server takes longer than the limit
+  to answer it, and its timer stops once the `101` (the `200` over HTTP/2 and HTTP/3) is relayed.
+  The requests inside an intercepted `CONNECT` are exchanges of their own, each under the
+  limit.
 
 A request's filters can choose another limit with `HttpFilters.maxStreamDuration()`: the proxy
-asks once the filters are made and re-arms the timer, still counted from the request's start, as
-Envoy does with a route's `max_stream_duration`. Zero turns the limit off for that exchange.
+asks once the filters are made and arms the timer with their limit, else the policy's, still
+counted from the request's start, as Envoy does with a route's `max_stream_duration`. Zero turns the limit off for that exchange.
 
 | Expired | Status | Response flag | Details | Stat |
 |---|---|---|---|---|

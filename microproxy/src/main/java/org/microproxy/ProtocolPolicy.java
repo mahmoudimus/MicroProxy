@@ -469,7 +469,9 @@ public final class ProtocolPolicy {
      *
      * <p>An exchange that takes longer is ended: answered {@code 408} (flag {@code DT}, details
      * {@code max_duration_timeout}) if its response has not started, else reset (an HTTP/1
-     * connection closed). Tunnels ({@code CONNECT}, WebSockets, CONNECT-UDP) are not under it.
+     * connection closed). Reads of the request body end at the same deadline. A {@code CONNECT}
+     * tunnel is not under it; an upgrade (an HTTP/1 {@code Upgrade}, a WebSocket or CONNECT-UDP
+     * flow over HTTP/2 or HTTP/3) is until its answer is relayed, then the tunnel is not.
      *
      * @return the field's value, or empty when this policy leaves it unset
      */

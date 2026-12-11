@@ -85,6 +85,11 @@ final class Http2StreamChannel extends Http2Endpoint.Stream implements ClientCha
     private volatile boolean requestDeadline;
     private final long requestStartedNanos;
     private final long requestTimeoutNanos;
+    /**
+     * The exchange's {@code max_stream_duration} for reads of the body ({@link
+     * #maxDurationDeadline}), until the response starts; null for none.
+     */
+    private volatile ReadDeadline maxDuration;
 
     // Guarded by connection.stateLock.
     final Condition changed;
@@ -316,6 +321,7 @@ final class Http2StreamChannel extends Http2Endpoint.Stream implements ClientCha
             this.bodyAllowed = true;
             headersSent = true;
             requestDeadline = false;
+            maxDuration = null;
             // Before the HEADERS go out: the client may reset the stream as soon as it reads them.
             tunnelOpen = true;
             connection.writeHeaders(this, responseFields(code == 101 ? 200 : code, headers), false);
@@ -418,6 +424,11 @@ final class Http2StreamChannel extends Http2Endpoint.Stream implements ClientCha
         if (!tunnelOpen) return null;
         return new StreamSocket(this, body.asInputStream(), new TunnelOutput(), flow.getClientAddress(),
                 connection.localAddress());
+    }
+
+    @Override
+    public void maxDurationDeadline(ReadDeadline deadline) {
+        maxDuration = deadline;
     }
 
     @Override
@@ -603,8 +614,10 @@ final class Http2StreamChannel extends Http2Endpoint.Stream implements ClientCha
     private void sendHead(HttpResponse response, boolean endStream) throws IOException {
         if (response.status().code() == 101) throw new IOException("101 Switching Protocols is invalid in HTTP/2");
         headersSent = true;
-        // The response starts: the rest of the request is no longer under its request_timeout.
+        // The response starts: the rest of the request is no longer under its request_timeout (nor
+        // its max_stream_duration's read deadline: its timer ends the response).
         requestDeadline = false;
+        maxDuration = null;
         connection.writeHeaders(this, responseFields(response.status().code(), response.headers()), endStream);
         if (endStream) responseEnded = true;
     }
@@ -724,7 +737,8 @@ final class Http2StreamChannel extends Http2Endpoint.Stream implements ClientCha
         /**
          * The first buffered chunk, waiting for one; null at the end of the body. Holds stateLock.
          * A wait ends with a {@link RequestTimeoutException} at the stream's read timeout (its
-         * idle timeout), or at the request's {@code request_timeout} while that applies.
+         * idle timeout), or at the request's {@code request_timeout} or {@code max_stream_duration}
+         * while that applies.
          */
         private byte[] awaitChunk() throws IOException {
             int timeout = readTimeoutMillis;
@@ -745,6 +759,12 @@ final class Http2StreamChannel extends Http2Endpoint.Stream implements ClientCha
                     if (requestDeadline) {
                         long left = requestTimeoutNanos - (now - requestStartedNanos);
                         if (left <= 0) throw RequestTimeoutException.wholeRequest();
+                        wait = Math.min(wait, left);
+                    }
+                    ReadDeadline duration = maxDuration;
+                    if (duration != null) {
+                        long left = duration.left(now);
+                        if (left <= 0) throw RequestTimeoutException.maxDuration(null);
                         wait = Math.min(wait, left);
                     }
                     changed.awaitNanos(wait);

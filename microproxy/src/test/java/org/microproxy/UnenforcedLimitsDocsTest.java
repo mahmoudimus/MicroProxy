@@ -1,6 +1,7 @@
 package org.microproxy;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -32,6 +33,13 @@ class UnenforcedLimitsDocsTest {
             "max_request_headers_kb", "headers_with_underscores_action", "upstream_max_requests_per_connection",
             "upstream_max_connection_duration", "upstream_drain_timeout");
 
+    /**
+     * The policy's limits that the proxy enforces: the {@code --policy} row and help list them
+     * apart, never among those {@value #MARKER}.
+     */
+    private static final List<String> ENFORCED_POLICY_LIMITS = List.of("request_timeout", "stream_idle_timeout",
+            "max_stream_duration");
+
     /** The stats rows (by a name each row has) that count what these limits will do. */
     private static final List<String> STATS = List.of("downstream_rq_too_many_headers",
             "downstream_rq_headers_with_underscores_dropped", "downstream_cx_max_requests_reached",
@@ -58,6 +66,7 @@ class UnenforcedLimitsDocsTest {
             assertTrue(row(cli, "| `" + flag + " ").contains(MARKER), flag);
         }
         assertTrue(row(cli, "| `--policy ").contains(MARKER), "--policy lists the limits among its fields");
+        assertEnforcedLimitsNotAmongTheUnenforced(row(cli, "| `--policy "));
         assertEquals(FLAGS.size() + 1, marked(cli), "only those rows say " + MARKER);
     }
 
@@ -95,7 +104,24 @@ class UnenforcedLimitsDocsTest {
             assertTrue(entry(help, flag).contains(MARKER), "--help entry of " + flag + ": " + entry(help, flag));
         }
         assertTrue(entry(help, "--policy").contains(MARKER), "--policy lists the limits among its fields");
+        assertEnforcedLimitsNotAmongTheUnenforced(entry(help, "--policy"));
         assertEquals(FLAGS.size() + 1, marked(help), "only those entries say " + MARKER);
+    }
+
+    /**
+     * {@code policy}, the {@code --policy} row or help entry, lists the unenforced limits from the
+     * first of them to {@value #MARKER}: no enforced limit may be among them.
+     */
+    private static void assertEnforcedLimitsNotAmongTheUnenforced(String policy) {
+        int marker = policy.indexOf(MARKER);
+        int first = KEYS.stream().filter(k -> !k.startsWith("upstream_")).mapToInt(policy::indexOf).filter(i -> i >= 0)
+                .min().orElseThrow(() -> new AssertionError("--policy names no unenforced limit: " + policy));
+        assertTrue(first < marker, policy);
+        String unenforced = policy.substring(first, marker);
+        for (String key : ENFORCED_POLICY_LIMITS) {
+            assertTrue(policy.contains(key), "--policy names " + key + ": " + policy);
+            assertFalse(unenforced.contains(key), key + " is enforced, yet listed as " + MARKER + ": " + unenforced);
+        }
     }
 
     /** The help entry of {@code flag}: its line and the indented lines that continue it. */

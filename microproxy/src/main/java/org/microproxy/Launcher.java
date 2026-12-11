@@ -133,14 +133,14 @@ public final class Launcher {
                                            proxy_protocol_destination (local_address,
                                            server_address), tls_retry_without_sni,
                                            generated_responses (replaceable, in_place, skip),
-                                           mitm_server_handshake (deferred, eager), and the
-                                           limits max_requests_per_connection,
-                                           max_connection_duration, drain_timeout,
+                                           mitm_server_handshake (deferred, eager), the limits
                                            request_timeout, stream_idle_timeout,
-                                           max_stream_duration, max_headers_count,
-                                           max_request_headers_kb,
+                                           max_stream_duration, and the limits
+                                           max_requests_per_connection,
+                                           max_connection_duration, drain_timeout,
+                                           max_headers_count, max_request_headers_kb,
                                            headers_with_underscores_action (allow, drop_header,
-                                           reject_request); the limits are not enforced yet (#93)
+                                           reject_request), which are not enforced yet (#93)
               --http1-policy <field=value,...>  the same for HTTP/1.x clients only, which also
                                            take allow_chunked_length
               --http2-policy <field=value,...>  the same for HTTP/2 clients only

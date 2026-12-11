@@ -8,7 +8,9 @@ import java.net.SocketTimeoutException;
  * the request head's first byte, or, on an HTTP/2 or HTTP/3 stream, how long the client may leave
  * the stream idle ({@link org.microproxy.ProtocolPolicy#streamIdleTimeout()}, Envoy's {@code
  * stream_idle_timeout}). A request whose response has not started is answered {@code 408}; one
- * whose response has started is reset (or, on HTTP/1, its connection closed).
+ * whose response has started is reset (or, on HTTP/1, its connection closed). Reads of a request
+ * body also end at the exchange's {@code max_stream_duration} ({@link #maxDuration()}), which
+ * the exchange ends as its timer does.
  *
  * <p>It is a {@link SocketTimeoutException}, as the reads it ends would otherwise fail with, so
  * code that treats a read timeout as an idle peer (a tunnel's relay) still does.
@@ -17,10 +19,16 @@ import java.net.SocketTimeoutException;
 final class RequestTimeoutException extends SocketTimeoutException {
 
     private final boolean streamIdle;
+    private final boolean maxDuration;
 
     private RequestTimeoutException(String message, boolean streamIdle) {
+        this(message, streamIdle, false);
+    }
+
+    private RequestTimeoutException(String message, boolean streamIdle, boolean maxDuration) {
         super(message);
         this.streamIdle = streamIdle;
+        this.maxDuration = maxDuration;
     }
 
     /** The whole request did not arrive within {@code request_timeout}. */
@@ -40,6 +48,22 @@ final class RequestTimeoutException extends SocketTimeoutException {
         return new RequestTimeoutException(message, true);
     }
 
+    /**
+     * The exchange's {@code max_stream_duration} passed while its request body was being read
+     * ({@link ClientChannel#maxDurationDeadline}); {@code cause} is the read that timed out, or null.
+     */
+    static RequestTimeoutException maxDuration(Throwable cause) {
+        RequestTimeoutException e = new RequestTimeoutException("request body not complete before max_stream_duration",
+                false, true);
+        if (cause != null) e.initCause(cause);
+        return e;
+    }
+
+    /** Whether the exchange's {@code max_stream_duration} passed, rather than a request deadline. */
+    boolean maxDuration() {
+        return maxDuration;
+    }
+
     /** Whether the stream idle timeout expired, rather than the whole request's. */
     boolean streamIdle() {
         return streamIdle;
@@ -47,6 +71,7 @@ final class RequestTimeoutException extends SocketTimeoutException {
 
     /** The access log's response code details for it, as Envoy's. */
     String details() {
+        if (maxDuration) return "max_duration_timeout";
         return streamIdle ? "stream_idle_timeout" : "request_overall_timeout";
     }
 
