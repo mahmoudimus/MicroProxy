@@ -195,8 +195,9 @@ public final class Launcher {
               --shared-pool                share server connections between clients
               --circuit-breakers <spec>    Envoy's circuit breakers per upstream (server or chained
                                            proxy): max_connections=N,max_pending_requests=N,
-                                           max_requests=N,max_retries=N (default 1024,1024,1024,3),
-                                           or unlimited; over one, 503 at once (UO)
+                                           max_requests=N,max_retries=N (one left out: Envoy's
+                                           1024,1024,1024,3), default (Envoy's), or unlimited (the
+                                           default: off); over one, 503 at once (UO)
               --circuit-breakers-for <host:port>=<spec>  thresholds of one destination server
               --circuit-breakers-for-proxy <host:port>=<spec>  thresholds of one chained proxy
               --max-concurrent-per-client <n>  exchanges each client IP may run at once; more

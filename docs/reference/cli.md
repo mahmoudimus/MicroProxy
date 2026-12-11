@@ -82,7 +82,7 @@ See [Chained proxies](../guides/chained-proxies.md), [DNSSEC](../guides/dnssec.m
 | `--dnssec` | resolve server names with DNSSEC validation | `dnssec` |
 | `--dnssec-resolver <spec>` | DoH URL or comma-separated resolver IPs for --dnssec | `dnssec_resolver` |
 | `--shared-pool` | share server connections between clients | `use_shared_server_connection_pool` |
-| `--circuit-breakers <spec>` | Envoy's [circuit breakers](../guides/upstream-resilience.md#circuit-breakers) per upstream (destination `host:port`, or chained proxy): `max_connections=N,max_pending_requests=N,max_requests=N,max_retries=N` (default `1024`, `1024`, `1024`, `3`; one left out keeps its default; `unlimited` for none); over one, `503` at once with `UO` | `circuit_breakers` |
+| `--circuit-breakers <spec>` | Envoy's [circuit breakers](../guides/upstream-resilience.md#circuit-breakers) per upstream (destination `host:port`, or chained proxy): `max_connections=N,max_pending_requests=N,max_requests=N,max_retries=N` (one left out takes Envoy's default: `1024`, `1024`, `1024`, `3`), `default` for Envoy's, or `unlimited` for none (the default: off); over one, `503` at once with `UO` | `circuit_breakers` |
 | `--circuit-breakers-for <host:port>=<spec>` | the thresholds of one destination server (repeatable) | `circuit_breakers.<host>_<port>` |
 | `--circuit-breakers-for-proxy <host:port>=<spec>` | the thresholds of one chained proxy, by its address (repeatable) | `circuit_breakers_proxy.<host>_<port>` |
 | `--accept-proxy-protocol` | require a PROXY protocol header on inbound connections | `allow_proxy_protocol` |

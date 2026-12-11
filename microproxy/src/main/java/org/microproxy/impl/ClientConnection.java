@@ -694,8 +694,9 @@ final class ClientConnection implements Runnable {
         boolean attemptTraced;
         /**
          * The circuit breaker slots the exchange holds while it waits for a connection, and while
-         * its request is in progress; released as it goes, and in any case when it ends ({@link
-         * #releaseUpstreamSlots}).
+         * its request is in progress, charged to the upstream it is trying (they follow it when it
+         * fails over: {@link #chargeUpstream}); released as it goes, and in any case when it ends
+         * ({@link #releaseUpstreamSlots}).
          */
         UpstreamCircuitBreakers.Slot pendingSlot;
         UpstreamCircuitBreakers.Slot requestSlot;
@@ -2249,11 +2250,12 @@ final class ClientConnection implements Runnable {
             return respondFailure(ex, unreached.failure(), false);
         }
 
-        if (!admitRequest(ex, conn != null ? conn.chainedProxy : route.getFirst(), hostAndPort)) {
+        // A connection at hand decides the upstream; otherwise the route does, as it is tried (admitRoute).
+        if (conn != null && chargeUpstream(ex, conn.chainedProxy, hostAndPort, false, true) != null) {
             // (Not the connection at hand: a stream ends, a client's idle one goes back to it.)
-            if (conn != null && conn.multiplexed()) {
+            if (conn.multiplexed()) {
                 conn.close();
-            } else if (conn != null && multiplexed) {
+            } else if (multiplexed) {
                 streamConnections.release(conn);
             }
             return respondFailure(ex, new ProxyFailure.NoConnectionAvailable(hostAndPort), false);
@@ -2270,8 +2272,17 @@ final class ClientConnection implements Runnable {
                         return respondFailure(ex, new ProxyFailure.NoRoute(hostAndPort), false);
                     }
                 }
-                if (!admitPending(ex, route.getFirst(), hostAndPort)) {
+                List<ChainedProxy> admitted = admitRoute(ex, route, hostAndPort, true);
+                if (admitted == null) {
                     return respondFailure(ex, new ProxyFailure.NoConnectionAvailable(hostAndPort), false);
+                }
+                if (admitted != route) {
+                    // The first candidates' breakers are open: the request goes the way of the first that admits it.
+                    route = admitted;
+                    if (!ex.proxyForm && isNextHopOrigin(route.getFirst(), mode) != nextHopOrigin) {
+                        nextHopOrigin = !nextHopOrigin;
+                        adjustUriForNextHop(ex.request, hostAndPort, nextHopOrigin);
+                    }
                 }
                 if (http3 && route.getFirst() == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION) {
                     // A stream on the HTTP/3 connection to the server, if it speaks HTTP/3.
@@ -3232,9 +3243,11 @@ final class ClientConnection implements Runnable {
         boolean reported = http2Key == null || serverSession != null;
         try {
             if (serverSession == null) {
-                if (!admitPending(ex, route.getFirst(), hostAndPort)) {
+                List<ChainedProxy> admitted = admitRoute(ex, route, hostAndPort, false);
+                if (admitted == null) {
                     return respondFailure(ex, new ProxyFailure.NoConnectionAvailable(hostAndPort), false);
                 }
+                route = admitted;
                 try {
                     try {
                         conn = usesPool(mode) ? lease(hostAndPort, ex, route, mode) : connect(hostAndPort, ex, route, mode);
@@ -5531,7 +5544,15 @@ final class ClientConnection implements Runnable {
         ProxyStats.ClusterStats failedCluster = null;
         for (ChainedProxy candidate : route) {
             ChainedProxy proxy = candidate == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION ? null : candidate;
-            // An upstream whose max_connections breaker is open is passed over, as no failure of its own.
+            // An upstream whose breaker is open is passed over, as no failure of its own: the
+            // exchange's pending and request slots follow it to this candidate (admitRoute took them
+            // for the first), then a connection slot is taken.
+            UpstreamCircuitBreakers.Resource refused = chargeUpstream(ex, proxy, hostAndPort,
+                    ex.pendingSlot != null, ex.requestSlot != null);
+            if (refused != null) {
+                last = new UpstreamCircuitBreakers.Overflow(refused, upstreamName(proxy, hostAndPort));
+                continue;
+            }
             UpstreamCircuitBreakers.Slot connectionSlot =
                     server.circuitBreakers.tryAcquire(UpstreamCircuitBreakers.Resource.CONNECTIONS, proxy, hostAndPort);
             if (connectionSlot == null) {
@@ -5607,38 +5628,53 @@ final class ClientConnection implements Runnable {
     }
 
     /**
-     * Takes a {@code max_pending_requests} slot of the upstream {@code proxy} (or the server
-     * {@code hostAndPort}, without one) for {@code ex} while it waits for a connection, giving back
-     * any it held; false, counted, when the breaker is open.
+     * Charges {@code ex}'s waiting for a connection ({@code max_pending_requests}) and, with {@code
+     * request}, its request ({@code max_requests}) to the first candidate of {@code route} whose
+     * breakers admit them, passing over (and counting) those whose breakers are open, as {@link
+     * #connect} passes over those whose {@code max_connections} breaker is.
+     *
+     * @return {@code route} from that candidate on ({@code route} itself when it is the first), or
+     *     null when every candidate's breaker is open
      */
-    private boolean admitPending(Exchange ex, ChainedProxy proxy, String hostAndPort) {
-        releasePending(ex);
-        UpstreamCircuitBreakers.Slot slot =
-                server.circuitBreakers.tryAcquire(UpstreamCircuitBreakers.Resource.PENDING_REQUESTS, proxy, hostAndPort);
-        if (slot == null) {
-            requestOverflow(ex, proxy, hostAndPort, UpstreamCircuitBreakers.Resource.PENDING_REQUESTS);
-            return false;
+    private List<ChainedProxy> admitRoute(Exchange ex, List<ChainedProxy> route, String hostAndPort, boolean request) {
+        for (int i = 0; i < route.size(); i++) {
+            if (chargeUpstream(ex, route.get(i), hostAndPort, true, request) == null) {
+                return i == 0 ? route : route.subList(i, route.size());
+            }
         }
-        ex.pendingSlot = slot;
-        return true;
+        return null;
     }
 
     /**
-     * Takes a {@code max_requests} slot of the upstream {@code proxy} (or the server {@code
-     * hostAndPort}, without one) for {@code ex}'s request; false, counted, when the breaker is open.
+     * Charges what {@code ex} uses to the upstream {@code proxy} (or the server {@code
+     * hostAndPort}, without one): with {@code pending}, a {@code max_pending_requests} slot, with
+     * {@code request} a {@code max_requests} one, each moved from another upstream if {@code ex}
+     * holds it there ({@link UpstreamCircuitBreakers#move}).
+     *
+     * @return null once charged, or the resource whose breaker is open (counted; what {@code ex}
+     *     held is kept)
      */
-    private boolean admitRequest(Exchange ex, ChainedProxy proxy, String hostAndPort) {
-        UpstreamCircuitBreakers.Slot held = ex.requestSlot;
-        ex.requestSlot = null;
-        if (held != null) held.release();
-        UpstreamCircuitBreakers.Slot slot =
-                server.circuitBreakers.tryAcquire(UpstreamCircuitBreakers.Resource.REQUESTS, proxy, hostAndPort);
-        if (slot == null) {
-            requestOverflow(ex, proxy, hostAndPort, UpstreamCircuitBreakers.Resource.REQUESTS);
-            return false;
+    private UpstreamCircuitBreakers.Resource chargeUpstream(Exchange ex, ChainedProxy proxy, String hostAndPort,
+            boolean pending, boolean request) {
+        if (pending) {
+            UpstreamCircuitBreakers.Slot slot = server.circuitBreakers.move(ex.pendingSlot,
+                    UpstreamCircuitBreakers.Resource.PENDING_REQUESTS, proxy, hostAndPort);
+            if (slot == null) {
+                requestOverflow(ex, proxy, hostAndPort, UpstreamCircuitBreakers.Resource.PENDING_REQUESTS);
+                return UpstreamCircuitBreakers.Resource.PENDING_REQUESTS;
+            }
+            ex.pendingSlot = slot;
         }
-        ex.requestSlot = slot;
-        return true;
+        if (request) {
+            UpstreamCircuitBreakers.Slot slot = server.circuitBreakers.move(ex.requestSlot,
+                    UpstreamCircuitBreakers.Resource.REQUESTS, proxy, hostAndPort);
+            if (slot == null) {
+                requestOverflow(ex, proxy, hostAndPort, UpstreamCircuitBreakers.Resource.REQUESTS);
+                return UpstreamCircuitBreakers.Resource.REQUESTS;
+            }
+            ex.requestSlot = slot;
+        }
+        return null;
     }
 
     private void requestOverflow(Exchange ex, ChainedProxy proxy, String hostAndPort, UpstreamCircuitBreakers.Resource r) {

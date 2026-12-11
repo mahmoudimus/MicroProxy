@@ -125,8 +125,8 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     ServerConnectionPoolType serverConnectionPoolType = ServerConnectionPoolType.CONCURRENT_MAP;
     int maxConnectionsPerHost = 10;
     int maxConnections = 200;
-    /** Envoy's circuit breakers per upstream ({@link #withCircuitBreakers}). */
-    CircuitBreakers circuitBreakers = CircuitBreakers.defaults();
+    /** Envoy's circuit breakers per upstream ({@link #withCircuitBreakers}); off unless set. */
+    CircuitBreakers circuitBreakers = CircuitBreakers.unlimited();
     Duration poolIdleTimeout;
     boolean poolSharedMitmConnections;
     boolean poolPerRequestInMitm;

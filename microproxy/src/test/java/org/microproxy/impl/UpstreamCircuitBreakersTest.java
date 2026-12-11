@@ -128,6 +128,51 @@ class UpstreamCircuitBreakersTest {
     }
 
     @Test
+    void clustersAreForgottenOnceNoBreakerOfThemIsOpen() {
+        // Per-host clusters: every destination that ever reaches a threshold is a cluster of its own.
+        UpstreamCircuitBreakers b = breakers(CircuitBreakers.of(new Thresholds(1, 1, 1, 1)));
+        for (int i = 0; i < 1_000; i++) {
+            String host = "h" + i + ".example:443";
+            Slot connection = b.tryAcquire(Resource.CONNECTIONS, null, host);
+            Slot request = b.tryAcquire(Resource.REQUESTS, null, host);
+            assertEquals(1, open.open(host, Resource.CONNECTIONS));
+            connection.release();
+            assertEquals(1, open.clusters(), "still open: max_requests");
+            request.release();
+        }
+        assertEquals(0, open.clusters(), "no breaker is open, so no cluster is kept");
+        assertEquals(0, b.upstreams());
+        Slot again = b.tryAcquire(Resource.CONNECTIONS, null, "h1.example:443");
+        assertEquals(1, open.open("h1.example:443", Resource.CONNECTIONS), "a cluster forgotten counts afresh");
+        again.release();
+        assertEquals(0, open.open("h1.example:443", Resource.CONNECTIONS));
+        assertEquals(0, open.clusters());
+    }
+
+    @Test
+    void moveKeepsASlotOfTheSameUpstreamAndTakesOneOfAnother() {
+        ChainedProxy first = proxyAt("first.example", 3128);
+        ChainedProxy second = proxyAt("second.example", 3128);
+        UpstreamCircuitBreakers b = breakers(CircuitBreakers.unlimited()
+                .forChainedProxy("second.example:3128", new Thresholds(1024, 1024, 1, 3)));
+        Slot held = b.tryAcquire(Resource.REQUESTS, first, "a.example:443");
+        assertSame(held, b.move(held, Resource.REQUESTS, first, "b.example:443"), "the same proxy: the same slot");
+
+        Slot moved = b.move(held, Resource.REQUESTS, second, "a.example:443");
+        assertNotNull(moved);
+        assertEquals(0, b.inUse(Resource.REQUESTS, first, "a.example:443"), "given back where it was");
+        assertEquals(1, b.inUse(Resource.REQUESTS, second, "a.example:443"));
+
+        Slot other = b.tryAcquire(Resource.REQUESTS, first, "a.example:443");
+        assertNull(b.move(other, Resource.REQUESTS, second, "a.example:443"), "the second proxy's breaker is open");
+        assertEquals(1, b.inUse(Resource.REQUESTS, first, "a.example:443"), "what was held is kept on a refusal");
+        assertNotNull(b.move(null, Resource.REQUESTS, ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION, "a.example:443"));
+        assertEquals(1, b.inUse(Resource.REQUESTS, null, "a.example:443"), "nothing held: a slot is taken");
+        moved.release();
+        other.release();
+    }
+
+    @Test
     void accountingHoldsUnderConcurrency() throws Exception {
         int threads = 16;
         int rounds = 2_000;

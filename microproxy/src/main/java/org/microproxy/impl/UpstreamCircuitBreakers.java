@@ -65,7 +65,9 @@ final class UpstreamCircuitBreakers {
 
     /**
      * How many upstreams have each breaker open, per cluster stats name: what the cluster's {@code
-     * circuit_breakers.default.*_open} gauges read (1 while any is open).
+     * circuit_breakers.default.*_open} gauges read (1 while any is open). A cluster is kept only
+     * while one of its breakers is open, so the state is bounded by the upstreams at a limit now,
+     * not by every cluster that ever reached one.
      */
     static final class OpenCounts {
         private final Map<String, AtomicIntegerArray> byCluster = new ConcurrentHashMap<>();
@@ -77,8 +79,20 @@ final class UpstreamCircuitBreakers {
         }
 
         void add(String cluster, Resource resource, int delta) {
-            byCluster.computeIfAbsent(cluster, k -> new AtomicIntegerArray(Resource.values().length))
-                    .addAndGet(resource.ordinal(), delta);
+            // (Under the entry's lock: an entry is dropped only when no breaker of the cluster is open.)
+            byCluster.compute(cluster, (k, counts) -> {
+                if (counts == null) counts = new AtomicIntegerArray(Resource.values().length);
+                counts.addAndGet(resource.ordinal(), delta);
+                for (int i = 0; i < counts.length(); i++) {
+                    if (counts.get(i) != 0) return counts;
+                }
+                return null;
+            });
+        }
+
+        /** How many clusters have a breaker open now. */
+        int clusters() {
+            return byCluster.size();
         }
     }
 
@@ -133,6 +147,25 @@ final class UpstreamCircuitBreakers {
             return u;
         });
         return admitted[0] ? new Slot(this, key, resource) : null;
+    }
+
+    /**
+     * Charges {@code held}, a slot of {@code resource}, to the upstream that {@code proxy} (as for
+     * {@link #tryAcquire}) leads to on the way to {@code hostAndPort}: {@code held} itself if it is
+     * that upstream's already, else a new slot of that upstream, {@code held} being released.
+     *
+     * @return the slot now held, or null when the upstream's breaker for {@code resource} is open
+     *     ({@code held} is kept then)
+     */
+    Slot move(Slot held, Resource resource, ChainedProxy proxy, String hostAndPort) {
+        if (held != null && held.breakers == this && held.resource == resource
+                && held.key.equals(key(proxy == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION ? null : proxy,
+                        hostAndPort))) {
+            return held;
+        }
+        Slot slot = tryAcquire(resource, proxy, hostAndPort);
+        if (slot != null && held != null) held.release();
+        return slot;
     }
 
     private void release(String key, Resource resource) {
