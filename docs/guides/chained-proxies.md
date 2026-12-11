@@ -96,6 +96,25 @@ another policy for it, including `none()`, with `HttpFilters.chainedProxyRetryBa
 - The waiting counts towards the connect phase of `FlowContext.timings()`; it fires no callbacks,
   only a `DEBUG` log line.
 
+### Ejecting a failing chained proxy
+
+With [outlier detection](upstream-resilience.md#outlier-detection) on, a chained proxy that fails
+several times in a row (five `5xx` responses or failed connections by default) is ejected for a
+while: the next candidate the `ChainedProxyManager` offered takes its traffic without the ejected
+one being tried, and the proxy returns to service after its ejection time (30 s, longer each time
+it is ejected again). Envoy's default `max_ejection_percent` of 10 ejects none of a short list of
+candidates; with one fallback, set it to `50`:
+
+```java
+MicroProxy.bootstrap()
+        .withChainProxyManager((request, queue, client) -> {
+            queue.add(() -> new InetSocketAddress("proxy-a.internal", 3128));
+            queue.add(() -> new InetSocketAddress("proxy-b.internal", 3128));
+        })
+        .withOutlierDetection(OutlierDetection.builder().maxEjectionPercent(50).build())
+        .start();
+```
+
 ### When a chained proxy refuses the CONNECT
 
 A chained HTTP proxy (over HTTP/1.1 or HTTP/2) that does not open the tunnel the proxy's

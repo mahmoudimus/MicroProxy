@@ -69,7 +69,8 @@ All are optional.
   Its type is `ClientHello`.
 - `failure`: `kind` (`"unresolved_host"`, `"connect_failed"`, `"tls_failed"`,
   `"server_timeout"`, `"bad_server_response"`, `"no_route"`, `"no_connection_available"`,
-  `"bad_request"`, `"request_too_large"`), `status` (of the default answer), `host` (the server's
+  `"no_healthy_upstream"`, `"bad_request"`, `"request_too_large"`), `status` (of the default
+  answer), `host` (the server's
   name without the port; `None` for `bad_request`, `request_too_large` and a request that names
   no host), and `message`: the cause's message
   (`Connection refused`, ...) or the reason, never a stack trace.

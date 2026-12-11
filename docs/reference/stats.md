@@ -47,6 +47,11 @@ cardinality](../observability/metrics.md#clusters-and-cardinality)).
 | `cluster.<cluster>.upstream_rq_retry`, `_timeout`, `_rx_reset` | counter | requests sent again: after a stale keep-alive connection (or a `421` on a coalesced HTTP/2 connection), or by the [retry policy](../guides/upstream-resilience.md#retry-policy); that timed out (`UT`); that the server reset or cut off (`UR`, `UC`) |
 | `cluster.<cluster>.upstream_rq_retry_success` | counter | retried requests whose last attempt got a response the retry policy let through |
 | `cluster.<cluster>.upstream_rq_retry_limit_exceeded` | counter | requests the retry policy would have retried again, with no retry left (`URX`) |
+| `cluster.<cluster>.outlier_detection.ejections_active` | gauge | upstreams of the cluster that [outlier detection](../guides/upstream-resilience.md#outlier-detection) has ejected now (only with outlier detection on, as are the next) |
+| `cluster.<cluster>.outlier_detection.ejections_enforced_total`, `ejections_enforced_consecutive_5xx`, `ejections_enforced_consecutive_gateway_failure` | counter | ejections made: all of them, and by why |
+| `cluster.<cluster>.outlier_detection.ejections_detected_consecutive_5xx`, `ejections_detected_consecutive_gateway_failure` | counter | upstreams found failing that many times in a row, ejected or not |
+| `cluster.<cluster>.outlier_detection.ejections_overflow` | counter | ejections not made because `max_ejection_percent` of the request's routes were ejected already |
+| `cluster.<cluster>.outlier_detection.ejections_consecutive_5xx` | counter | Envoy's deprecated count of `consecutive_5xx` detections |
 | `cluster.<cluster>.upstream_rq_per_try_timeout` | counter | attempts whose response head did not come within the retry policy's per-try timeout |
 | `cluster.<cluster>.ssl.handshake`, `ssl.connection_error` | counter | TLS handshakes with servers and TLS chained proxies |
 | `cluster.<cluster>.ssl.retry_without_sni` | counter | TLS handshakes with servers tried again without SNI after the server's `unrecognized_name` alert ([`--tls-retry-without-sni`](../guides/mitm.md#server-tls-failures)) |

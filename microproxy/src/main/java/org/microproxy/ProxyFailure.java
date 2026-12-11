@@ -355,6 +355,21 @@ public sealed interface ProxyFailure {
     }
 
     /**
+     * {@linkplain HttpProxyServerBootstrap#withOutlierDetection Outlier detection} has ejected
+     * every upstream the request could go to: the server it goes straight to, or every chained
+     * proxy (and direct connection) the {@link ChainedProxyManager} offered. Answered at once,
+     * with the {@code UH} response flag. Default {@code 503}.
+     *
+     * @param hostAndPort the destination host and port, or {@code null} when unavailable
+     */
+    record NoHealthyUpstream(String hostAndPort) implements ProxyFailure {
+        @Override
+        public HttpResponseStatus status() {
+            return HttpResponseStatus.SERVICE_UNAVAILABLE;
+        }
+    }
+
+    /**
      * The proxy refuses the request: an origin-form request without {@link
      * HttpProxyServerBootstrap#withAllowRequestToOriginServer}, an {@code https://} request without
      * {@link HttpProxyServerBootstrap#withTlsOrigination}, or a {@code CONNECT} target that is not

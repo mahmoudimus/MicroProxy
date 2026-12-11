@@ -1402,6 +1402,36 @@ public interface HttpProxyServerBootstrap {
     }
 
     /**
+     * Sets Envoy's outlier detection for the upstreams, by consecutive failures: a chained proxy,
+     * or a destination {@code host:port} the proxy goes straight to, that fails {@link
+     * OutlierDetection#consecutive5xx()} times in a row is ejected for a while. An ejected chained
+     * proxy is passed over by the routes of the {@link ChainedProxyManager}; a request whose every
+     * route is ejected, such as one straight to an ejected server, is answered {@code 503} at once
+     * with the {@code UH} response flag. {@code cluster.<cluster>.outlier_detection.*} counts the
+     * ejections.
+     *
+     * <p>The default is none (null): no upstream is ever ejected. {@link
+     * OutlierDetection#defaults()} has Envoy's settings, under which at most 10% of a request's
+     * routes may be ejected at once (none of a route of fewer than ten) unless {@link
+     * OutlierDetection#maxEjectionPercent()} is raised.
+     *
+     * @param outlierDetection the settings, or null for none
+     * @return this bootstrap
+     */
+    default HttpProxyServerBootstrap withOutlierDetection(OutlierDetection outlierDetection) {
+        throw new UnsupportedOperationException(getClass().getName() + " does not support outlier detection");
+    }
+
+    /**
+     * The outlier detection set so far ({@link #withOutlierDetection}).
+     *
+     * @return the settings, or null for none
+     */
+    default OutlierDetection getOutlierDetection() {
+        return null;
+    }
+
+    /**
      * Closes pooled connections idle for longer than this; {@code null} keeps them.
      *
      * @param idleTimeout the maximum idle time before a pooled connection is closed

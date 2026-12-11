@@ -19,7 +19,10 @@ import java.util.Set;
 public enum ResponseFlag {
     /** {@code LH}: a local health check failed. Not set by the proxy. */
     FAILED_LOCAL_HEALTH_CHECK("LH", "FailedLocalHealthCheck"),
-    /** {@code UH}: no healthy upstream. Not set by the proxy. */
+    /**
+     * {@code UH}: no healthy upstream: {@link OutlierDetection outlier detection} has ejected every
+     * upstream the request could go to.
+     */
     NO_HEALTHY_UPSTREAM("UH", "NoHealthyUpstream"),
     /** {@code UT}: the server did not answer within the idle timeout. */
     UPSTREAM_REQUEST_TIMEOUT("UT", "UpstreamRequestTimeout"),

@@ -2226,6 +2226,14 @@ final class ClientConnection implements Runnable {
             serverConnections.remove(key, conn);
             conn = null;
         }
+        if (conn != null && outlierEjected(conn.chainedProxy, hostAndPort)) {
+            // An ejected upstream takes no more requests, not even on a connection at hand.
+            serverConnections.remove(key, conn);
+            StreamServerConnections streams = streamConnections;
+            if (streams != null) streams.remove(conn);
+            conn.close();
+            conn = null;
+        }
         List<ChainedProxy> route = null;
         boolean nextHopOrigin;
         if (conn != null) {
@@ -2322,12 +2330,18 @@ final class ClientConnection implements Runnable {
                         return respondFailure(ex, new ProxyFailure.NoRoute(hostAndPort), false);
                     }
                 }
-                List<ChainedProxy> admitted = admitRoute(ex, route, hostAndPort, true);
+                // (Outlier detection's ejected upstreams are passed over: all of them ejected, 503 UH.)
+                List<ChainedProxy> healthy = healthyRoute(route, hostAndPort);
+                if (healthy == null) {
+                    return respondFailure(ex, new ProxyFailure.NoHealthyUpstream(hostAndPort), false);
+                }
+                List<ChainedProxy> admitted = admitRoute(ex, healthy, hostAndPort, true);
                 if (admitted == null) {
                     return respondFailure(ex, new ProxyFailure.NoConnectionAvailable(hostAndPort), false);
                 }
                 if (admitted != route) {
-                    // The first candidates' breakers are open: the request goes the way of the first that admits it.
+                    // The first candidates are ejected, or their breakers are open: the request goes
+                    // the way of the first that admits it.
                     route = admitted;
                     if (!ex.proxyForm && isNextHopOrigin(route.getFirst(), mode) != nextHopOrigin) {
                         nextHopOrigin = !nextHopOrigin;
@@ -2838,10 +2852,13 @@ final class ClientConnection implements Runnable {
                 }
             }
             headRead = true;
+            outlierResult(ex, chainedProxy, conn.hostAndPort, conn.responseStatus(response));
             if (ex.retries != null) retryOnStatus(ex, conn, response);
             return relayResponse(ex, conn, response);
         } catch (ServerTimeout e) {
             if (pump != null && pump.clientFailed()) return clientLeft(ex, conn, pump);
+            // (Outlier detection counts a timeout as a 504.)
+            if (!headRead) outlierResult(ex, chainedProxy, conn.hostAndPort, 504);
             if (e.getCause() instanceof PerTryTimeout perTry) {
                 cluster.rqPerTryTimeout.inc();
                 if (!headRead && retriable(ex) && retrying(ex, cluster,
@@ -2867,6 +2884,8 @@ final class ClientConnection implements Runnable {
             if (pump != null && pump.clientFailed()) return clientLeft(ex, conn, pump);
             LOG.log(Level.DEBUG, ex.log + "server failure on " + conn, e);
             IOException reason = e.reason();
+            // (Outlier detection counts a reset before the response head as a 503.)
+            if (!headRead) outlierResult(ex, chainedProxy, conn.hostAndPort, 503);
             if (ex.responseStarted || ClientFlowContext.serverClosedEarly(reason)) {
                 cluster.rqRxReset.inc();
                 conn.closedByServer = true;
@@ -3518,7 +3537,11 @@ final class ClientConnection implements Runnable {
         boolean reported = http2Key == null || serverSession != null;
         try {
             if (serverSession == null) {
-                List<ChainedProxy> admitted = admitRoute(ex, route, hostAndPort, false);
+                List<ChainedProxy> healthy = healthyRoute(route, hostAndPort);
+                if (healthy == null) {
+                    return respondFailure(ex, new ProxyFailure.NoHealthyUpstream(hostAndPort), false);
+                }
+                List<ChainedProxy> admitted = admitRoute(ex, healthy, hostAndPort, false);
                 if (admitted == null) {
                     return respondFailure(ex, new ProxyFailure.NoConnectionAvailable(hostAndPort), false);
                 }
@@ -4381,6 +4404,7 @@ final class ClientConnection implements Runnable {
             // The same account of a failed attempt as the connect loop keeps for one.
             if (failed.cluster != null) failed.cluster.connectFailed(cause);
             if (failed.chainedProxy != null) failed.chainedProxy.connectionFailed(cause);
+            outlierResult(ex, failed.chainedProxy, hostAndPort, connectFailureStatus(cause));
             reportServerFailure(failed.flowContext, cause);
             traceAttemptEnded(ex, ClientFlowContext.failureKind(connectFailure(hostAndPort, e)));
         }
@@ -5599,6 +5623,10 @@ final class ClientConnection implements Runnable {
      */
     private ServerConnection lease(String hostAndPort, Exchange ex, List<ChainedProxy> route, Mode mode,
             int priorFailures, IOException prior, boolean reserved) throws IOException {
+        // A pooled connection to an upstream outlier detection ejected is not reused either.
+        List<ChainedProxy> healthy = healthyRoute(route, hostAndPort);
+        if (healthy == null && !reserved) throw new OutlierDetector.Ejected(hostAndPort);
+        if (healthy != null) route = healthy;
         String hostKey = mode + "|" + hostAndPort;
         // (The TLS identity keeps connections apart, but the per-host limit counts them all.)
         String managerKey = mitmPoolKey(mode) + tlsIdentityKey(ex, mode, hostAndPort);
@@ -5819,6 +5847,11 @@ final class ClientConnection implements Runnable {
         ProxyStats.ClusterStats failedCluster = null;
         for (ChainedProxy candidate : route) {
             ChainedProxy proxy = candidate == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION ? null : candidate;
+            if (outlierEjected(proxy, hostAndPort)) {
+                // Ejected by outlier detection: passed over, as no failure of its own.
+                if (last == null) last = new OutlierDetector.Ejected(upstreamName(proxy, hostAndPort));
+                continue;
+            }
             // An upstream whose breaker is open is passed over, as no failure of its own: the
             // exchange's pending and request slots follow it to this candidate (admitRoute took them
             // for the first), then a connection slot is taken.
@@ -5864,6 +5897,8 @@ final class ClientConnection implements Runnable {
                 }
                 ex.failedAttempts = failures;
                 connected(ex, conn);
+                // A tunnel made is the exchange's last word with the upstream: a success for outlier detection.
+                if (mode == Mode.TUNNEL && ProxyUtils.isCONNECT(ex.request)) outlierResult(ex, proxy, hostAndPort, 200);
                 return conn;
             } catch (NotTlsServer e) {
                 // The route works; the server just is not a TLS server. The caller retries as a tunnel.
@@ -5883,6 +5918,11 @@ final class ClientConnection implements Runnable {
                 connecting |= !(e instanceof UnknownHostException || e instanceof UnresolvedChainedProxy);
                 if (proxy != null) {
                     proxy.connectionFailed(cause);
+                }
+                // (A name that did not resolve, or a client that left, is no failure of the upstream.)
+                if (!(e instanceof UnknownHostException || e instanceof UnresolvedChainedProxy
+                        || e instanceof ClientFailure)) {
+                    outlierResult(ex, proxy, hostAndPort, connectFailureStatus(cause));
                 }
                 FullFlowContext failed = ex.attempt != null ? ex.attempt
                         : new FullFlowContext(ex.flow, hostAndPort, proxy, proxy == null ? null : proxy.getChainedProxyAddress());
@@ -5970,6 +6010,48 @@ final class ClientConnection implements Runnable {
     private static String upstreamName(ChainedProxy proxy, String hostAndPort) {
         return proxy == null || proxy == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION ? hostAndPort
                 : "chained proxy " + UpstreamCircuitBreakers.proxyAddress(proxy);
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Outlier detection
+    // ---------------------------------------------------------------------------------------
+
+    /**
+     * {@code route} without the upstreams outlier detection has ejected ({@link
+     * OutlierDetector#healthy}): {@code route} itself without outlier detection, or inside an
+     * intercepted proxy's tunnels, which go one way only; null when every one is ejected.
+     */
+    private List<ChainedProxy> healthyRoute(List<ChainedProxy> route, String hostAndPort) {
+        OutlierDetector outliers = server.outlierDetector;
+        return outliers == null || via != null ? route : outliers.healthy(route, hostAndPort);
+    }
+
+    /** Whether outlier detection has ejected the upstream through {@code proxy} (null for none) to {@code hostAndPort}. */
+    private boolean outlierEjected(ChainedProxy proxy, String hostAndPort) {
+        OutlierDetector outliers = server.outlierDetector;
+        return outliers != null && via == null && hostAndPort != null && outliers.ejected(proxy, hostAndPort);
+    }
+
+    /**
+     * Counts {@code status} as the result of {@code ex}'s attempt with the upstream through {@code
+     * proxy} (null for none) to {@code hostAndPort}, for outlier detection ({@link
+     * OutlierDetector#result}); the request's routes are what {@code max_ejection_percent} applies to.
+     */
+    private void outlierResult(Exchange ex, ChainedProxy proxy, String hostAndPort, int status) {
+        OutlierDetector outliers = server.outlierDetector;
+        if (outliers == null || via != null || hostAndPort == null) return;
+        outliers.result(proxy, hostAndPort, status, () -> routeFor(ex, hostAndPort));
+    }
+
+    /**
+     * What a failed connection counts as for outlier detection: the status a chained proxy refused
+     * the {@code CONNECT} with, or {@code 503}, as Envoy counts a connection failure.
+     */
+    private static int connectFailureStatus(IOException cause) {
+        if (cause instanceof ChainedProxyConnectException refused && refused.status().isPresent()) {
+            return refused.status().getAsInt();
+        }
+        return 503;
     }
 
     private static void releasePending(Exchange ex) {
@@ -7124,6 +7206,7 @@ final class ClientConnection implements Runnable {
             case ProxyFailure.BadRequest f -> errorResponse(ex, f.status(), "Bad Request: " + f.reason());
             case ProxyFailure.NoConnectionAvailable f ->
                     errorResponse(ex, f.status(), "Service Unavailable: no server connection available");
+            case ProxyFailure.NoHealthyUpstream f -> errorResponse(ex, f.status(), "Service Unavailable: no healthy upstream");
             case ProxyFailure.ServerTimeout f -> errorResponse(ex, f.status(), "Gateway Timeout");
             case ProxyFailure.RequestTooLarge f -> errorResponse(ex, f.status(), "Request Entity Too Large");
             case ProxyFailure.UnresolvedHost f -> badGateway(ex);
@@ -7138,6 +7221,9 @@ final class ClientConnection implements Runnable {
     private static ProxyFailure connectFailure(String hostAndPort, IOException e) {
         if (e instanceof UpstreamCircuitBreakers.Overflow) {
             return new ProxyFailure.NoConnectionAvailable(hostAndPort);
+        }
+        if (e instanceof OutlierDetector.Ejected) {
+            return new ProxyFailure.NoHealthyUpstream(hostAndPort);
         }
         if (e instanceof TlsHandshakeFailed) {
             return new ProxyFailure.TlsFailed(hostAndPort, unwrap(e));

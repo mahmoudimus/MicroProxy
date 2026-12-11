@@ -39,6 +39,7 @@ import org.microproxy.RetryPolicy;
 import org.microproxy.ReverseProxyMode;
 import org.microproxy.ScriptCallObserver;
 import org.microproxy.NoProxyRules;
+import org.microproxy.OutlierDetection;
 import org.microproxy.ServerConnectionPoolType;
 import org.microproxy.UpstreamProxyManager;
 import org.microproxy.SslContextSource;
@@ -130,6 +131,8 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     CircuitBreakers circuitBreakers = CircuitBreakers.unlimited();
     /** Envoy's retry policy for requests to servers ({@link #withRetryPolicy}); null for none. */
     RetryPolicy retryPolicy;
+    /** Envoy's outlier detection ({@link #withOutlierDetection}); null for none. */
+    OutlierDetection outlierDetection;
     Duration poolIdleTimeout;
     boolean poolSharedMitmConnections;
     boolean poolPerRequestInMitm;
@@ -252,6 +255,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         c.maxConnections = maxConnections;
         c.circuitBreakers = circuitBreakers;
         c.retryPolicy = retryPolicy;
+        c.outlierDetection = outlierDetection;
         c.poolIdleTimeout = poolIdleTimeout;
         c.poolSharedMitmConnections = poolSharedMitmConnections;
         c.poolPerRequestInMitm = poolPerRequestInMitm;
@@ -434,6 +438,9 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         }
         applyCircuitBreakerProperties(p);
         applyRetryPolicyProperties(p);
+        if (p.containsKey("outlier_detection")) {
+            withOutlierDetection(parseOutlierDetection(p.getProperty("outlier_detection")));
+        }
         if (p.containsKey("pool_idle_timeout")) {
             withPoolIdleTimeout(Duration.ofSeconds(Long.parseLong(p.getProperty("pool_idle_timeout").strip())));
         }
@@ -1436,6 +1443,26 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     @Override
     public RetryPolicy getRetryPolicy() {
         return retryPolicy;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withOutlierDetection(OutlierDetection outlierDetection) {
+        this.outlierDetection = outlierDetection;
+        return this;
+    }
+
+    @Override
+    public OutlierDetection getOutlierDetection() {
+        return outlierDetection;
+    }
+
+    /**
+     * {@code --outlier-detection} and the {@code outlier_detection} property: {@code off} (or
+     * {@code none}) for none, otherwise settings as {@link OutlierDetection#parse} reads them.
+     */
+    private static OutlierDetection parseOutlierDetection(String spec) {
+        String s = spec.strip();
+        return s.equalsIgnoreCase("off") || s.equalsIgnoreCase("none") ? null : OutlierDetection.parse(s);
     }
 
     /**
