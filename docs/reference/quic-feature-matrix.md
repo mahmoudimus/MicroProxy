@@ -165,8 +165,9 @@ The client role of `connectionmigration` is `supported` from the
 [2026-12-11 connectionmigration run](https://github.com/mahmoudimus/MicroProxy/blob/main/quic-interop/results/2026-12-11-connectionmigration.json):
 it passed against picoquic, and the runner traced the path and connection ID change.
 
-`unsupported`: `v2` (the adapter exits 127 in both roles), the server role of
-`connectionmigration` (the adapter exits 127) and `ecn`. `unverified`, because the 2026-10-28
+`unsupported`: the server role of
+`connectionmigration` (the adapter exits 127) and `ecn`. `unverified`: `v2`, which the adapter
+runs in both roles but the upstream runner has not yet measured, and, because the 2026-10-28
 image never ran them: multiplexing, longrtt, amplificationlimit, blackhole,
 handshakeloss, transferloss, handshakecorruption, transfercorruption, rebind-port and rebind-addr.
 The complete functional matrix is #116's F7. These are local runs of the upstream runner, not

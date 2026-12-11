@@ -2184,15 +2184,17 @@
       "requirement_level": "promised-optional",
       "implementation": [
         "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#supports",
-        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#execute"
+        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#startServer",
+        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#runClient"
       ],
       "tests": [
-        "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/EndpointFilesTest.java#unsupportedDispatchDoesNotTouchCertificatesOrParseOtherOptions",
-        "quic-interop/test_endpoint_contract.py#test_unsupported_inputs_need_no_setup_certificates_or_network"
+        "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#v2CaseMovesFromVersionOneToVersionTwoOnTheWire",
+        "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#bothRolesSupportV2",
+        "quic-interop/test_endpoint_contract.py#test_v2_reaches_the_endpoint_in_both_roles"
       ],
-      "status": "unsupported",
+      "status": "unverified",
       "issue": 116,
-      "notes": "The adapter exits 127 for v2 in both roles. The runner case needs compatible negotiation from v1 to v2 (vn.client.compatible-follow, vn.server.selection); a forced v2 handshake is not evidence. Issue #116 F2."
+      "notes": "Both roles run v2: the client starts in version 1 and offers version 2, and the server negotiates with version 2 preferred (vn.client.compatible-follow, vn.server.selection). The adapter test reads the versions on the wire. Not yet run in the upstream runner; a forced v2 handshake is not evidence. Issue #116 F2."
     },
     {
       "id": "runner.zerortt",

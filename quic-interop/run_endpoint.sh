@@ -4,7 +4,7 @@ set -euo pipefail
 # Unsupported cases must be reported before network setup, file access or binding.
 case "${ROLE:-}" in client|server) ;; *) exit 127 ;; esac
 case "${TESTCASE:-}" in
-  handshake|transfer|retry|chacha20|keyupdate|multiconnect|resumption|zerortt|http3|rebind-port|rebind-addr|connectionmigration) ;;
+  handshake|transfer|retry|chacha20|keyupdate|multiconnect|resumption|zerortt|http3|rebind-port|rebind-addr|connectionmigration|v2) ;;
   *) exit 127 ;;
 esac
 if [[ $ROLE == server && ( $TESTCASE == keyupdate || $TESTCASE == connectionmigration ) ]]; then exit 127; fi

@@ -32,7 +32,8 @@ endpoint does not advertise them and the runner has no case for them.
 | `http3` | yes | yes | Static QPACK, control stream, framed file response |
 | `rebind-port`, `rebind-addr` | yes | yes | Ordinary transfer; runner normally sends `transfer` and mutates the network |
 | `connectionmigration` | yes | unsupported | The runner sends the client `transfer`, and the client follows preferred addresses in every case; the server exits 127 until the library validates its preferred path |
-| `v2`, unknown cases/roles | unsupported | unsupported | Exit 127 before configuration or network setup; library version negotiation is partial |
+| `v2` | yes | yes | Client starts in version 1 and offers version 2; server negotiates compatibly (RFC 9368) with version 2 preferred; other cases never leave version 1 |
+| Unknown cases/roles | unsupported | unsupported | Exit 127 before configuration or network setup |
 
 The server's `connectionmigration` case exits 127: the library's server answers
 a client probe from its preferred address without validating that path (RFC
