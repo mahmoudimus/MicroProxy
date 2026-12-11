@@ -91,6 +91,23 @@ final class TunnelHandshake {
             String token = value.substring(space + 1).stripLeading();
             return TOKEN68.matcher(token).matches() ? token : null;
         }
+
+        /**
+         * The host, backend and headers with the value of every {@code Authorization} and {@code
+         * Proxy-Authorization} replaced by {@code <redacted>}, so logging a head never logs a token.
+         */
+        @Override
+        public String toString() {
+            StringBuilder sb = new StringBuilder("Head[host=").append(host)
+                    .append(", backend=").append(backend).append(", headers=");
+            for (int i = 0; i < headers.size(); i++) {
+                String name = headers.nameAt(i);
+                boolean secret = name.equalsIgnoreCase(AUTHORIZATION)
+                        || name.equalsIgnoreCase(HttpHeaderNames.PROXY_AUTHORIZATION);
+                sb.append(name).append(": ").append(secret ? "<redacted>" : headers.valueAt(i)).append("\r\n");
+            }
+            return sb.append(']').toString();
+        }
     }
 
     /** The relay answered the upgrade with something other than {@code 101}. */
@@ -284,20 +301,43 @@ final class TunnelHandshake {
 
     /**
      * Reads the relay's answer to the upgrade, consuming exactly its head: on success the next byte
-     * in {@code in} is the relay's first HTTP/2 byte.
+     * in {@code in} is the relay's first HTTP/2 byte. Interim responses before it ({@code 1xx} but
+     * {@code 101}, such as {@code 100} or {@code 103} from a front end) are read and skipped, as
+     * RFC 9110 section 15.2 requires.
      *
      * @param in the connection to the relay
-     * @param maxHeadBytes the most bytes to read
+     * @param maxHeadBytes the most bytes to read, interim heads included
      * @return the headers of the {@code 101}
-     * @throws RefusedException if the relay answered with another status (its body is not read)
-     * @throws HttpParseException (502) if the answer is malformed, too long, or a {@code 101} that
-     *     does not upgrade to exactly {@link #UPGRADE_TOKEN}
-     * @throws EOFException if the connection ends before the head does
+     * @throws RefusedException if the relay answered with another final status (its body is not
+     *     read)
+     * @throws HttpParseException (502) if a head is malformed, the heads are too long, or the
+     *     {@code 101} does not upgrade to exactly {@link #UPGRADE_TOKEN}
+     * @throws EOFException if the connection ends before the {@code 101} head does
      */
     static HttpHeaders readResponse(InputStream in, int maxHeadBytes) throws IOException {
+        if (maxHeadBytes < 4) throw new IllegalArgumentException("maxHeadBytes < 4: " + maxHeadBytes);
         HttpResponseStatus malformed = HttpResponseStatus.BAD_GATEWAY;
-        List<String> lines = lines(readHead(in, maxHeadBytes, malformed), malformed);
-        String statusLine = lines.get(0);
+        int remaining = maxHeadBytes;
+        while (true) {
+            // Each head is at least four bytes, so fewer left cannot hold the next.
+            if (remaining < 4) throw new HttpParseException(malformed, "tunnel handshake head too large");
+            byte[] head = readHead(in, remaining, malformed);
+            remaining -= head.length;
+            List<String> lines = lines(head, malformed);
+            int status = status(lines.get(0), malformed);
+            HttpHeaders headers = headers(lines, malformed);
+            if (status / 100 == 1 && status != 101) continue; // interim, and without a body
+            if (status != 101) throw new RefusedException(status);
+            List<String> upgrade = headers.getAllElements(HttpHeaderNames.UPGRADE);
+            if (upgrade.size() != 1 || !upgrade.get(0).equalsIgnoreCase(UPGRADE_TOKEN)) {
+                throw new HttpParseException(malformed, "101 is not an upgrade to " + UPGRADE_TOKEN);
+            }
+            return headers;
+        }
+    }
+
+    /** The three-digit status of an {@code HTTP/1.1} status line, at least 100. */
+    private static int status(String statusLine, HttpResponseStatus malformed) throws HttpParseException {
         if (statusLine.length() < 12 || !statusLine.startsWith("HTTP/1.1 ")
                 || (statusLine.length() > 12 && statusLine.charAt(12) != ' ')) {
             throw new HttpParseException(malformed, "malformed status line");
@@ -309,13 +349,7 @@ final class TunnelHandshake {
             status = status * 10 + (c - '0');
         }
         if (status < 100) throw new HttpParseException(malformed, "malformed status line");
-        HttpHeaders headers = headers(lines, malformed);
-        if (status != 101) throw new RefusedException(status);
-        List<String> upgrade = headers.getAllElements(HttpHeaderNames.UPGRADE);
-        if (upgrade.size() != 1 || !upgrade.get(0).equalsIgnoreCase(UPGRADE_TOKEN)) {
-            throw new HttpParseException(malformed, "101 is not an upgrade to " + UPGRADE_TOKEN);
-        }
-        return headers;
+        return status;
     }
 
     /**

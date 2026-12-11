@@ -125,6 +125,73 @@ class TunnelHandshakeTest {
     }
 
     @Test
+    void headToStringLeavesOutTheCredentials() throws IOException {
+        TunnelHandshake.Head head = read(with("Connection: Upgrade\r\n",
+                "Connection: Upgrade\r\nProxy-Authorization: Basic cHJveHk6c2VjcmV0\r\n"));
+        assertEquals(TOKEN, head.bearerToken());
+        String text = head.toString();
+        assertFalse(text.contains(TOKEN), text);
+        assertFalse(text.contains("Bearer"), text);
+        assertFalse(text.contains("cHJveHk6c2VjcmV0"), text);
+        assertTrue(text.contains("relay.example.com"), text);
+        assertTrue(text.contains("notebooks"), text);
+        assertTrue(text.contains("Authorization: <redacted>"), text);
+        assertTrue(text.contains("Proxy-Authorization: <redacted>"), text);
+        // The headers themselves are unchanged.
+        assertEquals("Bearer " + TOKEN, head.headers().get("Authorization"));
+    }
+
+    @Test
+    void interimResponsesBeforeThe101AreSkipped() throws IOException {
+        String accept = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: microproxy-tunnel/1\r\n\r\n";
+        for (String interim : List.of(
+                "HTTP/1.1 100 Continue\r\n\r\n",
+                "HTTP/1.1 102 Processing\r\n\r\n",
+                "HTTP/1.1 103 Early Hints\r\nLink: </x>; rel=preload\r\n\r\n",
+                "HTTP/1.1 103 Early Hints\r\nLink: </x>\r\n\r\nHTTP/1.1 100 Continue\r\n\r\n",
+                "HTTP/1.1 199\r\n\r\n")) {
+            InputStream in = new ByteArrayInputStream(concat(ascii(interim + accept), SETTINGS));
+            HttpHeaders headers = TunnelHandshake.readResponse(in);
+            assertEquals(TunnelHandshake.UPGRADE_TOKEN, headers.get("Upgrade"), interim);
+            assertNull(headers.get("Link"), interim);
+            assertArrayEquals(SETTINGS, in.readAllBytes(), interim);
+        }
+        // The final answer after interim ones is still checked.
+        assertEquals(401, assertThrows(TunnelHandshake.RefusedException.class,
+                () -> response("HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 401 Unauthorized\r\n\r\n")).status());
+        assertEquals(502, assertThrows(HttpParseException.class,
+                () -> response("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 101 Switching Protocols\r\n\r\n"))
+                .status().code());
+        assertEquals(502, assertThrows(HttpParseException.class,
+                () -> response("HTTP/1.1 100 Continue\r\nbad\r\n\r\n" + accept)).status().code());
+        assertThrows(EOFException.class, () -> response("HTTP/1.1 100 Continue\r\n\r\n"));
+    }
+
+    @Test
+    void interimResponsesCountTowardTheHeadLimit() throws IOException {
+        String interim = "HTTP/1.1 103 Early Hints\r\nLink: </x>\r\n\r\n";
+        String accept = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: microproxy-tunnel/1\r\n\r\n";
+        int both = interim.length() + accept.length();
+        TunnelHandshake.readResponse(new ByteArrayInputStream(ascii(interim + accept)), both);
+
+        CountingInput in = new CountingInput(new ByteArrayInputStream(concat(ascii(interim + accept), SETTINGS)));
+        HttpParseException e = assertThrows(HttpParseException.class, () -> TunnelHandshake.readResponse(in, both - 1));
+        assertEquals(502, e.status().code());
+        assertEquals(both - 1, in.count);
+
+        // Fewer than four bytes left after an interim head cannot hold another.
+        CountingInput shortIn = new CountingInput(new ByteArrayInputStream(ascii(interim + accept)));
+        assertEquals(502, assertThrows(HttpParseException.class,
+                () -> TunnelHandshake.readResponse(shortIn, interim.length() + 3)).status().code());
+        assertEquals(interim.length(), shortIn.count);
+
+        // A relay that sends nothing but interim heads runs out of budget.
+        String flood = "HTTP/1.1 100 Continue\r\n\r\n".repeat(1000);
+        assertEquals(502, assertThrows(HttpParseException.class,
+                () -> TunnelHandshake.readResponse(new ByteArrayInputStream(ascii(flood)))).status().code());
+    }
+
+    @Test
     void bytesAfterTheRequestStayInTheStream() throws IOException {
         InputStream in = new ByteArrayInputStream(concat(ascii(VALID), SETTINGS));
         TunnelHandshake.readRequest(in, TunnelHandshake.MAX_HEAD_BYTES);
@@ -194,6 +261,10 @@ class TunnelHandshakeTest {
         assertEquals(426, refusal(with("Upgrade: microproxy-tunnel/1\r\n", "")));
         assertEquals(426, refusal(with("Connection: Upgrade\r\n", "")));
         assertEquals(426, refusal(with("Connection: Upgrade\r\n", "Connection: keep-alive\r\n")));
+        // The token goes in Upgrade; Connection lists only the "upgrade" option.
+        assertEquals(426, refusal(with("Connection: Upgrade\r\nUpgrade: microproxy-tunnel/1\r\n",
+                "Connection: microproxy-tunnel/1\r\n")));
+        assertEquals(426, refusal(with("Connection: Upgrade\r\n", "Connection: microproxy-tunnel/1\r\n")));
     }
 
     @Test
