@@ -1,6 +1,6 @@
 {
   "schema": "microproxy.quic-coverage/1",
-  "description": "QUIC requirement coverage ledger for issue #116 (F0), checked by scripts/security/check_quic_coverage.py. Section- and feature-level inventory of RFC 9000, 9001, 9002, 9368, 9369, 9221 and draft-ietf-quic-reliable-stream-reset-11 (rechecked 2026-12-11 on datatracker: revision 11 of 2026-09-06, RFC Editor queue, no RFC number; frame 0x24, transport parameter 0x1d), plus the QUIC Interop Runner functional cases. Provenance: PR #114 merged on 2026-10-30 (merge commit 67777e80); the runner results of 2026-10-28 used source f18f94f0 and image mahmoudimus/microproxy-quic-interop:f18f94f04ead, digest sha256:823b3748071eb3f653357e9b476a3ec254fb7f3d95bb0cabd1951432efa59cdf, which is also :latest on 2026-12-11. Gaps point at #116 until per-gap issues exist. Human-readable summary: docs/reference/quic-feature-matrix.md.",
+  "description": "QUIC requirement coverage ledger for issue #116 (F0), checked by scripts/security/check_quic_coverage.py. Section- and feature-level inventory of RFC 9000, 9001, 9002, 9368, 9369, 9221 and draft-ietf-quic-reliable-stream-reset-11 (rechecked 2026-12-11 on datatracker: revision 11 of 2026-09-06, RFC Editor queue, no RFC number; frame 0x24, transport parameter 0x1d), plus the QUIC Interop Runner functional cases. Provenance: PR #114 merged on 2026-10-30 (merge commit 67777e80); the published runner results of 2026-10-28 used source f18f94f0 and image mahmoudimus/microproxy-quic-interop:f18f94f04ead, digest sha256:823b3748071eb3f653357e9b476a3ec254fb7f3d95bb0cabd1951432efa59cdf, which is still :latest on 2026-12-11. Unpublished local 2026-12-11 runner records: quic-interop/results/2026-12-11-baseline.json (pre-feature full functional matrix at 92c49ef2), 2026-12-11-connectionmigration.json (source b73a432f) and 2026-12-11-v2.json (source 90563f0b); a post-feature full functional matrix and release image remain open under F7. Gaps point at #116 until per-gap issues exist. Human-readable summary: docs/reference/quic-feature-matrix.md.",
   "rows": [
     {
       "id": "ecn.sans-io",
@@ -174,11 +174,14 @@
         "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#startProbe"
       ],
       "tests": [
-        "quic/src/test/java/io/github/mahmoudimus/quic/connection/MigrationTest.java#clientProbeWithoutAnAnswerKeepsTheOldPath"
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/MigrationTest.java#clientProbeWithoutAnAnswerKeepsTheOldPath",
+        "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#unreachablePreferredAddressLeavesTheClientOnTheOriginalPath",
+        "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#validationAfterTheProbeDeadlineIsIgnored",
+        "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#lateValidationBeforeTheDeadlineStillMoves"
       ],
-      "status": "unverified",
-      "issue": 116,
-      "notes": "Probe failure keeps the old path, but no test covers an unreachable or late-validating preferred address (IPv4 and IPv6). Issue #116 F3."
+      "status": "supported",
+      "issue": null,
+      "notes": "Unreachable preferred address, validation arriving after the probe deadline, and late validation before the deadline are tested against the adapter server over IPv4 loopback (InteropEndpointTest), alongside MigrationTest's general probe timeout. Connection.probePreferredAddress dispatches IPv6 through the same startProbe and timeout path (IPv6 fallback has no separate test). Issue #116 F3."
     },
     {
       "id": "migration.preferred-address.runner",
@@ -193,6 +196,7 @@
       "tests": [
         "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#serverChallengesItsPreferredPath",
         "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#connectionMigrationClientMovesToTheServersPreferredAddress",
+        "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#preferredAddressDatagramsCarryTheAdvertisedConnectionId",
         "quic-interop/test_endpoint_contract.py#test_connection_migration_reaches_the_endpoint_in_both_roles"
       ],
       "status": "supported",
@@ -273,6 +277,7 @@
       "requirement_level": "promised-optional",
       "implementation": [
         "quic/src/main/java/io/github/mahmoudimus/quic/frame/Frame.java#ResetStreamAt",
+        "quic/src/main/java/io/github/mahmoudimus/quic/frame/FrameType.java#RESET_STREAM_AT",
         "quic/src/main/java/io/github/mahmoudimus/quic/frame/FrameDecoder.java#decodeAll"
       ],
       "tests": [
@@ -327,7 +332,9 @@
       "tests": [
         "quic/src/test/java/io/github/mahmoudimus/quic/params/ResetStreamAtParameterTest.java#emptyValueRoundTrips",
         "quic/src/test/java/io/github/mahmoudimus/quic/params/ResetStreamAtParameterTest.java#nonEmptyValueIsTransportParameterError",
+        "quic/src/test/java/io/github/mahmoudimus/quic/params/ResetStreamAtParameterTest.java#firefoxProfileStillSendsItAndServersNowReadIt",
         "quic/src/test/java/io/github/mahmoudimus/quic/connection/ResetStreamAtNegotiationTest.java#defaultConfigurationNeverAdvertisesIt",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ResetStreamAtNegotiationTest.java#unnegotiatedReceiptClosesWithFrameEncodingError",
         "quic/src/test/java/io/github/mahmoudimus/quic/connection/PartialResetTest.java#withoutThePeersParameterItIsResetStream"
       ],
       "status": "supported",
@@ -348,6 +355,7 @@
         "quic/src/test/java/io/github/mahmoudimus/quic/params/ResetStreamAtParameterTest.java#serverAcceptingZeroRttMayNotWithdrawIt",
         "quic/src/test/java/io/github/mahmoudimus/quic/params/ResetStreamAtParameterTest.java#clientRejectsAcceptedZeroRttThatDroppedIt",
         "quic/src/test/java/io/github/mahmoudimus/quic/connection/ResetStreamAtNegotiationTest.java#serverThatWithdrawsItRejectsZeroRtt",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ResetStreamAtNegotiationTest.java#clientClosesWhenAcceptedZeroRttDropsIt",
         "quic/src/test/java/io/github/mahmoudimus/quic/connection/PartialResetTest.java#zeroRttRejectionByAServerWithoutTheParameterFallsBackToResetStream"
       ],
       "status": "supported",
@@ -1834,7 +1842,7 @@
       ],
       "status": "unverified",
       "issue": 116,
-      "notes": "Runner sends TESTCASE=transfer. Not measured on the 2026-10-28 image; the complete functional matrix is issue #116 F7."
+      "notes": "Runner sends TESTCASE=transfer. Not measured on the 2026-10-28 image. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server passed against aioquic and quic-go, while the client failed against quic-go (5/6 unprivileged, 4/6 root diagnostic: QuicConnectionException timed out) and failed unprivileged against aioquic due to the 0600 download-mode defect (passed root diagnostic). No post-feature full matrix yet; issue #116 F7."
     },
     {
       "id": "runner.blackhole",
@@ -1851,7 +1859,7 @@
       ],
       "status": "unverified",
       "issue": 116,
-      "notes": "Runner sends TESTCASE=transfer. Not measured on the 2026-10-28 image; the complete functional matrix is issue #116 F7."
+      "notes": "Runner sends TESTCASE=transfer. Not measured on the 2026-10-28 image. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server passed against quic-go (6/6) and against aioquic on locked reruns (5/5 after one concurrent-runner invalid attempt); the client failed unprivileged due to the 0600 download-mode defect (later fixed in EndpointFiles) and passed root diagnostic against both peers. No post-feature full matrix yet; issue #116 F7."
     },
     {
       "id": "runner.chacha20",
@@ -1868,7 +1876,7 @@
       ],
       "status": "supported",
       "issue": null,
-      "notes": "Passed both roles against aioquic. Measured 2026-10-28 with image sha256:823b3748...a59cdf (source f18f94f0, PR #114), see quic-interop/results/2026-10-28.json; current main is not re-measured."
+      "notes": "Passed both roles against aioquic. Measured 2026-10-28 with image sha256:823b3748...a59cdf (source f18f94f0, PR #114), see quic-interop/results/2026-10-28.json. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server passed against aioquic and quic-go while the client hit the 0600 download-mode defect unprivileged (passed root diagnostic against both peers); post-feature matrix remains open under F7."
     },
     {
       "id": "runner.connectionmigration.client",
@@ -1883,6 +1891,9 @@
       ],
       "tests": [
         "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#endpointTransfersParallelFilesOverRealUdp",
+        "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#connectionMigrationClientMovesToTheServersPreferredAddress",
+        "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#preferredAddressDatagramsCarryTheAdvertisedConnectionId",
+        "quic-interop/test_endpoint_contract.py#test_connection_migration_reaches_the_endpoint_in_both_roles",
         "quic/src/test/java/io/github/mahmoudimus/quic/MigrationLoopbackTest.java#clientMovesToThePreferredAddress"
       ],
       "status": "supported",
@@ -1940,7 +1951,7 @@
       ],
       "status": "supported",
       "issue": null,
-      "notes": "Passed both roles against aioquic and quic-go. Measured 2026-10-28 with image sha256:823b3748...a59cdf (source f18f94f0, PR #114), see quic-interop/results/2026-10-28.json; current main is not re-measured."
+      "notes": "Passed both roles against aioquic and quic-go. Measured 2026-10-28 with image sha256:823b3748...a59cdf (source f18f94f0, PR #114), see quic-interop/results/2026-10-28.json. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server passed against aioquic and quic-go while the client hit the 0600 download-mode defect unprivileged (passed root diagnostic against both peers); post-feature matrix remains open under F7."
     },
     {
       "id": "runner.handshakecorruption",
@@ -1957,7 +1968,7 @@
       ],
       "status": "unverified",
       "issue": 116,
-      "notes": "Runner sends TESTCASE=multiconnect. Not measured on the 2026-10-28 image; the complete functional matrix is issue #116 F7."
+      "notes": "Runner sends TESTCASE=multiconnect. Not measured on the 2026-10-28 image. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server passed against aioquic and quic-go; the client failed unprivileged due to the 0600 download-mode defect (later fixed in EndpointFiles) and passed root diagnostic against both peers. No post-feature full matrix yet; issue #116 F7."
     },
     {
       "id": "runner.handshakeloss",
@@ -1974,7 +1985,7 @@
       ],
       "status": "unverified",
       "issue": 116,
-      "notes": "Runner sends TESTCASE=multiconnect. Not measured on the 2026-10-28 image; the complete functional matrix is issue #116 F7."
+      "notes": "Runner sends TESTCASE=multiconnect. Not measured on the 2026-10-28 image. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server passed against aioquic and quic-go; the client failed unprivileged due to the 0600 download-mode defect (later fixed in EndpointFiles) and passed root diagnostic against both peers. No post-feature full matrix yet; issue #116 F7."
     },
     {
       "id": "runner.http3",
@@ -1992,7 +2003,7 @@
       ],
       "status": "supported",
       "issue": null,
-      "notes": "HTTP/3 is a separate application layer, outside the #116 baseline. Passed both roles against aioquic. Measured 2026-10-28 with image sha256:823b3748...a59cdf (source f18f94f0, PR #114), see quic-interop/results/2026-10-28.json; current main is not re-measured."
+      "notes": "HTTP/3 is a separate application layer, outside the #116 baseline. Passed both roles against aioquic. Measured 2026-10-28 with image sha256:823b3748...a59cdf (source f18f94f0, PR #114), see quic-interop/results/2026-10-28.json. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server passed against aioquic and quic-go while the client hit the 0600 download-mode defect unprivileged (passed root diagnostic against both peers); post-feature matrix remains open under F7."
     },
     {
       "id": "runner.ipv6",
@@ -2009,7 +2020,7 @@
       ],
       "status": "supported",
       "issue": null,
-      "notes": "Transfer over IPv6 (runner sends TESTCASE=transfer); not a separate baseline requirement. Passed both roles against aioquic. Measured 2026-10-28 with image sha256:823b3748...a59cdf (source f18f94f0, PR #114), see quic-interop/results/2026-10-28.json; current main is not re-measured."
+      "notes": "Transfer over IPv6 (runner sends TESTCASE=transfer); not a separate baseline requirement. Passed both roles against aioquic. Measured 2026-10-28 with image sha256:823b3748...a59cdf (source f18f94f0, PR #114), see quic-interop/results/2026-10-28.json. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server passed against aioquic and quic-go while the client hit the 0600 download-mode defect unprivileged (passed root diagnostic against both peers); post-feature matrix remains open under F7."
     },
     {
       "id": "runner.keyupdate",
@@ -2026,7 +2037,7 @@
       ],
       "status": "supported",
       "issue": null,
-      "notes": "Client role initiates the update; the runner sends TESTCASE=transfer to the server. Passed both roles against aioquic. Measured 2026-10-28 with image sha256:823b3748...a59cdf (source f18f94f0, PR #114), see quic-interop/results/2026-10-28.json; current main is not re-measured."
+      "notes": "Client role initiates the update; the runner sends TESTCASE=transfer to the server. Passed both roles against aioquic. Measured 2026-10-28 with image sha256:823b3748...a59cdf (source f18f94f0, PR #114), see quic-interop/results/2026-10-28.json. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server passed against quic-go (6/6) and against aioquic on locked reruns (5/5 after one concurrent-runner invalid attempt) while the client hit the 0600 download-mode defect unprivileged (passed root diagnostic against both peers); post-feature matrix remains open under F7."
     },
     {
       "id": "runner.longrtt",
@@ -2043,7 +2054,7 @@
       ],
       "status": "unverified",
       "issue": 116,
-      "notes": "Runner sends TESTCASE=handshake. Not measured on the 2026-10-28 image; the complete functional matrix is issue #116 F7."
+      "notes": "Runner sends TESTCASE=handshake. Not measured on the 2026-10-28 image. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server passed against aioquic and quic-go; the client failed unprivileged due to the 0600 download-mode defect (later fixed in EndpointFiles) and passed root diagnostic against both peers. No post-feature full matrix yet; issue #116 F7."
     },
     {
       "id": "runner.multiplexing",
@@ -2060,7 +2071,7 @@
       ],
       "status": "unverified",
       "issue": 116,
-      "notes": "Runner sends TESTCASE=transfer. Passed only in the superseded bringup run. Not measured on the 2026-10-28 image; the complete functional matrix is issue #116 F7."
+      "notes": "Runner sends TESTCASE=transfer. Passed only in the superseded 2026-10-28 bringup run; not measured on the 2026-10-28 image. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server passed against aioquic and quic-go; the client failed unprivileged due to the 0600 download-mode defect (later fixed in EndpointFiles) and passed root diagnostic against both peers. No post-feature full matrix yet; issue #116 F7."
     },
     {
       "id": "runner.rebind-addr",
@@ -2077,7 +2088,7 @@
       ],
       "status": "unverified",
       "issue": 116,
-      "notes": "Runner sends TESTCASE=transfer. Passed only in the superseded bringup run. Not measured on the 2026-10-28 image; the complete functional matrix is issue #116 F7."
+      "notes": "Runner sends TESTCASE=transfer. Passed only in the superseded 2026-10-28 bringup run; not measured on the 2026-10-28 image. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server failed intermittently (5/6 against quic-go, 3/6 against aioquic), and the client failed unprivileged due to the 0600 download-mode defect and 1/6 root diagnostic against quic-go (trace check 'Expected exactly 1 handshake. Got: 2'; passed root diagnostic against aioquic). No post-feature full matrix yet; issue #116 F7."
     },
     {
       "id": "runner.rebind-port",
@@ -2094,7 +2105,7 @@
       ],
       "status": "unverified",
       "issue": 116,
-      "notes": "Runner sends TESTCASE=transfer. Passed only in the superseded bringup run. Not measured on the 2026-10-28 image; the complete functional matrix is issue #116 F7."
+      "notes": "Runner sends TESTCASE=transfer. Passed only in the superseded 2026-10-28 bringup run; not measured on the 2026-10-28 image. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server failed (6/6 against quic-go, 4/6 against aioquic), and the client failed unprivileged due to the 0600 download-mode defect (passed root diagnostic 6/6 against quic-go and against aioquic). No post-feature full matrix yet; issue #116 F7."
     },
     {
       "id": "runner.resumption",
@@ -2111,7 +2122,7 @@
       ],
       "status": "supported",
       "issue": null,
-      "notes": "Passed both roles against aioquic. Measured 2026-10-28 with image sha256:823b3748...a59cdf (source f18f94f0, PR #114), see quic-interop/results/2026-10-28.json; current main is not re-measured."
+      "notes": "Passed both roles against aioquic. Measured 2026-10-28 with image sha256:823b3748...a59cdf (source f18f94f0, PR #114), see quic-interop/results/2026-10-28.json. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server passed against aioquic and quic-go while the client hit the 0600 download-mode defect unprivileged (passed root diagnostic against both peers); post-feature matrix remains open under F7."
     },
     {
       "id": "runner.retry",
@@ -2128,7 +2139,7 @@
       ],
       "status": "supported",
       "issue": null,
-      "notes": "Passed both roles against aioquic. Measured 2026-10-28 with image sha256:823b3748...a59cdf (source f18f94f0, PR #114), see quic-interop/results/2026-10-28.json; current main is not re-measured."
+      "notes": "Passed both roles against aioquic. Measured 2026-10-28 with image sha256:823b3748...a59cdf (source f18f94f0, PR #114), see quic-interop/results/2026-10-28.json. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server passed against aioquic and quic-go while the client hit the 0600 download-mode defect unprivileged (passed root diagnostic against both peers); post-feature matrix remains open under F7."
     },
     {
       "id": "runner.transfer",
@@ -2145,7 +2156,7 @@
       ],
       "status": "supported",
       "issue": null,
-      "notes": "Passed both roles against aioquic and quic-go. Measured 2026-10-28 with image sha256:823b3748...a59cdf (source f18f94f0, PR #114), see quic-interop/results/2026-10-28.json; current main is not re-measured."
+      "notes": "Passed both roles against aioquic and quic-go. Measured 2026-10-28 with image sha256:823b3748...a59cdf (source f18f94f0, PR #114), see quic-interop/results/2026-10-28.json. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server passed against aioquic and quic-go while the client hit the 0600 download-mode defect unprivileged (passed root diagnostic against both peers); post-feature matrix remains open under F7."
     },
     {
       "id": "runner.transfercorruption",
@@ -2162,7 +2173,7 @@
       ],
       "status": "unverified",
       "issue": 116,
-      "notes": "Runner sends TESTCASE=transfer. Not measured on the 2026-10-28 image; the complete functional matrix is issue #116 F7."
+      "notes": "Runner sends TESTCASE=transfer. Not measured on the 2026-10-28 image. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server passed against aioquic and quic-go; the client failed unprivileged due to the 0600 download-mode defect (later fixed in EndpointFiles) and passed root diagnostic against both peers. No post-feature full matrix yet; issue #116 F7."
     },
     {
       "id": "runner.transferloss",
@@ -2179,7 +2190,7 @@
       ],
       "status": "unverified",
       "issue": 116,
-      "notes": "Runner sends TESTCASE=transfer. Not measured on the 2026-10-28 image; the complete functional matrix is issue #116 F7."
+      "notes": "Runner sends TESTCASE=transfer. Not measured on the 2026-10-28 image. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server passed against aioquic and quic-go; the client failed unprivileged due to the 0600 download-mode defect (later fixed in EndpointFiles) and passed root diagnostic against both peers. No post-feature full matrix yet; issue #116 F7."
     },
     {
       "id": "runner.v2",
@@ -2198,7 +2209,7 @@
         "quic-interop/test_endpoint_contract.py#test_v2_reaches_the_endpoint_in_both_roles"
       ],
       "status": "supported",
-      "issue": 116,
+      "issue": null,
       "notes": "Both roles run v2: the client starts in version 1 and offers version 2, and the server negotiates with version 2 preferred (vn.client.compatible-follow, vn.server.selection). The adapter test reads the versions on the wire. In 2026-12-11-v2.json the upstream runner passed v2 3 times in each role against ngtcp2, picoquic and aioquic (quic-go exits 127); each pcap shows a v1 first client Initial with version_information, v2 server Initials and only v2 Handshake packets. A forced v2 handshake is not evidence. Issue #116 F2."
     },
     {
@@ -2217,7 +2228,7 @@
       ],
       "status": "supported",
       "issue": null,
-      "notes": "Passed both roles against aioquic. Measured 2026-10-28 with image sha256:823b3748...a59cdf (source f18f94f0, PR #114), see quic-interop/results/2026-10-28.json; current main is not re-measured."
+      "notes": "Passed both roles against aioquic. Measured 2026-10-28 with image sha256:823b3748...a59cdf (source f18f94f0, PR #114), see quic-interop/results/2026-10-28.json. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server passed against aioquic and quic-go while the client hit the 0600 download-mode defect unprivileged (passed root diagnostic against both peers); post-feature matrix remains open under F7."
     },
     {
       "id": "streams.priority.facade",
@@ -2231,6 +2242,7 @@
         "quic/src/main/java/io/github/mahmoudimus/quic/QuicStream.java#priority"
       ],
       "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamPriorityTest.java#resetStreamIsRejectedThroughConnection",
         "quic/src/test/java/io/github/mahmoudimus/quic/StreamPriorityLoopbackTest.java#raisedStreamCompletesFirstUnderConcurrentWriters",
         "quic/src/test/java/io/github/mahmoudimus/quic/StreamPriorityLoopbackTest.java#setterRacingLocalCloseFailsWithoutHanging",
         "quic/src/test/java/io/github/mahmoudimus/quic/StreamPriorityLoopbackTest.java#setterRacingPeerCloseFailsWithoutHanging",
@@ -2258,6 +2270,8 @@
         "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamsStateTest.java#reprioritizedToEqualPrioritiesRoundRobinInTheOrderMoved",
         "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamsStateTest.java#settingTheSamePriorityKeepsTheStreamsPlace",
         "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamsStateTest.java#reprioritizingThePartlyWrittenStreamEndsItsTurnWithoutFairness",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamPriorityTest.java#raisedAfterEnqueueArrivesFirst",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamPriorityTest.java#loweredAfterEnqueueArrivesLast",
         "quic/src/test/java/io/github/mahmoudimus/quic/StreamPriorityLoopbackTest.java#raisedStreamCompletesFirstUnderConcurrentWriters",
         "quic/src/test/java/io/github/mahmoudimus/quic/StreamPriorityLoopbackTest.java#equalPrioritiesShareTheLink"
       ],
@@ -2292,7 +2306,9 @@
       "tests": [
         "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamsStateTest.java#streamPriority",
         "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamsStateTest.java#sameStreamPriority",
-        "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamsStateTest.java#unfairPriorityBump"
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamsStateTest.java#unfairPriorityBump",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamPriorityTest.java#equalPrioritiesTakeTurnsWithFairness",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamPriorityTest.java#equalPrioritiesFinishInOrderWithoutFairness"
       ],
       "status": "supported",
       "issue": null,
@@ -2426,11 +2442,12 @@
         "quic/src/test/java/io/github/mahmoudimus/quic/connection/ServerVersionNegotiationTest.java#helloRetryRequestKeepsTheClientsVersion",
         "quic/src/test/java/io/github/mahmoudimus/quic/connection/ServerVersionNegotiationTest.java#zeroRttInTheOriginalVersionIsAcceptedAcrossTheSwitch",
         "quic/src/test/java/io/github/mahmoudimus/quic/VersionNegotiationLoopbackTest.java#serverMovesAVersion1ClientThatOffersVersion2ToVersion2",
-        "quic/src/test/java/io/github/mahmoudimus/quic/AioquicInteropTest.java#javaServerMovesAnAioquicClientToVersion2"
+        "quic/src/test/java/io/github/mahmoudimus/quic/AioquicInteropTest.java#javaServerMovesAnAioquicClientToVersion2",
+        "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#v2CaseMovesFromVersionOneToVersionTwoOnTheWire"
       ],
       "status": "supported",
       "issue": null,
-      "notes": "Opt-in: with ServerConfig.Builder.compatibleVersionNegotiation on (off by default, which keeps the client's Initial version), the server picks, once TLS has read the ClientHello and before its first CRYPTO frame, the first of EndpointConfig.supportedVersions that is the client's version or a Fully Deployed compatible version the client offered (v1 and v2), moves its Initial keys to it, keeps accepting the client's original-version Initials until Initial keys are discarded, and keeps 0-RTT in the original version. Retry and a HelloRetryRequest stay in the client's version. Issue #116 F2."
+      "notes": "Opt-in: with ServerConfig.Builder.compatibleVersionNegotiation on (off by default, which keeps the client's Initial version), the server picks, once TLS has read the ClientHello and before its first CRYPTO frame, the first of EndpointConfig.supportedVersions that is the client's version or a Fully Deployed compatible version the client offered (v1 and v2), moves its Initial keys to it, keeps accepting the client's original-version Initials until Initial keys are discarded, and keeps 0-RTT in the original version. Retry and a HelloRetryRequest stay in the client's version. The interop adapter's v2 server moved ngtcp2, picoquic and aioquic clients to v2 in 2026-12-11-v2.json (runner.v2). Issue #116 F2."
     },
     {
       "id": "vn.server.version-information",

@@ -134,8 +134,9 @@ the connection. The model preserves that distinction.
 `formal/tla/VersionSelection.tla` is a bounded model of the QUIC version-negotiation
 design (RFC 9368 and RFC 9369): an on-path attacker forges Version Negotiation packets,
 Retry packets and long-header versions against TLS-authenticated Version Information.
-It models the design planned for issue #116, not the Java: most of the server-side rules are not
-implemented yet. The safe configuration must pass. Configurations that drop the client's
+It models the design written for issue #116 before F1 and F2 implemented client and server
+compatible version negotiation, not the Java implementation (its actions are not mapped to
+the F1/F2 Java). The safe configuration must pass. Configurations that drop the client's
 Chosen Version check or its Available Versions validation must produce named counterexamples.
 Mutation cases delete one client or server rule at a time from a copy of the model (the
 Version Negotiation and Retry guards, the compatible-switch check, the server's Chosen Version
@@ -503,12 +504,21 @@ Changing the generated input boundary changes bytes that the current keccak-006
 epoch seals at their 0.10.0 release values. Until the next release epoch absorbs
 them, the changed paths are a
 [declared pre-release delta](https://github.com/mahmoudimus/MicroProxy/tree/main/formal/source/epochs/keccak-006-predelta),
-as are the NativeShake, NativeCodec and NativeMlKem trace changes below and the QUIC TLS default group order
-(`TlsConfig`, which puts secp256r1 last; its new bytes are established by the test suite).
+covering: the HKDF array entry points; the ghost source-trace changes to `NativeShake`,
+`NativeCodec`, `NativeSampling`, `NativeJdkHash` and `NativeMlKem` below (whose delivered
+`verifiedcrypto` Java is byte-identical); the QUIC TLS default group order (`TlsConfig`,
+putting secp256r1 last); server preferred-address path validation (#203, RFC 9000 section
+9.6.2); and the issue #116 QUIC protocol changes under `quic/src/**` (client and server
+compatible version negotiation and per-version tickets and tokens [F1/F2], blocking stream
+send priorities and immediate requeue [F4], and `RESET_STREAM_AT` codecs, negotiation and
+reliable-prefix delivery [F5/F6], with no change to the verified cryptographic primitives).
 The `keccak-current-epoch` job restores exactly those paths to their pinned 0.10.0
 bytes in a detached worktree and runs the unchanged keccak-006 gate on it, so any
-undeclared change still fails. The new bytes are proved separately by the HKDF
-source-trace job and the test suite. No released artifact contains them yet, so
+undeclared change still fails. The new bytes are established separately by the
+`formal-security.yml` source-trace and current-checkout jobs (`dafny-hkdf-source-traces`,
+`dafny-shake-source-traces`, `dafny-native-codec-source-traces`,
+`dafny-sampling-source-traces`, `dafny-native-kem-current`, `dafny-mlkem-source-traces`)
+and the `ci.yml` JDK 21 and 25 test suites. No released artifact contains them yet, so
 there is no whole-artifact qualification of the change until that release epoch.
 Published artifacts remain immutable.
 

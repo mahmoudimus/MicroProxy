@@ -116,15 +116,16 @@ Supported in the library: a server follows its client and validates the new path
 probes or rebinds, `disable_active_migration` works both ways, and the preferred address works on
 client and server (`migration.preferred-address.client`, `migration.preferred-address.server`); a
 server validates the path from its preferred address before it sends from there (RFC 9000 section
-9.6.2). These are tested on the in-memory pair, on loopback, and against aioquic where it takes
+9.6.2). Client preferred-address fallback (`migration.preferred-address.fallback`, `supported`)
+is covered by `InteropEndpointTest` over IPv4 loopback for an unreachable preferred address, a
+`PATH_RESPONSE` arriving after the probe deadline, and late validation arriving before the
+deadline, alongside `MigrationTest`'s general probe timeout (`Connection.probePreferredAddress`
+dispatches IPv6 through the same probe and timeout path, without a separate IPv6 fallback test).
+These are tested on the in-memory pair, on loopback, and against aioquic where it takes
 part. The runner's server `connectionmigration` case exercises the server's preferred address
 (`migration.preferred-address.runner`, `supported`): it passed against the ngtcp2 and picoquic
 clients in the
 [2026-12-11 connectionmigration run](https://github.com/mahmoudimus/MicroProxy/blob/main/quic-interop/results/2026-12-11-connectionmigration.json).
-
-| Gap | Role | Level | Status | Detail |
-|---|---|---|---|---|
-| `migration.preferred-address.fallback` | client | MUST | `unverified` | No test of an unreachable or late-validating preferred address |
 
 ## DATAGRAM (RFC 9221)
 
@@ -178,11 +179,26 @@ whose first packet from its preferred address carries no PATH_CHALLENGE.
 it passed against ngtcp2, picoquic and aioquic, and each pcap shows the client starting in v1 and
 the server moving the connection to v2.
 
-`unsupported`: `ecn`. `unverified`, because the 2026-10-28
-image never ran them: multiplexing, longrtt, amplificationlimit, blackhole,
-handshakeloss, transferloss, handshakecorruption, transfercorruption, rebind-port and rebind-addr.
-The complete functional matrix is #116's F7. These are local runs of the upstream runner, not
-results from the public interop service. The
+The
+[2026-12-11 pre-feature baseline](https://github.com/mahmoudimus/MicroProxy/blob/main/quic-interop/results/2026-12-11-baseline.json)
+(source `92c49ef2`, before F1 to F6 and before `EndpointFiles` wrote client downloads `rw-r--r--`)
+ran all 22 functional cases in both roles against aioquic and quic-go (88 pairs: 33 passed, 42
+failed, 11 unsupported, 2 invalid from concurrent-runner interference whose locked reruns passed
+5/5). In that baseline, every unprivileged client download failed with `EACCES` (mode `0600` files
+owned by container root; diagnostic root-runner runs separated that defect from protocol behavior),
+the server failed `rebind-port` (6/6 quic-go, 4/6 aioquic) and `rebind-addr` (5/6 quic-go, 3/6
+aioquic), and the client failed `amplificationlimit` against quic-go (5/6 unprivileged, 4/6 root
+diagnostic) and intermittently failed `rebind-addr` against quic-go (1/6 root diagnostic).
+
+Because that baseline predates F1 to F6 and records those failures, it does not close F7.
+`unsupported`: `ecn`. `unverified` (owned by #116 F7, awaiting a clean post-feature full matrix):
+multiplexing, longrtt, amplificationlimit, blackhole, handshakeloss, transferloss,
+handshakecorruption, transfercorruption, rebind-port and rebind-addr. F7 closes only once a
+post-feature full functional matrix passes and all 14 remaining `MUST` and `promised-optional`
+ledger gaps (four `MUST` rows: `rfc9000.handshake.crypto-buffering`, `rfc9001.key-update-error`,
+`rfc9001.keys.aead-limits` and `vn.v2.version-information`; plus the 10 `unverified` `runner.*`
+rows) are resolved under `scripts/security/check_quic_release.py --require-resolved`. These are local
+runs of the upstream runner, not results from the public interop service. The
 [endpoint guide](https://github.com/mahmoudimus/MicroProxy/blob/main/quic-interop/README.md)
 describes the adapter.
 
@@ -190,19 +206,38 @@ describes the adapter.
 
 - [PR #114](https://github.com/mahmoudimus/MicroProxy/pull/114), the QUIC interop endpoint and
   baseline implementation, merged on 2026-10-30 as `67777e80`.
-- The 2026-10-28 runner results used source `f18f94f0`, a commit of PR #114, and the image
+- The
+  [2026-10-28 local run](https://github.com/mahmoudimus/MicroProxy/blob/main/quic-interop/results/2026-10-28.json)
+  used source `f18f94f0`, a commit of PR #114, and the published image
   `mahmoudimus/microproxy-quic-interop:f18f94f04ead`. Its digest is
-  `sha256:823b3748071eb3f653357e9b476a3ec254fb7f3d95bb0cabd1951432efa59cdf`, which was also
-  `:latest` on 2026-12-11. Current main has not been run against the runner since.
+  `sha256:823b3748071eb3f653357e9b476a3ec254fb7f3d95bb0cabd1951432efa59cdf`, which remained
+  `:latest` on 2026-12-11.
+- The
+  [2026-12-11 pre-feature baseline](https://github.com/mahmoudimus/MicroProxy/blob/main/quic-interop/results/2026-12-11-baseline.json)
+  ran all 22 functional cases against aioquic and quic-go on an unpublished local build of source
+  `92c49ef2` (`sha256:400b272cd1a599666e3b7080d373aab18788673c795bfbe93c3d823a2bb6c2cc`), before
+  F1 to F6.
+- The
+  [2026-12-11 connectionmigration run](https://github.com/mahmoudimus/MicroProxy/blob/main/quic-interop/results/2026-12-11-connectionmigration.json)
+  ran `connectionmigration` in both roles on an unpublished local build of source `b73a432f`
+  (`sha256:16b1c22b23d6ffb2e9efb1e6a9afa77dd79120ddc6707cd4466996c5e80c5ddd`).
+- The
+  [2026-12-11 v2 run](https://github.com/mahmoudimus/MicroProxy/blob/main/quic-interop/results/2026-12-11-v2.json)
+  ran `v2` in both roles on an unpublished local build of source `90563f0b`
+  (`sha256:205c9f92ddacffe37a2aaaee64a4073e6cb5cb0b06e4b7998afa87c81ddab0a8`), binding every attempt
+  to its container image IDs.
+- No post-feature release image or full post-feature functional matrix has been run or published
+  yet; F7 tracks both.
 
 ## Checking the ledger
 
 ```console
 $ python3 scripts/security/check_quic_coverage.py
 $ python3 -m unittest discover -s scripts/security -p 'test_quic_coverage.py' -v
+$ python3 -m unittest discover -s scripts/security -p 'test_quic_release.py' -v
 ```
 
-CI's `quic-coverage` job runs both. The row schema and reference rules are in the
+CI's `quic-coverage` job runs all three. The row schema, reference rules and release gate are in the
 [endpoint guide](https://github.com/mahmoudimus/MicroProxy/blob/main/quic-interop/README.md#coverage-ledger).
 The [QUIC implementation plan](../project/2026-10-28-quic-feature-completion.md) lists the work
-(F1 to F7) that will move these rows.
+(F1 to F7) that moves these rows.

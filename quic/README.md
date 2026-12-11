@@ -73,10 +73,22 @@ header type bits, the Initial salt, the HKDF labels (`quic ` and `quicv2 `) and 
 key. Long headers of any other version raise `UnsupportedVersionException`, whose connection IDs
 may be up to 255 bytes (RFC 8999) so that a server can answer with Version Negotiation.
 
-RFC 9368 support is partial: clients can follow an offered compatible v1/v2 switch
-and validate the server's chosen version. Full client/server conformance and the
-runner's negotiation case remain unverified. Direct v2 alone does not establish
-the extension. Reliable stream resets with partial delivery
+Compatible version negotiation (RFC 9368) between v1 and v2 works in both roles. A client offering
+versions through `ClientConfig.Builder.compatibleVersions` (or a transport parameter profile that
+offers versions) follows a compatible switch once and checks the server's authenticated
+`version_information` (`VERSION_NEGOTIATION_ERROR`); with
+`ClientConfig.Builder.versionNegotiationRestart(true)` (off by default), an incompatible Version
+Negotiation packet triggers one new attempt in a common version. A server with
+`ServerConfig.Builder.compatibleVersionNegotiation(true)` (off by default) and
+`fullyDeployedVersions` selects a compatible offered version in `EndpointConfig.supportedVersions`
+order and checks the client's `version_information`. Session tickets and Retry and NEW_TOKEN tokens
+are bound to the QUIC version they were issued in, in both roles and with negotiation on or off
+(RFC 9369 section 5). The QUIC Interop Runner's `v2` case passed in both roles against ngtcp2,
+picoquic and aioquic with pcap evidence
+([`2026-12-11-v2.json`](../quic-interop/results/2026-12-11-v2.json)); direct v2 alone does not
+establish compatible negotiation. RFC 9369 section 4 remains partial (`vn.v2.version-information`):
+a default v1 client that offers no versions and a server with compatible negotiation off send no
+`version_information`. Reliable stream resets with partial delivery
 (draft-ietf-quic-reliable-stream-reset-11) are implemented but off by default: the `RESET_STREAM_AT`
 frame (0x24) and the empty `reset_stream_at` transport parameter (0x1d) are encoded, decoded and
 validated; `TransportConfig.Builder.resetStreamAt(true)` advertises the parameter, and
@@ -120,9 +132,11 @@ requirement of the baseline with its role, status, tests and the issue that owns
   and a client whose accepted 0-RTT lost it closes with `PROTOCOL_VIOLATION`
   (`validateResumptionFrom`).
 - A connection accepts RESET_STREAM_AT only if the transport parameters it sent carried
-  `reset_stream_at`. With the public configuration that is a client using the Firefox 159 profile,
-  whose fixed parameters include it; any other connection, or a Chrome-profile client, does not
-  advertise it. To a connection that did not, 0x24 is an unknown frame type: the decoder rejects
+  `reset_stream_at`. That is off by default: advertise it with
+  `TransportConfig.Builder.resetStreamAt(true)`, or through the Firefox 159 client profile, whose
+  fixed parameters always include it; any other connection, or a Chrome-profile client (whose fixed
+  parameters omit 0x1d regardless of the switch), does not advertise it. To a connection that did
+  not, 0x24 is an unknown frame type: the decoder rejects
   the whole packet with `FRAME_ENCODING_ERROR` (RFC 9000 section 12.4) in every packet type,
   before any of its frames apply, as before the frame type existed. The draft names no other
   error.
@@ -532,7 +546,7 @@ try (QuicClient client = QuicClient.create(clientConfig);
 | `...connection.Connection` | sans-I/O: `handleDatagram(now, [local,] remote, ecn, bytes)`, `pollTransmit(now, maxDatagrams)` (`Transmit`s: datagram, destination, source), `handleTimeout(now)`, `pollTimeout()`, `pollEvent()`, `pollEndpointEvent()`; `probePath(now, local)`, `rebind(now, local)`, `path()`; stream, datagram and close calls |
 | `...connection.Endpoint` | sans-I/O: `handle(now, remote, ecn, bytes)` returns `Deliver`, `NewConnection` or `Response`; `knows(remote, bytes)`; `connect(...)`; `handleEvent(connection, event)` |
 | `...connection.ConnectionEvent` | `HandshakeDataReady` (ALPN and SNI known), `Connected`, `HandshakeConfirmed`, `Stream(StreamEvent)`, `DatagramReceived`, `PathUpdated(remote, local)`, `PathProbeFailed(remote, local)`, `ConnectionLost(ConnectionError)` |
-| `...connection.TransportConfig`, `ServerConfig`, `ClientConfig`, `EndpointConfig` | Immutable builders: idle timeout, windows, stream limits, congestion controller, MTU discovery, DATAGRAM buffers, keep-alive, key log, qlog; certificates (per SNI), ALPN, Retry, NEW_TOKEN tokens and their lifetime, connection cap, `migration`, `preferredAddress`; trust, server name, version, session cache, `activeMigration`, `preferredAddress`; CID length and lifetime, reset key, versions |
+| `...connection.TransportConfig`, `ServerConfig`, `ClientConfig`, `EndpointConfig` | Immutable builders: idle timeout, windows, stream limits, congestion controller, MTU discovery, DATAGRAM buffers, keep-alive, key log, qlog, `resetStreamAt`; certificates (per SNI), ALPN, Retry, NEW_TOKEN tokens and their lifetime, connection cap, `migration`, `preferredAddress`, `compatibleVersionNegotiation`, `fullyDeployedVersions`; trust, server name, version, session cache, `activeMigration`, `preferredAddress`, `compatibleVersions`, `versionNegotiationRestart`; CID length and lifetime, reset key, versions |
 
 With a `Ticketer` and `earlyData(true)` in its TLS configuration, a server's `accept()` hands out
 a connection that accepted 0-RTT data as soon as its handshake data is ready, before the handshake
@@ -597,7 +611,8 @@ Path MTU discovery stays off on such a server.
   with the client early traffic keys and processes them during the handshake (the endpoint routes
   them by the Initials' connection ID), refuses 0-RTT when a limit is now below the ticket's,
   records which streams carried early data (`receivedEarlyData`), and drops the keys three PTOs
-  after the first 1-RTT packet.
+  after the first 1-RTT packet. Session tickets and Retry and NEW_TOKEN tokens are bound to the
+  QUIC version they were issued in (RFC 9369 section 5) on both sides.
 - **Packets.** Coalesced packets are split, protection removed, packet numbers decoded against the
   largest received, duplicates dropped, frames checked against the packet type (RFC 9000 Table 3).
   ACKs go into `Recovery` (RTT, loss detection, congestion, MTU probes); lost STREAM, CRYPTO and
@@ -624,7 +639,8 @@ Path MTU discovery stays off on such a server.
   Handshake packets), repeats it in answer to packets while closing, and drains for three PTOs; a
   peer's close starts draining. The idle timeout and a stateless reset (the peer's token at the end
   of a datagram) end the connection at once. Version Negotiation without our version ends a client
-  connection.
+  connection by default, or makes one restarted attempt in a common version when
+  `ClientConfig.Builder.versionNegotiationRestart` is on.
 - **Datagrams** (RFC 9221) are bounded in both directions; the oldest are dropped first.
 - **Errors** from the peer become CONNECTION_CLOSE with the RFC 9000 code and the frame type;
   `ConnectionError` says why a connection ended (`TRANSPORT_ERROR`, `CONNECTION_CLOSED`,
@@ -807,6 +823,18 @@ connection: Version Negotiation, Retry, stateless resets and refusals.
   100 to 125 MB/s (both directions together) and a single upload 160 to 225 MB/s; with the default 1452-byte
   MTU a warmed-up single stream uploads 150 to 185 MB/s. A 16 MB echo runs with BBR on both sides.
 - `BbrTest` and `BbrConnectionTest` simulate BBR on bottleneck links (see [BBR](#bbr)).
+- `CompatibleVersionNegotiationTest`, `VersionNegotiationRestartLoopbackTest`,
+  `ServerVersionNegotiationTest` and `VersionNegotiationLoopbackTest` cover RFC 9368/9369 client
+  and server compatible version negotiation, authenticated `version_information` downgrade checks,
+  opt-in bounded Version Negotiation restart, Retry/HRR/0-RTT interactions and per-version tickets
+  and tokens (with matching client and server cases in `AioquicInteropTest`).
+- `StreamPriorityTest` and `StreamPriorityLoopbackTest` test send-priority ordering, immediate
+  requeue on reprioritization, equal-priority fairness, receive-only and reset stream rejection and
+  close races over loopback UDP.
+- `ResetStreamAtFrameTest`, `ResetStreamAtParameterTest`, `ResetStreamAtNegotiationTest`,
+  `PartialResetTest` and `PartialResetLoopbackTest` cover `RESET_STREAM_AT` framing, `0x1d`
+  parameter negotiation, 0-RTT memory, reliable-prefix retransmission and delivery under loss,
+  reordering and duplication, FIN and STOP_SENDING interactions, and `QuicStream.resetAt`.
 - `ConnectionFuzzTest` feeds a connection random and mutated datagrams (nothing may throw or close
   it) and authenticated 1-RTT packets of random frames (they may close it with a protocol error,
   never `INTERNAL_ERROR`).

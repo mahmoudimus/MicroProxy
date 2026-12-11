@@ -923,6 +923,69 @@ class CommittedRowsFollowTheCodeTest(unittest.TestCase):
             readme = (ROOT / 'quic-interop' / 'README.md').read_text(encoding='utf-8')
             self.assertNotIn('without automatic retry', readme)
 
+    def test_supported_rows_clear_their_gap_issue(self):
+        for row_id, row in self.rows.items():
+            if row['status'] == 'supported':
+                with self.subTest(row=row_id):
+                    self.assertIsNone(row['issue'], '%s is supported but still names issue #%s' % (row_id, row['issue']))
+
+    def test_preferred_address_fallback_follows_adapter_tests(self):
+        adapter_test = 'quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java'
+        methods = (
+            'unreachablePreferredAddressLeavesTheClientOnTheOriginalPath',
+            'validationAfterTheProbeDeadlineIsIgnored',
+            'lateValidationBeforeTheDeadlineStillMoves',
+        )
+        for method in methods:
+            self.assertTrue(declares(adapter_test, method), method)
+        fallback = self.rows['migration.preferred-address.fallback']
+        self.assertEqual('supported', fallback['status'], fallback['notes'])
+        self.assertIsNone(fallback['issue'])
+        for method in methods:
+            self.assertIn('%s#%s' % (adapter_test, method), fallback['tests'])
+        self.assertNotIn('no test covers an unreachable or late-validating preferred address', fallback['notes'])
+        matrix = FEATURE_MATRIX.read_text(encoding='utf-8')
+        self.assertNotIn('| `migration.preferred-address.fallback` |', matrix)
+
+    def test_closeout_docs_and_ledger_match_merged_features(self):
+        for row_id, row in self.rows.items():
+            if row_id.startswith('reset-stream-at.'):
+                with self.subTest(row=row_id):
+                    self.assertEqual('supported', row['status'], row['notes'])
+                    self.assertIsNone(row['issue'])
+                    self.assertTrue(row['tests'])
+        for row_id in ('ecn.socket-marking', 'ecn.socket-reading', 'runner.ecn'):
+            with self.subTest(row=row_id):
+                self.assertEqual('unsupported', self.rows[row_id]['status'])
+                self.assertEqual(116, self.rows[row_id]['issue'])
+        unverified_runner = (
+            'runner.amplificationlimit', 'runner.blackhole', 'runner.handshakecorruption', 'runner.handshakeloss',
+            'runner.longrtt', 'runner.multiplexing', 'runner.rebind-addr', 'runner.rebind-port',
+            'runner.transfercorruption', 'runner.transferloss',
+        )
+        for row_id in unverified_runner:
+            with self.subTest(row=row_id):
+                row = self.rows[row_id]
+                self.assertEqual('unverified', row['status'])
+                self.assertEqual(116, row['issue'])
+                self.assertIn('2026-12-11-baseline.json', row['notes'])
+        matrix = FEATURE_MATRIX.read_text(encoding='utf-8')
+        for manifest in ('2026-10-28.json', '2026-12-11-baseline.json', '2026-12-11-connectionmigration.json',
+                         '2026-12-11-v2.json'):
+            self.assertIn(manifest, matrix)
+        self.assertNotIn('Current main has not been run against the runner since', matrix)
+        quic_readme = (ROOT / 'quic' / 'README.md').read_text(encoding='utf-8')
+        self.assertNotIn('RFC 9368 support is partial', quic_readme)
+        self.assertNotIn("runner's negotiation case remain unverified", quic_readme)
+        self.assertNotIn('With the public configuration that is a client using the Firefox 159 profile', quic_readme)
+        interop_readme = (ROOT / 'quic-interop' / 'README.md').read_text(encoding='utf-8')
+        self.assertNotIn('Complete client/server conformance remains unverified', interop_readme)
+        formal_security = (ROOT / 'docs' / 'formal-security.md').read_text(encoding='utf-8')
+        self.assertNotIn('most of the server-side rules are not implemented yet', formal_security)
+        predelta = re.search(r'\[declared pre-release delta\].*?(?:\n\n|\Z)', formal_security, re.S)
+        self.assertIsNotNone(predelta)
+        self.assertIn('#116', predelta.group(0))
+
 
 if __name__ == '__main__':
     unittest.main()
