@@ -25,7 +25,18 @@ import io.github.mahmoudimus.quic.packet.PacketType;
 import io.github.mahmoudimus.quic.packet.ProtectedPacket;
 import io.github.mahmoudimus.quic.packet.UnsupportedVersionException;
 import io.github.mahmoudimus.quic.params.VersionInformation;
+import io.github.mahmoudimus.quic.tls.ClientSessionMemoryCache;
+import io.github.mahmoudimus.quic.tls.NamedGroup;
+import io.github.mahmoudimus.quic.tls.TestCerts;
+import io.github.mahmoudimus.quic.tls.Ticketer;
+import io.github.mahmoudimus.quic.tls.TlsConfig;
+import io.github.mahmoudimus.quic.token.TokenMemoryCache;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.InstantSource;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -50,7 +61,11 @@ class CompatibleVersionNegotiationTest {
     private static final class FirstFlight {
         ConnectionId initialDcid;
         ConnectionId clientCid;
+        byte[] token;
     }
+
+    /** A wall clock for tickets that stands still. */
+    private static final InstantSource CLOCK = InstantSource.fixed(Instant.parse("2026-01-01T00:00:00Z"));
 
     // ---------------------------------------------------------------------------------------
     // Compatible version negotiation
@@ -132,6 +147,89 @@ class CompatibleVersionNegotiationTest {
         assertNull(pair.serverConnection().peerParams().versionInformation());
         assertNull(client.authenticatedVersion());
         assertEquals(QuicVersion.V1, client.version());
+    }
+
+    @Test
+    void version2ClientWithoutCompatibleVersionsSendsVersionInformation() {
+        // RFC 9369 section 4: an endpoint that supports version 2 sends version_information
+        Pair pair = new Pair();
+        Connection client = pair.connect(ClientConfig.builder(Pair.clientTls()).version(QuicVersion.V2).build());
+        assertTrue(client.isHandshakeConfirmed());
+        assertEquals(new VersionInformation(QuicVersion.V2.wireValue(), List.of(QuicVersion.V2.wireValue())),
+                pair.serverConnection().peerParams().versionInformation());
+        assertEquals(QuicVersion.V2, client.version());
+    }
+
+    @Test
+    void version2ClientValidatesTheServersChosenVersion() {
+        // RFC 9369 section 4 (and RFC 9368 section 4): the server's Chosen Version is validated
+        // too when the client offered no other version
+        Pair pair = new Pair();
+        pair.server.endpoint.serverVersionInformation = v -> new VersionInformation(QuicVersion.V1.wireValue(),
+                List.of(QuicVersion.V1.wireValue(), QuicVersion.V2.wireValue()));
+        Connection client = pair.connect(ClientConfig.builder(Pair.clientTls()).version(QuicVersion.V2).build());
+
+        assertEquals(QuicVersion.V2, client.version());
+        assertNull(client.authenticatedVersion());
+        assertClosedByClient(client, pair.serverConnection(), VERSION_NEGOTIATION_ERROR);
+    }
+
+    @Test
+    void zeroRttAfterASwitchStaysInTheOriginalVersion() throws Exception {
+        // RFC 9369 section 4.1: the client MUST NOT send 0-RTT packets in the negotiated version;
+        // its 0-RTT keys are the original version's
+        SessionCache cache = new SessionCache(new ClientSessionMemoryCache(), new TokenMemoryCache());
+        Pair pair = ticketingPair();
+        connectAndClose(pair, caching(cache, QuicVersion.V1));
+        List<ByteBuffer> sent = new ArrayList<>();
+        pair.dropFromClient = d -> {
+            sent.add(ByteBuffer.allocate(d.remaining()).put(d.duplicate()).flip());
+            return true; // the server's Handshake packets are slow: only the switch arrives
+        };
+        FirstFlight first = recordFirstFlight(pair);
+        Connection client = pair.beginConnect(caching(cache, QuicVersion.V1, QuicVersion.V2));
+        assertTrue(client.isZeroRtt(), "0-RTT keys from the version 1 ticket");
+        pair.driveClient();
+        deliverToClient(pair, initialToClient(QuicVersion.V2, first, false));
+        assertEquals(QuicVersion.V2, client.version());
+        assertTrue(client.isZeroRtt(), "still no 1-RTT keys");
+
+        sent.clear();
+        StreamId s = client.openStream(Dir.BI);
+        assertNotNull(s);
+        client.write(s, ByteBuffer.wrap("GET /".getBytes(StandardCharsets.US_ASCII)));
+        pair.driveClient();
+
+        List<QuicVersion> versions = zeroRttVersions(sent);
+        assertFalse(versions.isEmpty(), "the request went out as 0-RTT data");
+        assertEquals(List.of(QuicVersion.V1), versions.stream().distinct().toList());
+    }
+
+    @Test
+    void ticketsAndTokensOfAVersion2ConnectionDoNotStartAVersion1One() {
+        // RFC 9369 section 5: tickets and tokens belong to the negotiated version
+        SessionCache cache = new SessionCache(new ClientSessionMemoryCache(), new TokenMemoryCache());
+        Pair pair = switching(ticketingPair(), v -> new VersionInformation(v.wireValue(),
+                List.of(QuicVersion.V2.wireValue(), QuicVersion.V1.wireValue())));
+        Connection switched = connectAndClose(pair, caching(cache, QuicVersion.V1, QuicVersion.V2));
+        assertEquals(QuicVersion.V2, switched.version());
+        assertFalse(switched.isResumed());
+
+        pair.dropFromClient = d -> false; // no more switching
+        FirstFlight v1Flight = recordFirstFlight(pair);
+        Connection v1 = connectAndClose(pair, caching(cache, QuicVersion.V1));
+        assertEquals(QuicVersion.V1, v1.version());
+        assertFalse(v1.isResumed(), "no version 2 ticket for a version 1 connection");
+        assertEquals(0, v1Flight.token.length, "no version 2 token for a version 1 connection");
+
+        pair.dropFromClient = d -> false;
+        FirstFlight v2Flight = recordFirstFlight(pair);
+        Connection v2 = connectAndClose(pair, caching(cache, QuicVersion.V2));
+        assertEquals(QuicVersion.V2, v2.version());
+        assertTrue(v2.isResumed(), "the version 2 connection's ticket");
+        assertTrue(v2Flight.token.length > 0, "the version 2 connection's token");
+        assertEquals("localhost", Connection.cacheKey("localhost", QuicVersion.V1));
+        assertEquals("localhost v6b3343cf", Connection.cacheKey("localhost", QuicVersion.V2));
     }
 
     @Test
@@ -225,6 +323,38 @@ class CompatibleVersionNegotiationTest {
         pair.dropFromServer = d -> serverDatagrams[0]++ > 0;
         pair.driveUntil(() -> client.receivedPackets() > 0);
         assertTrue(client.isHandshaking());
+        deliverToClient(pair, initialToClient(QuicVersion.V2, first, false));
+        assertEquals(1, client.otherVersionPacketsDropped());
+        assertEquals(QuicVersion.V1, client.version());
+        pair.dropFromServer = d -> false;
+        pair.drive();
+
+        assertEquals(QuicVersion.V1, client.version());
+        assertTrue(client.isHandshakeConfirmed());
+        assertNull(client.closeReason());
+    }
+
+    @Test
+    void version2InitialAfterAHelloRetryRequestInVersion1IsDropped() {
+        // RFC 9369 section 4.1: a CRYPTO frame in the original version settles it, even when it
+        // gives no Handshake keys (a HelloRetryRequest)
+        Pair pair = new Pair(EndpointConfig.defaults(), ServerConfig.builder(TlsConfig.builder()
+                .certificate(TestCerts.CA.issue(TestCerts.KeyType.P256, "localhost"))
+                .alpnProtocols(Pair.ALPN)
+                .groups(NamedGroup.SECP256R1)
+                .build()).build(), EndpointConfig.defaults());
+        ClientConfig config = ClientConfig.builder(TlsConfig.builder()
+                .serverName("localhost")
+                .trustManager(TestCerts.CA.trustManager())
+                .alpnProtocols(Pair.ALPN)
+                .groups(NamedGroup.X25519, NamedGroup.SECP256R1)
+                .build()).compatibleVersions(QuicVersion.V2).build();
+        FirstFlight first = recordFirstFlight(pair);
+        Connection client = pair.beginConnect(config);
+        long[] serverDatagrams = {0};
+        pair.dropFromServer = d -> serverDatagrams[0]++ > 0; // the HelloRetryRequest only
+        pair.driveUntil(() -> client.receivedPackets() > 0);
+        assertNull(client.recovery().space(SpaceId.HANDSHAKE).keys(), "no Handshake keys after a HelloRetryRequest");
         deliverToClient(pair, initialToClient(QuicVersion.V2, first, false));
         assertEquals(1, client.otherVersionPacketsDropped());
         assertEquals(QuicVersion.V1, client.version());
@@ -331,6 +461,64 @@ class CompatibleVersionNegotiationTest {
     }
 
     @Test
+    void restartAcceptsAServerThatLeavesTheNegotiatedVersionOutOfItsAvailableVersions() {
+        // RFC 9368 sections 3 and 4: a server removing version 1 may list only versions the client
+        // does not know; with the Negotiated Version added the client still picks version 1
+        Pair pair = v1OnlyServer(v -> new VersionInformation(v.wireValue(), List.of(0xff00001d)));
+        Connection failed = pair.connect(restarting(QuicVersion.V2));
+        Connection retry = restart(pair, failed);
+        pair.drive();
+
+        assertEquals(QuicVersion.V1, retry.version());
+        assertEquals(QuicVersion.V1, retry.authenticatedVersion());
+        assertTrue(retry.isHandshakeConfirmed());
+        assertNull(retry.closeReason());
+    }
+
+    @Test
+    void restartClosesWhenTheServersAvailableVersionsAreEmpty() {
+        // RFC 9368 section 4: "if the server's Available Versions field is empty, the client MUST
+        // close the connection"
+        Pair pair = v1OnlyServer(v -> new VersionInformation(v.wireValue(), List.of()));
+        Connection failed = pair.connect(restarting(QuicVersion.V2));
+        Connection retry = restart(pair, failed);
+        pair.drive();
+
+        assertEquals(QuicVersion.V1, retry.version());
+        assertNull(retry.authenticatedVersion());
+        assertClosedByClient(retry, pair.serverConnection(), VERSION_NEGOTIATION_ERROR);
+    }
+
+    @Test
+    void restartedAttemptSendsVersionInformation() {
+        // RFC 9368 section 4: the server's Chosen Version must be one the client listed, so the
+        // attempt Version Negotiation caused lists its own (RFC 9369 section 4 for version 2)
+        Pair pair = onlyServer(QuicVersion.V2, v -> new VersionInformation(v.wireValue(),
+                List.of(QuicVersion.V2.wireValue())));
+        Connection failed = pair.connect(restarting(QuicVersion.V1));
+        Connection retry = restart(pair, failed);
+        pair.drive();
+
+        assertEquals(QuicVersion.V2, retry.version());
+        assertEquals(QuicVersion.V2, retry.authenticatedVersion());
+        assertTrue(retry.isHandshakeConfirmed());
+        assertEquals(new VersionInformation(QuicVersion.V2.wireValue(), List.of(QuicVersion.V2.wireValue())),
+                pair.serverConnection().peerParams().versionInformation());
+    }
+
+    @Test
+    void restartedVersion1AttemptSendsVersionInformation() {
+        Pair pair = v1OnlyServer(v -> new VersionInformation(v.wireValue(), List.of(QuicVersion.V1.wireValue())));
+        Connection failed = pair.connect(restarting(QuicVersion.V2));
+        Connection retry = restart(pair, failed);
+        pair.drive();
+
+        assertTrue(retry.isHandshakeConfirmed());
+        assertEquals(new VersionInformation(QuicVersion.V1.wireValue(), List.of(QuicVersion.V1.wireValue())),
+                pair.serverConnection().peerParams().versionInformation());
+    }
+
+    @Test
     void restartedAttemptIgnoresFurtherVersionNegotiation() {
         Pair pair = v1OnlyServer(null);
         Connection failed = pair.connect(restarting(QuicVersion.V2));
@@ -418,10 +606,69 @@ class CompatibleVersionNegotiationTest {
 
     /** A pair whose server supports version 1 only, sending {@code info}'s version_information. */
     private static Pair v1OnlyServer(Function<QuicVersion, VersionInformation> info) {
-        Pair pair = new Pair(EndpointConfig.builder().supportedVersions(QuicVersion.V1).build(),
+        return onlyServer(QuicVersion.V1, info);
+    }
+
+    /** A pair whose server supports {@code version} only, sending {@code info}'s version_information. */
+    private static Pair onlyServer(QuicVersion version, Function<QuicVersion, VersionInformation> info) {
+        Pair pair = new Pair(EndpointConfig.builder().supportedVersions(version).build(),
                 Pair.serverConfig(TransportConfig.defaults()), EndpointConfig.defaults());
         pair.server.endpoint.serverVersionInformation = info;
         return pair;
+    }
+
+    /** A pair whose server issues session tickets that allow 0-RTT, and NEW_TOKEN tokens. */
+    private static Pair ticketingPair() {
+        TlsConfig tls = TlsConfig.builder()
+                .certificate(TestCerts.CA.issue(TestCerts.KeyType.P256, "localhost"))
+                .alpnProtocols(Pair.ALPN)
+                .clock(CLOCK)
+                .sessionTickets(Ticketer.create(Duration.ofHours(1), CLOCK))
+                .earlyData(true)
+                .build();
+        return new Pair(EndpointConfig.defaults(), ServerConfig.builder(tls).build(), EndpointConfig.defaults());
+    }
+
+    /** A client in {@code version} that remembers tickets and tokens in {@code cache} and may send 0-RTT data. */
+    private static ClientConfig caching(SessionCache cache, QuicVersion version, QuicVersion... offered) {
+        TlsConfig tls = TlsConfig.builder()
+                .serverName("localhost")
+                .trustManager(TestCerts.CA.trustManager())
+                .alpnProtocols(Pair.ALPN)
+                .clock(CLOCK)
+                .earlyData(true)
+                .build();
+        return ClientConfig.builder(tls).version(version).compatibleVersions(offered).sessionCache(cache).build();
+    }
+
+    /** A full connection that leaves the server's tickets and tokens in the client's cache. */
+    private static Connection connectAndClose(Pair pair, ClientConfig config) {
+        Connection c = pair.connect(config);
+        assertTrue(c.isHandshakeConfirmed());
+        pair.drive(); // the tickets and tokens arrive after the handshake
+        c.close(pair.time, 0, "");
+        pair.drive();
+        return c;
+    }
+
+    /** The versions of the 0-RTT packets in {@code datagrams}, coalesced ones included. */
+    private static List<QuicVersion> zeroRttVersions(List<ByteBuffer> datagrams) {
+        List<QuicVersion> versions = new ArrayList<>();
+        for (ByteBuffer d : datagrams) {
+            ByteBuffer in = d.duplicate();
+            while (in.hasRemaining()) {
+                ProtectedPacket p;
+                try {
+                    p = ProtectedPacket.parse(in, EndpointConfig.defaults().cidLength());
+                } catch (PacketDecodeException e) {
+                    break;
+                }
+                if (p.type() == PacketType.ZERO_RTT) {
+                    versions.add(p.version());
+                }
+            }
+        }
+        return versions;
     }
 
     private static Connection restart(Pair pair, Connection failed) {
@@ -436,7 +683,11 @@ class CompatibleVersionNegotiationTest {
      * client's version 1 Initials as version 2 ones, so the server's connection is in version 2.
      */
     private static Pair switchingPair(Function<QuicVersion, VersionInformation> info) {
-        Pair pair = new Pair();
+        return switching(new Pair(), info);
+    }
+
+    /** Makes {@code pair}'s network move its server's version 1 connections to version 2, as above. */
+    private static Pair switching(Pair pair, Function<QuicVersion, VersionInformation> info) {
         pair.server.endpoint.serverVersionInformation = info;
         pair.dropFromClient = d -> {
             ByteBuffer v2 = asVersion2(d);
@@ -492,6 +743,7 @@ class CompatibleVersionNegotiationTest {
             if (first.initialDcid == null && p != null && p.type() == PacketType.INITIAL) {
                 first.initialDcid = p.destinationId();
                 first.clientCid = p.sourceId();
+                first.token = p.token();
             }
             return drop.test(d);
         };
@@ -500,12 +752,17 @@ class CompatibleVersionNegotiationTest {
 
     /** A padded Initial from the server's side with a PING, in {@code version}; corrupt fails authentication. */
     private static ByteBuffer initialToClient(QuicVersion version, FirstFlight first, boolean corrupt) {
+        return initialToClient(version, first, corrupt, new Frame.Ping());
+    }
+
+    /** A padded Initial from the server's side with {@code frame}, in {@code version}. */
+    private static ByteBuffer initialToClient(QuicVersion version, FirstFlight first, boolean corrupt, Frame frame) {
         assertNotNull(first.initialDcid, "the client's first Initial was seen");
         Keys keys = Keys.initial(version, first.initialDcid, true);
         PacketBuilder b = new PacketBuilder(ByteBuffer.allocate(1500), 1500);
         ByteBuffer frames = b.begin(new PacketHeader.Initial(version, first.clientCid,
                 ConnectionId.of(new byte[] {1, 2, 3, 4, 5, 6, 7, 8}), new byte[0], 7, 2), keys.local());
-        new Frame.Ping().encode(frames);
+        frame.encode(frames);
         b.finish(PacketBuilder.MIN_INITIAL_DATAGRAM);
         ByteBuffer d = b.datagram();
         if (corrupt) {

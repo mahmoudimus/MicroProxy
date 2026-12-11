@@ -245,7 +245,12 @@ public final class ClientConfig {
          * if the server's authenticated {@code version_information} does not confirm the version
          * in use. A profile's own {@code version_information} takes precedence over this list, so
          * that its bytes stay the browser's. Each version must be enabled in the endpoint's {@link
-         * EndpointConfig#supportedVersions()}.
+         * EndpointConfig#supportedVersions()}. Without a profile, an attempt in version 2 (RFC 9369
+         * section 4) or one that Version Negotiation caused sends {@code version_information} even
+         * with no versions listed here, and checks the server's. While the server moves the
+         * connection, 0-RTT packets stay in {@link #version}, whose keys they use (RFC 9369 section
+         * 4.1), and the tickets and tokens the connection receives are kept for the version it
+         * ends in (section 5).
          *
          * @param versions the versions; none to offer none
          * @return this builder
@@ -269,11 +274,11 @@ public final class ClientConfig {
          * #version}, then {@link #compatibleVersions}, then the endpoint's {@link
          * EndpointConfig#supportedVersions()}); the attempt ignores further Version Negotiation
          * packets and, once the handshake authenticates the server's {@code version_information},
-         * closes with {@code VERSION_NEGOTIATION_ERROR} (0x11) if the client would have chosen
-         * another version from the server's available ones (RFC 9368 section 4, downgrade
-         * prevention). Off, or with no version in common, the attempt fails with {@link
-         * ConnectionError.Kind#VERSION_MISMATCH}. {@link io.github.mahmoudimus.quic.QuicClient}
-         * restarts by itself when this is on.
+         * closes with {@code VERSION_NEGOTIATION_ERROR} (0x11) if the server's available
+         * versions are empty or the client would have chosen another version from them and the
+         * version in use (RFC 9368 section 4, downgrade prevention). Off, or with no version in
+         * common, the attempt fails with {@link ConnectionError.Kind#VERSION_MISMATCH}. {@link
+         * io.github.mahmoudimus.quic.QuicClient} restarts by itself when this is on.
          *
          * @param restart whether to restart after Version Negotiation
          * @return this builder
