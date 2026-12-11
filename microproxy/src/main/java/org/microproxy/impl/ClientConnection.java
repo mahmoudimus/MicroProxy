@@ -999,6 +999,8 @@ final class ClientConnection implements Runnable {
     /** For an agent's tunnel ({@link #keepTunnelAlive}): when to PING the relay, and to give up on it; 0 for never. */
     private volatile long tunnelKeepaliveNanos;
     private volatile long tunnelPingAckNanos;
+    /** Whether this connection is an agent's tunnel to its relay ({@link #keepTunnelAlive}). */
+    private volatile boolean agentTunnel;
     /** The HTTP/3 connection this client is, for a client of the HTTP/3 listener; else null. */
     private volatile Http3Connection http3;
     /** Whether this client may have HTTP/2 connections to servers of its own ({@link #http2Owner}). */
@@ -1246,11 +1248,25 @@ final class ClientConnection implements Runnable {
      * Makes this connection, an agent's tunnel ({@link TunnelAgent}) that has not started yet,
      * watch its relay: its HTTP/2 connection sends a PING after {@code interval} without a frame
      * from the relay and closes when {@code ackTimeout} more passes without one ({@link
-     * Http2Connection#keepalive}).
+     * Http2Connection#keepalive}). It is then an {@link #agentTunnel}.
      */
     void keepTunnelAlive(java.time.Duration interval, java.time.Duration ackTimeout) {
         tunnelPingAckNanos = ackTimeout.toNanos();
         tunnelKeepaliveNanos = interval.toNanos();
+        agentTunnel = true;
+    }
+
+    /**
+     * Whether this connection is an agent's tunnel to its relay ({@link #keepTunnelAlive}). The
+     * limits meant for the agent's own clients leave it alone: the lifetime limits ({@code
+     * max_requests_per_connection}, {@code max_connection_duration}) and the overload actions
+     * that retire a connection ({@code disable_http_keepalive}) or shorten its idle timeout
+     * ({@code reduce_timeouts}). The tunnel is the relay's only way to the agent's backend, as the
+     * relay's side of it is ({@link Http2UpstreamConnection#tunnel}): retiring it would leave the
+     * relay's users with {@code 503} until the agent dials again.
+     */
+    boolean agentTunnel() {
+        return agentTunnel;
     }
 
     /**
@@ -1335,9 +1351,12 @@ final class ClientConnection implements Runnable {
         return drained.get();
     }
 
-    /** Whether the lifetime limits apply: to a connection a listener accepted, not one inside another's stream or flow. */
+    /**
+     * Whether the lifetime limits apply: to a connection a listener accepted, not one inside
+     * another's stream or flow, nor an agent's tunnel ({@link #agentTunnel}).
+     */
     private boolean hasLifetimeLimits() {
-        return owner == this && pinnedServer == null;
+        return owner == this && pinnedServer == null && !agentTunnel;
     }
 
     /** The {@code max_requests_per_connection} of this connection when it speaks HTTP {@code version}; 0 for none. */

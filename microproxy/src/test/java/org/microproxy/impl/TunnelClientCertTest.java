@@ -313,7 +313,43 @@ class TunnelClientCertTest {
         }
     }
 
+    /** A user's GET for {@code path} on the relay's listener, for the default backend: the status. */
+    private int userGet(String path) throws IOException {
+        try (Socket s = new Socket(TestSupport.LOOPBACK, relayServer.getListenAddress().getPort())) {
+            s.setSoTimeout(20_000);
+            s.getOutputStream().write(("GET " + path + " HTTP/1.1\r\nHost: notebooks.relay.test\r\nConnection: close\r\n\r\n")
+                    .getBytes(StandardCharsets.US_ASCII));
+            String head = TestSupport.readUntil(s.getInputStream(), "\r\n\r\n");
+            return Integer.parseInt(head.split("\r\n")[0].split(" ")[1]);
+        }
+    }
+
     // ---- tests ------------------------------------------------------------------------------------------
+
+    @Test
+    void anAgentsClientConnectionLimitsLeaveItsTunnelServingTheRelaysUsers() throws Exception {
+        TunnelListener relay = relay(options(CERTS).defaultBackend("notebooks"));
+        HttpServer origin = TestSupport.origin(TestSupport.echo());
+        closing.add(() -> origin.stop(0));
+        // A real relay and a real agent whose listener's connections serve one request each, with
+        // one tunnel and a backoff long enough that a retired tunnel would leave users with 503.
+        HttpProxyServer agent = MicroProxy.bootstrap().withMaxRequestsPerConnection(1).withAgent(AgentOptions.builder()
+                .relay(URI.create("https://localhost:" + relay.address().getPort()))
+                .backend("notebooks")
+                .target(ReverseProxyMode.parse("http://127.0.0.1:" + origin.getAddress().getPort()))
+                .trust(RELAY_CA.clientContext())
+                .clientKeyMaterial(agentKey("notebooks"))
+                .connections(1)
+                .backoff(RetryBackoff.fixed(Duration.ofSeconds(5)))
+                .build()).start();
+        closing.add(agent::abort);
+        await("the agent's tunnel", () -> relay.registry().hasAgents("notebooks"));
+
+        List<Integer> statuses = new java.util.ArrayList<>();
+        for (int i = 0; i < 4; i++) statuses.add(userGet("/u/" + i));
+        assertEquals(List.of(200, 200, 200, 200), statuses);
+        assertEquals(1, relay.registry().tunnels("notebooks").size());
+    }
 
     @Test
     void anAgentWithItsCertificateIsAcceptedAndItsSubjectIsTheAgentId() throws Exception {

@@ -650,8 +650,10 @@ final class Http2Connection extends Http2Endpoint {
             goAway(ErrorCode.NO_ERROR, "max_requests_per_connection");
             client.retire(ClientConnection.Retirement.MAX_REQUESTS);
         }
-        if (!client.goingAway() && server.overload.acts(org.microproxy.OverloadAction.DISABLE_HTTP_KEEPALIVE)) {
+        if (!client.goingAway() && !client.agentTunnel()
+                && server.overload.acts(org.microproxy.OverloadAction.DISABLE_HTTP_KEEPALIVE)) {
             // disable_http_keepalive: as max_requests_per_connection, this stream is the last one.
+            // (Not on an agent's tunnel, the relay's only way here: ClientConnection.agentTunnel.)
             goAway(ErrorCode.NO_ERROR, "overload");
             client.retire(ClientConnection.Retirement.OVERLOAD);
         }
@@ -1382,8 +1384,9 @@ final class Http2Connection extends Http2Endpoint {
             if (now - Math.max(goAway, lastStreamEndNanos) > CLOSE_GRACE_NANOS) closeAsync();
             return;
         }
-        if (server.overload.reducesTimeouts()) {
-            // reduce_timeouts scales the idle timeout here, not the write progress one above.
+        if (server.overload.reducesTimeouts() && !client.agentTunnel()) {
+            // reduce_timeouts scales the idle timeout here, not the write progress one above, and
+            // not an agent's tunnel's (ClientConnection.agentTunnel).
             idle = server.clientIdleTimeoutMillis();
             idleNanos = TimeUnit.MILLISECONDS.toNanos(idle);
         }

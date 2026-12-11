@@ -107,6 +107,10 @@ interval, or one garbage collection, after the pressure changes).
 the requests equal to the scale, as Envoy's do: at a scale of 0.25, one request in four is refused
 or closes its connection.
 
+On a [reverse-tunnel agent](reverse-tunnels.md#agent), `disable_http_keepalive` and the
+`idle_connection` timer of `reduce_timeouts` leave the tunnels to the relay alone, which the
+relay could not open again; the requests on them still get the other actions.
+
 ### Timeouts that `reduce_timeouts` scales
 
 At scale `s`, a timeout configured as `t` whose minimum is `m` becomes `t - s × (t - m)`: `t` at
