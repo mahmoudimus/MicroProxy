@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import hashlib
 import io
 import json
 import os
@@ -21,6 +22,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_quic_coverage as coverage  # noqa: E402
+import check_quic_release as release  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = Path(__file__).resolve().parent / 'fixtures' / 'quic-coverage'
@@ -1083,6 +1085,86 @@ class CommittedRowsFollowTheCodeTest(unittest.TestCase):
         self.assertIn('6/6 unprivileged', amp_notes)
         self.assertIn('1/6 EACCES', amp_notes)
 
+
+    def test_stream_state_errors_row_tracks_stop_sending_reset_gap(self):
+        streams_path = QUIC_MAIN + 'connection/StreamsState.java'
+        stop_body = self.java_method_body(streams_path, 'receivedStopSending')
+        conn_source = (ROOT / CONNECTION).read_text(encoding='utf-8')
+        sends_reset_in_handler = bool(re.search(r'\b(?:resetStream|resetAt|reset)\s*\(|\bresetStream\b', stop_body))
+        conn_only_calls_handler = bool(re.search(
+            r'case Frame\.StopSending\s+\w+\s*->\s*streams\.receivedStopSending\(\w+\);',
+            conn_source,
+        ))
+        if not sends_reset_in_handler and conn_only_calls_handler:
+            row = self.rows['rfc9000.streams.state-errors']
+            self.assertEqual(
+                'partial', row['status'],
+                'rfc9000.streams.state-errors is marked %s while receivedStopSending sends no RESET_STREAM'
+                % row['status'],
+            )
+            self.assertEqual(116, row['issue'])
+            self.assertNotIn('STOP_SENDING solicits RESET_STREAM', row['notes'])
+            self.assertIn('RESET_STREAM', row['notes'])
+            matrix = FEATURE_MATRIX.read_text(encoding='utf-8')
+            self.assertIn('| `rfc9000.streams.state-errors` | both | MUST | `partial` |', matrix)
+
+    def test_retry_row_tracks_unvalidated_retry_packet_version_gap(self):
+        handle_packet_body = self.java_method_body(CONNECTION, 'handlePacket')
+        retry_body = self.java_method_body(CONNECTION, 'handleRetry')
+        retry_case = re.search(r'case RETRY\s*->\s*\{([^}]*)\}', handle_packet_body, re.S)
+        self.assertIsNotNone(retry_case, 'case RETRY not found in Connection.handlePacket')
+        retry_case_checks_version = bool(re.search(r'\bversion\b', retry_case.group(1)))
+        retry_checks_version = bool(re.search(r'\bp\.version\s*\(\)', retry_body))
+        if not retry_case_checks_version and not retry_checks_version:
+            retry_row = self.rows['rfc9000.address-validation.retry']
+            self.assertEqual(
+                'partial', retry_row['status'],
+                'rfc9000.address-validation.retry is marked %s while handleRetry ignores p.version()'
+                % retry_row['status'],
+            )
+            self.assertEqual(116, retry_row['issue'])
+            self.assertIn('p.version()', retry_row['notes'])
+            matrix = FEATURE_MATRIX.read_text(encoding='utf-8')
+            self.assertIn('| `rfc9000.address-validation.retry` | both | MUST | `partial` |', matrix)
+            follow_notes = self.rows['vn.client.compatible-follow']['notes']
+            self.assertNotIn('other long headers of another version are dropped', follow_notes)
+            self.assertIn('rfc9000.address-validation.retry', follow_notes)
+            tag_notes = self.rows['rfc9001.retry.integrity-tag']['notes']
+            self.assertIn('rfc9000.address-validation.retry', tag_notes)
+
+    def test_release_gate_require_resolved_blocks_all_known_must_gaps(self):
+        cov_path = ROOT / coverage.DEFAULT_COVERAGE
+        digest = hashlib.sha256(cov_path.read_bytes()).hexdigest()
+        gate = release.Gate({}, ROOT, require_resolved=True)
+        gate.check_coverage({'path': coverage.DEFAULT_COVERAGE, 'sha256': digest}, [116])
+        expected_unresolved = sorted(
+            "unresolved: coverage row %r (%s) is %s (issue #%s)"
+            % (row['id'], row['requirement_level'], row['status'], row['issue'])
+            for row in self.rows.values()
+            if row['status'] != 'supported' and row['requirement_level'] in coverage.OWNED_LEVELS
+        )
+        self.assertEqual(expected_unresolved, sorted(gate.problems))
+        retry_body = self.java_method_body(CONNECTION, 'handleRetry')
+        vn_body = self.java_method_body(CONNECTION, 'handleVersionNegotiation')
+        handle_packet_body = self.java_method_body(CONNECTION, 'handlePacket')
+        retry_case = re.search(r'case RETRY\s*->\s*\{([^}]*)\}', handle_packet_body, re.S)
+        stop_body = self.java_method_body(QUIC_MAIN + 'connection/StreamsState.java', 'receivedStopSending')
+        conn_source = (ROOT / CONNECTION).read_text(encoding='utf-8')
+        guarded_must_gaps = []
+        if not re.search(r'\btotalAuthedPackets\s*(?:\+\+|\+=)', retry_body) and not re.search(r'\bretryReceived\b', vn_body):
+            guarded_must_gaps.append('vn.client.vn-packet')
+        if retry_case is not None and not re.search(r'\bversion\b', retry_case.group(1)) and not re.search(r'\bp\.version\s*\(\)', retry_body):
+            guarded_must_gaps.append('rfc9000.address-validation.retry')
+        if not re.search(r'\b(?:resetStream|resetAt|reset)\s*\(|\bresetStream\b', stop_body) and re.search(
+            r'case Frame\.StopSending\s+\w+\s*->\s*streams\.receivedStopSending\(\w+\);', conn_source
+        ):
+            guarded_must_gaps.append('rfc9000.streams.state-errors')
+        for must_id in guarded_must_gaps:
+            with self.subTest(must_gap=must_id):
+                self.assertIn(
+                    "unresolved: coverage row %r (MUST) is partial (issue #116)" % must_id,
+                    gate.problems,
+                )
 
 if __name__ == '__main__':
     unittest.main()

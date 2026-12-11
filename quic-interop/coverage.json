@@ -410,7 +410,8 @@
       "implementation": [
         "quic/src/main/java/io/github/mahmoudimus/quic/connection/Endpoint.java#retry",
         "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#handleRetry",
-        "quic/src/main/java/io/github/mahmoudimus/quic/token/TokenValidator.java#retryToken"
+        "quic/src/main/java/io/github/mahmoudimus/quic/token/TokenValidator.java#retryToken",
+        "quic/src/main/java/io/github/mahmoudimus/quic/packet/ProtectedPacket.java#verifyRetry"
       ],
       "tests": [
         "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#statelessRetry",
@@ -420,9 +421,9 @@
         "quic/src/test/java/io/github/mahmoudimus/quic/AioquicInteropTest.java#javaServerWithRetry",
         "quic/src/test/java/io/github/mahmoudimus/quic/AioquicInteropTest.java#aioquicServerWithRetry"
       ],
-      "status": "supported",
-      "issue": null,
-      "notes": "Server Retry is optional (ServerConfig.retry); a client must handle Retry. Expired or foreign tokens get INVALID_TOKEN."
+      "status": "partial",
+      "issue": 116,
+      "notes": "Server Retry is optional (ServerConfig.retry); a client must handle Retry. Expired or foreign tokens get INVALID_TOKEN. Gap (RFC 9000 section 17.2.5.2, RFC 9369 section 4.1): Connection.handlePacket routes PacketType.RETRY to handleRetry before the long-header version check, handleRetry never checks p.version() == version, and ProtectedPacket.verifyRetry verifies the Retry Integrity Tag with the packet's own version, so a v1 client accepts a forged v2 Retry carrying a valid v2 tag and adopts its SCID and token (also noted in formal/tla/README.md). Issue #116."
     },
     {
       "id": "rfc9000.address-validation.token-integrity",
@@ -1071,9 +1072,9 @@
         "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#stopBeforeFinish",
         "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#stopDuringFinish"
       ],
-      "status": "supported",
-      "issue": null,
-      "notes": "Frames on the wrong stream direction are STREAM_STATE_ERROR; STOP_SENDING solicits RESET_STREAM."
+      "status": "partial",
+      "issue": 116,
+      "notes": "Frames on the wrong stream direction are STREAM_STATE_ERROR, and receiving STOP_SENDING records stopReason, causes subsequent write/finish calls to fail with STOPPED, and emits StreamEvent.Stopped. Gap (RFC 9000 section 3.5): StreamsState.receivedStopSending does not queue or transmit RESET_STREAM for a stream in Ready or Send unless the application explicitly calls resetStream/reset (also noted in formal/tla/README.md), and no cited test checks that RESET_STREAM is sent in response to STOP_SENDING. Issue #116."
     },
     {
       "id": "rfc9000.varint",
@@ -1372,7 +1373,7 @@
       ],
       "status": "supported",
       "issue": null,
-      "notes": "Retry Integrity Tag for v1 and v2, checked against the RFC 9001 and RFC 9369 vectors."
+      "notes": "Retry Integrity Tag computation for v1 and v2, checked against the RFC 9001 and RFC 9369 vectors. Connection-level Retry packet version matching (ProtectedPacket.verifyRetry verifies with the packet's own version because Connection.handleRetry does not check p.version() == version) is tracked as a partial gap under rfc9000.address-validation.retry."
     },
     {
       "id": "rfc9001.session-resumption",
@@ -2343,7 +2344,7 @@
       ],
       "status": "supported",
       "issue": null,
-      "notes": "A client follows a compatible v1/v2 switch to a version it offered: through ClientConfig.Builder.compatibleVersions, or a transport parameter profile that offers versions (the Firefox profile). A client that offers neither keeps its version. It follows at most once, on an Initial of an offered, compatible version that authenticates with that version's Initial keys, and never after a CRYPTO frame in its own version, a HelloRetryRequest or Handshake keys; other long headers of another version are dropped. The tests cover unoffered, repeated, forged and late switches. The interop adapter's v2 client (compatibleVersions(V2), no profile) followed ngtcp2, picoquic and aioquic servers to v2 in 2026-12-11-v2.json (runner.v2). Issue #116 F1."
+      "notes": "A client follows a compatible v1/v2 switch to a version it offered: through ClientConfig.Builder.compatibleVersions, or a transport parameter profile that offers versions (the Firefox profile). A client that offers neither keeps its version. It follows at most once, on an Initial of an offered, compatible version that authenticates with that version's Initial keys, and never after a CRYPTO frame in its own version, a HelloRetryRequest or Handshake keys; other protected long headers (Initial, Handshake and 0-RTT) of another version are dropped; Retry packets bypass the long-header version check in Connection.handlePacket and are tracked as a partial gap under rfc9000.address-validation.retry. The tests cover unoffered, repeated, forged and late switches. The interop adapter's v2 client (compatibleVersions(V2), no profile) followed ngtcp2, picoquic and aioquic servers to v2 in 2026-12-11-v2.json (runner.v2). Issue #116 F1."
     },
     {
       "id": "vn.client.downgrade-validation",

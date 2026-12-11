@@ -33,16 +33,19 @@ exists. It does not run the tests or judge whether they prove the requirement.
 
 ## Transport (RFC 9000)
 
-Supported: stream IDs and states, flow control and stream limits, the connection ID lifecycle,
-transport parameters and connection ID authentication, address validation with Retry and
-NEW_TOKEN, path validation, idle timeout, immediate close, stateless reset, frame and packet
-codecs, coalescing, ACK generation, retransmission, Initial padding and DPLPMTUD. Rows:
+Supported: stream IDs and send/receive states (except automatic `RESET_STREAM` on `STOP_SENDING`,
+below), flow control and stream limits, the connection ID lifecycle, transport parameters and
+connection ID authentication, address validation with `NEW_TOKEN` and Retry (except Retry packet
+version checking, below), path validation, idle timeout, immediate close, stateless reset, frame
+and packet codecs, coalescing, ACK generation, retransmission, Initial padding and DPLPMTUD. Rows:
 `rfc9000.*`, `migration.*`.
 
 | Gap | Role | Level | Status | Detail |
 |---|---|---|---|---|
+| `rfc9000.address-validation.retry` | both | MUST | `partial` | `Connection.handlePacket` routes `PacketType.RETRY` to `handleRetry` before the long-header version check, `handleRetry` does not check `p.version() == version`, and `ProtectedPacket.verifyRetry` verifies the Retry Integrity Tag with the packet's own version, so a v1 client accepts a forged v2 Retry carrying a valid v2 tag (RFC 9000 section 17.2.5.2, RFC 9369 section 4.1) |
 | `rfc9000.handshake.crypto-buffering` | both | MUST | `unverified` | No connection test drives out-of-order CRYPTO frames past the 16 KiB bound (`TransportConfig` `cryptoBufferSize`, checked in `Connection.readCrypto`) |
 | `rfc9000.packets.spin-bit` | both | MAY | `unverified` | Only the header codec is tested |
+| `rfc9000.streams.state-errors` | both | MUST | `partial` | `StreamsState.receivedStopSending` records `stopReason` and emits `StreamEvent.Stopped` without queuing or sending `RESET_STREAM` for a stream in `Ready` or `Send` unless the application explicitly calls `resetStream`/`reset` (RFC 9000 section 3.5); no cited test checks that `RESET_STREAM` is transmitted |
 
 ## Version negotiation (RFC 9000, 9368, 9369)
 
@@ -75,7 +78,7 @@ Supported: CRYPTO frames per encryption level, TLS 1.3 only, ALPN, the transport
 extension, peer authentication and the local acceptance policy (`rfc9001.tls-acceptance`),
 HelloRetryRequest, session resumption, 0-RTT acceptance, rejection, configuration checks and
 anti-replay, Initial secrets and AEAD and header protection against the RFC vectors, key discard,
-key update and the Retry integrity tag.
+key update and the Retry integrity tag computation (connection-level Retry packet version matching is tracked under `rfc9000.address-validation.retry`).
 
 | Gap | Role | Level | Status | Detail |
 |---|---|---|---|---|
@@ -197,8 +200,9 @@ Because that baseline predates F1 to F6 and records those failures, it does not 
 `unsupported`: `ecn`. `unverified` (owned by #116 F7, awaiting a clean post-feature full matrix):
 multiplexing, longrtt, amplificationlimit, blackhole, handshakeloss, transferloss,
 handshakecorruption, transfercorruption, rebind-port and rebind-addr. F7 closes only once a
-post-feature full functional matrix passes and all 15 remaining `MUST` and `promised-optional`
-ledger gaps (five `MUST` rows: `rfc9000.handshake.crypto-buffering`, `rfc9001.key-update-error`,
+post-feature full functional matrix passes and all 17 remaining `MUST` and `promised-optional`
+ledger gaps (seven `MUST` rows: `rfc9000.address-validation.retry`,
+`rfc9000.handshake.crypto-buffering`, `rfc9000.streams.state-errors`, `rfc9001.key-update-error`,
 `rfc9001.keys.aead-limits`, `vn.client.vn-packet` and `vn.v2.version-information`; plus the 10
 `unverified` `runner.*` rows) are resolved under `scripts/security/check_quic_release.py --require-resolved`. These are local
 runs of the upstream runner, not results from the public interop service. The
