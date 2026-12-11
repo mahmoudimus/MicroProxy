@@ -298,6 +298,21 @@ public record BootstrapView(
         return ((DefaultHttpProxyServerBootstrap) bootstrap).stripsAltSvcH3ForTransparent();
     }
 
+    /** The reverse-tunnel relay's options ({@code withRelay}, {@code --mode relay}), or null. */
+    public static org.microproxy.RelayOptions relay(HttpProxyServerBootstrap bootstrap) {
+        return ((DefaultHttpProxyServerBootstrap) bootstrap).relay;
+    }
+
+    /** The reverse-tunnel agent's options ({@code withAgent}, {@code --mode agent:<uri>}), or null. */
+    public static org.microproxy.AgentOptions agent(HttpProxyServerBootstrap bootstrap) {
+        return ((DefaultHttpProxyServerBootstrap) bootstrap).agent;
+    }
+
+    /** The command line as the admin's {@code /server_info} shows it, secrets redacted. */
+    public static java.util.Map<String, Object> redactedCommandLine(HttpProxyServerBootstrap bootstrap) {
+        return AdminConfigDump.commandLine(((DefaultHttpProxyServerBootstrap) bootstrap).commandLineOptions);
+    }
+
     /** Parses a properties text as a properties file would be read. */
     public static HttpProxyServerBootstrap fromProperties(java.util.Properties properties) {
         return DefaultHttpProxyServerBootstrap.fromProperties(properties);
