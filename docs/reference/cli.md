@@ -84,7 +84,11 @@ connections, dials out to one or more relays (comma-separated) and serves the re
 down its tunnels to `--tunnel-to`, as a reverse proxy would. Both modes are being built in [issue
 #94](https://github.com/mahmoudimus/MicroProxy/issues/94). A `--tunnel-*` flag needs the mode it
 belongs to, given here or in the `--config` file, and replaces that file's setting of the same
-name; the file's other tunnel settings are kept.
+name; the file's other tunnel settings are kept. The file and the flags are checked together, so
+a shared file can leave a required setting, such as `--tunnel-tokens` or `--tunnel-backend`, to
+each host's command line. A token flag replaces the file's token, however the file gives it. A
+`--mode` replaces the file's mode; one of the other role, or a mode that is not a tunnel mode,
+drops the file's tunnel settings too.
 
 ```bash
 # The relay, with its users' TLS listener; agents upgrade on it at /.well-known/microproxy-tunnel.
@@ -112,7 +116,8 @@ java -jar microproxy.jar --mode agent:https://relay.example.com --tunnel-backend
 Only one of `--tunnel-token`, `--tunnel-token-file` and `--tunnel-token-env` may be given. A
 token is an RFC 6750 bearer token (letters, digits and `-._~+/`, then any `=` padding), as the
 relay's token file takes; errors name the file or variable and never quote the token. The admin
-API's `/server_info` shows the values of the `--tunnel-token*` flags as `[redacted]`.
+API's `/server_info` and `/config_dump` show the values of the `--tunnel-token*` flags as `[redacted]`,
+the argument after the flag whatever it starts with.
 
 ## Upstreams and routing
 

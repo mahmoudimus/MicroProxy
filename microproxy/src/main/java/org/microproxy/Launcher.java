@@ -585,8 +585,8 @@ public final class Launcher {
         boolean keepServing = false;
         String healthCheckPath = null;
         boolean healthCheckPassThrough = false;
-        String tunnelMode = null;
-        java.util.Map<String, String> tunnelSettings = new java.util.LinkedHashMap<>();
+        // The tunnel mode and settings of --config and of the flags, applied together at the end.
+        TunnelSettings.Sources tunnel = new TunnelSettings.Sources();
         if (queue.contains("--config")) {
             List<String> all = List.copyOf(queue);
             int i = all.indexOf("--config");
@@ -595,7 +595,7 @@ public final class Launcher {
             if (!java.nio.file.Files.isRegularFile(config)) {
                 throw new IllegalArgumentException("--config file not found: " + config.toAbsolutePath());
             }
-            bootstrap = MicroProxy.bootstrapFromFile(config);
+            bootstrap = tunnel.load(config);
         }
         while (!queue.isEmpty()) {
             String arg = queue.poll();
@@ -622,13 +622,12 @@ public final class Launcher {
                 case "--no-originate-tls" -> bootstrap.withTlsOrigination(false);
                 case "--mode" -> {
                     String mode = value(queue, arg);
+                    tunnel.mode(mode);
                     if (TunnelSettings.isTunnelMode(mode)) {
                         // relay or agent:<uri>[,<uri>...]: configured once every --tunnel-* flag is read.
-                        tunnelMode = mode.strip();
                         bootstrap.withReverseProxy((ReverseProxyMode) null);
                         bootstrap.withSocksServer(false);
                     } else {
-                        tunnelMode = null;
                         bootstrap.withReverseProxy(ReverseProxyMode.parseMode(mode));
                         if (mode.strip().equals("transparent")) bootstrap.withTransparent(true);
                         bootstrap.withSocksServer(mode.strip().equals("socks5"));
@@ -638,8 +637,8 @@ public final class Launcher {
                 case "--tunnel-port", "--tunnel-path", "--tunnel-tokens", "--tunnel-default-backend",
                         "--tunnel-backend", "--tunnel-to", "--tunnel-connections", "--tunnel-token",
                         "--tunnel-token-file", "--tunnel-token-env" ->
-                        tunnelSettings.put(arg.substring(2).replace('-', '_'), value(queue, arg));
-                case "--tunnel-allow-plaintext" -> tunnelSettings.put("tunnel_allow_plaintext", "true");
+                        tunnel.set(arg.substring(2).replace('-', '_'), value(queue, arg));
+                case "--tunnel-allow-plaintext" -> tunnel.set("tunnel_allow_plaintext", "true");
                 case "--socks" -> bootstrap.withSocksDetection(true);
                 case "--reverse" -> {
                     bootstrap.withReverseProxy(ReverseProxyMode.parse(value(queue, arg)));
@@ -867,10 +866,7 @@ public final class Launcher {
                 }
             }
         }
-        if (tunnelMode != null || !tunnelSettings.isEmpty()) {
-            // Over a relay or agent from --config, setting by setting.
-            TunnelSettings.apply(bootstrap, tunnelMode, tunnelSettings, true, console::println);
-        }
+        tunnel.apply(bootstrap, console::println);
         if (healthCheckPath != null) {
             bootstrap.withHealthCheckPath(healthCheckPath, healthCheckPassThrough);
         } else if (healthCheckPassThrough) {
