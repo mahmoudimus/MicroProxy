@@ -43,9 +43,11 @@ import java.security.cert.X509Certificate;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.random.RandomGenerator;
@@ -219,6 +221,11 @@ public final class Connection {
     private final ArrayDeque<EndpointEvent> endpointEvents = new ArrayDeque<>();
     private final List<EarlyPacket> early1rtt = new ArrayList<>();
     private final Set<StreamId> finishedReads = new HashSet<>();
+    /**
+     * The error codes of streams whose reset took effect after the last bytes of a {@link #read}
+     * that returned them: the next read reports it.
+     */
+    private final Map<StreamId, Long> resetReads = new HashMap<>();
     private final String logId;
 
     /** The connection ID this endpoint chose for the handshake. */
@@ -2761,6 +2768,25 @@ public final class Connection {
     }
 
     /**
+     * Abandons a stream's sending side but still delivers its first {@code reliableSize} bytes, with
+     * RESET_STREAM_AT (draft-ietf-quic-reliable-stream-reset-11), or lowers the Reliable Size of an
+     * earlier one. RESET_STREAM is sent instead to a peer that did not advertise {@code
+     * reset_stream_at} or that sent STOP_SENDING; see {@link StreamsState#resetAt}.
+     *
+     * @param id the stream
+     * @param errorCode the application error code
+     * @param reliableSize the bytes to deliver, at most those written
+     * @return true if the reliable prefix is kept, false if RESET_STREAM is sent
+     * @throws StreamException {@code CLOSED_STREAM} if already reset without a reliable prefix, or
+     *     gone
+     * @throws IllegalArgumentException for an error code that is not a varint, or a Reliable Size
+     *     that is negative, above the bytes written or above an earlier one; or a changed error code
+     */
+    public boolean resetStreamAt(StreamId id, long errorCode, long reliableSize) throws StreamException {
+        return streams.resetAt(id, errorCode, reliableSize, recovery.space(SpaceId.DATA).pending());
+    }
+
+    /**
      * Reads stream data in order.
      *
      * @param id the stream
@@ -2774,6 +2800,10 @@ public final class Connection {
         if (finishedReads.contains(id)) {
             return -1;
         }
+        Long resetCode = resetReads.remove(id);
+        if (resetCode != null) {
+            throw new StreamException(StreamException.Kind.RESET, resetCode);
+        }
         if (!dst.hasRemaining()) {
             return 0;
         }
@@ -2786,6 +2816,10 @@ public final class Connection {
                     chunk = chunks.next(dst.remaining());
                 } catch (StreamException e) {
                     if (e.kind() == StreamException.Kind.BLOCKED && total > 0) {
+                        break;
+                    }
+                    if (e.kind() == StreamException.Kind.RESET && total > 0) {
+                        resetReads.put(id, e.errorCode()); // after a RESET_STREAM_AT's prefix
                         break;
                     }
                     throw e;
@@ -2825,6 +2859,7 @@ public final class Connection {
      */
     public void stopSending(StreamId id, long errorCode) throws StreamException {
         finishedReads.remove(id);
+        resetReads.remove(id);
         streams.stop(id, errorCode, recovery.space(SpaceId.DATA).pending());
     }
 

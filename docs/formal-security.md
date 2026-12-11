@@ -156,8 +156,14 @@ only after the reliable prefix, that the prefix always stays recoverable, and th
 hold bounded state. Under stated weak fairness and finite loss it also checks the liveness
 property that both sides finish and release that state. A sender that frees the prefix when it
 resets must produce a safety and a liveness counterexample, and mutation cases drop one sender
-or receiver rule at a time. Main does not implement `RESET_STREAM_AT` yet; the model notes map
-each rule to the Java that exists.
+or receiver rule at a time. The model notes map each rule to the Java read before F6
+implemented it.
+
+`formal/tla/PartialResetDelivery.tla` is a second bounded model, of a QUIC stream reset with
+RESET_STREAM_AT over a lossy, reordering and duplicating network: the receiver reports the reset
+only after the reliable prefix, and the sender releases the stream only once the receiver holds
+that prefix. Three deliberately unsafe modes and a witness configuration are expected to fail. It
+covers streams of 2 and 3 bytes and makes no liveness claim.
 
 ## Connection to the implementation
 

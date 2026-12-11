@@ -19,16 +19,23 @@ package io.github.mahmoudimus.quic.connection;
  *
  * <p>The terminal states {@link #DATA_RECVD} and {@link #RESET_RECVD} are reached when the stream's
  * send state is released: {@link StreamsState} then forgets the stream, after reporting {@link
- * StreamEvent.Finished} for {@code DATA_RECVD}.
+ * StreamEvent.Finished} for a {@code DATA_RECVD} reached with the FIN.
  */
 public enum SendState {
     /** Open, but no STREAM or STREAM_DATA_BLOCKED frame has been sent yet. */
     READY,
     /** Sending data; the application may still write, or has finished but the FIN is unsent. */
     SEND,
-    /** The FIN has been sent; only retransmissions remain. */
+    /**
+     * The FIN has been sent; only retransmissions remain. Also the state after the application
+     * reset the stream with RESET_STREAM_AT and a nonzero Reliable Size
+     * (draft-ietf-quic-reliable-stream-reset-11 section 5.3).
+     */
     DATA_SENT,
-    /** Every byte and the FIN were acknowledged. */
+    /**
+     * Every byte and the FIN were acknowledged; or, after RESET_STREAM_AT, the frame with the
+     * smallest Reliable Size and every byte before it.
+     */
     DATA_RECVD,
     /** The application reset the stream and RESET_STREAM was queued. */
     RESET_SENT,
