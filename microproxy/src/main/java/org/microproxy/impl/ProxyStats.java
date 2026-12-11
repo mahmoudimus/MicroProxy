@@ -234,7 +234,8 @@ final class ProxyStats {
      */
     static final java.util.Set<String> RESERVED_PREFIXES = java.util.Set.of("cache", "cluster", "connection_pool",
             "hooks", "http", "http2", "http3", "listener", "listener_manager", "masque", "proxy_proto", "quic",
-            "quic_transparent", "script", "server", "socks", "tls_inspector", "tunnel", "websocket");
+            "quic_transparent", "script", "server", "socks", "tls_inspector", "tunnel", "websocket",
+            "overload");
 
     private static final java.util.regex.Pattern STATS_PREFIX =
             java.util.regex.Pattern.compile("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)*");
