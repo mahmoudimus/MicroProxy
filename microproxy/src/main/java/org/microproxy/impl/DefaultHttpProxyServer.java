@@ -117,6 +117,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     final boolean poolPerRequestInMitm;
     /** Envoy's circuit breakers: what each upstream has in use, against its thresholds. */
     final UpstreamCircuitBreakers circuitBreakers;
+    /** Envoy's retry policy for requests to servers ({@link org.microproxy.HttpProxyServerBootstrap#withRetryPolicy}); null for none. */
+    final org.microproxy.RetryPolicy retryPolicy;
     /** Numbers the MITM managers chosen per connection, for pool keys; weak, so they can be collected. */
     private final Map<MitmManager, Long> mitmManagerIds = new WeakHashMap<>();
     private final ReentrantLock mitmManagerIdsLock = new ReentrantLock();
@@ -353,6 +355,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         this.poolSharedMitmConnections = b.poolSharedMitmConnections;
         this.circuitBreakers = new UpstreamCircuitBreakers(b.circuitBreakers, stats.breakersOpen,
                 (proxy, hostAndPort) -> stats.cluster(proxy, hostAndPort).name);
+        this.retryPolicy = b.retryPolicy;
         this.poolPerRequestInMitm = b.poolSharedMitmConnections && b.poolPerRequestInMitm;
         this.idleConnectionTimeout = b.idleConnectionTimeout;
         this.connectTimeoutMs = b.connectTimeoutMs;

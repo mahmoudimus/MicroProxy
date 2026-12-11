@@ -493,6 +493,28 @@ final class ClientConnection implements Runnable {
     }
 
     /**
+     * The retry policy sends the request again ({@link Retries}): the attempt failed, or answered
+     * with a status the policy retries, before any of its response reached the client. The
+     * attempt's connection (or stream) has been closed.
+     */
+    private static final class RetryAttempt extends IOException {
+        /** How the attempt ended, for the trace. */
+        final String error;
+
+        RetryAttempt(String error) {
+            super("retrying after " + error);
+            this.error = error;
+        }
+    }
+
+    /** The attempt's per-try timeout ({@link org.microproxy.RetryPolicy#perTryTimeout()}) ran out before its response head. */
+    private static final class PerTryTimeout extends SocketTimeoutException {
+        PerTryTimeout(long millis) {
+            super("no response head from the server within the per-try timeout of " + millis + " ms");
+        }
+    }
+
+    /**
      * The server answered {@code 421 Misdirected Request} on a connection coalesced for another
      * server name ({@link ServerConnection#misdirected()}): the cause of a {@link StaleConnection}
      * whose request goes again on a connection of its own.
@@ -556,8 +578,11 @@ final class ClientConnection implements Runnable {
         HttpRequest request;
         /** The request-target as the client sent it, before any rewriting. */
         final String originalUri;
-        /** The request body, as the client sends it. */
-        final MessageBody body;
+        /**
+         * The request body, as the client sends it (after the pieces read ahead for the retry
+         * policy, if it turned out too large to send again: {@link Retries#readAhead}).
+         */
+        MessageBody body;
         final boolean clientKeepAlive;
         HttpFilters filters = NOOP;
         boolean responseStarted;
@@ -700,6 +725,12 @@ final class ClientConnection implements Runnable {
          */
         UpstreamCircuitBreakers.Slot pendingSlot;
         UpstreamCircuitBreakers.Slot requestSlot;
+        /** The retry policy's state for this exchange ({@link Retries#forRequest}); null when no policy applies to it. */
+        Retries retries;
+        /** An interim ({@code 1xx}) response has been relayed to the client: no retry may follow it. */
+        boolean interimRelayed;
+        /** When the attempt in progress runs out of its per-try timeout ({@link System#nanoTime()}); 0 for none. */
+        long perTryDeadline;
 
         Exchange(ClientChannel channel, HttpRequest request, MessageBody body, boolean clientKeepAlive,
                 EffectivePolicy policy) {
@@ -1953,6 +1984,11 @@ final class ClientConnection implements Runnable {
             }
             ex.request = full;
         }
+        if (server.retryPolicy != null && !(ex.request instanceof FullHttpRequest) && ex.body.hasBody()
+                && ex.channel.tunnelProtocol() == null && Retries.mayRetry(server.retryPolicy, ex.request)) {
+            // The retry policy may send the request again, which needs its body at hand.
+            readForReplay(ex, server.retryPolicy.maxReplayBytes());
+        }
 
         HttpResponse shortCircuit = requestHook(ex.filters, ex.request, false);
         if (shortCircuit != null) {
@@ -2261,9 +2297,23 @@ final class ClientConnection implements Runnable {
             return respondFailure(ex, new ProxyFailure.NoConnectionAvailable(hostAndPort), false);
         }
         boolean replayable = ex.request instanceof FullHttpRequest || !ex.body.hasBody();
+        ex.retries = webSocket || ex.forwarding != null ? null : Retries.forRequest(server.retryPolicy, ex.request, ex.body);
         // A request a coalesced HTTP/2 connection answered 421 goes again on one of its own.
         boolean coalesce = true;
+        // The retry policy sends the request again: after its backoff.
+        boolean retrying = false;
         for (int attempt = 0; ; attempt++) {
+            if (retrying) {
+                retrying = false;
+                try {
+                    awaitRetry(ex, hostAndPort);
+                } catch (ClientFailure e) {
+                    LOG.log(Level.DEBUG, ex.log + "client left while waiting to retry: " + e.getCause());
+                    clientFailed(ex, e);
+                    ex.channel.close();
+                    return false;
+                }
+            }
             Http2Origins.Key http2Key = null;
             if (conn == null) {
                 if (route == null) {
@@ -2327,7 +2377,16 @@ final class ClientConnection implements Runnable {
                         return false;
                     } catch (IOException e) {
                         LOG.log(Level.DEBUG, ex.log + "unable to connect to " + hostAndPort + ": " + unwrap(e));
-                        return respondFailure(ex, connectFailure(hostAndPort, e), false);
+                        ProxyFailure failure = connectFailure(hostAndPort, e);
+                        if (ex.retries != null && (failure instanceof ProxyFailure.ConnectFailed
+                                || failure instanceof ProxyFailure.TlsFailed)
+                                && retrying(ex, server.stats.cluster(route.getLast(), hostAndPort),
+                                        ex.retries.decide(Retries.Failure.CONNECT_FAILURE), "connect failure")) {
+                            route = null;
+                            retrying = true;
+                            continue;
+                        }
+                        return respondFailure(ex, failure, false);
                     }
                     if (conn.http2) {
                         // The server chose HTTP/2: the connection is shared from now on, and this
@@ -2375,8 +2434,14 @@ final class ClientConnection implements Runnable {
             }
             try {
                 // Reused connections may have been closed by the server while idle: retry those
-                // (a few times, since a pool can hold several stale ones).
-                return exchange(ex, conn, attempt < 3 && conn.used && replayable);
+                // (a few times, since a pool can hold several stale ones; the retry policy's
+                // retries are not among them, nor do these count against it).
+                int policyRetries = ex.retries == null ? 0 : ex.retries.retried();
+                return exchange(ex, conn, attempt - policyRetries < 3 && conn.used && replayable);
+            } catch (RetryAttempt e) {
+                conn = null;
+                route = null;
+                retrying = true;
             } catch (StaleConnection e) {
                 conn.cluster.rqRetry.inc();
                 if (e.getCause() instanceof Misdirected) {
@@ -2435,6 +2500,155 @@ final class ClientConnection implements Runnable {
         }
     }
 
+    // ---------------------------------------------------------------------------------------
+    // The retry policy
+    // ---------------------------------------------------------------------------------------
+
+    /**
+     * Whether the retry policy may still send {@code ex}'s request again: one applies to it
+     * ({@link Retries#forRequest}), and no part of the response has reached the client, not even
+     * an interim one.
+     */
+    private static boolean retriable(Exchange ex) {
+        return ex.retries != null && !ex.responseStarted && !ex.interimRelayed;
+    }
+
+    /**
+     * Acts on the retry policy's {@code decision} about an attempt of {@code ex} ({@code why} it
+     * may be retried), counting it in {@code cluster} as Envoy does: {@code upstream_rq_retry} for
+     * a retry, {@code upstream_rq_retry_limit_exceeded} and the {@code URX} flag when the policy
+     * retries the condition but no retry is left.
+     *
+     * @return whether to send the request again
+     */
+    private boolean retrying(Exchange ex, ProxyStats.ClusterStats cluster, Retries.Decision decision, String why) {
+        switch (decision) {
+            case RETRY -> {
+                cluster.rqRetry.inc();
+                if (LOG.isLoggable(Level.DEBUG)) {
+                    LOG.log(Level.DEBUG, ex.log + "retry " + ex.retries.retried() + " of "
+                            + ex.retries.policy().numRetries() + " after " + why);
+                }
+                // What a failed attempt marked is not the exchange's: its route's exhaustion, its status.
+                ex.flow.removeResponseFlag(ResponseFlag.UPSTREAM_RETRY_LIMIT_EXCEEDED);
+                return true;
+            }
+            case LIMIT_EXCEEDED -> {
+                LOG.log(Level.DEBUG, ex.log + "no retry left after " + why);
+                cluster.rqRetryLimitExceeded.inc();
+                ex.flow.addResponseFlag(ResponseFlag.UPSTREAM_RETRY_LIMIT_EXCEEDED);
+                return false;
+            }
+            default -> {
+                return false;
+            }
+        }
+    }
+
+    /**
+     * Asks the retry policy about {@code response}, the final response head of an attempt, before
+     * any filter sees it: a status it retries closes the attempt's connection (or stream) and sends
+     * the request again ({@link RetryAttempt}); a response it lets through after retries counts as
+     * {@code upstream_rq_retry_success}.
+     */
+    private void retryOnStatus(Exchange ex, ServerConnection conn, HttpResponse response) throws IOException {
+        if (!retriable(ex) || ex.forwarding != null) return;
+        int code = conn.responseStatus(response);
+        Retries.Decision decision = ex.retries.decide(code);
+        if (decision == Retries.Decision.NO && ex.retries.retried() > 0) {
+            conn.cluster.rqRetrySuccess.inc();
+        }
+        if (retrying(ex, conn.cluster, decision, "status " + code)) {
+            // The attempt's status, for its stats and its trace; the next attempt's replaces it.
+            ex.flow.upstreamStatus(code);
+            // (Its body is not read: the connection goes, a stream is reset.)
+            ex.channel.serverConnectionDone(conn);
+            conn.inExchange = false;
+            conn.close();
+            throw new RetryAttempt("status_" + code);
+        }
+    }
+
+    /**
+     * Waits for {@code conn}'s response head until the attempt's per-try timeout.
+     *
+     * @throws PerTryTimeout if it runs out first
+     */
+    private static void awaitPerTry(Exchange ex, ServerConnection conn) throws IOException {
+        long left = ex.perTryDeadline - System.nanoTime();
+        long millis = left <= 0 ? 0 : Math.max(1, (left + 999_999) / 1_000_000);
+        if (millis > 0 && conn.awaitResponse((int) Math.min(Integer.MAX_VALUE, millis))) return;
+        if (ex.perTryDeadline - System.nanoTime() > TimeUnit.MILLISECONDS.toNanos(10)) {
+            // An HTTP/1.1 connection's own read timeout, shorter than what was left: that is the idle timeout.
+            throw new SocketTimeoutException("no response from the server");
+        }
+        throw new PerTryTimeout(ex.retries == null ? 0 : ex.retries.perTryTimeoutNanos() / 1_000_000);
+    }
+
+    /**
+     * Waits before {@code ex}'s next attempt as the retry policy's backoff says, at most what is
+     * left of its budget, while watching for the client to leave. A new attempt starts afresh:
+     * without the status of the one before.
+     *
+     * @throws ClientFailure if the client disconnected meanwhile
+     */
+    private void awaitRetry(Exchange ex, String hostAndPort) throws IOException {
+        ex.flow.upstreamStatus(0);
+        long wait = ex.retries.nextWaitNanos(server.backoffRandom, backoffBudgetNanos(ex, ex.retries.policy().backoff()));
+        if (wait <= 0) return;
+        if (LOG.isLoggable(Level.DEBUG)) {
+            LOG.log(Level.DEBUG, ex.log + "waiting " + TimeUnit.NANOSECONDS.toMillis(wait) + " ms before retrying "
+                    + hostAndPort);
+        }
+        java.util.function.LongConsumer sleeper = server.backoffSleeper;
+        if (sleeper != null) {
+            sleeper.accept(wait);
+            return;
+        }
+        ex.channel.awaitUnlessClientLeaves(System.nanoTime() + wait);
+    }
+
+    /**
+     * Reads a request body the retry policy may have to send again, up to {@code maxBytes}: one
+     * that fits becomes the request's ({@link FullHttpRequest}, as {@link #aggregateRequest}
+     * makes); a larger one (declared, or found to be as it is read) is streamed as it would have
+     * been, the pieces read so far first ({@link Retries#readAhead}), and is never retried.
+     */
+    private void readForReplay(Exchange ex, int maxBytes) throws IOException {
+        if (ex.body.declaredLength() > maxBytes) return;
+        HttpRequest request = ex.request;
+        if (HttpUtil.is100ContinueExpected(request)) {
+            ex.channel.writeContinue();
+        }
+        request.headers().remove(HttpHeaderNames.EXPECT);
+        List<HttpContent> read = new ArrayList<>();
+        long size = 0;
+        HttpHeaders trailers = null;
+        HttpContent content;
+        while ((content = ex.body.next()) != null) {
+            read.add(content);
+            size += content.contentLength();
+            if (size > maxBytes) {
+                LOG.log(Level.DEBUG, ex.log + "request body over " + maxBytes + " bytes: streamed, never retried");
+                ex.body = Retries.readAhead(read, ex.body);
+                return;
+            }
+            if (content instanceof LastHttpContent last) {
+                trailers = last.trailingHeaders();
+            }
+        }
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream((int) size);
+        for (HttpContent piece : read) buffer.write(piece.content(), 0, piece.contentLength());
+        DefaultFullHttpRequest full = new DefaultFullHttpRequest(request.protocolVersion(), request.method(),
+                request.uri(), request.headers(), buffer.toByteArray());
+        if (trailers != null) {
+            full.trailingHeaders().set(trailers);
+        }
+        HttpUtil.setTransferEncodingChunked(full, false);
+        HttpUtil.setContentLength(full, full.content().length);
+        ex.request = full;
+    }
+
     /** Ends the trace's attempt in progress on a failed connection, if it has one. */
     private static void traceAttemptEnded(Exchange ex, String errorType) {
         if (!ex.attemptTraced) return;
@@ -2456,6 +2670,9 @@ final class ClientConnection implements Runnable {
             return send(ex, conn, retryAllowed);
         } catch (StaleConnection e) {
             error = e.getCause() instanceof Misdirected ? "misdirected_request" : "stale_connection";
+            throw e;
+        } catch (RetryAttempt e) {
+            error = e.error;
             throw e;
         } catch (ClientFailure e) {
             error = "downstream_disconnect";
@@ -2518,6 +2735,8 @@ final class ClientConnection implements Runnable {
         cluster.requestStarted();
         long sentAt = cluster.enabled ? ClientFlowContext.now() : 0;
         RequestPump pump = null;
+        // The final response head has been read: from here on, nothing is retried.
+        boolean headRead = false;
         try {
             // The transport may close it if the client cancels the exchange (an HTTP/2 reset).
             ex.channel.serverConnectionInUse(conn);
@@ -2581,11 +2800,29 @@ final class ClientConnection implements Runnable {
             }
             if (response == null) {
                 filters.proxyToServerRequestSent();
-                response = readResponseHead(ex, conn, false, retryAllowed, retryAllowed);
+                long perTry = ex.retries != null ? ex.retries.perTryTimeoutNanos() : 0;
+                // (Never 0, which means none.)
+                ex.perTryDeadline = perTry > 0 ? (System.nanoTime() + perTry) | 1 : 0;
+                try {
+                    response = readResponseHead(ex, conn, false, retryAllowed, retryAllowed);
+                } finally {
+                    ex.perTryDeadline = 0;
+                }
             }
+            headRead = true;
+            if (ex.retries != null) retryOnStatus(ex, conn, response);
             return relayResponse(ex, conn, response);
         } catch (ServerTimeout e) {
             if (pump != null && pump.clientFailed()) return clientLeft(ex, conn, pump);
+            if (e.getCause() instanceof PerTryTimeout perTry) {
+                cluster.rqPerTryTimeout.inc();
+                if (!headRead && retriable(ex) && retrying(ex, cluster,
+                        ex.retries.decide(Retries.Failure.PER_TRY_TIMEOUT), "per-try timeout")) {
+                    conn.close();
+                    reportServerFailure(conn.flowContext, perTry);
+                    throw new RetryAttempt("per_try_timeout");
+                }
+            }
             cluster.rqTimeout.inc();
             filters.serverToProxyResponseTimedOut();
             conn.close();
@@ -2608,6 +2845,14 @@ final class ClientConnection implements Runnable {
             }
             conn.close();
             reportServerFailure(conn.flowContext, reason);
+            if (!headRead && retriable(ex)) {
+                boolean refused = reason instanceof Http2UpstreamConnection.Unprocessed
+                        || reason instanceof Http3UpstreamConnection.Unprocessed;
+                Retries.Failure failure = refused ? Retries.Failure.REFUSED_STREAM : Retries.Failure.RESET;
+                if (retrying(ex, cluster, ex.retries.decide(failure), refused ? "refused stream" : "reset")) {
+                    throw new RetryAttempt(refused ? "refused_stream" : "upstream_reset");
+                }
+            }
             if (ex.responseStarted) {
                 ex.flow.addResponseFlag(ResponseFlag.UPSTREAM_REMOTE_RESET);
                 ex.flow.setResponseCodeDetails("upstream_reset_after_response_started");
@@ -2774,6 +3019,7 @@ final class ClientConnection implements Runnable {
         while (true) {
             HttpResponse response;
             try {
+                if (ex.perTryDeadline != 0) awaitPerTry(ex, conn);
                 if (conn.awaitResponseHead()) {
                     ex.flow.markFirst(ClientFlowContext.FIRST_RESPONSE_BYTE);
                 }
@@ -2799,6 +3045,7 @@ final class ClientConnection implements Runnable {
                 return response;
             }
             if (code >= 100 && code < 200 && code != 101) {
+                ex.interimRelayed = true;
                 writeToClient(() -> ex.channel.writeInformational(response));
                 continue;
             }

@@ -1373,6 +1373,35 @@ public interface HttpProxyServerBootstrap {
     }
 
     /**
+     * Sets Envoy's retry policy for requests to servers: which failures and responses send a
+     * request again ({@code retry_on}), how many times, how long each attempt may wait for its
+     * response head, and the backoff between attempts. Only requests that are safe to send again
+     * are retried: idempotent methods (unless the policy opts in to the others), bodies the proxy
+     * could read in full (up to {@link RetryPolicy#maxReplayBytes()}), and never once any of the
+     * response has reached the client. A request whose retries run out gets the last attempt's
+     * answer with the {@code URX} response flag.
+     *
+     * <p>The default is none (null): the proxy retries only what it always has (a stale kept-alive
+     * connection, a stream an HTTP/2 or HTTP/3 server did not process, the next route of a {@link
+     * ChainedProxyManager}).
+     *
+     * @param retryPolicy the policy, or null for none
+     * @return this bootstrap
+     */
+    default HttpProxyServerBootstrap withRetryPolicy(RetryPolicy retryPolicy) {
+        throw new UnsupportedOperationException(getClass().getName() + " does not support a retry policy");
+    }
+
+    /**
+     * The retry policy set so far ({@link #withRetryPolicy}).
+     *
+     * @return the policy, or null for none
+     */
+    default RetryPolicy getRetryPolicy() {
+        return null;
+    }
+
+    /**
      * Closes pooled connections idle for longer than this; {@code null} keeps them.
      *
      * @param idleTimeout the maximum idle time before a pooled connection is closed

@@ -71,6 +71,13 @@ replay](../guides/addons.md)), and so are `--mitm` and its CA options.
 | `circuit_breakers` | Envoy's [circuit breakers](../guides/upstream-resilience.md#circuit-breakers) for every upstream: `max_connections=N,max_pending_requests=N,max_requests=N,max_retries=N` (one left out takes Envoy's default: `1024`, `1024`, `1024`, `3`; a value or the whole setting may be `unlimited`; `default` sets Envoy's four); over a threshold, `503` at once with `UO` | `unlimited` (off) |
 | `circuit_breakers.<host>_<port>` | the thresholds of one destination server, as `circuit_breakers` (the port after the last underscore, or `host\:port` with the colon escaped) | `circuit_breakers` |
 | `circuit_breakers_proxy.<host>_<port>` | the thresholds of one chained proxy, by its address | `circuit_breakers` |
+| `retry_on` | Envoy's [retry policy](../guides/upstream-resilience.md#retry-policy): the conditions that retry a request to a server, by Envoy's names separated by commas (`connect-failure`, `reset`, `refused-stream`, `5xx`, `gateway-error`, `retriable-status-codes`, `retriable-4xx`) | none (off) |
+| `num_retries` | retries per request after its first attempt | `1` |
+| `per_try_timeout` | milliseconds each attempt may wait for the response head | none |
+| `retriable_status_codes` | statuses `retriable-status-codes` retries, separated by commas | none |
+| `retry_backoff` | `<base>[,<max>]` milliseconds between retries, jittered (`<max>` defaults to 10 × `<base>`; `0` retries at once) | `25,250` |
+| `retry_non_idempotent` | `true` retries non-idempotent methods (`POST`, `PATCH`, ...) too | `false` |
+| `retry_max_replay_bytes` | the largest request body read ahead so the request can be sent again; larger ones are not retried | `65536` |
 | `max_concurrent_per_client` | exchanges each client IP may run at once; more get `429` (see [Concurrency limiting](../guides/concurrency-limiting.md)) | off |
 | `pool_idle_timeout` | seconds before idle pooled connections close | none |
 | `pool_shared_mitm_connections` / `pool_per_request_in_mitm` | pool intercepted TLS connections, per session / per request | `false` |

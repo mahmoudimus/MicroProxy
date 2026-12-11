@@ -2,7 +2,8 @@
 
 Protect servers and chained proxies from more traffic than they can take, and keep one slow
 upstream from tying up the proxy. Use this page to set Envoy's circuit breakers per destination
-and per chained proxy, and to read what they did from the stats and the access log.
+and per chained proxy, and to read what they did from the stats and the access log. Its last
+section sets Envoy's retry policy for failed requests.
 
 ## Circuit breakers
 
@@ -71,7 +72,8 @@ A destination is named as requests name it: the host in lower case and the port
 `ChainedProxy` gives it (`getChainedProxyAddress()`): the host name it was configured with, or
 the IP address.
 
-`max_retries` is read and shown with the others; the retry policy enforces it.
+`max_retries` is read and shown with the others, but nothing counts against it yet: the
+[retry policy](#retry-policy)'s retries do not.
 
 ### Compared with the pool's limits
 
@@ -99,3 +101,114 @@ connection is a pending request, so `max_pending_requests` bounds how many wait.
 
 QUIC connections to HTTP/3 servers (`--http3-upstream`) are not counted against
 `max_connections`; their requests count against `max_requests` as any others do.
+
+## Retry policy
+
+Without a retry policy, the proxy sends a request again only in the cases it always has: a
+kept-alive connection the server had closed, a stream an HTTP/2 or HTTP/3 server did not process
+(`GOAWAY`, `REFUSED_STREAM`), and the next route a chained proxy manager offers. A retry policy
+also retries failures of the server itself, as Envoy's route retry policy does. It is off by
+default; it is on once it names a condition.
+
+### Conditions
+
+`retry_on` takes Envoy's names, separated by commas:
+
+| condition | retries |
+|---|---|
+| `connect-failure` | a connection that could not be made: refused, timed out, its TLS handshake failed. A name that does not resolve (`DF`) and an open circuit breaker (`UO`) are not retried |
+| `reset` | a server that did not answer: it closed or reset the connection or stream before its response head was complete, sent a malformed head, or let the [per-try timeout](#per-try-timeout) run out. Includes `connect-failure` and `refused-stream` |
+| `refused-stream` | a stream an HTTP/2 server reset with `REFUSED_STREAM` (an HTTP/3 server's `H3_REQUEST_REJECTED`), once the proxy's own three resends of such a stream are spent |
+| `5xx` | any `5xx` response, and whatever `reset` retries |
+| `gateway-error` | a `502`, `503` or `504` response, and whatever `reset` retries |
+| `retriable-status-codes` | a response whose status is in `retriable_status_codes` (which do nothing without this condition, as in Envoy) |
+| `retriable-4xx` | a `409 Conflict` response |
+
+A response the policy retries never reaches the filters or the client: the proxy decides on the
+response head before any filter sees it, closes that connection (or resets that stream) without
+reading the body, and sends the request again on a new one.
+
+### What is retried
+
+A request is retried only while it is safe to send again:
+
+- **Idempotent methods.** `GET`, `HEAD`, `OPTIONS`, `TRACE`, `PUT` and `DELETE` (RFC 9110). `POST`,
+  `PATCH` and other methods only with `retry_non_idempotent`: a server may have acted on a request
+  whose answer was lost. Envoy retries every method; this policy does not unless told to.
+  `CONNECT`, WebSocket and other upgrades are never retried.
+- **Replayable bodies.** The proxy reads a request body of at most `retry_max_replay_bytes`
+  (default 64 KiB) in full before it sends the request, so that it can send it again; a client
+  that sent `Expect: 100-continue` gets the `100 Continue` from the proxy. A body declared larger
+  is streamed as before; one of unknown length (chunked) that turns out larger is streamed too,
+  from the bytes already read. Neither is retried. A request whose body never ends before its
+  response (a gRPC bidirectional stream) waits for that limit, so leave non-idempotent methods
+  off for such traffic.
+- **Nothing sent to the client yet.** Once a response head, or an interim (`1xx`) response, has
+  gone to the client, nothing is retried: a server that resets mid-body leaves the client with a
+  truncated response (`UR`), as without a policy.
+
+### Number of retries and backoff
+
+`num_retries` (default 1) is how many times a request may be sent again after its first attempt:
+with `2`, the server sees it at most three times. The proxy's own resends after a stale
+connection do not count against it.
+
+Between attempts the proxy waits as Envoy does: a random time up to 25 ms before the first retry,
+up to 50 ms before the second, doubling up to 250 ms (`retry_backoff = 25,250`; `<base>` alone
+sets the maximum to ten times it, and `0` retries at once). The waits have no budget of their own:
+`num_retries` bounds them. In Java, `RetryPolicy.Builder.backoff` takes any `RetryBackoff`, whose
+budget (`withBudget`, or the default: the connect timeout, at most 30 s) then caps their sum. A
+client that leaves ends the wait.
+
+### Per-try timeout
+
+`per_try_timeout` (milliseconds) bounds how long each attempt waits for the server's response head
+once the request has been sent, for the requests the policy may retry. An attempt that runs out is
+retried under `reset`, `5xx` or `gateway-error`; the last one is answered `504` with `UT` (and
+`URX` when the policy would have retried it). It does not bound the body, which the idle timeout
+still does.
+
+### Configuring
+
+```sh
+java -jar microproxy.jar --retry-on connect-failure,reset,gateway-error --num-retries 2 \
+    --per-try-timeout 2000 --retry-backoff 25,250
+```
+
+```properties
+retry_on = connect-failure,reset,gateway-error
+num_retries = 2
+per_try_timeout = 2000
+retriable_status_codes = 429
+retry_backoff = 25,250
+retry_non_idempotent = false
+retry_max_replay_bytes = 65536
+```
+
+```java
+MicroProxy.bootstrap().withRetryPolicy(RetryPolicy.builder()
+        .retryOn(RetryOn.CONNECT_FAILURE, RetryOn.RESET, RetryOn.GATEWAY_ERROR)
+        .numRetries(2)
+        .perTryTimeout(Duration.ofSeconds(2))
+        .build());
+```
+
+The policy applies to every request the proxy sends to a server: forward-proxy requests,
+requests in intercepted sessions and a reverse proxy's. Through a chained proxy, the route's own
+failover comes first: the policy's `connect-failure` retry starts again from the first route once
+every route has failed.
+
+### What it shows
+
+- **Access log:** a request whose retries ran out, on a condition the policy retries, gets the
+  last attempt's answer with the `URX` response flag (beside that answer's own, such as `UF` or
+  `UT`). A request that succeeded after retries has no flag for them.
+- **Stats:** in the cluster of the attempt ([Stats](../reference/stats.md#http-listener-cluster-and-server-stats)),
+  `upstream_rq_retry` counts every request sent again (the policy's retries and the proxy's own
+  stale-connection resends), `upstream_rq_retry_success` retried requests whose last attempt got
+  a response the policy let through, `upstream_rq_retry_limit_exceeded` requests the policy would
+  have retried again with no retry left, and `upstream_rq_per_try_timeout` attempts whose per-try
+  timeout ran out. Each attempt counts in `upstream_rq_total` and its status class
+  (`upstream_rq_5xx`, ...).
+- **Admin listener:** `/config_dump` shows the policy under `retry_policy`, with Envoy's field
+  names.

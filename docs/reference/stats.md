@@ -44,7 +44,10 @@ cardinality](../observability/metrics.md#clusters-and-cardinality)).
 | `cluster.<cluster>.circuit_breakers.default.cx_open`, `rq_pending_open`, `rq_open`, `rq_retry_open` | gauge | 1 while an upstream of the cluster is at its `max_connections`, `max_pending_requests`, `max_requests` or `max_retries` threshold, else 0 |
 | `cluster.<cluster>.upstream_rq_total`, `_active` | counter, gauge | requests sent to the cluster (each attempt) |
 | `cluster.<cluster>.upstream_rq_1xx` ... `_5xx`, `upstream_rq_time` | counter, histogram | the server's responses by class, and request time |
-| `cluster.<cluster>.upstream_rq_retry`, `_timeout`, `_rx_reset` | counter | requests sent again after a stale keep-alive connection (or a `421` on a coalesced HTTP/2 connection); that timed out (`UT`); that the server reset or cut off (`UR`, `UC`) |
+| `cluster.<cluster>.upstream_rq_retry`, `_timeout`, `_rx_reset` | counter | requests sent again: after a stale keep-alive connection (or a `421` on a coalesced HTTP/2 connection), or by the [retry policy](../guides/upstream-resilience.md#retry-policy); that timed out (`UT`); that the server reset or cut off (`UR`, `UC`) |
+| `cluster.<cluster>.upstream_rq_retry_success` | counter | retried requests whose last attempt got a response the retry policy let through |
+| `cluster.<cluster>.upstream_rq_retry_limit_exceeded` | counter | requests the retry policy would have retried again, with no retry left (`URX`) |
+| `cluster.<cluster>.upstream_rq_per_try_timeout` | counter | attempts whose response head did not come within the retry policy's per-try timeout |
 | `cluster.<cluster>.ssl.handshake`, `ssl.connection_error` | counter | TLS handshakes with servers and TLS chained proxies |
 | `cluster.<cluster>.ssl.retry_without_sni` | counter | TLS handshakes with servers tried again without SNI after the server's `unrecognized_name` alert ([`--tls-retry-without-sni`](../guides/mitm.md#server-tls-failures)) |
 | `cluster.<cluster>.upstream_cx_rx_bytes_total`, `_tx_bytes_total` | counter | bytes read from / written to the cluster (decrypted over TLS, as the downstream ones; tunnels included; over QUIC, the datagrams' bytes, added when the connection closes) |

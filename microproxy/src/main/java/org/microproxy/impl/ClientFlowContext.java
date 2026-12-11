@@ -356,6 +356,11 @@ final class ClientFlowContext extends FlowContext {
         FLAGS.getAndBitwiseOr(this, 1L << flag.ordinal());
     }
 
+    /** Takes {@code flag} off the current exchange's flags: it was an attempt's, and the exchange goes on. */
+    void removeResponseFlag(ResponseFlag flag) {
+        FLAGS.getAndBitwiseAnd(this, ~(1L << flag.ordinal()));
+    }
+
     /** Whether {@code flag} has been added for the current exchange. */
     boolean hasResponseFlag(ResponseFlag flag) {
         return ((long) FLAGS.getVolatile(this) & (1L << flag.ordinal())) != 0;

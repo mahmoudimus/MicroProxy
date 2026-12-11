@@ -482,6 +482,12 @@ final class ProxyStats {
         private final Counter[] rqClass = new Counter[6];
         final Histogram rqTime;
         final Counter rqRetry;
+        /** Retried requests whose last attempt got a response the retry policy let through. */
+        final Counter rqRetrySuccess;
+        /** Requests the retry policy would have retried again, with no retry left ({@code URX}). */
+        final Counter rqRetryLimitExceeded;
+        /** Attempts whose response head did not come within the retry policy's per-try timeout. */
+        final Counter rqPerTryTimeout;
         final Counter rqTimeout;
         final Counter rqRxReset;
         final Counter sslHandshake;
@@ -544,7 +550,14 @@ final class ProxyStats {
                 rqClass[c] = counter(p + "upstream_rq_" + c + "xx", "Responses from the cluster by status class");
             }
             rqTime = histogram(p + "upstream_rq_time", "Milliseconds from sending a request to the end of its response");
-            rqRetry = counter(p + "upstream_rq_retry", "Requests sent again on a new connection");
+            rqRetry = counter(p + "upstream_rq_retry",
+                    "Requests sent again: after a stale connection, or by the retry policy");
+            rqRetrySuccess = counter(p + "upstream_rq_retry_success",
+                    "Retried requests whose last attempt got a response the retry policy let through");
+            rqRetryLimitExceeded = counter(p + "upstream_rq_retry_limit_exceeded",
+                    "Requests the retry policy would have retried again, with no retry left");
+            rqPerTryTimeout = counter(p + "upstream_rq_per_try_timeout",
+                    "Attempts whose response head did not come within the retry policy's per-try timeout");
             rqTimeout = counter(p + "upstream_rq_timeout", "Requests whose response did not come in time");
             rqRxReset = counter(p + "upstream_rq_rx_reset", "Requests the server reset or closed the connection of");
             sslHandshake = counter(p + "ssl.handshake", "TLS handshakes with the cluster that succeeded");

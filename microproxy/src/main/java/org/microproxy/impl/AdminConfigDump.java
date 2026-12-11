@@ -47,6 +47,30 @@ final class AdminConfigDump {
         return value == org.microproxy.CircuitBreakers.UNLIMITED ? "unlimited" : value;
     }
 
+    /** The retry policy as Envoy's route config names its fields; null for none. */
+    private static Map<String, Object> retryPolicy(org.microproxy.RetryPolicy p) {
+        if (p == null) return null;
+        Map<String, Object> m = new LinkedHashMap<>();
+        java.util.List<String> on = new java.util.ArrayList<>();
+        for (org.microproxy.RetryPolicy.RetryOn r : p.retryOn()) on.add(r.envoyName());
+        m.put("retry_on", String.join(",", on));
+        m.put("num_retries", p.numRetries());
+        m.put("per_try_timeout", p.perTryTimeout().map(AdminConfigDump::duration).orElse(null));
+        m.put("retriable_status_codes", new java.util.ArrayList<>(p.retriableStatusCodes()));
+        org.microproxy.RetryBackoff backoff = p.backoff();
+        Map<String, Object> backOff = null;
+        if (!backoff.isNone()) {
+            backOff = new LinkedHashMap<>();
+            backOff.put("base_interval", duration(backoff.initial()));
+            backOff.put("max_interval", duration(backoff.max()));
+            backOff.put("jitter", backoff.jittered());
+        }
+        m.put("retry_back_off", backOff);
+        m.put("retry_non_idempotent", p.retryNonIdempotent());
+        m.put("max_replay_bytes", p.maxReplayBytes());
+        return m;
+    }
+
     /** {@code s} without the user information of the URLs in it. */
     static String redactUrls(String s) {
         return s == null ? null : USER_INFO.matcher(s).replaceAll("//" + REDACTED + "@");
@@ -142,6 +166,7 @@ final class AdminConfigDump {
         b.circuitBreakers.chainedProxies().forEach((k, v) -> proxyBreakers.put(k, thresholds(v)));
         breakers.put("chained_proxies", proxyBreakers);
         boot.put("circuit_breakers", breakers);
+        boot.put("retry_policy", retryPolicy(b.retryPolicy));
         Map<String, Object> chained = null;
         if (b.chainProxyManager != null) {
             chained = new LinkedHashMap<>();

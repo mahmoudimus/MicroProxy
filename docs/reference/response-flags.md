@@ -26,7 +26,7 @@ as it did; trackers, filters, scripts (`ctx.failure`, `ctx.response_flags`,
 | the client left before the response was complete | `DC` | `downstream_remote_disconnect` |
 | the client reset its HTTP/2 or HTTP/3 stream | `DR` | `downstream_remote_reset` |
 | a `ConcurrencyLimiter` refused it | `RL` | `concurrency_limited` |
-| every chained proxy (with backoff between them) failed | `URX`, with the last one's flag | as the last failure |
+| every chained proxy (with backoff between them) failed; or the [retry policy](../guides/upstream-resilience.md#retry-policy) would have retried the last attempt, but `num_retries` were used up | `URX`, with the last one's flag | as the last failure (`via_upstream` for a relayed response) |
 | an exchange, tunnel or CONNECT-UDP flow sat idle for the idle timeout | `SI` | `stream_idle_timeout` |
 | the proxy authenticator refused the client (`407`) | `UAEX` | `auth_rejected` |
 | a filter aborted the exchange (returned `null`) | `LR` | `filter_aborted` |

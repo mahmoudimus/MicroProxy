@@ -13,6 +13,7 @@ import java.util.Deque;
 import java.util.List;
 import java.util.Locale;
 import java.util.ServiceLoader;
+import java.util.function.Consumer;
 import org.microproxy.cache.DiskCacheStore;
 import org.microproxy.cache.HttpCache;
 import org.microproxy.cache.MemoryCacheStore;
@@ -200,6 +201,18 @@ public final class Launcher {
                                            default: off); over one, 503 at once (UO)
               --circuit-breakers-for <host:port>=<spec>  thresholds of one destination server
               --circuit-breakers-for-proxy <host:port>=<spec>  thresholds of one chained proxy
+              --retry-on <list>            Envoy's retry policy: retry requests to servers on
+                                           connect-failure, reset, refused-stream, 5xx,
+                                           gateway-error, retriable-status-codes, retriable-4xx
+                                           (idempotent methods, replayable bodies only; off by
+                                           default)
+              --num-retries <n>            retries per request (default 1)
+              --per-try-timeout <millis>   limit on each attempt's wait for the response head
+              --retriable-status-codes <list>  statuses retriable-status-codes retries (503,429)
+              --retry-backoff <base>[,<max>]  millis between retries, jittered (default 25,250)
+              --retry-non-idempotent       retry POST, PATCH and other non-idempotent methods too
+              --retry-max-replay-bytes <n>  largest request body read ahead so it can be sent
+                                           again (default 65536); larger ones are not retried
               --max-concurrent-per-client <n>  exchanges each client IP may run at once; more
                                            get 429 (CONNECT tunnels count while open)
               --cache-dir <dir>            cache responses on disk (RFC 9111); survives restarts
@@ -663,6 +676,15 @@ public final class Launcher {
                         bootstrap.getCircuitBreakers().withDefaults(CircuitBreakers.Thresholds.parse(value(queue, arg))));
                 case "--circuit-breakers-for" -> circuitBreakersFor(bootstrap, value(queue, arg), arg, false);
                 case "--circuit-breakers-for-proxy" -> circuitBreakersFor(bootstrap, value(queue, arg), arg, true);
+                case "--retry-on" -> retryPolicy(bootstrap, b -> b.retryOn(RetryPolicy.parseRetryOn(value(queue, arg))));
+                case "--num-retries" -> retryPolicy(bootstrap, b -> b.numRetries(intValue(queue, arg)));
+                case "--per-try-timeout" -> retryPolicy(bootstrap,
+                        b -> b.perTryTimeout(Duration.ofMillis(millis(value(queue, arg), arg))));
+                case "--retriable-status-codes" -> retryPolicy(bootstrap,
+                        b -> b.retriableStatusCodes(RetryPolicy.parseStatusCodes(value(queue, arg))));
+                case "--retry-backoff" -> retryPolicy(bootstrap, b -> b.backoff(RetryPolicy.parseBackoff(value(queue, arg))));
+                case "--retry-non-idempotent" -> retryPolicy(bootstrap, b -> b.retryNonIdempotent(true));
+                case "--retry-max-replay-bytes" -> retryPolicy(bootstrap, b -> b.maxReplayBytes(intValue(queue, arg)));
                 case "--max-concurrent-per-client" -> {
                     maxConcurrentPerClient = intValue(queue, arg);
                     if (maxConcurrentPerClient <= 0) {
@@ -1099,6 +1121,25 @@ public final class Launcher {
         CircuitBreakers breakers = bootstrap.getCircuitBreakers();
         bootstrap.withCircuitBreakers(proxy ? breakers.forChainedProxy(hostAndPort, thresholds)
                 : breakers.forHost(hostAndPort, thresholds));
+    }
+
+    /** Changes the retry policy set so far (or a new one) with {@code change}: {@code --retry-on} and the flags beside it. */
+    private static void retryPolicy(HttpProxyServerBootstrap bootstrap, Consumer<RetryPolicy.Builder> change) {
+        RetryPolicy policy = bootstrap.getRetryPolicy();
+        RetryPolicy.Builder b = policy == null ? RetryPolicy.builder() : policy.toBuilder();
+        change.accept(b);
+        bootstrap.withRetryPolicy(b.build());
+    }
+
+    /** A number of milliseconds, at least 0. */
+    private static long millis(String v, String option) {
+        try {
+            long ms = Long.parseLong(v.strip());
+            if (ms >= 0) return ms;
+        } catch (NumberFormatException e) {
+            // below
+        }
+        throw new IllegalArgumentException(option + " needs a number of milliseconds, got: " + v);
     }
 
     private static void chainedProxyBackoff(HttpProxyServerBootstrap bootstrap, String v, String option, boolean jitter) {

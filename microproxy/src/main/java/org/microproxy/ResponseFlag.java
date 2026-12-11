@@ -50,7 +50,10 @@ public enum ResponseFlag {
     RATE_LIMIT_SERVICE_ERROR("RLSE", "RateLimitServiceError"),
     /** {@code DC}: the client went away before the response was complete. */
     DOWNSTREAM_CONNECTION_TERMINATION("DC", "DownstreamConnectionTermination"),
-    /** {@code URX}: every route was tried (with backoff between chained proxies) and failed. */
+    /**
+     * {@code URX}: every route was tried (with backoff between chained proxies) and failed, or the
+     * {@link RetryPolicy retry policy} would have retried the last attempt but had no retry left.
+     */
     UPSTREAM_RETRY_LIMIT_EXCEEDED("URX", "UpstreamRetryLimitExceeded"),
     /** {@code SI}: the exchange, tunnel or flow sat idle for the idle timeout. */
     STREAM_IDLE_TIMEOUT("SI", "StreamIdleTimeout"),

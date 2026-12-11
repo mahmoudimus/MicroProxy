@@ -85,6 +85,13 @@ See [Chained proxies](../guides/chained-proxies.md), [DNSSEC](../guides/dnssec.m
 | `--circuit-breakers <spec>` | Envoy's [circuit breakers](../guides/upstream-resilience.md#circuit-breakers) per upstream (destination `host:port`, or chained proxy): `max_connections=N,max_pending_requests=N,max_requests=N,max_retries=N` (one left out takes Envoy's default: `1024`, `1024`, `1024`, `3`), `default` for Envoy's, or `unlimited` for none (the default: off); over one, `503` at once with `UO` | `circuit_breakers` |
 | `--circuit-breakers-for <host:port>=<spec>` | the thresholds of one destination server (repeatable) | `circuit_breakers.<host>_<port>` |
 | `--circuit-breakers-for-proxy <host:port>=<spec>` | the thresholds of one chained proxy, by its address (repeatable) | `circuit_breakers_proxy.<host>_<port>` |
+| `--retry-on <list>` | Envoy's [retry policy](../guides/upstream-resilience.md#retry-policy): retry requests to servers on `connect-failure`, `reset`, `refused-stream`, `5xx`, `gateway-error`, `retriable-status-codes`, `retriable-4xx` (idempotent methods and replayable bodies only; off by default) | `retry_on` |
+| `--num-retries <n>` | retries per request after its first attempt (default `1`) | `num_retries` |
+| `--per-try-timeout <millis>` | limit on each attempt's wait for the response head; the last one's is `504` with `UT` (default none) | `per_try_timeout` |
+| `--retriable-status-codes <list>` | the statuses `retriable-status-codes` retries, such as `503,429` | `retriable_status_codes` |
+| `--retry-backoff <base>[,<max>]` | milliseconds between retries, each a random time up to a ceiling doubling from `<base>` to `<max>` (default `25,250`; `<max>` defaults to 10 × `<base>`; `0` retries at once) | `retry_backoff` |
+| `--retry-non-idempotent` | retry `POST`, `PATCH` and other non-idempotent methods too | `retry_non_idempotent` |
+| `--retry-max-replay-bytes <n>` | the largest request body read ahead so the request can be sent again (default `65536`); larger ones are streamed and not retried | `retry_max_replay_bytes` |
 | `--accept-proxy-protocol` | require a PROXY protocol header on inbound connections | `allow_proxy_protocol` |
 | `--proxy-protocol-mode <mode>` | `off`, `required` or `optional` (a header is read if one comes; any client can then claim any address) | `allow_proxy_protocol` |
 | `--proxy-protocol-trusted-sources <list>` | IP addresses or CIDR ranges whose PROXY headers count | `proxy_protocol_trusted_sources` |
