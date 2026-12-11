@@ -49,7 +49,7 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `quic/src/test/.../ResetStreamAtFrameTest.java` | absent | `f6d87ce8…` | RESET_STREAM_AT (#116 F5) |
 | `quic/src/test/.../ResetStreamAtParameterTest.java` | absent | `81ed47d0…` | RESET_STREAM_AT (#116 F5) |
 | `quic/src/test/.../TestTickets.java` | absent | `90bd8b17…` | RESET_STREAM_AT (#116 F5) |
-| `quic/.../quic/QuicStream.java` | `69a570d3…` | `5f5ef0c7…` | reliable stream reset delivery (#116 F6) |
+| `quic/.../quic/QuicStream.java` | `69a570d3…` | `42859bf0…` | reliable stream reset delivery (#116 F6); reset review fix (#116 F6) |
 | `quic/.../connection/Chunks.java` | `ec805e35…` | `f0b92ca8…` | reliable stream reset delivery (#116 F6) |
 | `quic/.../connection/Recovery.java` | `ac28058f…` | `542964e1…` | reliable stream reset delivery (#116 F6) |
 | `quic/.../connection/RecvState.java` | `a75e89e0…` | `40b94f69…` | reliable stream reset delivery (#116 F6) |
@@ -57,7 +57,7 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `quic/.../connection/Send.java` | `19b766cc…` | `e979c320…` | reliable stream reset delivery (#116 F6) |
 | `quic/.../connection/SendBuffer.java` | `2eacb1bb…` | `1c907488…` | reliable stream reset delivery (#116 F6) |
 | `quic/.../connection/SendState.java` | `adf05284…` | `683e1fc1…` | reliable stream reset delivery (#116 F6) |
-| `quic/src/test/.../PartialResetLoopbackTest.java` | absent | `25c3a7d2…` | reliable stream reset delivery (#116 F6) |
+| `quic/src/test/.../PartialResetLoopbackTest.java` | absent | `c3458909…` | reliable stream reset delivery (#116 F6); reset review fix (#116 F6) |
 | `quic/src/test/.../Pair.java` | `530179f1…` | `40f5c6b6…` | reliable stream reset delivery (#116 F6) |
 | `quic/src/test/.../PartialResetTest.java` | absent | `5c8fa336…` | reliable stream reset delivery (#116 F6) |
 
