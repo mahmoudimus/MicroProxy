@@ -970,6 +970,30 @@ which builds the record even without trackers; `FlowRecord.trace()` carries the 
 request id becomes the record's unique id. With `FlowTracer.NOOP` every call is skipped behind one
 comparison. The `microproxy-otel` module implements the hook.
 
+## Reverse tunnels: `TunnelHandshake`
+
+The relay and agent of [issue #94](https://github.com/mahmoudimus/MicroProxy/issues/94) open a
+tunnel with an HTTP/1.1 upgrade, after which the connection carries HTTP/2 with the roles swapped.
+`TunnelHandshake` is the codec for that upgrade and nothing else:
+
+- `writeRequest` (agent): `GET <path> HTTP/1.1` with `Host`, `Connection: Upgrade`,
+  `Upgrade: microproxy-tunnel/1`, `Authorization: Bearer <token>` (left out without a token) and
+  `MicroProxy-Backend: <name>`. A field it could not send as given is an `IllegalArgumentException`.
+- `readRequest` (relay) reads the head one byte at a time up to CRLFCRLF, never through a buffering
+  reader, so the bytes after it stay in the stream; at most `maxHeadBytes` are read (431 past
+  that). `parse(byte[])` validates a head a listener has already read. Both require `GET` of the
+  exact path (404 otherwise, 405 for another method) over HTTP/1.1, CRLF line ends with no other CR,
+  LF or control character but HTAB, no obs-fold, one `Host`, no body, an upgrade to
+  `microproxy-tunnel/1` listed in `Connection` (426 otherwise) and exactly one `MicroProxy-Backend`
+  that is a lower-case DNS label (`[a-z0-9][a-z0-9-]{0,62}`). `Head.bearerToken()` gives the token;
+  checking it is the authenticator's job.
+- `writeAccept` sends the `101`; `writeRefusal` sends 400, 401, 403, 404, 405, 426, 429, 431 or
+  503 built from the status alone, so a refusal (and the fixed `HttpParseException` messages) never
+  repeats the agent's token or backend.
+- `readResponse` (agent) reads the relay's head the same way, so the relay's HTTP/2 preface stays
+  in the stream; another status is a `RefusedException` carrying it, and a `101` must upgrade to
+  exactly `microproxy-tunnel/1`.
+
 ## Notes for later
 
 - CONNECT-UDP to an upstream MASQUE proxy (HTTP/3 chained proxies).
