@@ -83,7 +83,7 @@ See [Transparent mode](../guides/transparent-mode.md), [Reverse proxy](../guides
 
 ## Upstreams and routing
 
-See [Chained proxies](../guides/chained-proxies.md), [DNSSEC](../guides/dnssec.md), [Forward proxy](../guides/forward-proxy.md), [Concurrency limiting](../guides/concurrency-limiting.md).
+See [Chained proxies](../guides/chained-proxies.md), [DNSSEC](../guides/dnssec.md), [Forward proxy](../guides/forward-proxy.md), [Concurrency limiting](../guides/concurrency-limiting.md), [Rate limiting](../guides/rate-limiting.md).
 
 | Flag | Meaning | Property |
 |---|---|---|
@@ -115,6 +115,8 @@ See [Chained proxies](../guides/chained-proxies.md), [DNSSEC](../guides/dnssec.m
 | `--send-proxy-protocol` | send a PROXY protocol v1 header upstream | `send_proxy_protocol` |
 | `--throttle <read> <write>` | global server bandwidth limits in bytes/s | `throttle_read_bytes_per_second`, `throttle_write_bytes_per_second` |
 | `--max-concurrent-per-client <n>` | exchanges each client IP may run at once; more get 429 (CONNECT tunnels count while open) | `max_concurrent_per_client` |
+| `--local-rate-limit <spec>` | a token bucket per key: `<tokens>/<interval>` (`100/1s`, `5/500ms`, `6000/m`), then optionally `,key=` `client` (the default), `host`, `user` or `header:<name>`, `,burst=<n>` and `,headers` (`x-ratelimit-*` headers); requests over it get 429 with the `RL` flag; runs after scripts, which may set the key header ([Rate limiting](../guides/rate-limiting.md)) | `local_rate_limit` |
+| `--local-rate-limit-shadow` | count the requests over `--local-rate-limit` but refuse none | `local_rate_limit_shadow` |
 | `--strip-tracing-headers` | remove traceparent, tracestate, baggage, B3 and other tracing headers from requests sent upstream | `strip_tracing_headers` |
 | `--strip-request-headers <list>` | also remove these comma-separated request headers | `strip_request_headers` |
 

@@ -30,6 +30,7 @@ as it did; trackers, filters, scripts (`ctx.failure`, `ctx.response_flags`,
 | the client left before the response was complete | `DC` | `downstream_remote_disconnect` |
 | the client reset its HTTP/2 or HTTP/3 stream | `DR` | `downstream_remote_reset` |
 | a `ConcurrencyLimiter` refused it | `RL` | `concurrency_limited` |
+| a `LocalRateLimiter` refused it (not in shadow mode) | `RL` | `local_rate_limited` |
 | every chained proxy (with backoff between them) failed; or the [retry policy](../guides/upstream-resilience.md#retry-policy) would have retried the last attempt, but `num_retries` were used up | `URX`, with the last one's flag | as the last failure (`via_upstream` for a relayed response) |
 | an exchange, tunnel or CONNECT-UDP flow sat idle for the idle timeout, or an HTTP/2 or HTTP/3 request body for `stream_idle_timeout` (`408` before the response) | `SI` | `stream_idle_timeout` |
 | an exchange, tunnel or flow still in progress when its client connection's `drain_timeout` was up after its `max_connection_duration` or `max_requests_per_connection` ([connection lifetime](../guides/protocol-policies.md#connection-lifetime)) | `DT` | `max_connection_duration_reached`, `max_requests_per_connection_reached` |
