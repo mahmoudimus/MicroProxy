@@ -1,0 +1,52 @@
+{
+  "schema": "microproxy.keccak006-predelta/1",
+  "epoch": "keccak-006",
+  "policy": "formal/source/epochs/keccak-006/parent/policy.json",
+  "policy_sha256": "b359649f8d9ca2e1a546814a7cf49983498129e07e0cc4e660ca8d7ebab831fa",
+  "release": {
+    "version": "0.10.0",
+    "commit": "b80932f387b69b50276fd6a4d87bd65a6156955b",
+    "tree": "8231287a8a3b1c1ccb13a20c5bdfc4cd26169909"
+  },
+  "reason": "Declared changes to keccak-006-pinned paths made after the 0.10.0 release. keccak-006 still seals the 0.10.0 bytes of these paths; the next release epoch absorbs them. (1) HKDF array entry points snapshot caller arrays in verified Dafny (CopyInput/ExtractArrays/ExpandArrays/LabelInfoArray) and the bridge calls the generated array entries instead of cloning in handwritten Java. (2) NativeShake methods return ghost source traces (SourceTrace events) proved equal to functions of public values; the callers in NativeMlKem, native_shake_domain and ShakeOwnership bind the new ghost results. The traces are ghost-only: the delivered verifiedcrypto Java is byte-identical.",
+  "verified_by": [
+    "formal-security.yml dafny-hkdf-source-traces: verifies the current Hkdf.dfy units and controls, checks the committed generated VerifiedHkdf/__default.java, and runs the JDK 21/25 HKDF runtime suites",
+    "ci.yml test: runs HkdfArrayInputTest with the full quic test suite",
+    "formal-security.yml dafny-shake-source-traces: verifies NativeShake, its two-run trace harness and every changed caller (NativeMlKem composition included), requires a fresh translation to equal the committed verifiedcrypto Java byte for byte, runs secrecy controls, and runs the resolved-AST coverage checker with its single-mutation controls",
+    "formal-security.yml dafny-shake-api, dafny-kem-composition, dafny-native-codec-sampling: unchanged current-source checks of the same files"
+  ],
+  "paths": {
+    "formal/crypto/NativeMlKem.dfy": {
+      "release": "267ba21db3434f40c67c8540c30264af9ff7fd93ab211478618e777286c0db3a",
+      "current": "4ef9ff0a59c06066fcbbc8b22f32aaafbd10c0f512aa63363a3574208dc8f5a8"
+    },
+    "formal/crypto/NativeShake.dfy": {
+      "release": "97a25d13a672b46b2e947af1537a6eabbd1ada5d3912c83c0f5a8457e31df816",
+      "current": "d1873d960b0e0e08230b4c1aee72cd6adb06051c9a1b4abbdc02e183cb229e63"
+    },
+    "formal/crypto/native_shake_domain.dfy": {
+      "release": "0029621ea31b6edf10c69b62c197f904f0202270e5f6b3f45b789a031622e084",
+      "current": "f066e5109071d6a1bfc0a51de4be05733b9d2e3a13274eb3a5a70c597ac1f66d"
+    },
+    "formal/dafny/hkdf/Hkdf.dfy": {
+      "release": "caea4393f1e85e77f717dbf47f635bc1851b4182b7b4f9d011eb66fddfaf3ddb",
+      "current": "4ff0be35f814b7ad396fb8d643098a856c7e0c55c5d6b411931f58e20f9ac6d3"
+    },
+    "formal/source/ShakeOwnership.dfy": {
+      "release": "3ed874d01c9479e6bfc99c9e3f3001e16ad4987007484e5c197594745f840e4a",
+      "current": "53f0b631a1c579f2a2a27830c0070de0d54d7c9fda0b82fcdc1302b48e67da26"
+    },
+    "quic/src/main/java/io/github/mahmoudimus/quic/internal/verifiedhkdf/HkdfBridge.java": {
+      "release": "ddd8d59fa08271e66d69e3826190ad3acad98fcda5a7d8c795f2d87e05b1b160",
+      "current": "1c2af7421f63cbff3c742adb4b7f0583d9a1fcd7d995ccf982f900ee26e71105"
+    },
+    "quic/src/main/java/io/github/mahmoudimus/quic/internal/verifiedhkdf/VerifiedHkdf/__default.java": {
+      "release": "e03016973f0e0700a760a780cbeb55a255a4dbac93ac6c847b14a1ad5032864a",
+      "current": "4d44ac808e9f19c40de01c3201d229c265a503a63c7afa8bacf4dbbfe9230891"
+    },
+    "quic/src/test/java/io/github/mahmoudimus/quic/HkdfArrayInputTest.java": {
+      "release": null,
+      "current": "36da90751e388ac643689edece6b3e9c1efa54150ee9bfdbc452c8ea1e608da3"
+    }
+  }
+}
