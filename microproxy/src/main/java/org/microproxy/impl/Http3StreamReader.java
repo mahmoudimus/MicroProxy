@@ -132,6 +132,8 @@ final class Http3StreamReader {
     private volatile boolean requestDeadline;
     private volatile long requestStartedNanos;
     private volatile long requestTimeoutNanos;
+    /** A client's stream carries a tunnel ({@link #tunnelOpened}): its reads are not a request body's. */
+    private volatile boolean tunnel;
 
     /** The exchange the stream carries, for the interceptor; null until it exists. */
     volatile FlowContext flow;
@@ -584,6 +586,14 @@ final class Http3StreamReader {
         requestDeadline = false;
     }
 
+    /**
+     * The response opened a tunnel ({@code CONNECT}, a WebSocket): reads are the tunnel's, which
+     * {@code reduce_timeouts} does not shorten, not a request body's.
+     */
+    void tunnelOpened() {
+        tunnel = true;
+    }
+
     /** How long reads of the body wait, in ms, 0 for ever. */
     int readTimeout() {
         int millis = readTimeoutMillis;
@@ -690,8 +700,9 @@ final class Http3StreamReader {
             int timeout = readTimeoutMillis;
             long idleNanos = timeout < 0 ? endpoint.readTimeoutNanos()
                     : timeout == 0 ? Long.MAX_VALUE : TimeUnit.MILLISECONDS.toNanos(timeout);
-            // A client's stream: its idle timeout as reduce_timeouts makes it now.
-            if (!response && idleNanos != Long.MAX_VALUE) idleNanos = endpoint.server.streamIdleTimeoutNanos(idleNanos);
+            // A client's request body: its stream idle timeout as reduce_timeouts makes it now. A
+            // tunnel's (and the session's inside an intercepted CONNECT) keeps its idle timeout.
+            if (!response && !tunnel && idleNanos != Long.MAX_VALUE) idleNanos = endpoint.server.streamIdleTimeoutNanos(idleNanos);
             long waitStarted = System.nanoTime();
             lock.lock();
             try {

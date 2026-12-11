@@ -729,9 +729,10 @@ final class Http2StreamChannel extends Http2Endpoint.Stream implements ClientCha
         private byte[] awaitChunk() throws IOException {
             int timeout = readTimeoutMillis;
             long waitStarted = System.nanoTime();
-            // The stream's idle timeout as reduce_timeouts makes it now.
-            long idleNanos = timeout > 0 ? connection.server.streamIdleTimeoutNanos(TimeUnit.MILLISECONDS.toNanos(timeout))
-                    : Long.MAX_VALUE;
+            long idleNanos = timeout > 0 ? TimeUnit.MILLISECONDS.toNanos(timeout) : Long.MAX_VALUE;
+            // A request body's wait: the stream idle timeout as reduce_timeouts makes it now. A
+            // tunnel's (and the session's inside an intercepted CONNECT) keeps its idle timeout.
+            if (!tunnelOpen && idleNanos != Long.MAX_VALUE) idleNanos = connection.server.streamIdleTimeoutNanos(idleNanos);
             try {
                 while (true) {
                     if (inputClosed) throw new SocketException("the stream was closed");
