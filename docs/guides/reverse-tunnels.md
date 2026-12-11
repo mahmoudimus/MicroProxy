@@ -211,7 +211,8 @@ HttpProxyServer agent = MicroProxy.bootstrap()
         .start();
 ```
 
-The command-line flags (`--mode agent:...`) are planned.
+On the command line, `--mode agent:<uri>` and the `--tunnel-*` flags configure the same agent
+(see [Reverse tunnels](../reference/cli.md#reverse-tunnels) in the CLI reference).
 
 **Dialing.** The agent opens TLS to the relay with the JVM's default trust, or with
 `AgentOptions.Builder.trust(SSLContext)`. It sends the relay's host as SNI, offers ALPN
