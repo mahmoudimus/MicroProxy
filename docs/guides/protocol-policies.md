@@ -147,10 +147,11 @@ policy's, zero turns the limit off, and the first filter of a chain that chooses
     `/config_dump` now, and their stats are registered at zero; the proxy enforces each as the
     work of [#93](https://github.com/mahmoudimus/MicroProxy/issues/93) lands. Until then they do
     not change how traffic is handled: no request is refused, no header is dropped and no
-    connection is closed for them. Do not rely on `headers_with_underscores_action` to protect a
-    server yet. `request_timeout` and `stream_idle_timeout` are
+    connection is closed for them. `request_timeout` and `stream_idle_timeout` are
     enforced: see [Request and stream timeouts](#request-and-stream-timeouts). `max_headers_count`
-    and `max_request_headers_kb` are enforced ([Header limits](#header-limits)).
+    and `max_request_headers_kb` are enforced ([Header limits](#header-limits)), and so is
+    `headers_with_underscores_action` (see
+    [Header names with underscores](../security.md#header-names-with-underscores)).
 
 ### Request and stream timeouts
 

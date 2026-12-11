@@ -1708,6 +1708,18 @@ final class ClientConnection implements Runnable {
      * any transport. Returns whether the client connection stays open.
      */
     private boolean handleRequest(ClientChannel channel, HttpRequest request) throws IOException {
+        // Header names first, for every protocol: what the trackers, authentication and filters see
+        // has no dropped field, and a refused request reaches none of them. (A made-up CONNECT has
+        // only the proxy's own fields.)
+        if (!implicitConnect && socksConnect == 0 && !HeaderNameRules.admit(
+                server.policy(channel.flowContext().getHttpVersion().majorVersion()).headersWithUnderscoresAction(),
+                request.headers(), server.stats.http)) {
+            channel.flowContext().addResponseFlag(ResponseFlag.DOWNSTREAM_PROTOCOL_ERROR);
+            channel.flowContext().setResponseCodeDetails(HeaderNameRules.UNEXPECTED_UNDERSCORE);
+            channel.reject(HttpResponseStatus.BAD_REQUEST);
+            recordRejected(channel.flowContext(), kind(channel), request, HttpResponseStatus.BAD_REQUEST);
+            return false;
+        }
         // A CONNECT or an absolute-form request inside a session goes to the session's server,
         // which the client takes for its proxy; so does everything inside the tunnel one opened.
         Hop hop = via;
