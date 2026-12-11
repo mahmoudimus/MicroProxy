@@ -987,5 +987,102 @@ class CommittedRowsFollowTheCodeTest(unittest.TestCase):
         self.assertIn('#116', predelta.group(0))
 
 
+    def java_method_body(self, rel_path: str, method_name: str) -> str:
+        source = (ROOT / rel_path).read_text(encoding='utf-8')
+        match = re.search(
+            r'\n    (?:private |public |protected |static |final )*[\w<>\[\], .]+ %s\([^)]*\)'
+            r'(?: throws [\w, .]+)? \{\n' % re.escape(method_name),
+            source,
+        )
+        self.assertIsNotNone(match, '%s#%s not found' % (rel_path, method_name))
+        start = match.end()
+        depth, end = 1, start
+        while depth:
+            depth += {'{': 1, '}': -1}.get(source[end], 0)
+            end += 1
+        return source[start:end]
+
+    def test_client_vn_packet_row_tracks_retry_guard_and_f7_blocker_count(self):
+        retry_body = self.java_method_body(CONNECTION, 'handleRetry')
+        vn_body = self.java_method_body(CONNECTION, 'handleVersionNegotiation')
+        retry_increments_authed = bool(re.search(r'\btotalAuthedPackets\s*(?:\+\+|\+=)', retry_body))
+        vn_checks_retry = bool(re.search(r'\bretryReceived\b', vn_body))
+        vn_row = self.rows['vn.client.vn-packet']
+        matrix = FEATURE_MATRIX.read_text(encoding='utf-8')
+        normalized_matrix = ' '.join(matrix.split())
+        if not retry_increments_authed and not vn_checks_retry:
+            self.assertNotEqual('supported', vn_row['status'],
+                                'vn.client.vn-packet is marked supported while handleVersionNegotiation ignores retryReceived')
+            self.assertEqual(116, vn_row['issue'])
+            self.assertIn('retryReceived', vn_row['notes'])
+            self.assertIn('| `vn.client.vn-packet` | client | MUST | `partial` |', matrix)
+            self.assertNotIn('how the client handles one (`vn.client.vn-packet`)', normalized_matrix)
+        unresolved_owned = sorted(
+            row_id for row_id, row in self.rows.items()
+            if row['status'] != 'supported' and row['requirement_level'] in coverage.OWNED_LEVELS
+        )
+        unresolved_must = sorted(
+            row_id for row_id, row in self.rows.items()
+            if row['status'] != 'supported' and row['requirement_level'] == 'MUST'
+        )
+        f7_clause = re.search(r'F7 closes only once .*?--require-resolved`\.', normalized_matrix)
+        self.assertIsNotNone(f7_clause, 'F7 closure clause missing from feature matrix')
+        self.assertIn('all %d remaining `MUST` and `promised-optional` ledger gaps' % len(unresolved_owned),
+                      f7_clause.group(0))
+        for row_id in unresolved_must:
+            with self.subTest(must_gap=row_id):
+                self.assertIn('`%s`' % row_id, f7_clause.group(0))
+
+    def test_formal_security_predelta_names_every_verified_by_job(self):
+        predelta_path = ROOT / 'formal' / 'source' / 'epochs' / 'keccak-006-predelta' / 'pre-release.json'
+        predelta_doc = json.loads(predelta_path.read_text(encoding='utf-8'))
+        workflow = (ROOT / '.github' / 'workflows' / 'formal-security.yml').read_text(encoding='utf-8')
+        formal_jobs: list[str] = []
+        for entry in predelta_doc['verified_by']:
+            if entry.startswith('formal-security.yml '):
+                names = entry[len('formal-security.yml '):].split(':', 1)[0]
+                for job in names.split(','):
+                    job = job.strip()
+                    if job and job not in formal_jobs:
+                        formal_jobs.append(job)
+        self.assertIn('dafny-native-codec-sampling', formal_jobs)
+        formal_security = (ROOT / 'docs' / 'formal-security.md').read_text(encoding='utf-8')
+        predelta_para = re.search(r'\[declared pre-release delta\].*?(?:\n\n|\Z)', formal_security, re.S)
+        self.assertIsNotNone(predelta_para)
+        for job in formal_jobs:
+            with self.subTest(job=job):
+                self.assertRegex(workflow, r'(?m)^  %s:' % re.escape(job))
+                self.assertIn('`%s`' % job, predelta_para.group(0),
+                              'docs/formal-security.md pre-release delta paragraph omits %s' % job)
+
+    def test_feature_matrix_baseline_amplificationlimit_qualifies_unprivileged_causes(self):
+        baseline = json.loads((ROOT / 'quic-interop' / 'results' / '2026-12-11-baseline.json').read_text(encoding='utf-8'))
+        summary = {
+            (entry['condition'], entry['run'], entry['test']): entry
+            for entry in baseline['repetition_summary']
+        }
+        unpriv = summary[('baseline', 'quic_go_client', 'amplificationlimit')]
+        root_diag = summary[('diagnostic_root_runner', 'quic_go_client', 'amplificationlimit')]
+        self.assertEqual((6, 0, 6), (unpriv['attempts'], unpriv['succeeded'], unpriv['failed']))
+        self.assertEqual({'client_exit_1': 5, 'runner_cannot_read_client_download_eacces': 1}, unpriv['causes'])
+        self.assertEqual((6, 2, 4), (root_diag['attempts'], root_diag['succeeded'], root_diag['failed']))
+        self.assertEqual({'client_exit_1': 4}, root_diag['causes'])
+
+        matrix = FEATURE_MATRIX.read_text(encoding='utf-8')
+        normalized_matrix = ' '.join(matrix.split())
+        self.assertNotIn('`amplificationlimit` against quic-go (5/6 unprivileged', normalized_matrix)
+        amp_clause = re.search(r'`amplificationlimit` against quic-go \([^)]*\)', normalized_matrix)
+        self.assertIsNotNone(amp_clause, 'quic-go amplificationlimit summary missing from feature matrix')
+        self.assertIn('6/6 unprivileged', amp_clause.group(0))
+        self.assertIn('5/6', amp_clause.group(0))
+        self.assertIn('timed out', amp_clause.group(0))
+        self.assertIn('1/6 `EACCES`', amp_clause.group(0))
+        self.assertIn('4/6 root diagnostic', amp_clause.group(0))
+
+        amp_notes = self.rows['runner.amplificationlimit']['notes']
+        self.assertIn('6/6 unprivileged', amp_notes)
+        self.assertIn('1/6 EACCES', amp_notes)
+
+
 if __name__ == '__main__':
     unittest.main()

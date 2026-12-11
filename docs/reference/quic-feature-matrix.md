@@ -50,9 +50,9 @@ The ledger keeps three things apart. Client following of a compatible version is
 `vn.client.compatible-follow`. Server selection is `vn.server.selection`. The restart after an
 incompatible Version Negotiation packet is `vn.client.restart`.
 
-Supported: the server's Version Negotiation packet (`vn.server.vn-packet`), how the client handles
-one (`vn.client.vn-packet`), and v2's packet format and keys (`rfc9369.packet-format`,
-`rfc9369.cryptography`). A forced v2 handshake is not evidence of compatible negotiation.
+Supported: the server's Version Negotiation packet (`vn.server.vn-packet`) and v2's packet format
+and keys (`rfc9369.packet-format`, `rfc9369.cryptography`). A forced v2 handshake is not evidence
+of compatible negotiation.
 With `ServerConfig.Builder.compatibleVersionNegotiation` on (off by default), the server moves a
 client to a compatible version it offered (`vn.server.selection`) and sends and checks
 `version_information` (`vn.server.version-information`). Session tickets and Retry and NEW_TOKEN
@@ -66,6 +66,7 @@ leads to one new attempt in a version both sides support (`vn.client.restart`).
 
 | Gap | Role | Level | Status | Detail |
 |---|---|---|---|---|
+| `vn.client.vn-packet` | client | MUST | `partial` | `Connection.handleVersionNegotiation` checks `totalAuthedPackets` but not `retryReceived`, so a Version Negotiation packet received after a valid Retry ends or restarts the attempt instead of being discarded (RFC 9000 section 6.2); neither cited test exercises VN after a processed packet |
 | `vn.v2.version-information` | both | MUST | `partial` | RFC 9369 requires `version_information` from any v2 endpoint; a version 1 client that offers no versions, and a server with compatible version negotiation off, send none |
 
 ## TLS and packet protection (RFC 9001)
@@ -184,20 +185,22 @@ The
 (source `92c49ef2`, before F1 to F6 and before `EndpointFiles` wrote client downloads `rw-r--r--`)
 ran all 22 functional cases in both roles against aioquic and quic-go (88 pairs: 33 passed, 42
 failed, 11 unsupported, 2 invalid from concurrent-runner interference whose locked reruns passed
-5/5). In that baseline, every unprivileged client download failed with `EACCES` (mode `0600` files
-owned by container root; diagnostic root-runner runs separated that defect from protocol behavior),
-the server failed `rebind-port` (6/6 quic-go, 4/6 aioquic) and `rebind-addr` (5/6 quic-go, 3/6
-aioquic), and the client failed `amplificationlimit` against quic-go (5/6 unprivileged, 4/6 root
-diagnostic) and intermittently failed `rebind-addr` against quic-go (1/6 root diagnostic).
+5/5). In that baseline, every unprivileged client download that completed failed the runner's file check
+with `EACCES` (mode `0600` files owned by container root; diagnostic root-runner runs separated
+that defect from protocol behavior), the server failed `rebind-port` (6/6 quic-go, 4/6 aioquic)
+and `rebind-addr` (5/6 quic-go, 3/6 aioquic), and the client failed `amplificationlimit` against
+quic-go (6/6 unprivileged: 5/6 `QuicConnectionException: timed out` and 1/6 `EACCES`; 4/6 root
+diagnostic, all `QuicConnectionException: timed out`) and intermittently failed `rebind-addr`
+against quic-go (1/6 root diagnostic).
 
 Because that baseline predates F1 to F6 and records those failures, it does not close F7.
 `unsupported`: `ecn`. `unverified` (owned by #116 F7, awaiting a clean post-feature full matrix):
 multiplexing, longrtt, amplificationlimit, blackhole, handshakeloss, transferloss,
 handshakecorruption, transfercorruption, rebind-port and rebind-addr. F7 closes only once a
-post-feature full functional matrix passes and all 14 remaining `MUST` and `promised-optional`
-ledger gaps (four `MUST` rows: `rfc9000.handshake.crypto-buffering`, `rfc9001.key-update-error`,
-`rfc9001.keys.aead-limits` and `vn.v2.version-information`; plus the 10 `unverified` `runner.*`
-rows) are resolved under `scripts/security/check_quic_release.py --require-resolved`. These are local
+post-feature full functional matrix passes and all 15 remaining `MUST` and `promised-optional`
+ledger gaps (five `MUST` rows: `rfc9000.handshake.crypto-buffering`, `rfc9001.key-update-error`,
+`rfc9001.keys.aead-limits`, `vn.client.vn-packet` and `vn.v2.version-information`; plus the 10
+`unverified` `runner.*` rows) are resolved under `scripts/security/check_quic_release.py --require-resolved`. These are local
 runs of the upstream runner, not results from the public interop service. The
 [endpoint guide](https://github.com/mahmoudimus/MicroProxy/blob/main/quic-interop/README.md)
 describes the adapter.

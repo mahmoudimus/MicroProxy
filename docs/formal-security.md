@@ -517,7 +517,8 @@ bytes in a detached worktree and runs the unchanged keccak-006 gate on it, so an
 undeclared change still fails. The new bytes are established separately by the
 `formal-security.yml` source-trace and current-checkout jobs (`dafny-hkdf-source-traces`,
 `dafny-shake-source-traces`, `dafny-native-codec-source-traces`,
-`dafny-sampling-source-traces`, `dafny-native-kem-current`, `dafny-mlkem-source-traces`)
+`dafny-sampling-source-traces`, `dafny-mlkem-source-traces`, `dafny-native-codec-sampling`,
+`dafny-native-kem-current`, `dafny-shake-api`, `dafny-kem-composition`)
 and the `ci.yml` JDK 21 and 25 test suites. No released artifact contains them yet, so
 there is no whole-artifact qualification of the change until that release epoch.
 Published artifacts remain immutable.

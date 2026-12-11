@@ -1842,7 +1842,7 @@
       ],
       "status": "unverified",
       "issue": 116,
-      "notes": "Runner sends TESTCASE=transfer. Not measured on the 2026-10-28 image. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server passed against aioquic and quic-go, while the client failed against quic-go (5/6 unprivileged, 4/6 root diagnostic: QuicConnectionException timed out) and failed unprivileged against aioquic due to the 0600 download-mode defect (passed root diagnostic). No post-feature full matrix yet; issue #116 F7."
+      "notes": "Runner sends TESTCASE=transfer. Not measured on the 2026-10-28 image. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server passed against aioquic and quic-go, while the client failed against quic-go (6/6 unprivileged: 5/6 QuicConnectionException timed out and 1/6 EACCES; 4/6 root diagnostic, all QuicConnectionException timed out) and failed unprivileged against aioquic due to the 0600 download-mode defect (passed root diagnostic). No post-feature full matrix yet; issue #116 F7."
     },
     {
       "id": "runner.blackhole",
@@ -2414,9 +2414,9 @@
         "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#versionNegotiateClient",
         "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#versionNegotiationListingOurVersionIsIgnored"
       ],
-      "status": "supported",
-      "issue": null,
-      "notes": "A client abandons the attempt, ignores a Version Negotiation packet that lists its version or arrives after another packet was processed."
+      "status": "partial",
+      "issue": 116,
+      "notes": "A client abandons the attempt with VERSION_MISMATCH (or restarts once when versionNegotiationRestart is on), and ignores a Version Negotiation packet that lists its original version, arrives on a restarted attempt (vnTriggeredAttempt) or arrives after an authenticated packet (totalAuthedPackets > 0). Gap: handleRetry sets retryReceived without incrementing totalAuthedPackets and handleVersionNegotiation does not check retryReceived, so a Version Negotiation packet arriving after a valid Retry ends or restarts the attempt instead of being discarded (RFC 9000 section 6.2; also noted in formal/tla/README.md); neither cited test exercises VN after a processed packet. Issue #116."
     },
     {
       "id": "vn.server.selection",
