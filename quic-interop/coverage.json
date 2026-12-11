@@ -419,11 +419,13 @@
         "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#retryWithLossAndSmallCids",
         "quic/src/test/java/io/github/mahmoudimus/quic/token/TokenTest.java#retryTokenValidatesItsClientUntilExpiry",
         "quic/src/test/java/io/github/mahmoudimus/quic/AioquicInteropTest.java#javaServerWithRetry",
-        "quic/src/test/java/io/github/mahmoudimus/quic/AioquicInteropTest.java#aioquicServerWithRetry"
+        "quic/src/test/java/io/github/mahmoudimus/quic/AioquicInteropTest.java#aioquicServerWithRetry",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/CompatibleVersionNegotiationTest.java#forgedVersion2RetryWithValidV2TagIsDiscardedByVersion1Client",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/CompatibleVersionNegotiationTest.java#secondRetryAndRetryAfterInitialAreDiscarded"
       ],
-      "status": "partial",
-      "issue": 116,
-      "notes": "Server Retry is optional (ServerConfig.retry); a client must handle Retry. Expired or foreign tokens get INVALID_TOKEN. Gap (RFC 9000 section 17.2.5.2, RFC 9369 section 4.1): Connection.handlePacket routes PacketType.RETRY to handleRetry before the long-header version check, handleRetry never checks p.version() == version, and ProtectedPacket.verifyRetry verifies the Retry Integrity Tag with the packet's own version, so a v1 client accepts a forged v2 Retry carrying a valid v2 tag and adopts its SCID and token (also noted in formal/tla/README.md). Issue #116."
+      "status": "supported",
+      "issue": null,
+      "notes": "Server Retry is optional (ServerConfig.retry); a client must handle Retry. Expired or foreign tokens get INVALID_TOKEN. Connection.handleRetry discards any Retry whose version differs from the connection's (RFC 9000 section 17.2.5.2, RFC 9369 section 4.1), a second Retry, and any Retry arriving after an authenticated Initial packet, even with a valid Retry Integrity Tag (PR #252)."
     },
     {
       "id": "rfc9000.address-validation.token-integrity",
@@ -765,11 +767,12 @@
       "tests": [
         "quic/src/test/java/io/github/mahmoudimus/quic/tls/HandshakeTest.java#oversizedMessage",
         "quic/src/test/java/io/github/mahmoudimus/quic/tls/HandshakeTest.java#messageSizeLimitIsConfigurable",
-        "quic/src/test/java/io/github/mahmoudimus/quic/tls/HandshakeTest.java#randomFragmentationManySeeds"
+        "quic/src/test/java/io/github/mahmoudimus/quic/tls/HandshakeTest.java#randomFragmentationManySeeds",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#outOfOrderCryptoPastBufferLimitClosesWithCryptoBufferExceeded"
       ],
-      "status": "unverified",
-      "issue": 116,
-      "notes": "Connection.readCrypto answers CRYPTO data ending more than TransportConfig cryptoBufferSize (default 16 KiB) past the bytes already read at that level with CRYPTO_BUFFER_EXCEEDED. The tests cover fragmented handshakes and the TLS message bound; no connection test drives out-of-order CRYPTO frames past the connection bound."
+      "status": "supported",
+      "issue": null,
+      "notes": "Connection.readCrypto answers CRYPTO data ending more than TransportConfig cryptoBufferSize (default 16 KiB) past the bytes already read at that level with CRYPTO_BUFFER_EXCEEDED. ConnectionTest.outOfOrderCryptoPastBufferLimitClosesWithCryptoBufferExceeded verifies in both Handshake and 1-RTT encryption levels that out-of-order CRYPTO ending right at cryptoBufferSize stays open and 1 byte past closes with CRYPTO_BUFFER_EXCEEDED, alongside HandshakeTest for fragmented handshakes and the TLS message bound (PR #252)."
     },
     {
       "id": "rfc9000.handshake.transport-parameters",
@@ -852,11 +855,12 @@
         "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamsStateTest.java#churnKeepsMapsBounded",
         "quic/src/test/java/io/github/mahmoudimus/quic/connection/PacketSpaceTest.java#storageIsBoundedByLivePackets",
         "quic/src/test/java/io/github/mahmoudimus/quic/connection/PacketSpaceTest.java#nonAckElicitingTailIsBounded",
-        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#datagramReceiveBufferOverflow"
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#datagramReceiveBufferOverflow",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#outOfOrderCryptoPastBufferLimitClosesWithCryptoBufferExceeded"
       ],
       "status": "supported",
       "issue": null,
-      "notes": "Bounds on reassembly pieces, queued datagrams, early 1-RTT packets, CRYPTO buffering and packet tracking. No connection test exceeds the CRYPTO bound (rfc9000.handshake.crypto-buffering)."
+      "notes": "Bounds on reassembly pieces, queued datagrams, early 1-RTT packets, CRYPTO buffering (rfc9000.handshake.crypto-buffering) and packet tracking."
     },
     {
       "id": "rfc9000.packets.coalescing",
@@ -1062,7 +1066,9 @@
       "requirement_level": "MUST",
       "implementation": [
         "quic/src/main/java/io/github/mahmoudimus/quic/connection/StreamsState.java#receivedStopSending",
-        "quic/src/main/java/io/github/mahmoudimus/quic/connection/StreamsState.java#validateReceiveId"
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/StreamsState.java#validateReceiveId",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/StreamsState.java#resetSend",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Send.java#stoppedReset"
       ],
       "tests": [
         "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamLifecycleTest.java#streamStateErrors",
@@ -1070,11 +1076,17 @@
         "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#resetStream",
         "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#stopStream",
         "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#stopBeforeFinish",
-        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#stopDuringFinish"
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#stopDuringFinish",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#stopSendingInReadyOrSendTransmitsResetStreamWithoutApplicationReset",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamLifecycleTest.java#stopSendingStopsWritesAndFinish",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamLifecycleTest.java#stopSendingInSendQueuesResetStreamWithFinalSizeAndLeavesDataSentAlone",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamLifecycleTest.java#stopSendingAfterLocalResetOrFinishKeepsClosedStreamConsistent",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamsStateTest.java#sendStopped",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/PartialResetTest.java#afterStopSendingTheReliableSizeIsZero"
       ],
-      "status": "partial",
-      "issue": 116,
-      "notes": "Frames on the wrong stream direction are STREAM_STATE_ERROR, and receiving STOP_SENDING records stopReason, causes subsequent write/finish calls to fail with STOPPED, and emits StreamEvent.Stopped. Gap (RFC 9000 section 3.5): StreamsState.receivedStopSending does not queue or transmit RESET_STREAM for a stream in Ready or Send unless the application explicitly calls resetStream/reset (also noted in formal/tla/README.md), and no cited test checks that RESET_STREAM is sent in response to STOP_SENDING. Issue #116."
+      "status": "supported",
+      "issue": null,
+      "notes": "Frames on the wrong stream direction are STREAM_STATE_ERROR. Receiving STOP_SENDING on a stream in Ready or Send immediately transitions it to RESET_SENT and queues RESET_STREAM with the peer's error code without waiting for an application reset call (RFC 9000 section 3.5), while Send.stoppedReset and bounded post-release stopped-stream tracking preserve StreamEvent.Stopped, stopped(id), and STOPPED errors on writes and finishes; STOP_SENDING in RESET_SENT is ignored, DATA_SENT defers reset, and locally reset or finished streams stay CLOSED_STREAM before and after acknowledgement (PR #252)."
     },
     {
       "id": "rfc9000.varint",
@@ -1214,10 +1226,12 @@
         "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#prevUpdateUnacked",
         "quic/src/main/java/io/github/mahmoudimus/quic/QuicException.java#KEY_UPDATE_ERROR"
       ],
-      "tests": [],
-      "status": "unverified",
-      "issue": 116,
-      "notes": "A second update before the first is acknowledged closes with KEY_UPDATE_ERROR; no test sends one."
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#secondKeyUpdateBeforeFirstIsAcknowledgedClosesWithKeyUpdateError"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "A second key update before the first is acknowledged closes the connection with KEY_UPDATE_ERROR and transmits CONNECTION_CLOSE(KEY_UPDATE_ERROR) (RFC 9001 section 6.7), verified by ConnectionTest.secondKeyUpdateBeforeFirstIsAcknowledgedClosesWithKeyUpdateError (PR #252)."
     },
     {
       "id": "rfc9001.keys.aead-limits",
@@ -1228,14 +1242,18 @@
       "implementation": [
         "quic/src/main/java/io/github/mahmoudimus/quic/crypto/PacketKey.java#confidentialityLimit",
         "quic/src/main/java/io/github/mahmoudimus/quic/crypto/PacketKey.java#integrityLimit",
-        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#authenticationFailures"
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#authenticationFailures",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#aeadLimitReached",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#finishPacket",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#handleDatagram"
       ],
       "tests": [
-        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#routineKeyUpdatesDuringLongTransfer"
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#routineKeyUpdatesDuringLongTransfer",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#forgedPacketsPastAeadIntegrityLimitCloseWithAeadLimitReached"
       ],
-      "status": "partial",
-      "issue": 116,
-      "notes": "The confidentiality limit triggers routine updates. The integrity limit closes with AEAD_LIMIT_REACHED, but no test drives forged packets past it."
+      "status": "supported",
+      "issue": null,
+      "notes": "The confidentiality limit triggers routine key updates. Exceeding the AEAD integrity limit (AES-GCM and ChaCha20-Poly1305) sets Connection.aeadLimitReached so handleDatagram processes no further packets, transitions to State.CLOSED in finishPacket, and transmits CONNECTION_CLOSE(AEAD_LIMIT_REACHED) before draining (RFC 9001 section 6.6 & Appendix B); ConnectionTest.forgedPacketsPastAeadIntegrityLimitCloseWithAeadLimitReached verifies both cipher suites up to and past PacketKey.integrityLimit via Connection.setAuthenticationFailuresForTest (PR #252)."
     },
     {
       "id": "rfc9001.keys.discard",
@@ -1373,7 +1391,7 @@
       ],
       "status": "supported",
       "issue": null,
-      "notes": "Retry Integrity Tag computation for v1 and v2, checked against the RFC 9001 and RFC 9369 vectors. Connection-level Retry packet version matching (ProtectedPacket.verifyRetry verifies with the packet's own version because Connection.handleRetry does not check p.version() == version) is tracked as a partial gap under rfc9000.address-validation.retry."
+      "notes": "Retry Integrity Tag computation for v1 and v2, checked against the RFC 9001 and RFC 9369 vectors. Connection.handleRetry discards any Retry packet whose version differs from the connection's before verifying the tag (rfc9000.address-validation.retry)."
     },
     {
       "id": "rfc9001.session-resumption",
@@ -1632,7 +1650,8 @@
       "implementation": [
         "quic/src/main/java/io/github/mahmoudimus/quic/connection/Recovery.java#pto",
         "quic/src/main/java/io/github/mahmoudimus/quic/connection/Recovery.java#onLossDetectionTimeout",
-        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Recovery.java#setLossDetectionTimer"
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Recovery.java#setLossDetectionTimer",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#handleTimeout"
       ],
       "tests": [
         "quic/src/test/java/io/github/mahmoudimus/quic/connection/RecoveryTest.java#ptoBacksOffExponentially",
@@ -1642,11 +1661,13 @@
         "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#handshakeAntiDeadlockProbe",
         "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#congestedTailLoss",
         "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#initialRetransmit",
-        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#serverHandshakeRetransmit"
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#serverHandshakeRetransmit",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/MigrationTest.java#clientRebindPortBeforeHandshakeConfirmedRecoversFromHandshakePtoDeadlock",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/MigrationTest.java#handshakePtoInEstablishedBeforeConfirmationCapsAtTwoDatagrams"
       ],
       "status": "supported",
       "issue": null,
-      "notes": "PTO with exponential backoff, probes and the client anti-deadlock probe."
+      "notes": "PTO with exponential backoff, probes, the client anti-deadlock probe, and a companion padded non-probing 1-RTT probe on an unconfirmed client's Handshake PTO once 1-RTT keys are installed (capped at two datagrams per PTO, RFC 9002 section 6.2.4; PR #252)."
     },
     {
       "id": "rfc9002.retry-and-key-discard",
@@ -2344,7 +2365,7 @@
       ],
       "status": "supported",
       "issue": null,
-      "notes": "A client follows a compatible v1/v2 switch to a version it offered: through ClientConfig.Builder.compatibleVersions, or a transport parameter profile that offers versions (the Firefox profile). A client that offers neither keeps its version. It follows at most once, on an Initial of an offered, compatible version that authenticates with that version's Initial keys, and never after a CRYPTO frame in its own version, a HelloRetryRequest or Handshake keys; other protected long headers (Initial, Handshake and 0-RTT) of another version are dropped; Retry packets bypass the long-header version check in Connection.handlePacket and are tracked as a partial gap under rfc9000.address-validation.retry. The tests cover unoffered, repeated, forged and late switches. The interop adapter's v2 client (compatibleVersions(V2), no profile) followed ngtcp2, picoquic and aioquic servers to v2 in 2026-12-11-v2.json (runner.v2). Issue #116 F1."
+      "notes": "A client follows a compatible v1/v2 switch to a version it offered: through ClientConfig.Builder.compatibleVersions, or a transport parameter profile that offers versions (the Firefox profile). A client that offers neither keeps its version. It follows at most once, on an Initial of an offered, compatible version that authenticates with that version's Initial keys, and never after a CRYPTO frame in its own version, a HelloRetryRequest or Handshake keys; other long headers (Initial, Handshake, 0-RTT, and Retry in Connection.handleRetry; rfc9000.address-validation.retry) of another version are dropped. The tests cover unoffered, repeated, forged and late switches. The interop adapter's v2 client (compatibleVersions(V2), no profile) followed ngtcp2, picoquic and aioquic servers to v2 in 2026-12-11-v2.json (runner.v2). Issue #116 F1."
     },
     {
       "id": "vn.client.downgrade-validation",
@@ -2413,11 +2434,14 @@
       ],
       "tests": [
         "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#versionNegotiateClient",
-        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#versionNegotiationListingOurVersionIsIgnored"
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#versionNegotiationListingOurVersionIsIgnored",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/CompatibleVersionNegotiationTest.java#versionNegotiationAfterValidRetryIsIgnored",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/CompatibleVersionNegotiationTest.java#versionNegotiationAfterProcessedInitialOrHandshakeIsIgnored",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/CompatibleVersionNegotiationTest.java#versionNegotiationWithMismatchedConnectionIdsIsDiscarded"
       ],
-      "status": "partial",
-      "issue": 116,
-      "notes": "A client abandons the attempt with VERSION_MISMATCH (or restarts once when versionNegotiationRestart is on), and ignores a Version Negotiation packet that lists its original version, arrives on a restarted attempt (vnTriggeredAttempt) or arrives after an authenticated packet (totalAuthedPackets > 0). Gap: handleRetry sets retryReceived without incrementing totalAuthedPackets and handleVersionNegotiation does not check retryReceived, so a Version Negotiation packet arriving after a valid Retry ends or restarts the attempt instead of being discarded (RFC 9000 section 6.2; also noted in formal/tla/README.md); neither cited test exercises VN after a processed packet. Issue #116."
+      "status": "supported",
+      "issue": null,
+      "notes": "A client abandons the attempt with VERSION_MISMATCH (or restarts once when versionNegotiationRestart is on), and discards a Version Negotiation packet that does not echo both Initial DCID and SCID (RFC 9000 sections 6.2 & 17.2.1), lists its original version, arrives on a restarted attempt (vnTriggeredAttempt), arrives after a valid Retry (retryReceived), or arrives after an authenticated Initial or Handshake packet (totalAuthedPackets > 0), verified by ConnectionTest and CompatibleVersionNegotiationTest (PR #252)."
     },
     {
       "id": "vn.server.selection",
