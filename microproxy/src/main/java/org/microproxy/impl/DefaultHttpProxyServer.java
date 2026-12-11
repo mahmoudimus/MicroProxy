@@ -221,6 +221,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     volatile java.util.function.LongConsumer backoffSleeper;
 
     private final Set<ClientConnection> connections = ConcurrentHashMap.newKeySet();
+    /** The limits on client connections held at once, which the listeners' connections are admitted by. */
+    final DownstreamConnectionLimits downstreamLimits;
     private ServerSocket serverSocket;
     private ExecutorService executor;
     private volatile Thread acceptor;
@@ -361,6 +363,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         this.idleConnectionTimeout = b.idleConnectionTimeout;
         this.connectTimeoutMs = b.connectTimeoutMs;
         this.socketBuffers = b.socketBuffers;
+        this.downstreamLimits = new DownstreamConnectionLimits(b.globalDownstreamMaxConnections, b.maxConnectionsPerClient);
         this.tlsHandshakeTimeout = b.tlsHandshakeTimeout;
         this.policies = new EffectivePolicy[] {null, EffectivePolicy.of(b.effectivePolicy(1)),
                 EffectivePolicy.of(b.effectivePolicy(2)), EffectivePolicy.of(b.effectivePolicy(3))};
@@ -717,15 +720,33 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                 LOG.log(Level.WARNING, "accept failed", e);
                 continue;
             }
+            DownstreamConnectionLimits.Permit permit = downstreamLimits.admit(socket.getInetAddress());
+            if (!permit.admitted()) {
+                // Over a limit: closed before anything is read from it.
+                overflowed(permit, socket.getRemoteSocketAddress());
+                Tls.closeQuietly(socket);
+                continue;
+            }
             ClientConnection connection = new ClientConnection(this, socket);
+            connection.admitted(permit);
             connections.add(connection);
             try {
                 executor.execute(connection);
             } catch (RuntimeException e) {
                 connections.remove(connection);
+                permit.release();
                 Tls.closeQuietly(socket);
             }
         }
+    }
+
+    /** Counts a connection refused by {@code permit}'s limit, which the caller closes. */
+    private void overflowed(DownstreamConnectionLimits.Permit permit, Object client) {
+        ProxyStats.ListenerStats listener = stats.listener();
+        boolean global = permit.refusal() == DownstreamConnectionLimits.Refusal.GLOBAL;
+        (global ? listener.cxOverflow : listener.cxOverflowPerClient).inc();
+        LOG.log(Level.DEBUG, "{0} refused a connection from {1}: {2} client connections at once", name, client,
+                global ? "global_downstream_max_connections" : "max_connections_per_client");
     }
 
     /** The policy of clients that speak HTTP major version {@code version} (1, 2 or 3). */
@@ -738,18 +759,33 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         return policy(clientVersion.majorVersion()).policy();
     }
 
+    /** A client connection has ended, for good: it no longer counts, against the connection limits either. */
     void unregister(ClientConnection connection) {
         connections.remove(connection);
+        connection.releaseAdmission();
     }
+
+    /** H3_EXCESSIVE_LOAD: the code a QUIC connection over the connection limits is closed with. */
+    private static final long H3_EXCESSIVE_LOAD = 0x0107;
 
     /** Serves a QUIC connection the HTTP/3 listener accepted, as a client connection of its own. */
     void acceptHttp3(io.github.mahmoudimus.quic.QuicConnection quic) {
-        ClientConnection connection = new ClientConnection(this, quic.remoteAddress());
+        InetSocketAddress client = quic.remoteAddress();
+        DownstreamConnectionLimits.Permit permit = downstreamLimits.admit(client == null ? null : client.getAddress());
+        if (!permit.admitted()) {
+            // Over a limit: closed before any of its streams is read.
+            overflowed(permit, client);
+            quic.close(H3_EXCESSIVE_LOAD, "too many connections");
+            return;
+        }
+        ClientConnection connection = new ClientConnection(this, client);
+        connection.admitted(permit);
         connections.add(connection);
         try {
             executor.execute(() -> connection.serveHttp3(quic));
         } catch (RuntimeException e) {
             connections.remove(connection);
+            permit.release();
             quic.close();
         }
     }

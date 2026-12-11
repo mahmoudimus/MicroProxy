@@ -118,6 +118,11 @@ public final class Launcher {
               --headers-with-underscores <action>  request headers whose names contain an
                                            underscore: allow (default), drop or reject (400)
                                            not enforced yet (#93): accepted, changes nothing
+              --global-downstream-max-connections <n>  most client connections at once, TCP and
+                                           HTTP/3 together (default 0 = no limit); more are
+                                           closed as accepted, before any read
+              --max-connections-per-client <n>  most connections at once from one client
+                                           address (default 0 = no limit)
               --tls-handshake-timeout <millis>  longest TLS handshake (default 10000, 0 = none)
               --tls-protocols <list>       TLS versions allowed on every TLS connection
                                            (default TLSv1.3,TLSv1.2; "" = JDK defaults)
@@ -647,6 +652,9 @@ public final class Launcher {
                 case "--max-request-headers-kb" -> bootstrap.withMaxRequestHeadersKb(intValue(queue, arg));
                 case "--headers-with-underscores" -> bootstrap.withHeadersWithUnderscoresAction(
                         HeadersWithUnderscoresAction.parse(value(queue, arg)));
+                case "--global-downstream-max-connections" ->
+                        bootstrap.withGlobalDownstreamMaxConnections(connectionLimit(queue, arg));
+                case "--max-connections-per-client" -> bootstrap.withMaxConnectionsPerClient(connectionLimit(queue, arg));
                 case "--tls-handshake-timeout" -> bootstrap.withTlsHandshakeTimeout(Duration.ofMillis(longValue(queue, arg)));
                 case "--proxy-alias" -> bootstrap.withProxyAlias(value(queue, arg));
                 case "--throttle" -> bootstrap.withThrottling(longValue(queue, arg), longValue(queue, arg));
@@ -1088,6 +1096,13 @@ public final class Launcher {
         } catch (NumberFormatException e) {
             throw new IllegalArgumentException(option + " needs a number, got: " + v);
         }
+    }
+
+    /** A connection limit: a number of connections, or 0 for no limit. */
+    private static int connectionLimit(Deque<String> queue, String option) {
+        int n = intValue(queue, option);
+        if (n < 0) throw new IllegalArgumentException(option + " needs a number of connections (0 = no limit), got: " + n);
+        return n;
     }
 
     /** UDP ports, comma-separated, or {@code any} for every port (none). */

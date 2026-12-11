@@ -136,6 +136,9 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     ServerConnectionPoolType serverConnectionPoolType = ServerConnectionPoolType.CONCURRENT_MAP;
     int maxConnectionsPerHost = 10;
     int maxConnections = 200;
+    /** The most client connections at once, and from one client address; 0 for no limit. */
+    int globalDownstreamMaxConnections;
+    int maxConnectionsPerClient;
     Duration poolIdleTimeout;
     /** Epic #93's upstream connection limits: requests per connection (0 = none), lifetime (zero = none), drain. */
     int upstreamMaxRequestsPerConnection;
@@ -263,6 +266,8 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         c.serverConnectionPoolType = serverConnectionPoolType;
         c.maxConnectionsPerHost = maxConnectionsPerHost;
         c.maxConnections = maxConnections;
+        c.globalDownstreamMaxConnections = globalDownstreamMaxConnections;
+        c.maxConnectionsPerClient = maxConnectionsPerClient;
         c.poolIdleTimeout = poolIdleTimeout;
         c.upstreamMaxRequestsPerConnection = upstreamMaxRequestsPerConnection;
         c.upstreamMaxConnectionDuration = upstreamMaxConnectionDuration;
@@ -452,6 +457,13 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         }
         if (p.containsKey("max_total_connections")) {
             withMaxConnections(Integer.parseInt(p.getProperty("max_total_connections").strip()));
+        }
+        if (p.containsKey("global_downstream_max_connections")) {
+            withGlobalDownstreamMaxConnections(
+                    Integer.parseInt(p.getProperty("global_downstream_max_connections").strip()));
+        }
+        if (p.containsKey("max_connections_per_client")) {
+            withMaxConnectionsPerClient(Integer.parseInt(p.getProperty("max_connections_per_client").strip()));
         }
         if (p.containsKey("pool_idle_timeout")) {
             withPoolIdleTimeout(Duration.ofSeconds(Long.parseLong(p.getProperty("pool_idle_timeout").strip())));
@@ -1487,6 +1499,23 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     public HttpProxyServerBootstrap withMaxConnections(int maxConnections) {
         this.maxConnections = positive(maxConnections);
         return this;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withGlobalDownstreamMaxConnections(int maxConnections) {
+        this.globalDownstreamMaxConnections = nonNegativeLimit(maxConnections);
+        return this;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withMaxConnectionsPerClient(int maxConnections) {
+        this.maxConnectionsPerClient = nonNegativeLimit(maxConnections);
+        return this;
+    }
+
+    private static int nonNegativeLimit(int v) {
+        if (v < 0) throw new IllegalArgumentException("must not be negative (0 = no limit): " + v);
+        return v;
     }
 
     @Override

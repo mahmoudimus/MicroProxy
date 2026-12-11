@@ -1494,6 +1494,36 @@ public interface HttpProxyServerBootstrap {
     HttpProxyServerBootstrap withServerConnectionPoolType(ServerConnectionPoolType poolType);
 
     /**
+     * The most client connections the proxy holds open at once, Envoy's {@code
+     * global_downstream_max_connections}: the TCP listener's and the HTTP/3 listener's together.
+     * Over the limit, a new connection is accepted and closed at once, before anything is read from
+     * it, and counted in {@code listener.<address>.downstream_cx_overflow}. Connections made up
+     * inside another (an intercepted HTTP/2 {@code CONNECT} stream, QUIC in a CONNECT-UDP flow) and
+     * the transparent QUIC listener's flows do not count.
+     *
+     * <p>Zero, the default, sets no limit. Envoy has no default either, and warns at startup that
+     * without one the proxy can run out of file descriptors or memory.
+     *
+     * @param maxConnections the most client connections at once, or 0 for no limit
+     * @return this bootstrap
+     * @throws IllegalArgumentException if {@code maxConnections} is negative
+     */
+    HttpProxyServerBootstrap withGlobalDownstreamMaxConnections(int maxConnections);
+
+    /**
+     * The most connections one client address may hold open at once, counted as for {@link
+     * #withGlobalDownstreamMaxConnections}. Over the limit, the client's new connection is accepted
+     * and closed at once, and counted in {@code listener.<address>.downstream_cx_overflow_per_client}.
+     * The address is the TCP or UDP peer's, before any PROXY header is read: behind a load balancer,
+     * every client is the load balancer. Envoy has no such limit; zero, the default, sets none.
+     *
+     * @param maxConnections the most connections at once from one client address, or 0 for no limit
+     * @return this bootstrap
+     * @throws IllegalArgumentException if {@code maxConnections} is negative
+     */
+    HttpProxyServerBootstrap withMaxConnectionsPerClient(int maxConnections);
+
+    /**
      * Pooled connections per target ({@code host:port}); default 10.
      *
      * @param maxConnectionsPerHost the maximum pooled connections per destination

@@ -62,6 +62,15 @@ public record BootstrapView(
                 b.maxHeaderSize, b.maxChunkSize, b.localAddress, b.allowRequestToOriginServer);
     }
 
+    /**
+     * The client connection limits: {@code withGlobalDownstreamMaxConnections}, then {@code
+     * withMaxConnectionsPerClient} (zero: no limit).
+     */
+    public static List<Integer> downstreamConnectionLimits(HttpProxyServerBootstrap bootstrap) {
+        DefaultHttpProxyServerBootstrap b = (DefaultHttpProxyServerBootstrap) bootstrap;
+        return List.of(b.globalDownstreamMaxConnections, b.maxConnectionsPerClient);
+    }
+
     /** The socket buffer sizes: upstream receive, upstream send, client receive, client send (zero: unset). */
     public static List<Integer> socketBuffers(HttpProxyServerBootstrap bootstrap) {
         SocketBuffers b = ((DefaultHttpProxyServerBootstrap) bootstrap).socketBuffers;
