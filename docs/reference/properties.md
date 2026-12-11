@@ -91,6 +91,7 @@ replay](../guides/addons.md)), and so are `--mitm` and its CA options.
 | `retriable_status_codes` | statuses `retriable-status-codes` retries, separated by commas | none |
 | `retry_backoff` | `<base>[,<max>]` milliseconds between retries, jittered (`<max>` defaults to 10 × `<base>`; `0` retries at once) | `25,250` |
 | `retry_non_idempotent` | `true` retries non-idempotent methods (`POST`, `PATCH`, ...) too | `false` |
+| `outlier_detection` | Envoy's [outlier detection](../guides/upstream-resilience.md#outlier-detection): `name=value` pairs separated by commas (`consecutive_5xx`, `consecutive_gateway_failure`, `enforcing_consecutive_5xx`, `enforcing_consecutive_gateway_failure`, `max_ejection_percent`; `base_ejection_time`, `max_ejection_time`, `interval` in milliseconds; `always_eject_one_host`), one left out taking Envoy's default; `default` for all of Envoy's; `off` for none | none (off) |
 | `retry_max_replay_bytes` | the largest request body read ahead so the request can be sent again; larger ones are not retried | `65536` |
 | `max_concurrent_per_client` | exchanges each client IP may run at once; more get `429` (see [Concurrency limiting](../guides/concurrency-limiting.md)) | off |
 | `local_rate_limit` | a token bucket per key, as `--local-rate-limit` takes it (`100/1s,key=header:x-api-key,headers`); requests over it get `429` (see [Rate limiting](../guides/rate-limiting.md)) | off |

@@ -285,6 +285,12 @@ public final class Launcher {
               --retry-non-idempotent       retry POST, PATCH and other non-idempotent methods too
               --retry-max-replay-bytes <n>  largest request body read ahead so it can be sent
                                            again (default 65536); larger ones are not retried
+              --outlier-detection <spec>   Envoy's outlier detection: eject an upstream (chained
+                                           proxy or server) after consecutive failures:
+                                           consecutive_5xx=N,base_ejection_time=ms,
+                                           max_ejection_percent=N,... (one left out: Envoy's
+                                           default), default, or off (the default); an ejected
+                                           chained proxy is skipped, an ejected server 503 (UH)
               --max-concurrent-per-client <n>  exchanges each client IP may run at once; more
                                            get 429 (CONNECT tunnels count while open)
               --local-rate-limit <spec>    a token bucket per key, as <tokens>/<interval>
@@ -830,6 +836,10 @@ public final class Launcher {
                 case "--retry-backoff" -> retryPolicy(bootstrap, b -> b.backoff(RetryPolicy.parseBackoff(value(queue, arg))));
                 case "--retry-non-idempotent" -> retryPolicy(bootstrap, b -> b.retryNonIdempotent(true));
                 case "--retry-max-replay-bytes" -> retryPolicy(bootstrap, b -> b.maxReplayBytes(intValue(queue, arg)));
+                case "--outlier-detection" -> {
+                    String spec = value(queue, arg);
+                    bootstrap.withOutlierDetection(spec.strip().equalsIgnoreCase("off") ? null : OutlierDetection.parse(spec));
+                }
                 case "--max-concurrent-per-client" -> {
                     maxConcurrentPerClient = intValue(queue, arg);
                     if (maxConcurrentPerClient <= 0) {

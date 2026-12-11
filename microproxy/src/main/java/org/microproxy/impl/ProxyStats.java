@@ -79,17 +79,25 @@ final class ProxyStats {
     private final Map<String, Object> quicScopes = new ConcurrentHashMap<>();
 
     ProxyStats(StatsRegistry registry, String listenerName) {
+        this(registry, listenerName, null);
+    }
+
+    /**
+     * With {@code outliers}, the proxy's outlier detection, every cluster has the {@code
+     * outlier_detection.*} stats.
+     */
+    ProxyStats(StatsRegistry registry, String listenerName, OutlierDetector outliers) {
         this.registry = registry;
         this.enabled = registry.enabled();
         this.http = new HttpStats(registry, TagExtractor.sanitize(listenerName));
         this.listener = new ListenerStats(StatsRegistry.NOOP, "-");
         this.tlsInspector = new TlsInspectorStats(registry);
         this.proxyProtocol = new ProxyProtocolStats(registry);
-        this.direct = new ClusterStats(registry, "direct", breakersOpen);
+        this.direct = new ClusterStats(registry, "direct", breakersOpen, outliers);
         this.cache = new ClusterStats(registry, "cache");
         this.replay = new ClusterStats(registry, "replay");
         this.listenerStopped = registry.counter("listener_manager.listener_stopped", "Listeners closed");
-        this.clusters = new ClusterTable(registry, breakersOpen);
+        this.clusters = new ClusterTable(registry, breakersOpen, outliers);
         this.http2Downstream = new ProtocolStats.Http2Stats(registry, "downstream");
         this.http2Upstream = new ProtocolStats.Http2Stats(registry, "upstream");
         this.http3Downstream = new ProtocolStats.Http3Stats(registry, "downstream");
@@ -608,6 +616,8 @@ final class ProxyStats {
         final Counter backoffEngaged;
         final Counter failover;
         final Gauge backoffActive;
+        /** {@code outlier_detection.*}: the proxy's outlier detection about the cluster's upstreams (no-ops without one). */
+        final OutlierStats outlier;
         /** What the cluster is ({@link #CHAINED_PROXY}, {@link #HOST}), for the admin listener; null for the fixed ones. */
         volatile String kind;
         /** When it was last handed out, for {@link StatsRegistry.Overflow#LRU}. */
@@ -624,6 +634,12 @@ final class ProxyStats {
          * gauges, 1 while any of its upstreams has that breaker open.
          */
         ClusterStats(StatsRegistry registry, String name, UpstreamCircuitBreakers.OpenCounts breakersOpen) {
+            this(registry, name, breakersOpen, null);
+        }
+
+        /** With {@code outliers}, the proxy's outlier detection, the cluster has the {@code outlier_detection.*} stats too. */
+        ClusterStats(StatsRegistry registry, String name, UpstreamCircuitBreakers.OpenCounts breakersOpen,
+                OutlierDetector outliers) {
             this.registry = registry;
             this.name = name;
             this.enabled = registry.enabled();
@@ -683,6 +699,7 @@ final class ProxyStats {
             backoffEngaged = counter(p + "backoff_engaged", "Waits before trying the cluster after earlier attempts failed");
             failover = counter(p + "failover", "Connection attempts that failed and moved on to the route's next choice");
             backoffActive = gauge(p + "backoff_active", "Requests waiting before they try the cluster (backing off)");
+            outlier = outliers == null ? OutlierStats.NOOP : new OutlierStats(this, p + "outlier_detection.", outliers);
         }
 
         private Counter counter(String name, String help) {
@@ -752,6 +769,70 @@ final class ProxyStats {
     }
 
     /**
+     * A cluster's {@code outlier_detection.*} stats, under Envoy's names: what the proxy's outlier
+     * detection found and did about the cluster's upstreams.
+     */
+    static final class OutlierStats implements OutlierDetector.Counters {
+        /** Counts nothing: the clusters of a proxy without outlier detection. */
+        static final OutlierStats NOOP = new OutlierStats();
+
+        final Counter ejectionsEnforcedTotal;
+        final Counter ejectionsOverflow;
+        /** Envoy's deprecated count of {@code consecutive_5xx} detections. */
+        final Counter ejectionsConsecutive5xx;
+        private final Counter[] detected = new Counter[OutlierDetector.Type.values().length];
+        private final Counter[] enforced = new Counter[OutlierDetector.Type.values().length];
+
+        private OutlierStats() {
+            Counter none = StatsRegistry.NOOP.counter("none");
+            ejectionsEnforcedTotal = none;
+            ejectionsOverflow = none;
+            ejectionsConsecutive5xx = none;
+            java.util.Arrays.fill(detected, none);
+            java.util.Arrays.fill(enforced, none);
+        }
+
+        /** The stats named {@code prefix}{@code *} of {@code cluster}, whose {@code ejections_active} {@code outliers} reads. */
+        OutlierStats(ClusterStats cluster, String prefix, OutlierDetector outliers) {
+            ejectionsEnforcedTotal = cluster.counter(prefix + "ejections_enforced_total",
+                    "Upstreams of the cluster ejected by outlier detection");
+            ejectionsOverflow = cluster.counter(prefix + "ejections_overflow",
+                    "Ejections not made because max_ejection_percent of the routes were ejected");
+            ejectionsConsecutive5xx = cluster.counter(prefix + "ejections_consecutive_5xx",
+                    "Consecutive 5xx detections (deprecated in Envoy: ejections_detected_consecutive_5xx)");
+            for (OutlierDetector.Type type : OutlierDetector.Type.values()) {
+                detected[type.ordinal()] = cluster.counter(prefix + "ejections_detected_" + type.statName,
+                        "Upstreams of the cluster found to be outliers by " + type.statName + ", ejected or not");
+                enforced[type.ordinal()] = cluster.counter(prefix + "ejections_enforced_" + type.statName,
+                        "Upstreams of the cluster ejected for " + type.statName);
+            }
+            if (cluster.registry.enabled()) {
+                String name = cluster.name;
+                cluster.names.add(prefix + "ejections_active");
+                cluster.registry.gauge(prefix + "ejections_active", "Upstreams of the cluster ejected now",
+                        () -> outliers.active(name));
+            }
+        }
+
+        @Override
+        public void detected(OutlierDetector.Type type) {
+            detected[type.ordinal()].inc();
+            if (type == OutlierDetector.Type.CONSECUTIVE_5XX) ejectionsConsecutive5xx.inc();
+        }
+
+        @Override
+        public void enforced(OutlierDetector.Type type) {
+            ejectionsEnforcedTotal.inc();
+            enforced[type.ordinal()].inc();
+        }
+
+        @Override
+        public void overflow() {
+            ejectionsOverflow.inc();
+        }
+    }
+
+    /**
      * The clusters other than {@code direct}, {@code cache} and {@code replay}: at most {@link
      * StatsRegistry#maxClusters()}, past which new ones share {@code other} or evict the least
      * recently used. Lookups of a known cluster take no lock.
@@ -759,11 +840,18 @@ final class ProxyStats {
     static final class ClusterTable {
         private final StatsRegistry registry;
         private final UpstreamCircuitBreakers.OpenCounts breakersOpen;
+        /** The proxy's outlier detection, or null without one. */
+        private final OutlierDetector outliers;
         private final Map<String, ClusterStats> clusters = new ConcurrentHashMap<>();
         private final ReentrantLock lock = new ReentrantLock();
         private volatile ClusterStats other;
 
         ClusterTable(StatsRegistry registry, UpstreamCircuitBreakers.OpenCounts breakersOpen) {
+            this(registry, breakersOpen, null);
+        }
+
+        ClusterTable(StatsRegistry registry, UpstreamCircuitBreakers.OpenCounts breakersOpen, OutlierDetector outliers) {
+            this.outliers = outliers;
             this.registry = registry;
             this.breakersOpen = breakersOpen;
         }
@@ -782,7 +870,7 @@ final class ProxyStats {
                     if (registry.clusterOverflow() == StatsRegistry.Overflow.OTHER) return other();
                     evictLeastRecentlyUsed();
                 }
-                c = new ClusterStats(registry, name, breakersOpen);
+                c = new ClusterStats(registry, name, breakersOpen, outliers);
                 c.kind = kind;
                 clusters.put(name, c);
                 return c;
@@ -794,7 +882,7 @@ final class ProxyStats {
         private ClusterStats other() {
             ClusterStats o = other;
             if (o == null) {
-                o = new ClusterStats(registry, StatsRegistry.OTHER_CLUSTER, breakersOpen);
+                o = new ClusterStats(registry, StatsRegistry.OTHER_CLUSTER, breakersOpen, outliers);
                 other = o;
             }
             return o;

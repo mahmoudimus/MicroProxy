@@ -20,7 +20,8 @@ public enum ResponseFlag {
     /** {@code LH}: a local health check failed. Not set by the proxy. */
     FAILED_LOCAL_HEALTH_CHECK("LH", "FailedLocalHealthCheck"),
     /**
-     * {@code UH}: no healthy upstream: a relay's backend had no tunnel agent connected ({@link
+     * {@code UH}: no healthy upstream: {@link OutlierDetection outlier detection} has ejected every
+     * upstream the request could go to, or a relay's backend had no tunnel agent connected ({@link
      * ProxyFailure.NoTunnelAgent}).
      */
     NO_HEALTHY_UPSTREAM("UH", "NoHealthyUpstream"),

@@ -130,6 +130,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     final boolean poolPerRequestInMitm;
     /** Envoy's circuit breakers: what each upstream has in use, against its thresholds. */
     final UpstreamCircuitBreakers circuitBreakers;
+    /** Envoy's outlier detection ({@link org.microproxy.HttpProxyServerBootstrap#withOutlierDetection}); null for none. */
+    final OutlierDetector outlierDetector;
     /** Envoy's retry policy for requests to servers ({@link org.microproxy.HttpProxyServerBootstrap#withRetryPolicy}); null for none. */
     final org.microproxy.RetryPolicy retryPolicy;
     /** Numbers the MITM managers chosen per connection, for pool keys; weak, so they can be collected. */
@@ -343,7 +345,9 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         if ((b.adminAddress != null || b.statsAddress != null) && !b.stats.enabled()) {
             b.stats = org.microproxy.stats.StatsRegistry.create();
         }
-        this.stats = new ProxyStats(b.stats, b.name);
+        this.outlierDetector = b.outlierDetection == null ? null
+                : new OutlierDetector(b.outlierDetection, this::clusterName, this::outlierStats);
+        this.stats = new ProxyStats(b.stats, b.name, outlierDetector);
         this.transparent = b.transparent;
         this.transparentTlsPort = b.transparentTlsPort;
         this.hostRules = HostRules.of(b.ignoreHosts, b.allowHosts);
@@ -1381,5 +1385,15 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
 
     static InetAddress loopback() {
         return InetAddress.getLoopbackAddress();
+    }
+
+    /** The cluster stats name of the upstream through {@code proxy} (null for none) to {@code hostAndPort}. */
+    private String clusterName(org.microproxy.ChainedProxy proxy, String hostAndPort) {
+        return stats.cluster(proxy, hostAndPort).name;
+    }
+
+    /** The {@code outlier_detection.*} stats of that upstream's cluster. */
+    private OutlierDetector.Counters outlierStats(org.microproxy.ChainedProxy proxy, String hostAndPort) {
+        return stats.cluster(proxy, hostAndPort).outlier;
     }
 }

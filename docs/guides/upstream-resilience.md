@@ -2,8 +2,9 @@
 
 Protect servers and chained proxies from more traffic than they can take, and keep one slow
 upstream from tying up the proxy. Use this page to set Envoy's circuit breakers per destination
-and per chained proxy, and to read what they did from the stats and the access log. Its last
-section sets Envoy's retry policy for failed requests.
+and per chained proxy, and to read what they did from the stats and the access log. Its later
+sections set Envoy's retry policy for failed requests and its outlier detection, which takes an
+upstream that keeps failing out of service for a while.
 
 ## Circuit breakers
 
@@ -214,3 +215,133 @@ every route has failed.
   (`upstream_rq_5xx`, ...).
 - **Admin listener:** `/config_dump` shows the policy under `retry_policy`, with Envoy's field
   names.
+
+## Outlier detection
+
+Outlier detection ejects an upstream that fails several times in a row: for a while, requests
+no longer go to it. An ejected chained proxy is passed over, as one whose connection failed would
+be, and the next route the `ChainedProxyManager` offered takes its traffic. A request whose every
+route is ejected (such as one that goes straight to an ejected server) is answered
+`503 Service Unavailable` at once, with the `UH` response flag, without the server being asked.
+This is Envoy's consecutive-failure detection (`consecutive_5xx` and
+`consecutive_gateway_failure`); its success-rate and failure-percentage detection are not
+implemented. It is off unless set.
+
+An upstream is what the [circuit breakers](#circuit-breakers) count against: a chained proxy, by
+its address, for what goes through one, and the destination `host:port` for what goes straight to
+the server. A destination reached through a chained proxy counts as the proxy's results, not its
+own.
+
+### What counts as a failure
+
+As in Envoy, without its split of local and external errors (`split_external_local_origin_errors`
+off), every result is an HTTP status:
+
+- a response's status: the chained proxy's response, for an upstream that is one;
+- a connection that could not be made (refused, timed out, its TLS handshake failed, a chained
+  proxy that did not answer its `CONNECT` or SOCKS request) counts as a `503`; a chained proxy that
+  refused the `CONNECT` with a status counts as that status;
+- a server that reset or closed the connection or stream before its response head counts as a
+  `503`, one that did not send it in time (the idle timeout, or the retry policy's per-try
+  timeout) as a `504`;
+- a `CONNECT` tunnel made through the upstream counts as a `200` (as Envoy's TCP proxy reports a
+  connection made).
+
+A `5xx` adds to the upstream's `consecutive_5xx` count; a `502`, `503` or `504` adds to its
+`consecutive_gateway_failure` count too, and any other `5xx` ends that one. Any other status ends
+both. A name that does not resolve and an open circuit breaker are no failure of the upstream, nor
+is a kept-alive connection the server had closed (which the proxy sends again on its own).
+
+### Ejection
+
+A count that reaches its threshold is a detection: the count starts again, and the upstream is
+ejected unless
+
+- that would eject more than `max_ejection_percent` of the request's routes (the chained proxies,
+  and the direct connection, that the `ChainedProxyManager` offered for it; a request that goes
+  straight to a server has that server as its only route). `outlier_detection.ejections_overflow`
+  counts the ejection not made. With `always_eject_one_host`, one route may always be ejected while
+  no other is;
+- the detection is not enforced: `enforcing_consecutive_5xx` and
+  `enforcing_consecutive_gateway_failure` are the chance, in percent, that a detection ejects.
+
+An upstream is ejected for `base_ejection_time` times the number of times it has been ejected, at
+most `max_ejection_time`. That number goes down by one for each `interval` the upstream stays in
+service, so an upstream that recovers is soon back to the base time. When its time is up, the
+upstream is back in service with its counts started afresh. Results of exchanges that were under
+way when it was ejected are not counted.
+
+The defaults are Envoy's:
+
+| Setting | Default |
+|---|---|
+| `consecutive_5xx` | `5` (`0` turns it off) |
+| `enforcing_consecutive_5xx` | `100` |
+| `consecutive_gateway_failure` | `5` (`0` turns it off) |
+| `enforcing_consecutive_gateway_failure` | `0`: detected and counted, never ejecting |
+| `base_ejection_time` | `30000` ms |
+| `max_ejection_time` | `300000` ms, or `base_ejection_time` when that is longer (never shorter than it) |
+| `interval` | `10000` ms |
+| `max_ejection_percent` | `10` |
+| `always_eject_one_host` | `false` |
+
+With Envoy's `max_ejection_percent` of 10, a route of fewer than ten upstreams has none ejected:
+one of two is 50%. For a chained proxy with one fallback, raise it to `50` (or set
+`always_eject_one_host`). A server reached directly is the whole of its route, so it is ejected
+only with `max_ejection_percent=100` or `always_eject_one_host=true`.
+
+Differences from Envoy:
+
+- Envoy looks for ejections that are over every `interval`, so an ejection lasts up to an
+  `interval` longer than its time; here it ends when its time is up.
+- Envoy routes to every host of a cluster whose healthy hosts fall below its panic threshold
+  (50% by default), ejected or not. There is no panic threshold here: a request whose routes are
+  all ejected gets `503` with `UH`.
+- `max_ejection_percent` applies to each request's routes, since a forward proxy has no fixed
+  cluster of hosts: a chained proxy offered in several routes counts in each. When a detection is
+  to eject an upstream, the `ChainedProxyManager` is asked for the request's routes once more, so a
+  manager whose answer changes from call to call (round robin, say) is consulted an extra time.
+- An upstream's state is kept only while it has failures to count, an ejection, or an ejection
+  count still wearing off; those idle for longer than any ejection lasts are dropped once more than
+  1024 upstreams are kept.
+
+### Configuring
+
+```sh
+java -jar microproxy.jar --outlier-detection consecutive_5xx=5,base_ejection_time=30000,max_ejection_percent=50
+```
+
+```properties
+outlier_detection = consecutive_5xx=5,base_ejection_time=30000,max_ejection_percent=50
+```
+
+```java
+MicroProxy.bootstrap().withOutlierDetection(OutlierDetection.builder()
+        .consecutive5xx(5)
+        .baseEjectionTime(Duration.ofSeconds(30))
+        .maxEjectionPercent(50)
+        .build());
+```
+
+A setting left out keeps Envoy's default; `default` alone sets all of them, and `off` turns
+outlier detection off. Times are in milliseconds.
+
+Outlier detection and the [retry policy](#retry-policy) work together: a retry after the failure
+that ejected an upstream goes to the next route.
+
+### What it shows
+
+- **Access log:** a request answered because every route was ejected has the `UH` response flag
+  and the details `proxy_failure:no_healthy_upstream`. Filters and a `FailureResponder` see it as
+  `ProxyFailure.NoHealthyUpstream`, and Starlark's `on_failure` as the kind
+  `"no_healthy_upstream"`.
+- **Stats:** each cluster ([Stats](../reference/stats.md#http-listener-cluster-and-server-stats))
+  has, under `outlier_detection.`, `ejections_active` (its upstreams ejected now),
+  `ejections_enforced_total`, `ejections_enforced_consecutive_5xx` and
+  `ejections_enforced_consecutive_gateway_failure` (ejections made),
+  `ejections_detected_consecutive_5xx` and `ejections_detected_consecutive_gateway_failure`
+  (detections, ejecting or not), `ejections_overflow` (ejections `max_ejection_percent` kept from
+  being made) and Envoy's deprecated `ejections_consecutive_5xx` (`consecutive_5xx` detections).
+  They exist only while outlier detection is on.
+- **Admin listener:** `/config_dump` shows the settings under `outlier_detection`, with Envoy's
+  field names (null when off).

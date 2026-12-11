@@ -23,6 +23,7 @@ as it did; trackers, filters, scripts (`ctx.failure`, `ctx.response_flags`,
 | nowhere to send it (`NoRoute`) | `NR` | `proxy_failure:no_route` |
 | the shared pool was exhausted, or an upstream's [circuit breaker](../guides/upstream-resilience.md#circuit-breakers) was open (`NoConnectionAvailable`) | `UO` | `proxy_failure:no_connection_available` |
 | a relay's backend had no tunnel agent connected (`NoTunnelAgent`, `503`) | `UH` | `proxy_failure:no_tunnel_agent` |
+| [outlier detection](../guides/upstream-resilience.md#outlier-detection) has ejected every route of the request, such as the server it goes straight to (`NoHealthyUpstream`) | `UH` | `proxy_failure:no_healthy_upstream` |
 | a refused or malformed request (`BadRequest`), or one too large (`RequestTooLarge`) | `DPE` | `proxy_failure:bad_request`, `proxy_failure:request_too_large`, `downstream_protocol_error` |
 | a request head over `max_headers_count` (`431`) | `DPE` | `http1.too_many_headers`, `http2.too_many_headers`, `http3.too_many_headers` |
 | a request head over its size limit, `max_request_headers_kb` or the protocol's own (`431`) | `DPE` | `http1.headers_too_large`, `http2.headers_too_large`, `http3.headers_too_large` |

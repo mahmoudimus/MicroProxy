@@ -71,6 +71,22 @@ final class AdminConfigDump {
         return m;
     }
 
+    /** Outlier detection as Envoy's cluster config names its fields; null for none. */
+    private static Map<String, Object> outlierDetection(org.microproxy.OutlierDetection d) {
+        if (d == null) return null;
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("consecutive_5xx", d.consecutive5xx());
+        m.put("consecutive_gateway_failure", d.consecutiveGatewayFailure());
+        m.put("enforcing_consecutive_5xx", d.enforcingConsecutive5xx());
+        m.put("enforcing_consecutive_gateway_failure", d.enforcingConsecutiveGatewayFailure());
+        m.put("interval", duration(d.interval()));
+        m.put("base_ejection_time", duration(d.baseEjectionTime()));
+        m.put("max_ejection_time", duration(d.maxEjectionTime()));
+        m.put("max_ejection_percent", d.maxEjectionPercent());
+        m.put("always_eject_one_host", d.alwaysEjectOneHost());
+        return m;
+    }
+
     /** {@code s} without the user information of the URLs in it. */
     static String redactUrls(String s) {
         return s == null ? null : USER_INFO.matcher(s).replaceAll("//" + REDACTED + "@");
@@ -199,6 +215,7 @@ final class AdminConfigDump {
         breakers.put("chained_proxies", proxyBreakers);
         boot.put("circuit_breakers", breakers);
         boot.put("retry_policy", retryPolicy(b.retryPolicy));
+        boot.put("outlier_detection", outlierDetection(b.outlierDetection));
         Map<String, Object> chained = null;
         if (b.chainProxyManager != null) {
             chained = new LinkedHashMap<>();
