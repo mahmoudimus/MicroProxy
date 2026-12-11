@@ -85,9 +85,15 @@ public final class TunnelSettings {
     private static final Pattern B64TOKEN = Pattern.compile("[A-Za-z0-9\\-._~+/]+=*");
     /** Positive duration with an explicit unit: {@code 500ms}, {@code 5s}, {@code 1m}, {@code 2h}. */
     private static final Pattern DURATION = Pattern.compile("^(\\d+)(ms|s|m|h)$");
-    /** A PEM block: header label and body (non-greedy so headers like {@code Proc-Type:} match too). */
-    private static final Pattern PEM = Pattern.compile("-----BEGIN ([A-Z0-9 ]+)-----(.*?)-----END \\1-----",
-            Pattern.DOTALL);
+    /**
+     * A PEM boundary banner: either a well-formed {@code -----BEGIN <label>-----} / {@code -----END
+     * <label>-----} (groups 1 and 2) or any malformed {@code ----BEGIN}/{@code ----END} marker.
+     */
+    private static final Pattern PEM_BOUNDARY = Pattern.compile(
+            "-----(BEGIN|END) ([A-Z0-9](?:[A-Z0-9 ]*[A-Z0-9])?)-----|-{4,}(?:BEGIN|END)[^\r\n]*");
+    private static final Set<String> PEM_CERT_LABELS = Set.of("CERTIFICATE", "X509 CERTIFICATE");
+    private static final Set<String> PEM_KEY_LABELS = Set.of(
+            "PRIVATE KEY", "ENCRYPTED PRIVATE KEY", "EC PRIVATE KEY", "EC PARAMETERS", "RSA PRIVATE KEY");
     /** ASN.1 AlgorithmIdentifier for {@code rsaEncryption} ({@code 1.2.840.113549.1.1.1}) with NULL parameters. */
     private static final byte[] RSA_ALG_ID = {
             0x30, 0x0d, 0x06, 0x09, 0x2a, (byte) 0x86, 0x48, (byte) 0x86, (byte) 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00
@@ -383,12 +389,14 @@ public final class TunnelSettings {
             return a.token(() -> token);
         });
         applyClientKeyMaterial(a, s, names);
-        boolean[] viaCleared = {false};
+        ViaMode[] viaMode = {ViaMode.NONE};
         set(s, "tunnel_via", names, v -> {
-            viaCleared[0] = applyVia(a, v);
+            viaMode[0] = applyVia(a, v);
             return a;
         });
-        if (!viaCleared[0] || names.flags.contains("tunnel_no_proxy")) {
+        boolean viaReplacedNoProxy = viaMode[0] == ViaMode.OFF
+                || (viaMode[0] == ViaMode.ENV && names.flags.contains("tunnel_via"));
+        if (!viaReplacedNoProxy || names.flags.contains("tunnel_no_proxy")) {
             set(s, "tunnel_no_proxy", names, v -> a.noProxy(NoProxyRules.parse(v)));
         }
         set(s, "tunnel_health_check", names, v -> a.healthCheck(parseHealthCheck(v)));
@@ -407,20 +415,24 @@ public final class TunnelSettings {
         }
     }
 
+    private enum ViaMode {
+        NONE, PROXY, ENV, OFF
+    }
+
     /**
-     * Applies {@code tunnel_via}: {@code off}/{@code direct} (clears proxy and bypass rules, returning
-     * true), {@code env} ({@link AgentOptions.Builder#viaEnvironment()}), or an {@code http(s)://}
-     * proxy URI. Errors never repeat the input or password.
+     * Applies {@code tunnel_via}: {@code off}/{@code direct} (clears proxy and bypass rules),
+     * {@code env} ({@link AgentOptions.Builder#viaEnvironment()}), or an {@code http(s)://} proxy
+     * URI. Errors never repeat the input or password.
      */
-    private static boolean applyVia(AgentOptions.Builder a, String value) {
+    private static ViaMode applyVia(AgentOptions.Builder a, String value) {
         String text = value.strip();
         if (text.equalsIgnoreCase("off") || text.equalsIgnoreCase("direct")) {
             a.via(null).noProxy(NoProxyRules.none());
-            return true;
+            return ViaMode.OFF;
         }
         if (text.equalsIgnoreCase("env")) {
             a.viaEnvironment();
-            return false;
+            return ViaMode.ENV;
         }
         URI uri;
         try {
@@ -431,7 +443,7 @@ public final class TunnelSettings {
                     + (e.getIndex() >= 0 ? " at index " + e.getIndex() : ""));
         }
         a.via(uri);
-        return false;
+        return ViaMode.PROXY;
     }
 
     /**
@@ -621,7 +633,7 @@ public final class TunnelSettings {
         if (key != null) {
             List<X509Certificate> chain;
             try {
-                chain = loadCertificates(certPath);
+                chain = loadCertificates(certPath, true);
             } catch (IllegalArgumentException e) {
                 throw new IllegalArgumentException(names.key("tunnel_client_cert") + ": " + e.getMessage(), e);
             }
@@ -648,15 +660,16 @@ public final class TunnelSettings {
             throw new IllegalArgumentException(names.key("tunnel_client_cert") + ": cannot read " + certPath + ": " + e, e);
         }
         String text = new String(raw, StandardCharsets.ISO_8859_1);
-        if (text.contains("-----BEGIN CERTIFICATE-----") || text.contains("-----BEGIN X509 CERTIFICATE-----")) {
-            if (!hasPemPrivateKey(text)) {
-                throw new IllegalArgumentException(names.key("tunnel_client_cert") + ": " + certPath
-                        + " has no private key; give " + names.keyLike("tunnel_client_key", "tunnel_client_cert")
-                        + " as well, or pass a PKCS#12 or JKS key store");
-            }
+        if (PEM_BOUNDARY.matcher(text).find()) {
             try {
-                List<X509Certificate> chain = parseCertificates(raw, certPath);
-                PrivateKey privateKey = parsePrivateKey(raw, certPath, password,
+                List<PemBlock> blocks = parsePemBlocks(text, certPath);
+                if (!hasPemPrivateKey(blocks)) {
+                    throw new IllegalArgumentException(certPath + " has no private key; give "
+                            + names.keyLike("tunnel_client_key", "tunnel_client_cert")
+                            + " as well, or pass a PKCS#12 or JKS key store");
+                }
+                List<X509Certificate> chain = parseCertificates(blocks, certPath, true);
+                PrivateKey privateKey = parsePrivateKey(blocks, certPath, password,
                         names.keyLike("tunnel_client_key_password", "tunnel_client_cert"));
                 if (!keyMatchesCertificate(privateKey, chain.getFirst())) {
                     throw new IllegalArgumentException("private key in " + certPath + " does not match its certificate");
@@ -678,42 +691,78 @@ public final class TunnelSettings {
         }
     }
 
+    private record PemBlock(String label, String body) {}
+
+    /**
+     * Splits PEM text into its framed blocks, rejecting truncated, unclosed, mismatched, stray, or
+     * malformed {@code BEGIN}/{@code END} banners instead of silently skipping them.
+     */
+    private static List<PemBlock> parsePemBlocks(String text, Path source) {
+        List<PemBlock> blocks = new ArrayList<>();
+        Matcher m = PEM_BOUNDARY.matcher(text);
+        String openLabel = null;
+        int bodyStart = -1;
+        while (m.find()) {
+            String kind = m.group(1);
+            boolean trailingDash = m.end() < text.length() && text.charAt(m.end()) == '-'
+                    && !("END".equals(kind) && text.startsWith("-----BEGIN ", m.end()));
+            if (kind == null || trailingDash) {
+                throw new IllegalArgumentException("malformed PEM banner in " + source);
+            }
+            String label = m.group(2);
+            if ("BEGIN".equals(kind)) {
+                if (openLabel != null) {
+                    throw new IllegalArgumentException("unclosed PEM block " + openLabel + " in " + source
+                            + " before -----BEGIN " + label + "-----");
+                }
+                openLabel = label;
+                bodyStart = m.end();
+            } else {
+                if (openLabel == null) {
+                    throw new IllegalArgumentException("unexpected PEM end banner -----END " + label + "----- in "
+                            + source);
+                }
+                if (!openLabel.equals(label)) {
+                    throw new IllegalArgumentException("mismatched PEM end banner in " + source
+                            + ": expected -----END " + openLabel + "-----, got -----END " + label + "-----");
+                }
+                blocks.add(new PemBlock(openLabel, text.substring(bodyStart, m.start())));
+                openLabel = null;
+                bodyStart = -1;
+            }
+        }
+        if (openLabel != null) {
+            throw new IllegalArgumentException("truncated PEM block " + openLabel + " in " + source
+                    + " (missing -----END " + openLabel + "-----)");
+        }
+        return blocks;
+    }
+
     /** Loads one or more X.509 certificates from a PEM or DER file. */
     static List<X509Certificate> loadCertificates(Path file) {
+        return loadCertificates(file, false);
+    }
+
+    private static List<X509Certificate> loadCertificates(Path file, boolean allowKeyBlocks) {
         byte[] raw;
         try {
             raw = Files.readAllBytes(file);
         } catch (IOException e) {
             throw new IllegalArgumentException("cannot read " + file + ": " + e, e);
         }
-        return parseCertificates(raw, file);
+        return parseCertificates(raw, file, allowKeyBlocks);
     }
 
-    private static List<X509Certificate> parseCertificates(byte[] raw, Path source) {
+    private static List<X509Certificate> parseCertificates(byte[] raw, Path source, boolean allowKeyBlocks) {
         if (raw.length == 0) {
             throw new IllegalArgumentException("no X.509 certificates in " + source);
         }
+        String text = new String(raw, StandardCharsets.ISO_8859_1);
+        if (PEM_BOUNDARY.matcher(text).find()) {
+            return parseCertificates(parsePemBlocks(text, source), source, allowKeyBlocks);
+        }
         try {
             CertificateFactory factory = CertificateFactory.getInstance("X.509");
-            String text = new String(raw, StandardCharsets.ISO_8859_1);
-            if (text.contains("-----BEGIN ")) {
-                List<X509Certificate> certs = new ArrayList<>();
-                Matcher m = PEM.matcher(text);
-                while (m.find()) {
-                    String label = m.group(1);
-                    if (!label.equals("CERTIFICATE") && !label.equals("X509 CERTIFICATE")) continue;
-                    byte[] der = decodeBase64Strict(m.group(2), source);
-                    Certificate c = factory.generateCertificate(new ByteArrayInputStream(der));
-                    if (!(c instanceof X509Certificate x509)) {
-                        throw new IllegalArgumentException("not an X.509 certificate in " + source + ": " + c.getType());
-                    }
-                    certs.add(x509);
-                }
-                if (certs.isEmpty()) {
-                    throw new IllegalArgumentException("no X.509 certificates in " + source);
-                }
-                return List.copyOf(certs);
-            }
             var parsed = factory.generateCertificates(new ByteArrayInputStream(raw));
             List<X509Certificate> certs = new ArrayList<>(parsed.size());
             for (Certificate c : parsed) {
@@ -731,10 +780,35 @@ public final class TunnelSettings {
         }
     }
 
-    private static boolean hasPemPrivateKey(String text) {
-        Matcher m = PEM.matcher(text);
-        while (m.find()) {
-            switch (m.group(1)) {
+    private static List<X509Certificate> parseCertificates(List<PemBlock> blocks, Path source, boolean allowKeyBlocks) {
+        try {
+            CertificateFactory factory = CertificateFactory.getInstance("X.509");
+            List<X509Certificate> certs = new ArrayList<>();
+            for (PemBlock block : blocks) {
+                String label = block.label();
+                if (!PEM_CERT_LABELS.contains(label)) {
+                    if (allowKeyBlocks && PEM_KEY_LABELS.contains(label)) continue;
+                    throw new IllegalArgumentException("unsupported PEM block " + label + " in " + source);
+                }
+                byte[] der = decodeBase64Strict(block.body(), source);
+                Certificate c = factory.generateCertificate(new ByteArrayInputStream(der));
+                if (!(c instanceof X509Certificate x509)) {
+                    throw new IllegalArgumentException("not an X.509 certificate in " + source + ": " + c.getType());
+                }
+                certs.add(x509);
+            }
+            if (certs.isEmpty()) {
+                throw new IllegalArgumentException("no X.509 certificates in " + source);
+            }
+            return List.copyOf(certs);
+        } catch (GeneralSecurityException e) {
+            throw new IllegalArgumentException("invalid X.509 certificate in " + source + ": " + e.getMessage(), e);
+        }
+    }
+
+    private static boolean hasPemPrivateKey(List<PemBlock> blocks) {
+        for (PemBlock block : blocks) {
+            switch (block.label()) {
                 case "PRIVATE KEY", "ENCRYPTED PRIVATE KEY", "EC PRIVATE KEY", "RSA PRIVATE KEY" -> {
                     return true;
                 }
@@ -757,52 +831,59 @@ public final class TunnelSettings {
 
     private static PrivateKey parsePrivateKey(byte[] raw, Path source, String password, String passwordOptionName) {
         String text = new String(raw, StandardCharsets.ISO_8859_1);
-        byte[] pkcs8 = null;
-        if (text.contains("-----BEGIN ")) {
-            byte[] encrypted = null;
-            byte[] sec1 = null;
-            byte[] parameters = null;
-            byte[] pkcs1Rsa = null;
-            Matcher m = PEM.matcher(text);
-            while (m.find()) {
-                String label = m.group(1);
-                String body = m.group(2);
-                if (body.contains("Proc-Type:") && body.contains("ENCRYPTED")) {
-                    throw new IllegalArgumentException("legacy PEM-encrypted private key in " + source
-                            + " is not supported; convert to PKCS#8 with: openssl pkcs8 -topk8");
-                }
-                switch (label) {
-                    case "PRIVATE KEY" -> pkcs8 = decodeBase64Strict(body, source);
-                    case "ENCRYPTED PRIVATE KEY" -> encrypted = decodeBase64Strict(body, source);
-                    case "EC PRIVATE KEY" -> sec1 = decodeBase64Strict(body, source);
-                    case "EC PARAMETERS" -> parameters = decodeBase64Strict(body, source);
-                    case "RSA PRIVATE KEY" -> pkcs1Rsa = decodeBase64Strict(body, source);
-                    default -> {}
-                }
-            }
-            if (pkcs8 == null && encrypted != null) {
-                if (password == null) {
-                    throw new IllegalArgumentException("private key in " + source + " is encrypted; give "
-                            + passwordOptionName);
-                }
-                pkcs8 = decryptPkcs8(encrypted, password.toCharArray(), source);
-            } else if (pkcs8 == null && sec1 != null) {
-                if (parameters == null) parameters = ecCurveParameters(sec1, source);
-                if (parameters == null || parameters.length == 0 || parameters[0] != 0x06) {
-                    throw new IllegalArgumentException("EC private key in " + source + " has no named-curve parameters");
-                }
-                byte[] algorithm = der(0x30, concat(EC_OID, parameters));
-                pkcs8 = der(0x30, concat(new byte[] {0x02, 0x01, 0x00}, algorithm, der(0x04, sec1)));
-            } else if (pkcs8 == null && pkcs1Rsa != null) {
-                pkcs8 = der(0x30, concat(new byte[] {0x02, 0x01, 0x00}, RSA_ALG_ID, der(0x04, pkcs1Rsa)));
-            }
-            if (pkcs8 == null) {
-                throw new IllegalArgumentException("no supported private key (PKCS#8, encrypted PKCS#8, SEC1 EC,"
-                        + " or PKCS#1 RSA) in " + source);
-            }
-        } else {
-            pkcs8 = raw;
+        if (PEM_BOUNDARY.matcher(text).find()) {
+            return parsePrivateKey(parsePemBlocks(text, source), source, password, passwordOptionName);
         }
+        return generatePrivateKey(raw, source);
+    }
+
+    private static PrivateKey parsePrivateKey(List<PemBlock> blocks, Path source, String password,
+            String passwordOptionName) {
+        byte[] pkcs8 = null;
+        byte[] encrypted = null;
+        byte[] sec1 = null;
+        byte[] parameters = null;
+        byte[] pkcs1Rsa = null;
+        for (PemBlock block : blocks) {
+            String label = block.label();
+            String body = block.body();
+            if (body.contains("Proc-Type:") && body.contains("ENCRYPTED")) {
+                throw new IllegalArgumentException("legacy PEM-encrypted private key in " + source
+                        + " is not supported; convert to PKCS#8 with: openssl pkcs8 -topk8");
+            }
+            switch (label) {
+                case "PRIVATE KEY" -> pkcs8 = decodeBase64Strict(body, source);
+                case "ENCRYPTED PRIVATE KEY" -> encrypted = decodeBase64Strict(body, source);
+                case "EC PRIVATE KEY" -> sec1 = decodeBase64Strict(body, source);
+                case "EC PARAMETERS" -> parameters = decodeBase64Strict(body, source);
+                case "RSA PRIVATE KEY" -> pkcs1Rsa = decodeBase64Strict(body, source);
+                default -> {}
+            }
+        }
+        if (pkcs8 == null && encrypted != null) {
+            if (password == null) {
+                throw new IllegalArgumentException("private key in " + source + " is encrypted; give "
+                        + passwordOptionName);
+            }
+            pkcs8 = decryptPkcs8(encrypted, password.toCharArray(), source);
+        } else if (pkcs8 == null && sec1 != null) {
+            if (parameters == null) parameters = ecCurveParameters(sec1, source);
+            if (parameters == null || parameters.length == 0 || parameters[0] != 0x06) {
+                throw new IllegalArgumentException("EC private key in " + source + " has no named-curve parameters");
+            }
+            byte[] algorithm = der(0x30, concat(EC_OID, parameters));
+            pkcs8 = der(0x30, concat(new byte[] {0x02, 0x01, 0x00}, algorithm, der(0x04, sec1)));
+        } else if (pkcs8 == null && pkcs1Rsa != null) {
+            pkcs8 = der(0x30, concat(new byte[] {0x02, 0x01, 0x00}, RSA_ALG_ID, der(0x04, pkcs1Rsa)));
+        }
+        if (pkcs8 == null) {
+            throw new IllegalArgumentException("no supported private key (PKCS#8, encrypted PKCS#8, SEC1 EC,"
+                    + " or PKCS#1 RSA) in " + source);
+        }
+        return generatePrivateKey(pkcs8, source);
+    }
+
+    private static PrivateKey generatePrivateKey(byte[] pkcs8, Path source) {
         PKCS8EncodedKeySpec spec = new PKCS8EncodedKeySpec(pkcs8);
         for (String algorithm : List.of("EC", "RSA", "Ed25519", "Ed448")) {
             try {

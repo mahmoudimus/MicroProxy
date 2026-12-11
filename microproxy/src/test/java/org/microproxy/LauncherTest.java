@@ -2631,4 +2631,217 @@ class LauncherTest {
         assertEquals("user=alice;auth=null", ok.body(),
                 "MicroProxy-User forwarded and Authorization stripped at origin");
     }
+
+    @Test
+    void agentViaEnvOverrideDoesNotClobberNoProxyWithConfigFile(@TempDir Path dir) throws Exception {
+        String relay = "agent:https://relay.example.com";
+        Path viaCfg = file(dir, "agent-via.properties", "mode=" + relay + "\ntunnel_backend=notebooks\n"
+                + "tunnel_via=http://old-proxy.corp:3128\ntunnel_no_proxy=old-bypass.corp\n");
+        Path envWithNoProxyCfg = file(dir, "agent-env-noproxy.properties", "mode=" + relay
+                + "\ntunnel_backend=notebooks\ntunnel_via=env\ntunnel_no_proxy=.cfg.corp\n");
+        Path envOnlyCfg = file(dir, "agent-env-only.properties", "mode=" + relay
+                + "\ntunnel_backend=notebooks\ntunnel_via=env\n");
+
+        runViaEnvProbe(java.util.Map.of("HTTPS_PROXY", "http://env-proxy.corp:8080", "NO_PROXY", ".env.corp"),
+                "with-env", viaCfg.toString(), envWithNoProxyCfg.toString(), envOnlyCfg.toString());
+        runViaEnvProbe(java.util.Map.of(), "without-env", viaCfg.toString());
+    }
+
+    private static void runViaEnvProbe(java.util.Map<String, String> envVars, String... probeArgs) throws Exception {
+        List<String> command = new ArrayList<>(List.of(
+                Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                "-cp", System.getProperty("java.class.path"),
+                ViaEnvProbe.class.getName()));
+        command.addAll(List.of(probeArgs));
+        ProcessBuilder builder = new ProcessBuilder(command);
+        builder.environment().keySet().removeAll(List.of(
+                "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS",
+                "http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "no_proxy", "NO_PROXY"));
+        builder.environment().putAll(envVars);
+        Process process = builder.start();
+        process.getOutputStream().close();
+        String err = new String(process.getErrorStream().readAllBytes(), StandardCharsets.UTF_8);
+        String out = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertTrue(process.waitFor(60, java.util.concurrent.TimeUnit.SECONDS), "ViaEnvProbe timed out");
+        assertEquals(0, process.exitValue(), "ViaEnvProbe failed:\nstdout: " + out + "\nstderr: " + err);
+    }
+
+    /** Parses agent --tunnel-via env combinations under controlled HTTPS_PROXY / NO_PROXY env vars. */
+    static final class ViaEnvProbe {
+        public static void main(String[] args) throws IOException {
+            PrintStream sink = new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8);
+            String mode = args[0];
+            if ("with-env".equals(mode)) {
+                String viaCfg = args[1];
+                String envWithNoProxyCfg = args[2];
+                String envOnlyCfg = args[3];
+
+                // 1. CLI --tunnel-via env overrides config tunnel_via and does not clobber NO_PROXY with stale tunnel_no_proxy.
+                AgentOptions envOverride = BootstrapView.agent(
+                        Launcher.parse(new String[] {"--config", viaCfg, "--tunnel-via", "env"}, sink).bootstrap());
+                assertEquals(java.net.URI.create("http://env-proxy.corp:8080"), envOverride.via());
+                assertTrue(envOverride.noProxy().matches("relay.env.corp", 443),
+                        "CLI --tunnel-via env must preserve NO_PROXY");
+                assertFalse(envOverride.noProxy().matches("old-bypass.corp", 443),
+                        "CLI --tunnel-via env must not apply stale config tunnel_no_proxy");
+
+                // 2. Explicit CLI --tunnel-no-proxy alongside --tunnel-via env overrides NO_PROXY.
+                AgentOptions envWithCliNoProxy = BootstrapView.agent(Launcher.parse(new String[] {
+                        "--config", viaCfg, "--tunnel-via", "env", "--tunnel-no-proxy", ".cli.corp"}, sink).bootstrap());
+                assertEquals(java.net.URI.create("http://env-proxy.corp:8080"), envWithCliNoProxy.via());
+                assertTrue(envWithCliNoProxy.noProxy().matches("relay.cli.corp", 443));
+                assertFalse(envWithCliNoProxy.noProxy().matches("relay.env.corp", 443));
+                assertFalse(envWithCliNoProxy.noProxy().matches("old-bypass.corp", 443));
+
+                // 3. CLI --tunnel-via <proxy-uri> keeps the config file's tunnel_no_proxy.
+                AgentOptions uriOverride = BootstrapView.agent(Launcher.parse(new String[] {
+                        "--config", viaCfg, "--tunnel-via", "http://new-proxy.corp:8888"}, sink).bootstrap());
+                assertEquals(java.net.URI.create("http://new-proxy.corp:8888"), uriOverride.via());
+                assertTrue(uriOverride.noProxy().matches("old-bypass.corp", 443));
+                assertFalse(uriOverride.noProxy().matches("relay.env.corp", 443));
+
+                // 4. Co-located tunnel_via=env + tunnel_no_proxy in the same config file still overrides NO_PROXY.
+                AgentOptions colocated = BootstrapView.agent(
+                        Launcher.parse(new String[] {"--config", envWithNoProxyCfg}, sink).bootstrap());
+                assertEquals(java.net.URI.create("http://env-proxy.corp:8080"), colocated.via());
+                assertTrue(colocated.noProxy().matches("relay.cfg.corp", 443));
+                assertFalse(colocated.noProxy().matches("relay.env.corp", 443));
+
+                // 5. Properties API with co-located tunnel_via=env + tunnel_no_proxy overrides NO_PROXY.
+                java.util.Properties props = new java.util.Properties();
+                props.setProperty("mode", "agent:https://relay.example.com");
+                props.setProperty("tunnel_backend", "notebooks");
+                props.setProperty("tunnel_via", "env");
+                props.setProperty("tunnel_no_proxy", ".cfg.corp");
+                AgentOptions fromProps = BootstrapView.agent(BootstrapView.fromProperties(props));
+                assertEquals(java.net.URI.create("http://env-proxy.corp:8080"), fromProps.via());
+                assertTrue(fromProps.noProxy().matches("relay.cfg.corp", 443));
+                assertFalse(fromProps.noProxy().matches("relay.env.corp", 443));
+
+                // 6. CLI --tunnel-via env over a config with tunnel_via=env + tunnel_no_proxy restores NO_PROXY.
+                AgentOptions envRestored = BootstrapView.agent(Launcher.parse(new String[] {
+                        "--config", envWithNoProxyCfg, "--tunnel-via", "env"}, sink).bootstrap());
+                assertEquals(java.net.URI.create("http://env-proxy.corp:8080"), envRestored.via());
+                assertTrue(envRestored.noProxy().matches("relay.env.corp", 443));
+                assertFalse(envRestored.noProxy().matches("relay.cfg.corp", 443));
+
+                // 7. Config tunnel_via=env + CLI --tunnel-no-proxy overrides NO_PROXY.
+                AgentOptions cfgEnvCliNoProxy = BootstrapView.agent(Launcher.parse(new String[] {
+                        "--config", envOnlyCfg, "--tunnel-no-proxy", ".cli.corp"}, sink).bootstrap());
+                assertEquals(java.net.URI.create("http://env-proxy.corp:8080"), cfgEnvCliNoProxy.via());
+                assertTrue(cfgEnvCliNoProxy.noProxy().matches("relay.cli.corp", 443));
+                assertFalse(cfgEnvCliNoProxy.noProxy().matches("relay.env.corp", 443));
+            } else if ("without-env".equals(mode)) {
+                String viaCfg = args[1];
+                AgentOptions clearedByUnsetEnv = BootstrapView.agent(
+                        Launcher.parse(new String[] {"--config", viaCfg, "--tunnel-via", "env"}, sink).bootstrap());
+                assertNull(clearedByUnsetEnv.via());
+                assertTrue(clearedByUnsetEnv.noProxy().isEmpty(),
+                        "CLI --tunnel-via env with unset NO_PROXY must not keep stale config tunnel_no_proxy");
+            } else {
+                throw new IllegalArgumentException("unknown mode: " + mode);
+            }
+        }
+    }
+
+    @Test
+    void malformedOrTruncatedMultiCertPemFilesAreRejected(@TempDir Path dir) throws Exception {
+        CertificateAuthority ca1 = CertificateAuthority.generate("agent-ca-1");
+        CertificateAuthority ca2 = CertificateAuthority.generate("agent-ca-2");
+        CertificateAuthority ca3 = CertificateAuthority.generate("agent-ca-3");
+        String ca1Pem = ca1.getCertificatePem();
+        String ca2Pem = ca2.getCertificatePem();
+        String ca3Pem = ca3.getCertificatePem();
+
+        java.security.KeyPair kp = ecKeyPair();
+        java.security.cert.X509Certificate leaf = issueAgentCert(ca1, kp.getPublic(), "agent-1", "notebooks");
+        String leafPem = pem("CERTIFICATE", leaf.getEncoded());
+        String keyPem = pem("PRIVATE KEY", kp.getPrivate().getEncoded());
+        Path keyFile = file(dir, "agent.key", keyPem);
+
+        String ca2Truncated = ca2Pem.substring(0, ca2Pem.indexOf("-----END CERTIFICATE-----"));
+        String ca2TypoEnd = ca2Pem.replace("-----END CERTIFICATE-----", "-----END CERTIFICAT-----");
+        String ca2MismatchedEnd = ca2Pem.replace("-----END CERTIFICATE-----", "-----END X509 CERTIFICATE-----");
+        String ca2ShortEndDashes = ca2Pem.replace("-----END CERTIFICATE-----", "-----END CERTIFICATE----");
+        String ca2ExtraEndDashes = ca2Pem.replace("-----END CERTIFICATE-----", "-----END CERTIFICATE------");
+        String ca2ShortBeginDashes = ca2Pem.replace("-----BEGIN CERTIFICATE-----", "----BEGIN CERTIFICATE-----");
+        String ca2TypoBoth = ca2Pem.replace("CERTIFICATE", "CERTIFICAT");
+
+        // Relay --tunnel-agent-ca rejects every malformed or truncated multi-cert PEM variant.
+        List<Path> badAgentCas = List.of(
+                file(dir, "ca-truncated.pem", ca1Pem + ca2Truncated),
+                file(dir, "ca-typo-end.pem", ca1Pem + ca2TypoEnd),
+                file(dir, "ca-mismatch-end.pem", ca1Pem + ca2MismatchedEnd),
+                file(dir, "ca-short-end.pem", ca1Pem + ca2ShortEndDashes),
+                file(dir, "ca-extra-end.pem", ca1Pem + ca2ExtraEndDashes),
+                file(dir, "ca-short-begin.pem", ca1Pem + ca2ShortBeginDashes),
+                file(dir, "ca-unclosed-middle.pem", ca1Pem + "-----BEGIN X509 CERTIFICATE-----\nAAAA\n" + ca3Pem),
+                file(dir, "ca-stray-end.pem", ca1Pem + "-----END CERTIFICATE-----\n"),
+                file(dir, "ca-typo-both.pem", ca1Pem + ca2TypoBoth),
+                file(dir, "ca-with-key.pem", ca1Pem + keyPem));
+        for (Path bad : badAgentCas) {
+            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                    () -> parse("--mode", "relay", "--tunnel-port", "8443", "--tunnel-agent-ca", bad.toString()),
+                    "must reject malformed CA bundle: " + bad.getFileName());
+            assertTrue(ex.getMessage().startsWith("--tunnel-agent-ca: "), bad.getFileName() + ": " + ex.getMessage());
+        }
+
+        // Agent --tunnel-client-cert (paired with --tunnel-client-key) rejects truncated or malformed chain certs.
+        String relay = "agent:https://relay.example.com:8443";
+        for (Path badChain : List.of(
+                file(dir, "chain-truncated.pem", leafPem + ca2Truncated),
+                file(dir, "chain-typo-end.pem", leafPem + ca2TypoEnd),
+                file(dir, "chain-typo-both.pem", leafPem + ca2TypoBoth))) {
+            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                    () -> parse("--mode", relay, "--tunnel-backend", "notebooks",
+                            "--tunnel-client-cert", badChain.toString(), "--tunnel-client-key", keyFile.toString()),
+                    "must reject malformed client chain: " + badChain.getFileName());
+            assertTrue(ex.getMessage().startsWith("--tunnel-client-cert: "),
+                    badChain.getFileName() + ": " + ex.getMessage());
+        }
+
+        // Agent combined PEM rejects truncated intermediate cert or truncated private key.
+        String keyTruncated = keyPem.substring(0, keyPem.indexOf("-----END PRIVATE KEY-----"));
+        for (Path badCombined : List.of(
+                file(dir, "combined-trunc-chain.pem", leafPem + ca2Truncated + keyPem),
+                file(dir, "combined-trunc-key.pem", leafPem + keyTruncated))) {
+            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                    () -> parse("--mode", relay, "--tunnel-backend", "notebooks",
+                            "--tunnel-client-cert", badCombined.toString()),
+                    "must reject malformed combined PEM: " + badCombined.getFileName());
+            assertTrue(ex.getMessage().startsWith("--tunnel-client-cert: "),
+                    badCombined.getFileName() + ": " + ex.getMessage());
+        }
+
+        // Agent --tunnel-client-key rejects a trailing truncated PEM block.
+        Path badKey = file(dir, "key-trunc-tail.pem", keyPem + "-----BEGIN PRIVATE KEY-----\nAAAA\n");
+        IllegalArgumentException badKeyEx = assertThrows(IllegalArgumentException.class,
+                () -> parse("--mode", relay, "--tunnel-backend", "notebooks",
+                        "--tunnel-client-cert", file(dir, "leaf.pem", leafPem).toString(),
+                        "--tunnel-client-key", badKey.toString()));
+        assertTrue(badKeyEx.getMessage().startsWith("--tunnel-client-key: "), badKeyEx.getMessage());
+
+        // Positive cases: RFC 7468 explanatory comments, concatenated banners, X509 CERTIFICATE label, combined PEM as both flags.
+        Path commentedBundle = file(dir, "ca-commented.pem",
+                "Bag Attributes\n    friendlyName: CA 1\n" + ca1Pem + "# Second CA\n" + ca2Pem);
+        assertEquals(List.of(ca1.getCertificate(), ca2.getCertificate()),
+                BootstrapView.relay(parse("--mode", "relay", "--tunnel-port", "8443",
+                        "--tunnel-agent-ca", commentedBundle.toString()).bootstrap()).agentTrust());
+
+        Path noNewlineBundle = file(dir, "ca-concat.pem", ca1Pem.stripTrailing() + ca2Pem);
+        assertEquals(List.of(ca1.getCertificate(), ca2.getCertificate()),
+                BootstrapView.relay(parse("--mode", "relay", "--tunnel-port", "8443",
+                        "--tunnel-agent-ca", noNewlineBundle.toString()).bootstrap()).agentTrust());
+
+        Path x509LabelCa = file(dir, "ca-x509.pem", pem("X509 CERTIFICATE", ca1.getCertificate().getEncoded()));
+        assertEquals(List.of(ca1.getCertificate()),
+                BootstrapView.relay(parse("--mode", "relay", "--tunnel-port", "8443",
+                        "--tunnel-agent-ca", x509LabelCa.toString()).bootstrap()).agentTrust());
+
+        Path combined = file(dir, "combined-valid.pem", leafPem + keyPem);
+        AgentOptions fromCombinedBoth = BootstrapView.agent(parse("--mode", relay, "--tunnel-backend", "notebooks",
+                "--tunnel-client-cert", combined.toString(), "--tunnel-client-key", combined.toString()).bootstrap());
+        assertEquals(List.of(leaf), fromCombinedBoth.clientKeyMaterial().chain());
+        assertEquals(kp.getPrivate(), fromCombinedBoth.clientKeyMaterial().privateKey());
+    }
 }
