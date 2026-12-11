@@ -10,6 +10,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -104,19 +105,24 @@ public final class TunnelSettings {
      * @throws IllegalArgumentException if a setting is invalid, belongs to the other role, or is
      *     given without a tunnel mode, or a setting the role needs is missing
      */
-    public static void apply(HttpProxyServerBootstrap bootstrap, String mode, Map<String, String> settings,
+    static void apply(HttpProxyServerBootstrap bootstrap, String mode, Map<String, String> settings,
             boolean commandLine, Consumer<String> warnings) {
+        Names names = new Names(commandLine ? Set.copyOf(settings.keySet()) : Set.of(), commandLine);
+        apply(bootstrap, mode, settings, names, warnings);
+    }
+
+    private static void apply(HttpProxyServerBootstrap bootstrap, String mode, Map<String, String> settings,
+            Names names, Consumer<String> warnings) {
         DefaultHttpProxyServerBootstrap b = (DefaultHttpProxyServerBootstrap) bootstrap;
-        Names names = new Names(commandLine);
         String m = mode == null ? null : mode.strip();
         boolean relay = m != null ? m.equals("relay") : b.relay != null;
         boolean agent = m != null ? m.startsWith("agent:") : b.agent != null;
         if (m != null && !relay && !agent) throw new IllegalArgumentException("not a tunnel mode: " + mode);
         if (!relay && !agent) {
             for (String key : settings.keySet()) {
-                String needs = RELAY_KEYS.contains(key) ? names.mode("relay")
-                        : AGENT_KEYS.contains(key) ? names.mode("agent:<uri>")
-                        : names.mode("relay") + " or " + names.mode("agent:<uri>");
+                String needs = RELAY_KEYS.contains(key) ? names.modeLike(key, "relay")
+                        : AGENT_KEYS.contains(key) ? names.modeLike(key, "agent:<uri>")
+                        : names.modeLike(key, "relay") + " or " + names.modeLike(key, "agent:<uri>");
                 throw new IllegalArgumentException(names.key(key) + " needs " + needs);
             }
             return;
@@ -125,7 +131,7 @@ public final class TunnelSettings {
         for (String key : settings.keySet()) {
             if (others.contains(key)) {
                 throw new IllegalArgumentException(names.key(key) + " is " + (relay ? "an agent's" : "a relay's")
-                        + " setting (" + names.mode(relay ? "agent:<uri>" : "relay") + "), not "
+                        + " setting (" + names.modeLike(key, relay ? "agent:<uri>" : "relay") + "), not "
                         + (relay ? "a relay's" : "an agent's"));
             }
         }
@@ -135,6 +141,83 @@ public final class TunnelSettings {
         } else {
             b.agent = agent(b.agent, m, settings, names, warnings);
             b.relay = null;
+        }
+    }
+
+    /**
+     * The tunnel mode and settings of the launcher: those of its {@code --config} file and of its
+     * flags, applied together once every flag is read, so that a setting the role needs may come
+     * from either. A flag replaces the file's setting of the same name, and any of the three token
+     * flags replaces the file's token. A {@code --mode} replaces the file's mode: one of the other
+     * role, or no tunnel mode, drops the file's tunnel settings with it.
+     *
+     * <p>Public for {@link org.microproxy.Launcher}; not an API.
+     */
+    public static final class Sources {
+        private String fileMode;
+        private final Map<String, String> file = new LinkedHashMap<>();
+        private boolean modeGiven;
+        private String mode;
+        private final Map<String, String> flags = new LinkedHashMap<>();
+
+        /**
+         * Reads a {@code --config} file, keeping its tunnel mode and settings for {@link #apply}.
+         *
+         * @param config the properties file
+         * @return a bootstrap with the file's other settings
+         * @throws IOException if the file cannot be read
+         */
+        public HttpProxyServerBootstrap load(Path config) throws IOException {
+            return DefaultHttpProxyServerBootstrap.fromProperties(config, (m, s) -> {
+                fileMode = m;
+                file.putAll(s);
+            });
+        }
+
+        /**
+         * A {@code --mode}: a tunnel mode, or another, which leaves the proxy no relay or agent.
+         *
+         * @param mode the flag's value
+         */
+        public void mode(String mode) {
+            modeGiven = true;
+            this.mode = isTunnelMode(mode) ? mode.strip() : null;
+        }
+
+        /**
+         * A {@code --tunnel-*} flag.
+         *
+         * @param key the flag's key (see {@link #keys()})
+         * @param value its value; {@code true} for a flag without one
+         */
+        public void set(String key, String value) {
+            flags.put(key, value);
+        }
+
+        /**
+         * Makes {@code bootstrap} a relay or an agent, if the file and the flags give a tunnel mode,
+         * from the file's settings and the flags; errors name each setting as it was given.
+         *
+         * @param bootstrap the bootstrap {@link #load} returned, or a new one
+         * @param warnings where warnings go
+         * @throws IllegalArgumentException if a setting is invalid, belongs to the other role, or is
+         *     given without a tunnel mode, or a setting the role needs is missing from both
+         */
+        public void apply(HttpProxyServerBootstrap bootstrap, Consumer<String> warnings) {
+            String m = modeGiven ? mode : fileMode;
+            boolean keepFile = !modeGiven || fileMode == null || (mode != null && isRelay(mode) == isRelay(fileMode));
+            Map<String, String> settings = new LinkedHashMap<>();
+            if (keepFile) {
+                settings.putAll(file);
+                if (TOKEN_KEYS.stream().anyMatch(flags::containsKey)) TOKEN_KEYS.forEach(settings::remove);
+            }
+            settings.putAll(flags);
+            if (m == null && settings.isEmpty()) return;
+            TunnelSettings.apply(bootstrap, m, settings, new Names(Set.copyOf(flags.keySet()), modeGiven), warnings);
+        }
+
+        private static boolean isRelay(String mode) {
+            return mode.strip().equals("relay");
         }
     }
 
@@ -153,7 +236,7 @@ public final class TunnelSettings {
         set(s, "tunnel_default_backend", names, v -> r.defaultBackend(backend(v)));
         set(s, "tunnel_allow_plaintext", names, v -> r.allowPlaintextForTests(bool(v)));
         if (base == null && !s.containsKey("tunnel_tokens")) {
-            throw new IllegalArgumentException(names.mode("relay") + " needs " + names.key("tunnel_tokens")
+            throw new IllegalArgumentException(names.mode("relay") + " needs " + names.keyLikeMode("tunnel_tokens")
                     + ", a file of the agents' backend=token entries");
         }
         return r.build();
@@ -180,10 +263,10 @@ public final class TunnelSettings {
         }
         set(s, "tunnel_token", names, v -> {
             String token = checkToken(v.strip(), "the token");
-            if (names.commandLine) {
+            if (names.flags.contains("tunnel_token")) {
                 warnings.accept("Warning: " + names.key("tunnel_token") + " puts the agent's token on the command line,"
                         + " where other users of this machine can read it (ps, /proc/<pid>/cmdline); use "
-                        + names.key("tunnel_token_file") + " or " + names.key("tunnel_token_env") + " instead");
+                        + "--tunnel-token-file or --tunnel-token-env instead");
             }
             return a.token(() -> token);
         });
@@ -197,7 +280,7 @@ public final class TunnelSettings {
         });
         set(s, "tunnel_allow_plaintext", names, v -> a.allowPlaintextForTests(bool(v)));
         if (base == null && !s.containsKey("tunnel_backend")) {
-            throw new IllegalArgumentException(names.mode("agent:<uri>") + " needs " + names.key("tunnel_backend")
+            throw new IllegalArgumentException(names.mode("agent:<uri>") + " needs " + names.keyLikeMode("tunnel_backend")
                     + ", the name of the backend the agent serves");
         }
         try {
@@ -294,14 +377,35 @@ public final class TunnelSettings {
         }
     }
 
-    /** How settings are named in messages: as flags or as properties. */
-    private record Names(boolean commandLine) {
+    /**
+     * How settings are named in messages: as flags, for those given on the command line ({@code
+     * flags}, and the mode if {@code modeFlag}), or as properties.
+     */
+    private record Names(Set<String> flags, boolean modeFlag) {
         String key(String key) {
-            return commandLine ? "--" + key.replace('_', '-') : key;
+            return name(key, flags.contains(key));
+        }
+
+        /** {@code key} named as the mode is: what to give with that mode. */
+        String keyLikeMode(String key) {
+            return name(key, modeFlag);
         }
 
         String mode(String mode) {
-            return commandLine ? "--mode " + mode : "mode=" + mode;
+            return mode(mode, modeFlag);
+        }
+
+        /** A mode named as {@code key} is: what to give with that key. */
+        String modeLike(String key, String mode) {
+            return mode(mode, flags.contains(key));
+        }
+
+        private static String name(String key, boolean flag) {
+            return flag ? "--" + key.replace('_', '-') : key;
+        }
+
+        private static String mode(String mode, boolean flag) {
+            return flag ? "--mode " + mode : "mode=" + mode;
         }
     }
 }
