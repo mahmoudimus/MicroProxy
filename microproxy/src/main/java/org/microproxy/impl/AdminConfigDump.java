@@ -263,6 +263,7 @@ final class AdminConfigDump {
         health.put("path", b.healthCheckPath);
         health.put("pass_through", b.healthCheckPassThrough);
         boot.put("health_check", health);
+        boot.put("overload_manager", server.overload.configDump());
 
         Map<String, Object> admin = new LinkedHashMap<>();
         admin.put("address", AdminServer.hostPort(adminAddress));

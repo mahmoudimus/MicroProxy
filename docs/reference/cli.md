@@ -207,6 +207,12 @@ See [Access logs](../observability/access-logs.md), [Request/response logging](.
 | `--drain-strategy <strategy>` | gradual (default: more and more new requests are told to go elsewhere) or immediate (all at once) | `drain_strategy` |
 | `--health-check-path <path>` | answer health checks on the proxy's listener: 200, or 503 when failed (admin /healthcheck/fail) or draining | `health_check_path` |
 | `--health-check-pass-through` | forward a healthy health check to the server instead | `health_check_pass_through` |
+| `--overload-heap-max <size>` | [overload manager](../guides/overload-manager.md): monitor the heap against this maximum, bytes (1073741824, 1024m, 1g) or a percentage of the JVM's maximum (90%) | `overload.heap_max` |
+| `--overload-connections` | overload manager: monitor the client connections against --global-downstream-max-connections, which it needs | `overload.connections=true` |
+| `--overload-max-active-requests <n>` | overload manager: monitor the requests in progress against n | `overload.max_active_requests` |
+| `--overload-action <action>=<threshold>[:<saturation>][@<monitor>]` | an overload action (reduce_timeouts, disable_http_keepalive, stop_accepting_requests, stop_accepting_connections, reject_incoming_connections) and its threshold trigger, or scaled trigger with a saturation threshold, on every monitor or on heap, connections or active_requests; repeatable | `overload.action.<action>` |
+| `--overload-refresh-interval <millis>` | how often the overload manager measures the pressures (default 1000) | `overload.refresh_interval` |
+| `--overload-fail-readiness` | /ready answers 503 OVERLOADED while stop_accepting_requests is saturated | `overload.fail_readiness=true` |
 
 ## Cache and recording
 

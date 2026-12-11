@@ -221,6 +221,8 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     Map<String, String> statsPaths = Map.of();
     /** What {@code /ready} also needs; null for nothing. */
     java.util.function.BooleanSupplier readinessCheck;
+    /** The overload manager; null for none. */
+    org.microproxy.OverloadManager overloadManager;
     /** The command line, for the admin's {@code /server_info}. */
     List<String> commandLineOptions = List.of();
 
@@ -329,6 +331,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         c.statsAddress = statsAddress;
         c.statsPaths = statsPaths;
         c.readinessCheck = readinessCheck;
+        c.overloadManager = overloadManager;
         c.commandLineOptions = commandLineOptions;
         return c;
     }
@@ -722,9 +725,53 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         if (p.containsKey("stats_paths")) {
             withStatsListenerPaths(org.microproxy.Launcher.statsPaths(p.getProperty("stats_paths")));
         }
+        applyOverloadProperties(p);
         long read = Long.parseLong(p.getProperty("throttle_read_bytes_per_second", "0").strip());
         long write = Long.parseLong(p.getProperty("throttle_write_bytes_per_second", "0").strip());
         withThrottling(read, write);
+    }
+
+    /**
+     * The overload manager's keys: {@code overload.heap_max}, {@code overload.connections}, {@code
+     * overload.max_active_requests}, {@code overload.action.<action>} for each action, {@code
+     * overload.refresh_interval} and {@code overload.fail_readiness}; they add to an overload
+     * manager set already.
+     */
+    private void applyOverloadProperties(Properties p) {
+        org.microproxy.OverloadManager.Builder b = null;
+        if (p.containsKey("overload.heap_max")) {
+            b = overloadBuilder(b).heapMonitor(p.getProperty("overload.heap_max"));
+        }
+        if (p.containsKey("overload.connections") && bool(p, "overload.connections")) {
+            b = overloadBuilder(b).connectionsMonitor();
+        }
+        if (p.containsKey("overload.max_active_requests")) {
+            b = overloadBuilder(b).activeRequestsMonitor(Long.parseLong(p.getProperty("overload.max_active_requests").strip()));
+        }
+        for (org.microproxy.OverloadAction action : org.microproxy.OverloadAction.values()) {
+            String key = "overload.action." + action.shortName();
+            if (p.containsKey(key)) {
+                b = overloadBuilder(b).action(action, org.microproxy.OverloadManager.Trigger.parse(p.getProperty(key)));
+            }
+        }
+        if (p.containsKey("overload.refresh_interval")) {
+            b = overloadBuilder(b).refreshInterval(
+                    Duration.ofMillis(Long.parseLong(p.getProperty("overload.refresh_interval").strip())));
+        }
+        if (p.containsKey("overload.fail_readiness")) {
+            b = overloadBuilder(b).failReadinessOnStopAcceptingRequests(bool(p, "overload.fail_readiness"));
+        }
+        if (b == null) return;
+        try {
+            withOverloadManager(b.build());
+        } catch (IllegalStateException e) {
+            throw new IllegalArgumentException(e.getMessage(), e);
+        }
+    }
+
+    private org.microproxy.OverloadManager.Builder overloadBuilder(org.microproxy.OverloadManager.Builder b) {
+        if (b != null) return b;
+        return overloadManager == null ? org.microproxy.OverloadManager.builder() : overloadManager.toBuilder();
     }
 
     private static boolean bool(Properties p, String key) {
@@ -1731,6 +1778,17 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     public HttpProxyServerBootstrap withReadinessCheck(java.util.function.BooleanSupplier check) {
         this.readinessCheck = check;
         return this;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withOverloadManager(org.microproxy.OverloadManager manager) {
+        this.overloadManager = manager;
+        return this;
+    }
+
+    @Override
+    public org.microproxy.OverloadManager getOverloadManager() {
+        return overloadManager;
     }
 
     @Override

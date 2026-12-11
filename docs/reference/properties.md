@@ -142,6 +142,12 @@ replay](../guides/addons.md)), and so are `--mitm` and its CA options.
 | `drain_time` | seconds a drain lasts, and stopping lets exchanges finish (see [Lifecycle, draining and shutdown](../observability/admin.md#lifecycle-draining-and-shutdown)) | `10` |
 | `drain_strategy` | `gradual` or `immediate` | `gradual` |
 | `health_check_path` / `health_check_pass_through` | answer health checks on the proxy's listener / forward healthy ones to the server | off / `false` |
+| `overload.heap_max` | the [overload manager](../guides/overload-manager.md)'s heap monitor: the heap that counts as full, bytes (`1g`, `1024m`) or a percentage of the JVM's maximum (`90%`) | off |
+| `overload.connections` | `true`: the overload manager's client connections monitor, against `global_downstream_max_connections` (which it needs) | `false` |
+| `overload.max_active_requests` | the overload manager's active requests monitor: the requests in progress that count as full | off |
+| `overload.action.reduce_timeouts`, `overload.action.disable_http_keepalive`, `overload.action.stop_accepting_requests`, `overload.action.stop_accepting_connections`, `overload.action.reject_incoming_connections` | the action's trigger: `<threshold>` or `<scaling>:<saturation>`, each 0 to 1, optionally `@heap`, `@connections` or `@active_requests` to watch that monitor only | off |
+| `overload.refresh_interval` | milliseconds between the overload manager's measurements | `1000` |
+| `overload.fail_readiness` | `true`: `/ready` answers `503 OVERLOADED` while `stop_accepting_requests` is saturated | `false` |
 | `log_http` | log whole requests and responses: `basic`, `headers` or `body` (see [Request/response logging](../observability/request-logging.md)) | off |
 | `log_http_format` | `text` or `json` (one object per line) for `log_http` | `text` |
 | `log_http_view` | render bodies logged by `log_http` through [content views](../guides/content-views.md#content-views): `auto` or a view's name | off |

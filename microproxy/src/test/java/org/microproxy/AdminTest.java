@@ -712,6 +712,106 @@ class AdminTest {
         }
     }
 
+    /** An overload manager over a monitor whose pressure the test sets, stopping requests from 0.9. */
+    private HttpProxyServerBootstrap withOverload(java.util.concurrent.atomic.AtomicReference<Double> pressure,
+            boolean failReadiness) {
+        return withAdmin().withOverloadManager(OverloadManager.builder()
+                .monitor("test.pressure", pressure::get)
+                .action(OverloadAction.STOP_ACCEPTING_REQUESTS, OverloadManager.Trigger.threshold(0.9))
+                .action(OverloadAction.REDUCE_TIMEOUTS, OverloadManager.Trigger.scaled(0.5, 0.9))
+                .failReadinessOnStopAcceptingRequests(failReadiness)
+                .build());
+    }
+
+    @Test
+    void overloadShowsThePressuresAndTheActions() throws Exception {
+        var pressure = new java.util.concurrent.atomic.AtomicReference<>(0.7);
+        proxy = withOverload(pressure, false).start();
+        assertTrue(get("/").body().contains("  /overload: "), "listed");
+        org.microproxy.impl.OverloadProbe.refresh(proxy);
+        HttpResponse<String> r = get("/overload");
+        assertEquals(200, r.statusCode());
+        assertEquals("application/json", contentType(r));
+        Map<?, ?> doc = (Map<?, ?>) Json.parse(r.body());
+        assertEquals(true, doc.get("enabled"));
+        assertEquals("PT1S", doc.get("refresh_interval"));
+        assertEquals(false, doc.get("readiness_failed"));
+        Map<?, ?> monitor = (Map<?, ?>) ((List<?>) doc.get("monitors")).get(0);
+        assertEquals("test.pressure", monitor.get("name"));
+        assertEquals(0.7, (Double) monitor.get("pressure"), 1e-9);
+        assertEquals(70L, monitor.get("pressure_percent"));
+        List<?> actions = (List<?>) doc.get("actions");
+        assertEquals(2, actions.size());
+        Map<?, ?> reduce = (Map<?, ?>) actions.get(0);
+        assertEquals("envoy.overload_actions.reduce_timeouts", reduce.get("name"), "in the order of OverloadAction");
+        assertEquals(List.of("0.5:0.9"), reduce.get("triggers"));
+        assertEquals(0.5, (Double) reduce.get("scale"), 1e-9);
+        assertEquals(50L, reduce.get("scale_percent"));
+        assertEquals(false, reduce.get("active"));
+        Map<?, ?> stop = (Map<?, ?>) actions.get(1);
+        assertEquals("envoy.overload_actions.stop_accepting_requests", stop.get("name"));
+        assertEquals(false, stop.get("active"));
+
+        pressure.set(0.95);
+        org.microproxy.impl.OverloadProbe.refresh(proxy);
+        doc = (Map<?, ?>) Json.parse(get("/overload").body());
+        stop = (Map<?, ?>) ((List<?>) doc.get("actions")).get(1);
+        assertEquals(true, stop.get("active"));
+        assertEquals(100L, stop.get("scale_percent"));
+        assertEquals(200, get("/ready").statusCode(), "readiness is left alone unless asked");
+        String stats = get("/stats?filter=overload").body();
+        assertTrue(stats.contains("overload.test.pressure.pressure: 95\n"), stats);
+        assertTrue(stats.contains("overload.envoy.overload_actions.stop_accepting_requests.active: 1\n"), stats);
+        assertTrue(stats.contains("overload.envoy.overload_actions.reduce_timeouts.scale_percent: 100\n"), stats);
+        assertTrue(stats.contains("overload.test.pressure.failed_updates: 0\n"), stats);
+        assertEquals(true, features().get("overload_manager"));
+        List<?> configs = (List<?>) ((Map<?, ?>) Json.parse(get("/config_dump").body())).get("configs");
+        Map<?, ?> dumped = (Map<?, ?>) ((Map<?, ?>) ((Map<?, ?>) configs.get(0)).get("bootstrap")).get("overload_manager");
+        assertEquals(List.of("test.pressure"), dumped.get("monitors"));
+        assertEquals(Map.of("reduce_timeouts", List.of("0.5:0.9"), "stop_accepting_requests", List.of("0.9")),
+                dumped.get("actions"));
+    }
+
+    @Test
+    void withoutAnOverloadManagerOverloadSaysSo() throws Exception {
+        proxy = withAdmin().start();
+        Map<?, ?> doc = (Map<?, ?>) Json.parse(get("/overload").body());
+        assertEquals(Map.of("enabled", false, "monitors", List.of(), "actions", List.of()), doc);
+        assertEquals(false, features().get("overload_manager"));
+        assertFalse(get("/stats").body().contains("overload."));
+        assertEquals(405, post("/overload").statusCode(), "a read");
+    }
+
+    @Test
+    void readyFailsWhileRequestsAreStoppedOnlyWhenAskedTo() throws Exception {
+        var pressure = new java.util.concurrent.atomic.AtomicReference<>(0.5);
+        proxy = withOverload(pressure, true).withStatsListener(ANY_LOOPBACK_PORT).start();
+        org.microproxy.impl.OverloadProbe.refresh(proxy);
+        assertEquals("LIVE\n", get("/ready").body());
+        pressure.set(Math.nextDown(0.9));
+        org.microproxy.impl.OverloadProbe.refresh(proxy);
+        assertEquals(200, get("/ready").statusCode(), "just below the threshold");
+        pressure.set(0.9);
+        org.microproxy.impl.OverloadProbe.refresh(proxy);
+        HttpResponse<String> ready = get("/ready");
+        assertEquals(503, ready.statusCode());
+        assertEquals("OVERLOADED\n", ready.body());
+        HttpResponse<String> onStats = HTTP.send(HttpRequest.newBuilder(URI.create(
+                "http://127.0.0.1:" + proxy.getStatsListenerAddress().getPort() + "/ready")).build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals("OVERLOADED\n", onStats.body(), "the stats listener's /ready too");
+        assertEquals(true, ((Map<?, ?>) Json.parse(get("/overload").body())).get("readiness_failed"));
+        assertEquals(200, get("/live").statusCode(), "alive all the same");
+        pressure.set(0.2);
+        org.microproxy.impl.OverloadProbe.refresh(proxy);
+        assertEquals("LIVE\n", get("/ready").body(), "ready again once the pressure falls");
+        // A failed health check is reported first.
+        pressure.set(1.0);
+        org.microproxy.impl.OverloadProbe.refresh(proxy);
+        post("/healthcheck/fail");
+        assertEquals("HEALTH_CHECK_FAILED\n", get("/ready").body());
+    }
+
     // ---------------------------------------------------------------------------------------
 
     /**
