@@ -68,6 +68,13 @@ final class AdminConfigDump {
         m.put("retry_back_off", backOff);
         m.put("retry_non_idempotent", p.retryNonIdempotent());
         m.put("max_replay_bytes", p.maxReplayBytes());
+        Map<String, Object> budget = null;
+        if (p.budget().isPresent()) {
+            budget = new LinkedHashMap<>();
+            budget.put("budget_percent", p.budget().get().percent());
+            budget.put("min_retry_concurrency", p.budget().get().minRetryConcurrency());
+        }
+        m.put("retry_budget", budget);
         return m;
     }
 

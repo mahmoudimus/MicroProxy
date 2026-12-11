@@ -290,6 +290,15 @@ public final class HttpFiltersChain implements HttpFiltersSource {
         }
 
         @Override
+        public RetryPolicy retryPolicy() {
+            for (HttpFilters f : members) {
+                RetryPolicy policy = f.retryPolicy();
+                if (policy != null) return policy;
+            }
+            return null;
+        }
+
+        @Override
         public void proxyToServerConnectionStarted() {
             members.forEach(HttpFilters::proxyToServerConnectionStarted);
         }

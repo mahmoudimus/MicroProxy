@@ -15,7 +15,8 @@ import java.util.TreeSet;
  * again ({@link RetryOn}), how many times ({@link #numRetries()}), how long each attempt may wait
  * for the response head ({@link #perTryTimeout()}), and how long to wait between attempts ({@link
  * #backoff()}). Set it for the whole proxy with {@link HttpProxyServerBootstrap#withRetryPolicy},
- * {@code --retry-on} and the flags beside it, or the {@code retry_on} property; without one (the
+ * {@code --retry-on} and the flags beside it, or the {@code retry_on} property, and for one request
+ * with {@link HttpFilters#retryPolicy()}; without one (the
  * default) the proxy retries only what it always has: a request on a kept-alive connection the
  * server had closed, a stream an HTTP/2 or HTTP/3 server did not process, and the next route of a
  * {@link ChainedProxyManager}.
@@ -38,6 +39,9 @@ import java.util.TreeSet;
  * <p>The defaults are Envoy's: one retry, no per-try timeout, and a backoff of 25 ms doubling up
  * to 250 ms, each wait a random time up to that ceiling. Envoy's policy has no default retry
  * conditions, and neither has this one: {@link Builder#retryOn} names them.
+ *
+ * <p>A {@link #budget() retry budget} limits the retries in progress to each upstream to a share
+ * of its requests in progress, as Envoy's {@code retry_budget}; there is none by default.
  *
  * <p>Instances are immutable and thread-safe, and equal when they retry the same way.
  */
@@ -130,6 +134,102 @@ public final class RetryPolicy {
     private final Set<Integer> retriableStatusCodes;
     private final boolean retryNonIdempotent;
     private final int maxReplayBytes;
+    private final Budget budget;
+
+    /**
+     * Envoy's {@code retry_budget}: the retries in progress to one upstream may be at most {@code
+     * percent} of the requests in progress to it (those retrying among them), and never fewer than
+     * {@code minRetryConcurrency} ({@link #maxRetries(long)}). A retry the budget has no room for
+     * is not sent: the attempt's failure or response stands, with the {@code UO} response flag,
+     * and counts as {@code upstream_rq_retry_overflow}, as a retry the upstream's {@code
+     * max_retries} circuit breaker refuses does. Both apply: a retry needs room in each.
+     *
+     * <p>Envoy's defaults, which a budget set without them takes ({@link #defaults()}), are 20%
+     * and 3. Envoy keeps the budget with the cluster's circuit breakers, so a route's own retry
+     * policy cannot leave it; here a request's own policy ({@link HttpFilters#retryPolicy()})
+     * without a budget keeps the proxy's.
+     *
+     * @param percent the share of the requests in progress that may be retries, from 0 to 100
+     * @param minRetryConcurrency the retries in progress always allowed, whatever the share, at least 0
+     */
+    public record Budget(double percent, int minRetryConcurrency) {
+
+        /** Envoy's default {@code budget_percent}. */
+        public static final double DEFAULT_PERCENT = 20.0;
+
+        /** Envoy's default {@code min_retry_concurrency}. */
+        public static final int DEFAULT_MIN_RETRY_CONCURRENCY = 3;
+
+        /**
+         * Checks the values.
+         *
+         * @throws IllegalArgumentException if {@code percent} is not a number from 0 to 100, or
+         *     {@code minRetryConcurrency} is negative
+         */
+        public Budget {
+            if (!(percent >= 0 && percent <= 100)) {
+                throw new IllegalArgumentException("retry budget percent must be from 0 to 100: " + percent);
+            }
+            if (minRetryConcurrency < 0) {
+                throw new IllegalArgumentException("min_retry_concurrency must be at least 0: " + minRetryConcurrency);
+            }
+        }
+
+        /**
+         * Envoy's defaults: 20% of the requests in progress, at least 3 retries.
+         *
+         * @return the default budget
+         */
+        public static Budget defaults() {
+            return new Budget(DEFAULT_PERCENT, DEFAULT_MIN_RETRY_CONCURRENCY);
+        }
+
+        /**
+         * How many retries may be in progress to an upstream with {@code activeRequests} requests
+         * in progress: {@code percent} of them, rounded down, but at least {@code
+         * minRetryConcurrency}, as Envoy computes it.
+         *
+         * @param activeRequests the requests in progress to the upstream, at least 0
+         * @return the most retries in progress allowed
+         */
+        public long maxRetries(long activeRequests) {
+            long share = (long) (percent / 100.0 * Math.max(0, activeRequests));
+            return Math.max(share, minRetryConcurrency);
+        }
+
+        /**
+         * Parses {@code <percent>[,<min_retry_concurrency>]}, such as {@code 20,3}: a percent
+         * alone keeps Envoy's minimum of 3, and {@code default} is Envoy's {@code 20,3}.
+         *
+         * @param spec the text to parse
+         * @return the budget
+         * @throws IllegalArgumentException if a number is malformed or out of range
+         */
+        public static Budget parse(String spec) {
+            Objects.requireNonNull(spec, "spec");
+            String text = spec.strip();
+            if (text.equalsIgnoreCase("default")) return defaults();
+            String[] parts = text.split(",", -1);
+            if (parts.length > 2) {
+                throw new IllegalArgumentException("retry budget needs <percent>[,<min_retry_concurrency>]: " + spec);
+            }
+            try {
+                double percent = Double.parseDouble(parts[0].strip());
+                int min = parts.length == 2 ? Integer.parseInt(parts[1].strip()) : DEFAULT_MIN_RETRY_CONCURRENCY;
+                return new Budget(percent, min);
+            } catch (NumberFormatException e) {
+                throw new IllegalArgumentException("retry budget needs <percent>[,<min_retry_concurrency>]: " + spec, e);
+            }
+        }
+
+        /**
+         * {@return the budget in the form {@link #parse} reads, such as {@code 20,3}}
+         */
+        public String spec() {
+            String p = percent == Math.rint(percent) ? Long.toString((long) percent) : Double.toString(percent);
+            return p + "," + minRetryConcurrency;
+        }
+    }
 
     private RetryPolicy(Builder b) {
         this.retryOn = Collections.unmodifiableSet(EnumSet.copyOf(b.retryOn));
@@ -139,6 +239,7 @@ public final class RetryPolicy {
         this.retriableStatusCodes = Collections.unmodifiableSet(new TreeSet<>(b.retriableStatusCodes));
         this.retryNonIdempotent = b.retryNonIdempotent;
         this.maxReplayBytes = b.maxReplayBytes;
+        this.budget = b.budget;
     }
 
     /**
@@ -165,6 +266,7 @@ public final class RetryPolicy {
         b.retriableStatusCodes = new TreeSet<>(retriableStatusCodes);
         b.retryNonIdempotent = retryNonIdempotent;
         b.maxReplayBytes = maxReplayBytes;
+        b.budget = budget;
         return b;
     }
 
@@ -253,6 +355,17 @@ public final class RetryPolicy {
     }
 
     /**
+     * The retry budget: how many retries may be in progress to an upstream, as a share of its
+     * requests in progress; empty for none (the default), when only the upstream's {@code
+     * max_retries} circuit breaker limits them.
+     *
+     * @return the budget, or empty
+     */
+    public Optional<Budget> budget() {
+        return Optional.ofNullable(budget);
+    }
+
+    /**
      * Parses a list of {@code retry_on} conditions by Envoy's names, separated by commas: {@code
      * connect-failure,reset,5xx}.
      *
@@ -331,13 +444,13 @@ public final class RetryPolicy {
         return o instanceof RetryPolicy p && retryOn.equals(p.retryOn) && numRetries == p.numRetries
                 && Objects.equals(perTryTimeout, p.perTryTimeout) && backoff.equals(p.backoff)
                 && retriableStatusCodes.equals(p.retriableStatusCodes) && retryNonIdempotent == p.retryNonIdempotent
-                && maxReplayBytes == p.maxReplayBytes;
+                && maxReplayBytes == p.maxReplayBytes && Objects.equals(budget, p.budget);
     }
 
     @Override
     public int hashCode() {
         return Objects.hash(retryOn, numRetries, perTryTimeout, backoff, retriableStatusCodes, retryNonIdempotent,
-                maxReplayBytes);
+                maxReplayBytes, budget);
     }
 
     /**
@@ -351,7 +464,7 @@ public final class RetryPolicy {
         return "RetryPolicy[retry_on=" + on + ", num_retries=" + numRetries + ", per_try_timeout="
                 + (perTryTimeout == null ? "none" : perTryTimeout) + ", backoff=" + backoff
                 + ", retriable_status_codes=" + retriableStatusCodes + ", retry_non_idempotent=" + retryNonIdempotent
-                + ", max_replay_bytes=" + maxReplayBytes + "]";
+                + ", max_replay_bytes=" + maxReplayBytes + (budget == null ? "" : ", retry_budget=" + budget.spec()) + "]";
     }
 
     /** Builds a {@link RetryPolicy}; not thread-safe. */
@@ -363,6 +476,7 @@ public final class RetryPolicy {
         private Set<Integer> retriableStatusCodes = new TreeSet<>();
         private boolean retryNonIdempotent;
         private int maxReplayBytes = DEFAULT_MAX_REPLAY_BYTES;
+        private Budget budget;
 
         private Builder() {}
 
@@ -481,6 +595,30 @@ public final class RetryPolicy {
         public Builder maxReplayBytes(int bytes) {
             if (bytes < 0) throw new IllegalArgumentException("max replay bytes must be at least 0: " + bytes);
             this.maxReplayBytes = bytes;
+            return this;
+        }
+
+        /**
+         * The retry budget ({@link RetryPolicy#budget()}): at most {@code percent} of the requests
+         * in progress to an upstream may be retries, and always {@code minRetryConcurrency}.
+         *
+         * @param percent from 0 to 100; Envoy's default is {@value Budget#DEFAULT_PERCENT}
+         * @param minRetryConcurrency at least 0; Envoy's default is {@value Budget#DEFAULT_MIN_RETRY_CONCURRENCY}
+         * @return this builder
+         * @throws IllegalArgumentException if a value is out of range
+         */
+        public Builder budget(double percent, int minRetryConcurrency) {
+            return budget(new Budget(percent, minRetryConcurrency));
+        }
+
+        /**
+         * The retry budget ({@link RetryPolicy#budget()}), replacing any set before.
+         *
+         * @param budget the budget, or null for none
+         * @return this builder
+         */
+        public Builder budget(Budget budget) {
+            this.budget = budget;
             return this;
         }
 

@@ -331,6 +331,23 @@ public interface HttpFilters {
     }
 
     /**
+     * The {@link RetryPolicy retry policy} for this exchange, instead of the server's ({@link
+     * HttpProxyServerBootstrap#withRetryPolicy}), as Envoy's per-route {@code retry_policy}: it
+     * replaces the server's whole, except that a policy without a {@link RetryPolicy#budget()
+     * budget} keeps the server policy's budget. {@code null} (the default) keeps the server's; a
+     * policy that names no condition retries nothing. The safety rules hold whatever the policy:
+     * idempotent methods unless it opts in, replayable bodies only, nothing once the response has
+     * reached the client. The proxy asks once, before {@link #clientToProxyRequest}, so the choice
+     * can depend on the request the filters were made for, not on what they change in it. In a
+     * {@link HttpFiltersChain} the first filter that returns a policy wins.
+     *
+     * @return the exchange's retry policy, or {@code null} for the server's
+     */
+    default RetryPolicy retryPolicy() {
+        return null;
+    }
+
+    /**
      * When the proxy runs its TLS handshake with the server for this {@code CONNECT}, which it
      * intercepts, instead of what the {@link ProtocolPolicy} of the client's protocol says ({@link
      * ProtocolPolicy#mitmServerHandshake()}): {@link MitmServerHandshake#DEFERRED} after

@@ -22,6 +22,7 @@ as it did; trackers, filters, scripts (`ctx.failure`, `ctx.response_flags`,
 | the server reset or closed mid-response | `UR` | `upstream_reset_after_response_started` |
 | nowhere to send it (`NoRoute`) | `NR` | `proxy_failure:no_route` |
 | the shared pool was exhausted, or an upstream's [circuit breaker](../guides/upstream-resilience.md#circuit-breakers) was open (`NoConnectionAvailable`) | `UO` | `proxy_failure:no_connection_available` |
+| the retry policy would have retried, but the upstream's `max_retries` circuit breaker or the [retry budget](../guides/upstream-resilience.md#retry-budget) had no room: the attempt's answer stands | `UO`, with that answer's flags | as that answer (`via_upstream` for a relayed response) |
 | a relay's backend had no tunnel agent connected (`NoTunnelAgent`, `503`) | `UH` | `proxy_failure:no_tunnel_agent` |
 | [outlier detection](../guides/upstream-resilience.md#outlier-detection) has ejected every route of the request, such as the server it goes straight to (`NoHealthyUpstream`) | `UH` | `proxy_failure:no_healthy_upstream` |
 | a refused or malformed request (`BadRequest`), or one too large (`RequestTooLarge`) | `DPE` | `proxy_failure:bad_request`, `proxy_failure:request_too_large`, `downstream_protocol_error` |

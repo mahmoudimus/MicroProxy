@@ -1754,11 +1754,12 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
      * per_try_timeout} (milliseconds), {@code retriable_status_codes}, {@code retry_backoff}
      * ({@code <base>,<max>} milliseconds), {@code retry_non_idempotent} and {@code
      * retry_max_replay_bytes}, each changing the policy set so far ({@link RetryPolicy#parseRetryOn},
-     * {@link RetryPolicy#parseStatusCodes}, {@link RetryPolicy#parseBackoff}).
+     * {@link RetryPolicy#parseStatusCodes}, {@link RetryPolicy#parseBackoff}), and {@code
+     * retry_budget} ({@link RetryPolicy.Budget#parse}, or {@code off}).
      */
     private void applyRetryPolicyProperties(Properties p) {
         String[] keys = {"retry_on", "num_retries", "per_try_timeout", "retriable_status_codes", "retry_backoff",
-                "retry_non_idempotent", "retry_max_replay_bytes"};
+                "retry_non_idempotent", "retry_max_replay_bytes", "retry_budget"};
         boolean any = false;
         for (String key : keys) any |= p.containsKey(key);
         if (!any) return;
@@ -1777,6 +1778,11 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         }
         if (p.containsKey("retry_max_replay_bytes")) {
             b.maxReplayBytes(Integer.parseInt(p.getProperty("retry_max_replay_bytes").strip()));
+        }
+        if (p.containsKey("retry_budget")) {
+            String budget = p.getProperty("retry_budget").strip();
+            b.budget(budget.equalsIgnoreCase("off") || budget.equalsIgnoreCase("none") ? null
+                    : RetryPolicy.Budget.parse(budget));
         }
         withRetryPolicy(b.build());
     }

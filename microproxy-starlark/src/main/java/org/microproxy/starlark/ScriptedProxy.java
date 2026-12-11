@@ -133,6 +133,14 @@ import org.microproxy.thirdparty.starlark.eval.Tuple;
  *       (the server's name did not resolve, the connection was refused, the server timed out,
  *       ...). Return {@code response(...)} to answer, or {@code None} to leave it to the {@link
  *       org.microproxy.FailureResponder} or the default answer.
+ *   <li>{@code upstream_policy(req, ctx)}: once per exchange, when its filters are made (before
+ *       {@code on_request}), the exchange's own retry policy and limits, as Envoy's per-route
+ *       values: {@code None} keeps the proxy's, or a dict with any of {@code retry_on}, {@code
+ *       num_retries}, {@code per_try_timeout_ms}, {@code retriable_status_codes} (a retry policy
+ *       of its own, {@link HttpFilters#retryPolicy()}), {@code max_stream_duration_ms} ({@link
+ *       HttpFilters#maxStreamDuration()}) and {@code stream_idle_timeout_ms} ({@link
+ *       HttpFilters#streamIdleTimeout()}). A dict with another key or a value of the wrong kind
+ *       fails the hook.
  *   <li>{@code on_frame(frame, ctx)}: for each HTTP/2 and HTTP/3 frame, in each direction, when
  *       this object's {@link #frameInterceptor()} is installed ({@code withFrameInterceptor}): live
  *       where the proxy speaks the protocol, and for HTTP/3 frames run through an {@link
@@ -183,7 +191,8 @@ import org.microproxy.thirdparty.starlark.eval.Tuple;
  *
  * <p>A failing hook is logged and answered with {@code 500}; a failing {@code allow_mitm} or
  * {@code on_client_hello} declines interception, a failing {@code upstream} rejects the request with {@code 502}, and a
- * failing {@code on_failure} leaves the answer to the responder or the default. When
+ * failing {@code on_failure} leaves the answer to the responder or the default, and a failing
+ * {@code upstream_policy} the proxy's policy and limits. When
  * the script is a file it is re-read when it changes (checked at most once a second); a version
  * that does not compile is logged and the previous one stays in use.
  */
@@ -445,7 +454,7 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
         }
         if (!s.defines("on_request") && !s.defines("on_response") && !s.defines("allow_mitm")
                 && !s.defines("on_client_hello") && !s.defines("buffer_request") && !s.defines("on_failure")
-                && !s.defines("authenticate")) {
+                && !s.defines("authenticate") && !s.defines("upstream_policy")) {
             return null;
         }
         return new ScriptFilters(s, originalRequest, flowContext);
@@ -546,6 +555,8 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
         /** A copy of the request as it arrived, for hooks that may run before clientToProxyRequest. */
         private final HttpRequest original;
         private ScriptRequest req;
+        /** What {@code upstream_policy} chose, once asked. */
+        private ScriptUpstreamPolicy upstreamPolicy;
 
         ScriptFilters(StarlarkScript s, HttpRequest original, FlowContext flow) {
             this.s = s;
@@ -703,6 +714,44 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
                 Thread.currentThread().interrupt();
             }
             return null;
+        }
+
+        @Override
+        public org.microproxy.RetryPolicy retryPolicy() {
+            return upstreamPolicy().retryPolicy();
+        }
+
+        @Override
+        public java.time.Duration maxStreamDuration() {
+            return upstreamPolicy().maxStreamDuration();
+        }
+
+        @Override
+        public java.time.Duration streamIdleTimeout() {
+            return upstreamPolicy().streamIdleTimeout();
+        }
+
+        /**
+         * What {@code upstream_policy} chose for this exchange, calling it the first time: the
+         * proxy asks for its limits and retry policy one after another once the filters are made.
+         * A failure, or a result that is not a valid choice, is logged and chooses nothing.
+         */
+        private ScriptUpstreamPolicy upstreamPolicy() {
+            ScriptUpstreamPolicy chosen = upstreamPolicy;
+            if (chosen != null) return chosen;
+            chosen = ScriptUpstreamPolicy.NONE;
+            if (s.defines("upstream_policy")) {
+                try {
+                    chosen = ScriptUpstreamPolicy.parse(s.call(flow, "upstream_policy", mu, request(), ctx));
+                } catch (EvalException e) {
+                    LOG.log(Level.WARNING, s.name() + ": upstream_policy failed; using the proxy's policy and limits: "
+                            + e.getMessageWithStack());
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            upstreamPolicy = chosen;
+            return chosen;
         }
 
         ScriptRequest request() {

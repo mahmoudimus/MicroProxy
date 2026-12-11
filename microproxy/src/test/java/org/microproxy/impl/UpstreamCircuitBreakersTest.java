@@ -229,4 +229,47 @@ class UpstreamCircuitBreakersTest {
         }
         assertEquals(0, b.upstreams(), "every upstream forgotten once idle");
     }
+
+    @Test
+    void aRetryTakesAMaxRetriesSlotOfItsRequestsUpstream() {
+        UpstreamCircuitBreakers b = breakers(CircuitBreakers.of(new Thresholds(1024, 1024, 1024, 1)));
+        Slot a1 = b.tryAcquire(Resource.REQUESTS, null, "a.example:443");
+        Slot a2 = b.tryAcquire(Resource.REQUESTS, null, "a.example:443");
+        Slot other = b.tryAcquire(Resource.REQUESTS, null, "b.example:443");
+        Slot retry = b.tryAcquireRetry(a1, null);
+        assertNotNull(retry);
+        assertEquals(1, b.inUse(Resource.RETRIES, null, "a.example:443"));
+        assertEquals(1, open.open("a.example:443", Resource.RETRIES), "open at max_retries");
+        assertNull(b.tryAcquireRetry(a2, null), "max_retries=1 reached");
+        assertNotNull(b.tryAcquireRetry(other, null), "another upstream's retries are its own");
+        retry.release();
+        assertEquals(0, open.open("a.example:443", Resource.RETRIES));
+        assertNotNull(b.tryAcquireRetry(a2, null), "room again once the retry is over");
+    }
+
+    @Test
+    void aRetryBudgetWeighsRetriesAgainstRequestsInProgress() {
+        UpstreamCircuitBreakers b = breakers(CircuitBreakers.unlimited());
+        // Off: nothing is counted, and every retry is admitted uncounted.
+        Slot uncounted = b.tryAcquire(Resource.REQUESTS, null, "a.example:443");
+        assertSame(UpstreamCircuitBreakers.NONE, uncounted);
+        assertSame(UpstreamCircuitBreakers.NONE, b.tryAcquireRetry(uncounted, new org.microproxy.RetryPolicy.Budget(0, 0)));
+        b.countRequests();
+        org.microproxy.RetryPolicy.Budget budget = new org.microproxy.RetryPolicy.Budget(20, 0);
+        List<Slot> requests = new ArrayList<>();
+        for (int i = 0; i < 10; i++) requests.add(b.tryAcquire(Resource.REQUESTS, null, "a.example:443"));
+        assertNotNull(b.tryAcquireRetry(requests.get(0), budget));
+        assertNotNull(b.tryAcquireRetry(requests.get(1), budget));
+        assertNull(b.tryAcquireRetry(requests.get(2), budget), "20% of 10 is 2");
+        // Fewer requests in progress, a smaller budget: 20% of 9 is 1, and 2 are in progress.
+        requests.get(9).release();
+        assertNull(b.tryAcquireRetry(requests.get(3), budget));
+        // The minimum holds whatever the share.
+        assertNotNull(b.tryAcquireRetry(requests.get(3), new org.microproxy.RetryPolicy.Budget(20, 3)));
+        assertNull(b.tryAcquireRetry(requests.get(4), new org.microproxy.RetryPolicy.Budget(20, 3)));
+        assertEquals(3, b.inUse(Resource.RETRIES, null, "a.example:443"));
+        // A released request has nothing to weigh against: admitted uncounted.
+        assertSame(UpstreamCircuitBreakers.NONE, b.tryAcquireRetry(requests.get(9), budget));
+        assertEquals(0, open.open("a.example:443", Resource.RETRIES), "no gauge without a max_retries limit");
+    }
 }
