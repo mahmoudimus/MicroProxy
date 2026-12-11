@@ -4,6 +4,7 @@
 package io.github.mahmoudimus.quic.token;
 
 import io.github.mahmoudimus.quic.ConnectionId;
+import io.github.mahmoudimus.quic.QuicVersion;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.time.Instant;
@@ -20,25 +21,37 @@ public sealed interface TokenPayload {
     Instant issued();
 
     /**
+     * The QUIC version of the connection the token was issued in. A server accepts the token only
+     * in a client Initial of this version (RFC 9369 section 5).
+     *
+     * @return the version
+     */
+    QuicVersion version();
+
+    /**
      * A token sent in a Retry packet (RFC 9000 section 8.1.2), bound to the client's address and
      * port, and short-lived since the client returns it at once.
      *
      * @param address the client's address and port
      * @param originalDestinationId the Destination Connection ID of the client's first Initial
+     * @param version the QUIC version of the Retry packet, which is the client's
      * @param issued when the token was issued
      */
-    record Retry(InetSocketAddress address, ConnectionId originalDestinationId, Instant issued) implements TokenPayload {
+    record Retry(InetSocketAddress address, ConnectionId originalDestinationId, QuicVersion version, Instant issued)
+            implements TokenPayload {
 
         /**
          * A Retry payload.
          *
          * @param address the client's resolved address and port
          * @param originalDestinationId the original Destination Connection ID
+         * @param version the QUIC version of the Retry packet
          * @param issued when issued; fractions of a second are dropped
          */
         public Retry {
             Objects.requireNonNull(address.getAddress(), "address must be resolved");
             Objects.requireNonNull(originalDestinationId, "originalDestinationId");
+            Objects.requireNonNull(version, "version");
             issued = Instant.ofEpochSecond(issued.getEpochSecond());
         }
     }
@@ -48,18 +61,22 @@ public sealed interface TokenPayload {
      * bound to the client's IP address only, since the port likely changes.
      *
      * @param ip the client's IP address
+     * @param version the QUIC version of the connection that sent the NEW_TOKEN frame: the one it
+     *     ended in, after any compatible version negotiation
      * @param issued when the token was issued
      */
-    record Validation(InetAddress ip, Instant issued) implements TokenPayload {
+    record Validation(InetAddress ip, QuicVersion version, Instant issued) implements TokenPayload {
 
         /**
          * A validation payload.
          *
          * @param ip the client's IP address
+         * @param version the QUIC version of the connection that sent the token
          * @param issued when issued; fractions of a second are dropped
          */
         public Validation {
             Objects.requireNonNull(ip, "ip");
+            Objects.requireNonNull(version, "version");
             issued = Instant.ofEpochSecond(issued.getEpochSecond());
         }
     }

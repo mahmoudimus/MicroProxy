@@ -5,6 +5,7 @@
 package io.github.mahmoudimus.quic.token;
 
 import io.github.mahmoudimus.quic.ConnectionId;
+import io.github.mahmoudimus.quic.QuicVersion;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -22,8 +23,11 @@ import java.util.random.RandomGenerator;
  *
  * <pre>
  *   type (1) | address: family (1), 4 or 16 bytes [, port (2) for Retry]
- *            | [original DCID: length (1), bytes, for Retry] | issued, Unix seconds (8)
+ *            | [original DCID: length (1), bytes, for Retry] | QUIC version (4)
+ *            | issued, Unix seconds (8)
  * </pre>
+ *
+ * <p>A token in an earlier layout, without the QUIC version, does not decode.
  *
  * <p>Immutable.
  */
@@ -90,7 +94,7 @@ public final class Token {
      * @return the token as sent to the client
      */
     public byte[] encode(TokenKey key) {
-        ByteBuffer buf = ByteBuffer.allocate(1 + 1 + 16 + 2 + 1 + ConnectionId.MAX_LENGTH + 8);
+        ByteBuffer buf = ByteBuffer.allocate(1 + 1 + 16 + 2 + 1 + ConnectionId.MAX_LENGTH + 4 + 8);
         switch (payload) {
             case TokenPayload.Retry r -> {
                 buf.put((byte) TYPE_RETRY);
@@ -98,11 +102,13 @@ public final class Token {
                 buf.putShort((short) r.address().getPort());
                 buf.put((byte) r.originalDestinationId().length());
                 r.originalDestinationId().writeTo(buf);
+                buf.putInt(r.version().wireValue());
                 buf.putLong(Math.max(0, r.issued().getEpochSecond()));
             }
             case TokenPayload.Validation v -> {
                 buf.put((byte) TYPE_VALIDATION);
                 encodeIp(buf, v.ip());
+                buf.putInt(v.version().wireValue());
                 buf.putLong(Math.max(0, v.issued().getEpochSecond()));
             }
         }
@@ -144,14 +150,23 @@ public final class Token {
                         return null;
                     }
                     ConnectionId cid = ConnectionId.read(in, cidLength);
-                    payload = new TokenPayload.Retry(new InetSocketAddress(ip, port), cid, issued(in.getLong()));
+                    QuicVersion version = QuicVersion.forWireValue(in.getInt());
+                    if (version == null) {
+                        return null;
+                    }
+                    payload = new TokenPayload.Retry(new InetSocketAddress(ip, port), cid, version,
+                            issued(in.getLong()));
                 }
                 case TYPE_VALIDATION -> {
                     InetAddress ip = decodeIp(in);
                     if (ip == null) {
                         return null;
                     }
-                    payload = new TokenPayload.Validation(ip, issued(in.getLong()));
+                    QuicVersion version = QuicVersion.forWireValue(in.getInt());
+                    if (version == null) {
+                        return null;
+                    }
+                    payload = new TokenPayload.Validation(ip, version, issued(in.getLong()));
                 }
                 default -> {
                     return null;

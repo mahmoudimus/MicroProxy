@@ -264,7 +264,8 @@ public final class ServerConfig {
         /**
          * How many NEW_TOKEN tokens to send each client after its handshake (RFC 9000 section
          * 8.1.3). A client presents one in its next connection's first Initial, which validates its
-         * address so that Retry is skipped; each token is accepted once.
+         * address so that Retry is skipped; each token is accepted once, and only in an Initial of
+         * the QUIC version the connection that sent it ended in (RFC 9369 section 5).
          *
          * @param count 0 to send none; 2 by default, as quinn sends
          * @return this builder
@@ -351,10 +352,10 @@ public final class ServerConfig {
          * packet it sends from then on, and the 1-RTT keys, are in that version (RFC 9369 section
          * 4.1); it still accepts the client's Initials in the original version until its Initial
          * keys are discarded, and 0-RTT packets only in the original version. Retry is always in
-         * the client's version, before any choice. A session ticket is resumed (and 0-RTT
-         * accepted) only in the QUIC version the ticket was issued in, which its {@code
-         * version_information} records; a ticket without one counts as version 1's (RFC 9369
-         * section 5).
+         * the client's version, before any choice. Session tickets and NEW_TOKEN tokens from a
+         * connection that moved belong to the negotiated version (RFC 9369 section 5): as with
+         * negotiation off, the server resumes a ticket (and accepts its 0-RTT data) or counts a
+         * token only in a client Initial of the version they were issued in.
          *
          * @param enabled whether to negotiate
          * @return this builder

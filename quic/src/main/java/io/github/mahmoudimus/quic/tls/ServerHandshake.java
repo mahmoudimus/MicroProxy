@@ -305,8 +305,8 @@ final class ServerHandshake implements Handshake {
             if (serverAge < 0 || serverAge > ticket.lifetimeSeconds() * 1000) {
                 continue; // expired
             }
-            if (!resumable(ticket)) {
-                continue; // refused by the connection layer: another QUIC version's ticket
+            if (ticket.quicVersion() != session.quicVersion) {
+                continue; // another QUIC version's ticket (RFC 9369 section 5): a full handshake
             }
             if (prefix == null) {
                 prefix = Arrays.copyOf(raw, raw.length - offer.bindersLength());
@@ -343,18 +343,6 @@ final class ServerHandshake implements Handshake {
                     Duration.ofMillis(resuming.clientAgeMillis()), Duration.ofMillis(resuming.serverAgeMillis())));
         } catch (RuntimeException e) {
             return false; // a failing policy rejects early data; the handshake goes on
-        }
-    }
-
-    /** Whether the session's resumption check, if any, accepts the transport parameters a ticket remembers. */
-    private boolean resumable(ServerTicket ticket) {
-        if (session.resumptionParameters == null) {
-            return true;
-        }
-        try {
-            return session.resumptionParameters.test(ticket.transportParameters());
-        } catch (RuntimeException e) {
-            return false; // a failing check refuses the ticket; the handshake goes on in full
         }
     }
 
@@ -591,7 +579,7 @@ final class ServerHandshake implements Handshake {
         long maxEarlyData = config.earlyData ? SessionTicket.QUIC_MAX_EARLY_DATA : 0;
         ServerTicket state = new ServerTicket(suite, KeySchedule.resumptionPsk(suite, resumptionMaster, nonce), ageAdd,
                 config.clock.instant(), lifetime, maxEarlyData, session.serverName(), session.negotiatedAlpn(),
-                session.localTransportParameters, id);
+                session.localTransportParameters, session.quicVersion, id);
         byte[] ticket = config.ticketer.encrypt(state.encode());
         List<Extension> extensions = config.earlyData
                 ? List.of(new Extension(ExtensionType.EARLY_DATA, Extensions.encodeMaxEarlyDataSize(maxEarlyData)))

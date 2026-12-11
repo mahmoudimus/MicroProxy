@@ -497,7 +497,8 @@ class ServerVersionNegotiationTest {
 
     @Test
     void ticketWithoutVersionInformationCountsAsVersion1s() throws Exception {
-        // A ticket issued with negotiation off has no version_information: it resumes in version 1 only
+        // A ticket issued with negotiation off (so without version_information) still records the
+        // version it was issued in: it resumes in version 1 only
         SessionCache cache = newCache();
         TlsConfig tls = ticketingTls(); // one ticket key for both configurations
         Pair pair = ticketing(ServerConfig.builder(tls));
@@ -518,6 +519,123 @@ class ServerVersionNegotiationTest {
         assertEquals(QuicVersion.V2, v2.originalVersion());
         assertTrue(v2.isHandshakeConfirmed());
         assertFalse(v2.isResumed(), "a version 2 connection does not");
+    }
+
+    @Test
+    void serverWithNegotiationOffRefusesATicketOfAnotherVersion() throws Exception {
+        // RFC 9369 section 5 binds every server that supports both versions, not only one that negotiates
+        SessionCache cache = newCache();
+        Pair pair = ticketing(ServerConfig.builder(ticketingTls()));
+        Connection first = connectAndClose(pair, caching(cache, QuicVersion.V2));
+        assertEquals(QuicVersion.V2, first.version());
+        ClientSessionMemoryCache tickets = (ClientSessionMemoryCache) cache.tickets();
+        SessionTicket v2Ticket = tickets.take(Connection.cacheKey("localhost", QuicVersion.V2));
+        assertNotNull(v2Ticket);
+        tickets.put("localhost", v2Ticket); // as if the client ignored the ticket's version
+
+        pair.server.connections.clear();
+        Connection v1 = pair.beginConnect(caching(cache, QuicVersion.V1));
+        assertTrue(v1.isZeroRtt(), "the client tries 0-RTT with it");
+        StreamId s = request(v1);
+        pair.drive();
+        Connection server = pair.serverConnection();
+        assertEquals(QuicVersion.V1, server.version());
+        assertTrue(v1.isHandshakeConfirmed());
+        assertFalse(server.isResumed(), "the version 2 ticket was not resumed in version 1");
+        assertFalse(server.earlyDataAccepted());
+        assertTrue(v1.zeroRttRejected());
+        assertEquals(s, server.acceptStream(Dir.BI));
+        assertArrayEquals(REQUEST, readAvailable(server, s), "sent again in 1-RTT packets");
+        assertFalse(server.receivedEarlyData(s));
+
+        // Its own version still resumes it
+        tickets.put(Connection.cacheKey("localhost", QuicVersion.V2), v2Ticket);
+        pair.server.connections.clear();
+        Connection v2 = pair.connect(caching(cache, QuicVersion.V2));
+        assertTrue(v2.isResumed(), "a version 2 connection resumes the version 2 ticket");
+    }
+
+    @Test
+    void newTokenOfAnotherVersionDoesNotValidateTheAddress() {
+        // RFC 9369 section 5: the first connection switched, so its NEW_TOKEN tokens are version 2's
+        // and the server must not accept one in a version 1 Initial: a Retry follows, as for no token
+        SessionCache cache = newCache();
+        Pair pair = negotiating(compatible(ServerConfig.builder(ticketingTls()).retry(true)), QuicVersion.V2,
+                QuicVersion.V1);
+        Connection first = connectAndClose(pair, caching(cache, QuicVersion.V1, QuicVersion.V2));
+        assertEquals(QuicVersion.V2, first.version());
+        assertEquals(1, pair.server.endpoint.retriesSent(), "the first connection had no token");
+        byte[] v2Token = cache.tokens().take(Connection.cacheKey("localhost", QuicVersion.V2));
+        assertNotNull(v2Token, "the switched connection's token, kept as version 2's");
+        assertNull(cache.tokens().take("localhost"));
+        cache.tokens().put("localhost", v2Token); // as if the client ignored the token's version
+
+        pair.server.connections.clear();
+        Wiretap tap = Wiretap.on(pair);
+        Connection v1 = connectAndClose(pair, caching(cache, QuicVersion.V1));
+        assertEquals(QuicVersion.V1, v1.version());
+        assertArrayEquals(v2Token, tap.fromClient().get(0).token(), "the client presented the version 2 token");
+        assertEquals(2, pair.server.endpoint.retriesSent(), "the version 2 token did not validate a version 1 Initial");
+
+        // Unused, it still validates a version 2 Initial
+        while (cache.tokens().take(Connection.cacheKey("localhost", QuicVersion.V2)) != null) {
+            // drop the first connection's other token, so this one is presented
+        }
+        cache.tokens().put(Connection.cacheKey("localhost", QuicVersion.V2), v2Token);
+        pair.server.connections.clear();
+        Connection v2 = connectAndClose(pair, caching(cache, QuicVersion.V2));
+        assertEquals(QuicVersion.V2, v2.version());
+        assertEquals(2, pair.server.endpoint.retriesSent(), "no Retry for a version 2 Initial with it");
+    }
+
+    @Test
+    void retryTokenOfAnotherVersionClosesWithInvalidToken() {
+        // The client's Initial after a version 1 Retry arrives as version 2 with the Retry's token:
+        // the token is authentic but not this version's (RFC 9369 section 5), and the client takes
+        // no second Retry, so the server refuses it with INVALID_TOKEN (RFC 9000 section 8.1.2)
+        Pair pair = new Pair(EndpointConfig.builder().supportedVersions(QuicVersion.V2, QuicVersion.V1).build(),
+                ServerConfig.builder(Pair.serverTls()).retry(true).build(), EndpointConfig.defaults());
+        ConnectionId[] rewrittenDcid = new ConnectionId[1];
+        pair.dropFromClient = d -> {
+            List<Seen> seen = Seen.parse(d);
+            if (seen.isEmpty() || seen.get(0).type() != PacketType.INITIAL || seen.get(0).token().length == 0) {
+                return false;
+            }
+            ByteBuffer v2 = asVersion2(d);
+            assertNotNull(v2);
+            rewrittenDcid[0] = seen.get(0).destinationId();
+            pair.server.inbound.add(new Pair.Inbound(pair.time, pair.server.sequence++, pair.client.address, v2));
+            return true;
+        };
+        pair.beginConnect(offering());
+        pair.drive();
+
+        assertEquals(1, pair.server.endpoint.retriesSent());
+        assertNotNull(rewrittenDcid[0], "the Initial with the Retry token went as version 2");
+        assertTrue(pair.server.connections.isEmpty(), "no connection from another version's Retry token");
+        assertTrue(pair.server.endpoint.connectionsRefused() >= 1, "refused, again for each retransmission");
+        List<Seen> responses = new ArrayList<>();
+        for (ByteBuffer r : pair.server.responses) {
+            responses.addAll(Seen.parse(r));
+        }
+        assertSame(PacketType.RETRY, responses.get(0).type());
+        Seen close = responses.get(1);
+        assertSame(PacketType.INITIAL, close.type());
+        assertEquals(QuicVersion.V2, close.version(), "the close is in the version of the Initial it answers");
+        Packet packet = openInitial(close, QuicVersion.V2, rewrittenDcid[0], false);
+        assertNotNull(packet);
+        Frame.ConnectionClose frame = null;
+        try {
+            for (Frame f : FrameDecoder.decodeAll(packet.payload().duplicate(), PacketType.INITIAL, false)) {
+                if (f instanceof Frame.ConnectionClose c) {
+                    frame = c;
+                }
+            }
+        } catch (QuicException e) {
+            throw new AssertionError(e);
+        }
+        assertNotNull(frame);
+        assertEquals(QuicException.INVALID_TOKEN, frame.errorCode());
     }
 
     // ---------------------------------------------------------------------------------------
