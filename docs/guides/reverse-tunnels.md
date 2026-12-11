@@ -252,7 +252,9 @@ target's host as in [Reverse proxy mode](reverse-proxy.md#reverse-proxy-mode), a
 absolute `:path` is reset, and `CONNECT` gets `400`. The agent's filters, scripts, HTTP cache,
 WARC recording and access logs apply as on any reverse proxy. The client address they see is the
 relay's. The agent offers HTTP/2 to an `https://` target unless `withHttp2Upstream(false)` turns
-it off, so gRPC crosses. The agent's HTTP/2 settings
+it off, so gRPC crosses. An `h2c://` target (HTTP/2 with prior knowledge, such as a cleartext
+gRPC server) is spoken to in HTTP/2 only, so an agent with one does not start with
+`withHttp2Upstream(false)`. The agent's HTTP/2 settings
 ([HTTP/2 limits](http2.md#limits)) apply to the tunnels: `maxConcurrentStreams` bounds how many requests
 the relay may send down one tunnel at a time.
 

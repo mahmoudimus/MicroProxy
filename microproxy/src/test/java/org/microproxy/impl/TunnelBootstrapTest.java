@@ -246,6 +246,21 @@ class TunnelBootstrapTest {
     }
 
     @Test
+    void anAgentTakesAnH2cTargetWithHttp2ToServersOn() {
+        ReverseProxyMode h2c = ReverseProxyMode.parse("h2c://localhost:50051");
+        startsAsAgent(MicroProxy.bootstrap().withPort(0).withAgent(agent().target(h2c).build()));
+        // HTTP/2 with prior knowledge or nothing: the error names the agent's target, not a reverse proxy.
+        String e = refused(MicroProxy.bootstrap().withPort(0).withHttp2Upstream(false)
+                .withAgent(agent().target(h2c).build()));
+        assertEquals("an agent's h2c:// target (AgentOptions.Builder.target, --tunnel-to, tunnel_to) is spoken to in"
+                + " HTTP/2 only, so HTTP/2 to servers (withHttp2Upstream, --http2-upstream, http2_upstream) cannot be"
+                + " off", e);
+        String reverse = refused(MicroProxy.bootstrap().withPort(0).withHttp2Upstream(false)
+                .withReverseProxy("h2c://localhost:50051"));
+        assertTrue(reverse.startsWith("an h2c:// reverse proxy upstream is spoken to in HTTP/2 only"), reverse);
+    }
+
+    @Test
     void tunnelsNeedTheHttp2Codec() {
         Http2Support.presentForTesting = false;
         String relay = refused(tlsProxy().withRelay(relay().build()));
