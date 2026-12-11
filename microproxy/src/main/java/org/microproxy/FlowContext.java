@@ -319,6 +319,36 @@ public class FlowContext {
     }
 
     /**
+     * The reverse-tunnel backend of the exchange in progress on this connection (or the last one).
+     * On a relay ({@link HttpProxyServerBootstrap#withRelay}), the backend the relay's routing
+     * picked for the user's request, once it is picked, even when no agent then takes the request
+     * ({@code 503}). On an agent ({@link HttpProxyServerBootstrap#withAgent}), the agent's {@link
+     * AgentOptions#backend()} for each request that came down one of its tunnels. Empty for every
+     * other request, and for contexts made outside the proxy.
+     *
+     * @return the backend's name, or empty
+     */
+    public Optional<String> tunnelBackend() {
+        return root == this ? Optional.empty() : root.tunnelBackend();
+    }
+
+    /**
+     * The agent of the exchange in progress on this connection (or the last one). On a relay, the
+     * {@link TunnelPrincipal#agentId()} of the agent whose tunnel took the user's request, as its
+     * {@link TunnelAuthenticator} said (a token's {@code tunnel-tokens#2}, a certificate's subject),
+     * once a stream on that tunnel is opened; a request sent again after an agent left it
+     * unprocessed shows the agent that took it the second time. On an agent, the tunnel that carried
+     * the request, as {@code tunnel-<n>@<relay URI>}: the agent does not know the name its relay
+     * gave it. Empty for every other request, for a relay's request that no agent took, and for
+     * contexts made outside the proxy.
+     *
+     * @return the agent's identity, or empty
+     */
+    public Optional<String> tunnelAgent() {
+        return root == this ? Optional.empty() : root.tunnelAgent();
+    }
+
+    /**
      * Whether the client's QUIC came to the transparent QUIC listener ({@link
      * HttpProxyServerBootstrap#withTransparentQuicPort}): redirected there, routed by the SNI of
      * its ClientHello, and intercepted (its HTTP/3 requests) or relayed. False for every other

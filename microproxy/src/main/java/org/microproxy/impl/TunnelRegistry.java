@@ -233,6 +233,19 @@ final class TunnelRegistry {
         }
     }
 
+    /**
+     * The identity of the agent whose tunnel {@code stream} is on ({@link
+     * org.microproxy.TunnelPrincipal#agentId()}), for the flow of the request it carries.
+     *
+     * @param stream a stream {@link #stream} returned
+     * @return the agent's identity, or null if the stream is not on a tunnel of this registry's
+     */
+    String agentId(ServerConnection stream) {
+        if (!(stream instanceof Http2UpstreamStream s)) return null;
+        Entry entry = agents.get(s.connection());
+        return entry == null ? null : entry.principal().agentId();
+    }
+
     /** {@return the requests waiting for a stream now (for tests)} */
     int waiting() {
         return waiting.get();

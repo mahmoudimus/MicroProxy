@@ -49,6 +49,13 @@ import org.microproxy.tls.SslContexts;
  */
 public final class AgentOptions {
 
+    /**
+     * The request field a relay sets to the user it authenticated ({@link
+     * ClientDetails#getUserName()}) on each request it sends down a tunnel, after removing any
+     * the user sent; the agent passes it to the backend only with {@link #forwardUser()}.
+     */
+    public static final String USER_HEADER = "MicroProxy-User";
+
     private final List<URI> relays;
     private final String backend;
     private final ReverseProxyMode target;
@@ -113,6 +120,8 @@ public final class AgentOptions {
             }
         }
     }
+    private final boolean forwardUser;
+    private final boolean stripAuthorization;
 
     private AgentOptions(Builder b) {
         relays = b.relays;
@@ -128,6 +137,8 @@ public final class AgentOptions {
         noProxy = b.noProxy;
         viaTrust = b.viaTrust;
         healthCheck = b.healthCheck;
+        forwardUser = b.forwardUser;
+        stripAuthorization = b.stripAuthorization;
     }
 
     /**
@@ -160,6 +171,8 @@ public final class AgentOptions {
         b.noProxy = noProxy;
         b.viaTrust = viaTrust;
         b.healthCheck = healthCheck;
+        b.forwardUser = forwardUser;
+        b.stripAuthorization = stripAuthorization;
         return b;
     }
 
@@ -281,6 +294,31 @@ public final class AgentOptions {
         return healthCheck;
     }
 
+    /**
+     * Whether the agent passes {@value #USER_HEADER}, which its relay sets to the user it
+     * authenticated, on to the backend (off by default: the agent removes it). Only the field of a
+     * request that came down a tunnel is passed on; one a client of the agent's own listener sent
+     * is removed either way, as is the field in request trailers. Like inverting-proxy's {@code
+     * --forward-user-id}.
+     *
+     * @return whether the backend gets {@value #USER_HEADER}
+     */
+    public boolean forwardUser() {
+        return forwardUser;
+    }
+
+    /**
+     * Whether the agent removes {@code Authorization} from each request before its filters see it
+     * (off by default), so the credentials a user gave the relay never reach the backend; a filter
+     * or script of the agent's may still set one of its own. Like inverting-proxy's agent option
+     * of the same purpose.
+     *
+     * @return whether {@code Authorization} is removed
+     */
+    public boolean stripAuthorization() {
+        return stripAuthorization;
+    }
+
     @Override
     public String toString() {
         return "AgentOptions[relays=" + relays + ", backend=" + backend + ", target=" + target
@@ -291,7 +329,9 @@ public final class AgentOptions {
                         + clientKeyMaterial.chain().get(0).getSubjectX500Principal().getName())
                 + ", via=" + (via == null ? "direct" : redacted(via))
                 + ", noProxy=" + (noProxy.isEmpty() ? "none" : "set")
-                + (healthCheck == null ? "" : ", healthCheck=" + healthCheck) + "]";
+                + (healthCheck == null ? "" : ", healthCheck=" + healthCheck)
+                + (forwardUser ? ", forwardUser=true" : "") + (stripAuthorization ? ", stripAuthorization=true" : "")
+                + "]";
     }
 
     /** {@code uri} with its user information, if any, replaced by {@code ***}. */
@@ -328,6 +368,8 @@ public final class AgentOptions {
         private NoProxyRules noProxy = NoProxyRules.none();
         private SSLContext viaTrust;
         private HealthCheck healthCheck;
+        private boolean forwardUser;
+        private boolean stripAuthorization;
 
         private Builder() {}
 
@@ -624,6 +666,30 @@ public final class AgentOptions {
                 if (v != null && !v.isBlank()) return v.strip();
             }
             return null;
+        }
+
+        /**
+         * Passes {@value AgentOptions#USER_HEADER}, the user the relay authenticated, on to the
+         * backend (off by default: the agent removes it). See {@link AgentOptions#forwardUser()}.
+         *
+         * @param forward whether the backend gets the field
+         * @return this builder
+         */
+        public Builder forwardUser(boolean forward) {
+            this.forwardUser = forward;
+            return this;
+        }
+
+        /**
+         * Removes {@code Authorization} from each request before the agent's filters see it (off
+         * by default). See {@link AgentOptions#stripAuthorization()}.
+         *
+         * @param strip whether to remove it
+         * @return this builder
+         */
+        public Builder stripAuthorization(boolean strip) {
+            this.stripAuthorization = strip;
+            return this;
         }
 
         /**

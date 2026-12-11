@@ -607,7 +607,58 @@ In Java, `org.microproxy.tls.CertificateBuilder` has `addSubjectAltNameUri` and
 
 ## User identity
 
-Planned.
+The relay tells the agent who the user is in `MicroProxy-User`, as inverting-proxy's
+`--forward-user-id` does, and the agent passes it to the backend only when told to:
+
+- **The user's own is removed.** As a user request arrives, after authentication and before the
+  relay's filters, scripts and cache see it, the relay removes every `MicroProxy-User` field the
+  user sent: in any case (`microproxy-user` from HTTP/2 or HTTP/3), every copy of it, and the
+  `MicroProxy_User` spelling, which CGI-style servers read as the same variable
+  (`HTTP_MICROPROXY_USER`). The field is removed from request trailers too.
+- **The relay sets it.** As the request goes down a tunnel, after the filters, the relay sets
+  `MicroProxy-User` to the user it authenticated: the name the `ProxyAuthenticator` accepted, or
+  else `ClientDetails.getUserName()`, which a filter or script may set. On HTTP/2 and HTTP/3 it is
+  the name accepted for the stream itself, so streams of different users on one connection never
+  get each other's. Without a user the field is not sent. A filter cannot set the field directly:
+  the relay replaces whatever it holds.
+- **The agent passes it on only when configured.** The agent removes `MicroProxy-User` from each
+  request before its filters, unless `AgentOptions.Builder.forwardUser(true)` (`--tunnel-forward-user`)
+  is set. Even then it keeps the field only on requests that came down a tunnel, never on one from a
+  client of the agent's own listener, and never in trailers.
+- **Authorization.** `AgentOptions.Builder.stripAuthorization(true)` (`--tunnel-strip-authorization`)
+  removes `Authorization` (and `Authorization` in trailers) before the agent's filters, so the
+  credentials a user gave the relay never reach the backend. A filter or script on the agent may
+  still set one of its own for the backend.
+
+```java
+MicroProxy.bootstrap()
+        .withAgent(AgentOptions.builder()
+                .relay(URI.create("https://relay.example.com:8443"))
+                .backend("notebooks")
+                .target(ReverseProxyMode.parse("http://localhost:8080"))
+                .token(() -> System.getenv("MICROPROXY_TUNNEL_TOKEN"))
+                .forwardUser(true)
+                .stripAuthorization(true)
+                .build())
+        .start();
+```
+
+The backend should take `MicroProxy-User` only from the agent: it is a plain request field, and
+anyone else who can reach the backend can send one.
+
+A relay's cache never sees the field on a request, so `Vary: MicroProxy-User` from the backend
+never matches a cached response to another user's request. A response that depends on the user
+should still say `Cache-Control: private` (or `no-store`), as for any shared cache.
+
+Access logs show the backend and the agent of each request with `%MP_TUNNEL_BACKEND%` and
+`%MP_TUNNEL_AGENT%`; filters and trackers read them as `FlowContext.tunnelBackend()` and
+`FlowContext.tunnelAgent()` (see [Access-log format](../reference/access-log-format.md)):
+
+- On the relay, the backend is the one routing picked, recorded even when no agent then takes the
+  request (`503`, `UH`). The agent is the identity its authenticator gave it (`tunnel-tokens#2`,
+  or a client certificate's subject), recorded once a stream is opened on its tunnel.
+- On the agent, the backend is its own, and the agent is the tunnel that carried the request, as
+  `tunnel-<n>@<relay URI>`: the agent does not know the name its relay gave it.
 
 ## TCP
 

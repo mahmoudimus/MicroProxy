@@ -1221,6 +1221,18 @@ among the filters). `proxyRequest` then differs only in how it gets its connecti
 - A WebSocket for an agent without `SETTINGS_ENABLE_CONNECT_PROTOCOL` is answered 502 rather than
   tried on another connection, since the tunnel is the only way to the backend.
 
+User identity (`TunnelIdentity`): on a relay or an agent, `tunnelRequestArrived` runs after
+authentication and before the filters are made. It removes `MicroProxy-User` (any case, and the
+`_` spelling) and, on an agent with `stripAuthorization`, `Authorization`, and wraps the body so
+its trailers lose them too (`StrippedTrailers`). An agent keeps `MicroProxy-User` only with
+`forwardUser` on a request from one of its tunnels (`ClientConnection.agentTunnel`, set by
+`TunnelAgent.serve`). `proxyToTunnel` then sets it to the user: `Exchange.streamUser`, which
+`authenticateStream` records for an HTTP/2 or HTTP/3 stream so concurrent streams never read each
+other's from the shared `ClientDetails`, else `ClientDetails.getUserName()`. The flow records the
+backend (`ClientFlowContext.tunnelBackend`, in `proxyToTunnel`) and the agent
+(`TunnelRegistry.agentId` of the stream's connection, in `tunnelStream`); an agent's tunnel
+records its backend and `tunnel-<n>@<relay>`.
+
 ## Notes for later
 
 - CONNECT-UDP to an upstream MASQUE proxy (HTTP/3 chained proxies).

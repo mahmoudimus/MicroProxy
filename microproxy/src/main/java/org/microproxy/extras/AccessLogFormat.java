@@ -605,6 +605,8 @@ public final class AccessLogFormat {
                 case "MP_SCRIPT_STEPS" -> number(r -> r.context().scriptStats().steps());
                 case "MP_SCRIPT_ALLOC" -> number(r -> r.context().scriptStats().allocBytes());
                 case "MP_SCRIPT_CALLS" -> number(r -> r.context().scriptStats().calls());
+                case "MP_TUNNEL_BACKEND" -> text(r -> r.context().tunnelBackend().orElse(null));
+                case "MP_TUNNEL_AGENT" -> text(r -> r.context().tunnelAgent().orElse(null));
                 default -> UNKNOWN;
             };
         }

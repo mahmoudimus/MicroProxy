@@ -215,7 +215,8 @@ final class TunnelAgent implements TunnelService {
         if (health != null) health.start();
         for (int i = 0; i < options.connections(); i++) {
             int home = i % relays.size();
-            Thread.ofVirtual().name(server.name + "-tunnel-" + i).start(() -> dialLoop(home));
+            int index = i;
+            Thread.ofVirtual().name(server.name + "-tunnel-" + i).start(() -> dialLoop(index, home));
         }
         LOG.log(Level.INFO, "{0} agent for backend {1} keeps {2} tunnel(s) open to {3}", server.name,
                 options.backend(), options.connections(), relays);
@@ -299,8 +300,9 @@ final class TunnelAgent implements TunnelService {
     /**
      * One tunnel's loop: dial, upgrade, serve until it closes, wait, again; until dialing stops.
      * It dials relay {@code home} first, and after each failed dial the next relay in turn.
+     * {@code index} numbers the loop among the agent's, for the flows of its tunnels' requests.
      */
-    private void dialLoop(int home) {
+    private void dialLoop(int index, int home) {
         int failures = 0;
         int next = home;
         // Whether the loop has opened a tunnel: each one it opens after that is a reconnect.
@@ -313,7 +315,7 @@ final class TunnelAgent implements TunnelService {
                 openedNanos = System.nanoTime();
                 if (opened) stats.reconnects.inc();
                 opened = true;
-                serve(relay, socket, home);
+                serve(relay, socket, index, home);
             } catch (TunnelHandshake.RefusedException e) {
                 LOG.log(Level.WARNING, "{0} relay {1} refused the tunnel for backend {2} with status {3}{4}",
                         server.name, relay, options.backend(), e.status(),
@@ -426,9 +428,10 @@ final class TunnelAgent implements TunnelService {
      * {@code home} is served until the home relay answers again ({@link #returnHome}); then this
      * one gets GOAWAY and finishes on its own, and the new one is served instead.
      */
-    private void serve(TunnelDialer.Relay relay, Socket socket, int home) {
+    private void serve(TunnelDialer.Relay relay, Socket socket, int index, int home) {
         ClientConnection connection = new ClientConnection(server, socket);
         connection.keepTunnelAlive(keepalive, pingAckTimeout);
+        connection.agentTunnelName(tunnelName(index, relay));
         addTunnel(connection);
         boolean handedOver = false;
         try {
@@ -463,7 +466,7 @@ final class TunnelAgent implements TunnelService {
                     Tls.closeQuietly(socket);
                 }
             });
-            serve(homeRelay, back, home);
+            serve(homeRelay, back, index, home);
         } finally {
             if (!handedOver) {
                 tunnels.remove(connection);
@@ -502,6 +505,14 @@ final class TunnelAgent implements TunnelService {
                 LOG.log(Level.DEBUG, "{0} relay {1} still has no tunnel: {2}", server.name, home, e.toString());
             }
         }
+    }
+
+    /**
+     * The name of loop {@code index}'s tunnel to {@code relay} on the flows of its requests
+     * ({@link org.microproxy.FlowContext#tunnelAgent()}): {@code tunnel-<index>@<relay URI>}.
+     */
+    static String tunnelName(int index, TunnelDialer.Relay relay) {
+        return "tunnel-" + index + "@" + relay;
     }
 
     private static void awaitQuietly(Future<?> run) {
