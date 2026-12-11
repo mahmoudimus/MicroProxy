@@ -1,0 +1,3711 @@
+{
+  "schema": 1,
+  "date": "2026-12-11",
+  "scope": "Baseline of current main before the #116 F1-F6 changes: the pinned upstream runner's full functional QUIC case list (22 cases, no measurements) in both MicroProxy roles against pinned aioquic and quic-go. Local execution of linux/amd64 containers on a shared Linux host; not a public-service result, not F7 release evidence and not a security proof.",
+  "source_commit": "92c49ef2c8c1a7f7f83d6a2ca7a633d18c68b29a",
+  "image": "mahmoudimus/microproxy-quic-interop:92c49ef2c8c1",
+  "image_digest": "sha256:400b272cd1a599666e3b7080d373aab18788673c795bfbe93c3d823a2bb6c2cc",
+  "image_digest_kind": "Local containerd OCI image index digest of an unpublished build (docker build of quic-interop/Dockerfile at source_commit with SOURCE_REVISION=source_commit). Not pushed; a registry push may produce a different index digest.",
+  "image_manifest_amd64": "sha256:02970dd62e277f7cb1b66603f8739086769b5d5412ff2b34bec225f9bfc27cef",
+  "image_config": "sha256:478782e5520689ebd35b20671bf1d651a110e6595e8a4fcfb923f4bde94fdd2e",
+  "jar_sha256": "1d22a9e7006fd8ce550a137ffa2d692c1055d6ccc1cb00ea09d076f85207e680",
+  "runner_commit": "a1004d4b60a6894ea33736a555f294c663e54b22",
+  "runner_local_changes": "implementations_quic.json only: adds \"microproxy\" {image: the image above, role: both}; git diff sha256 d3819fb3507819dc70897fff9855461585a61bd21329bc9aa5b050c1e7b3710f.",
+  "runner_upstream_head_at_run": "75fb917a53bb0fd99b5989ac8b2971cad7c164f9",
+  "runner_invocation": "python run.py -d -s <server> -c <client> -t <all 22 TESTCASES_QUIC> -r microproxy=<image>,aioquic=<pin>,quic-go=<pin> -n <server>,<client> -f 1 -l <dir> -j <file>. -n disables the runner's rewrite of a failure against every peer into 'unsupported'; with one peer per invocation that rewrite would otherwise hide every failure.",
+  "functional_cases": [
+    "handshake",
+    "transfer",
+    "longrtt",
+    "chacha20",
+    "multiplexing",
+    "retry",
+    "resumption",
+    "zerortt",
+    "http3",
+    "blackhole",
+    "keyupdate",
+    "ecn",
+    "amplificationlimit",
+    "handshakeloss",
+    "transferloss",
+    "handshakecorruption",
+    "transfercorruption",
+    "ipv6",
+    "v2",
+    "rebind-port",
+    "rebind-addr",
+    "connectionmigration"
+  ],
+  "functional_cases_note": "TESTCASES_QUIC at runner_commit has 22 cases. 'multiconnect' is not a runner case: it is the endpoint TESTCASE that handshakeloss and handshakecorruption send to both endpoints. Measurements (goodput, crosstraffic) were not run.",
+  "peer_images": {
+    "aioquic": "aiortc/aioquic-qns@sha256:38040fdcc628e0a13b8cd1b1cd4a9aeba4018cbc99c41e3ff85dff1b7956abba",
+    "quic-go": "martenseemann/quic-go-interop@sha256:d48f40277fc5187c55098a4684fe388ebfe4c8b131c2177a422e208880a0de8d",
+    "simulator": "martenseemann/quic-network-simulator@sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9"
+  },
+  "peer_images_note": "Same digests as the 2026-10-28 manifest. The runner's docker-compose.yml names the simulator without a tag; the pinned digest was tagged :latest locally before the runs.",
+  "harness": {
+    "host": "Linux 7.3.6-11-omarchy x86_64, Intel i7-12800H, 20 logical CPUs, 30 GiB RAM, rootful Docker 29.10.1 (containerd snapshotter), Docker Compose 5.8.1",
+    "runner_container": "Runner process in a local image (sha256:0bab415abfca509f94a781162db68dc9e9b5ca6aca7ff7de7abe2c8725825d8b) based on ubuntu@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd with Ubuntu's tshark/editcap 4.6.4 (the version upstream CI uses), the host docker and compose binaries and the Docker socket; /tmp and the run directory are bind-mounted at identical paths so compose bind mounts resolve on the host.",
+    "python": "CPython 3.12.16 (uv), pyshark 0.6, pycryptodome 4.7.0, prettytable 3.19.0, termcolor 3.4.0, random-slugs 1.0.4. runner_commit predates upstream's explicit pyshark event-loop change (d7b6f71); trace checks ran without pyshark errors under this interpreter.",
+    "baseline_runner_uid": "1000 (unprivileged member of the docker group), as on upstream CI runners",
+    "diagnostic_runner_uid": "0 (root); used only for diagnostic_runs and diag-* repetition sets",
+    "host_load": "The host was shared with other agents' Maven, Dafny and runner work. Per-run 1-minute load averages at start and end are in loadavg_start/loadavg_end (range: 6.73 to 79.48 on 20 CPUs). Timing-sensitive outcomes may be affected.",
+    "serialization": "From 06:26Z all runs held flock on ~/microproxy-formal-117/tmp/quic-interop-runner.lock; the runner's fixed container names and subnets make concurrent runs on one Docker host interfere."
+  },
+  "conditions": {
+    "baseline": "Unprivileged runner (uid 1000). This is the recorded baseline.",
+    "diagnostic_root_runner": "Same runner, images and arguments, runner process as root, so it can read files the MicroProxy client writes with mode 0600 as root. Separates the download-permission defect from protocol behavior in the client role. Not a substitute for the baseline."
+  },
+  "repetition_policy": "Every baseline failure that is not a pre-network exit 127 was rerun 5 more times (6 attempts) with the same images, runner and arguments: server role blackhole, keyupdate, ecn, rebind-port, rebind-addr against both peers; client role handshake and amplificationlimit against both peers, unprivileged. Client-role failures seen in the diagnostic condition (quic-go: amplificationlimit, rebind-addr, plus rebind-port) were rerun 5 more times as root. No seeds: the simulator scenarios and runner have no seed parameter at runner_commit. A result is reported as deterministic only when all attempts agree.",
+  "known_defects_found": [
+    {
+      "id": "client-download-mode-0600",
+      "role": "client",
+      "summary": "EndpointFiles publishes each download through Files.createTempFile (POSIX mode 0600) and Files.move, so in a rootful Docker setup the file is root-owned and unreadable by an unprivileged runner. The runner logs '[Errno 13] Permission denied' and fails every client-role case that compares files.",
+      "code": "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/EndpointFiles.java (Files.createTempFile(parent, \".quic-download-\", \".part\"))",
+      "evidence": "Every baseline client-role case other than exit-127 cases failed with client exit 0 and the EACCES line; the same cases with a root runner (diagnostic_runs) pass except those listed in repetition_summary.",
+      "not_seen_on_2026_10_28": "That run used Docker Desktop on macOS, whose bind mounts do not enforce container-root ownership against the host user."
+    }
+  ],
+  "observed_failures": [
+    "MicroProxy server under client rebinding: against quic-go, rebind-port failed 6/6 and rebind-addr 5/6 (quic-go client: 'Downloading files failed: timeout: no recent network activity'); against aioquic, rebind-port failed 4/6 and rebind-addr 3/6 (runner timeouts or client exit 1). The simulator logs 'unknown binding for destination 193.167.0.100:<port>, dropping packet' after rebinding, which is consistent with (not proof of) the server continuing to send on the pre-rebinding path.",
+    "MicroProxy client amplificationlimit against quic-go (client packets 2-7 dropped by the simulator): 'QuicConnectionException: timed out', client exit 1 in 5/6 unprivileged attempts and 4/6 root attempts. Against aioquic the case passed in the root diagnostic run.",
+    "MicroProxy client rebind-addr against quic-go (root runner): 1/6 failed the trace check 'Expected exactly 1 handshake. Got: 2'; rebind-port passed 6/6.",
+    "ecn: MicroProxy exits 127 in both roles. The runner reported 'unsupported' except once against an aioquic client, where it timed out first and reported 'failed' (1/6)."
+  ],
+  "unsupported_endpoint_cases": [
+    "v2 (run_endpoint.sh exits 127 in both roles)",
+    "connectionmigration (server role: run_endpoint.sh exits 127; client role receives TESTCASE=transfer but both pinned peer servers exited 127, so the case is unmeasured for the MicroProxy client)",
+    "ecn (run_endpoint.sh exits 127 in both roles; against an aioquic client the runner reported 'failed' after its 60 s timeout instead of 'unsupported')"
+  ],
+  "harness_incidents": [
+    {
+      "when": "2026-12-11T06:00:14Z-06:04:00Z",
+      "what": "First attempt ran tshark through a per-call 'docker run' wrapper; pyshark treated the wrapper's exit 255 after kill as a tshark crash and the runner aborted after 6 aioquic_server cases. Discarded and rerun with tshark inside the runner container; not counted."
+    },
+    {
+      "when": "2026-12-11T06:09:12Z-06:09:44Z",
+      "what": "Another agent's runner (container names sim/client/server, same networks) ran during baseline aioquic_server blackhole and keyupdate. Those two results show recreated containers, 'No such container' and a SIGKILLed simulator, and are labelled harness_interference_concurrent_runner. Both were rerun under the lock (repetition_summary)."
+    }
+  ],
+  "raw_evidence": {
+    "location": "haskell.local:~/microproxy-formal-117/tmp/e116-t12-run (outside the repository): runner JSON, full -d logs, per-case client/server/sim logs, pcaps, key logs and qlogs for every failed or succeeded case, harness scripts and Dockerfiles",
+    "contains_test_secrets": true,
+    "archive": "haskell.local:~/microproxy-formal-117/tmp/e116-t12-evidence.tar.zst",
+    "archive_sha256": "ee92b57b1276af8956d32cac303e728a0bc0434d07a48388ab92d21da7c1b182"
+  },
+  "maven_java21": null,
+  "maven_java21_note": "No Java source changed; the image's jar was built by the Dockerfile's Maven stage with tests skipped.",
+  "passed_test_role_pairs": 33,
+  "baseline_result_counts": {
+    "failed": 43,
+    "succeeded": 33,
+    "unsupported": 12
+  },
+  "runs": [
+    {
+      "name": "aioquic_server",
+      "condition": "baseline",
+      "servers": [
+        "microproxy"
+      ],
+      "clients": [
+        "aioquic"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1796969122.954875,
+      "end_time": 1796970022.614163,
+      "runner_exit": 3,
+      "loadavg_start": [
+        18.99,
+        15.74,
+        8.66
+      ],
+      "loadavg_end": [
+        8.74,
+        22.29,
+        22.39
+      ],
+      "results": [
+        {
+          "abbr": "H",
+          "name": "handshake",
+          "result": "succeeded",
+          "seconds": 13.6,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "DC",
+          "name": "transfer",
+          "result": "succeeded",
+          "seconds": 30.1,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "LR",
+          "name": "longrtt",
+          "result": "succeeded",
+          "seconds": 37.5,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "C20",
+          "name": "chacha20",
+          "result": "succeeded",
+          "seconds": 24.4,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "M",
+          "name": "multiplexing",
+          "result": "succeeded",
+          "seconds": 20.1,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "S",
+          "name": "retry",
+          "result": "succeeded",
+          "seconds": 28.0,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "R",
+          "name": "resumption",
+          "result": "succeeded",
+          "seconds": 15.7,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "Z",
+          "name": "zerortt",
+          "result": "succeeded",
+          "seconds": 33.6,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "3",
+          "name": "http3",
+          "result": "succeeded",
+          "seconds": 19.7,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "B",
+          "name": "blackhole",
+          "result": "unsupported",
+          "seconds": 29.9,
+          "container_exits": {
+            "sim": 143,
+            "server": 127,
+            "client": 137
+          },
+          "cause": "harness_interference_concurrent_runner"
+        },
+        {
+          "abbr": "U",
+          "name": "keyupdate",
+          "result": "failed",
+          "seconds": 9.8,
+          "container_exits": {},
+          "cause": "harness_interference_concurrent_runner"
+        },
+        {
+          "abbr": "E",
+          "name": "ecn",
+          "result": "failed",
+          "seconds": 66.1,
+          "container_exits": {
+            "server": 127,
+            "sim": 1
+          },
+          "cause": "microproxy_exit_127_then_runner_timeout"
+        },
+        {
+          "abbr": "A",
+          "name": "amplificationlimit",
+          "result": "succeeded",
+          "seconds": 15.6,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "L1",
+          "name": "handshakeloss",
+          "result": "succeeded",
+          "seconds": 181.2,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "L2",
+          "name": "transferloss",
+          "result": "succeeded",
+          "seconds": 22.5,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "C1",
+          "name": "handshakecorruption",
+          "result": "succeeded",
+          "seconds": 130.9,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "C2",
+          "name": "transfercorruption",
+          "result": "succeeded",
+          "seconds": 16.9,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "6",
+          "name": "ipv6",
+          "result": "succeeded",
+          "seconds": 12.7,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "V2",
+          "name": "v2",
+          "result": "unsupported",
+          "seconds": 19.7,
+          "container_exits": {
+            "server": 127,
+            "sim": 1,
+            "client": 137
+          },
+          "cause": "microproxy_exit_127"
+        },
+        {
+          "abbr": "BP",
+          "name": "rebind-port",
+          "result": "succeeded",
+          "seconds": 83.8,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "BA",
+          "name": "rebind-addr",
+          "result": "failed",
+          "seconds": 61.3,
+          "container_exits": {},
+          "cause": "runner_timeout"
+        },
+        {
+          "abbr": "CM",
+          "name": "connectionmigration",
+          "result": "unsupported",
+          "seconds": 22.4,
+          "container_exits": {
+            "server": 127,
+            "sim": 1,
+            "client": 137
+          },
+          "cause": "microproxy_exit_127"
+        }
+      ],
+      "raw_result_sha256": "3758f0cec8fe0a45c413b6e648b6f10127dbb9a4a227cf61796712ab75dca5e3",
+      "raw_log_sha256": "74f864bf39116ebed148dd97a8ee2a163af6e984a13afa7fad972a6f8c442cfe"
+    },
+    {
+      "name": "quic_go_server",
+      "condition": "baseline",
+      "servers": [
+        "microproxy"
+      ],
+      "clients": [
+        "quic-go"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1796970022.748572,
+      "end_time": 1796970369.135003,
+      "runner_exit": 2,
+      "loadavg_start": [
+        8.74,
+        22.29,
+        22.39
+      ],
+      "loadavg_end": [
+        13.3,
+        14.51,
+        18.66
+      ],
+      "results": [
+        {
+          "abbr": "H",
+          "name": "handshake",
+          "result": "succeeded",
+          "seconds": 4.3,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "DC",
+          "name": "transfer",
+          "result": "succeeded",
+          "seconds": 14.3,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "LR",
+          "name": "longrtt",
+          "result": "succeeded",
+          "seconds": 9.2,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "C20",
+          "name": "chacha20",
+          "result": "succeeded",
+          "seconds": 10.0,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "M",
+          "name": "multiplexing",
+          "result": "succeeded",
+          "seconds": 8.9,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "S",
+          "name": "retry",
+          "result": "succeeded",
+          "seconds": 5.9,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "R",
+          "name": "resumption",
+          "result": "succeeded",
+          "seconds": 6.7,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "Z",
+          "name": "zerortt",
+          "result": "succeeded",
+          "seconds": 10.8,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "3",
+          "name": "http3",
+          "result": "succeeded",
+          "seconds": 10.7,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "B",
+          "name": "blackhole",
+          "result": "succeeded",
+          "seconds": 19.0,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "U",
+          "name": "keyupdate",
+          "result": "succeeded",
+          "seconds": 15.9,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "E",
+          "name": "ecn",
+          "result": "unsupported",
+          "seconds": 11.8,
+          "container_exits": {
+            "server": 127,
+            "sim": 1,
+            "client": 137
+          },
+          "cause": "microproxy_exit_127"
+        },
+        {
+          "abbr": "A",
+          "name": "amplificationlimit",
+          "result": "succeeded",
+          "seconds": 7.5,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "L1",
+          "name": "handshakeloss",
+          "result": "succeeded",
+          "seconds": 40.6,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "L2",
+          "name": "transferloss",
+          "result": "succeeded",
+          "seconds": 10.8,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "C1",
+          "name": "handshakecorruption",
+          "result": "succeeded",
+          "seconds": 58.5,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "C2",
+          "name": "transfercorruption",
+          "result": "succeeded",
+          "seconds": 11.8,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "6",
+          "name": "ipv6",
+          "result": "succeeded",
+          "seconds": 10.2,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "V2",
+          "name": "v2",
+          "result": "unsupported",
+          "seconds": 15.0,
+          "container_exits": {
+            "server": 127,
+            "sim": 1,
+            "client": 137
+          },
+          "cause": "microproxy_exit_127"
+        },
+        {
+          "abbr": "BP",
+          "name": "rebind-port",
+          "result": "failed",
+          "seconds": 11.1,
+          "container_exits": {
+            "client": 1,
+            "server": 143,
+            "sim": 143
+          },
+          "cause": "client_exit_1"
+        },
+        {
+          "abbr": "BA",
+          "name": "rebind-addr",
+          "result": "failed",
+          "seconds": 36.3,
+          "container_exits": {
+            "client": 1,
+            "server": 143,
+            "sim": 143
+          },
+          "cause": "client_exit_1"
+        },
+        {
+          "abbr": "CM",
+          "name": "connectionmigration",
+          "result": "unsupported",
+          "seconds": 15.1,
+          "container_exits": {
+            "server": 127,
+            "sim": 1,
+            "client": 124
+          },
+          "cause": "microproxy_exit_127"
+        }
+      ],
+      "raw_result_sha256": "c64d6b8e8d157429efb9e7ba0d5e5b62a7e017cb97d487c93c7974eecfad0901",
+      "raw_log_sha256": "749021908f65fb3df9ac4f44d87b0e41d182635104c10a70cfb843e85a651fa0"
+    },
+    {
+      "name": "aioquic_client",
+      "condition": "baseline",
+      "servers": [
+        "aioquic"
+      ],
+      "clients": [
+        "microproxy"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1796970369.39635,
+      "end_time": 1796971256.28463,
+      "runner_exit": 19,
+      "loadavg_start": [
+        13.3,
+        14.51,
+        18.66
+      ],
+      "loadavg_end": [
+        31.3,
+        22.51,
+        19.84
+      ],
+      "results": [
+        {
+          "abbr": "H",
+          "name": "handshake",
+          "result": "failed",
+          "seconds": 19.7,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "runner_cannot_read_client_download_eacces"
+        },
+        {
+          "abbr": "DC",
+          "name": "transfer",
+          "result": "failed",
+          "seconds": 36.4,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "runner_cannot_read_client_download_eacces"
+        },
+        {
+          "abbr": "LR",
+          "name": "longrtt",
+          "result": "failed",
+          "seconds": 22.7,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "runner_cannot_read_client_download_eacces"
+        },
+        {
+          "abbr": "C20",
+          "name": "chacha20",
+          "result": "failed",
+          "seconds": 25.1,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "runner_cannot_read_client_download_eacces"
+        },
+        {
+          "abbr": "M",
+          "name": "multiplexing",
+          "result": "failed",
+          "seconds": 30.4,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "runner_cannot_read_client_download_eacces"
+        },
+        {
+          "abbr": "S",
+          "name": "retry",
+          "result": "failed",
+          "seconds": 22.1,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "runner_cannot_read_client_download_eacces"
+        },
+        {
+          "abbr": "R",
+          "name": "resumption",
+          "result": "failed",
+          "seconds": 25.2,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "runner_cannot_read_client_download_eacces"
+        },
+        {
+          "abbr": "Z",
+          "name": "zerortt",
+          "result": "failed",
+          "seconds": 24.2,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "runner_cannot_read_client_download_eacces"
+        },
+        {
+          "abbr": "3",
+          "name": "http3",
+          "result": "failed",
+          "seconds": 24.4,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "runner_cannot_read_client_download_eacces"
+        },
+        {
+          "abbr": "B",
+          "name": "blackhole",
+          "result": "failed",
+          "seconds": 42.2,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "runner_cannot_read_client_download_eacces"
+        },
+        {
+          "abbr": "U",
+          "name": "keyupdate",
+          "result": "failed",
+          "seconds": 24.9,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "runner_cannot_read_client_download_eacces"
+        },
+        {
+          "abbr": "E",
+          "name": "ecn",
+          "result": "unsupported",
+          "seconds": 15.3,
+          "container_exits": {
+            "server": 127,
+            "client": 127,
+            "sim": 1
+          },
+          "cause": "microproxy_exit_127"
+        },
+        {
+          "abbr": "A",
+          "name": "amplificationlimit",
+          "result": "failed",
+          "seconds": 29.9,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "runner_cannot_read_client_download_eacces"
+        },
+        {
+          "abbr": "L1",
+          "name": "handshakeloss",
+          "result": "failed",
+          "seconds": 87.0,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "runner_cannot_read_client_download_eacces"
+        },
+        {
+          "abbr": "L2",
+          "name": "transferloss",
+          "result": "failed",
+          "seconds": 32.3,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "runner_cannot_read_client_download_eacces"
+        },
+        {
+          "abbr": "C1",
+          "name": "handshakecorruption",
+          "result": "failed",
+          "seconds": 65.1,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "runner_cannot_read_client_download_eacces"
+        },
+        {
+          "abbr": "C2",
+          "name": "transfercorruption",
+          "result": "failed",
+          "seconds": 22.7,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "runner_cannot_read_client_download_eacces"
+        },
+        {
+          "abbr": "6",
+          "name": "ipv6",
+          "result": "failed",
+          "seconds": 19.2,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "runner_cannot_read_client_download_eacces"
+        },
+        {
+          "abbr": "V2",
+          "name": "v2",
+          "result": "unsupported",
+          "seconds": 13.6,
+          "container_exits": {
+            "client": 127,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "microproxy_exit_127"
+        },
+        {
+          "abbr": "BP",
+          "name": "rebind-port",
+          "result": "failed",
+          "seconds": 39.8,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "runner_cannot_read_client_download_eacces"
+        },
+        {
+          "abbr": "BA",
+          "name": "rebind-addr",
+          "result": "failed",
+          "seconds": 232.4,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "runner_cannot_read_client_download_eacces"
+        },
+        {
+          "abbr": "CM",
+          "name": "connectionmigration",
+          "result": "unsupported",
+          "seconds": 28.4,
+          "container_exits": {
+            "server": 127,
+            "sim": 1,
+            "client": 137
+          },
+          "cause": "peer_exit_127"
+        }
+      ],
+      "raw_result_sha256": "71a698bb7adb1910e15ca69446ffd10dac945136dcc86c3448538aba91a78fca",
+      "raw_log_sha256": "5fe8370c788d2b7baae3c755fc94b4c4e20787b0cbd85766a95c24ee66e67879"
+    },
+    {
+      "name": "quic_go_client",
+      "condition": "baseline",
+      "servers": [
+        "quic-go"
+      ],
+      "clients": [
+        "microproxy"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1796971256.543489,
+      "end_time": 1796972007.240273,
+      "runner_exit": 19,
+      "loadavg_start": [
+        31.3,
+        22.51,
+        19.84
+      ],
+      "loadavg_end": [
+        31.06,
+        53.19,
+        42.77
+      ],
+      "results": [
+        {
+          "abbr": "H",
+          "name": "handshake",
+          "result": "failed",
+          "seconds": 22.5,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "runner_cannot_read_client_download_eacces"
+        },
+        {
+          "abbr": "DC",
+          "name": "transfer",
+          "result": "failed",
+          "seconds": 34.8,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "runner_cannot_read_client_download_eacces"
+        },
+        {
+          "abbr": "LR",
+          "name": "longrtt",
+          "result": "failed",
+          "seconds": 25.6,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "runner_cannot_read_client_download_eacces"
+        },
+        {
+          "abbr": "C20",
+          "name": "chacha20",
+          "result": "failed",
+          "seconds": 26.4,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "runner_cannot_read_client_download_eacces"
+        },
+        {
+          "abbr": "M",
+          "name": "multiplexing",
+          "result": "failed",
+          "seconds": 26.6,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "runner_cannot_read_client_download_eacces"
+        },
+        {
+          "abbr": "S",
+          "name": "retry",
+          "result": "failed",
+          "seconds": 21.2,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "runner_cannot_read_client_download_eacces"
+        },
+        {
+          "abbr": "R",
+          "name": "resumption",
+          "result": "failed",
+          "seconds": 22.7,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "runner_cannot_read_client_download_eacces"
+        },
+        {
+          "abbr": "Z",
+          "name": "zerortt",
+          "result": "failed",
+          "seconds": 21.8,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "runner_cannot_read_client_download_eacces"
+        },
+        {
+          "abbr": "3",
+          "name": "http3",
+          "result": "failed",
+          "seconds": 23.1,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "runner_cannot_read_client_download_eacces"
+        },
+        {
+          "abbr": "B",
+          "name": "blackhole",
+          "result": "failed",
+          "seconds": 36.8,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "runner_cannot_read_client_download_eacces"
+        },
+        {
+          "abbr": "U",
+          "name": "keyupdate",
+          "result": "failed",
+          "seconds": 25.5,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "runner_cannot_read_client_download_eacces"
+        },
+        {
+          "abbr": "E",
+          "name": "ecn",
+          "result": "unsupported",
+          "seconds": 14.6,
+          "container_exits": {
+            "client": 127,
+            "server": 127,
+            "sim": 1
+          },
+          "cause": "microproxy_exit_127"
+        },
+        {
+          "abbr": "A",
+          "name": "amplificationlimit",
+          "result": "failed",
+          "seconds": 45.0,
+          "container_exits": {
+            "client": 1,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "client_exit_1"
+        },
+        {
+          "abbr": "L1",
+          "name": "handshakeloss",
+          "result": "failed",
+          "seconds": 58.4,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "runner_cannot_read_client_download_eacces"
+        },
+        {
+          "abbr": "L2",
+          "name": "transferloss",
+          "result": "failed",
+          "seconds": 26.1,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "runner_cannot_read_client_download_eacces"
+        },
+        {
+          "abbr": "C1",
+          "name": "handshakecorruption",
+          "result": "failed",
+          "seconds": 83.0,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "runner_cannot_read_client_download_eacces"
+        },
+        {
+          "abbr": "C2",
+          "name": "transfercorruption",
+          "result": "failed",
+          "seconds": 23.6,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "runner_cannot_read_client_download_eacces"
+        },
+        {
+          "abbr": "6",
+          "name": "ipv6",
+          "result": "failed",
+          "seconds": 24.1,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "runner_cannot_read_client_download_eacces"
+        },
+        {
+          "abbr": "V2",
+          "name": "v2",
+          "result": "unsupported",
+          "seconds": 15.0,
+          "container_exits": {
+            "server": 127,
+            "client": 127,
+            "sim": 1
+          },
+          "cause": "microproxy_exit_127"
+        },
+        {
+          "abbr": "BP",
+          "name": "rebind-port",
+          "result": "failed",
+          "seconds": 40.8,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "runner_cannot_read_client_download_eacces"
+        },
+        {
+          "abbr": "BA",
+          "name": "rebind-addr",
+          "result": "failed",
+          "seconds": 107.3,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "runner_cannot_read_client_download_eacces"
+        },
+        {
+          "abbr": "CM",
+          "name": "connectionmigration",
+          "result": "unsupported",
+          "seconds": 14.1,
+          "container_exits": {
+            "server": 127,
+            "sim": 1,
+            "client": 137
+          },
+          "cause": "peer_exit_127"
+        }
+      ],
+      "raw_result_sha256": "b33d389e2612edafebc25c78ed20f1d6e37e643e376568618553ff4de593e99d",
+      "raw_log_sha256": "0a3bebd2c31d3caa1fcc7c53dcc9ad7bd1c7fc2f1d622f2622602c76430b2e93"
+    }
+  ],
+  "diagnostic_runs": [
+    {
+      "name": "aioquic_client",
+      "condition": "diagnostic_root_runner",
+      "servers": [
+        "aioquic"
+      ],
+      "clients": [
+        "microproxy"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1796972015.068154,
+      "end_time": 1796973072.64332,
+      "runner_exit": 0,
+      "loadavg_start": [
+        29.85,
+        52.58,
+        42.63
+      ],
+      "loadavg_end": [
+        51.37,
+        35.96,
+        31.88
+      ],
+      "results": [
+        {
+          "abbr": "H",
+          "name": "handshake",
+          "result": "succeeded",
+          "seconds": 19.5,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "DC",
+          "name": "transfer",
+          "result": "succeeded",
+          "seconds": 41.8,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "LR",
+          "name": "longrtt",
+          "result": "succeeded",
+          "seconds": 34.6,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "C20",
+          "name": "chacha20",
+          "result": "succeeded",
+          "seconds": 33.7,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "M",
+          "name": "multiplexing",
+          "result": "succeeded",
+          "seconds": 29.5,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "S",
+          "name": "retry",
+          "result": "succeeded",
+          "seconds": 20.3,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "R",
+          "name": "resumption",
+          "result": "succeeded",
+          "seconds": 17.5,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "Z",
+          "name": "zerortt",
+          "result": "succeeded",
+          "seconds": 19.9,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "3",
+          "name": "http3",
+          "result": "succeeded",
+          "seconds": 19.3,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "B",
+          "name": "blackhole",
+          "result": "succeeded",
+          "seconds": 39.6,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "U",
+          "name": "keyupdate",
+          "result": "succeeded",
+          "seconds": 37.5,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "E",
+          "name": "ecn",
+          "result": "unsupported",
+          "seconds": 13.3,
+          "container_exits": {
+            "server": 127,
+            "client": 127,
+            "sim": 1
+          },
+          "cause": "microproxy_exit_127"
+        },
+        {
+          "abbr": "A",
+          "name": "amplificationlimit",
+          "result": "succeeded",
+          "seconds": 25.9,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "L1",
+          "name": "handshakeloss",
+          "result": "succeeded",
+          "seconds": 90.8,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "L2",
+          "name": "transferloss",
+          "result": "succeeded",
+          "seconds": 22.3,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "C1",
+          "name": "handshakecorruption",
+          "result": "succeeded",
+          "seconds": 71.1,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "C2",
+          "name": "transfercorruption",
+          "result": "succeeded",
+          "seconds": 24.3,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "6",
+          "name": "ipv6",
+          "result": "succeeded",
+          "seconds": 16.5,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "V2",
+          "name": "v2",
+          "result": "unsupported",
+          "seconds": 14.0,
+          "container_exits": {
+            "client": 127,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "microproxy_exit_127"
+        },
+        {
+          "abbr": "BP",
+          "name": "rebind-port",
+          "result": "succeeded",
+          "seconds": 127.6,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "BA",
+          "name": "rebind-addr",
+          "result": "succeeded",
+          "seconds": 312.4,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "CM",
+          "name": "connectionmigration",
+          "result": "unsupported",
+          "seconds": 19.9,
+          "container_exits": {
+            "server": 127,
+            "sim": 1,
+            "client": 137
+          },
+          "cause": "peer_exit_127"
+        }
+      ],
+      "raw_result_sha256": "e61151e32acd93c4d17a063fa7442b004964d51718a3f8881564d28d865a3863",
+      "raw_log_sha256": "a1a1d0dd36d106d924c7a48cbf0c885af29696d6bd1777ba56dc51e29337ba6a"
+    },
+    {
+      "name": "quic_go_client",
+      "condition": "diagnostic_root_runner",
+      "servers": [
+        "quic-go"
+      ],
+      "clients": [
+        "microproxy"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1796973073.093686,
+      "end_time": 1796973999.463478,
+      "runner_exit": 2,
+      "loadavg_start": [
+        51.37,
+        35.96,
+        31.88
+      ],
+      "loadavg_end": [
+        64.77,
+        69.05,
+        57.32
+      ],
+      "results": [
+        {
+          "abbr": "H",
+          "name": "handshake",
+          "result": "succeeded",
+          "seconds": 18.2,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "DC",
+          "name": "transfer",
+          "result": "succeeded",
+          "seconds": 34.1,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "LR",
+          "name": "longrtt",
+          "result": "succeeded",
+          "seconds": 25.9,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "C20",
+          "name": "chacha20",
+          "result": "succeeded",
+          "seconds": 24.9,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "M",
+          "name": "multiplexing",
+          "result": "succeeded",
+          "seconds": 27.4,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "S",
+          "name": "retry",
+          "result": "succeeded",
+          "seconds": 18.1,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "R",
+          "name": "resumption",
+          "result": "succeeded",
+          "seconds": 22.6,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "Z",
+          "name": "zerortt",
+          "result": "succeeded",
+          "seconds": 23.6,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "3",
+          "name": "http3",
+          "result": "succeeded",
+          "seconds": 22.8,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "B",
+          "name": "blackhole",
+          "result": "succeeded",
+          "seconds": 40.2,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "U",
+          "name": "keyupdate",
+          "result": "succeeded",
+          "seconds": 53.6,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "E",
+          "name": "ecn",
+          "result": "unsupported",
+          "seconds": 17.8,
+          "container_exits": {
+            "server": 127,
+            "client": 127,
+            "sim": 1
+          },
+          "cause": "microproxy_exit_127"
+        },
+        {
+          "abbr": "A",
+          "name": "amplificationlimit",
+          "result": "failed",
+          "seconds": 45.6,
+          "container_exits": {
+            "client": 1,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "client_exit_1"
+        },
+        {
+          "abbr": "L1",
+          "name": "handshakeloss",
+          "result": "succeeded",
+          "seconds": 71.6,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "L2",
+          "name": "transferloss",
+          "result": "succeeded",
+          "seconds": 26.8,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "C1",
+          "name": "handshakecorruption",
+          "result": "succeeded",
+          "seconds": 72.7,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "C2",
+          "name": "transfercorruption",
+          "result": "succeeded",
+          "seconds": 26.5,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "6",
+          "name": "ipv6",
+          "result": "succeeded",
+          "seconds": 24.2,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "V2",
+          "name": "v2",
+          "result": "unsupported",
+          "seconds": 13.8,
+          "container_exits": {
+            "client": 127,
+            "server": 127,
+            "sim": 1
+          },
+          "cause": "microproxy_exit_127"
+        },
+        {
+          "abbr": "BP",
+          "name": "rebind-port",
+          "result": "succeeded",
+          "seconds": 163.4,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "BA",
+          "name": "rebind-addr",
+          "result": "failed",
+          "seconds": 125.9,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "check_failed"
+        },
+        {
+          "abbr": "CM",
+          "name": "connectionmigration",
+          "result": "unsupported",
+          "seconds": 19.1,
+          "container_exits": {
+            "server": 127,
+            "sim": 1,
+            "client": 137
+          },
+          "cause": "peer_exit_127"
+        }
+      ],
+      "raw_result_sha256": "c331fde8689d674ef77a57ab4f1e5cb33d0eae86ef17672983bfee21ccdeaf85",
+      "raw_log_sha256": "91cc8eb6237cf80d43944667e8e1644b67d9d5e0ab123cccdb672a6779b43c3a"
+    }
+  ],
+  "repetition_runs": [
+    {
+      "name": "aioquic_server",
+      "condition": "baseline",
+      "servers": [
+        "microproxy"
+      ],
+      "clients": [
+        "aioquic"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1796974000.91718,
+      "end_time": 1796974546.746313,
+      "runner_exit": 1,
+      "loadavg_start": [
+        64.77,
+        69.05,
+        57.32
+      ],
+      "loadavg_end": [
+        30.74,
+        54.3,
+        57.65
+      ],
+      "results": [
+        {
+          "abbr": "B",
+          "name": "blackhole",
+          "result": "succeeded",
+          "seconds": 28.2,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "U",
+          "name": "keyupdate",
+          "result": "succeeded",
+          "seconds": 55.1,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "E",
+          "name": "ecn",
+          "result": "unsupported",
+          "seconds": 15.3,
+          "container_exits": {
+            "server": 127,
+            "client": 127,
+            "sim": 1
+          },
+          "cause": "microproxy_exit_127"
+        },
+        {
+          "abbr": "BP",
+          "name": "rebind-port",
+          "result": "failed",
+          "seconds": 65.1,
+          "container_exits": {},
+          "cause": "runner_timeout"
+        },
+        {
+          "abbr": "BA",
+          "name": "rebind-addr",
+          "result": "succeeded",
+          "seconds": 377.2,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        }
+      ],
+      "raw_result_sha256": "10f6ec72ab6ddaedbe3a9a7313c56009795a84b8755b40317335b1f129f8a387",
+      "raw_log_sha256": "82de8ddb5087b1508c7b1cd22b122080b08982bbe36048c9f7e60dd5c9bdf018",
+      "repetition_set": "base-1"
+    },
+    {
+      "name": "quic_go_server",
+      "condition": "baseline",
+      "servers": [
+        "microproxy"
+      ],
+      "clients": [
+        "quic-go"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1796974547.098481,
+      "end_time": 1796974814.446343,
+      "runner_exit": 1,
+      "loadavg_start": [
+        30.74,
+        54.3,
+        57.65
+      ],
+      "loadavg_end": [
+        11.89,
+        32.09,
+        47.75
+      ],
+      "results": [
+        {
+          "abbr": "B",
+          "name": "blackhole",
+          "result": "succeeded",
+          "seconds": 33.9,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "U",
+          "name": "keyupdate",
+          "result": "succeeded",
+          "seconds": 53.5,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "E",
+          "name": "ecn",
+          "result": "unsupported",
+          "seconds": 14.3,
+          "container_exits": {
+            "server": 127,
+            "sim": 1,
+            "client": 124
+          },
+          "cause": "microproxy_exit_127"
+        },
+        {
+          "abbr": "BP",
+          "name": "rebind-port",
+          "result": "failed",
+          "seconds": 11.7,
+          "container_exits": {
+            "client": 1,
+            "server": 143,
+            "sim": 143
+          },
+          "cause": "client_exit_1"
+        },
+        {
+          "abbr": "BA",
+          "name": "rebind-addr",
+          "result": "succeeded",
+          "seconds": 144.8,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        }
+      ],
+      "raw_result_sha256": "1a3b2b3c30a4e66e164fe030a566a86b95907eb3bb78481af40ce871acb824cb",
+      "raw_log_sha256": "c792b1cdb9cb8665cd33b195111c538d31c84658b58c846b0a4fb995c9c69257",
+      "repetition_set": "base-1"
+    },
+    {
+      "name": "aioquic_server",
+      "condition": "baseline",
+      "servers": [
+        "microproxy"
+      ],
+      "clients": [
+        "aioquic"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1796975434.55063,
+      "end_time": 1796975901.134069,
+      "runner_exit": 1,
+      "loadavg_start": [
+        15.77,
+        13.39,
+        29.12
+      ],
+      "loadavg_end": [
+        65.79,
+        46.08,
+        36.82
+      ],
+      "results": [
+        {
+          "abbr": "B",
+          "name": "blackhole",
+          "result": "succeeded",
+          "seconds": 24.4,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "U",
+          "name": "keyupdate",
+          "result": "succeeded",
+          "seconds": 33.4,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "E",
+          "name": "ecn",
+          "result": "unsupported",
+          "seconds": 12.9,
+          "container_exits": {
+            "server": 127,
+            "client": 127,
+            "sim": 1
+          },
+          "cause": "microproxy_exit_127"
+        },
+        {
+          "abbr": "BP",
+          "name": "rebind-port",
+          "result": "failed",
+          "seconds": 62.3,
+          "container_exits": {},
+          "cause": "runner_timeout"
+        },
+        {
+          "abbr": "BA",
+          "name": "rebind-addr",
+          "result": "succeeded",
+          "seconds": 327.4,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        }
+      ],
+      "raw_result_sha256": "b1bba9598cfacd53b36dd2c9fcf4cf41f565a1f287ec2237dfabd8967b076586",
+      "raw_log_sha256": "fe90202a95e0d8f4b7c1ab897deaa09547c3b8f06ae5dd494f1ba379ce0d2d3e",
+      "repetition_set": "base-2"
+    },
+    {
+      "name": "quic_go_server",
+      "condition": "baseline",
+      "servers": [
+        "microproxy"
+      ],
+      "clients": [
+        "quic-go"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1796975901.555657,
+      "end_time": 1796976026.093585,
+      "runner_exit": 2,
+      "loadavg_start": [
+        65.79,
+        46.08,
+        36.82
+      ],
+      "loadavg_end": [
+        63.36,
+        52.27,
+        40.29
+      ],
+      "results": [
+        {
+          "abbr": "B",
+          "name": "blackhole",
+          "result": "succeeded",
+          "seconds": 20.9,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "U",
+          "name": "keyupdate",
+          "result": "succeeded",
+          "seconds": 50.4,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "E",
+          "name": "ecn",
+          "result": "unsupported",
+          "seconds": 13.8,
+          "container_exits": {
+            "server": 127,
+            "sim": 1,
+            "client": 137
+          },
+          "cause": "microproxy_exit_127"
+        },
+        {
+          "abbr": "BP",
+          "name": "rebind-port",
+          "result": "failed",
+          "seconds": 14.5,
+          "container_exits": {
+            "client": 1,
+            "server": 143,
+            "sim": 143
+          },
+          "cause": "client_exit_1"
+        },
+        {
+          "abbr": "BA",
+          "name": "rebind-addr",
+          "result": "failed",
+          "seconds": 16.4,
+          "container_exits": {
+            "client": 1,
+            "server": 143,
+            "sim": 143
+          },
+          "cause": "client_exit_1"
+        }
+      ],
+      "raw_result_sha256": "1edee38e67873b6380eb70e1a5a803f0c192422737b9c4aa8913383c5cfb133c",
+      "raw_log_sha256": "8c2358a791f275f6d5cee29f2b9757632b815e96ecd6966f888d48b8b9153c97",
+      "repetition_set": "base-2"
+    },
+    {
+      "name": "aioquic_server",
+      "condition": "baseline",
+      "servers": [
+        "microproxy"
+      ],
+      "clients": [
+        "aioquic"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1796977295.479029,
+      "end_time": 1796977513.723184,
+      "runner_exit": 2,
+      "loadavg_start": [
+        73.95,
+        74.74,
+        65.59
+      ],
+      "loadavg_end": [
+        64.53,
+        71.04,
+        66.21
+      ],
+      "results": [
+        {
+          "abbr": "B",
+          "name": "blackhole",
+          "result": "succeeded",
+          "seconds": 26.8,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "U",
+          "name": "keyupdate",
+          "result": "succeeded",
+          "seconds": 44.6,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "E",
+          "name": "ecn",
+          "result": "unsupported",
+          "seconds": 16.5,
+          "container_exits": {
+            "client": 127,
+            "server": 127,
+            "sim": 1
+          },
+          "cause": "microproxy_exit_127"
+        },
+        {
+          "abbr": "BP",
+          "name": "rebind-port",
+          "result": "failed",
+          "seconds": 62.3,
+          "container_exits": {},
+          "cause": "runner_timeout"
+        },
+        {
+          "abbr": "BA",
+          "name": "rebind-addr",
+          "result": "failed",
+          "seconds": 63.6,
+          "container_exits": {
+            "client": 1,
+            "server": 143,
+            "sim": 143
+          },
+          "cause": "client_exit_1"
+        }
+      ],
+      "raw_result_sha256": "45342c131c4ad2d5e6d0a5b54d0940b982f276f453b34515c2b009a24c4e11a7",
+      "raw_log_sha256": "8d3bc2235fdb854a76405ced0d8b0e3ff4267b48266910e295a1280f3f350051",
+      "repetition_set": "base-3"
+    },
+    {
+      "name": "quic_go_server",
+      "condition": "baseline",
+      "servers": [
+        "microproxy"
+      ],
+      "clients": [
+        "quic-go"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1796977514.133305,
+      "end_time": 1796977672.022256,
+      "runner_exit": 2,
+      "loadavg_start": [
+        64.53,
+        71.04,
+        66.21
+      ],
+      "loadavg_end": [
+        63.91,
+        68.19,
+        65.88
+      ],
+      "results": [
+        {
+          "abbr": "B",
+          "name": "blackhole",
+          "result": "succeeded",
+          "seconds": 25.1,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "U",
+          "name": "keyupdate",
+          "result": "succeeded",
+          "seconds": 49.5,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "E",
+          "name": "ecn",
+          "result": "unsupported",
+          "seconds": 17.0,
+          "container_exits": {
+            "server": 127,
+            "sim": 1,
+            "client": 124
+          },
+          "cause": "microproxy_exit_127"
+        },
+        {
+          "abbr": "BP",
+          "name": "rebind-port",
+          "result": "failed",
+          "seconds": 39.7,
+          "container_exits": {
+            "client": 1,
+            "server": 143,
+            "sim": 143
+          },
+          "cause": "client_exit_1"
+        },
+        {
+          "abbr": "BA",
+          "name": "rebind-addr",
+          "result": "failed",
+          "seconds": 17.7,
+          "container_exits": {
+            "client": 1,
+            "server": 143,
+            "sim": 143
+          },
+          "cause": "client_exit_1"
+        }
+      ],
+      "raw_result_sha256": "20eb55478da0d8de5024d5bb4849c11cc9113a3390a41ab88b80ebd4ad7a4c0a",
+      "raw_log_sha256": "12930d569de3032b77181fc45ee0fc1c150375eed9cc04668175c293a800300a",
+      "repetition_set": "base-3"
+    },
+    {
+      "name": "aioquic_server",
+      "condition": "baseline",
+      "servers": [
+        "microproxy"
+      ],
+      "clients": [
+        "aioquic"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1796978416.863812,
+      "end_time": 1796978943.150816,
+      "runner_exit": 0,
+      "loadavg_start": [
+        73.2,
+        69.26,
+        67.11
+      ],
+      "loadavg_end": [
+        55.43,
+        61.95,
+        65.02
+      ],
+      "results": [
+        {
+          "abbr": "B",
+          "name": "blackhole",
+          "result": "succeeded",
+          "seconds": 23.9,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "U",
+          "name": "keyupdate",
+          "result": "succeeded",
+          "seconds": 40.6,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "E",
+          "name": "ecn",
+          "result": "unsupported",
+          "seconds": 15.3,
+          "container_exits": {
+            "server": 127,
+            "client": 127,
+            "sim": 1
+          },
+          "cause": "microproxy_exit_127"
+        },
+        {
+          "abbr": "BP",
+          "name": "rebind-port",
+          "result": "succeeded",
+          "seconds": 121.0,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "BA",
+          "name": "rebind-addr",
+          "result": "succeeded",
+          "seconds": 320.4,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        }
+      ],
+      "raw_result_sha256": "a2f0d4988022e20d56f8abf10ccb4ff432a59158ddef3b94ee4725a54cf6fd46",
+      "raw_log_sha256": "68aa97134efd00cc94f9bdca357189fe8e12253c8c3dae023c4e02a19630f143",
+      "repetition_set": "base-4"
+    },
+    {
+      "name": "quic_go_server",
+      "condition": "baseline",
+      "servers": [
+        "microproxy"
+      ],
+      "clients": [
+        "quic-go"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1796978943.571776,
+      "end_time": 1796979076.289151,
+      "runner_exit": 2,
+      "loadavg_start": [
+        55.43,
+        61.95,
+        65.02
+      ],
+      "loadavg_end": [
+        59.54,
+        60.34,
+        63.95
+      ],
+      "results": [
+        {
+          "abbr": "B",
+          "name": "blackhole",
+          "result": "succeeded",
+          "seconds": 20.3,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "U",
+          "name": "keyupdate",
+          "result": "succeeded",
+          "seconds": 45.4,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "E",
+          "name": "ecn",
+          "result": "unsupported",
+          "seconds": 13.0,
+          "container_exits": {
+            "server": 127,
+            "sim": 1,
+            "client": 124
+          },
+          "cause": "microproxy_exit_127"
+        },
+        {
+          "abbr": "BP",
+          "name": "rebind-port",
+          "result": "failed",
+          "seconds": 36.2,
+          "container_exits": {
+            "client": 1,
+            "server": 143,
+            "sim": 143
+          },
+          "cause": "client_exit_1"
+        },
+        {
+          "abbr": "BA",
+          "name": "rebind-addr",
+          "result": "failed",
+          "seconds": 11.3,
+          "container_exits": {
+            "client": 1,
+            "server": 143,
+            "sim": 143
+          },
+          "cause": "client_exit_1"
+        }
+      ],
+      "raw_result_sha256": "011bf8a2178c96cdeac84fe74b8b98dfa83726895941aa8276317c3c468ab391",
+      "raw_log_sha256": "99cee0bf9d1960cf765e421eccc0694c5c05a1b56c3a82dc8207004a32735cec",
+      "repetition_set": "base-4"
+    },
+    {
+      "name": "aioquic_server",
+      "condition": "baseline",
+      "servers": [
+        "microproxy"
+      ],
+      "clients": [
+        "aioquic"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1796979206.930593,
+      "end_time": 1796979425.902391,
+      "runner_exit": 2,
+      "loadavg_start": [
+        57.61,
+        59.04,
+        62.99
+      ],
+      "loadavg_end": [
+        60.27,
+        59.43,
+        62.32
+      ],
+      "results": [
+        {
+          "abbr": "B",
+          "name": "blackhole",
+          "result": "succeeded",
+          "seconds": 25.1,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "U",
+          "name": "keyupdate",
+          "result": "succeeded",
+          "seconds": 47.0,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "E",
+          "name": "ecn",
+          "result": "unsupported",
+          "seconds": 12.9,
+          "container_exits": {
+            "server": 127,
+            "client": 127,
+            "sim": 1
+          },
+          "cause": "microproxy_exit_127"
+        },
+        {
+          "abbr": "BP",
+          "name": "rebind-port",
+          "result": "failed",
+          "seconds": 61.8,
+          "container_exits": {},
+          "cause": "runner_timeout"
+        },
+        {
+          "abbr": "BA",
+          "name": "rebind-addr",
+          "result": "failed",
+          "seconds": 63.4,
+          "container_exits": {},
+          "cause": "runner_timeout"
+        }
+      ],
+      "raw_result_sha256": "63cfa8f368932dfe8a27339e6682a56f1e35e56a598b8f16b6c7ce52123a43dc",
+      "raw_log_sha256": "6b4f46c517a74ee052d8c7b17bfb5b73d7f3fa1394c9e83af6fd714cb0f29cfa",
+      "repetition_set": "base-5"
+    },
+    {
+      "name": "quic_go_server",
+      "condition": "baseline",
+      "servers": [
+        "microproxy"
+      ],
+      "clients": [
+        "quic-go"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1796979426.838236,
+      "end_time": 1796979566.134643,
+      "runner_exit": 2,
+      "loadavg_start": [
+        60.27,
+        59.43,
+        62.32
+      ],
+      "loadavg_end": [
+        57.31,
+        60.46,
+        62.43
+      ],
+      "results": [
+        {
+          "abbr": "B",
+          "name": "blackhole",
+          "result": "succeeded",
+          "seconds": 23.4,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "U",
+          "name": "keyupdate",
+          "result": "succeeded",
+          "seconds": 45.7,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "E",
+          "name": "ecn",
+          "result": "unsupported",
+          "seconds": 13.7,
+          "container_exits": {
+            "server": 127,
+            "sim": 1,
+            "client": 124
+          },
+          "cause": "microproxy_exit_127"
+        },
+        {
+          "abbr": "BP",
+          "name": "rebind-port",
+          "result": "failed",
+          "seconds": 36.4,
+          "container_exits": {
+            "client": 1,
+            "server": 143,
+            "sim": 143
+          },
+          "cause": "client_exit_1"
+        },
+        {
+          "abbr": "BA",
+          "name": "rebind-addr",
+          "result": "failed",
+          "seconds": 10.8,
+          "container_exits": {
+            "client": 1,
+            "server": 143,
+            "sim": 143
+          },
+          "cause": "client_exit_1"
+        }
+      ],
+      "raw_result_sha256": "8e7ec94e28f8d8c96934fd29a16490885412a403257543cf4b2a1264d9e7454d",
+      "raw_log_sha256": "fb3db2f6c0084af2971042a840d01f5d5c034c8ca24dceecfe0bf1e872de4046",
+      "repetition_set": "base-5"
+    },
+    {
+      "name": "aioquic_client",
+      "condition": "baseline",
+      "servers": [
+        "aioquic"
+      ],
+      "clients": [
+        "microproxy"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1796975055.729398,
+      "end_time": 1796975094.616389,
+      "runner_exit": 2,
+      "loadavg_start": [
+        6.73,
+        18.13,
+        38.42
+      ],
+      "loadavg_end": [
+        8.96,
+        17.27,
+        37.27
+      ],
+      "results": [
+        {
+          "abbr": "H",
+          "name": "handshake",
+          "result": "failed",
+          "seconds": 15.1,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "runner_cannot_read_client_download_eacces"
+        },
+        {
+          "abbr": "A",
+          "name": "amplificationlimit",
+          "result": "failed",
+          "seconds": 21.1,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "runner_cannot_read_client_download_eacces"
+        }
+      ],
+      "raw_result_sha256": "bf67cd73b11e482634fb635923e06315a6d9cde55e3d436b099f60297380a62e",
+      "raw_log_sha256": "21d594d479e2eb30f1e413cf3f129fe4c0ffe8c4799f465badf8fccd6c6e3565",
+      "repetition_set": "base-client-1"
+    },
+    {
+      "name": "quic_go_client",
+      "condition": "baseline",
+      "servers": [
+        "quic-go"
+      ],
+      "clients": [
+        "microproxy"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1796975095.269381,
+      "end_time": 1796975136.15093,
+      "runner_exit": 2,
+      "loadavg_start": [
+        8.96,
+        17.27,
+        37.27
+      ],
+      "loadavg_end": [
+        6.93,
+        15.75,
+        35.92
+      ],
+      "results": [
+        {
+          "abbr": "H",
+          "name": "handshake",
+          "result": "failed",
+          "seconds": 15.9,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "runner_cannot_read_client_download_eacces"
+        },
+        {
+          "abbr": "A",
+          "name": "amplificationlimit",
+          "result": "failed",
+          "seconds": 18.0,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "runner_cannot_read_client_download_eacces"
+        }
+      ],
+      "raw_result_sha256": "a043231a01f1d82c7e4b4bcec4649e16c41c850f3261210cfef75d2819d950ec",
+      "raw_log_sha256": "d08554bd0e6090dfc075265e40cd0395be02c96add6ed934f2590f24e869fee9",
+      "repetition_set": "base-client-1"
+    },
+    {
+      "name": "aioquic_client",
+      "condition": "baseline",
+      "servers": [
+        "aioquic"
+      ],
+      "clients": [
+        "microproxy"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1796976601.352158,
+      "end_time": 1796976657.756147,
+      "runner_exit": 2,
+      "loadavg_start": [
+        79.48,
+        73.64,
+        56.48
+      ],
+      "loadavg_end": [
+        65.36,
+        70.71,
+        56.47
+      ],
+      "results": [
+        {
+          "abbr": "H",
+          "name": "handshake",
+          "result": "failed",
+          "seconds": 19.1,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "runner_cannot_read_client_download_eacces"
+        },
+        {
+          "abbr": "A",
+          "name": "amplificationlimit",
+          "result": "failed",
+          "seconds": 28.6,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "runner_cannot_read_client_download_eacces"
+        }
+      ],
+      "raw_result_sha256": "8aae5c84343b2a379fb60a4d06b570ceec96f51b5273b2e33c0bf0dddc064430",
+      "raw_log_sha256": "ffd47d886d0ed79c9362b3edbd0d8bc85e1430e8d51ec5959162ff0980ed8b72",
+      "repetition_set": "base-client-2"
+    },
+    {
+      "name": "quic_go_client",
+      "condition": "baseline",
+      "servers": [
+        "quic-go"
+      ],
+      "clients": [
+        "microproxy"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1796976658.839175,
+      "end_time": 1796976729.097956,
+      "runner_exit": 2,
+      "loadavg_start": [
+        65.36,
+        70.71,
+        56.47
+      ],
+      "loadavg_end": [
+        70.33,
+        70.54,
+        57.48
+      ],
+      "results": [
+        {
+          "abbr": "H",
+          "name": "handshake",
+          "result": "failed",
+          "seconds": 19.9,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "runner_cannot_read_client_download_eacces"
+        },
+        {
+          "abbr": "A",
+          "name": "amplificationlimit",
+          "result": "failed",
+          "seconds": 42.2,
+          "container_exits": {
+            "client": 1,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "client_exit_1"
+        }
+      ],
+      "raw_result_sha256": "74c082185edd6787cd177489e1ec3848a6cdb443edd349b731e202bd46515cfc",
+      "raw_log_sha256": "9dab2b634e35a46f79d8fc23c6b52306c0762b7c472f6588b3d6c32e1cae2fc6",
+      "repetition_set": "base-client-2"
+    },
+    {
+      "name": "aioquic_client",
+      "condition": "baseline",
+      "servers": [
+        "aioquic"
+      ],
+      "clients": [
+        "microproxy"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1796978282.253672,
+      "end_time": 1796978339.515901,
+      "runner_exit": 2,
+      "loadavg_start": [
+        69.98,
+        67.83,
+        66.43
+      ],
+      "loadavg_end": [
+        68.27,
+        67.71,
+        66.48
+      ],
+      "results": [
+        {
+          "abbr": "H",
+          "name": "handshake",
+          "result": "failed",
+          "seconds": 21.4,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "runner_cannot_read_client_download_eacces"
+        },
+        {
+          "abbr": "A",
+          "name": "amplificationlimit",
+          "result": "failed",
+          "seconds": 31.9,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "runner_cannot_read_client_download_eacces"
+        }
+      ],
+      "raw_result_sha256": "32aca07b287bbcf2709c1cf2fbdc4344f8b68d43aaa9c33c5e8008f55a624aee",
+      "raw_log_sha256": "29911a8a7677287a74733356e9afc85210300485e9e99779e5e59335ad46a252",
+      "repetition_set": "base-client-3"
+    },
+    {
+      "name": "quic_go_client",
+      "condition": "baseline",
+      "servers": [
+        "quic-go"
+      ],
+      "clients": [
+        "microproxy"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1796978340.009658,
+      "end_time": 1796978414.584586,
+      "runner_exit": 2,
+      "loadavg_start": [
+        68.27,
+        67.71,
+        66.48
+      ],
+      "loadavg_end": [
+        73.2,
+        69.26,
+        67.11
+      ],
+      "results": [
+        {
+          "abbr": "H",
+          "name": "handshake",
+          "result": "failed",
+          "seconds": 21.0,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "runner_cannot_read_client_download_eacces"
+        },
+        {
+          "abbr": "A",
+          "name": "amplificationlimit",
+          "result": "failed",
+          "seconds": 44.9,
+          "container_exits": {
+            "client": 1,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "client_exit_1"
+        }
+      ],
+      "raw_result_sha256": "8691a78045204d3a676557e724ca4dc9b694fb9d3637c1e39a203e0251cf2e04",
+      "raw_log_sha256": "89afa2f8c345af2bcda0c0605472a531db1f9e0ef76246362751f1c8725dc366",
+      "repetition_set": "base-client-3"
+    },
+    {
+      "name": "aioquic_client",
+      "condition": "baseline",
+      "servers": [
+        "aioquic"
+      ],
+      "clients": [
+        "microproxy"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1796979077.011411,
+      "end_time": 1796979131.981831,
+      "runner_exit": 2,
+      "loadavg_start": [
+        59.54,
+        60.34,
+        63.95
+      ],
+      "loadavg_end": [
+        55.66,
+        59.26,
+        63.39
+      ],
+      "results": [
+        {
+          "abbr": "H",
+          "name": "handshake",
+          "result": "failed",
+          "seconds": 20.3,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "runner_cannot_read_client_download_eacces"
+        },
+        {
+          "abbr": "A",
+          "name": "amplificationlimit",
+          "result": "failed",
+          "seconds": 31.1,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "runner_cannot_read_client_download_eacces"
+        }
+      ],
+      "raw_result_sha256": "daa6ea7c5827b9105297c4c314743f472659c773304e5032da0f469293c472f8",
+      "raw_log_sha256": "043077afc535b5e1c02121877978f8b21363a5e5d809cb05243a0e5103b3f5a3",
+      "repetition_set": "base-client-4"
+    },
+    {
+      "name": "quic_go_client",
+      "condition": "baseline",
+      "servers": [
+        "quic-go"
+      ],
+      "clients": [
+        "microproxy"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1796979132.358209,
+      "end_time": 1796979204.625381,
+      "runner_exit": 2,
+      "loadavg_start": [
+        55.66,
+        59.26,
+        63.39
+      ],
+      "loadavg_end": [
+        57.61,
+        59.04,
+        62.99
+      ],
+      "results": [
+        {
+          "abbr": "H",
+          "name": "handshake",
+          "result": "failed",
+          "seconds": 20.7,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "runner_cannot_read_client_download_eacces"
+        },
+        {
+          "abbr": "A",
+          "name": "amplificationlimit",
+          "result": "failed",
+          "seconds": 47.4,
+          "container_exits": {
+            "client": 1,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "client_exit_1"
+        }
+      ],
+      "raw_result_sha256": "fea09b19cc9e563319cd22de4a181d5ae9e3606838993930c5dbe7583eaa0ef2",
+      "raw_log_sha256": "4482d30100c19b80fa7f37ce60af7869e08ba733b761ec09f9af986cff637553",
+      "repetition_set": "base-client-4"
+    },
+    {
+      "name": "aioquic_client",
+      "condition": "baseline",
+      "servers": [
+        "aioquic"
+      ],
+      "clients": [
+        "microproxy"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1796979567.200687,
+      "end_time": 1796979625.100037,
+      "runner_exit": 2,
+      "loadavg_start": [
+        57.31,
+        60.46,
+        62.43
+      ],
+      "loadavg_end": [
+        60.76,
+        60.7,
+        62.38
+      ],
+      "results": [
+        {
+          "abbr": "H",
+          "name": "handshake",
+          "result": "failed",
+          "seconds": 20.8,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "runner_cannot_read_client_download_eacces"
+        },
+        {
+          "abbr": "A",
+          "name": "amplificationlimit",
+          "result": "failed",
+          "seconds": 33.2,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "runner_cannot_read_client_download_eacces"
+        }
+      ],
+      "raw_result_sha256": "c7eaeb83fd9eba2f0da6a0a75a64e6d65ddca46d082c31d92b66cc9546fe6c02",
+      "raw_log_sha256": "9ef227ee80308fdd36a56bb31bedc5b5dab3bbe1ce82ea7d7d52662e7fc01ec1",
+      "repetition_set": "base-client-5"
+    },
+    {
+      "name": "quic_go_client",
+      "condition": "baseline",
+      "servers": [
+        "quic-go"
+      ],
+      "clients": [
+        "microproxy"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1796979625.26975,
+      "end_time": 1796979691.413939,
+      "runner_exit": 2,
+      "loadavg_start": [
+        60.76,
+        60.7,
+        62.38
+      ],
+      "loadavg_end": [
+        51.07,
+        57.89,
+        61.29
+      ],
+      "results": [
+        {
+          "abbr": "H",
+          "name": "handshake",
+          "result": "failed",
+          "seconds": 18.6,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "runner_cannot_read_client_download_eacces"
+        },
+        {
+          "abbr": "A",
+          "name": "amplificationlimit",
+          "result": "failed",
+          "seconds": 43.4,
+          "container_exits": {
+            "client": 1,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "client_exit_1"
+        }
+      ],
+      "raw_result_sha256": "34a00c4e5c69cb980a17b80dfbe26913fb2214798184cda4b63d12124b546e52",
+      "raw_log_sha256": "ff610e2076daab98b5eee71db30e60ba862cbafac03bde9cf3a384ead1383187",
+      "repetition_set": "base-client-5"
+    },
+    {
+      "name": "quic_go_client",
+      "condition": "diagnostic_root_runner",
+      "servers": [
+        "quic-go"
+      ],
+      "clients": [
+        "microproxy"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1796974814.933483,
+      "end_time": 1796975055.178286,
+      "runner_exit": 0,
+      "loadavg_start": [
+        11.89,
+        32.09,
+        47.75
+      ],
+      "loadavg_end": [
+        6.73,
+        18.13,
+        38.42
+      ],
+      "results": [
+        {
+          "abbr": "A",
+          "name": "amplificationlimit",
+          "result": "succeeded",
+          "seconds": 21.3,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "BP",
+          "name": "rebind-port",
+          "result": "succeeded",
+          "seconds": 69.2,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "BA",
+          "name": "rebind-addr",
+          "result": "succeeded",
+          "seconds": 147.2,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        }
+      ],
+      "raw_result_sha256": "83d72f52599af0958f052986ce7087cfca6d332620ad391ffec85a04601c4a0f",
+      "raw_log_sha256": "bcb3d73f553d64a3292d99a3bfd7d1f47a87f4a4fb06ca2cc9b3eff8faf8c8bb",
+      "repetition_set": "diag-client-1"
+    },
+    {
+      "name": "quic_go_client",
+      "condition": "diagnostic_root_runner",
+      "servers": [
+        "quic-go"
+      ],
+      "clients": [
+        "microproxy"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1796975136.573818,
+      "end_time": 1796975433.595249,
+      "runner_exit": 0,
+      "loadavg_start": [
+        6.93,
+        15.75,
+        35.92
+      ],
+      "loadavg_end": [
+        15.77,
+        13.39,
+        29.12
+      ],
+      "results": [
+        {
+          "abbr": "A",
+          "name": "amplificationlimit",
+          "result": "succeeded",
+          "seconds": 19.6,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "BP",
+          "name": "rebind-port",
+          "result": "succeeded",
+          "seconds": 63.9,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "BA",
+          "name": "rebind-addr",
+          "result": "succeeded",
+          "seconds": 210.6,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        }
+      ],
+      "raw_result_sha256": "59338464a92288d40f04eb661cecbe20550ac868b056d8b9e0fd41ad0edf0cf7",
+      "raw_log_sha256": "48c75b607b5ac8826716b470186d89c69d898f8e8267aff9a43c08a8ebf6c2ab",
+      "repetition_set": "diag-client-2"
+    },
+    {
+      "name": "quic_go_client",
+      "condition": "diagnostic_root_runner",
+      "servers": [
+        "quic-go"
+      ],
+      "clients": [
+        "microproxy"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1796976026.951202,
+      "end_time": 1796976599.188537,
+      "runner_exit": 1,
+      "loadavg_start": [
+        63.36,
+        52.27,
+        40.29
+      ],
+      "loadavg_end": [
+        79.48,
+        73.64,
+        56.48
+      ],
+      "results": [
+        {
+          "abbr": "A",
+          "name": "amplificationlimit",
+          "result": "failed",
+          "seconds": 44.4,
+          "container_exits": {
+            "client": 1,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "client_exit_1"
+        },
+        {
+          "abbr": "BP",
+          "name": "rebind-port",
+          "result": "succeeded",
+          "seconds": 151.7,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "BA",
+          "name": "rebind-addr",
+          "result": "succeeded",
+          "seconds": 367.6,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        }
+      ],
+      "raw_result_sha256": "7ecb1866c01b32598e675134cfb683f92e0970e0f65c637d9efa92357deab602",
+      "raw_log_sha256": "c2e33ed68975f8535014ed1437628cef6447af3696901c3bd6c618f8cfaa4c2e",
+      "repetition_set": "diag-client-3"
+    },
+    {
+      "name": "quic_go_client",
+      "condition": "diagnostic_root_runner",
+      "servers": [
+        "quic-go"
+      ],
+      "clients": [
+        "microproxy"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1796976729.948838,
+      "end_time": 1796977294.446871,
+      "runner_exit": 1,
+      "loadavg_start": [
+        70.33,
+        70.54,
+        57.48
+      ],
+      "loadavg_end": [
+        73.95,
+        74.74,
+        65.59
+      ],
+      "results": [
+        {
+          "abbr": "A",
+          "name": "amplificationlimit",
+          "result": "failed",
+          "seconds": 43.0,
+          "container_exits": {
+            "client": 1,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "client_exit_1"
+        },
+        {
+          "abbr": "BP",
+          "name": "rebind-port",
+          "result": "succeeded",
+          "seconds": 146.3,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "BA",
+          "name": "rebind-addr",
+          "result": "succeeded",
+          "seconds": 369.6,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        }
+      ],
+      "raw_result_sha256": "7a99a42ae35e78f6246103dba6b842ee5cf85299240e29bccba4dc53d6dcfd07",
+      "raw_log_sha256": "533455dbecffc2d7c0af154065846fb9b8b9082f215ecc691fdd7db64844abde",
+      "repetition_set": "diag-client-4"
+    },
+    {
+      "name": "quic_go_client",
+      "condition": "diagnostic_root_runner",
+      "servers": [
+        "quic-go"
+      ],
+      "clients": [
+        "microproxy"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1796977674.493607,
+      "end_time": 1796978281.192177,
+      "runner_exit": 1,
+      "loadavg_start": [
+        63.11,
+        67.95,
+        65.81
+      ],
+      "loadavg_end": [
+        69.98,
+        67.83,
+        66.43
+      ],
+      "results": [
+        {
+          "abbr": "A",
+          "name": "amplificationlimit",
+          "result": "failed",
+          "seconds": 47.4,
+          "container_exits": {
+            "client": 1,
+            "server": 137,
+            "sim": 143
+          },
+          "cause": "client_exit_1"
+        },
+        {
+          "abbr": "BP",
+          "name": "rebind-port",
+          "result": "succeeded",
+          "seconds": 172.2,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        },
+        {
+          "abbr": "BA",
+          "name": "rebind-addr",
+          "result": "succeeded",
+          "seconds": 376.7,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        }
+      ],
+      "raw_result_sha256": "cc0f827ae3787e651d5ff39b5e566f73ddc267098848f7875a8128acc1ff5a55",
+      "raw_log_sha256": "3cf89645aaa289e45e981ae90f2f6dd754cdbafbc052992ee20c414f557cb997",
+      "repetition_set": "diag-client-5"
+    }
+  ],
+  "repetition_summary": [
+    {
+      "condition": "baseline",
+      "run": "aioquic_client",
+      "test": "amplificationlimit",
+      "attempts": 6,
+      "succeeded": 0,
+      "failed": 6,
+      "unsupported": 0,
+      "causes": {
+        "runner_cannot_read_client_download_eacces": 6
+      },
+      "valid_attempts": 6,
+      "classification": "failed_all_valid_attempts"
+    },
+    {
+      "condition": "baseline",
+      "run": "aioquic_client",
+      "test": "handshake",
+      "attempts": 6,
+      "succeeded": 0,
+      "failed": 6,
+      "unsupported": 0,
+      "causes": {
+        "runner_cannot_read_client_download_eacces": 6
+      },
+      "valid_attempts": 6,
+      "classification": "failed_all_valid_attempts"
+    },
+    {
+      "condition": "baseline",
+      "run": "aioquic_server",
+      "test": "blackhole",
+      "attempts": 6,
+      "succeeded": 5,
+      "failed": 0,
+      "unsupported": 1,
+      "causes": {
+        "harness_interference_concurrent_runner": 1
+      },
+      "valid_attempts": 5,
+      "classification": "passed_all_valid_attempts"
+    },
+    {
+      "condition": "baseline",
+      "run": "aioquic_server",
+      "test": "ecn",
+      "attempts": 6,
+      "succeeded": 0,
+      "failed": 1,
+      "unsupported": 5,
+      "causes": {
+        "microproxy_exit_127_then_runner_timeout": 1,
+        "microproxy_exit_127": 5
+      },
+      "valid_attempts": 6,
+      "classification": "unsupported_exit_127"
+    },
+    {
+      "condition": "baseline",
+      "run": "aioquic_server",
+      "test": "keyupdate",
+      "attempts": 6,
+      "succeeded": 5,
+      "failed": 1,
+      "unsupported": 0,
+      "causes": {
+        "harness_interference_concurrent_runner": 1
+      },
+      "valid_attempts": 5,
+      "classification": "passed_all_valid_attempts"
+    },
+    {
+      "condition": "baseline",
+      "run": "aioquic_server",
+      "test": "rebind-addr",
+      "attempts": 6,
+      "succeeded": 3,
+      "failed": 3,
+      "unsupported": 0,
+      "causes": {
+        "runner_timeout": 2,
+        "client_exit_1": 1
+      },
+      "valid_attempts": 6,
+      "classification": "intermittent"
+    },
+    {
+      "condition": "baseline",
+      "run": "aioquic_server",
+      "test": "rebind-port",
+      "attempts": 6,
+      "succeeded": 2,
+      "failed": 4,
+      "unsupported": 0,
+      "causes": {
+        "runner_timeout": 4
+      },
+      "valid_attempts": 6,
+      "classification": "intermittent"
+    },
+    {
+      "condition": "baseline",
+      "run": "quic_go_client",
+      "test": "amplificationlimit",
+      "attempts": 6,
+      "succeeded": 0,
+      "failed": 6,
+      "unsupported": 0,
+      "causes": {
+        "client_exit_1": 5,
+        "runner_cannot_read_client_download_eacces": 1
+      },
+      "valid_attempts": 6,
+      "classification": "failed_all_valid_attempts"
+    },
+    {
+      "condition": "baseline",
+      "run": "quic_go_client",
+      "test": "handshake",
+      "attempts": 6,
+      "succeeded": 0,
+      "failed": 6,
+      "unsupported": 0,
+      "causes": {
+        "runner_cannot_read_client_download_eacces": 6
+      },
+      "valid_attempts": 6,
+      "classification": "failed_all_valid_attempts"
+    },
+    {
+      "condition": "baseline",
+      "run": "quic_go_server",
+      "test": "blackhole",
+      "attempts": 6,
+      "succeeded": 6,
+      "failed": 0,
+      "unsupported": 0,
+      "causes": {},
+      "valid_attempts": 6,
+      "classification": "passed_all_valid_attempts"
+    },
+    {
+      "condition": "baseline",
+      "run": "quic_go_server",
+      "test": "ecn",
+      "attempts": 6,
+      "succeeded": 0,
+      "failed": 0,
+      "unsupported": 6,
+      "causes": {
+        "microproxy_exit_127": 6
+      },
+      "valid_attempts": 6,
+      "classification": "unsupported_exit_127"
+    },
+    {
+      "condition": "baseline",
+      "run": "quic_go_server",
+      "test": "keyupdate",
+      "attempts": 6,
+      "succeeded": 6,
+      "failed": 0,
+      "unsupported": 0,
+      "causes": {},
+      "valid_attempts": 6,
+      "classification": "passed_all_valid_attempts"
+    },
+    {
+      "condition": "baseline",
+      "run": "quic_go_server",
+      "test": "rebind-addr",
+      "attempts": 6,
+      "succeeded": 1,
+      "failed": 5,
+      "unsupported": 0,
+      "causes": {
+        "client_exit_1": 5
+      },
+      "valid_attempts": 6,
+      "classification": "intermittent"
+    },
+    {
+      "condition": "baseline",
+      "run": "quic_go_server",
+      "test": "rebind-port",
+      "attempts": 6,
+      "succeeded": 0,
+      "failed": 6,
+      "unsupported": 0,
+      "causes": {
+        "client_exit_1": 6
+      },
+      "valid_attempts": 6,
+      "classification": "failed_all_valid_attempts"
+    },
+    {
+      "condition": "diagnostic_root_runner",
+      "run": "quic_go_client",
+      "test": "amplificationlimit",
+      "attempts": 6,
+      "succeeded": 2,
+      "failed": 4,
+      "unsupported": 0,
+      "causes": {
+        "client_exit_1": 4
+      },
+      "valid_attempts": 6,
+      "classification": "intermittent"
+    },
+    {
+      "condition": "diagnostic_root_runner",
+      "run": "quic_go_client",
+      "test": "rebind-addr",
+      "attempts": 6,
+      "succeeded": 5,
+      "failed": 1,
+      "unsupported": 0,
+      "causes": {
+        "check_failed": 1
+      },
+      "valid_attempts": 6,
+      "classification": "intermittent"
+    },
+    {
+      "condition": "diagnostic_root_runner",
+      "run": "quic_go_client",
+      "test": "rebind-port",
+      "attempts": 6,
+      "succeeded": 6,
+      "failed": 0,
+      "unsupported": 0,
+      "causes": {},
+      "valid_attempts": 6,
+      "classification": "passed_all_valid_attempts"
+    }
+  ]
+}
