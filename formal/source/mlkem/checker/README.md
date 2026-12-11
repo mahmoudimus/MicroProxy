@@ -61,6 +61,18 @@ without the codec checker's derived-function mode: every NativeMlKem root is a t
   Output formals, lengths of outputs or locals, secret formals, and any other argument inside a released
   call are rejected. Trace functions must be read-free ghost functions with scalar, `seq<int>`,
   `seq<bool>` or `seq<seq<bool>>` (released acceptance patterns) parameters.
+- **Payload-sensitive runtime helpers (`CMC016`, as in the codec checker).** The pinned runtime's bv8/bv16/bv32 shift helpers
+  branch on the payload's sign, and `DafnyEuclidean` division and modulus branch on operand signs. A
+  shift is admitted only on `bv64` by a literal distance (whose helper branches only on the distance);
+  `/` and `%` only when both operands are public scalars: literals, non-ghost loop indices, declared-public
+  input formals of the root, or array lengths. Executable function calls are rejected (`CMC008`), so no
+  helper can carry either operation.
+- **Pinned release bodies (`CMC017`).** The approved release forms are checked by name and argument
+  shape, so the body of each release function (`Lengths`, `Shape`, `ShapePatterns`, `SampleKept`,
+  `SamplePattern`, `SampleRelease`, `SamplePatternRelease`, `MatrixRelease`, `MatrixPatterns`,
+  `KeyGenRelease`, `KeyGenPatterns`, `KeyPartRelease`, `KeyRelease`, `ParseMatrixRelease`,
+  `ParseMatrixPatterns`) must equal its exact printed resolved form in `ReleaseBodies`. A NativeMlKem
+  function a pinned body calls must itself be pinned.
 - **Rejections.** The checker rejects hidden ghost writes to the trace, unknown statement or expression
   forms, extra executable members and internal checker faults (`CMC999`).
 
@@ -71,6 +83,10 @@ It trusts the following:
 - the Dafny resolver and AST (Dafny 4.9.1);
 - the C# compiler and runtime;
 - the canonical encoder policy (`../../keccak/encoder/NativeCanonicalEncoderPolicy.cs`);
+- the pinned release-function bodies (`ReleaseBodies`): what they release is reviewed by reading them,
+  and the functions of other modules they call (`KemSpec`, `SpongeSpec`, `JdkHash`, `NativeSampling`,
+  `NativeCodec`) are trusted as specified;
+- Dafny's expression printer, which renders the bodies compared with `ReleaseBodies`;
 - this file itself.
 
 Nothing here checks Dafny verification results or Java generation. A control's `dafny resolve` success
@@ -94,6 +110,10 @@ is not verification.
 | CMC012 | branches, `||`/`&&` conditionals, if-expressions |
 | CMC013 | returns and packet placement |
 | CMC015 | public-only published traces |
+| CMC016 | payload-sensitive runtime shifts, division and modulus |
+| CMC017 | pinned release-function bodies |
+
+`CMC014` is not used by this checker.
 | CMC999 | internal checker fault |
 
 ## Build and run
@@ -109,7 +129,7 @@ Success prints one `MLKEM-METHOD-COVERAGE ROOT OK: NativeMlKem.<name>` per root 
 
 ## Negative controls
 
-`../controls/make_controls.py` writes 48 single-textual-mutation copies of `NativeMlKem.dfy` (one is of
+`../controls/make_controls.py` writes 51 single-textual-mutation copies of `NativeMlKem.dfy` (one is of
 `SourceTrace.dfy`). The mutation classes are:
 
 - dropped or swapped events;
@@ -120,6 +140,8 @@ Success prints one `MLKEM-METHOD-COVERAGE ROOT OK: NativeMlKem.<name>` per root 
   constructor that computes;
 - loop, `while` and if-expression mutations;
 - a secret-dependent selection mask in `Select`;
+- a `Select` mask through a bv16 shift and a division of the secret comparison accumulator (`CMC016`);
+- a changed release-function body (`KeyGenRelease` releasing `G(d||3)[32..]`, `CMC017`);
 - unrecorded reads and writes, and trace resets;
 - inventory mutations;
 - public-only `ensures` violations: a secret formal, an output length, an undeclared release, a release

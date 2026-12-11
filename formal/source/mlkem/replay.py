@@ -72,7 +72,9 @@ CONTROLS = [
          '      reveal DecapsTrace(); reveal S.Decaps; reveal DecapsMatch();\n      trace := trace + ST.Branch(13,false);\n'),
         ('    trace := trace + ST.Call(11,7,4) + selectTrace;\n',
          '    trace := trace + ST.Call(11,7,4) + selectTrace;\n'
-         '    ghost var matched := ciphertext[..] == expected[..];\n'
+         '    var matchedBranch := false;\n'
+         '    if ciphertext[..] == expected[..] { matchedBranch := true; }\n'
+         '    ghost var matched := matchedBranch;\n'
          '    reveal DecapsMatch();\n'
          '    assert matched == DecapsMatch(dkModel,cipherModel);\n'),
         ('    trace := trace + ST.Call(12,39,9) + wipeTrace;\n',
@@ -209,7 +211,7 @@ METHOD_ROOTS = {'NativeMlKem.' + n for n in (
     'DecryptMask', 'Decrypt', 'Encaps', 'WipeBytePreservingKey', 'WipeDecapsBuffers', 'Decaps',
     'DecapsAndDestroy', 'DecapsFromSeed', 'SerializeSecret', 'PublicKey.ctor', 'PublicKey.Destroy',
     'SecretKey.ctor', 'SecretKey.Destroy')}
-MIN_CONTROLS = 48
+MIN_CONTROLS = 51
 
 
 def coverage(dafny, dotnet_args, out, root):

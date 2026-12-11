@@ -660,21 +660,29 @@ keys.
 between them with a mask derived from all 1088 ciphertext comparisons, without branching on the secret
 match bit. The [two-run harness](https://github.com/mahmoudimus/MicroProxy/tree/main/formal/source/mlkem)
 proves `Decaps` traces equal for independent decapsulation keys and ciphertexts of equal length. This
-includes one run that accepts and one that rejects. Two secrecy controls add a branch on the match bit, one
-to `Select` and one to `Decaps`. Each mutated method still verifies, and each control makes the harness
-fail at its two-run assertion.
+includes one run that accepts and one that rejects. Two secrecy controls add an executable branch on the match bit, one to
+`Select` and one to `Decaps`. Each mutated method still verifies, and each control makes the harness
+fail at its two-run assertion. This is equality of source traces only; it is not a constant-time claim
+about the JVM.
 
-Only public inputs are released:
+The released values are:
 
-- the rejection-sampling schedule of the public matrix seed rho: per matrix entry, the number of kept
-  coefficients and `Feed`'s released acceptance pattern (in `KeyGen` through rho = G(d‖3)[..32], and in
-  `Parse`/`Encaps` from the encapsulation key);
+- the rejection-sampling schedule of the matrix seed rho: per matrix entry, the number of kept
+  coefficients and `Feed`'s released acceptance pattern. In `Parse`/`Encaps` rho comes from the
+  encapsulation key, which is public. In `KeyGen` (and `DecapsFromSeed`, which runs it) rho =
+  G(d‖3)[..32]; a successful `KeyGen` publishes it in the encapsulation key. On the rejection-limit path
+  (some entry f keeps fewer than 256 coefficients) `KeyGen` publishes no key, yet its trace releases the
+  kept counts and `Feed` patterns of entries 0..f of that unpublished rho. This is declared, not
+  excluded (NativeSampling estimates the event at `2^-258` under a uniform-SHAKE assumption);
 - the first non-canonical coefficient of each encapsulation-key part, where public-key parsing stops.
 
 Noise sampling from the secret sigma (through `Cbd2`'s constant trace), the message, the decapsulation key
 and the ciphertext contents release nothing beyond lengths.
 
-The coverage checker covers all 47 roots and rejects all 48 of its single-mutation controls.
+The coverage checker covers all 47 roots and rejects all 51 of its single-mutation controls. It admits
+only bv64 shifts by a literal distance and division or modulus of public scalars (the narrower runtime
+shift helpers and Euclidean division branch on payload signs), and it pins the exact bodies of the
+release functions.
 `dafny-mlkem-source-traces` runs the following on the current checkout and reports
 `qualification: false`:
 

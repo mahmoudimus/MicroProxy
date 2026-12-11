@@ -11,9 +11,11 @@ include "../../crypto/NativeMlKem.dfy"
 //   WipePolys                  the coefficient-array lengths Lengths(a) (public shape)
 //   SamplePrefix               SampleKept(bytes) and SamplePattern(bytes): how many coefficients the
 //                              840 XOF bytes give, and NativeSampling.Feed's acceptance pattern on them
-//   Sample                     SampleRelease(rho,i,j), SamplePatternRelease(rho,i,j): the same, from public rho
+//   Sample                     SampleRelease(rho,i,j), SamplePatternRelease(rho,i,j): the same, from rho
 //   ExpandMatrix               MatrixRelease(rho), MatrixPatterns(rho): the nine entries' values
-//   KeyGen, DecapsFromSeed     KeyGenRelease(seed), KeyGenPatterns(seed): those of the public rho = G(d||k)[..32]
+//   KeyGen, DecapsFromSeed     KeyGenRelease(seed), KeyGenPatterns(seed): those of rho = G(d||3)[..32], published
+//                              in ek on success; on the RejectionLimit path no ek is published, so the kept
+//                              counts and Feed patterns of entries 0..f of an UNPUBLISHED rho are released
 //   DecodeKeyPart              KeyPartRelease(ek,i): first invalid coefficient of public-key part i
 //   ParseWords                 KeyRelease(ek): the three released first-invalid indices
 //   Parse, Encaps              KeyRelease(ek), ParseMatrixRelease(ek) and ParseMatrixPatterns(ek) of the public key ek
@@ -164,7 +166,7 @@ module NativeMlKemTraceHarness {
     assert t1 == t2;
   }
 
-  // Released: the rejection-sampling schedule of matrix entry (i,j) from public rho.
+  // Released: the rejection-sampling schedule of matrix entry (i,j) from rho.
   method CheckSample(rho1: array<bv8>, rho2: array<bv8>, i: T.I, j: T.I)
     requires rho1.Length == 32 && rho2.Length == 32 && 0 <= i < 3 && 0 <= j < 3
     requires N.SampleRelease(rho1[..],i as int,j as int) == N.SampleRelease(rho2[..],i as int,j as int)
@@ -318,7 +320,7 @@ module NativeMlKemTraceHarness {
     assert t1 == t2;
   }
 
-  // Released: the length and the matrix schedules of the public rho.
+  // Released: the length and the matrix schedules of rho = G(d||3)[..32] (unpublished on RejectionLimit).
   method CheckKeyGen(seed1: array<bv8>, seed2: array<bv8>)
     requires seed1.Length == seed2.Length
     requires N.KeyGenRelease(seed1[..]) == N.KeyGenRelease(seed2[..]) && N.KeyGenPatterns(seed1[..]) == N.KeyGenPatterns(seed2[..])
@@ -492,12 +494,14 @@ module NativeMlKemTraceHarness {
     requires dk2.Valid() && c2.Length == 1088 && c2 !in dk2.Repr() && dk1.Repr() !! dk2.Repr()
     modifies dk1.Repr(), dk2.Repr()
   {
+    // As in CheckDecaps: only the trace equations are needed.
+    hide S.Decaps, S.Decrypt, S.Encrypt, N.ModelBytes;
     var k1, t1 := N.DecapsAndDestroy(dk1,c1);
     var k2, t2 := N.DecapsAndDestroy(dk2,c2);
     assert t1 == t2;
   }
 
-  // Released: the seed length and the matrix schedules of the public rho.
+  // Released: the seed length and the matrix schedules of rho = G(d||3)[..32] (unpublished on RejectionLimit).
   method CheckDecapsFromSeed(seed1: array<bv8>, c1: array<bv8>, seed2: array<bv8>, c2: array<bv8>)
     requires seed1.Length == seed2.Length && c1.Length == c2.Length
     requires N.KeyGenRelease(seed1[..]) == N.KeyGenRelease(seed2[..]) && N.KeyGenPatterns(seed1[..]) == N.KeyGenPatterns(seed2[..])

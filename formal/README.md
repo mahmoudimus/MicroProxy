@@ -62,8 +62,10 @@ harness, a resolved-AST coverage checker and controls
 declassification of the canonical-check index ([`source/codec`](source/codec/)); so are
 NativeSampling's, with the rejection sampler's acceptance pattern released and a constant trace for
 the noise sampler, and NativeJdkHash's provider calls carry a trace axiom of public lengths
-([`source/sampling`](source/sampling/)); and so are NativeMlKem's, with constant-time implicit
-rejection and released public-key and matrix-seed schedules only ([`source/mlkem`](source/mlkem/)).
+([`source/sampling`](source/sampling/)); and so are NativeMlKem's, with implicit rejection whose source trace is
+independent of the match bit, and released public-key and matrix-seed schedules; when key generation
+fails its rejection limit, the matrix-seed schedule of an unpublished seed is released
+([`source/mlkem`](source/mlkem/)).
 
 The [obligation ledger](obligations.md) records the selected implementation route,
 mandatory evidence, assumptions and remaining work for issue #117. Its Python
