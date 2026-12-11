@@ -6,6 +6,9 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.IOException;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.URI;
 import java.time.Duration;
 import java.util.List;
@@ -14,7 +17,9 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.microproxy.AgentOptions;
 import org.microproxy.HttpProxyServer;
@@ -22,8 +27,10 @@ import org.microproxy.HttpProxyServerBootstrap;
 import org.microproxy.MicroProxy;
 import org.microproxy.RelayOptions;
 import org.microproxy.ReverseProxyMode;
+import org.microproxy.ProxyProtocolMode;
 import org.microproxy.ServerState;
 import org.microproxy.SslContextSource;
+import org.microproxy.TestSupport;
 import org.microproxy.TunnelTokens;
 import org.microproxy.tls.SelfSignedSslContextSource;
 
@@ -38,6 +45,35 @@ class TunnelBootstrapTest {
 
     private final List<HttpProxyServer> started = new CopyOnWriteArrayList<>();
 
+    /**
+     * The relay the agents started here dial: a loopback socket that accepts and never answers, so
+     * no test dials out of the machine, and the TLS handshake waits until the agent is stopped.
+     */
+    private static ServerSocket sink;
+    private static final AtomicInteger SINK_DIALS = new AtomicInteger();
+    private static final List<Socket> SINK_SOCKETS = new CopyOnWriteArrayList<>();
+
+    @BeforeAll
+    static void openSink() throws IOException {
+        sink = new ServerSocket(0, 50, TestSupport.LOOPBACK);
+        Thread.ofVirtual().start(() -> {
+            while (!sink.isClosed()) {
+                try {
+                    SINK_SOCKETS.add(sink.accept());
+                    SINK_DIALS.incrementAndGet();
+                } catch (IOException e) {
+                    return;
+                }
+            }
+        });
+    }
+
+    @AfterAll
+    static void closeSink() throws IOException {
+        sink.close();
+        for (Socket s : SINK_SOCKETS) s.close();
+    }
+
     @AfterEach
     void tearDown() {
         Http2Support.presentForTesting = null;
@@ -49,7 +85,8 @@ class TunnelBootstrapTest {
     }
 
     private static AgentOptions.Builder agent() {
-        return AgentOptions.builder().relay(URI.create("https://relay.example.com")).backend("notebooks");
+        return AgentOptions.builder().relay(URI.create("https://localhost:" + sink.getLocalPort()))
+                .backend("notebooks");
     }
 
     /** A plain proxy on any port, with a TLS listener so that a relay's agents have TLS. */
@@ -61,11 +98,16 @@ class TunnelBootstrapTest {
         return assertThrows(IllegalStateException.class, b::start).getMessage();
     }
 
-    /** Starts {@code b}, an agent's bootstrap, which goes LIVE (it is stopped after the test). */
+    /**
+     * Starts {@code b}, an agent's bootstrap, which goes LIVE and dials the {@link #sink} (it is
+     * stopped after the test).
+     */
     private void startsAsAgent(HttpProxyServerBootstrap b) {
+        int before = SINK_DIALS.get();
         HttpProxyServer agent = b.start();
         started.add(agent);
         assertEquals(ServerState.LIVE, agent.state());
+        TestSupport.eventually("the agent to dial its relay", () -> SINK_DIALS.get() > before);
     }
 
     // ---- what a relay and an agent are checked for --------------------------------------------
@@ -159,6 +201,27 @@ class TunnelBootstrapTest {
         startsAsAgent(MicroProxy.bootstrap().withPort(0)
                 .withReverseProxy("http://localhost:8080")
                 .withAgent(agent().target(ReverseProxyMode.parse("http://localhost:8080")).build()));
+    }
+
+    @Test
+    void anAgentsBackendNameMustFitTheUpgradeHeader() {
+        // A backend name may have '_' (TunnelPrincipal), but MicroProxy-Backend takes none.
+        AgentOptions options = agent().backend("note_books").target(ReverseProxyMode.parse("http://localhost:8080"))
+                .build();
+        String e = refused(MicroProxy.bootstrap().withPort(0).withAgent(options));
+        assertTrue(e.contains("MicroProxy-Backend") && e.contains("'_' is not allowed") && e.contains("note_books"), e);
+    }
+
+    @Test
+    void anAgentTakesNoProxyProtocol() {
+        for (ProxyProtocolMode mode : List.of(ProxyProtocolMode.REQUIRED, ProxyProtocolMode.OPTIONAL)) {
+            String e = refused(MicroProxy.bootstrap().withPort(0).withAcceptProxyProtocol(mode)
+                    .withAgent(agent().target(ReverseProxyMode.parse("http://localhost:8080")).build()));
+            assertTrue(e.contains("PROXY protocol"), mode + ": " + e);
+        }
+        String e = refused(MicroProxy.bootstrap().withPort(0).withAcceptProxyProtocol(true)
+                .withAgent(agent().target(ReverseProxyMode.parse("http://localhost:8080")).build()));
+        assertTrue(e.contains("PROXY protocol"), e);
     }
 
     @Test

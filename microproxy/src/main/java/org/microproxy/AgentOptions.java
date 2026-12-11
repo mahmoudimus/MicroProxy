@@ -30,7 +30,8 @@ import javax.net.ssl.SSLContext;
  * }</pre>
  *
  * <p>Starting fails without a target (here or {@link HttpProxyServerBootstrap#withReverseProxy}),
- * when the two differ, without the {@code http2-codec} module, and with SOCKS or transparent mode.
+ * when the two differ, without the {@code http2-codec} module, with SOCKS or transparent mode,
+ * with PROXY protocol on the listener, and with a backend name that has {@code _}.
  *
  * <p>Instances are immutable and thread-safe.
  */
@@ -205,7 +206,9 @@ public final class AgentOptions {
          * The backend the agent serves (required), which the relay's authenticator checks its
          * credentials against.
          *
-         * @param backend a backend name (see {@link TunnelPrincipal})
+         * @param backend a backend name (see {@link TunnelPrincipal}); an agent's goes in the
+         *     upgrade's {@code MicroProxy-Backend} header, which takes no {@code _}, so a name with
+         *     one is accepted here and refused when the agent starts
          * @return this builder
          * @throws IllegalArgumentException if the name is not a valid backend name
          */

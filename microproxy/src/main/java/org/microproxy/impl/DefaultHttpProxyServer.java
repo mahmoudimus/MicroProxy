@@ -467,6 +467,15 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                 throw new IllegalStateException("an agent (withAgent) serves its tunnels inside the TLS it dials, so its"
                         + " listener has no TLS of its own (withSslContextSource)");
             }
+            if (!TunnelHandshake.isBackendName(agent.backend())) {
+                throw new IllegalStateException("an agent's backend name goes in " + TunnelHandshake.BACKEND_HEADER
+                        + ", which takes 1 to 63 of a-z, 0-9 and '-', starting with a letter or digit ('_' is not"
+                        + " allowed there): \"" + agent.backend() + "\"");
+            }
+            if (b.proxyProtocolMode != ProxyProtocolMode.OFF) {
+                throw new IllegalStateException("an agent (withAgent) reads HTTP/2 from its relay on each tunnel, which"
+                        + " carries no PROXY protocol header (withAcceptProxyProtocol)");
+            }
         }
     }
 
