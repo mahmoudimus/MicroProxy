@@ -39,12 +39,23 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `formal/crypto/NativeCodec.dfy` | `b25e91ee…` | `0a013302…` | NativeCodec ghost source traces |
 | `formal/crypto/native_codec_domain.dfy` | `64ed991f…` | `17dc6c88…` | binds NativeCodec's ghost trace results |
 | `quic/.../quic/QuicStream.java` | `69a570d3…` | `b4415263…` | stream send priorities (#116 F4) |
-| `quic/.../connection/Connection.java` | `4e25d6b8…` | `fb4efc75…` | stream send priorities (#116 F4) |
+| `quic/.../connection/Connection.java` | `4e25d6b8…` | `69807645…` | stream send priorities (#116 F4); RESET_STREAM_AT (#116 F5) |
 | `quic/.../connection/PendingStreamsQueue.java` | `007e7307…` | `60fdc03b…` | stream send priorities (#116 F4) |
-| `quic/.../connection/StreamsState.java` | `590546f6…` | `71d0c9a4…` | stream send priorities (#116 F4) |
+| `quic/.../connection/StreamsState.java` | `590546f6…` | `ae971361…` | stream send priorities (#116 F4); RESET_STREAM_AT (#116 F5) |
 | `quic/src/test/.../StreamPriorityLoopbackTest.java` | absent | `7b58c2b2…` | stream send priorities (#116 F4) |
 | `quic/src/test/.../StreamPriorityTest.java` | absent | `230d0c25…` | stream send priorities (#116 F4) |
 | `quic/src/test/.../StreamsStateTest.java` | `3a4fc7ba…` | `47cf7edd…` | stream send priorities (#116 F4) |
+| `quic/.../connection/Recv.java` | `93aaebca…` | `12a07579…` | RESET_STREAM_AT (#116 F5) |
+| `quic/.../connection/TransportConfig.java` | `55d2aaa2…` | `c66a1ca0…` | RESET_STREAM_AT (#116 F5) |
+| `quic/.../frame/Frame.java` | `3c05d2e3…` | `e492c1c2…` | RESET_STREAM_AT (#116 F5) |
+| `quic/.../frame/FrameDecoder.java` | `eeae54c8…` | `3e3bc9c8…` | RESET_STREAM_AT (#116 F5) |
+| `quic/.../frame/FrameType.java` | `c16eea93…` | `23d8f895…` | RESET_STREAM_AT (#116 F5) |
+| `quic/.../params/TransportParameters.java` | `619a1cdc…` | `cedda91d…` | RESET_STREAM_AT (#116 F5) |
+| `quic/src/test/.../ResetStreamAtNegotiationTest.java` | absent | `94d6a0d3…` | RESET_STREAM_AT (#116 F5) |
+| `quic/src/test/.../FrameTest.java` | `3cec267d…` | `91715c64…` | RESET_STREAM_AT (#116 F5) |
+| `quic/src/test/.../ResetStreamAtFrameTest.java` | absent | `f6d87ce8…` | RESET_STREAM_AT (#116 F5) |
+| `quic/src/test/.../ResetStreamAtParameterTest.java` | absent | `81ed47d0…` | RESET_STREAM_AT (#116 F5) |
+| `quic/src/test/.../TestTickets.java` | absent | `90bd8b17…` | RESET_STREAM_AT (#116 F5) |
 
 The NativeShake traces are ghost-only: `dafny-shake-source-traces` requires a fresh translation to
 equal the committed `verifiedcrypto` Java byte for byte, so no delivered class changes.
