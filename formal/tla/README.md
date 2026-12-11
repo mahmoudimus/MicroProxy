@@ -176,7 +176,7 @@ whatever version each side's keys use. That gives the attacker more power than i
 v1/v2, whose HKDF labels differ (RFC 9369 section 3.3.2), so the checks below are shown to be
 sufficient without that barrier, as for any pair of compatible versions RFC 9368 allows.
 
-| Rule | Model | Java on `main` |
+| Rule | Model | Java at `92c49ef2` |
 | --- | --- | --- |
 | Ignore a VN after another server packet, one listing the Original Version, or any VN in an attempt a VN started (RFC 9000 section 6.2, RFC 9368 section 4) | `ClientVersionNegotiation` guards | Partly. `Connection.handleVersionNegotiation` ignores a VN that lists the current version or arrives after an authenticated packet. **Gap:** it checks only `totalAuthedPackets`, which `handleRetry` does not increment, so a VN that arrives after a valid Retry and does not list the client's version ends the connection with `VERSION_MISMATCH` instead of being discarded (run in a scratch test, not committed: one Retry received, `receivedPackets() == 0`, then `VERSION_MISMATCH`); F1 |
 | Pick the most preferred common version and make a new attempt; abort when there is none (RFC 9368 section 2.1) | `ClientVersionNegotiation` | Not implemented: a VN ends the connection (`VERSION_MISMATCH`); F1 |
@@ -189,6 +189,16 @@ sufficient without that barrier, as for any pair of compatible versions RFC 9368
 The Java column records the code read at commit 92c49ef2 (`quic/` is unchanged at 55f6d0f1).
 The model makes no claim about the Java until F1/F2 implement these rules and their tests map
 to these actions.
+
+F1 has since implemented two of these client rules, and they have not been mapped to the model's
+actions yet. `Endpoint.restartAfterVersionNegotiation` makes the one new attempt with the client's
+most preferred version that the packet lists, and makes none when no listed version is enabled.
+It runs only when `ClientConfig.Builder.versionNegotiationRestart` is on, which is off by default;
+otherwise a VN still ends the connection with `VERSION_MISMATCH`. A restarted attempt ignores
+further VNs. `Connection.checkVersionInformation` closes a restarted attempt with
+`VERSION_NEGOTIATION_ERROR` when the server's Available Versions plus the Negotiated Version
+would have given another version (`downgraded`). By code reading, the Retry gap in the first row
+is unchanged: `handleVersionNegotiation` still checks only `totalAuthedPackets`.
 
 Properties of the safe configuration:
 
@@ -411,7 +421,7 @@ The receiver's own FRAME_ENCODING_ERROR and FINAL_SIZE_ERROR checks have no muta
 honest sender never triggers them, so no property here depends on them. The decoder and
 malformed-frame tests of F5/F6 cover them.
 
-| Rule | Model | Java on `main` |
+| Rule | Model | Java at `72e7899d` |
 | --- | --- | --- |
 | After a reset, retain and retransmit unacknowledged bytes below the Reliable Size (section 5) | `Retain`, `Transmit` | Not implemented. `QuicStream.reset` reaches `StreamsState.reset` and `Send.reset`, whose `SendBuffer.discard` releases every byte: right for `RESET_STREAM` (Reliable Size 0), and the `EarlyRelease` sender for any larger size; F6 |
 | Final Size at least the bytes sent and the Reliable Size | `FinalSizes` | `StreamsState.writeControlFrames` sends `RESET_STREAM` with `Send.offset()`, every byte written, which stays within the stream's flow-control credit (`Send.write`) |
@@ -425,6 +435,11 @@ malformed-frame tests of F5/F6 cover them.
 The Java column records the code read at 72e7899d (its `quic/` is the same as at 92c49ef2;
 `origin/main` at 9ba1f485 changes only TLS classes under `quic/` since then). The model makes
 no claim about the Java until F6 implements these rules and its tests map to these actions.
+
+F5 and F6 have since implemented the rows marked F5 and F6. `FrameDecoder` rejects a Reliable
+Size above the Final Size with FRAME_ENCODING_ERROR. The F6 sender and receiver
+(`StreamsState.resetAt` and `receivedResetAt`, `Recv`, `Chunks.next`) are mapped action by action
+to `PartialResetDelivery.tla` in its section below; this model's actions are not remapped.
 
 Recorded run on 2026-12-11 with OpenJDK 21.0.13 and the pinned jar (TLC2 2.19), copied from
 `report.json`:
