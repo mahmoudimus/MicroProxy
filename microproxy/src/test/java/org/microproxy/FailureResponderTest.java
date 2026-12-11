@@ -36,6 +36,7 @@ import org.microproxy.http.DefaultHttpRequest;
 import org.microproxy.http.HttpMethod;
 import org.microproxy.http.HttpResponseStatus;
 import org.microproxy.http.HttpVersion;
+import org.microproxy.impl.FailureProbe;
 import org.microproxy.tls.SelfSignedSslContextSource;
 
 /** Custom answers for the proxy's own failures: the responder, the filter hook and their defaults. */
@@ -325,9 +326,24 @@ class FailureResponderTest {
         assertEquals(502, new ProxyFailure.BadServerResponse("h:1", new IOException()).status().code());
         assertEquals(502, new ProxyFailure.NoRoute(null).status().code());
         assertEquals(503, new ProxyFailure.NoConnectionAvailable("h:1").status().code());
+        assertEquals(503, new ProxyFailure.NoTunnelAgent("notebooks").status().code());
         assertEquals(400, new ProxyFailure.BadRequest("why").status().code());
         assertEquals(413, new ProxyFailure.RequestTooLarge(1).status().code());
         assertFalse(failures.iterator().hasNext());
+    }
+
+    @Test
+    void aBackendWithoutATunnelAgentIs503WithNoHealthyUpstream() {
+        ProxyFailure.NoTunnelAgent failure = new ProxyFailure.NoTunnelAgent("notebooks");
+        assertEquals(HttpResponseStatus.SERVICE_UNAVAILABLE, failure.status());
+        assertEquals("notebooks", failure.backend());
+        FailureProbe.Recorded recorded = FailureProbe.record(failure);
+        assertEquals(java.util.Set.of(ResponseFlag.NO_HEALTHY_UPSTREAM), recorded.flags());
+        assertEquals("UH", ResponseFlag.render(recorded.flags(), false));
+        assertEquals("proxy_failure:no_tunnel_agent", recorded.details());
+        // As the exhausted pool's, a SOCKS client's reply, should a relay ever serve one.
+        assertEquals(FailureProbe.socksReply(new ProxyFailure.NoConnectionAvailable("h:1")),
+                FailureProbe.socksReply(failure));
     }
 
     @Test

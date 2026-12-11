@@ -33,6 +33,7 @@ import org.microproxy.FailureResponder;
 import org.microproxy.FlowTracer;
 import org.microproxy.HostResolver;
 import org.microproxy.Http2Options;
+import org.microproxy.AgentOptions;
 import org.microproxy.Http3Options;
 import org.microproxy.HttpFiltersChain;
 import org.microproxy.HttpFiltersSource;
@@ -43,6 +44,7 @@ import org.microproxy.MitmManager;
 import org.microproxy.PoolMetrics;
 import org.microproxy.ProxyAuthenticator;
 import org.microproxy.ProxyProtocolMode;
+import org.microproxy.RelayOptions;
 import org.microproxy.RetryBackoff;
 import org.microproxy.ReverseProxyMode;
 import org.microproxy.ServerState;
@@ -221,7 +223,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     private final Set<ClientConnection> connections = ConcurrentHashMap.newKeySet();
     private ServerSocket serverSocket;
     private ExecutorService executor;
-    private Thread acceptor;
+    private volatile Thread acceptor;
     /** Whether the warning for an explicit EAGER server handshake with a browser profile was logged. */
     final AtomicBoolean warnedEagerBrowserProfile = new AtomicBoolean();
     private final AtomicBoolean stopping = new AtomicBoolean();
@@ -251,6 +253,10 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     private volatile AdminServer admin;
     /** The read-only stats listener, while it runs; null without one. */
     private volatile AdminServer statsListener;
+    /** The relay's or agent's reverse tunnels; null when the proxy is neither. */
+    final TunnelService tunnel;
+    /** Held for each call to {@link #tunnel}, which is never called concurrently. */
+    private final Object tunnelLock = new Object();
     /** When the proxy started ({@link System#nanoTime}), for its uptime. */
     final long startNanos = System.nanoTime();
 
@@ -304,6 +310,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                     + " to its TLS listener (withSslContextSource, --listener-keystore), and not in transparent mode,"
                     + " whose clients' QUIC goes to --transparent-quic-port");
         }
+        checkTunnels(b);
         this.config = b;
         this.name = b.name;
         // The admin listener shows the stats: it turns them on.
@@ -401,6 +408,104 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             LOG.log(Level.WARNING, "HTTP/2 is enabled but nothing is intercepted (no withManInTheMiddle / --mitm):"
                     + " clients are only offered HTTP/2 inside intercepted TLS sessions");
         }
+        this.tunnel = tunnelService(b);
+    }
+
+    /**
+     * What a relay or an agent needs (withRelay, withAgent), checked before anything starts: one
+     * role, the http2-codec module that carries the tunnels, and no listener mode that conflicts.
+     */
+    private static void checkTunnels(DefaultHttpProxyServerBootstrap b) {
+        if (b.relay == null && b.agent == null) return;
+        if (b.relay != null && b.agent != null) {
+            throw new IllegalStateException("a proxy is a relay (withRelay) or an agent (withAgent), not both");
+        }
+        String role = b.relay != null ? "a relay (withRelay)" : "an agent (withAgent)";
+        if (!Http2Support.available()) {
+            throw new IllegalStateException(role + " carries its tunnels over HTTP/2, but the http2-codec module"
+                    + " (io.github.mahmoudimus:http2-codec) is not on the class path; add its jar to the class path or"
+                    + " use the microproxy-starlark -all jar, which bundles it");
+        }
+        if (b.socksServer || b.socksDetection || b.transparent) {
+            throw new IllegalStateException(role + " serves neither SOCKS clients (withSocksServer, withSocksDetection)"
+                    + " nor transparent ones (withTransparent)");
+        }
+        if (b.relay != null) {
+            RelayOptions relay = b.relay;
+            if (b.reverseProxy != null) {
+                throw new IllegalStateException("a relay (withRelay) sends requests down its agents' tunnels, not to a"
+                        + " reverse proxy upstream (withReverseProxy " + b.reverseProxy + ")");
+            }
+            if (relay.tunnelPort() < 0 && relay.tls() != null) {
+                throw new IllegalStateException("RelayOptions.tls is the TLS of a separate tunnel port"
+                        + " (RelayOptions.Builder.tunnelPort); agents on the listener use its TLS (withSslContextSource)");
+            }
+            if (relay.tunnelPort() < 0 && b.http2CleartextOnly) {
+                throw new IllegalStateException("agents upgrade with HTTP/1.1, which an h2c-only listener"
+                        + " (withHttp2CleartextOnly) does not serve; give them a tunnel port (RelayOptions.Builder.tunnelPort)");
+            }
+            SslContextSource agentTls = relay.tls() != null ? relay.tls() : b.sslContextSource;
+            if (agentTls == null && !relay.allowPlaintextForTests()) {
+                throw new IllegalStateException("a relay takes agents' credentials only inside TLS: give the listener TLS"
+                        + " (withSslContextSource) or the tunnel port its own (RelayOptions.Builder.tls)");
+            }
+            checkKeepaliveBelowIdleTimeout(relay, b.idleConnectionTimeout, IllegalStateException::new);
+        } else {
+            AgentOptions agent = b.agent;
+            ReverseProxyMode target = agent.target() != null ? agent.target() : b.reverseProxy;
+            if (target == null) {
+                throw new IllegalStateException("an agent (withAgent) needs a target to send its requests to"
+                        + " (AgentOptions.Builder.target, or withReverseProxy)");
+            }
+            if (agent.target() != null && b.reverseProxy != null && !agent.target().equals(b.reverseProxy)) {
+                throw new IllegalStateException("the agent's target " + agent.target()
+                        + " differs from the reverse proxy upstream " + b.reverseProxy + "; set one of them");
+            }
+            if (target.rawTcp()) {
+                throw new IllegalStateException("an agent's target is an http:// or https:// backend, not " + target);
+            }
+        }
+    }
+
+    /** The relay's or agent's tunnels, or null when the proxy is neither (or its side is not built yet). */
+    private TunnelService tunnelService(DefaultHttpProxyServerBootstrap b) {
+        if (b.tunnelServiceForTests != null) return b.tunnelServiceForTests.apply(this);
+        return null;
+    }
+
+    /** Stops the tunnels, if any, logging rather than throwing: stopping goes on regardless. */
+    private void stopTunnel(Duration drain) {
+        TunnelService t = tunnel;
+        if (t == null) return;
+        synchronized (tunnelLock) {
+            try {
+                t.stop(drain);
+            } catch (RuntimeException e) {
+                LOG.log(Level.WARNING, "stopping the reverse tunnels failed", e);
+            }
+        }
+    }
+
+    /** Stops the tunnels, if any, accepting new ones, logging rather than throwing. */
+    private void stopAcceptingTunnels() {
+        TunnelService t = tunnel;
+        if (t == null) return;
+        synchronized (tunnelLock) {
+            try {
+                t.stopAccepting();
+            } catch (RuntimeException e) {
+                LOG.log(Level.WARNING, "stopping the reverse tunnels' accepting failed", e);
+            }
+        }
+    }
+
+    /** Starts the tunnels, if any. */
+    private void startTunnel() {
+        TunnelService t = tunnel;
+        if (t == null) return;
+        synchronized (tunnelLock) {
+            t.start();
+        }
     }
 
     /**
@@ -469,6 +574,12 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     }
 
     HttpProxyServer start() {
+        if (tunnel == null && (config.relay != null || config.agent != null)) {
+            if (pool != null) pool.closeAll();
+            state.set(ServerState.STOPPED);
+            throw new UnsupportedOperationException((config.relay != null ? "the relay (withRelay)" : "the agent (withAgent)")
+                    + " is not available yet: reverse tunnels are not implemented in this version");
+        }
         state.set(ServerState.INITIALIZING);
         if (config.adminAddress != null) {
             // First, as Envoy does: it answers (INITIALIZING) while the proxy's listeners are bound.
@@ -491,13 +602,23 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             }
             LOG.log(Level.INFO, "{0} stats listening on {1}", name, statsListener.address());
         }
+        HttpProxyServer started;
         try {
-            return bind();
+            started = bind();
         } catch (RuntimeException e) {
             stopAdmin();
             state.set(ServerState.STOPPED);
             throw e;
         }
+        try {
+            // Before the proxy is ready and accepts: a relay is not ready without its tunnel port.
+            startTunnel();
+        } catch (RuntimeException | Error e) {
+            abort();
+            throw e;
+        }
+        goLive();
+        return started;
     }
 
     /**
@@ -567,17 +688,21 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             }
             LOG.log(Level.INFO, "{0} transparent QUIC on UDP {1}", name, transparentQuicListener.localAddress());
         }
-        // A platform, non-daemon acceptor keeps the JVM alive while the proxy runs, like Netty's
-        // event loops did; all per-connection work happens on (daemon) virtual threads.
-        acceptor = Thread.ofPlatform().name(name + "-acceptor").daemon(false).start(this::acceptLoop);
-        state.compareAndSet(ServerState.INITIALIZING, ServerState.LIVE);
-        LOG.log(Level.INFO, "{0} listening on {1}", name, boundAddress);
         if (tracer != FlowTracer.NOOP) {
             // Closed last of the resources, once the exchanges have ended and been traced.
             closeOnStop.addLast(tracer);
             tracer.proxyStarted(this);
         }
         return this;
+    }
+
+    /** Accepts on the TCP listener and turns the state LIVE, once everything else has started. */
+    private void goLive() {
+        // A platform, non-daemon acceptor keeps the JVM alive while the proxy runs, like Netty's
+        // event loops did; all per-connection work happens on (daemon) virtual threads.
+        acceptor = Thread.ofPlatform().name(name + "-acceptor").daemon(false).start(this::acceptLoop);
+        state.compareAndSet(ServerState.INITIALIZING, ServerState.LIVE);
+        LOG.log(Level.INFO, "{0} listening on {1}", name, boundAddress);
     }
 
     private void acceptLoop() {
@@ -750,6 +875,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         if (stopping.get()) return;
         // Closed first: once the state says DRAINING, nothing is accepted any more.
         closeListeners();
+        // Nor are new tunnels; the open ones are left alone, as the connections are.
+        stopAcceptingTunnels();
         toDraining();
     }
 
@@ -804,6 +931,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             drainImmediate = drainStrategy == DrainStrategy.IMMEDIATE || nanos == 0;
             drainStarted = true;
             toDraining();
+            // Agents are refused (relay), or told to go elsewhere (agent), from now on.
+            stopTunnel(Duration.ofNanos(nanos));
             LOG.log(Level.INFO, "{0} draining for {1} ({2})", name, drainTime,
                     drainImmediate ? "immediate" : "gradual");
             // The connections open now; one accepted from here on is answered once, with
@@ -829,6 +958,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             if (stopBegun.await(Math.max(0, left), TimeUnit.NANOSECONDS)) return;
             closeListeners();
             for (ClientConnection c : connections) c.close();
+            stopTunnel(Duration.ZERO);
             LOG.log(Level.INFO, "{0} drained", name);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -878,7 +1008,22 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
 
     @Override
     public void setIdleConnectionTimeout(Duration idleConnectionTimeout) {
-        this.idleConnectionTimeout = idleConnectionTimeout == null ? Duration.ZERO : idleConnectionTimeout;
+        Duration idle = idleConnectionTimeout == null ? Duration.ZERO : idleConnectionTimeout;
+        // The check withRelay's options pass at startup (checkTunnels), kept while running.
+        checkKeepaliveBelowIdleTimeout(config.relay, idle, IllegalArgumentException::new);
+        this.idleConnectionTimeout = idle;
+    }
+
+    /**
+     * Fails when a relay's keepalive interval is not below a positive idle timeout: idle tunnels
+     * would close between pings.
+     */
+    private static <E extends RuntimeException> void checkKeepaliveBelowIdleTimeout(RelayOptions relay, Duration idle,
+            java.util.function.Function<String, E> failure) {
+        if (relay != null && idle.isPositive() && relay.keepaliveInterval().compareTo(idle) >= 0) {
+            throw failure.apply("the relay's keepalive interval (" + relay.keepaliveInterval()
+                    + ") must be below the idle timeout (" + idle + "), or idle tunnels close between pings");
+        }
     }
 
     int idleTimeoutMillis() {
@@ -907,6 +1052,10 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         // An admin listener on a fixed port is this server's alone; one on any free port is cloned.
         if (config.adminAddress != null && config.adminAddress.getPort() != 0) copy.withAdmin(null);
         if (config.statsAddress != null && config.statsAddress.getPort() != 0) copy.withStatsListener(null);
+        // So is a relay's tunnel port: the clone's agents connect on any free one.
+        if (config.relay != null && config.relay.tunnelPort() > 0) {
+            copy.withRelay(config.relay.toBuilder().tunnelPort(0).build());
+        }
         return copy;
     }
 
@@ -944,12 +1093,15 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                 c.close();
             }
         }
+        // The tunnels finish their streams in the same drain time, or close now.
+        stopTunnel(graceful ? drainTime : Duration.ZERO);
         executor.shutdown();
         try {
             if (graceful && !executor.awaitTermination(saturatedNanos(drainTime), TimeUnit.NANOSECONDS)) {
                 LOG.log(Level.WARNING, "connections still open after {0}; closing", drainTime);
             }
             connections.forEach(ClientConnection::close);
+            stopTunnel(Duration.ZERO);
             Http3Listener listener = http3Listener;
             if (listener != null) listener.close();
             TransparentQuicListener quicListener = transparentQuicListener;
@@ -962,7 +1114,9 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             if (pool != null) pool.closeAll();
             executor.shutdownNow();
             executor.awaitTermination(5, TimeUnit.SECONDS);
-            acceptor.join(5000);
+            // None when the proxy stopped before it went LIVE (its tunnels failed to start).
+            Thread a = acceptor;
+            if (a != null) a.join(5000);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }

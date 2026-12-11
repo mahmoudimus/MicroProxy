@@ -29,6 +29,7 @@ import org.microproxy.TestSupport;
 import org.microproxy.http.DefaultFullHttpResponse;
 import org.microproxy.http.HttpResponseStatus;
 import org.microproxy.http.HttpVersion;
+import org.microproxy.thirdparty.starlark.eval.StarlarkInt;
 
 /** The {@code on_failure} hook: answers to the proxy's own failures, and falling through. */
 class ScriptedFailureTest {
@@ -206,18 +207,29 @@ class ScriptedFailureTest {
     void failureFieldsForEachKind() {
         IOException cause = new IOException("first line\nsecond line");
         assertEquals(List.of("unresolved_host", "connect_failed", "tls_failed", "server_timeout", "bad_server_response",
-                        "no_route", "no_connection_available", "bad_request", "request_too_large"),
+                        "no_route", "no_connection_available", "no_tunnel_agent", "bad_request", "request_too_large"),
                 List.of(new ProxyFailure.UnresolvedHost("a:1", new UnknownHostException("a")),
                                 new ProxyFailure.ConnectFailed("a:1", cause), new ProxyFailure.TlsFailed("a:1", cause),
                                 new ProxyFailure.ServerTimeout("a:1", cause),
                                 new ProxyFailure.BadServerResponse("a:1", cause), new ProxyFailure.NoRoute(null),
-                                new ProxyFailure.NoConnectionAvailable("a:1"), new ProxyFailure.BadRequest("why"),
+                                new ProxyFailure.NoConnectionAvailable("a:1"), new ProxyFailure.NoTunnelAgent("nb"),
+                                new ProxyFailure.BadRequest("why"),
                                 new ProxyFailure.RequestTooLarge(5))
                         .stream().map(ScriptFailure::kind).toList());
         assertEquals("first line", ScriptFailure.message(new ProxyFailure.ConnectFailed("a:1", cause)));
         assertEquals("IOException", ScriptFailure.message(new ProxyFailure.ConnectFailed("a:1", new IOException())));
         assertEquals("the request names no host", ScriptFailure.message(new ProxyFailure.NoRoute(null)));
         assertEquals("why", ScriptFailure.message(new ProxyFailure.BadRequest("why")));
+    }
+
+    @Test
+    void noTunnelAgentNamesTheBackend() {
+        ProxyFailure failure = new ProxyFailure.NoTunnelAgent("notebooks");
+        ScriptFailure view = new ScriptFailure(failure);
+        assertEquals("no_tunnel_agent", view.getValue("kind"));
+        assertEquals(503, ((StarlarkInt) view.getValue("status")).toIntUnchecked());
+        assertEquals("notebooks", view.getValue("host"));
+        assertEquals("no tunnel agent connected for backend notebooks", view.getValue("message"));
         assertEquals("::1", ScriptFailure.host("[::1]:8080"));
         assertEquals("example.com", ScriptFailure.host("Example.COM:443"));
     }

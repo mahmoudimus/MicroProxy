@@ -355,6 +355,19 @@ public sealed interface ProxyFailure {
     }
 
     /**
+     * A {@linkplain HttpProxyServerBootstrap#withRelay relay} routed the request to a backend that
+     * has no agent connected ({@link RelayOptions}). Default {@code 503}, response flag {@code UH}.
+     *
+     * @param backend the backend the request was routed to
+     */
+    record NoTunnelAgent(String backend) implements ProxyFailure {
+        @Override
+        public HttpResponseStatus status() {
+            return HttpResponseStatus.SERVICE_UNAVAILABLE;
+        }
+    }
+
+    /**
      * The proxy refuses the request: an origin-form request without {@link
      * HttpProxyServerBootstrap#withAllowRequestToOriginServer}, an {@code https://} request without
      * {@link HttpProxyServerBootstrap#withTlsOrigination}, or a {@code CONNECT} target that is not

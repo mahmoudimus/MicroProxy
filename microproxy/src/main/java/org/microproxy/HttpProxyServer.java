@@ -13,6 +13,8 @@ public interface HttpProxyServer extends AutoCloseable {
      * Sets the maximum time a connection may remain idle.
      *
      * @param idleConnectionTimeout the maximum time a connection may remain idle
+     * @throws IllegalArgumentException for a relay ({@link HttpProxyServerBootstrap#withRelay}),
+     *     if the timeout is positive and not above its {@link RelayOptions#keepaliveInterval()}
      */
     void setIdleConnectionTimeout(Duration idleConnectionTimeout);
 
@@ -28,7 +30,9 @@ public interface HttpProxyServer extends AutoCloseable {
 
     /**
      * Returns a bootstrap preconfigured like this server, listening on the next port (or an
-     * ephemeral port if this one is ephemeral).
+     * ephemeral port if this one is ephemeral). An admin or stats listener on a fixed port is not
+     * cloned, and a relay's fixed {@linkplain RelayOptions#tunnelPort() tunnel port} becomes any
+     * free one: those ports are this server's.
      *
      * @return a bootstrap with this server's settings and the next listening port
      */
@@ -70,6 +74,8 @@ public interface HttpProxyServer extends AutoCloseable {
      * Stops accepting new connections now, as Envoy's non-graceful {@code /drain_listeners} does:
      * the TCP listener closes and the UDP ones (HTTP/3, transparent QUIC) refuse new QUIC
      * connections; open connections are left alone. The state turns {@link ServerState#DRAINING}.
+     * A relay ({@link HttpProxyServerBootstrap#withRelay}) accepts no new tunnels, and an agent
+     * ({@link HttpProxyServerBootstrap#withAgent}) opens none; their open tunnels are left alone.
      *
      * @throws UnsupportedOperationException if this server cannot
      */
