@@ -67,6 +67,8 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     String name = "MicroProxy";
     InetSocketAddress requestedAddress;
     int port = 8080;
+    /** Whether the listener's port or address was given ({@link #withPort}, {@link #withAddress}), not defaulted. */
+    boolean listenerGiven;
     boolean allowLocalOnly = true;
     SslContextSource sslContextSource;
     boolean authenticateSslClients;
@@ -207,6 +209,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         c.name = name;
         c.requestedAddress = requestedAddress;
         c.port = port;
+        c.listenerGiven = listenerGiven;
         c.allowLocalOnly = allowLocalOnly;
         c.sslContextSource = sslContextSource;
         c.authenticateSslClients = authenticateSslClients;
@@ -696,6 +699,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     public HttpProxyServerBootstrap withAddress(InetSocketAddress address) {
         this.requestedAddress = address;
         if (address != null) this.port = address.getPort();
+        if (address != null) this.listenerGiven = true;
         return this;
     }
 
@@ -703,6 +707,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     public HttpProxyServerBootstrap withPort(int port) {
         this.port = port;
         this.requestedAddress = null;
+        this.listenerGiven = true;
         return this;
     }
 
@@ -897,6 +902,32 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     public HttpProxyServerBootstrap withAgent(AgentOptions options) {
         this.agent = options;
         return this;
+    }
+
+    /**
+     * Sets up an agent's server ({@link #withAgent}) before it starts: a reverse proxy to the
+     * agent's target, whose listener serves HTTP/2 with prior knowledge alone (the tunnels' streams
+     * come in as h2c inside the TLS the agent dialed), offers HTTP/2 to TLS backends unless told
+     * not to (so gRPC crosses), and listens on {@code 127.0.0.1} on any free port unless a port or
+     * address was given: the backend is served through the relay, not on a public port. A
+     * configuration an agent cannot have (TLS on the listener, SOCKS, transparent mode, a {@code
+     * tcp://} target, PROXY protocol, no http2-codec module) is left as it is, for the server's
+     * checks to refuse.
+     */
+    void agentDefaults() {
+        if (agent == null) return;
+        if (agent.target() != null && reverseProxy == null) reverseProxy = agent.target();
+        if (sslContextSource != null || socksServer || socksDetection || transparent
+                || reverseProxy != null && reverseProxy.rawTcp() || !Http2Support.available()
+                || proxyProtocolMode != ProxyProtocolMode.OFF) {
+            return;
+        }
+        http2CleartextOnly = true;
+        if (http2Upstream == null) http2Upstream = true;
+        if (!listenerGiven) {
+            requestedAddress = new InetSocketAddress(DefaultHttpProxyServer.loopback(), 0);
+            port = 0;
+        }
     }
 
     @Override
@@ -1511,7 +1542,9 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
 
     @Override
     public HttpProxyServer start() {
-        return new DefaultHttpProxyServer(copy()).start();
+        DefaultHttpProxyServerBootstrap config = copy();
+        config.agentDefaults();
+        return new DefaultHttpProxyServer(config).start();
     }
 
     private static int positive(int v) {

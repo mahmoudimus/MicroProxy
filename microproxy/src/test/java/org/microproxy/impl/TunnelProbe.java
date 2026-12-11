@@ -1,0 +1,68 @@
+package org.microproxy.impl;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.time.Duration;
+import java.util.List;
+import java.util.function.IntFunction;
+import org.microproxy.HttpProxyServerBootstrap;
+
+/**
+ * The relay's side of the tunnel handshake ({@link TunnelHandshake}), and an agent whose waits
+ * tests choose, for tests outside this package that play a relay to a real agent.
+ */
+public final class TunnelProbe {
+
+    /** An agent's upgrade request as the relay read it. */
+    public record Upgrade(String host, String backend, String bearerToken) {}
+
+    private TunnelProbe() {}
+
+    /**
+     * Reads an agent's upgrade request at {@code path}, consuming exactly its head.
+     *
+     * @throws IOException if it is not a valid upgrade request
+     */
+    public static Upgrade readUpgrade(InputStream in, String path) throws IOException {
+        TunnelHandshake.Head head = TunnelHandshake.readRequest(in, path, TunnelHandshake.MAX_HEAD_BYTES);
+        return new Upgrade(head.host(), head.backend(), head.bearerToken());
+    }
+
+    /** Writes the relay's {@code 101}. */
+    public static void accept(OutputStream out) throws IOException {
+        TunnelHandshake.writeAccept(out);
+    }
+
+    /** Writes a refusal with {@code status}. */
+    public static void refuse(OutputStream out, int status) throws IOException {
+        TunnelHandshake.writeRefusal(out, status);
+    }
+
+    /**
+     * Makes {@code b}'s agent wait {@code delays.apply(n)} after {@code n} failures in a row
+     * instead of its backoff, recording each {@code n} in {@code failures}, and count a tunnel open
+     * for {@code healthyAfter} as healthy.
+     */
+    public static HttpProxyServerBootstrap recordingBackoff(HttpProxyServerBootstrap b, List<Integer> failures,
+            IntFunction<Duration> delays, Duration healthyAfter) {
+        DefaultHttpProxyServerBootstrap d = (DefaultHttpProxyServerBootstrap) b;
+        d.tunnelServiceForTests = server -> new TunnelAgent(server, d.agent, n -> {
+            failures.add(n);
+            return delays.apply(n);
+        }, healthyAfter, TunnelAgent.KEEPALIVE, TunnelAgent.PING_ACK_TIMEOUT);
+        return b;
+    }
+
+    /**
+     * Makes {@code b}'s agent send a PING after {@code keepalive} without a frame from the relay,
+     * and close the tunnel when {@code pingAckTimeout} more passes without one.
+     */
+    public static HttpProxyServerBootstrap keepalive(HttpProxyServerBootstrap b, Duration keepalive,
+            Duration pingAckTimeout) {
+        DefaultHttpProxyServerBootstrap d = (DefaultHttpProxyServerBootstrap) b;
+        d.tunnelServiceForTests = server -> new TunnelAgent(server, d.agent, d.agent.backoff()::delay,
+                TunnelAgent.HEALTHY_AFTER, keepalive, pingAckTimeout);
+        return b;
+    }
+}

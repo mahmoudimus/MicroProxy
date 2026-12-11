@@ -163,7 +163,93 @@ time is over.
 
 ## Agent
 
-Planned.
+An agent runs next to the backend and needs no inbound port. Start it with `withAgent`, giving
+the relay, the backend's name, the target the requests go to and the token:
+
+```java
+import java.net.URI;
+import org.microproxy.AgentOptions;
+import org.microproxy.HttpProxyServer;
+import org.microproxy.MicroProxy;
+import org.microproxy.ReverseProxyMode;
+
+HttpProxyServer agent = MicroProxy.bootstrap()
+        .withAgent(AgentOptions.builder()
+                .relay(URI.create("https://relay.example.com"))
+                .backend("notebooks")
+                .target(ReverseProxyMode.parse("http://localhost:8080"))
+                .token(() -> System.getenv("MICROPROXY_TUNNEL_TOKEN"))
+                .build())
+        .start();
+```
+
+The command-line flags (`--mode agent:...`) are planned.
+
+**Dialing.** The agent opens TLS to the relay with the JVM's default trust, or with
+`AgentOptions.Builder.trust(SSLContext)`. It sends the relay's host as SNI, offers ALPN
+`http/1.1`, and checks that the relay's certificate is valid for the host in the relay URI. A
+relay whose certificate fails these checks never receives the upgrade, so it never sees the
+token. The token supplier is called again for each tunnel, so a rotated token is picked up
+without a restart. A relay URI with a path, such as `https://relay.example.com/tunnels/agents`,
+upgrades at that path; with no path, the agent uses `/.well-known/microproxy-tunnel`. An
+`http://` relay is accepted only with `allowPlaintextForTests(true)`.
+
+**Tunnels.** The agent keeps `connections` tunnels open (default 2, at most 64), so the backend
+stays reachable while one reconnects. Tunnel `i` belongs to relay `i` modulo the number of
+relays, so with at least as many tunnels as relays each relay gets its share. When a tunnel's own
+relay cannot be reached, the tunnel goes to the next relay in the list instead. While it is
+there, the agent dials its own relay again at the backoff's pace, and once that relay answers,
+the tunnel moves back: the agent sends GOAWAY on the tunnel elsewhere, its streams finish, and
+the new tunnel takes its place. So after a relay restarts, the tunnels spread over the relays
+again. With fewer tunnels than relays, the later relays only get tunnels while the earlier ones
+are down. When a tunnel closes or a dial fails, the agent
+waits as `backoff` says (default `RetryBackoff.exponentialWithJitter(1 s, 30 s)`) and dials again.
+It never gives up. Failures in a row raise the wait up to the cap. A refused upgrade (`401` for a
+wrong token, `403`, `429`) counts as a failure, and so does a tunnel that closes within 10 seconds
+of opening. A tunnel that stayed open longer resets the count, so the wait after it is the
+shortest one. A refusal is logged at `WARNING`, with a hint about the token for `401` and `403`.
+A token that the upgrade cannot carry (it must be a `token68`: letters, digits and `-._~+/`,
+optionally ending in `=`) is logged at `WARNING` as a configuration error and counts as a
+failure; nothing is dialed with it, and the next dial asks the supplier again.
+
+**What fails at startup.** Besides a missing target and the listener settings below, an agent
+does not start with a backend name that has `_` (`TunnelPrincipal` allows it, but
+`MicroProxy-Backend` does not), or with PROXY protocol on its listener (`withAcceptProxyProtocol`):
+the relay starts each tunnel with HTTP/2, not with a PROXY header.
+
+**Serving.** On each tunnel the agent is the HTTP/2 server, and every stream the relay opens is
+served as a reverse-mode request to the target and nowhere else: `:authority` is replaced by the
+target's host as in [Reverse proxy mode](reverse-proxy.md#reverse-proxy-mode), a stream with an
+absolute `:path` is reset, and `CONNECT` gets `400`. The agent's filters, scripts, HTTP cache,
+WARC recording and access logs apply as on any reverse proxy. The client address they see is the
+relay's. The agent offers HTTP/2 to an `https://` target unless `withHttp2Upstream(false)` turns
+it off, so gRPC crosses. The agent's HTTP/2 settings
+([HTTP/2 limits](http2.md#limits)) apply to the tunnels: `maxConcurrentStreams` bounds how many requests
+the relay may send down one tunnel at a time.
+
+**Its own listener.** An agent still binds a listener, for local checks. Unless `withPort` or
+`withAddress` gives another, it is `127.0.0.1` on any free port, so the agent does not publish
+the backend. It serves HTTP/2 with prior knowledge only (h2c), to the same target. It has no TLS
+of its own: `withSslContextSource` with `withAgent` fails at startup. The
+[admin listener](../observability/admin.md)'s `/live` and `/ready` work as on any proxy.
+
+**Keepalive and idle tunnels.** A tunnel's idle timeout is the agent's
+`withIdleConnectionTimeout` (default 70 s). Every frame counts as activity, the relay's PINGs
+included, so a relay that pings more often than that keeps an idle tunnel open. When a relay goes
+silent, without closing the connection, and no stream is open, the agent sends GOAWAY once the
+idle timeout passes, closes the tunnel and dials again.
+
+The agent also checks each tunnel itself, whatever the idle timeout (`Duration.ZERO` included)
+and while streams are open, for example a long poll that waits on the backend. After 30 seconds
+with no frame from the relay, it sends a PING. If no frame arrives within 10 more seconds, it
+closes the tunnel and dials again. A relay that pings more often than every 30 seconds (the
+relay's default is 20 s) never gets one of these PINGs.
+
+**Stopping.** `stop()` sends GOAWAY on every tunnel, so the relay sends it no new streams, and
+lets the streams in flight finish for up to the drain time (`withDrainTime`, default 10 s). The
+agent then stops dialing and closes what is left. `drain(...)` and the admin's
+`/drain_listeners?graceful` do the same, and `abort()` closes the tunnels at once. A
+non-graceful `/drain_listeners` stops dialing new tunnels and leaves the open ones alone.
 
 ## Routing
 

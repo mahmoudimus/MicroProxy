@@ -851,6 +851,9 @@ final class ClientConnection implements Runnable {
     private volatile StreamServerConnections streamConnections;
     /** The HTTP/2 connection this client switched to, once it has. */
     private volatile Http2Connection http2;
+    /** For an agent's tunnel ({@link #keepTunnelAlive}): when to PING the relay, and to give up on it; 0 for never. */
+    private volatile long tunnelKeepaliveNanos;
+    private volatile long tunnelPingAckNanos;
     /** The HTTP/3 connection this client is, for a client of the HTTP/3 listener; else null. */
     private volatile Http3Connection http3;
     /** Whether this client may have HTTP/2 connections to servers of its own ({@link #http2Owner}). */
@@ -1059,6 +1062,17 @@ final class ClientConnection implements Runnable {
         } else if (idle) {
             close();
         }
+    }
+
+    /**
+     * Makes this connection, an agent's tunnel ({@link TunnelAgent}) that has not started yet,
+     * watch its relay: its HTTP/2 connection sends a PING after {@code interval} without a frame
+     * from the relay and closes when {@code ackTimeout} more passes without one ({@link
+     * Http2Connection#keepalive}).
+     */
+    void keepTunnelAlive(java.time.Duration interval, java.time.Duration ackTimeout) {
+        tunnelPingAckNanos = ackTimeout.toNanos();
+        tunnelKeepaliveNanos = interval.toNanos();
     }
 
     /**
@@ -4879,6 +4893,7 @@ final class ClientConnection implements Runnable {
             }
         }
         Http2Connection h2 = new Http2Connection(server, this, socket, received, flowContext, logPrefix, target);
+        if (tunnelKeepaliveNanos > 0) h2.keepalive(tunnelKeepaliveNanos, tunnelPingAckNanos);
         http2 = h2;
         if (closed) return;
         try {

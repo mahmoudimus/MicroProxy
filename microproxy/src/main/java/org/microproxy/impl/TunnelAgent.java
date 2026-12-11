@@ -1,0 +1,444 @@
+package org.microproxy.impl;
+
+import java.io.IOException;
+import java.io.OutputStream;
+import java.lang.System.Logger.Level;
+import java.net.Socket;
+import java.time.Duration;
+import java.util.List;
+import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.IntFunction;
+import java.util.function.Supplier;
+import org.microproxy.AgentOptions;
+
+/**
+ * An agent's reverse tunnels ({@link AgentOptions}): it keeps {@link AgentOptions#connections()}
+ * tunnels open, each on a loop of its own (a virtual thread) that dials a relay ({@link
+ * TunnelDialer}), upgrades the connection ({@link TunnelHandshake}), and then serves it as a
+ * connection accepted by the server: the relay is the HTTP/2 client, the agent the server. The
+ * server is a reverse proxy to the agent's target with an h2c-only listener ({@link
+ * DefaultHttpProxyServerBootstrap#agentDefaults}), so each stream the relay opens is served as a
+ * reverse-mode request to the target, whatever {@code :authority} or {@code :path} it names, with
+ * the server's filters, scripts, cache and logs.
+ *
+ * <p>Loop {@code i} belongs to relay {@code i % relays}, its home: it dials its home relay, and
+ * after a failed dial the next relays in turn, so a relay that is down does not cost the agent a
+ * tunnel. While a loop serves a tunnel on another relay than its home, it dials its home at the
+ * backoff's pace, and once the home relay answers, the tunnel elsewhere gets GOAWAY (its streams
+ * finish) and the loop serves the new one: tunnels spread over the relays again after one comes
+ * back. After a tunnel closes or a dial fails (refusals included: a wrong token gets 401 again and
+ * again), the loop waits as the {@linkplain AgentOptions#backoff() backoff} says for the failures
+ * in a row, and dials again. A tunnel that stayed open longer than {@link #HEALTHY_AFTER} starts
+ * the count again; one that closes sooner counts as a failure, so a relay that accepts and closes
+ * at once is not dialed in a busy loop. A token the upgrade cannot carry is a configuration error,
+ * logged at {@code WARNING}, and nothing is dialed with it.
+ *
+ * <p>The agent watches its tunnels itself: after {@link #KEEPALIVE} without a frame from the
+ * relay it sends a PING, and when {@link #PING_ACK_TIMEOUT} more passes without one, it closes the
+ * tunnel and dials again, whatever the idle timeout and whether streams are open ({@link
+ * Http2Connection#keepalive}).
+ *
+ * <p>Stopping sends GOAWAY on every tunnel, whose streams in flight finish, and dials no more.
+ */
+final class TunnelAgent implements TunnelService {
+
+    private static final System.Logger LOG = System.getLogger(TunnelAgent.class.getName());
+
+    /** How long a tunnel must stay open for the failures before it to be forgotten. */
+    static final Duration HEALTHY_AFTER = Duration.ofSeconds(10);
+
+    /**
+     * How long a tunnel may carry no frame from the relay before the agent sends a PING. A relay
+     * pings more often by default ({@code RelayOptions.keepaliveInterval}, 20 s), so a healthy
+     * relay's tunnel never needs it.
+     */
+    static final Duration KEEPALIVE = Duration.ofSeconds(30);
+
+    /** How long after its PING the agent waits for a frame from the relay before it closes the tunnel. */
+    static final Duration PING_ACK_TIMEOUT = Duration.ofSeconds(10);
+
+    /** A cap on the failures counted, far past where every backoff reaches its maximum. */
+    private static final int MAX_FAILURES = 1000;
+
+    private final DefaultHttpProxyServer server;
+    private final AgentOptions options;
+    private final TunnelDialer dialer;
+    private final List<TunnelDialer.Relay> relays;
+    /** The wait after {@code n} failures in a row: the backoff's, or a test's. */
+    private final IntFunction<Duration> delays;
+    private final long healthyAfterNanos;
+    private final Duration keepalive;
+    private final Duration pingAckTimeout;
+
+    private final ReentrantLock lock = new ReentrantLock();
+    /** Signalled when the loops must stop waiting: dialing has stopped. */
+    private final Condition stopped = lock.newCondition();
+    /** Under {@link #lock}: whether {@link #start} has run. */
+    private boolean started;
+    /** Under {@link #lock}: whether the loops dial (until a stop, or stopAccepting). */
+    private boolean dialing;
+    /** Under {@link #lock}: whether {@link #stop} has been called; tunnels opened from now on are closed. */
+    private boolean stopping;
+    /** Under {@link #lock}: when every tunnel closes ({@link System#nanoTime}), once a stop has set it. */
+    private long closeAtNanos;
+    /** Under {@link #lock}: whether every tunnel has been closed; later calls do nothing. */
+    private boolean closed;
+
+    /** The sockets being dialed and upgraded, which a stop closes: they would be new tunnels. */
+    private final Set<Socket> dialingSockets = ConcurrentHashMap.newKeySet();
+    /** The tunnels being served. */
+    private final Set<ClientConnection> tunnels = ConcurrentHashMap.newKeySet();
+
+    TunnelAgent(DefaultHttpProxyServer server, AgentOptions options) {
+        this(server, options, options.backoff()::delay, HEALTHY_AFTER, KEEPALIVE, PING_ACK_TIMEOUT);
+    }
+
+    /**
+     * For tests: {@code delays} gives the wait after {@code n} failures in a row instead of the
+     * backoff, a tunnel open for {@code healthyAfter} starts the count again, and a tunnel is
+     * pinged after {@code keepalive} without a frame from the relay and closed {@code
+     * pingAckTimeout} later.
+     */
+    TunnelAgent(DefaultHttpProxyServer server, AgentOptions options, IntFunction<Duration> delays,
+            Duration healthyAfter, Duration keepalive, Duration pingAckTimeout) {
+        this.server = Objects.requireNonNull(server, "server");
+        this.options = Objects.requireNonNull(options, "options");
+        this.delays = Objects.requireNonNull(delays, "delays");
+        this.healthyAfterNanos = healthyAfter.toNanos();
+        this.keepalive = Objects.requireNonNull(keepalive, "keepalive");
+        this.pingAckTimeout = Objects.requireNonNull(pingAckTimeout, "pingAckTimeout");
+        this.dialer = new TunnelDialer(options);
+        this.relays = options.relays().stream().map(TunnelDialer.Relay::of).toList();
+    }
+
+    @Override
+    public void start() {
+        lock.lock();
+        try {
+            if (started) return;
+            started = true;
+            dialing = true;
+        } finally {
+            lock.unlock();
+        }
+        for (int i = 0; i < options.connections(); i++) {
+            int home = i % relays.size();
+            Thread.ofVirtual().name(server.name + "-tunnel-" + i).start(() -> dialLoop(home));
+        }
+        LOG.log(Level.INFO, "{0} agent for backend {1} keeps {2} tunnel(s) open to {3}", server.name,
+                options.backend(), options.connections(), relays);
+    }
+
+    @Override
+    public void stopAccepting() {
+        lock.lock();
+        try {
+            if (!started || !dialing) return;
+            dialing = false;
+            stopped.signalAll();
+        } finally {
+            lock.unlock();
+        }
+        // A tunnel being opened would be a new one.
+        dialingSockets.forEach(Tls::closeQuietly);
+    }
+
+    @Override
+    public void stop(Duration drain) {
+        long now = System.nanoTime();
+        long nanos = drain.isNegative() ? 0 : saturatedNanos(drain);
+        long closeAt;
+        boolean closeNow;
+        lock.lock();
+        try {
+            if (!started || closed) return;
+            dialing = false;
+            stopped.signalAll();
+            boolean first = !stopping;
+            stopping = true;
+            // (Capped, at 73 years, so deadlines compare by subtraction without overflowing.)
+            closeAt = now + Math.min(nanos, Long.MAX_VALUE / 4);
+            if (!first && closeAt - closeAtNanos >= 0) return; // an earlier deadline stands
+            closeAtNanos = closeAt;
+            closeNow = nanos == 0;
+            if (closeNow) closed = true;
+        } finally {
+            lock.unlock();
+        }
+        dialingSockets.forEach(Tls::closeQuietly);
+        if (closeNow) {
+            tunnels.forEach(ClientConnection::close);
+            return;
+        }
+        // GOAWAY: the relay opens no new streams on the tunnels, and those in flight finish.
+        tunnels.forEach(ClientConnection::stopGracefully);
+        Thread.ofVirtual().name(server.name + "-tunnel-drain").start(() -> closeAt(closeAt));
+    }
+
+    /** Closes every tunnel at {@code deadline}, unless an earlier one has been set since (which closes them). */
+    private void closeAt(long deadline) {
+        lock.lock();
+        try {
+            long left;
+            while (!closed && closeAtNanos == deadline && (left = deadline - System.nanoTime()) > 0) {
+                stopped.awaitNanos(left);
+            }
+            if (closed || closeAtNanos != deadline) return;
+            closed = true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return;
+        } finally {
+            lock.unlock();
+        }
+        tunnels.forEach(ClientConnection::close);
+    }
+
+    private boolean dialing() {
+        lock.lock();
+        try {
+            return dialing;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * One tunnel's loop: dial, upgrade, serve until it closes, wait, again; until dialing stops.
+     * It dials relay {@code home} first, and after each failed dial the next relay in turn.
+     */
+    private void dialLoop(int home) {
+        int failures = 0;
+        int next = home;
+        while (dialing()) {
+            TunnelDialer.Relay relay = relays.get(next);
+            long openedNanos = 0;
+            try {
+                Socket socket = open(relay);
+                openedNanos = System.nanoTime();
+                serve(relay, socket, home);
+            } catch (TunnelHandshake.RefusedException e) {
+                LOG.log(Level.WARNING, "{0} relay {1} refused the tunnel for backend {2} with status {3}{4}",
+                        server.name, relay, options.backend(), e.status(),
+                        e.status() == 401 || e.status() == 403 ? " (check the agent's token)" : "");
+            } catch (UnsendableException e) {
+                logUnsendable(relay, e);
+            } catch (IOException | RuntimeException e) {
+                if (dialing()) {
+                    LOG.log(Level.INFO, "{0} no tunnel to relay {1}: {2}", server.name, relay, e.toString());
+                    LOG.log(Level.DEBUG, "tunnel to relay " + relay + " failed", e);
+                }
+            }
+            if (!dialing()) break;
+            // After a tunnel, the home relay again; after a failed dial, the next one.
+            next = openedNanos != 0 ? home : (next + 1) % relays.size();
+            boolean healthy = openedNanos != 0 && System.nanoTime() - openedNanos > healthyAfterNanos;
+            failures = healthy ? 1 : Math.min(failures + 1, MAX_FAILURES);
+            if (!awaitDelay(delays.apply(failures))) break;
+        }
+    }
+
+    /** Waits {@code delay}, or until dialing stops; false if the thread was interrupted meanwhile. */
+    private boolean awaitDelay(Duration delay) {
+        long nanos = saturatedNanos(delay);
+        lock.lock();
+        try {
+            while (dialing && nanos > 0) nanos = stopped.awaitNanos(nanos);
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Dials {@code relay} and upgrades the connection: on return the relay has answered {@code
+     * 101}, and the next byte from it is HTTP/2's.
+     */
+    private Socket open(TunnelDialer.Relay relay) throws IOException {
+        // A request that could not be sent is not dialed for: the token is asked for first.
+        String token = token();
+        try {
+            TunnelHandshake.writeRequest(OutputStream.nullOutputStream(), relay.hostHeader(), relay.path(),
+                    options.backend(), token);
+        } catch (IllegalArgumentException e) {
+            throw new UnsendableException(e.getMessage());
+        }
+        // The TCP socket under the TLS one: closing it ends a dial or a handshake at once.
+        Socket[] plain = new Socket[1];
+        Socket socket = null;
+        try {
+            socket = dialer.dial(relay, server.getConnectTimeout(), server.tlsHandshakeTimeout, s -> {
+                plain[0] = s;
+                dialingSockets.add(s);
+                if (!dialing()) Tls.closeQuietly(s); // stopped meanwhile: no new tunnel
+            });
+            if (!dialing()) throw new IOException("the agent is stopping");
+            Duration handshakeTimeout = server.tlsHandshakeTimeout;
+            int timeout = handshakeTimeout.isPositive() ? (int) Math.min(Integer.MAX_VALUE, handshakeTimeout.toMillis())
+                    : server.getConnectTimeout();
+            socket.setSoTimeout(Math.max(0, timeout));
+            TunnelHandshake.writeRequest(socket.getOutputStream(), relay.hostHeader(), relay.path(), options.backend(),
+                    token);
+            TunnelHandshake.readResponse(socket.getInputStream());
+            return socket;
+        } catch (IOException | RuntimeException e) {
+            Tls.closeQuietly(socket);
+            Tls.closeQuietly(plain[0]);
+            throw e;
+        } finally {
+            if (plain[0] != null) dialingSockets.remove(plain[0]);
+        }
+    }
+
+    /**
+     * An upgrade request that cannot be sent as configured (a token that is not {@code token68}):
+     * a configuration error, found before anything is dialed. Its message names the field, never
+     * its value.
+     */
+    private static final class UnsendableException extends RuntimeException {
+        UnsendableException(String message) {
+            super(message, null, false, false);
+        }
+    }
+
+    private void logUnsendable(TunnelDialer.Relay relay, UnsendableException e) {
+        LOG.log(Level.WARNING, "{0} cannot ask relay {1} for a tunnel for backend {2}: {3}; nothing is dialed"
+                + " until the configuration (or the token supplier) gives a valid one", server.name, relay,
+                options.backend(), e.getMessage());
+    }
+
+    /** The token to send, asked of the supplier for each tunnel; null for none. */
+    private String token() {
+        Supplier<String> supplier = options.token();
+        if (supplier == null) return null;
+        String token = supplier.get();
+        return token == null || token.isBlank() ? null : token.strip();
+    }
+
+    /**
+     * Serves the upgraded {@code socket} as a client connection of the server's, until it closes:
+     * among the server's connections and on its executor, as an accepted one is, so the server's
+     * drain and graceful stop wait for its streams. A tunnel on another relay than the loop's
+     * {@code home} is served until the home relay answers again ({@link #returnHome}); then this
+     * one gets GOAWAY and finishes on its own, and the new one is served instead.
+     */
+    private void serve(TunnelDialer.Relay relay, Socket socket, int home) {
+        ClientConnection connection = new ClientConnection(server, socket);
+        connection.keepTunnelAlive(keepalive, pingAckTimeout);
+        tunnels.add(connection);
+        boolean handedOver = false;
+        try {
+            lock.lock();
+            try {
+                // Stopped since the upgrade: the tunnel is not served.
+                if (stopping || !dialing) return;
+            } finally {
+                lock.unlock();
+            }
+            Future<?> run = server.serveTunnel(connection);
+            if (run == null) return;
+            LOG.log(Level.INFO, "{0} tunnel to relay {1} open for backend {2}", server.name, relay, options.backend());
+            TunnelDialer.Relay homeRelay = relays.get(home);
+            Socket back = relay == homeRelay ? null : returnHome(run, homeRelay);
+            if (back == null) {
+                awaitQuietly(run);
+                LOG.log(Level.INFO, "{0} tunnel to relay {1} closed", server.name, relay);
+                return;
+            }
+            LOG.log(Level.INFO, "{0} relay {1} answers again: the tunnel to relay {2} goes away", server.name,
+                    homeRelay, relay);
+            handedOver = true;
+            connection.stopGracefully();
+            Thread.ofVirtual().name(server.name + "-tunnel-handover").start(() -> {
+                try {
+                    awaitQuietly(run);
+                    LOG.log(Level.INFO, "{0} tunnel to relay {1} closed", server.name, relay);
+                } finally {
+                    tunnels.remove(connection);
+                    Tls.closeQuietly(socket);
+                }
+            });
+            serve(homeRelay, back, home);
+        } finally {
+            if (!handedOver) {
+                tunnels.remove(connection);
+                // (Closed already when the connection ran; closed here when it never did.)
+                Tls.closeQuietly(socket);
+            }
+        }
+    }
+
+    /**
+     * While {@code run}, a tunnel on another relay than the loop's own, is served: dials {@code
+     * home} as the backoff says for the tries in a row, and returns the upgraded connection once
+     * it answers; null if the tunnel closed first or dialing stopped.
+     */
+    private Socket returnHome(Future<?> run, TunnelDialer.Relay home) {
+        int tries = 0;
+        while (true) {
+            tries = Math.min(tries + 1, MAX_FAILURES);
+            try {
+                run.get(saturatedNanos(delays.apply(tries)), TimeUnit.NANOSECONDS);
+                return null;
+            } catch (TimeoutException e) {
+                // Still open: time to try the home relay.
+            } catch (ExecutionException | CancellationException e) {
+                return null;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return null;
+            }
+            if (!dialing()) return null;
+            try {
+                return open(home);
+            } catch (UnsendableException e) {
+                logUnsendable(home, e);
+            } catch (IOException | RuntimeException e) {
+                LOG.log(Level.DEBUG, "{0} relay {1} still has no tunnel: {2}", server.name, home, e.toString());
+            }
+        }
+    }
+
+    private static void awaitQuietly(Future<?> run) {
+        try {
+            run.get();
+        } catch (ExecutionException e) {
+            // The connection's own failure, logged by it.
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (CancellationException e) {
+            // The executor was shut down.
+        }
+    }
+
+    private static long saturatedNanos(Duration d) {
+        try {
+            return d.toNanos();
+        } catch (ArithmeticException e) {
+            return Long.MAX_VALUE;
+        }
+    }
+
+    /** For tests: how many tunnels are being served now. */
+    int openTunnels() {
+        return tunnels.size();
+    }
+
+    @Override
+    public String toString() {
+        return "TunnelAgent[backend=" + options.backend() + ", relays=" + relays + ", connections="
+                + options.connections() + "]";
+    }
+}

@@ -463,12 +463,26 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             if (target.rawTcp()) {
                 throw new IllegalStateException("an agent's target is an http:// or https:// backend, not " + target);
             }
+            if (b.sslContextSource != null) {
+                throw new IllegalStateException("an agent (withAgent) serves its tunnels inside the TLS it dials, so its"
+                        + " listener has no TLS of its own (withSslContextSource)");
+            }
+            if (!TunnelHandshake.isBackendName(agent.backend())) {
+                throw new IllegalStateException("an agent's backend name goes in " + TunnelHandshake.BACKEND_HEADER
+                        + ", which takes 1 to 63 of a-z, 0-9 and '-', starting with a letter or digit ('_' is not"
+                        + " allowed there): \"" + agent.backend() + "\"");
+            }
+            if (b.proxyProtocolMode != ProxyProtocolMode.OFF) {
+                throw new IllegalStateException("an agent (withAgent) reads HTTP/2 from its relay on each tunnel, which"
+                        + " carries no PROXY protocol header (withAcceptProxyProtocol)");
+            }
         }
     }
 
     /** The relay's or agent's tunnels, or null when the proxy is neither (or its side is not built yet). */
     private TunnelService tunnelService(DefaultHttpProxyServerBootstrap b) {
         if (b.tunnelServiceForTests != null) return b.tunnelServiceForTests.apply(this);
+        if (b.agent != null) return new TunnelAgent(this, b.agent);
         return null;
     }
 
@@ -724,6 +738,26 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                 connections.remove(connection);
                 Tls.closeQuietly(socket);
             }
+        }
+    }
+
+    /**
+     * Serves {@code connection}, which the proxy opened itself (an agent's tunnel to its relay, see
+     * {@link TunnelAgent}), as the acceptor serves a connection it accepted: among the open
+     * connections, so draining and stopping reach it, and on the connection executor, so a graceful
+     * stop waits for its streams.
+     *
+     * @return the connection's run, done once it has closed; null when the proxy takes no new
+     *     connections (the caller closes it)
+     */
+    java.util.concurrent.Future<?> serveTunnel(ClientConnection connection) {
+        if (refusesNewConnections()) return null;
+        connections.add(connection);
+        try {
+            return executor.submit(connection);
+        } catch (RuntimeException e) {
+            connections.remove(connection);
+            return null;
         }
     }
 
