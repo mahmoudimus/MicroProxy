@@ -251,15 +251,21 @@ class ResetStreamAtNegotiationTest {
     }
 
     @Test
-    void negotiatedNonzeroReliableSizeFailsClosedUntilDeliveryExists() throws Exception {
+    void negotiatedNonzeroReliableSizeDeliversThePrefixThenTheReset() throws Exception {
+        // Until #116 F6 this closed the connection with INTERNAL_ERROR; now the prefix is read first
         Pair pair = pair(advertising());
         Connection client = pair.connect();
         Connection server = pair.serverConnection();
         StreamId s = streamWithData(pair, client);
         inject(pair, client, server, new Frame.ResetStreamAt(s.value(), 7, DATA.length, 4));
-        ConnectionError reason = server.closeReason();
-        assertNotNull(reason);
-        assertEquals(QuicException.INTERNAL_ERROR, reason.code(), reason.toString());
+        assertFalse(server.isClosed(), String.valueOf(server.closeReason()));
+        assertEquals(s, server.acceptStream(Dir.BI));
+        ByteBuffer got = ByteBuffer.allocate(64);
+        assertEquals(4, server.read(s, got));
+        assertEquals("0123", new String(got.array(), 0, got.position(), StandardCharsets.US_ASCII));
+        StreamException e = assertThrows(StreamException.class, () -> server.read(s, ByteBuffer.allocate(64)));
+        assertEquals(StreamException.Kind.RESET, e.kind());
+        assertEquals(7, e.errorCode());
     }
 
     /** Injects frames on an advertising pair's stream with data and returns the server's close reason. */
@@ -307,8 +313,8 @@ class ResetStreamAtNegotiationTest {
 
     @Test
     void negotiatedNonzeroReliableSizeChecksFlowControlFirst() throws Exception {
-        // Section 4: a Final Size beyond the receiver's limits is a FLOW_CONTROL_ERROR, not the
-        // INTERNAL_ERROR of the missing delivery path
+        // Section 4: a Final Size beyond the receiver's limits is a FLOW_CONTROL_ERROR, whatever the
+        // Reliable Size
         long beyond = TransportConfig.defaults().streamReceiveWindow + 1;
         assertTransportError(afterResets(false, new Frame.ResetStreamAt(0, 7, beyond, 4)),
                 QuicException.FLOW_CONTROL_ERROR);

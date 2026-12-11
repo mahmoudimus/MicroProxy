@@ -64,8 +64,7 @@ public final class TransportConfig {
     final QlogSink qlog;
     /**
      * Whether to advertise {@code reset_stream_at} (draft-ietf-quic-reliable-stream-reset-11). Off
-     * by default and settable only from this package, for tests, until the partial-reset receive
-     * path exists. A client's transport parameter profile decides what is sent instead, and the
+     * by default. A client's transport parameter profile decides what is sent instead, and the
      * connection accepts RESET_STREAM_AT frames only if the parameters it sent carried it.
      */
     final boolean resetStreamAt;
@@ -228,6 +227,16 @@ public final class TransportConfig {
      */
     public QlogSink qlog() {
         return qlog;
+    }
+
+    /**
+     * Whether the {@code reset_stream_at} transport parameter is advertised; see {@link
+     * Builder#resetStreamAt(boolean)}.
+     *
+     * @return true if it is advertised
+     */
+    public boolean resetStreamAt() {
+        return resetStreamAt;
     }
 
     RecoveryConfig recoveryConfig(boolean allowMtud) {
@@ -625,16 +634,19 @@ public final class TransportConfig {
         }
 
         /**
-         * Whether to advertise {@code reset_stream_at} (draft-ietf-quic-reliable-stream-reset-11
-         * section 3). Package-private and off by default: an endpoint that advertises it must
-         * deliver each RESET_STREAM_AT's reliable prefix, which is not implemented for a prefix
-         * the application has not read yet, so tests alone turn it on. A client's transport
-         * parameter profile, which sends its own set of parameters, overrides it.
+         * Whether to advertise the {@code reset_stream_at} transport parameter (0x1d,
+         * draft-ietf-quic-reliable-stream-reset-11 section 3), and so accept RESET_STREAM_AT
+         * frames (0x24): a peer may then reset a stream while still delivering its first bytes,
+         * which this endpoint's reads return before reporting the reset. Off by default.
+         *
+         * <p>Sending RESET_STREAM_AT ({@code QuicStream.resetAt}) depends on the peer's parameter,
+         * not this one. A client's transport parameter profile sends its own set of parameters and
+         * overrides this setting. The draft is not yet an RFC; its code points are provisional.
          *
          * @param advertise whether to advertise it, and so accept RESET_STREAM_AT
          * @return this builder
          */
-        Builder resetStreamAt(boolean advertise) {
+        public Builder resetStreamAt(boolean advertise) {
             this.resetStreamAt = advertise;
             return this;
         }

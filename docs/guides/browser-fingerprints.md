@@ -71,11 +71,9 @@ MicroProxy.
 
 The Firefox profile's transport parameters include `reset_stream_at`, as Firefox's do, so the
 proxy's QUIC client accepts RESET_STREAM_AT frames (draft-ietf-quic-reliable-stream-reset-11),
-which only WebTransport servers send, on a connection that uses it. It takes one as a
-RESET_STREAM when no unread data below the frame's Reliable Size is left, but it cannot yet
-deliver a reliable prefix the application has not read: a server that asks for one closes the
-connection with `INTERNAL_ERROR`. The Chrome profile does not send the parameter, and a client
-using it closes on the frame with `FRAME_ENCODING_ERROR`.
+which only WebTransport servers send, on a connection that uses it. It reads the stream's data up
+to the frame's Reliable Size and then reports the reset, as the draft requires. The Chrome profile
+does not send the parameter, and a client using it closes on the frame with `FRAME_ENCODING_ERROR`.
 
 A resuming hello differs from a new one as the browser's does: both put `pre_shared_key` last,
 and Firefox's leaves out `session_ticket` and sizes its GREASE ECH with the PSK.

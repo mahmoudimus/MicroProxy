@@ -17,7 +17,8 @@ detection, without automatic retry. The library also has partial client-side
 RFC 9368 compatible-version following and chosen-version validation. Complete
 client/server conformance and the adapter's `v2` case remain unverified;
 direct v2 alone does not satisfy that test. Reliable stream resets with partial
-delivery are absent.
+delivery (RESET_STREAM_AT) are implemented in the library, off by default; the
+endpoint does not advertise them and the runner has no case for them.
 
 | Endpoint TESTCASE | Client | Server | Behavior |
 |---|---|---|---|

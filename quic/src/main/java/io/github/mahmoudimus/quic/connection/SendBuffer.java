@@ -68,9 +68,9 @@ public final class SendBuffer {
      * @param end one past the last acknowledged offset
      */
     public void ack(long start, long end) {
-        // Clamp to the data that is still tracked
+        // Clamp to the data that is still tracked; a frame sent before a truncation may reach past it
         long base = offset - unackedLength;
-        acks.insert(Math.max(base, start), Math.max(base, end));
+        acks.insert(Math.max(base, start), Math.min(offset, Math.max(base, end)));
         while (!acks.isEmpty() && acks.min() == offset - unackedLength) {
             RangeSet.Range prefix = acks.popMin();
             long toAdvance = prefix.length();
@@ -157,6 +157,43 @@ public final class SendBuffer {
         return ByteBuffer.allocate(0);
     }
 
+    /**
+     * Keeps only the data before an offset, for RESET_STREAM_AT (draft-ietf-quic-reliable-stream-reset-11
+     * section 5): the bytes from {@code end} on are released and never sent again, and the buffer
+     * then ends at {@code end}, or where the acknowledged prefix ends if that is further. Lost or
+     * acknowledged ranges past it are forgotten; data before it is still sent, retransmitted and
+     * acknowledged as before.
+     *
+     * @param end the first offset to release, at most {@link #offset()}
+     * @throws IllegalArgumentException if {@code end} is negative or above {@link #offset()}
+     */
+    public void truncate(long end) {
+        if (end < 0 || end > offset) {
+            throw new IllegalArgumentException("truncate at " + end + " outside 0.." + offset);
+        }
+        long newOffset = Math.max(end, offset - unackedLength);
+        long drop = offset - newOffset;
+        while (drop > 0) {
+            ByteBuffer last = unackedSegments.peekLast();
+            if (last.remaining() <= drop) {
+                drop -= last.remaining();
+                unackedLength -= last.remaining();
+                unackedSegments.pollLast();
+            } else {
+                last.limit(last.limit() - (int) drop);
+                unackedLength -= drop;
+                drop = 0;
+            }
+        }
+        if (unackedSegments.isEmpty()) {
+            frontTrimmed = 0;
+        }
+        offset = newOffset;
+        unsent = Math.min(unsent, newOffset);
+        acks.remove(newOffset, Long.MAX_VALUE);
+        retransmits.remove(newOffset, Long.MAX_VALUE);
+    }
+
     /** Releases all data while keeping the final offset, for RESET_STREAM. */
     public void discard() {
         unackedSegments.clear();
@@ -171,13 +208,16 @@ public final class SendBuffer {
      * Queues a sent but unacknowledged range to be sent again.
      *
      * @param start the first lost offset
-     * @param end one past the last lost offset, at most the first unsent offset
+     * @param end one past the last lost offset, at most the first unsent offset; the part past a
+     *     {@link #truncate truncation} is ignored, as is the part already acknowledged and released
      */
     public void retransmit(long start, long end) {
+        end = Math.min(end, offset);
         if (end > unsent) {
             throw new IllegalArgumentException("unsent data can't be lost");
         }
-        retransmits.insert(start, end);
+        // Released data can't be sent again: get() would return nothing for it
+        retransmits.insert(Math.max(start, offset - unackedLength), end);
     }
 
     /** Marks everything unsent again, after the server rejected 0-RTT data. */
@@ -188,7 +228,8 @@ public final class SendBuffer {
     /**
      * The offset the next write starts at.
      *
-     * @return the total bytes written
+     * @return the total bytes written, or after a {@link #truncate truncation} the end of the data
+     *     kept
      */
     public long offset() {
         return offset;

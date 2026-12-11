@@ -8,7 +8,7 @@
     "commit": "b80932f387b69b50276fd6a4d87bd65a6156955b",
     "tree": "8231287a8a3b1c1ccb13a20c5bdfc4cd26169909"
   },
-  "reason": "Declared changes to keccak-006-pinned paths made after the 0.10.0 release. keccak-006 still seals the 0.10.0 bytes of these paths; the next release epoch absorbs them. (1) HKDF array entry points snapshot caller arrays in verified Dafny (CopyInput/ExtractArrays/ExpandArrays/LabelInfoArray) and the bridge calls the generated array entries instead of cloning in handwritten Java. (2) NativeShake methods return ghost source traces (SourceTrace events) proved equal to functions of public values; the callers in NativeMlKem, native_shake_domain and ShakeOwnership bind the new ghost results. The traces are ghost-only: the delivered verifiedcrypto Java is byte-identical. (3) The QUIC TLS default key-exchange groups put secp256r1 last (X25519, secp384r1, secp256r1); DefaultGroupOrderTest is new. (4) NativeCodec methods return ghost source traces proved equal to functions of public values (Wipe and the pure helpers keep their value-only signatures and carry public trace functions the coverage checker derives from their bodies); IsCanonical gains a nonnegativity precondition proved at its only caller; the callers in NativeMlKem and native_codec_domain bind the new ghost results. The traces are ghost-only: the delivered verifiedcrypto Java is byte-identical. (5) A QUIC server whose client moves to its preferred address validates the path from there before it sends from there (RFC 9000 section 9.6.2): PATH_CHALLENGE from the preferred address within three times the bytes received there, non-probing packets from the original address until the client answered and sent its newest non-probing packet there, no move if validation times out, and newer packets at the original address dropped once moved; a client that moved there keeps taking the server's packets from the original address, and a client's successful probe is logged as connectivity:path_validated. MigrationTest and MigrationLoopbackTest gain the tests; Pair counts bytes per endpoint address. After review: a newer client packet at the original address takes a moved server back to that validated path instead of being dropped, so an off-path attacker's forged move does not strand it; a validated probe the client never moves to ends at its deadline; and a connection ID a probe used that did not become the path's is skipped and retired (RemoteCidQueue.unused is new), so no connection ID goes on two paths (RFC 9000 section 9.5). (6) NativeSampling methods return ghost source traces proved equal to functions of public lengths and of explicitly released values (IsPrefix: the first out-of-range index and its sign; Feed: those for its prefix and the rejection sampler's per-candidate acceptance pattern; Cbd2: nothing, one constant trace); the NativeJdkHash extern provider bindings gain a ghost trace axiom of one ProviderCall with public lengths; the callers in NativeMlKem and native_sampling_domain bind the new ghost results and the native_kem_checks/native_codec_checks anchors follow. The traces are ghost-only: the delivered verifiedcrypto Java is byte-identical. native_kem_checks.py and native_codec_checks.py bound their proofs by the 50M resource limit with a 600 s hang guard; native_kem_checks.py runs on the current checkout in dafny-native-kem-current. (7) NativeMlKem methods (KeyGen, Encaps, Decaps and every helper, Destroy of both key classes) return ghost source traces proved equal to functions of public lengths and of declared released values, composing the NativeShake, NativeSampling, NativeCodec and NativePolynomial traces and the NativeJdkHash provider trace axioms. The source trace of Decaps' implicit-rejection selection between K and K-bar is proved independent of the secret match bit (source-trace equality, not a JVM timing claim). Released: the public-key parse schedule and the matrix seed rho's sampling schedule (kept counts and Feed acceptance patterns). In Parse/Encaps rho comes from the public key; in KeyGen and DecapsFromSeed rho = G(d||3)[..32] is published in the encapsulation key on success, but on the KeyGen RejectionLimit path no key is published and the schedule of matrix entries 0..f of that unpublished rho is released. native_kem_domain binds the new ghost results; native_kem_checks.py's mutation-control anchors follow the changed source text and its missing-failure-wipe control must fail only at the ZeroInts assertion (dafny-native-kem-current runs it on the current checkout). The traces are ghost-only: the delivered verifiedcrypto Java is byte-identical. (8) Stream send priorities (issue #116 F4): QuicStream.setPriority(int)/priority() set a stream's priority under the connection lock; StreamsState.setPriority requeues a stream with queued data at once through PendingStreamsQueue.requeue and rejects reset streams; the public Connection.setPriority Javadoc states the reset rejection and the requeue. No cryptographic code changes; StreamPriorityTest and StreamPriorityLoopbackTest are new. (9) Epic #116 F5 (T7): the RESET_STREAM_AT frame (0x24) and the empty reset_stream_at transport parameter (0x1d) of draft-ietf-quic-reliable-stream-reset-11 are encoded, decoded and validated (Frame, FrameType, FrameDecoder, TransportParameters), remembered for 0-RTT, TransportConfig has a package-private, default-off advertisement switch for tests. Review fixes: a connection accepts RESET_STREAM_AT only if the transport parameters it sent carried reset_stream_at (a browser profile's fixed bytes included), and to one that did not, FrameDecoder treats 0x24 as an unknown frame type, rejecting the whole packet with FRAME_ENCODING_ERROR in every packet type (Connection, FrameDecoder); StreamsState.receivedResetAt and Recv check the Final Size, flow control and an unchanged error code (FINAL_SIZE_ERROR, FLOW_CONTROL_ERROR, STREAM_STATE_ERROR) before the INTERNAL_ERROR for an undelivered reliable prefix, ignore a Reliable Size increase, and take the frame as RESET_STREAM when no unread byte below the Reliable Size is left. FrameTest gains the new frame in its every-type round trip; ResetStreamAtFrameTest, ResetStreamAtParameterTest, ResetStreamAtNegotiationTest and the TestTickets helper are new. (10) Client version negotiation (#116 F1): ClientConfig offers compatible versions in the client's own version_information and enables one restart after Version Negotiation; Connection follows an offered, compatible version only on an Initial that authenticates with that version's keys, once and before the server's version is settled, checks the server's authenticated version_information (chosen version, downgrade after a restart) with VERSION_NEGOTIATION_ERROR; Endpoint starts the single restarted attempt and QuicClient uses it. CompatibleVersionNegotiationTest and VersionNegotiationRestartLoopbackTest are new; AioquicInteropTest and echo_server.py gain compatible-version and restart cases. (11) Review fixes (#116 F1): the downgrade check after a restart picks from the server's available versions plus the negotiated version and closes on an empty list; a client without a profile sends and validates version_information on every version 2 attempt and on a restarted attempt; 0-RTT packets keep the original version after a compatible switch; SessionCache keys tickets and tokens by QUIC version (RFC 9369 section 5).",
+  "reason": "Declared changes to keccak-006-pinned paths made after the 0.10.0 release. keccak-006 still seals the 0.10.0 bytes of these paths; the next release epoch absorbs them. (1) HKDF array entry points snapshot caller arrays in verified Dafny (CopyInput/ExtractArrays/ExpandArrays/LabelInfoArray) and the bridge calls the generated array entries instead of cloning in handwritten Java. (2) NativeShake methods return ghost source traces (SourceTrace events) proved equal to functions of public values; the callers in NativeMlKem, native_shake_domain and ShakeOwnership bind the new ghost results. The traces are ghost-only: the delivered verifiedcrypto Java is byte-identical. (3) The QUIC TLS default key-exchange groups put secp256r1 last (X25519, secp384r1, secp256r1); DefaultGroupOrderTest is new. (4) NativeCodec methods return ghost source traces proved equal to functions of public values (Wipe and the pure helpers keep their value-only signatures and carry public trace functions the coverage checker derives from their bodies); IsCanonical gains a nonnegativity precondition proved at its only caller; the callers in NativeMlKem and native_codec_domain bind the new ghost results. The traces are ghost-only: the delivered verifiedcrypto Java is byte-identical. (5) A QUIC server whose client moves to its preferred address validates the path from there before it sends from there (RFC 9000 section 9.6.2): PATH_CHALLENGE from the preferred address within three times the bytes received there, non-probing packets from the original address until the client answered and sent its newest non-probing packet there, no move if validation times out, and newer packets at the original address dropped once moved; a client that moved there keeps taking the server's packets from the original address, and a client's successful probe is logged as connectivity:path_validated. MigrationTest and MigrationLoopbackTest gain the tests; Pair counts bytes per endpoint address. After review: a newer client packet at the original address takes a moved server back to that validated path instead of being dropped, so an off-path attacker's forged move does not strand it; a validated probe the client never moves to ends at its deadline; and a connection ID a probe used that did not become the path's is skipped and retired (RemoteCidQueue.unused is new), so no connection ID goes on two paths (RFC 9000 section 9.5). (6) NativeSampling methods return ghost source traces proved equal to functions of public lengths and of explicitly released values (IsPrefix: the first out-of-range index and its sign; Feed: those for its prefix and the rejection sampler's per-candidate acceptance pattern; Cbd2: nothing, one constant trace); the NativeJdkHash extern provider bindings gain a ghost trace axiom of one ProviderCall with public lengths; the callers in NativeMlKem and native_sampling_domain bind the new ghost results and the native_kem_checks/native_codec_checks anchors follow. The traces are ghost-only: the delivered verifiedcrypto Java is byte-identical. native_kem_checks.py and native_codec_checks.py bound their proofs by the 50M resource limit with a 600 s hang guard; native_kem_checks.py runs on the current checkout in dafny-native-kem-current. (7) NativeMlKem methods (KeyGen, Encaps, Decaps and every helper, Destroy of both key classes) return ghost source traces proved equal to functions of public lengths and of declared released values, composing the NativeShake, NativeSampling, NativeCodec and NativePolynomial traces and the NativeJdkHash provider trace axioms. The source trace of Decaps' implicit-rejection selection between K and K-bar is proved independent of the secret match bit (source-trace equality, not a JVM timing claim). Released: the public-key parse schedule and the matrix seed rho's sampling schedule (kept counts and Feed acceptance patterns). In Parse/Encaps rho comes from the public key; in KeyGen and DecapsFromSeed rho = G(d||3)[..32] is published in the encapsulation key on success, but on the KeyGen RejectionLimit path no key is published and the schedule of matrix entries 0..f of that unpublished rho is released. native_kem_domain binds the new ghost results; native_kem_checks.py's mutation-control anchors follow the changed source text and its missing-failure-wipe control must fail only at the ZeroInts assertion (dafny-native-kem-current runs it on the current checkout). The traces are ghost-only: the delivered verifiedcrypto Java is byte-identical. (8) Stream send priorities (issue #116 F4): QuicStream.setPriority(int)/priority() set a stream's priority under the connection lock; StreamsState.setPriority requeues a stream with queued data at once through PendingStreamsQueue.requeue and rejects reset streams; the public Connection.setPriority Javadoc states the reset rejection and the requeue. No cryptographic code changes; StreamPriorityTest and StreamPriorityLoopbackTest are new. (9) Epic #116 F5 (T7): the RESET_STREAM_AT frame (0x24) and the empty reset_stream_at transport parameter (0x1d) of draft-ietf-quic-reliable-stream-reset-11 are encoded, decoded and validated (Frame, FrameType, FrameDecoder, TransportParameters), remembered for 0-RTT, TransportConfig has a package-private, default-off advertisement switch for tests. Review fixes: a connection accepts RESET_STREAM_AT only if the transport parameters it sent carried reset_stream_at (a browser profile's fixed bytes included), and to one that did not, FrameDecoder treats 0x24 as an unknown frame type, rejecting the whole packet with FRAME_ENCODING_ERROR in every packet type (Connection, FrameDecoder); StreamsState.receivedResetAt and Recv check the Final Size, flow control and an unchanged error code (FINAL_SIZE_ERROR, FLOW_CONTROL_ERROR, STREAM_STATE_ERROR) before the INTERNAL_ERROR for an undelivered reliable prefix, ignore a Reliable Size increase, and take the frame as RESET_STREAM when no unread byte below the Reliable Size is left. FrameTest gains the new frame in its every-type round trip; ResetStreamAtFrameTest, ResetStreamAtParameterTest, ResetStreamAtNegotiationTest and the TestTickets helper are new. (10) Client version negotiation (#116 F1): ClientConfig offers compatible versions in the client's own version_information and enables one restart after Version Negotiation; Connection follows an offered, compatible version only on an Initial that authenticates with that version's keys, once and before the server's version is settled, checks the server's authenticated version_information (chosen version, downgrade after a restart) with VERSION_NEGOTIATION_ERROR; Endpoint starts the single restarted attempt and QuicClient uses it. CompatibleVersionNegotiationTest and VersionNegotiationRestartLoopbackTest are new; AioquicInteropTest and echo_server.py gain compatible-version and restart cases. (11) Review fixes (#116 F1): the downgrade check after a restart picks from the server's available versions plus the negotiated version and closes on an empty list; a client without a profile sends and validates version_information on every version 2 attempt and on a restarted attempt; 0-RTT packets keep the original version after a compatible switch; SessionCache keys tickets and tokens by QUIC version (RFC 9369 section 5). (12) Reliable stream reset delivery (#116 F6, draft-ietf-quic-reliable-stream-reset-11 section 5): StreamsState.resetAt, Send and SendBuffer.truncate keep, send and retransmit the data below the Reliable Size, release the rest, allow only a smaller later size, and fall back to RESET_STREAM when the peer did not advertise reset_stream_at or sent STOP_SENDING; Retransmits.PendingReset carries the Reliable Size and Recovery passes it to StreamsState.resetAcked, which releases the stream only when a frame with the current size and the whole prefix are acknowledged. StreamsState.receivedResetAt, Recv and Chunks deliver the prefix before the reset, keep the smallest Reliable Size and count the final size against flow control, replacing the earlier INTERNAL_ERROR; Connection.read returns the prefix before the reset and gains resetStreamAt; TransportConfig.Builder.resetStreamAt is public; QuicStream gains resetAt; SendState and RecvState document the new transitions. Pair gains frame duplication; ResetStreamAtNegotiationTest expects the prefix instead of INTERNAL_ERROR; PartialResetTest and PartialResetLoopbackTest are new.",
   "verified_by": [
     "formal-security.yml dafny-hkdf-source-traces: verifies the current Hkdf.dfy units and controls, checks the committed generated VerifiedHkdf/__default.java, and runs the JDK 21/25 HKDF runtime suites",
     "ci.yml test: runs HkdfArrayInputTest with the full quic test suite",
@@ -23,7 +23,8 @@
     "ci.yml test: runs StreamsStateTest, StreamPriorityTest and StreamPriorityLoopbackTest with the full quic test suite on JDK 21 and 25 against the changed QuicStream, StreamsState and PendingStreamsQueue; StreamPriorityTest.resetStreamIsRejectedThroughConnection checks the reset rejection at the public Connection.setPriority entry point (Connection.java changes Javadoc only)",
     "ci.yml test: runs ResetStreamAtFrameTest, ResetStreamAtParameterTest, ResetStreamAtNegotiationTest, FrameTest, StreamLifecycleTest, StreamsStateTest, DecoderFuzzTest, FirefoxInitialPacketsTest, TransportParametersTest, TransportParameterProfileTest, ZeroRttTest and the full quic suite on JDK 21 and 25 against the F5 frame, parameter, negotiation and reset-receipt changes",
     "ci.yml test: runs CompatibleVersionNegotiationTest, VersionNegotiationRestartLoopbackTest and the full quic test suite on JDK 21 and 25; AioquicInteropTest's compatible-version and restart cases run where aioquic is installed",
-    "ci.yml test: CompatibleVersionNegotiationTest's review-fix cases (restart without the negotiated version listed, empty available versions, version_information from version 2 and restarted attempts, 0-RTT version after a switch, per-version tickets and tokens, a HelloRetryRequest settling the version) with the full quic test suite on JDK 21 and 25"
+    "ci.yml test: CompatibleVersionNegotiationTest's review-fix cases (restart without the negotiated version listed, empty available versions, version_information from version 2 and restarted attempts, 0-RTT version after a switch, per-version tickets and tokens, a HelloRetryRequest settling the version) with the full quic test suite on JDK 21 and 25",
+    "ci.yml test: runs PartialResetTest, PartialResetLoopbackTest, ResetStreamAtNegotiationTest, SendBufferTest, StreamsStateTest, StreamLifecycleTest and the full quic suite on JDK 21 and 25 against the F6 partial-reset delivery changes"
   ],
   "paths": {
     "formal/crypto/NativeCodec.dfy": {
@@ -92,7 +93,11 @@
     },
     "quic/src/main/java/io/github/mahmoudimus/quic/QuicStream.java": {
       "release": "69a570d356ead78f5f3a0103dc9527a2c414d62a375c214764dbe56ad8015c05",
-      "current": "b4415263b9db558057cbb6cbf2b1354e6dad5dbc18f59cfbb83f09e673606ba5"
+      "current": "76eb4e1cf37ebc479fe7085e52f636b1ec91a82963b1ed242242e074afb38e3f"
+    },
+    "quic/src/main/java/io/github/mahmoudimus/quic/connection/Chunks.java": {
+      "release": "ec805e35cd676aa6448a600fdc407e95e80ff973a163bc784cf993ea916e939b",
+      "current": "f0b92ca8c2f9c78a79863c7f49da3a799923c1666465ea410b6fb0213258cf94"
     },
     "quic/src/main/java/io/github/mahmoudimus/quic/connection/ClientConfig.java": {
       "release": "7f0d08b3add735a021c921e2a27259d0d07e8de4d20fa340f622d5864501d9b7",
@@ -100,7 +105,7 @@
     },
     "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java": {
       "release": "4e25d6b802b83a92cb87135757ba489f26735d6783b3760b1e333841df79d175",
-      "current": "b59631965484e41ef1fcf196c8dbbf900009ed4315d178747e9f3b3fcceaefbe"
+      "current": "0fa9b463c0f7abc1d5693ac509af9e5adb61f64f96bd3298a5077d86a1aa6cb9"
     },
     "quic/src/main/java/io/github/mahmoudimus/quic/connection/Endpoint.java": {
       "release": "1501201288612c26ad95d0d43d18e8b9fac1286af6f326b4d98c57d1af70b7e6",
@@ -110,13 +115,37 @@
       "release": "007e73074429ab71546923825223af1cdebc629c27a5d5d7177829ebe20db2a1",
       "current": "60fdc03b8384deb87e499d73f0d50445110002cee35a175470bd3416cc6198cf"
     },
+    "quic/src/main/java/io/github/mahmoudimus/quic/connection/Recovery.java": {
+      "release": "ac28058f17f9e1a5cc923cfc1da454c28dcc91455c137131ef71a2f1fd4f0f46",
+      "current": "542964e1a114ddb1df4a43d0f64dae814960305e20aa48288381abf7623e3520"
+    },
     "quic/src/main/java/io/github/mahmoudimus/quic/connection/Recv.java": {
       "release": "93aaebca58f64e946499589fc1aed996983f6dfe98ae43589189be6565f839e6",
-      "current": "12a07579bbe3005d37718d934ae187a3eb7953790885cba9c0f8941ed014341e"
+      "current": "4b1c288dffa311fdf5d5a8b998c7dae6e3bbe30818314f8135abb71c4f109b27"
+    },
+    "quic/src/main/java/io/github/mahmoudimus/quic/connection/RecvState.java": {
+      "release": "a75e89e0acd3c171fa5c239f0271afd5a26d680df7e7ea83d156ad374241a192",
+      "current": "40b94f690f8ce262ac055595c08c80164c185d133f2057c608f8313c4a10c127"
     },
     "quic/src/main/java/io/github/mahmoudimus/quic/connection/RemoteCidQueue.java": {
       "release": "61fe0df22129217a1a16d4c36fb36d26f523503f5297f61f8dcd96d54e6648f5",
       "current": "35aea7ee177a7c46943b721eec7748e3cfb3280d0a8d4dd301c63c8e2190722f"
+    },
+    "quic/src/main/java/io/github/mahmoudimus/quic/connection/Retransmits.java": {
+      "release": "089c250565e315a732457ce5338478a9ae315e659f5d83c78678003d6e6a70f6",
+      "current": "a717525a3f82cf936dcfc9c3374c0b7180771de1399f237ba6b653951d95d794"
+    },
+    "quic/src/main/java/io/github/mahmoudimus/quic/connection/Send.java": {
+      "release": "19b766cc32fabe292b74a5da220cba139bb904c46a8418f8044872232735384c",
+      "current": "e979c32096e521133a98ddab0e1f90488771e7186c9ed3936877d9a2626d76af"
+    },
+    "quic/src/main/java/io/github/mahmoudimus/quic/connection/SendBuffer.java": {
+      "release": "2eacb1bba390343c3615fd0b5f7543c075482c00cf7af5d40c7c7bcbe903ee9d",
+      "current": "1c90748888bab1e53094270580fd2a673b8ba63687f26a5127cd68a38482c235"
+    },
+    "quic/src/main/java/io/github/mahmoudimus/quic/connection/SendState.java": {
+      "release": "adf05284362811a3c37a1a5949e088e139779e0ab47930a97e52b44d0104457d",
+      "current": "683e1fc171cf5ba0ebbc248a3b5dd5b24b0ccc7d9f50b3992ceabafabd5a5473"
     },
     "quic/src/main/java/io/github/mahmoudimus/quic/connection/SessionCache.java": {
       "release": "621e31e1660c8794a0c8b40dd23053b0ff22070c5e1d54a83dfe3be95e4b239b",
@@ -124,11 +153,11 @@
     },
     "quic/src/main/java/io/github/mahmoudimus/quic/connection/StreamsState.java": {
       "release": "590546f6a5250ebf5e4718873a07c07d9e31aea2c98b2c7b3bb742349b92eeda",
-      "current": "ae971361139a22068ca2718d15340a217a58f1965ff31fdbdb71db21f9f27264"
+      "current": "1221874fc2e0ed74cf6616b812cfd89b2f398a54ee9ca96da8357bb680cf992d"
     },
     "quic/src/main/java/io/github/mahmoudimus/quic/connection/TransportConfig.java": {
       "release": "55d2aaa2bd45d3990a1017aaaf26d08d058bfe6f820a4d3017747cd9a41f8667",
-      "current": "c66a1ca0d0cc6788fe26b9f6ae59f8fcd4a122693f786d068ccb029b09970007"
+      "current": "45aeb25213e3a32b6f119d2db5c81749504971db8dba0ba2e034f9e7405d1b26"
     },
     "quic/src/main/java/io/github/mahmoudimus/quic/frame/Frame.java": {
       "release": "3c05d2e3d1544ddf7a0966adb50eaff5efaefd00381d15d2e63fa753e8e1d664",
@@ -170,6 +199,10 @@
       "release": "a3403530663d6ba5f8aba2b171a0710839740a2c74a10a43636f0d53f7e4e829",
       "current": "92b39a7a70252a72afc3cf12e15a9386a280cc4d9484078433c0ae3220e33ba5"
     },
+    "quic/src/test/java/io/github/mahmoudimus/quic/PartialResetLoopbackTest.java": {
+      "release": null,
+      "current": "25c3a7d2d0067e2ea858f7618619111afd5c826b5371a5733afdd622262c6a45"
+    },
     "quic/src/test/java/io/github/mahmoudimus/quic/StreamPriorityLoopbackTest.java": {
       "release": null,
       "current": "7b58c2b2a521ffeadef26e960ed1a5a598b0e6ccf5d5e5582a93eec3ec0b80b8"
@@ -188,11 +221,15 @@
     },
     "quic/src/test/java/io/github/mahmoudimus/quic/connection/Pair.java": {
       "release": "530179f1313434b57522edd78dc39d9b9172effe4ad8fd3111a911f354e99676",
-      "current": "71971b750f5b8c699bb4e36de1f2b06be94fa300f95c4bc54629cc31f5ede0b8"
+      "current": "33077fe9f3c3af5c0529e9a6a034359bdfa45a7a5512fa81b1b453bc31bda266"
+    },
+    "quic/src/test/java/io/github/mahmoudimus/quic/connection/PartialResetTest.java": {
+      "release": null,
+      "current": "5c8fa33651abb8a4bce95aca8c00c9dcffbc3d8a104b8a7866bb687a20343b08"
     },
     "quic/src/test/java/io/github/mahmoudimus/quic/connection/ResetStreamAtNegotiationTest.java": {
       "release": null,
-      "current": "94d6a0d31fa660b9b42565ab94b9d6c235cf6830e626b211c19e585db4c57cc9"
+      "current": "f67739920ab6cd3c071e325404712b00ec2bfb9c0532f995dd159d7593d62884"
     },
     "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamPriorityTest.java": {
       "release": null,

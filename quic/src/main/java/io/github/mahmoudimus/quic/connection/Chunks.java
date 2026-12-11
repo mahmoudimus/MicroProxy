@@ -26,6 +26,8 @@ public final class Chunks implements AutoCloseable {
     private int state = READABLE;
     private long resetCode;
     private long read;
+    /** Connection credit for bytes a RESET_STREAM_AT taking effect means will never be read. */
+    private long unreadCredits;
     private boolean shouldTransmit;
 
     Chunks(StreamId id, boolean ordered, StreamsState streams, Recv recv, Retransmits retransmits) {
@@ -41,6 +43,9 @@ public final class Chunks implements AutoCloseable {
      * they belong.
      *
      * @param maxLength the most bytes to return
+     * <p>After a RESET_STREAM_AT, ordered reads stop at its Reliable Size, and {@code RESET} follows
+     * once every byte before it was read (draft-ietf-quic-reliable-stream-reset-11 section 5).
+     *
      * @return the chunk, or null at the end of the stream (the stream is then released)
      * @throws StreamException {@code BLOCKED} if no data is available yet, {@code RESET} if the peer
      *     reset the stream (the stream is then released)
@@ -55,10 +60,19 @@ public final class Chunks implements AutoCloseable {
             case CLOSED -> throw new IllegalStateException("next() after close()");
             default -> {}
         }
-        Chunk chunk = recv.assembler.read(maxLength, ordered);
+        int max = maxLength;
+        boolean pendingReset = recv.reliableSize >= 0 && !recv.resetReceived;
+        if (pendingReset && ordered) {
+            // Nothing past the Reliable Size: the reset follows the prefix
+            max = (int) Math.max(0, Math.min(max, recv.reliableSize - recv.assembler.bytesRead()));
+        }
+        Chunk chunk = max > 0 || !pendingReset ? recv.assembler.read(max, ordered) : null;
         if (chunk != null) {
             read += chunk.length();
             return chunk;
+        }
+        if (pendingReset && recv.prefixRead()) {
+            unreadCredits += recv.completeResetAt();
         }
         if (recv.resetReceived) {
             state = RESET;
@@ -107,8 +121,9 @@ public final class Chunks implements AutoCloseable {
                 retransmits.maxStreamData.add(id);
             }
         }
-        // Connection-level credit for everything read, whatever the state
-        boolean maxData = streams.addReadCredits(read);
+        // Connection-level credit for everything read, whatever the state, and for what a reset
+        // that took effect left unread
+        boolean maxData = streams.addReadCredits(read + unreadCredits);
         retransmits.maxData |= maxData;
         transmit |= maxData;
         shouldTransmit = transmit;

@@ -20,9 +20,15 @@ package io.github.mahmoudimus.quic.connection;
 public enum RecvState {
     /** Receiving data; the final size is unknown. */
     RECV,
-    /** A frame with the FIN bit fixed the final size; some data is still missing. */
+    /**
+     * A frame with the FIN bit, or a RESET_STREAM_AT whose reliable prefix is unread, fixed the
+     * final size; some data is still missing.
+     */
     SIZE_KNOWN,
-    /** Every byte up to the final size has arrived. */
+    /**
+     * Every byte up to the final size has arrived; after a RESET_STREAM_AT, every byte up to its
+     * smallest Reliable Size (draft-ietf-quic-reliable-stream-reset-11 section 5.3).
+     */
     DATA_RECVD,
     /** The application has read all the data. */
     DATA_READ,

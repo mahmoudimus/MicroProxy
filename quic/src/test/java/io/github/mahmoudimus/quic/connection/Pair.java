@@ -28,9 +28,9 @@ import java.util.function.UnaryOperator;
 
 /**
  * Two endpoints joined by an in-memory network on a fake clock, as quinn's tests drive them: no
- * sockets, no threads, no sleeping. The network can drop datagrams above an MTU, add latency, lose
- * and reorder datagrams from a seeded random source, drop chosen datagrams, or pass them through a
- * bottleneck of limited rate with a drop-tail queue.
+ * sockets, no threads, no sleeping. The network can drop datagrams above an MTU, add latency,
+ * lose, reorder and duplicate datagrams from a seeded random source, drop chosen datagrams, or pass
+ * them through a bottleneck of limited rate with a drop-tail queue.
  *
  * <p>Datagrams go to the endpoint that has their destination address: its {@link
  * TestEndpoint#address} or one of its {@link TestEndpoint#addresses other addresses} (a server's
@@ -55,6 +55,8 @@ final class Pair {
     double lossRate;
     /** The probability that a datagram is delayed by an extra random amount, reordering it. */
     double reorderRate;
+    /** The probability that a datagram also arrives a second time, a random amount later. */
+    double duplicateRate;
     /**
      * The bottleneck rate of each direction in bytes per second, or 0 for none: a token bucket
      * refilled at this rate with no room for bursts, so that datagrams leave one after another at
@@ -300,6 +302,10 @@ final class Pair {
         ByteBuffer copy = ByteBuffer.allocate(d.remaining()).put(d).flip();
         InetSocketAddress local = destination.equals(to.address) ? null : destination;
         to.inbound.add(new Inbound(at, to.sequence++, source, local, copy));
+        if (duplicateRate > 0 && random.nextDouble() < duplicateRate) {
+            ByteBuffer twin = ByteBuffer.allocate(copy.remaining()).put(copy.duplicate()).flip();
+            to.inbound.add(new Inbound(at + 1 + random.nextInt(5_000_000), to.sequence++, source, local, twin));
+        }
     }
 
     /** Connects with the default client configuration; returns the client connection. */

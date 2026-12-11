@@ -22,9 +22,12 @@ import java.util.Objects;
  *   <li>The output stream copies what is written and blocks while flow control or the send window
  *       hold data back; {@code close()} sends the FIN.
  *   <li>The input stream blocks until data arrives and returns -1 after the FIN; it throws a {@link
- *       QuicStreamException} if the peer reset the stream.
- *   <li>{@link #reset(long)} abandons sending (RESET_STREAM); {@link #stopSending(long)} asks the
- *       peer to stop (STOP_SENDING); writes then fail with a {@link QuicStreamException}.
+ *       QuicStreamException} if the peer reset the stream, after the bytes a RESET_STREAM_AT
+ *       promised to deliver.
+ *   <li>{@link #reset(long)} abandons sending (RESET_STREAM); {@link #resetAt(long, long)} does
+ *       too but still delivers a prefix of what was written (RESET_STREAM_AT); {@link
+ *       #stopSending(long)} asks the peer to stop (STOP_SENDING); writes then fail with a {@link
+ *       QuicStreamException}.
  *   <li>{@link #setPriority(int)} orders this side's sending among the connection's streams.
  * </ul>
  *
@@ -130,9 +133,14 @@ public final class QuicStream implements Closeable {
     /**
      * Abandons sending (RESET_STREAM): unsent and unacknowledged data is discarded.
      *
+     * <p>After {@link #resetAt(long, long)} it lowers that reset's Reliable Size to 0, and the
+     * error code must be the same.
+     *
      * @param errorCode the application error code
      * @throws IOException if the connection is gone or the stream was already reset or finished
      *     and acknowledged
+     * @throws IllegalArgumentException if {@code errorCode} is not a varint or differs from an
+     *     earlier {@link #resetAt(long, long)}'s
      */
     public void reset(long errorCode) throws IOException {
         if (output == null) {
@@ -143,6 +151,50 @@ public final class QuicStream implements Closeable {
             connection.checkOpen();
             output.closed = true;
             conn.resetStream(id, errorCode);
+        } catch (StreamException e) {
+            throw new IOException("cannot reset " + id + ": " + e.getMessage());
+        } finally {
+            driver.lock.unlock();
+        }
+        driver.wake();
+    }
+
+    /**
+     * Abandons sending but still delivers the first {@code reliableSize} bytes written
+     * (RESET_STREAM_AT, draft-ietf-quic-reliable-stream-reset-11): those bytes are sent and
+     * retransmitted until the peer acknowledges them, the rest is discarded, and the peer's reads
+     * return the prefix before failing with a {@link QuicStreamException} carrying {@code
+     * errorCode}. The output is closed afterwards, as after {@link #reset(long)}.
+     *
+     * <p>Called again, it lowers the Reliable Size of the earlier reset, never raises it, and the
+     * error code must stay the same; {@link #reset(long)} lowers it to 0. A Reliable Size of 0 is a
+     * plain RESET_STREAM. RESET_STREAM is sent instead, and nothing is delivered reliably, when the
+     * peer did not advertise {@code reset_stream_at} (see {@link
+     * io.github.mahmoudimus.quic.connection.TransportConfig.Builder#resetStreamAt(boolean)}) or
+     * when it asked this side to stop sending, since it will not read the data.
+     *
+     * <p>Rejected arguments leave the stream as it was.
+     *
+     * @param errorCode the application error code
+     * @param reliableSize the number of bytes, counted from the start of the stream, to deliver; at
+     *     most the bytes already written
+     * @throws IOException if the connection is gone, or the stream was already finished and
+     *     acknowledged, or reset without a reliable prefix
+     * @throws IllegalArgumentException if {@code errorCode} is not a varint, {@code reliableSize} is
+     *     negative, above the bytes written or above an earlier reset's, or {@code errorCode}
+     *     differs from an earlier reset's
+     * @throws IllegalStateException for a unidirectional stream the peer opened
+     */
+    public void resetAt(long errorCode, long reliableSize) throws IOException {
+        if (output == null) {
+            throw new IllegalStateException("receive-only stream " + id);
+        }
+        driver.lock.lock();
+        try {
+            connection.checkOpen();
+            conn.resetStreamAt(id, errorCode, reliableSize);
+            output.closed = true;
+            driver.changed.signalAll(); // a writer blocked on flow control fails now
         } catch (StreamException e) {
             throw new IOException("cannot reset " + id + ": " + e.getMessage());
         } finally {

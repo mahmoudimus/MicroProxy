@@ -325,7 +325,7 @@ version reaches this case; that choice belongs to the F1/F2 version policy.
 
 A bounded model of the reliable stream reset **design** for issue #116 F6 (the
 `RESET_STREAM_AT` frame of draft-ietf-quic-reliable-stream-reset-11), not of the Java code:
-`main` only sends and receives `RESET_STREAM`. On 2026-12-11 the datatracker listed revision
+when it was written `main` only sent and received `RESET_STREAM`. On 2026-12-11 the datatracker listed revision
 -11 (2026-09-06) in the RFC Editor queue with no RFC number; frame type 0x24 and transport
 parameter 0x1d. The section references below are to that text.
 
@@ -498,3 +498,63 @@ Counterexamples (shortest, from the run above):
   streams, and a peer that breaks the rules (the receiver's error checks are modeled but no
   property depends on them).
 - Bounded model checking of a design model, not a proof about the Java implementation.
+# Bounded partial-reset delivery checks (`PartialResetDelivery.tla`)
+
+This model came with the F6 implementation and maps each action to the Java that
+implements it. It is run by hand, not by `check_quic_models.py`; the CI-run
+`PartialReset.tla` above models the same draft rules from the design, with liveness
+and mutation cases, and its Java column records the code before F6.
+
+`PartialResetDelivery.tla` models one stream of `N` bytes reset with RESET_STREAM_AT
+(draft-ietf-quic-reliable-stream-reset-11 sections 4 and 5), between a sender and a receiver over
+a network that loses, reorders and duplicates every frame and acknowledgement. The sender has
+written all `N` bytes before the reset. It is an independent model of the Java logic, not an
+extraction or a refinement proof.
+
+| Model | Java owning transition |
+| --- | --- |
+| `SendData` | `StreamsState.writeStreamFrames` and `retransmit`: only unacknowledged bytes below the Reliable Size once reset (`SendBuffer.truncate`, `SendBuffer.retransmit`) |
+| `Reset`, `ResendReset` | `StreamsState.resetAt` (a later size may only be smaller) and `writeControlFrames` (a lost frame goes again with the current size) |
+| `RecvAckData`, `RecvAckReset`, `Release` | `StreamsState.receivedAckOf`, `resetAcked(id, reliableSize)` and `releaseIfResetDone`: only the acknowledgement of a frame with the current size counts |
+| `RecvData`, `RecvDataDup`, `RecvReset` | `StreamsState.received` and `receivedResetAt`, `Recv.resetAt` (the smallest Reliable Size received) |
+| `Read`, `Surface` | `Chunks.next` (ordered reads stop at the Reliable Size, then the reset) and `Connection.read` |
+
+`Mode` selects the model or one deliberate defect. Checked: `TypeOK`, `NoEarlyReset` (the reset
+reaches the application only after the prefix), `ReadsInOrder`, `SenderReleaseSafe` (when the
+sender forgets the stream, the receiver holds a Reliable Size no larger than the sender's and every
+byte below it), and the action property `SizeNeverGrows`. Deadlock checking is on; `Done` is the
+explicit end once both sides finished and nothing is in flight.
+
+| Configuration | `N` | `Mode` | Expected result |
+| --- | ---: | --- | --- |
+| `PartialResetDelivery-n2.cfg` | 2 | `safe` | Complete search, exit 0 |
+| `PartialResetDelivery-n3.cfg` | 3 | `safe` | Complete search, exit 0 |
+| `PartialResetDelivery-unsafe-release.cfg` | 2 | sender counts the acknowledgement of an older, larger size | `SenderReleaseSafe` violation, exit 12 |
+| `PartialResetDelivery-unsafe-latest.cfg` | 2 | receiver keeps the latest size, not the smallest | `NoEarlyReset` violation, exit 12 |
+| `PartialResetDelivery-unsafe-early-reset.cfg` | 2 | receiver reports the reset on its first frame | `NoEarlyReset` violation, exit 12 |
+| `PartialResetDelivery-witness.cfg` | 2 | `safe` | `NoCoverageWitness` violation, exit 12 |
+
+The witness requires a run that loses a frame, lowers a nonzero Reliable Size, reads part of the
+stream and finishes both ends. Run each configuration as above, with its own `-metadir`.
+
+Recorded run on 2026-12-11 with Java 21.0.13.1 and the pinned jar (`-workers 1 -seed 1 -fp 0`):
+
+| Configuration | Generated states | Distinct states | Depth | Exit / observation |
+| --- | ---: | ---: | ---: | --- |
+| n2 | 3,273,507 | 214,540 | 20 | 0; complete graph, no errors |
+| n3 | 201,371,715 | 9,506,920 | 26 | 0; complete graph, no errors (18 min 27 s) |
+| unsafe-release | 3,924 | 1,364 | 6 | 12; `SenderReleaseSafe` violation |
+| unsafe-latest | 3,827 | 1,337 | 6 | 12; `NoEarlyReset` violation |
+| unsafe-early-reset | 181 | 112 | 4 | 12; `NoEarlyReset` violation |
+| witness | 295,550 | 43,492 | 11 | 12; `NoCoverageWitness` violation |
+
+TLC's fingerprint collision estimates from the actual fingerprints were `4.2e-9` for n2 and
+`2.5e-6` for n3.
+
+The shortest `unsafe-release` counterexample resets with size 1, lowers it to 0, delivers the
+size-1 frame, counts its acknowledgement and releases the stream while the receiver still waits
+for byte 0 that nothing will resend.
+
+Limits: one stream, all data written before the reset, no flow control, STOP_SENDING, FIN,
+unordered reads or connection close, and no fairness or liveness claim; the absence of deadlock
+says only that some step is always possible.
