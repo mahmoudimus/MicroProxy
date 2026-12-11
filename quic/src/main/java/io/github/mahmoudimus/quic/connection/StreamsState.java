@@ -427,14 +427,27 @@ public final class StreamsState {
     }
 
     /**
-     * Sets a stream's priority; streams with a higher priority send first.
+     * Sets a stream's priority; streams with a higher priority send first. A stream that already
+     * has data queued moves at once to the new priority, after the streams already queued at it;
+     * setting the priority it has changes nothing.
      *
      * @param id the stream
      * @param priority the priority, 0 by default
-     * @throws StreamException {@code CLOSED_STREAM} if the stream's send side is gone
+     * @throws StreamException {@code CLOSED_STREAM} if the stream's send side is gone (never
+     *     existed, or finished and acknowledged) or was reset
      */
     public void setPriority(StreamId id, int priority) throws StreamException {
-        sendFor(id).priority = priority;
+        Send stream = sendFor(id);
+        if (stream.isReset()) {
+            throw new StreamException(StreamException.Kind.CLOSED_STREAM);
+        }
+        if (stream.priority == priority) {
+            return;
+        }
+        stream.priority = priority;
+        if (stream.isPending()) {
+            pending.requeue(id, priority);
+        }
     }
 
     /**
