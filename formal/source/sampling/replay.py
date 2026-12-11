@@ -85,7 +85,10 @@ CONTROLS = [
          '    ensures trace == ExpandTrace(input.Length) + (if input.Length > 0 && input[0] == 0 then [1] else [])\n')]),
     ('release-needed-isprefix-first-invalid', 'CheckIsPrefix', HARNESS, None, [
         ('    requires N.FirstInvalid(T.Ints(a1)) == N.FirstInvalid(T.Ints(a2))\n    requires X.FirstNegative(T.Ints(a1)) == X.FirstNegative(T.Ints(a2))\n  {\n    var ok1',
-         '    requires X.FirstNegative(T.Ints(a1)) == X.FirstNegative(T.Ints(a2))\n  {\n    var ok1')]),
+         '    requires X.FirstNegative(T.Ints(a1)) == X.FirstNegative(T.Ints(a2))\n  {\n    var ok1'),
+        # The released ok result depends on the same index; its assertion is dropped so that the
+        # only possible failure is the two-run trace equality.
+        ('    assert t1 == t2;\n    assert ok1 == ok2;\n', '    assert t1 == t2;\n')]),
     ('release-needed-isprefix-negative', 'CheckIsPrefix', HARNESS, None, [
         ('    requires N.FirstInvalid(T.Ints(a1)) == N.FirstInvalid(T.Ints(a2))\n    requires X.FirstNegative(T.Ints(a1)) == X.FirstNegative(T.Ints(a2))\n  {\n    var ok1',
          '    requires N.FirstInvalid(T.Ints(a1)) == N.FirstInvalid(T.Ints(a2))\n  {\n    var ok1')]),
