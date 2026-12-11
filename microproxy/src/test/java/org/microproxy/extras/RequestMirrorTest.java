@@ -736,12 +736,29 @@ class RequestMirrorTest {
         HttpProxyServer proxy = start(MicroProxy.bootstrap().withFiltersSource(mirror));
 
         byte[] body = bytes(16 << 20, 11);
-        long started = System.nanoTime();
-        HttpResponse<String> response = post(client(proxy), TestSupport.url(origin, "/big"), body, false);
-        long millis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
-        assertEquals(200, response.statusCode());
-        assertEquals(Integer.toString(body.length), response.body());
-        assertTrue(stalled.await(20, TimeUnit.SECONDS), "the mirror accepted the copy's connection");
+        // The client sends the head and a first piece well under the copy's buffer, then holds the
+        // rest until the mirror has accepted the copy's connection. Without the hold, a loaded
+        // machine can fill the buffer before the copy's thread connects: the copy is then dropped
+        // without ever reaching the mirror, which is correct but leaves the stalled path untested.
+        int first = 8 * 1024;
+        long millis;
+        String response;
+        try (Socket client = new Socket(TestSupport.LOOPBACK, proxy.getListenAddress().getPort())) {
+            client.setSoTimeout(20_000);
+            OutputStream out = client.getOutputStream();
+            TestSupport.write(out, "POST " + TestSupport.url(origin, "/big") + " HTTP/1.1\r\nHost: x\r\n"
+                    + "X-Test: mirrored\r\nContent-Length: " + body.length + "\r\nConnection: close\r\n\r\n");
+            out.write(body, 0, first);
+            out.flush();
+            assertTrue(stalled.await(20, TimeUnit.SECONDS), "the mirror accepted the copy's connection");
+            long started = System.nanoTime();
+            out.write(body, first, body.length - first);
+            out.flush();
+            response = new String(client.getInputStream().readAllBytes(), ISO_8859_1);
+            millis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+        }
+        assertTrue(response.startsWith("HTTP/1.1 200"), response);
+        assertTrue(response.endsWith("\r\n" + body.length), "the origin got the whole body: " + response);
         assertEquals(1, release.getCount(), "the mirror was still stalled when the real response came");
         assertTrue(millis < 2_000, "the real exchange took " + millis + " ms while the mirror stalled");
         eventually("the copy to be dropped", () -> mirror.dropped() == 1);
