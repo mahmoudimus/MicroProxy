@@ -134,7 +134,9 @@ and fails closed:
   invariant violation. TLC does not say which property failed, so the `.cfg` must check exactly
   that one property;
 - a `pass` case whose `.cfg` checks temporal properties also needs TLC's message that it
-  checked them over the complete state space;
+  checked them over the complete state space (`Checking temporal properties for the complete
+  state space`, or `Checking N branches of temporal properties ...` when the properties, such
+  as two `PROPERTIES` or a conjunction of leads-to formulas, form several tableau branches);
 - a mutation case (`name` and `mutation`) is a `counterexample` case run on a copy of the
   module with one rule deleted or weakened by exact text replacement (each replaced text must
   occur exactly once). It shows that a property of its configuration depends on that rule: a
@@ -397,7 +399,7 @@ Mutation cases, each run against `PartialReset-safe.cfg`:
 | `final-size-is-reliable` | Final Size may be below the bytes sent | `NoProtocolError` |
 | `receiver-keeps-past-reliable` | Receiver holds bytes past the Reliable Size | `ReceiverBounded` |
 | `stop-sending-ignored` | Sender never answers STOP_SENDING | `EventuallyClosed` (exit 13) |
-| `no-reset-retransmission` | Sender never retransmits the reset frame | `EventuallyClosed` (exit 13) |
+| `reset-retransmission-unfair` | Retransmitting the reset frame loses its fairness (`WF_vars(RetransmitReset)` removed from `Fairness`); the step itself stays | `EventuallyClosed` (exit 13) |
 
 TLC's default deadlock check stays on, so the safe search also shows that every reachable
 state has a next step or is a finished end state (`Done`). A first version of the last mutant,

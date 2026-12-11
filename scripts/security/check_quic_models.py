@@ -29,8 +29,9 @@ COMPLETED = "Model checking completed. No error has been found."
 TRACE = "The behavior up to this point is:"
 TEMPORAL_VIOLATED = "Error: Temporal properties were violated."
 TEMPORAL_TRACE = "Error: The following behavior constitutes a counter-example:"
-TEMPORAL_COMPLETE = re.compile(r"^Checking temporal properties for the complete state space with \d+ total "
-                               r"distinct states", re.MULTILINE)
+# TLC prints "Checking N branches of temporal properties ..." when the properties form several tableaux.
+TEMPORAL_COMPLETE = re.compile(r"^Checking (?:\d+ branches of )?temporal properties for the complete state "
+                               r"space with \d+ total distinct states", re.MULTILINE)
 SUMMARY = re.compile(r"^(\d+) states generated, (\d+) distinct states found, (\d+) states left on queue\.$",
                      re.MULTILINE)
 DEPTH = re.compile(r"^The depth of the complete state graph search is (\d+)\.$", re.MULTILINE)
