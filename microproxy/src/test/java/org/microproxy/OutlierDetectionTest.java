@@ -9,6 +9,7 @@ import static org.microproxy.MetricsAssertions.value;
 import static org.microproxy.TestSupport.url;
 
 import com.sun.net.httpserver.HttpServer;
+import com.sun.net.httpserver.HttpsServer;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -34,6 +35,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.microproxy.impl.OutlierDetectionProbe;
 import org.microproxy.stats.StatsRegistry;
+import org.microproxy.tls.CertificateAuthority;
+import org.microproxy.tls.CertificateAuthorityMitmManager;
 
 /**
  * Envoy's outlier detection by consecutive failures ({@link OutlierDetection}): a chained proxy
@@ -336,6 +339,74 @@ class OutlierDetectionTest {
             assertEquals(503, refused.statusCode());
             assertEquals(5, accepted.get(), "the ejected server was not asked");
         }
+    }
+
+    @Test
+    void aServersFailedTlsHandshakeThroughAChainedProxyDoesNotCountAgainstTheProxy() {
+        CertificateAuthority proxyCa = CertificateAuthority.generate("Outlier Proxy CA");
+        CertificateAuthority trusted = CertificateAuthority.generate("Outlier Trusted CA");
+        CertificateAuthority untrusted = CertificateAuthority.generate("Outlier Untrusted CA");
+        // A server whose certificate the intercepting proxy does not trust: every handshake with it fails.
+        HttpsServer origin = TestSupport.httpsOrigin(untrusted.serverContext("127.0.0.1"),
+                TestSupport.fixed(200, "origin"));
+        servers.add(origin);
+        String target = "https://127.0.0.1:" + origin.getAddress().getPort() + "/";
+        String hostAndPort = "127.0.0.1:" + origin.getAddress().getPort();
+        HttpProxyServer a = proxies.start(MicroProxy.bootstrap());
+        HttpProxyServer b = proxies.start(MicroProxy.bootstrap());
+        ChainedProxy viaA = ChainTestSupport.http(new InetSocketAddress("127.0.0.1", a.getListenAddress().getPort()));
+        ChainedProxy viaB = ChainTestSupport.http(new InetSocketAddress("127.0.0.1", b.getListenAddress().getPort()));
+        HttpProxyServer proxy = start(MicroProxy.bootstrap()
+                .withChainProxyManager(ChainTestSupport.always(viaA, viaB))
+                .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, trusted.clientContext()))
+                .withOutlierDetection(OutlierDetection.builder().maxEjectionPercent(50).build()));
+        HttpClient client = TestSupport.client(proxy, proxyCa.clientContext());
+        clients.add(client);
+
+        // Each tunnel through A, then B, works; the server's handshake in it fails. Not the proxies' doing.
+        for (int i = 0; i < 6; i++) assertEquals(502, TestSupport.get(client, target).statusCode(), "request " + i);
+        assertFalse(OutlierDetectionProbe.ejected(proxy, viaA, hostAndPort), "A ejected");
+        assertFalse(OutlierDetectionProbe.ejected(proxy, viaB, hostAndPort), "B ejected");
+        String statA = "cluster.127_0_0_1_" + a.getListenAddress().getPort() + ".outlier_detection.";
+        assertEquals(0, value(stats, statA + "ejections_detected_consecutive_gateway_failure"));
+        assertEquals(0, value(stats, statA + "ejections_detected_consecutive_5xx"));
+
+        // Reached directly, the server's failed handshakes are its own, and count.
+        // (Stats of its own, as the stats above are the first proxy's.)
+        HttpProxyServer direct = proxies.start(MicroProxy.bootstrap()
+                .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, trusted.clientContext()))
+                .withOutlierDetection(OutlierDetection.builder().maxEjectionPercent(100).build()));
+        OutlierDetectionProbe.clock(direct, now::get);
+        HttpClient directClient = TestSupport.client(direct, proxyCa.clientContext());
+        clients.add(directClient);
+        for (int i = 0; i < 5; i++) assertEquals(502, TestSupport.get(directClient, target).statusCode());
+        assertTrue(OutlierDetectionProbe.ejected(direct, null, hostAndPort));
+        assertEquals(503, TestSupport.get(directClient, target).statusCode());
+    }
+
+    @Test
+    void soItDoesNotWhenTheServersHandshakeRunsBeforeTheConnectIsAnswered() throws Exception {
+        CertificateAuthority proxyCa = CertificateAuthority.generate("Outlier Eager Proxy CA");
+        CertificateAuthority trusted = CertificateAuthority.generate("Outlier Eager Trusted CA");
+        CertificateAuthority untrusted = CertificateAuthority.generate("Outlier Eager Untrusted CA");
+        HttpsServer origin = TestSupport.httpsOrigin(untrusted.serverContext("127.0.0.1"),
+                TestSupport.fixed(200, "origin"));
+        servers.add(origin);
+        String hostAndPort = "127.0.0.1:" + origin.getAddress().getPort();
+        HttpProxyServer a = proxies.start(MicroProxy.bootstrap());
+        HttpProxyServer b = proxies.start(MicroProxy.bootstrap());
+        ChainedProxy viaA = ChainTestSupport.http(new InetSocketAddress("127.0.0.1", a.getListenAddress().getPort()));
+        ChainedProxy viaB = ChainTestSupport.http(new InetSocketAddress("127.0.0.1", b.getListenAddress().getPort()));
+        HttpProxyServer proxy = start(MicroProxy.bootstrap()
+                .onAllProtocols(p -> p.mitmServerHandshake(MitmServerHandshake.EAGER))
+                .withChainProxyManager(ChainTestSupport.always(viaA, viaB))
+                .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, trusted.clientContext()))
+                .withOutlierDetection(OutlierDetection.builder().maxEjectionPercent(50).build()));
+        // The CONNECT is answered with the failed handshake's 502, each time after A and then B were tried.
+        for (int i = 0; i < 6; i++) assertEquals(502, connectStatus(proxy, hostAndPort), "CONNECT " + i);
+        assertFalse(OutlierDetectionProbe.ejected(proxy, viaA, hostAndPort), "A ejected");
+        assertFalse(OutlierDetectionProbe.ejected(proxy, viaB, hostAndPort), "B ejected");
+        assertEquals(6, value(stats, "cluster.127_0_0_1_" + a.getListenAddress().getPort() + ".failover"));
     }
 
     @Test

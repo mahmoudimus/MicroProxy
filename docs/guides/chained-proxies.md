@@ -115,6 +115,10 @@ MicroProxy.bootstrap()
         .start();
 ```
 
+A failed TLS handshake with the server inside a chained proxy's tunnel (an intercepted request to
+a server whose certificate is not trusted, say) does not count against the chained proxy: its
+tunnel worked. A response the server sends through it does, as does a `CONNECT` the proxy refuses.
+
 ### When a chained proxy refuses the CONNECT
 
 A chained HTTP proxy (over HTTP/1.1 or HTTP/2) that does not open the tunnel the proxy's

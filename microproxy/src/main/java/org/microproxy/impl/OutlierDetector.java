@@ -38,7 +38,10 @@ import org.microproxy.OutlierDetection;
  * <p>An upstream is kept only while something about it is worth keeping: a failure count, an
  * ejection, or an ejection count still to wear off. Those idle for longer than the ejection times
  * are dropped once many are kept, so a forward proxy keeps state for the upstreams failing lately,
- * not for every one it ever met.
+ * not for every one it ever met. And no more than {@link #MAX_UPSTREAMS} at once: when that many
+ * are kept, a new upstream's failure first drops the servers that have a failure count and nothing
+ * more (their counts start afresh); when the ejected and backed-off ones still fill the room, new
+ * upstreams go uncounted until some wear off, looked at again once an {@code interval} has passed.
  */
 final class OutlierDetector {
 
@@ -78,6 +81,9 @@ final class OutlierDetector {
     /** How many upstreams are kept before idle ones are dropped. */
     private static final int SWEEP_AT = 1024;
 
+    /** The most upstreams kept at once. */
+    static final int MAX_UPSTREAMS = 16_384;
+
     private final OutlierDetection config;
     private final long baseNanos;
     private final long maxNanos;
@@ -92,11 +98,23 @@ final class OutlierDetector {
     /** Taken to decide an ejection, so that two at once cannot both pass {@code max_ejection_percent}. */
     private final ReentrantLock ejecting = new ReentrantLock();
     private volatile int sweepAt = SWEEP_AT;
+    /** The most upstreams kept at once ({@link #MAX_UPSTREAMS}; tests use fewer). */
+    private final int maxUpstreams;
+    /** Whether the last look for room found little ({@link #room}): the next waits for {@link #fullUntil}. */
+    private volatile boolean full;
+    private volatile long fullUntil;
     /** The time, in nanoseconds; tests replace it ({@link #clock(LongSupplier)}). */
     private volatile LongSupplier clock = System::nanoTime;
 
     OutlierDetector(OutlierDetection config, BiFunction<ChainedProxy, String, String> clusterName,
             BiFunction<ChainedProxy, String, Counters> counters) {
+        this(config, clusterName, counters, MAX_UPSTREAMS);
+    }
+
+    /** As above, keeping at most {@code maxUpstreams} upstreams at once, for tests. */
+    OutlierDetector(OutlierDetection config, BiFunction<ChainedProxy, String, String> clusterName,
+            BiFunction<ChainedProxy, String, Counters> counters, int maxUpstreams) {
+        this.maxUpstreams = maxUpstreams;
         this.config = config;
         this.baseNanos = config.baseEjectionTime().toNanos();
         this.maxNanos = config.maxEjectionTime().toNanos();
@@ -161,6 +179,8 @@ final class OutlierDetector {
             });
             return;
         }
+        // (A new upstream is counted only if there is room for it.)
+        if (upstreams.size() >= maxUpstreams && !upstreams.containsKey(key) && !room(now)) return;
         boolean gateway = status == 502 || status == 503 || status == 504;
         boolean[] detected = new boolean[2];
         upstreams.compute(key, (k, u) -> {
@@ -295,6 +315,37 @@ final class OutlierDetector {
             });
         }
         sweepAt = Math.max(SWEEP_AT, upstreams.size() * 2);
+    }
+
+    /**
+     * Makes room for one more upstream when {@link #maxUpstreams} are kept: drops the idle ones
+     * ({@link #sweep}), then, if over three quarters are still kept, the servers that have only a
+     * failure count. Returns whether there is room. When over three quarters are still kept
+     * (ejected, with an ejection count still to wear off, or chained proxies), the next look waits
+     * an {@code interval}, so that a full map does not cost a look at every new upstream.
+     */
+    private boolean room(long now) {
+        if (full && now - fullUntil < 0) return upstreams.size() < maxUpstreams;
+        sweep(now);
+        int enough = maxUpstreams - maxUpstreams / 4;
+        if (upstreams.size() > enough) {
+            for (String key : List.copyOf(upstreams.keySet())) {
+                // (Chained proxies are kept: few, and shared by every destination.)
+                if (key.startsWith("proxy|")) continue;
+                upstreams.computeIfPresent(key, (k, u) -> {
+                    refresh(k, u, now);
+                    return u.ejectedUntil == 0 && u.ejections == 0 ? null : u;
+                });
+            }
+        }
+        int kept = upstreams.size();
+        full = kept > enough;
+        fullUntil = now + intervalNanos;
+        if (full) {
+            LOG.log(System.Logger.Level.DEBUG, "outlier detection: " + kept
+                    + " upstreams kept, most of them ejected or backed off; new ones are not counted for a while");
+        }
+        return kept < maxUpstreams;
     }
 
     /** How many upstreams counted in the cluster {@code cluster} are ejected now: its {@code ejections_active} gauge. */
