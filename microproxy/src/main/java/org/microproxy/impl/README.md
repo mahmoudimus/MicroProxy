@@ -1122,6 +1122,34 @@ relay that stayed up after another restarted.
   after `TunnelAgent.KEEPALIVE` (30 s) with no frame from the relay, the tick sends one PING
   (`Http2Endpoint.ping`), and after `PING_ACK_TIMEOUT` (10 s) more it closes the connection.
 
+### Agent health: `BackendHealth`
+
+With `AgentOptions.healthCheck()`, `TunnelAgent` builds a `BackendHealth` and only subscribes to
+it. `BackendHealth` runs one virtual thread that probes the target every interval (`http`:
+HTTP/1.1 `GET`, TLS with the MITM manager's `serverSslContext(host, port)` or the JVM default;
+`h2c`: HTTP/2 with prior knowledge through the codec's `FrameWriter`/`FrameReader`), each probe on
+a thread of its own that is interrupted past the timeout. It counts passes and failures in a row
+and calls the listener on its own thread, one change at a time, so changes reach the tunnels in
+order.
+
+- Pausing is a stream limit, not GOAWAY, which HTTP/2 makes final. `TunnelAgent.healthChanged`
+  sets `ClientConnection.limitTunnelStreams` on every tunnel: 0 when unhealthy, the
+  `Http2Options.maxConcurrentStreams()` when healthy. `addTunnel` gives a new tunnel the current
+  limit under the same `healthLock`, before it starts, so its preface carries it.
+- `ClientConnection.applyTunnelStreamLimit` hands the limit to `Http2Connection.limitStreams`
+  under a lock of its own and reads the latest value inside it, so a limit set while the
+  `Http2Connection` is being made is not lost.
+- `Http2Connection.limitStreams` sets `streamLimit`, which the HEADERS check enforces (a stream
+  over it is `REFUSED_STREAM`), and sends SETTINGS with the new value under `settingsLock`, the
+  lock the preface is written under, so SETTINGS reach the relay in the order the limits were set.
+  A refusal is not counted as a rapid reset while the SETTINGS that lowered the limit are not yet
+  acknowledged (`settingsAcked` against `limitLoweredBy`): the relay may have sent the stream
+  before it read them. Other connections never call it, so their limit and counting stay as they
+  were.
+- On the relay, `Http2UpstreamConnection.refusesStreams()` is true for a tunnel whose agent sent
+  0, and `TunnelRegistry.hasAgents` leaves such tunnels out: a backend whose agents have all
+  paused gets 503 `UH` at once instead of waiting for room and getting `UO`.
+
 ## A relay's user requests
 
 A relay (`withRelay`) serves its users as a reverse proxy does: `DefaultHttpProxyServer.reverseProxy`

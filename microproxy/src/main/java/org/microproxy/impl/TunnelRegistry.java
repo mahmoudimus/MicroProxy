@@ -24,7 +24,9 @@ import org.microproxy.TunnelPrincipal;
  * makes a connection on demand, so a request for a backend that has no agent gets no stream at
  * once, and one whose agents are all full waits a while for a stream to end ({@link #stream(String,
  * ServerConnection, ClientFlowContext, String, boolean, long)}): {@link #hasAgents} tells the two
- * apart.
+ * apart. An agent that allows no streams (SETTINGS_MAX_CONCURRENT_STREAMS 0, sent while its
+ * backend is unhealthy) counts as none, and one that sent GOAWAY is out of the registry at once,
+ * while its streams in flight finish.
  *
  * <p>Thread-safe.
  */
@@ -164,9 +166,16 @@ final class TunnelRegistry {
         return waiting.get();
     }
 
-    /** {@return whether {@code backend} has a tunnel that takes new streams, full or not} */
+    /**
+     * {@return whether {@code backend} has a tunnel that takes new streams, full or not} A tunnel
+     * whose agent allows no streams at all (SETTINGS_MAX_CONCURRENT_STREAMS 0, its backend
+     * unhealthy) does not count: a backend whose agents have all paused has no agent to wait for.
+     */
     boolean hasAgents(String backend) {
-        return !origins.connections(key(backend)).isEmpty();
+        for (Http2UpstreamConnection c : origins.connections(key(backend))) {
+            if (!c.refusesStreams()) return true;
+        }
+        return false;
     }
 
     /** {@return the tunnels of {@code backend} that take new streams, full or not} */

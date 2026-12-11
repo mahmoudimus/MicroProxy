@@ -3,6 +3,7 @@ package org.microproxy;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -22,6 +23,11 @@ import org.microproxy.tls.SslContexts;
  * <p>The agent keeps {@link #connections()} tunnels open, spread over its {@link #relays()}, and
  * opens a new one after each that closes or fails, waiting as its {@link #backoff()} says. It
  * dials them directly, or through an outbound proxy with {@code CONNECT} ({@link #via()}).
+ *
+ * <p>With a {@link #healthCheck()}, the agent probes its target, and while the target is
+ * unhealthy every tunnel advertises {@code SETTINGS_MAX_CONCURRENT_STREAMS} 0: the relay sends
+ * those tunnels no new requests (it routes them to the backend's other agents) while the streams
+ * in flight finish, and the tunnels stay connected for when the target is healthy again.
  *
  * <pre>{@code
  * MicroProxy.bootstrap()
@@ -55,6 +61,56 @@ public final class AgentOptions {
     private final URI via;
     private final NoProxyRules noProxy;
     private final SSLContext viaTrust;
+    private final HealthCheck healthCheck;
+
+    /**
+     * How an agent checks its target ({@link Builder#healthCheck}): every {@code interval} it
+     * sends {@code GET path} to the target, as its tunnels' requests go (HTTP/1.1 to an {@code
+     * http} or {@code https} target, HTTP/2 with prior knowledge to an {@code h2c} one), and a
+     * {@code 2xx} answer within {@code timeout} passes. A target starts healthy; {@code
+     * unhealthyThreshold} failures in a row (an error, another status, or no answer in time) make
+     * it unhealthy, and {@code healthyThreshold} passes in a row healthy again.
+     *
+     * @param path the path probed: starts with {@code /}, may have a query; no whitespace or
+     *     control characters
+     * @param interval how long from the start of one probe to the start of the next, positive
+     * @param timeout how long a probe may take, positive
+     * @param unhealthyThreshold failures in a row that make a healthy target unhealthy, at least 1
+     * @param healthyThreshold passes in a row that make an unhealthy target healthy, at least 1
+     */
+    public record HealthCheck(String path, Duration interval, Duration timeout, int unhealthyThreshold,
+            int healthyThreshold) {
+
+        /**
+         * Checks the values.
+         *
+         * @throws IllegalArgumentException if a value is out of range
+         * @throws NullPointerException if {@code path}, {@code interval} or {@code timeout} is null
+         */
+        public HealthCheck {
+            Objects.requireNonNull(path, "path");
+            Objects.requireNonNull(interval, "interval");
+            Objects.requireNonNull(timeout, "timeout");
+            if (!path.startsWith("/")) throw new IllegalArgumentException("a health check path starts with '/': " + path);
+            for (int i = 0; i < path.length(); i++) {
+                char c = path.charAt(i);
+                if (c <= ' ' || c >= 0x7f) {
+                    throw new IllegalArgumentException("a health check path has no whitespace, control or non-ASCII"
+                            + " characters (percent-encode them)");
+                }
+            }
+            if (!interval.isPositive()) throw new IllegalArgumentException("health check interval must be positive: "
+                    + interval);
+            if (!timeout.isPositive()) throw new IllegalArgumentException("health check timeout must be positive: "
+                    + timeout);
+            if (unhealthyThreshold < 1) {
+                throw new IllegalArgumentException("unhealthyThreshold must be at least 1: " + unhealthyThreshold);
+            }
+            if (healthyThreshold < 1) {
+                throw new IllegalArgumentException("healthyThreshold must be at least 1: " + healthyThreshold);
+            }
+        }
+    }
 
     private AgentOptions(Builder b) {
         relays = b.relays;
@@ -69,6 +125,7 @@ public final class AgentOptions {
         via = b.via;
         noProxy = b.noProxy;
         viaTrust = b.viaTrust;
+        healthCheck = b.healthCheck;
     }
 
     /**
@@ -100,6 +157,7 @@ public final class AgentOptions {
         b.via = via;
         b.noProxy = noProxy;
         b.viaTrust = viaTrust;
+        b.healthCheck = healthCheck;
         return b;
     }
 
@@ -211,6 +269,16 @@ public final class AgentOptions {
         return viaTrust;
     }
 
+    /**
+     * How the agent checks its target; null (the default) for no checks, when the tunnels always
+     * take requests.
+     *
+     * @return the health check, or null
+     */
+    public HealthCheck healthCheck() {
+        return healthCheck;
+    }
+
     @Override
     public String toString() {
         return "AgentOptions[relays=" + relays + ", backend=" + backend + ", target=" + target
@@ -220,7 +288,8 @@ public final class AgentOptions {
                 + (clientKeyMaterial == null ? "" : ", clientCertificate="
                         + clientKeyMaterial.chain().get(0).getSubjectX500Principal().getName())
                 + ", via=" + (via == null ? "direct" : redacted(via))
-                + ", noProxy=" + (noProxy.isEmpty() ? "none" : "set") + "]";
+                + ", noProxy=" + (noProxy.isEmpty() ? "none" : "set")
+                + (healthCheck == null ? "" : ", healthCheck=" + healthCheck) + "]";
     }
 
     /** {@code uri} with its user information, if any, replaced by {@code ***}. */
@@ -256,6 +325,7 @@ public final class AgentOptions {
         private URI via;
         private NoProxyRules noProxy = NoProxyRules.none();
         private SSLContext viaTrust;
+        private HealthCheck healthCheck;
 
         private Builder() {}
 
@@ -508,6 +578,41 @@ public final class AgentOptions {
             }
             via(uri);
             noProxy = rules;
+            return this;
+        }
+
+        /**
+         * Checks the target's health: {@code healthCheck(new HealthCheck(path, interval, timeout,
+         * unhealthyThreshold, healthyThreshold))}.
+         *
+         * @param path the path probed, such as {@code /healthz}
+         * @param interval how long from the start of one probe to the start of the next
+         * @param timeout how long a probe may take
+         * @param unhealthyThreshold failures in a row that make a healthy target unhealthy
+         * @param healthyThreshold passes in a row that make an unhealthy target healthy
+         * @return this builder
+         * @throws IllegalArgumentException if a value is out of range (see {@link HealthCheck})
+         */
+        public Builder healthCheck(String path, Duration interval, Duration timeout, int unhealthyThreshold,
+                int healthyThreshold) {
+            return healthCheck(new HealthCheck(path, interval, timeout, unhealthyThreshold, healthyThreshold));
+        }
+
+        /**
+         * How the agent checks its target's health; null (the default) for no checks. While the
+         * target is unhealthy, the agent's tunnels stay connected but advertise {@code
+         * SETTINGS_MAX_CONCURRENT_STREAMS} 0, so the relay opens no new streams on them (a request
+         * that crossed that SETTINGS is refused with {@code REFUSED_STREAM}, which the relay sends
+         * again on another agent) while the streams in flight finish; when it is healthy again they
+         * advertise the {@linkplain Http2Options#maxConcurrentStreams() configured limit} again. A
+         * relay whose agents for a backend have all paused answers that backend's requests with
+         * {@code 503} and the {@code UH} flag.
+         *
+         * @param check the health check, or null
+         * @return this builder
+         */
+        public Builder healthCheck(HealthCheck check) {
+            this.healthCheck = check;
             return this;
         }
 

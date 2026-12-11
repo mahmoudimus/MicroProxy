@@ -1379,6 +1379,19 @@ final class Http2UpstreamConnection extends Http2Endpoint {
         return closed;
     }
 
+    /**
+     * Whether the server allows no streams at all now (SETTINGS_MAX_CONCURRENT_STREAMS 0): on a
+     * relay, an agent that paused its tunnel while its backend is unhealthy.
+     */
+    boolean refusesStreams() {
+        stateLock.lock();
+        try {
+            return peerSettings.maxConcurrentStreams() == 0;
+        } finally {
+            stateLock.unlock();
+        }
+    }
+
     /** Streams reserved or open (for tests). */
     int streamCount() {
         stateLock.lock();

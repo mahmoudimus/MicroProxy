@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 import org.microproxy.FlowContext;
 import org.microproxy.frames.FrameDirection;
 import org.microproxy.frames.Http2Frame;
@@ -162,6 +163,24 @@ final class Http2Connection extends Http2Endpoint {
     /** The {@link #lastFrameNanos} the keepalive PING was sent after; timer thread only. */
     private long keepalivePingFrame;
     private ScheduledFuture<?> watchdog;
+    /**
+     * The SETTINGS_MAX_CONCURRENT_STREAMS in force: the options' unless {@link #limitStreams}
+     * lowered it. A stream beyond it is refused.
+     */
+    private volatile int streamLimit;
+    /**
+     * Serializes the SETTINGS frames the proxy sends, the preface's and {@link #limitStreams}'s,
+     * so the last limit set is the last one the client reads.
+     */
+    private final ReentrantLock settingsLock = new ReentrantLock();
+    /** Under {@link #settingsLock}: the limit the client was last sent; -1 before the preface. */
+    private int advertisedLimit = -1;
+    /** The SETTINGS frames sent (the preface's counts); written under {@link #settingsLock}. */
+    private volatile long settingsSent;
+    /** The SETTINGS acknowledgements received; the reading thread's. */
+    private volatile long settingsAcked;
+    /** The number ({@link #settingsSent}) of the SETTINGS that last lowered the limit; 0 for none. */
+    private volatile long limitLoweredBy;
 
     Http2Connection(DefaultHttpProxyServer server, ClientConnection client, Socket socket, byte[] received,
             ClientFlowContext connectionFlow, String logPrefix, HostAndPort target) {
@@ -179,6 +198,49 @@ final class Http2Connection extends Http2Endpoint {
         this.limits = new int[] {options.maxPings(), options.maxSettings(), options.maxResets(),
             options.maxWindowUpdates(), options.maxEmptyFrames(), options.maxRapidResets()};
         this.rateWindowNanos = options.rateWindow().toNanos();
+        this.streamLimit = options.maxConcurrentStreams();
+    }
+
+    /**
+     * Sets the SETTINGS_MAX_CONCURRENT_STREAMS the connection advertises and enforces, for an
+     * agent's tunnel ({@link TunnelAgent}) whose backend is unhealthy: {@code 0} pauses it, so the
+     * relay opens no new streams on it while those open finish; the options' value resumes it.
+     * Before the preface it only sets what the preface says; after, it sends SETTINGS with the
+     * new value. A stream the client opens beyond the limit is refused ({@code REFUSED_STREAM}),
+     * which a client may send again elsewhere; refusals that may have crossed the SETTINGS in
+     * flight are not counted as rapid resets. Never called on other connections, whose limit
+     * stays the options'.
+     *
+     * @param limit 0 to the options' {@link org.microproxy.Http2Options#maxConcurrentStreams()}
+     * @throws IllegalArgumentException if {@code limit} is out of that range
+     */
+    void limitStreams(int limit) {
+        if (limit < 0 || limit > options.maxConcurrentStreams()) {
+            throw new IllegalArgumentException("a stream limit of 0 to " + options.maxConcurrentStreams() + ": " + limit);
+        }
+        settingsLock.lock();
+        try {
+            int before = streamLimit;
+            streamLimit = limit;
+            if (advertisedLimit < 0 || advertisedLimit == limit || closed) return;
+            long n = settingsSent + 1;
+            settingsSent = n;
+            if (limit < before) limitLoweredBy = n;
+            if (settingsSentNanos == 0) settingsSentNanos = nanoTime();
+            advertisedLimit = limit;
+            LOG.log(Level.DEBUG, logPrefix + "SETTINGS_MAX_CONCURRENT_STREAMS now " + limit);
+            writePreface(false, Map.of(Http2Settings.MAX_CONCURRENT_STREAMS, (long) limit), 0);
+        } catch (IOException e) {
+            // The connection is going: nothing more is sent on it.
+            LOG.log(Level.DEBUG, logPrefix + "SETTINGS not sent: " + e);
+        } finally {
+            settingsLock.unlock();
+        }
+    }
+
+    /** {@return the SETTINGS_MAX_CONCURRENT_STREAMS in force (for tests)} */
+    int streamLimit() {
+        return streamLimit;
     }
 
     /**
@@ -299,21 +361,31 @@ final class Http2Connection extends Http2Endpoint {
             int idle = server.idleTimeoutMillis();
             socket.setSoTimeout(idle > 0 ? idle : (int) options.settingsAckTimeout().toMillis());
             // The server's preface: SETTINGS (and a larger connection window), sent at once.
-            Http2Settings ours = Http2Settings.builder()
-                    .enablePush(false)
-                    .enableConnectProtocol(true)
-                    .maxConcurrentStreams(options.maxConcurrentStreams())
-                    .initialWindowSize(options.initialWindowSize())
-                    .maxHeaderListSize(maxHeaderListSize)
-                    .build();
-            int connectionIncrement = options.connectionWindowSize() - Http2Settings.DEFAULT_INITIAL_WINDOW_SIZE;
-            stateLock.lock();
+            // (Under settingsLock: a limitStreams meanwhile sends its SETTINGS after these.)
+            settingsLock.lock();
             try {
-                if (connectionIncrement > 0) flow.onWindowUpdateSent(0, connectionIncrement);
+                int limit = streamLimit;
+                Http2Settings ours = Http2Settings.builder()
+                        .enablePush(false)
+                        .enableConnectProtocol(true)
+                        .maxConcurrentStreams(limit)
+                        .initialWindowSize(options.initialWindowSize())
+                        .maxHeaderListSize(maxHeaderListSize)
+                        .build();
+                int connectionIncrement = options.connectionWindowSize() - Http2Settings.DEFAULT_INITIAL_WINDOW_SIZE;
+                stateLock.lock();
+                try {
+                    if (connectionIncrement > 0) flow.onWindowUpdateSent(0, connectionIncrement);
+                } finally {
+                    stateLock.unlock();
+                }
+                settingsSent = 1;
+                if (limit < options.maxConcurrentStreams()) limitLoweredBy = 1;
+                writePreface(false, ours, connectionIncrement);
+                advertisedLimit = limit;
             } finally {
-                stateLock.unlock();
+                settingsLock.unlock();
             }
-            writePreface(false, ours, connectionIncrement);
             settingsSentNanos = nanoTime();
 
             reader.readClientPreface();
@@ -573,9 +645,11 @@ final class Http2Connection extends Http2Endpoint {
             if (server.isStopping()) stopGracefully();
             return;
         }
-        if (activeStreams >= options.maxConcurrentStreams()) {
-            // Refused streams cost as much as reset ones: count them alike.
-            count(RAPID_RESET);
+        int limit = streamLimit;
+        if (activeStreams >= limit) {
+            // Refused streams cost as much as reset ones: count them alike; but not those the
+            // client may have sent before it read the SETTINGS that lowered the limit.
+            if (limit >= options.maxConcurrentStreams() || settingsAcked >= limitLoweredBy) count(RAPID_RESET);
             LOG.log(Level.DEBUG, logPrefix + "refusing stream " + id + ": " + activeStreams + " streams open");
             resetStream(id, ErrorCode.REFUSED_STREAM, null);
             return;
@@ -740,7 +814,10 @@ final class Http2Connection extends Http2Endpoint {
 
     private void onSettings(Frame.Settings settings) throws IOException {
         if (settings.ack()) {
-            settingsSentNanos = 0;
+            // (The reading thread alone writes settingsAcked.)
+            long acked = settingsAcked + 1;
+            settingsAcked = acked;
+            if (acked >= settingsSent) settingsSentNanos = 0;
             return;
         }
         applySettings(settings);
