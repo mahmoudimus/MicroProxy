@@ -40,6 +40,18 @@ public interface DnsTransport {
         return new UdpDnsTransport(List.copyOf(servers), (int) Math.max(1, timeout.toMillis()));
     }
 
+    /** TLS parameters that only put P-256 last in the JDK's default named groups. */
+    private static javax.net.ssl.SSLParameters p256LastParameters() {
+        javax.net.ssl.SSLParameters params = new javax.net.ssl.SSLParameters();
+        try {
+            org.microproxy.tls.NamedGroups.applyP256Last(
+                    params, javax.net.ssl.SSLContext.getDefault().getDefaultSSLParameters());
+        } catch (java.security.NoSuchAlgorithmException e) {
+            // no default context: leave the JDK's own order
+        }
+        return params;
+    }
+
     /**
      * DNS over HTTPS (RFC 8484) to a resolver such as {@code https://cloudflare-dns.com/dns-query}
      * or {@code https://dns.google/dns-query}. The connection uses the JVM's default proxy settings.
@@ -53,6 +65,7 @@ public interface DnsTransport {
                 .connectTimeout(timeout)
                 .proxy(ProxySelector.getDefault() != null
                         ? ProxySelector.getDefault() : java.net.http.HttpClient.Builder.NO_PROXY)
+                .sslParameters(p256LastParameters())
                 .build();
         return query -> {
             java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder(endpoint)
