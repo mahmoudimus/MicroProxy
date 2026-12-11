@@ -141,18 +141,10 @@ Envoy's routes can: `HttpFilters.maxStreamDuration()` and `HttpFilters.streamIdl
 (`HttpFiltersBuilder.maxStreamDuration` and `.streamIdleTimeout`), where `null` keeps the
 policy's, zero turns the limit off, and the first filter of a chain that chooses wins.
 
-!!! warning "Not enforced yet"
-    `max_requests_per_connection`, `max_connection_duration` and `drain_timeout` are enforced
-    ([Connection lifetime](#connection-lifetime)), and so are the upstream limits. The other fields are accepted, checked and shown by
-    `/config_dump` now, and their stats are registered at zero; the proxy enforces each as the
-    work of [#93](https://github.com/mahmoudimus/MicroProxy/issues/93) lands. Until then they do
-    not change how traffic is handled: no request is refused, no header is dropped and no
-    connection is closed for them. `request_timeout` and `stream_idle_timeout` are
-    enforced: see [Request and stream timeouts](#request-and-stream-timeouts). So is
-    `max_stream_duration`: see [max_stream_duration](#max_stream_duration). `max_headers_count`
-    and `max_request_headers_kb` are enforced ([Header limits](#header-limits)), and so is
-    `headers_with_underscores_action` (see
-    [Header names with underscores](../security.md#header-names-with-underscores)).
+The proxy enforces every field above: see [Connection lifetime](#connection-lifetime),
+[Request and stream timeouts](#request-and-stream-timeouts),
+[max_stream_duration](#max_stream_duration), [Header limits](#header-limits) and [Header names
+with underscores](../security.md#header-names-with-underscores).
 
 ### Request and stream timeouts
 
