@@ -24,9 +24,24 @@ curl -x http://127.0.0.1:8080 --cacert microproxy-ca.pem https://example.com/
 | `--mitm-ca-password <pw>` | the key store's password (default `microproxy`) |
 | `--mitm-trust-all` | do not validate upstream server certificates |
 
+### CA and leaf key type
+
+New CAs and the leaf certificates they issue use EC P-384 keys with ECDSA-SHA384 signatures. This
+follows [curl's approach](https://github.com/curl/curl/issues/24288) (fixed in
+[curl#24326](https://github.com/curl/curl/pull/24326)): P-256 stays supported for interoperability
+but MicroProxy does not prefer it in its own defaults. The default TLS key-exchange group order
+(`TlsConfig`) is X25519, P-384, then P-256 last. P-256 is still offered and accepted, and browser
+fingerprint profiles keep the browsers' own group order.
+
+An existing P-256 CA keeps loading and issuing; its signatures stay ECDSA-SHA256. Chrome
+distrusts chains to P-256 CA keys from 2027-03-15, so regenerate any installed CA before then:
+delete the key store (`microproxy-ca.p12` by default, or the file given to `--mitm-ca`) and its
+`.pem`, start the proxy with `--mitm` (or call `CertificateAuthority.loadOrCreate`) to create a
+P-384 CA, then install the new `.pem` in your clients' trust stores and remove the old one.
+
 From Java, give the bootstrap a `MitmManager`. `CertificateAuthorityMitmManager` issues per-host
-certificates on demand (EC P-256), whose SANs copy the real server's DNS names, through a small
-built-in X.509/DER encoder (`org.microproxy.tls.CertificateBuilder`): only the JDK is used. It
+certificates on demand (EC P-384, signed with ECDSA-SHA384), whose SANs copy the real server's
+DNS names, through a small built-in X.509/DER encoder (`org.microproxy.tls.CertificateBuilder`): only the JDK is used. It
 validates real servers against the JDK trust store unless given another upstream context:
 
 ```java
