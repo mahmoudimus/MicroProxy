@@ -18,9 +18,13 @@ import java.util.Objects;
  * upstream gets the default thresholds ({@link #thresholds()}) unless {@link #forHost} or {@link
  * #forChainedProxy} names it.
  *
+ * <p>The breakers are off unless configured: a proxy's bootstrap starts from {@link #unlimited()},
+ * since any limit would newly refuse traffic that a busy upstream (a single chained proxy that
+ * every client goes through, say) gets today.
+ *
  * <ul>
- *   <li>{@code max_connections}: connections (TCP, and tunnels through an HTTP/2 chained proxy)
- *       open to the upstream, idle ones included. A request or tunnel that needs one more is
+ *   <li>{@code max_connections}: connections (TCP, and tunnels and request streams through an
+ *       HTTP/2 chained proxy) open to the upstream, idle ones included. A request or tunnel that needs one more is
  *       refused; one that finds an idle connection is not.
  *   <li>{@code max_pending_requests}: requests and tunnels waiting for a connection to the
  *       upstream (connecting, or waiting for a pooled connection or an HTTP/2 stream).
@@ -29,10 +33,11 @@ import java.util.Objects;
  *   <li>{@code max_retries}: retries in progress to the upstream, for the retry policy.
  * </ul>
  *
- * <p>The defaults are Envoy's: 1024 connections, 1024 pending requests, 1024 requests and 3
- * retries per upstream ({@link #defaults()}). {@link #unlimited()} turns the breakers off. Set them
- * with {@link HttpProxyServerBootstrap#withCircuitBreakers}, {@code --circuit-breakers} or the
- * {@code circuit_breakers} property.
+ * <p>Envoy's defaults are 1024 connections, 1024 pending requests, 1024 requests and 3 retries
+ * per upstream ({@link #defaults()}): what a threshold left out of a setting takes. {@link
+ * #unlimited()} turns the breakers off. Set them with {@link
+ * HttpProxyServerBootstrap#withCircuitBreakers}, {@code --circuit-breakers} or the {@code
+ * circuit_breakers} property.
  *
  * <p>Instances are immutable and thread-safe; {@link #forHost} and {@link #forChainedProxy} return
  * new ones.
@@ -179,16 +184,17 @@ public final class CircuitBreakers {
     }
 
     /**
-     * Envoy's default thresholds for every upstream ({@link Thresholds#defaults()}).
+     * Envoy's default thresholds for every upstream ({@link Thresholds#defaults()}). Not the
+     * proxy's default, which is {@link #unlimited()}.
      *
-     * @return the default circuit breakers
+     * @return Envoy's default circuit breakers
      */
     public static CircuitBreakers defaults() {
         return DEFAULTS;
     }
 
     /**
-     * No limits for any upstream: the breakers never open.
+     * No limits for any upstream: the breakers never open. The proxy's default.
      *
      * @return circuit breakers that never refuse
      */

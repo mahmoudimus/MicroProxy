@@ -425,6 +425,7 @@ final class Http3UpstreamStream extends ServerConnection {
     /** Ends the stream, resetting what is still open of it; the connection stays. */
     @Override
     void close() {
+        releaseCircuitBreakerSlot();
         if (!done.compareAndSet(false, true)) return;
         if (!writer.ended()) writer.reset(Http3ErrorCode.H3_REQUEST_CANCELLED);
         if (!reader.ended()) reader.abort(Http3ErrorCode.H3_REQUEST_CANCELLED);

@@ -9,9 +9,9 @@ and per chained proxy, and to read what they did from the stats and the access l
 A circuit breaker limits what the proxy has in use with one upstream at once. Over a limit, the
 request (or `CONNECT`) is answered `503 Service Unavailable` at once, with the `UO` response
 flag, instead of waiting behind the others until the connect timeout. The thresholds and their
-defaults are Envoy's:
+defaults are Envoy's, but the breakers are off until you set them (see below):
 
-| threshold | what counts against it | default |
+| threshold | what counts against it | Envoy's default |
 |---|---|---|
 | `max_connections` | connections open to the upstream, idle ones included: TCP connections (whatever they carry: HTTP/1.1, an HTTP/2 connection's streams, a `CONNECT` tunnel), and each tunnel or request stream through an HTTP/2 chained proxy. A request that needs a new connection is refused; one that finds an idle connection (its client's, or a pooled one) is not | `1024` |
 | `max_pending_requests` | requests and `CONNECT`s waiting for a connection: connecting, waiting for a pooled connection (`--shared-pool` with its per-host limit), or for a stream on an HTTP/2 connection being made | `1024` |
@@ -25,19 +25,25 @@ An upstream is:
 - the chained proxy, by its address, for everything that goes through it, whatever the
   destination: a proxy's thresholds cover all the traffic sent through it.
 
-When a route lists several chained proxies, one whose `max_connections` breaker is open is passed
-over for the next, as no failure of its own; when every one is, the request gets `503` and `UO`.
+A request counts against the upstream it is sent to. When a route lists several chained proxies
+(or a chained proxy and the direct connection), one whose `max_connections`,
+`max_pending_requests` or `max_requests` breaker is open is passed over for the next, as no
+failure of its own, and so is one that a request fails over to after the first could not be
+reached; when every one is, the request gets `503` and `UO`.
 
-The breakers are on by default with Envoy's thresholds, which a single destination rarely reaches.
-A forward proxy that fans in many clients to one origin or one chained proxy may need higher
-thresholds, or none: `unlimited` turns them off.
+The breakers are off by default (`unlimited`). Envoy turns them on with the thresholds above, but
+here that would newly refuse traffic a proxy carries today: a forward proxy that sends every
+client through one chained proxy would refuse its 1025th open tunnel. Set `default` to get
+Envoy's thresholds, or thresholds sized for your upstreams.
 
 ### Configuring
 
 The default thresholds apply to every upstream that has none of its own. Each setting takes
 `max_connections=N,max_pending_requests=N,max_requests=N,max_retries=N`, in any order; a
-threshold left out keeps Envoy's default (whatever the defaults are set to), a value may be
-`unlimited`, and the whole setting `unlimited` removes every limit.
+threshold left out takes Envoy's default (whatever the defaults are set to), a value may be
+`unlimited`, the whole setting `default` sets Envoy's four thresholds, and `unlimited` removes
+every limit. Naming one destination or chained proxy limits only that one while the defaults
+stay `unlimited`.
 
 ```sh
 java -jar microproxy.jar --circuit-breakers max_connections=256,max_requests=512 \

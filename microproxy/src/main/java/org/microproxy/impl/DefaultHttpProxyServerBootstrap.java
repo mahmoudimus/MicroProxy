@@ -146,8 +146,8 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
      * clears it.
      */
     DownstreamConnectionLimits sharedDownstreamLimits;
-    /** Envoy's circuit breakers per upstream ({@link #withCircuitBreakers}). */
-    CircuitBreakers circuitBreakers = CircuitBreakers.defaults();
+    /** Envoy's circuit breakers per upstream ({@link #withCircuitBreakers}); off unless set. */
+    CircuitBreakers circuitBreakers = CircuitBreakers.unlimited();
     Duration poolIdleTimeout;
     /** Epic #93's upstream connection limits: requests per connection (0 = none), lifetime (zero = none), drain. */
     int upstreamMaxRequestsPerConnection;

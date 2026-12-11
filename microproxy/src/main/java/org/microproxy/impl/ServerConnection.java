@@ -353,7 +353,12 @@ class ServerConnection {
         if (closed.get()) releaseCircuitBreakerSlot();
     }
 
-    private void releaseCircuitBreakerSlot() {
+    /**
+     * Gives back the circuit breaker slot this connection holds, if any; only the first call does
+     * anything. {@link #close()} calls it, and so must a subclass that overrides {@code close()}
+     * without calling it (a stream on a shared connection).
+     */
+    final void releaseCircuitBreakerSlot() {
         UpstreamCircuitBreakers.Slot slot = breakerSlot.getAndSet(null);
         if (slot != null) slot.release();
     }

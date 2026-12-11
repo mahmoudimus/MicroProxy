@@ -1555,9 +1555,9 @@ public interface HttpProxyServerBootstrap {
      * {@code 503} at once with the {@code UO} response flag, and {@code
      * cluster.<cluster>.upstream_cx_overflow} or {@code upstream_rq_pending_overflow} counts it.
      *
-     * <p>The default is {@link CircuitBreakers#defaults()}, Envoy's thresholds (1024 connections,
-     * 1024 pending requests, 1024 requests and 3 retries per upstream); {@link
-     * CircuitBreakers#unlimited()} turns them off. Unlike the shared pool's limits ({@link
+     * <p>The default is {@link CircuitBreakers#unlimited()}: no limits, as before the breakers
+     * existed. {@link CircuitBreakers#defaults()} has Envoy's thresholds (1024 connections, 1024
+     * pending requests, 1024 requests and 3 retries per upstream). Unlike the shared pool's limits ({@link
      * #withMaxConnectionsPerHost}), they apply whether or not the pool is on, and refuse rather than
      * wait.
      *
@@ -1571,10 +1571,10 @@ public interface HttpProxyServerBootstrap {
     /**
      * The circuit breakers set so far ({@link #withCircuitBreakers}).
      *
-     * @return the circuit breakers, {@link CircuitBreakers#defaults()} unless set
+     * @return the circuit breakers, {@link CircuitBreakers#unlimited()} unless set
      */
     default CircuitBreakers getCircuitBreakers() {
-        return CircuitBreakers.defaults();
+        return CircuitBreakers.unlimited();
     }
 
     /**

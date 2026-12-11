@@ -340,9 +340,13 @@ final class Http2UpstreamStream extends ServerConnection implements StreamSocket
         return !connection.isClosed() && !state.rstWritten;
     }
 
-    /** Ends the stream, resetting it if it is still open either way; the connection stays. */
+    /**
+     * Ends the stream, resetting it if it is still open either way; the connection stays. A stream
+     * to a chained proxy gives back the {@code max_connections} slot it stands for.
+     */
     @Override
     void close() {
+        releaseCircuitBreakerSlot();
         connection.cancel(state);
     }
 
