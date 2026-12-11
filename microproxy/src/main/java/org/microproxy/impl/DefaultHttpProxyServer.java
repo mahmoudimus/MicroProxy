@@ -232,6 +232,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     final DownstreamConnectionLimits downstreamLimits;
     private ServerSocket serverSocket;
     private ExecutorService executor;
+    /** The timers of client connections' lifetime limits; made as the server binds. */
+    volatile ConnectionLifetimes lifetimes;
     private volatile Thread acceptor;
     /** Whether the warning for an explicit EAGER server handshake with a browser profile was logged. */
     final AtomicBoolean warnedEagerBrowserProfile = new AtomicBoolean();
@@ -645,6 +647,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         InetSocketAddress requested = config.address();
         // before the HTTP/3 listener, which accepts connections as soon as it is bound
         executor = Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name(name + "-conn-", 0).factory());
+        lifetimes = new ConnectionLifetimes(name);
         for (int attempt = 1; ; attempt++) {
             try {
                 serverSocket = new ServerSocket();
@@ -1151,6 +1154,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             }
             connections.forEach(ClientConnection::close);
             stopTunnel(Duration.ZERO);
+            lifetimes.close();
             Http3Listener listener = http3Listener;
             if (listener != null) listener.close();
             TransparentQuicListener quicListener = transparentQuicListener;

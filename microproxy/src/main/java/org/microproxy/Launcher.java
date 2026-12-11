@@ -98,13 +98,10 @@ public final class Launcher {
               --request-head-timeout <millis>  longest HTTP/1 request head (default 30000, 0 = none)
               --max-requests-per-connection <n>  requests a client connection may carry, then
                                            Connection: close or GOAWAY (default 0 = no limit)
-                                           not enforced yet (#93): accepted, changes nothing
               --max-connection-duration <millis>  longest a client connection lives, then closes
                                            gracefully (default 0 = no limit)
-                                           not enforced yet (#93): accepted, changes nothing
-              --drain-timeout <millis>     how long a connection those limits close keeps its
-                                           requests in progress (default 5000)
-                                           not enforced yet (#93): accepted, changes nothing
+              --drain-timeout <millis>     how long a connection whose duration is up keeps its
+                                           requests in progress, then resets them (default 5000)
               --request-timeout <millis>   longest a whole request (head and body) may take to
                                            arrive; 408 after (default 0 = no limit)
                                            not enforced yet (#93): accepted, changes nothing

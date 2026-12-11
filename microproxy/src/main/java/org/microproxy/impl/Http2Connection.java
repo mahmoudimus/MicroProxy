@@ -147,6 +147,8 @@ final class Http2Connection extends Http2Endpoint {
     private boolean peerGoingAway;
 
     private volatile int activeStreams;
+    /** The streams the client has opened and the proxy accepted, for max_requests_per_connection; the reading thread's. */
+    private int requests;
     private volatile long lastFrameNanos = System.nanoTime();
     private volatile long lastStreamEndNanos;
     /** When the proxy's SETTINGS were sent, until the client acknowledges them; then 0. */
@@ -596,6 +598,13 @@ final class Http2Connection extends Http2Endpoint {
         if (server.drainClose()) {
             // Draining: this stream is served, and GOAWAY names it the last one.
             client.drain();
+        }
+        int maxRequests = client.maxRequestsPerConnection(2);
+        if (maxRequests > 0 && ++requests >= maxRequests) {
+            // max_requests_per_connection: this stream is served, and GOAWAY names it the last one,
+            // sent before the next HEADERS is read.
+            goAway(ErrorCode.NO_ERROR, "max_requests_per_connection");
+            client.retire(ClientConnection.Retirement.MAX_REQUESTS);
         }
     }
 
@@ -1132,6 +1141,26 @@ final class Http2Connection extends Http2Endpoint {
 
     boolean isIdle() {
         return activeStreams == 0;
+    }
+
+    /**
+     * The connection outlived {@code max_connection_duration} and then {@code drain_timeout}: each
+     * stream still open is reset ({@code CANCEL}) and ends with the {@code DT} response flag; the
+     * caller then closes the connection.
+     */
+    void drainTimedOut() {
+        List<Http2StreamChannel> open;
+        stateLock.lock();
+        try {
+            open = new ArrayList<>(streams.values());
+        } finally {
+            stateLock.unlock();
+        }
+        for (Http2StreamChannel s : open) {
+            s.flowContext().addResponseFlag(org.microproxy.ResponseFlag.DURATION_TIMEOUT);
+            s.flowContext().defaultResponseCodeDetails(ClientConnection.MAX_DURATION_DETAILS);
+            resetStream(s.id, ErrorCode.CANCEL, new IOException("drain_timeout after max_connection_duration"));
+        }
     }
 
     /**

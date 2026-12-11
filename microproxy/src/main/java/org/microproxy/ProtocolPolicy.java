@@ -387,9 +387,10 @@ public final class ProtocolPolicy {
      * How many requests one client connection may carry; zero, the default, for no limit (Envoy's
      * {@code max_requests_per_connection}). Once a connection has carried that many, HTTP/1
      * answers the last with {@code Connection: close}, and HTTP/2 and HTTP/3 send GOAWAY and
-     * drain, counting {@code downstream_cx_max_requests_reached}.
-     *
-     * <p>Not enforced yet: epic #93's task T1a enforces it.
+     * drain, counting {@code downstream_cx_max_requests_reached}. The requests it accepted are
+     * left to finish ({@link #drainTimeout()} does not apply). A {@code CONNECT} counts, but its
+     * answer cannot close the connection: the requests inside a session the proxy intercepts count
+     * on the same connection.
      *
      * @return the field's value, or empty when this policy leaves it unset
      */
@@ -401,9 +402,9 @@ public final class ProtocolPolicy {
      * How long a client connection may live, from when it was accepted; zero, the default, for no
      * limit (Envoy's {@code max_connection_duration}). On expiry the connection closes gracefully,
      * as for {@link #maxRequestsPerConnection()}, once its requests in progress are done or after
-     * {@link #drainTimeout()}, counting {@code downstream_cx_max_duration_reached}.
-     *
-     * <p>Not enforced yet: epic #93's task T1a enforces it.
+     * {@link #drainTimeout()}, counting {@code downstream_cx_max_duration_reached}. The policy of
+     * the protocol the connection starts serving applies (HTTP/1 for a session the proxy
+     * intercepts, even when it turns to HTTP/2). Tunnels count as requests in progress.
      *
      * @return the field's value, or empty when this policy leaves it unset
      */
@@ -412,12 +413,11 @@ public final class ProtocolPolicy {
     }
 
     /**
-     * How long a client connection that a limit ({@link #maxRequestsPerConnection()}, {@link
-     * #maxConnectionDuration()}) closes may keep its requests in progress before it is closed
-     * anyway; zero does not wait for them. The default is 5 seconds, as Envoy's {@code
-     * drain_timeout}.
-     *
-     * <p>Not enforced yet: epic #93's task T1a enforces it.
+     * How long a client connection that {@link #maxConnectionDuration()} closes may keep its
+     * requests in progress before it is closed anyway; zero does not wait for them. They are then
+     * reset (HTTP/2, HTTP/3) or cut off (HTTP/1), with the {@code DT} response flag. The default is
+     * 5 seconds, as Envoy's {@code drain_timeout}. A connection that {@link
+     * #maxRequestsPerConnection()} closes is left to finish its requests.
      *
      * @return the field's value, or empty when this policy leaves it unset
      */

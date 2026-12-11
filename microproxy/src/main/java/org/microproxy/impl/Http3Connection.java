@@ -93,6 +93,8 @@ final class Http3Connection extends Http3Endpoint {
     private boolean goAwaySent;
 
     private volatile int activeStreams;
+    /** The request streams the proxy accepted, for max_requests_per_connection; the accepting thread's. */
+    private int requests;
     private final AtomicBoolean shutDown = new AtomicBoolean();
     /** The CONNECT-UDP flows of the connection, by their streams' ids; the size guarded by stateLock. */
     private final Map<Long, UdpFlow> udpFlows = new ConcurrentHashMap<>();
@@ -352,6 +354,12 @@ final class Http3Connection extends Http3Endpoint {
         if (server.drainClose()) {
             // Draining: this stream is served, and GOAWAY names the next one as the first refused.
             client.drain();
+        }
+        int maxRequests = client.maxRequestsPerConnection(3);
+        if (maxRequests > 0 && ++requests >= maxRequests) {
+            // max_requests_per_connection: this stream is served, and GOAWAY (decided on now, before
+            // the next stream is accepted) names the next one as the first refused.
+            client.retire(ClientConnection.Retirement.MAX_REQUESTS);
         }
     }
 
@@ -632,6 +640,26 @@ final class Http3Connection extends Http3Endpoint {
 
     boolean isIdle() {
         return activeStreams == 0;
+    }
+
+    /**
+     * The connection outlived {@code max_connection_duration} and then {@code drain_timeout}: each
+     * request stream still open is reset ({@code H3_REQUEST_CANCELLED}) and ends with the {@code DT}
+     * response flag; the caller then closes the connection.
+     */
+    void drainTimedOut() {
+        List<Http3StreamChannel> open;
+        stateLock.lock();
+        try {
+            open = new ArrayList<>(streams.values());
+        } finally {
+            stateLock.unlock();
+        }
+        for (Http3StreamChannel s : open) {
+            s.flowContext().addResponseFlag(org.microproxy.ResponseFlag.DURATION_TIMEOUT);
+            s.flowContext().defaultResponseCodeDetails(ClientConnection.MAX_DURATION_DETAILS);
+            s.resetStream(Http3ErrorCode.H3_REQUEST_CANCELLED);
+        }
     }
 
     /** Waits, up to {@code nanos}, for the threads of the connection's streams to end: see {@link Http2Connection#awaitStreams}. */

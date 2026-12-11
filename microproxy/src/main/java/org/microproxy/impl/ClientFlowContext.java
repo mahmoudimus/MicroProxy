@@ -287,6 +287,8 @@ final class ClientFlowContext extends FlowContext {
         this.failure = failure;
         // A client that reset its stream made the server connection fail: the reset says why.
         if (hasResponseFlag(ResponseFlag.DOWNSTREAM_REMOTE_RESET)) return;
+        // So did the proxy, cutting the exchange off at its connection's drain_timeout (DT).
+        if (hasResponseFlag(ResponseFlag.DURATION_TIMEOUT)) return;
         details = "proxy_failure:" + failureKind(failure);
         switch (failure) {
             case ProxyFailure.UnresolvedHost f -> addResponseFlag(ResponseFlag.DNS_RESOLUTION_FAILED);
