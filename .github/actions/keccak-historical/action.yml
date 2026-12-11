@@ -4,6 +4,12 @@ inputs:
   selection-sha256:
     description: Independently selected Keccak CI manifest SHA256
     required: true
+  predelta-sha256:
+    description: >-
+      SHA-256 of the keccak-006 pre-release delta (formal/source/epochs/keccak-006-predelta/pre-release.json). The
+      keccak-004 preparation pins current-checkout inputs that the delta declares; it runs on the view that restores
+      exactly those paths to their 0.10.0 bytes, so any undeclared change still fails.
+    required: true
 outputs:
   prepared:
     description: Fresh prepared epoch directory
@@ -28,10 +34,18 @@ runs:
       shell: bash
       env:
         KECCAK_SELECTION_SHA: ${{ inputs.selection-sha256 }}
+        KECCAK_PREDELTA_SHA256: ${{ inputs.predelta-sha256 }}
       run: |
-        python -I -B formal/source/epochs/keccak-004/ci/run.py prepare \
+        python -I -B "$GITHUB_WORKSPACE/scripts/ci/workflow.py" run-pinned \
+          --sha256 428d1e2af748a9ff00dd5e65dba9067222106d8b556682655b8ee3ec0c2d8ae8 \
+          formal/source/epochs/keccak-006-predelta/delta.py materialize \
           --repository "$GITHUB_WORKSPACE" \
-          --selection "$GITHUB_WORKSPACE/formal/source/epochs/keccak-004/ci/selection.json" \
+          --delta formal/source/epochs/keccak-006-predelta/pre-release.json \
+          --expected-delta-sha256 "$KECCAK_PREDELTA_SHA256" \
+          --output "$RUNNER_TEMP/keccak-historical-view"
+        python -I -B "$RUNNER_TEMP/keccak-historical-view/formal/source/epochs/keccak-004/ci/run.py" prepare \
+          --repository "$RUNNER_TEMP/keccak-historical-view" \
+          --selection "$RUNNER_TEMP/keccak-historical-view/formal/source/epochs/keccak-004/ci/selection.json" \
           --expected-selection-sha256 "$KECCAK_SELECTION_SHA" \
           --output "$RUNNER_TEMP/keccak-prepared"
         python -I -B "$GITHUB_WORKSPACE/scripts/ci/workflow.py" receipt-outputs \

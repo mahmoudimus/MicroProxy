@@ -6230,12 +6230,18 @@ final class ClientConnection implements Runnable {
             proxy.filterRequest(connect);
             stripRequestHeaders(connect.headers());
             traceUpstream(ex, connect.headers());
-            stream.writeRequestHead(connect, false, false);
             HttpResponse reply;
-            do {
-                stream.awaitResponseHead();
-                reply = stream.readResponse(server.limits);
-            } while (reply.status().code() / 100 == 1);
+            try {
+                stream.writeRequestHead(connect, false, false);
+                do {
+                    stream.awaitResponseHead();
+                    reply = stream.readResponse(server.limits);
+                } while (reply.status().code() / 100 == 1);
+            } catch (Http2UpstreamConnection.Unprocessed e) {
+                throw e; // sent again on another connection (connectViaHttp2)
+            } catch (IOException e) {
+                throw chainedProxyEnded(e);
+            }
             if (reply.status().code() / 100 != 2) {
                 throw ChainedProxyConnectException.refused(reply.status().code(), reply.status().reasonPhrase());
             }
@@ -6277,6 +6283,25 @@ final class ClientConnection implements Runnable {
             }
             throw e;
         }
+    }
+
+    /**
+     * What {@code e} is, thrown while a {@code CONNECT} went to an HTTP/2 chained proxy until its
+     * answer: the proxy's reset of the stream, or of the connection (also a GOAWAY with an error
+     * that the connection then ended after), is {@link ChainedProxyConnectException#reset}, its
+     * close of the connection, or of the stream before it answered, is {@link
+     * ChainedProxyConnectException#closed}. Anything else (a timeout, the stream cancelled by the
+     * proxy itself, a malformed answer, a failed write) is {@code e}.
+     */
+    static IOException chainedProxyEnded(IOException e) {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            if (t instanceof Http2UpstreamConnection.PeerEnded p) {
+                return p.kind == Http2UpstreamConnection.PeerEnded.Kind.RESET
+                        ? ChainedProxyConnectException.reset(p) : ChainedProxyConnectException.closed(p);
+            }
+        }
+        if (e instanceof java.io.EOFException) return ChainedProxyConnectException.closed(e);
+        return e;
     }
 
     /**
