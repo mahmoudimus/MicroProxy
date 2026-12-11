@@ -1189,6 +1189,7 @@ final class ClientConnection implements Runnable {
         cxOpened(server.stats.listener());
         try {
             rawSocket.setTcpNoDelay(true);
+            server.socketBuffers.client(rawSocket);
             rawSocket.setSoTimeout(server.idleTimeoutMillis());
             clientDetails.setClientAddress((InetSocketAddress) rawSocket.getRemoteSocketAddress());
             if (rawSocket.getLocalSocketAddress() instanceof InetSocketAddress local) flowContext.localAddress(local);
@@ -5782,6 +5783,7 @@ final class ClientConnection implements Runnable {
         filters.proxyToServerConnectionStarted();
         Socket plain = new Socket(Proxy.NO_PROXY);
         try {
+            server.socketBuffers.upstream(plain);
             InetSocketAddress local = proxy != null && proxy.getLocalAddress() != null
                     ? proxy.getLocalAddress() : server.localAddress;
             if (local != null) {

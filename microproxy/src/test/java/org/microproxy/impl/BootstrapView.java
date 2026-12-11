@@ -62,6 +62,12 @@ public record BootstrapView(
                 b.maxHeaderSize, b.maxChunkSize, b.localAddress, b.allowRequestToOriginServer);
     }
 
+    /** The socket buffer sizes: upstream receive, upstream send, client receive, client send (zero: unset). */
+    public static List<Integer> socketBuffers(HttpProxyServerBootstrap bootstrap) {
+        SocketBuffers b = ((DefaultHttpProxyServerBootstrap) bootstrap).socketBuffers;
+        return List.of(b.upstreamReceive(), b.upstreamSend(), b.clientReceive(), b.clientSend());
+    }
+
     /** Whether the listener serves SOCKS clients only ({@code withSocksServer}, {@code socks5} mode). */
     public static boolean socksServer(HttpProxyServerBootstrap bootstrap) {
         return ((DefaultHttpProxyServerBootstrap) bootstrap).socksServer;

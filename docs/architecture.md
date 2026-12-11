@@ -61,7 +61,9 @@ the stop stays queued in direct memory. In MicroProxy, `relayResponseBody()` rea
 body into its 64 KiB relay buffer and writes it; when the client's socket is full the write blocks
 and the virtual thread parks, so it reads no more, the bytes in flight wait in the kernel's socket
 buffers, and TCP flow control slows the server. The cost per slow reader is measured on
-[Performance against other proxies](project/performance.md#adversarial-clients-under-a-memory-cap).
+[Performance against other proxies](project/performance.md#adversarial-clients-under-a-memory-cap);
+the socket buffer sizes can be fixed to
+[bound it](project/performance.md#bounding-the-kernels-share-of-a-slow-readers-memory).
 <!-- perf:arch-slowread -->
 
 Measured with 200 slow readers and each proxy capped at 512 MB, RSS rose by about 1,044 (985–1,120) KB per reader for LittleProxy and 151 (146–155) KB for MicroProxy (median of 5 runs, lowest–highest in parentheses).

@@ -97,6 +97,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     boolean socksDetection;
     Duration idleConnectionTimeout = Duration.ofSeconds(70);
     int connectTimeoutMs = 40_000;
+    SocketBuffers socketBuffers = SocketBuffers.UNSET;
     Duration tlsHandshakeTimeout = Duration.ofSeconds(10);
     boolean littleProxyCompatibility;
     HostResolver serverResolver = new DefaultHostResolver();
@@ -219,6 +220,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         c.socksDetection = socksDetection;
         c.idleConnectionTimeout = idleConnectionTimeout;
         c.connectTimeoutMs = connectTimeoutMs;
+        c.socketBuffers = socketBuffers;
         c.tlsHandshakeTimeout = tlsHandshakeTimeout;
         c.littleProxyCompatibility = littleProxyCompatibility;
         c.serverResolver = serverResolver;
@@ -341,6 +343,18 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         }
         if (p.containsKey("connect_timeout")) {
             withConnectTimeout(Integer.parseInt(p.getProperty("connect_timeout").strip()));
+        }
+        if (p.containsKey("socket_upstream_receive_buffer")) {
+            withUpstreamReceiveBufferSize(Integer.parseInt(p.getProperty("socket_upstream_receive_buffer").strip()));
+        }
+        if (p.containsKey("socket_upstream_send_buffer")) {
+            withUpstreamSendBufferSize(Integer.parseInt(p.getProperty("socket_upstream_send_buffer").strip()));
+        }
+        if (p.containsKey("socket_client_send_buffer")) {
+            withClientSendBufferSize(Integer.parseInt(p.getProperty("socket_client_send_buffer").strip()));
+        }
+        if (p.containsKey("socket_client_receive_buffer")) {
+            withClientReceiveBufferSize(Integer.parseInt(p.getProperty("socket_client_receive_buffer").strip()));
         }
         if (p.containsKey("request_head_timeout")) {
             withRequestHeadTimeout(Duration.ofMillis(Long.parseLong(p.getProperty("request_head_timeout").strip())));
@@ -891,6 +905,30 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     @Override
     public HttpProxyServerBootstrap withConnectTimeout(int connectTimeoutMs) {
         this.connectTimeoutMs = connectTimeoutMs;
+        return this;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withUpstreamReceiveBufferSize(int bytes) {
+        this.socketBuffers = socketBuffers.withUpstreamReceive(bytes);
+        return this;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withUpstreamSendBufferSize(int bytes) {
+        this.socketBuffers = socketBuffers.withUpstreamSend(bytes);
+        return this;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withClientSendBufferSize(int bytes) {
+        this.socketBuffers = socketBuffers.withClientSend(bytes);
+        return this;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withClientReceiveBufferSize(int bytes) {
+        this.socketBuffers = socketBuffers.withClientReceive(bytes);
         return this;
     }
 

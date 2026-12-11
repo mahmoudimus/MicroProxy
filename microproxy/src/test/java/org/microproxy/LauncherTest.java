@@ -615,6 +615,47 @@ class LauncherTest {
     }
 
     @Test
+    void socketBufferSizesAreUnsetByDefaultAndSetByFlags() throws IOException {
+        assertEquals(List.of(0, 0, 0, 0), BootstrapView.socketBuffers(parse().bootstrap()));
+        assertEquals(List.of(65536, 32768, 16384, 8192), BootstrapView.socketBuffers(parse(
+                "--socket-upstream-receive-buffer", "65536", "--socket-upstream-send-buffer", "32768",
+                "--socket-client-receive-buffer", "16384", "--socket-client-send-buffer", "8192").bootstrap()));
+        assertEquals(List.of(0, 0, 0, 4096),
+                BootstrapView.socketBuffers(parse("--socket-client-send-buffer", "4096").bootstrap()));
+    }
+
+    @Test
+    void socketBufferSizesMustBeNonNegativeNumbers() {
+        for (String flag : List.of("--socket-upstream-receive-buffer", "--socket-upstream-send-buffer",
+                "--socket-client-receive-buffer", "--socket-client-send-buffer")) {
+            assertThrows(IllegalArgumentException.class, () -> parse(flag, "-1"), flag + " -1");
+            assertThrows(IllegalArgumentException.class, () -> parse(flag, "big"), flag + " big");
+            assertThrows(IllegalArgumentException.class, () -> parse(flag), flag + " without a value");
+        }
+    }
+
+    @Test
+    void socketBufferSizesCanComeFromProperties(@TempDir Path dir) throws IOException {
+        Path props = dir.resolve("buffers.properties");
+        Files.writeString(props, """
+                socket_upstream_receive_buffer=65536
+                socket_upstream_send_buffer=32768
+                socket_client_receive_buffer=16384
+                socket_client_send_buffer=8192
+                """);
+        assertEquals(List.of(65536, 32768, 16384, 8192),
+                BootstrapView.socketBuffers(parse("--config", props.toString()).bootstrap()));
+        assertEquals(List.of(0, 0, 0, 1),
+                BootstrapView.socketBuffers(parse("--config", props.toString(), "--socket-upstream-receive-buffer", "0",
+                        "--socket-upstream-send-buffer", "0", "--socket-client-receive-buffer", "0",
+                        "--socket-client-send-buffer", "1").bootstrap()), "flags override the file");
+        Files.writeString(props, "socket_client_send_buffer=-5\n");
+        assertThrows(IllegalArgumentException.class, () -> parse("--config", props.toString()));
+        Files.writeString(props, "socket_upstream_receive_buffer=lots\n");
+        assertThrows(IllegalArgumentException.class, () -> parse("--config", props.toString()));
+    }
+
+    @Test
     void proxyAliasAndTimeoutsReachTheRunningServer() throws IOException {
         HttpServer origin = origin(echo());
         HttpProxyServer proxy = launch("--port", "0", "--proxy-alias", "via-flag", "--idle-timeout", "9",
