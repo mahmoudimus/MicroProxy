@@ -100,10 +100,87 @@ class PathNormalizerTest {
     void theQueryIsLeftAlone() {
         assertEquals("/b?x=/../y//z&p=%2F", forwarded(NORMALIZE, "/a/../b?x=/../y//z&p=%2F"));
         assertEquals("/b?x=//y", forwarded(MERGE, "//b?x=//y"));
-        assertEquals("/b#/../f", forwarded(NORMALIZE, "/a/../b#/../f"));
         // An unchanged target is the same string.
         String unchanged = "/a/b?c=/../d";
         assertSame(unchanged, NORMALIZE.normalize(unchanged).uri());
+    }
+
+    @Test
+    void dotSegmentsWithPathParametersAreDotSegments() {
+        // Envoy's path_utility_test NormalizeValidPaths (strip_dotdot_segments_with_parameters, on by default).
+        Map<String, String> envoy = Map.ofEntries(
+                Map.entry("/xyz/..;foo=bar/abc", "/abc"),
+                Map.entry("/..;foo=bar/abc", "/abc"),
+                Map.entry("/xyz/..;foo=bar", "/"),
+                Map.entry("/xyz/.;foo=bar/abc", "/xyz/abc"),
+                Map.entry("/.;foo=bar/abc", "/abc"),
+                Map.entry("/xyz/.;foo=bar", "/xyz/"),
+                Map.entry("/xyz/..;foo=bar/.;v1=2,v2=3/abc", "/abc"),
+                Map.entry("/..;foo=bar/abc/.;mmm", "/abc/"),
+                Map.entry("/.;aaa/..;foo=bar/abc/.;mmm", "/abc/"),
+                Map.entry("/xyz/..;foo=bar/.;fff=zzz", "/"),
+                Map.entry("/xyz/..;foo=bar/.;fff=zzz?blah=woops", "/?blah=woops"),
+                Map.entry("/xyz/..;foo=bar/.;fff=zzz/remain;blah-bluh?query", "/remain;blah-bluh?query"));
+        envoy.forEach((uri, expected) -> assertEquals(expected, forwarded(NORMALIZE, uri), uri));
+        // Tomcat, Jetty and Spring drop the parameters and then resolve the "..": a rule on /admin must see it.
+        assertEquals("/admin", forwarded(NORMALIZE, "/public/..;/admin"));
+        assertEquals("/admin", forwarded(NORMALIZE, "/public/..;jsessionid=1;x/admin"));
+        // An escaped dot counts with parameters too, which Envoy leaves to its canonicalizer as "..;x".
+        assertEquals("/admin", forwarded(NORMALIZE, "/public/%2e%2E;x/admin"));
+        // Names with parameters are names.
+        assertEquals("/a/...;x/b", forwarded(NORMALIZE, "/a/...;x/b"));
+        assertEquals("/a/..x;y/b", forwarded(NORMALIZE, "/a/..x;y/b"));
+        assertEquals("/a/;x/b", forwarded(NORMALIZE, "/a/;x/b"));
+        // Without normalize_path, the server resolves them.
+        assertEquals("/public/..;/admin", forwarded(MERGE, "/public/..;/admin"));
+    }
+
+    @Test
+    void backslashesAreSlashesWhenNormalizing() {
+        // Envoy's canonicalizer (Chromium's) writes "\" as "/": NormalizeValidPaths has {"/a/..\\c", "/c"}.
+        assertEquals("/c", forwarded(NORMALIZE, "/a/..\\c"));
+        assertEquals("/admin", forwarded(NORMALIZE, "/public/..\\admin"));
+        assertEquals("/a/b/c", forwarded(NORMALIZE, "/a\\b\\c"));
+        assertEquals("http://h.test/admin?q=\\..\\", forwarded(NORMALIZE, "http://h.test/x\\..\\admin?q=\\..\\"));
+        // An escaped backslash stays escaped ({"/%5c%25", "/%5c%25"}), unless it is unescaped first.
+        assertEquals("/%5c%25", forwarded(NORMALIZE, "/%5c%25"));
+        PathNormalizer unescape = escaped(PathWithEscapedSlashesAction.UNESCAPE_AND_FORWARD);
+        assertEquals("/admin", forwarded(unescape, "/public%5C..%5Cadmin"));
+        // Envoy's UnescapeSlashes example, then normalized and merged.
+        assertEquals("/z/def", forwarded(unescape, "/x/%2E%2e/z%2f%2Fabc%5C../def"));
+        // Without normalize_path, a backslash is left alone, as in Envoy.
+        assertEquals("/a\\b", forwarded(MERGE, "/a\\b"));
+    }
+
+    @Test
+    void aFragmentIsRefused() {
+        // Envoy refuses a :path with "#" (http_reject_path_with_fragment, on by default) before
+        // normalizing: what follows it would never be normalized.
+        PathNormalizer[] normalizers = {NORMALIZE, MERGE, escaped(PathWithEscapedSlashesAction.UNESCAPE_AND_FORWARD)};
+        for (PathNormalizer normalizer : normalizers) {
+            for (String uri : new String[] {"/a/../b#/../admin", "/a#", "/a?q=1#f", "http://h.test/a#/../admin",
+                    "http://h.test#x", "a#b"}) {
+                Result result = normalizer.normalize(uri);
+                assertEquals(Verdict.REJECT, result.verdict(), uri);
+                assertEquals(uri, result.uri(), uri);
+            }
+        }
+    }
+
+    @Test
+    void aNulInThePathIsRefusedWhenNormalizing() {
+        // Envoy's path_utility_test InvalidPaths, then a literal NUL, which its canonicalizer refuses too.
+        for (String uri : new String[] {"/xyz/.%00../abc", "/xyz/%00.%00./abc", "/xyz/AAAAA%%0000/abc", "/a%00",
+                "/a\0b", "http://h.test/a/%00?q"}) {
+            Result result = NORMALIZE.normalize(uri);
+            assertEquals(Verdict.REJECT, result.verdict(), uri);
+            assertEquals(uri, result.uri(), uri);
+        }
+        // Other escapes, and %00 in the query, are not refused.
+        assertEquals("/a%01/b%0", forwarded(NORMALIZE, "/a%01/b%0"));
+        assertEquals("/a?x=%00", forwarded(NORMALIZE, "/a?x=%00"));
+        // Without normalize_path, the server decides.
+        assertEquals("/a/%00", forwarded(MERGE, "/a//%00"));
     }
 
     @Test
@@ -167,14 +244,17 @@ class PathNormalizerTest {
         assertEquals(Verdict.REDIRECT, absolute.verdict());
         assertEquals("http://h.test/a/b", absolute.uri());
         assertEquals("/a/b", absolute.location());
-        assertEquals("/a%5Cb".replace("%5C", "\\"), redirect.normalize("/a%5Cb").location());
+        // With normalize_path, the unescaped backslash is a slash, as Envoy's canonicalizer makes it.
+        assertEquals("/a/b", redirect.normalize("/a%5Cb").location());
+        PathNormalizer redirectOnly = PathNormalizer.of(false, false, PathWithEscapedSlashesAction.UNESCAPE_AND_REDIRECT);
+        assertEquals("/a\\b", redirectOnly.normalize("/a%5Cb").location());
         // Without escaped slashes, a request is normalized and forwarded, not redirected.
         assertEquals("/admin", forwarded(redirect, "/a/../admin"));
     }
 
     @Test
     void escapedSlashesCanBeUnescapedAndForwarded() {
-        assertEquals("/a/b\\c", forwarded(escaped(PathWithEscapedSlashesAction.UNESCAPE_AND_FORWARD), "/a%2fb%5Cc"));
+        assertEquals("/a/b/c", forwarded(escaped(PathWithEscapedSlashesAction.UNESCAPE_AND_FORWARD), "/a%2fb%5Cc"));
         assertEquals("/admin", forwarded(escaped(PathWithEscapedSlashesAction.UNESCAPE_AND_FORWARD), "/a%2F..%2Fadmin"));
         // Unescaping alone, without normalize_path, leaves the dot segments it uncovers.
         PathNormalizer unescapeOnly = PathNormalizer.of(false, false, PathWithEscapedSlashesAction.UNESCAPE_AND_FORWARD);

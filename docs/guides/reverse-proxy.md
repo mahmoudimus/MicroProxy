@@ -63,8 +63,9 @@ The escaped-slash actions are those of `PathWithEscapedSlashesAction`:
 - `keep` (`KEEP_UNCHANGED`) forwards the path as it is.
 - `reject` (`REJECT_REQUEST`) answers `400`.
 - `redirect` (`UNESCAPE_AND_REDIRECT`) answers `307`. Its `Location` is the path with `%2F` made
-  `/` and `%5C` made `\`, normalized by the other two settings, with the query. The client then
-  asks for the path that everything after the proxy will see.
+  `/` and `%5C` made `\`, normalized by the other two settings (so with `normalize_path` that `\`
+  is a `/`), with the query. The client then asks for the path that everything after the proxy
+  will see.
 - `unescape` (`UNESCAPE_AND_FORWARD`) unescapes the path the same way and forwards the request.
   Envoy warns against it when a later hop controls access by path.
 
@@ -79,6 +80,17 @@ All three are off by default, as in Envoy, so requests are forwarded exactly as 
 - Only the path changes. The query (`?next=/../x`), scheme and authority are left alone.
 - A segment of `%2E` or `%2E%2E`, in either case or mixed with plain dots, counts as a dot
   segment, as browsers and Envoy count it. Other escapes are left as they are.
+- A dot segment with path parameters counts too, and goes with its parameters:
+  `/public/..;jsessionid=1/admin` is `/admin`, as Tomcat, Jetty and Spring resolve it and as Envoy
+  strips it. MicroProxy also counts `%2E%2E;x`, which Envoy leaves as `..;x`.
+- With `normalize_path`, a backslash is a slash, as Envoy's canonicalizer writes it and as IIS
+  resolves it: `/public/..\admin` is `/admin`. With `unescape` or `redirect`, an unescaped `%5C`
+  is one too. Without `normalize_path`, backslashes are left as they are.
+- With `normalize_path`, a path holding `%00` (`/xyz/.%00../abc`) is answered `400`, as Envoy
+  answers it.
+- A target holding `#` is answered `400` whenever any of the three settings is on, as Envoy
+  answers it (`http_reject_path_with_fragment`): what follows `#` is never normalized, and a
+  server may read it as part of the path.
 - `..` above the root stays at the root: `/../../admin` is `/admin`.
 - Escaped slashes are handled first, then dot segments, then runs of slashes, the order Envoy uses.
 - Origin-form (`/path`) and absolute-form (`http://host/path`) targets are normalized on HTTP/1,
