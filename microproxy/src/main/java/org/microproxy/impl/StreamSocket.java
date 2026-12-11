@@ -8,6 +8,7 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.SocketAddress;
 import java.net.SocketException;
+import java.net.SocketTimeoutException;
 
 /**
  * An HTTP/2 or HTTP/3 {@code CONNECT} stream shown as a connected socket, so that a TLS session can
@@ -20,7 +21,8 @@ import java.net.SocketException;
  * a relayed client's bytes) inside it.
  *
  * <p>The streams are the tunnel's bytes in DATA frames, which wait for flow control both ways. The
- * read timeout applies to reads as a socket's does; {@link #shutdownOutput} ends the stream's
+ * read timeout applies to reads as a socket's does, failing them with a plain {@link
+ * SocketTimeoutException} ({@link SocketInput}); {@link #shutdownOutput} ends the stream's
  * output (HTTP/2's END_STREAM, QUIC's FIN); {@link #close} ends the output too and fails reads in
  * progress, as closing a TCP socket does. A reset of the stream fails reads and writes. Socket
  * options have no meaning and are accepted and ignored; nothing here opens a file descriptor.
@@ -57,7 +59,7 @@ final class StreamSocket extends Socket {
     StreamSocket(Stream stream, InputStream in, OutputStream out, InetSocketAddress remote,
             InetSocketAddress local) {
         this.stream = stream;
-        this.in = in;
+        this.in = new SocketInput(in);
         this.out = out;
         this.remote = remote;
         this.local = local;
@@ -245,5 +247,54 @@ final class StreamSocket extends Socket {
     @Override
     public String toString() {
         return "StreamSocket[" + stream.logPrefix().strip() + "]";
+    }
+
+    /**
+     * The stream's input as a socket's: a read that waits past the read timeout fails with a plain
+     * {@link SocketTimeoutException}, as a TCP socket's does. A client's stream ends such a wait
+     * with a {@link RequestTimeoutException} (its stream idle timeout), which names the {@code
+     * CONNECT} stream's own request: the connection served inside the stream must not take it for
+     * one of its requests and answer {@code 408} to its client, but close as an idle client
+     * connection does.
+     */
+    private static final class SocketInput extends InputStream {
+        private final InputStream in;
+
+        SocketInput(InputStream in) {
+            this.in = in;
+        }
+
+        @Override
+        public int read() throws IOException {
+            try {
+                return in.read();
+            } catch (RequestTimeoutException e) {
+                throw readTimedOut(e);
+            }
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+            try {
+                return in.read(b, off, len);
+            } catch (RequestTimeoutException e) {
+                throw readTimedOut(e);
+            }
+        }
+
+        @Override
+        public int available() throws IOException {
+            return in.available();
+        }
+
+        @Override
+        public void close() throws IOException {
+            in.close();
+        }
+
+        private static SocketTimeoutException readTimedOut(RequestTimeoutException e) {
+            // Not as its cause: RequestTimeoutException.in finds causes.
+            return new SocketTimeoutException(e.getMessage());
+        }
     }
 }

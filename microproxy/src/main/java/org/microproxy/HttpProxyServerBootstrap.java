@@ -444,9 +444,10 @@ public interface HttpProxyServerBootstrap {
 
     /**
      * How long the client of an HTTP/2 or HTTP/3 stream may leave it without sending while its
-     * request body (or tunnel) is read (Envoy's {@code stream_idle_timeout}, whose default is 5
-     * minutes). Unset by default, so that streams keep the connection's idle timeout ({@link
-     * #withIdleConnectionTimeout(Duration)}); zero for no limit. A protocol policy ({@link
+     * request body is read (Envoy's {@code stream_idle_timeout}, whose default is 5 minutes);
+     * tunnels keep the idle connection timeout. Unset by default, so that streams keep the
+     * connection's idle timeout ({@link #withIdleConnectionTimeout(Duration)}); zero for no
+     * limit. A protocol policy ({@link
      * ProtocolPolicy.Builder#streamIdleTimeout}) and a request's filters ({@link
      * HttpFilters#streamIdleTimeout()}) may override it. See {@link
      * ProtocolPolicy#streamIdleTimeout()}.

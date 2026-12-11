@@ -26,7 +26,8 @@ import org.microproxy.tls.SelfSignedSslContextSource;
  * {@code stream_idle_timeout} (Envoy's): an HTTP/2 or HTTP/3 stream whose client sends nothing of
  * its request body for that long is answered {@code 408} with the response flag {@code SI},
  * counting {@code downstream_rq_idle_timeout}, while the connection's other streams go on; a
- * request's filters may choose a shorter one.
+ * request's filters may choose a shorter one. Tunnels are not under it (an intercepted one:
+ * {@link InterceptedStreamTimeoutTest}).
  */
 class StreamIdleTimeoutTest {
 
@@ -194,5 +195,27 @@ class StreamIdleTimeoutTest {
         assertEquals(200, done.status());
         assertTrue(done.text().endsWith("\n\n01234567"), done.text());
         assertIdleTimedOut(FlowRecord.Kind.HTTP3);
+    }
+
+    @Test
+    void aConnectStreamKeepsTheIdleConnectionTimeoutNotTheStreamIdleTimeout() throws Exception {
+        TestSupport.RawServer echo = TestSupport.rawServer(s -> s.getInputStream().transferTo(s.getOutputStream()));
+        closing.add(echo);
+        Duration streamIdle = Duration.ofMillis(200);
+        proxy = MicroProxy.bootstrap().withPort(0).withMetrics(true).plusActivityTracker(flows)
+                .withIdleConnectionTimeout(Duration.ofSeconds(30)).withHttp2Cleartext(true)
+                .withStreamIdleTimeout(streamIdle).start();
+        H2StreamClient client = h2Client("unused:1");
+        H2StreamClient.Stream tunnel = client.open(H2StreamClient.connect("127.0.0.1:" + echo.port()), false);
+        assertEquals(200, tunnel.status());
+        tunnel.out().write("one".getBytes(StandardCharsets.US_ASCII));
+        assertEquals("one", new String(tunnel.in().readNBytes(3), StandardCharsets.US_ASCII));
+        // Idle both ways for many stream idle timeouts: the tunnel goes on.
+        Thread.sleep(streamIdle.toMillis() * 5);
+        tunnel.out().write("two".getBytes(StandardCharsets.US_ASCII));
+        assertEquals("two", new String(tunnel.in().readNBytes(3), StandardCharsets.US_ASCII));
+        tunnel.end();
+        assertEquals("", tunnel.text());
+        assertEquals(0, counter("downstream_rq_idle_timeout"));
     }
 }

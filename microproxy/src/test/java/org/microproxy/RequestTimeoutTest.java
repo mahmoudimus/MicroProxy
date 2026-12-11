@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.microproxy.http.WebSocketFrame;
 import org.microproxy.stats.Counter;
 import org.microproxy.tls.SelfSignedSslContextSource;
 
@@ -27,7 +28,9 @@ import org.microproxy.tls.SelfSignedSslContextSource;
  * {@code request_timeout} (Envoy's): a whole request, head and body, that does not arrive in time
  * is answered {@code 408} with the details {@code request_overall_timeout}, counting {@code
  * downstream_rq_timeout}, on HTTP/1, HTTP/2 (the stream's own exchange thread, and the request body
- * pump of a full-duplex exchange) and HTTP/3, while the connection's other streams go on.
+ * pump of a full-duplex exchange) and HTTP/3, while the connection's other streams go on. As in
+ * Envoy, it ends once the response starts, and tunnels ({@code CONNECT}, WebSockets) are not
+ * under it.
  */
 class RequestTimeoutTest {
 
@@ -219,6 +222,76 @@ class RequestTimeoutTest {
         next.end();
         assertEquals(200, next.status());
         assertTrue(next.text().endsWith("\n\nok"));
+    }
+
+    @Test
+    void aBodyStillStreamingOnceTheResponseStartedIsNotCutOff() throws Exception {
+        // gRPC-style: the server answers at once and echoes each piece of the body as it comes;
+        // the body goes on for three times request_timeout.
+        H2TestOrigin origin = new H2TestOrigin(Http2UpstreamTest.originContext(), s -> {
+            s.respond(200, false, "content-type", "text/plain");
+            byte[] piece;
+            while ((piece = s.read()) != null) s.data(piece, false);
+            s.data(new byte[0], true);
+        });
+        closing.add(origin);
+        proxy = Http2UpstreamTest.mitm().withMetrics(true).plusActivityTracker(flows).withRequestTimeout(TIMEOUT)
+                .start();
+        H2StreamClient client = H2StreamClient.intercepted(proxy.getListenAddress(), "localhost:" + origin.port(),
+                Http2UpstreamTest.proxyCa.clientContext());
+        closing.add(client);
+        H2StreamClient.Stream duplex = client.open(client.request("POST", "/duplex"), false);
+        long started = System.nanoTime();
+        assertEquals(200, duplex.status());
+        for (String piece : List.of("a", "b", "c", "d", "e", "f")) {
+            Thread.sleep(TIMEOUT.toMillis() / 2);
+            duplex.out().write(piece.getBytes(StandardCharsets.US_ASCII));
+            assertEquals(piece, new String(duplex.in().readNBytes(1), StandardCharsets.US_ASCII));
+        }
+        assertTrue(millisSince(started) > 2 * TIMEOUT.toMillis(), "the body outlasted request_timeout");
+        duplex.end();
+        assertEquals("", duplex.text());
+        assertEquals(0, counter("downstream_rq_timeout"));
+    }
+
+    @Test
+    void aConnectTunnelIsNotUnderTheRequestTimeout() throws Exception {
+        TestSupport.RawServer echo = TestSupport.rawServer(s -> s.getInputStream().transferTo(s.getOutputStream()));
+        closing.add(echo);
+        proxy = bootstrap().withHttp2Cleartext(true).withRequestTimeout(TIMEOUT).start();
+        H2StreamClient client = H2StreamClient.cleartext(proxy.getListenAddress(), "unused:1");
+        closing.add(client);
+        H2StreamClient.Stream tunnel = client.open(H2StreamClient.connect("127.0.0.1:" + echo.port()), false);
+        long started = System.nanoTime();
+        assertEquals(200, tunnel.status());
+        for (String piece : List.of("a", "b", "c", "d", "e", "f")) {
+            Thread.sleep(TIMEOUT.toMillis() / 2);
+            tunnel.out().write(piece.getBytes(StandardCharsets.US_ASCII));
+            assertEquals(piece, new String(tunnel.in().readNBytes(1), StandardCharsets.US_ASCII));
+        }
+        assertTrue(millisSince(started) > 2 * TIMEOUT.toMillis(), "the tunnel outlasted request_timeout");
+        tunnel.end();
+        assertEquals("", tunnel.text());
+        assertEquals(0, counter("downstream_rq_timeout"));
+    }
+
+    @Test
+    void aWebSocketOverHttp2IsNotUnderTheRequestTimeout() throws Exception {
+        WebSocketTestSupport.EchoServer server = new WebSocketTestSupport.EchoServer();
+        closing.add(server);
+        proxy = bootstrap().withHttp2Cleartext(true).withRequestTimeout(TIMEOUT).start();
+        H2StreamClient client = H2StreamClient.cleartext(proxy.getListenAddress(), "127.0.0.1:" + server.raw().port());
+        closing.add(client);
+        H2StreamClient.Stream ws = client.open(client.webSocket("/chat"), false);
+        long started = System.nanoTime();
+        assertEquals(200, ws.status());
+        for (int i = 0; i < 6; i++) {
+            Thread.sleep(TIMEOUT.toMillis() / 2);
+            WebSocketTestSupport.sendFromClient(ws.out(), WebSocketFrame.text("ping " + i));
+            assertEquals("echo:ping " + i, WebSocketTestSupport.readFrame(ws.in()).payloadAsText());
+        }
+        assertTrue(millisSince(started) > 2 * TIMEOUT.toMillis(), "the WebSocket outlasted request_timeout");
+        assertEquals(0, counter("downstream_rq_timeout"));
     }
 
     // ---------------------------------------------------------------------------------------

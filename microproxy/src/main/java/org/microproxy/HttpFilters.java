@@ -318,7 +318,7 @@ public interface HttpFilters {
 
     /**
      * The longest the client of this exchange's HTTP/2 or HTTP/3 stream may leave it without
-     * sending while its request body (or tunnel) is read, instead of what the {@link
+     * sending while its request body is read (not a tunnel's), instead of what the {@link
      * ProtocolPolicy} of the client's protocol says ({@link ProtocolPolicy#streamIdleTimeout()}),
      * as Envoy's per-route {@code idle_timeout}. It is asked once the filters are made, and
      * applies to the reads from then on. {@code null} (the default) keeps the policy's; {@link
