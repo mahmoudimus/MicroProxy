@@ -165,6 +165,16 @@ class StreamPriorityTest {
     }
 
     @Test
+    void resetStreamIsRejectedThroughConnection() throws Exception {
+        Fixture f = new Fixture(true);
+        f.client.resetStream(f.ids[2], 0);
+        StreamException e = assertThrows(StreamException.class, () -> f.client.setPriority(f.ids[2], 1));
+        assertEquals(StreamException.Kind.CLOSED_STREAM, e.kind(), "Connection.setPriority on a reset stream");
+        // the other streams still take a new priority
+        f.client.setPriority(f.ids[1], 1);
+    }
+
+    @Test
     void equalPrioritiesTakeTurnsWithFairness() throws Exception {
         List<long[]> trace = new Fixture(true).run();
         assertInterleaved(trace, 0, 1, 2);

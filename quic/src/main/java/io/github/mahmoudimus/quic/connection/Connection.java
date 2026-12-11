@@ -2893,11 +2893,15 @@ public final class Connection {
     }
 
     /**
-     * Sets a stream's send priority; higher goes first.
+     * Sets a stream's send priority; higher goes first. A stream that already has data queued
+     * moves at once to the new priority, after the streams already queued at it, rather than after
+     * its next frame as in quinn; setting the priority it has changes nothing. Nothing is sent to
+     * the peer.
      *
      * @param id the stream
-     * @param priority the priority
-     * @throws StreamException {@code CLOSED_STREAM} if the stream's sending side is gone
+     * @param priority the priority, 0 by default; any {@code int}
+     * @throws StreamException {@code CLOSED_STREAM} if the stream's sending side is gone (never
+     *     existed, or finished and acknowledged) or was reset
      */
     public void setPriority(StreamId id, int priority) throws StreamException {
         streams.setPriority(id, priority);
