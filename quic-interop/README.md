@@ -30,23 +30,21 @@ delivery are absent.
 | `resumption`, `zerortt` | yes | yes | First connection obtains ticket, second resumes; 0-RTT uses early connection API |
 | `http3` | yes | yes | Static QPACK, control stream, framed file response |
 | `rebind-port`, `rebind-addr` | yes | yes | Ordinary transfer; runner normally sends `transfer` and mutates the network |
-| `connectionmigration` | yes | yes | Server advertises a preferred address on its own host; the runner sends the client `transfer`, and the client follows preferred addresses in every case |
+| `connectionmigration` | yes | unsupported | The runner sends the client `transfer`, and the client follows preferred addresses in every case; the server exits 127 until the library validates its preferred path |
 | `v2`, unknown cases/roles | unsupported | unsupported | Exit 127 before configuration or network setup; library version negotiation is partial |
 
-For `connectionmigration` the server advertises a preferred address (RFC 9000
-section 9.6) on the addresses it finds on its own interfaces at startup: the
-first IPv4 and IPv6 address that is not loopback, link-local, wildcard or
-multicast, or the bound address for a server bound to one. `QuicServer` binds
-each on an ephemeral port and advertises that port, so the preferred path
-differs from the handshake path even on the same address; the runner's trace
-check treats such a port-only change as a new path. In the
-[2026-12-11 manifest](results/2026-12-11-connectionmigration.json) the client
-passed against picoquic. The server fails against ngtcp2 and picoquic: the
-runner requires a PATH_CHALLENGE in the server's first packet on the new path,
-and the library's server answers the client's probe without validating the
-preferred path. Against ngtcp2 the client run fails the same check on the
-ngtcp2 server's packets, and the quic-go client does not follow preferred
-addresses.
+The server's `connectionmigration` case exits 127: the library's server answers
+a client probe from its preferred address without validating that path (RFC
+9000 section 9.6.3), and the runner fails a server whose first packet on the
+new path has no PATH_CHALLENGE. The adapter code stays for its tests: it
+advertises the first IPv4 and IPv6 interface address that is not loopback,
+link-local, wildcard or multicast (or the bound address), each on an ephemeral
+port that `QuicServer` binds, so the preferred path differs even on the same
+address; the runner's trace check treats a port-only change as a new path. In
+the [2026-12-11 manifest](results/2026-12-11-connectionmigration.json) the
+client passed against picoquic with an unprivileged runner, and the failed
+server runs are kept as evidence. Downloads are written `rw-r--r--` so such a
+runner can read the files the endpoint writes as root.
 For the tiny `zerortt` transfers, the client disables MTU discovery: padded MTU
 probes alone otherwise exceed the runner's 1-RTT byte ceiling. Request bytes are
 queued before response tasks and filesystem work so they can leave as early data.
