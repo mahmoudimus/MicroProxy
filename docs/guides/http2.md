@@ -281,9 +281,13 @@ java -jar microproxy-starlark-all.jar --port 8080 --mode reverse:https://grpc.ex
 A reverse proxy's `h2c://` upstream (`--mode reverse:h2c://host[:port]`, port 80 by default) is
 spoken to in HTTP/2 with prior knowledge over plain TCP: the proxy sends the preface on a new
 connection, shares it between exchanges up to the upstream's `SETTINGS_MAX_CONCURRENT_STREAMS`,
-and sends `:scheme http`. There is no fallback to HTTP/1.1: an upstream that does not answer with
-HTTP/2 fails the request with `502`, and a WebSocket needs the upstream's extended `CONNECT`. With
-the h2c-only listener, cleartext gRPC goes through end to end:
+and sends `:scheme http`. With the shared pool on, its connections count against
+`withMaxConnectionsPerHost` and `withMaxConnections` as an `http://` upstream's do: when every
+allowed connection is full, a request waits for a place, then gets `503`. Traces and OpenTelemetry
+CLIENT spans report the attempt as not TLS (`url.full` is `http://`). There is no fallback to
+HTTP/1.1: an upstream that does not answer with HTTP/2 fails the request with `502`, and a
+WebSocket needs the upstream's extended `CONNECT`. With the h2c-only listener, cleartext gRPC goes
+through end to end:
 
 ```bash
 java -jar microproxy-starlark-all.jar --port 8080 --mode reverse:h2c://127.0.0.1:50051 --http2-cleartext-only
