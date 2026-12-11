@@ -375,7 +375,7 @@ jobs:
         with:
           dotnet-version: '10.0.400'
       - name: Install Dafny's Linux globalization dependency
-        run: sudo apt-get update && sudo apt-get install --yes libicu74
+        run: python -I -B "$GITHUB_WORKSPACE/scripts/ci/workflow.py" apt-install libicu74
       - name: Install the pinned Dafny
         run: python -I -B "$GITHUB_WORKSPACE/scripts/ci/workflow.py" install-dafny --cache "$HOME/.cache/microproxy-formal" --github-env CODEC_DAFNY
       - name: Verify traces, harness and callers; check generated Java identity; run secrecy controls
