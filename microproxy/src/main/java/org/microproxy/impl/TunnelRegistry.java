@@ -11,6 +11,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.LongAdder;
 import java.util.concurrent.locks.LockSupport;
 import org.microproxy.TunnelPrincipal;
 
@@ -26,6 +27,10 @@ import org.microproxy.TunnelPrincipal;
  * ServerConnection, ClientFlowContext, String, boolean, long)}): {@link #hasAgents} tells the two
  * apart.
  *
+ * <p>It counts the relay's {@code reverse_tunnel.<backend>.*} stats ({@link
+ * ProtocolStats.ReverseTunnelStats}): the tunnels it takes over, the streams it hands out, and the
+ * requests that find no agent; the gauges read the tunnels it lists ({@link #snapshot}).
+ *
  * <p>Thread-safe.
  */
 final class TunnelRegistry {
@@ -40,12 +45,18 @@ final class TunnelRegistry {
      * @param activeStreams the streams reserved or open on the tunnel now
      * @param goingAway whether the tunnel takes no new streams (the agent sent GOAWAY, or it is
      *     closing) while its streams finish
+     * @param requests the streams the relay opened on the tunnel for user requests, retries included
      */
     record Agent(String backend, String agentId, InetSocketAddress remoteAddress, Instant connectedAt,
-            int activeStreams, boolean goingAway) {}
+            int activeStreams, boolean goingAway, long requests) {}
 
-    /** What the registry knows of a connection besides what the connection itself does. */
-    private record Entry(TunnelPrincipal principal, InetSocketAddress remoteAddress, Instant connectedAt) {}
+    /**
+     * What the registry knows of a connection besides what the connection itself does.
+     *
+     * @param requests the streams handed out on it
+     */
+    private record Entry(TunnelPrincipal principal, InetSocketAddress remoteAddress, Instant connectedAt,
+            LongAdder requests) {}
 
     /** How long a request waiting for a stream first pauses before it looks again, in nanoseconds. */
     static final long FIRST_PAUSE_NANOS = TimeUnit.MILLISECONDS.toNanos(1);
@@ -57,6 +68,8 @@ final class TunnelRegistry {
     private final AtomicInteger waiting = new AtomicInteger();
     /** The tunnels taken over and not yet seen closed. */
     private final Map<Http2UpstreamConnection, Entry> agents = new ConcurrentHashMap<>();
+    /** The relay's {@code reverse_tunnel.<backend>.*} stats. */
+    private final ProtocolStats.ReverseTunnels stats;
 
     /**
      * @param keepalive how long a tunnel goes between PINGs
@@ -64,6 +77,18 @@ final class TunnelRegistry {
      */
     TunnelRegistry(DefaultHttpProxyServer server, Duration keepalive, Duration pingAckTimeout) {
         this.origins = Http2Origins.forTunnels(server, keepalive, pingAckTimeout);
+        this.stats = server.stats.reverseTunnels;
+        stats.relay(new ProtocolStats.ReverseTunnels.Live() {
+            @Override
+            public long tunnels(ProtocolStats.ReverseTunnelStats counted) {
+                return live(counted, false);
+            }
+
+            @Override
+            public long streams(ProtocolStats.ReverseTunnelStats counted) {
+                return live(counted, true);
+            }
+        });
     }
 
     /** {@return the key a backend's tunnels are kept under, which no other backend's equals} */
@@ -88,7 +113,8 @@ final class TunnelRegistry {
             throws IOException {
         Http2UpstreamConnection c = origins.adoptTunnel(carrier, key(principal.backend()));
         agents.keySet().removeIf(Http2UpstreamConnection::isClosed);
-        agents.put(c, new Entry(principal, remoteAddress, Instant.now()));
+        agents.put(c, new Entry(principal, remoteAddress, Instant.now(), new LongAdder()));
+        stats.backend(principal.backend()).cxTotal.inc();
         return c;
     }
 
@@ -109,7 +135,7 @@ final class TunnelRegistry {
         // No stream claims the making of a connection, which never comes for a tunnel: given
         // back at once, so no other request waits for it.
         if (stream == null) origins.connectFailed(key);
-        return stream;
+        return counted(backend, stream);
     }
 
     /**
@@ -132,6 +158,40 @@ final class TunnelRegistry {
      * @throws IOException if the relay is stopping, or the thread is interrupted while it waits
      */
     ServerConnection stream(String backend, ServerConnection avoid, ClientFlowContext flow, String log,
+            boolean headRequest, long waitMillis) throws IOException {
+        try {
+            return counted(backend, awaitStream(backend, avoid, flow, log, headRequest, waitMillis));
+        } catch (IOException e) {
+            counted(backend, null); // a relay that is stopping has no agent left: 503, UH
+            throw e;
+        }
+    }
+
+    /**
+     * Counts what {@link #stream} gives {@code backend}: a stream in {@code rq_total} (and in its
+     * agent's {@link Agent#requests()}), none in {@code no_agent} when the backend has no agent, as
+     * the request is then answered {@code 503} ({@code UH}).
+     */
+    private ServerConnection counted(String backend, ServerConnection stream) {
+        if (stream == null) {
+            if (!hasAgents(backend)) stats.backend(backend).noAgent.inc();
+            return null;
+        }
+        stats.backend(backend).rqTotal.inc();
+        if (stream instanceof Http2UpstreamStream s) {
+            ServerConnection carrier = s.carrier();
+            for (Map.Entry<Http2UpstreamConnection, Entry> e : agents.entrySet()) {
+                if (e.getKey().carrier == carrier) {
+                    e.getValue().requests().increment();
+                    break;
+                }
+            }
+        }
+        return stream;
+    }
+
+    /** {@link #stream(String, ServerConnection, ClientFlowContext, String, boolean, long)}, uncounted. */
+    private ServerConnection awaitStream(String backend, ServerConnection avoid, ClientFlowContext flow, String log,
             boolean headRequest, long waitMillis) throws IOException {
         Http2Origins.Key key = key(backend);
         String hostAndPort = hostAndPort(backend);
@@ -185,10 +245,28 @@ final class TunnelRegistry {
             }
             Entry entry = e.getValue();
             out.add(new Agent(entry.principal().backend(), entry.principal().agentId(), entry.remoteAddress(),
-                    entry.connectedAt(), c.streamCount(), !c.usable()));
+                    entry.connectedAt(), c.streamCount(), !c.usable(), entry.requests().sum()));
         }
         out.sort(Comparator.comparing(Agent::backend).thenComparing(Agent::connectedAt));
         return out;
+    }
+
+    /**
+     * The tunnels open now of the backends that count in {@code counted}, or with {@code streams}
+     * the streams reserved or open on them: what the {@code cx_active} and {@code rq_active}
+     * gauges show. Forgets the tunnels it finds closed.
+     */
+    private long live(ProtocolStats.ReverseTunnelStats counted, boolean streams) {
+        long n = 0;
+        for (Map.Entry<Http2UpstreamConnection, Entry> e : agents.entrySet()) {
+            Http2UpstreamConnection c = e.getKey();
+            if (c.isClosed()) {
+                agents.remove(c, e.getValue());
+            } else if (stats.counted(e.getValue().principal().backend()) == counted) {
+                n += streams ? c.streamCount() : 1;
+            }
+        }
+        return n;
     }
 
     /** {@return the tunnels' connections, by backend key (for tests)} */

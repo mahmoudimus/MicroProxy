@@ -41,6 +41,7 @@ import java.util.regex.Pattern;
  *   <li>{@code microproxy_socks_reply}: the reply at the end of {@code replies.<reply>}
  *   <li>{@code microproxy_reject_reason}: the reason at the end of {@code flow_rejected.<reason>}
  *   <li>{@code microproxy_tunnel_kind}: the kind in {@code tunnel.<kind>.}
+ *   <li>{@code microproxy_tunnel_backend}: the backend in {@code reverse_tunnel.<backend>.}
  *   <li>{@code microproxy_close_code}: the code at the end of {@code close_codes.<code>}
  *   <li>{@code microproxy_budget}: the budget at the end of {@code budget_exceeded.<kind>}
  *       ({@code steps}, {@code memory}, {@code time})
@@ -112,6 +113,7 @@ public final class TagExtractor {
             rule("microproxy_socks_reply", "\\.replies(\\.([a-z_]+))$"),
             rule("microproxy_reject_reason", "\\.flow_rejected(\\.([a-z_]+))$"),
             rule("microproxy_tunnel_kind", "^tunnel\\.((h1_connect|h2_connect|h3_connect|socks|forwarded|raw)\\.)"),
+            rule("microproxy_tunnel_backend", "^reverse_tunnel\\.(([^.]+)\\.)"),
             rule("microproxy_close_code", "\\.close_codes(\\.([0-9a-z_]+))$"),
             rule("microproxy_budget", "\\.budget_exceeded(\\.([a-z]+))$"),
             rule("microproxy_script", "^hooks\\.starlark(\\.([^.]+))\\.[a-z0-9_]+\\.[a-z_]+$"),

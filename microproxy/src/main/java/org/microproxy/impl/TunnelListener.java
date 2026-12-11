@@ -171,6 +171,16 @@ final class TunnelListener implements TunnelService {
         return address;
     }
 
+    /** {@return whether the tunnel port accepts agents now: started, and not stopped} */
+    boolean accepting() {
+        return accepting.get();
+    }
+
+    /** {@return whether agents connect with TLS: false only for {@link RelayOptions#allowPlaintextForTests()}} */
+    boolean tls() {
+        return tls != null;
+    }
+
     // ---------------------------------------------------------------------------------------
     // TunnelService
     // ---------------------------------------------------------------------------------------

@@ -20,8 +20,10 @@ import org.microproxy.tls.CertificateAuthorityMitmManager;
  * The admin listener's {@code /config_dump} and {@code /server_info}'s command line: the
  * configuration a proxy runs with, as JSON, with every secret replaced by {@value #REDACTED}: key
  * store passwords, the admin token, proxy authentication credentials (the authenticator's and
- * chained proxies'), and the interception CA's private key. Objects the proxy was given (filters,
- * trackers, resolvers) show as their class names, never their contents.
+ * chained proxies'), the interception CA's private key, and reverse tunnels' tokens (a relay's
+ * and an agent's) and an agent's outbound proxy credentials. Objects the proxy was given (filters,
+ * trackers, resolvers, a relay's tunnel authenticator) show as their class names, never their
+ * contents.
  */
 final class AdminConfigDump {
 
@@ -322,6 +324,8 @@ final class AdminConfigDump {
         health.put("pass_through", b.healthCheckPassThrough);
         boot.put("health_check", health);
         boot.put("overload_manager", server.overload.configDump());
+        boot.put("relay", relay(server));
+        boot.put("agent", agent(b.agent));
 
         Map<String, Object> admin = new LinkedHashMap<>();
         admin.put("address", AdminServer.hostPort(adminAddress));
@@ -337,6 +341,56 @@ final class AdminConfigDump {
         commandLinePart.put("@type", "type.microproxy/CommandLineConfigDump");
         commandLinePart.put("command_line_options", commandLine(b.commandLineOptions));
         return Map.of("configs", List.of(bootstrapPart, adminPart, commandLinePart));
+    }
+
+    /**
+     * A relay's reverse-tunnel settings ({@code withRelay}), or null for a proxy that is no relay:
+     * its authenticator by class name only (a {@link org.microproxy.TunnelTokens}' tokens {@value
+     * #REDACTED}), its agents' CAs by subject.
+     */
+    private static Map<String, Object> relay(DefaultHttpProxyServer server) {
+        org.microproxy.RelayOptions r = server.config.relay;
+        if (r == null) return null;
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("tunnel_port", r.tunnelPort());
+        InetSocketAddress bound = server.tunnel instanceof TunnelListener t ? t.address() : null;
+        m.put("tunnel_address", AdminServer.hostPort(bound));
+        m.put("tunnel_path", r.tunnelPath());
+        m.put("tls", r.tls() != null ? r.tls().getClass().getName() : "listener");
+        m.put("authenticator", className(r.authenticator()));
+        m.put("tokens", r.authenticator() instanceof org.microproxy.TunnelTokens ? REDACTED : null);
+        m.put("agent_trust", r.agentTrust().stream().map(c -> c.getSubjectX500Principal().getName()).toList());
+        m.put("agent_certificate_required", r.agentCertificateRequired());
+        m.put("default_backend", r.defaultBackend());
+        m.put("keepalive_interval", duration(r.keepaliveInterval()));
+        m.put("ping_ack_timeout", duration(r.pingAckTimeout()));
+        m.put("max_upgrade_attempts_per_address", r.maxUpgradeAttemptsPerAddress());
+        m.put("allow_plaintext_for_tests", r.allowPlaintextForTests());
+        return m;
+    }
+
+    /**
+     * An agent's reverse-tunnel settings ({@code withAgent}), or null for a proxy that is no agent:
+     * its token {@value #REDACTED} (never asked of its supplier), the user information of its
+     * relays' and outbound proxy's URIs redacted.
+     */
+    private static Map<String, Object> agent(org.microproxy.AgentOptions a) {
+        if (a == null) return null;
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("relays", a.relays().stream().map(u -> redactUrls(u.toString())).toList());
+        m.put("backend", a.backend());
+        m.put("target", a.target() == null ? null : a.target().toString());
+        m.put("connections", a.connections());
+        m.put("token", a.token() == null ? null : REDACTED);
+        m.put("trust", a.trust() == null ? "default" : "set");
+        m.put("client_certificate", a.clientKeyMaterial() == null ? null
+                : a.clientKeyMaterial().chain().get(0).getSubjectX500Principal().getName());
+        m.put("client_private_key", a.clientKeyMaterial() == null ? null : REDACTED);
+        m.put("backoff", a.backoff().toString());
+        m.put("via", a.via() == null ? null : redactUrls(a.via().toString()));
+        m.put("no_proxy", a.noProxy().isEmpty() ? null : "set");
+        m.put("allow_plaintext_for_tests", a.allowPlaintextForTests());
+        return m;
     }
 
     private static String duration(Duration d) {
