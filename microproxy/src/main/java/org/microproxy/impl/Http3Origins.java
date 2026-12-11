@@ -245,24 +245,31 @@ final class Http3Origins {
         int port = http3Port(hostAndPort);
         if (port < 0) return null;
         String connectionKey = key + "|" + port;
-        Http3UpstreamConnection c = find(connectionKey);
-        boolean made = false;
-        if (c == null) {
-            if (!claimed(connectionKey)) return tcpFallback();
-            c = connect(connectionKey, hostAndPort, port, trust, resolve, log, replaySafe);
-            if (c == null) return tcpFallback();
-            made = true;
-        }
-        try {
-            Http3UpstreamStream stream = c.open(flow, log, headRequest, replaySafe);
-            stream.newConnection = made;
-            return stream;
-        } catch (Http3UpstreamConnection.Unprocessed e) {
-            LOG.log(Level.DEBUG, log + e.getMessage() + "; going over TCP");
-            return tcpFallback();
-        } catch (IOException e) {
-            LOG.log(Level.DEBUG, log + "no HTTP/3 stream to " + hostAndPort + ": " + e.getMessage() + "; going over TCP");
-            return tcpFallback();
+        // A connection the upstream limits retired just now refuses the stream: once, another.
+        for (int attempt = 0; ; attempt++) {
+            Http3UpstreamConnection c = find(connectionKey);
+            boolean made = false;
+            if (c == null) {
+                if (!claimed(connectionKey)) return tcpFallback();
+                c = connect(connectionKey, hostAndPort, port, trust, resolve, log, replaySafe);
+                if (c == null) return tcpFallback();
+                made = true;
+            }
+            try {
+                Http3UpstreamStream stream = c.open(flow, log, headRequest, replaySafe);
+                stream.newConnection = made;
+                return stream;
+            } catch (Http3UpstreamConnection.Unprocessed e) {
+                if (attempt == 0 && c.retired()) {
+                    LOG.log(Level.DEBUG, log + e.getMessage() + "; on a new connection");
+                    continue;
+                }
+                LOG.log(Level.DEBUG, log + e.getMessage() + "; going over TCP");
+                return tcpFallback();
+            } catch (IOException e) {
+                LOG.log(Level.DEBUG, log + "no HTTP/3 stream to " + hostAndPort + ": " + e.getMessage() + "; going over TCP");
+                return tcpFallback();
+            }
         }
     }
 

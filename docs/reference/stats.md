@@ -48,7 +48,7 @@ cardinality](../observability/metrics.md#clusters-and-cardinality)).
 | `cluster.<cluster>.upstream_cx_http1_total`, `_http2_total`, `_http3_total` | counter | connections by protocol (a chained proxy's HTTP/2 connections carry its tunnels and requests as streams: [HTTP/2 to chained proxies](../guides/chained-proxies.md#http2-to-chained-proxies)) |
 | `cluster.<cluster>.upstream_cx_destroy`, `_destroy_local`, `_destroy_remote`, `upstream_cx_length_ms` | counter, histogram | connections closed, by whom, and how long they were open |
 | `cluster.<cluster>.upstream_cx_pool_overflow` | counter | requests refused for want of a pooled connection (`UO`) |
-| `cluster.<cluster>.upstream_cx_max_requests`, `upstream_cx_max_duration_reached` | counter | **not enforced yet** ([#93](https://github.com/mahmoudimus/MicroProxy/issues/93)), so `0` until it is: connections retired after `upstream_max_requests_per_connection` requests / after `upstream_max_connection_duration` |
+| `cluster.<cluster>.upstream_cx_max_requests`, `upstream_cx_max_duration_reached` | counter | connections retired after `upstream_max_requests_per_connection` requests / at `upstream_max_connection_duration`, each counted once ([upstream connection limits](../guides/forward-proxy.md#upstream-connection-limits)) |
 | `cluster.<cluster>.upstream_cx_overflow` | counter | connections refused by an upstream's `max_connections` [circuit breaker](../guides/upstream-resilience.md#circuit-breakers) (`UO`) |
 | `cluster.<cluster>.upstream_rq_pending_overflow` | counter | requests refused by an upstream's `max_pending_requests` or `max_requests` circuit breaker (`UO`) |
 | `cluster.<cluster>.upstream_rq_retry_overflow` | counter | retries refused by an upstream's `max_retries` circuit breaker |

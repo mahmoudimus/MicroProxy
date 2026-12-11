@@ -238,13 +238,10 @@ public final class Launcher {
               --shared-pool                share server connections between clients
               --upstream-max-requests-per-connection <n>  requests a connection to a server
                                            may carry before it is retired (default 0 = no limit)
-                                           not enforced yet (#93): accepted, changes nothing
               --upstream-max-connection-duration <millis>  longest a connection to a server
                                            lives before it is retired (default 0 = no limit)
-                                           not enforced yet (#93): accepted, changes nothing
               --upstream-drain-timeout <millis>  how long a retired connection to a server keeps
-                                           its requests in progress (default 5000)
-                                           not enforced yet (#93): accepted, changes nothing
+                                           its requests in progress (default 5000; 0 = no limit)
               --circuit-breakers <spec>    Envoy's circuit breakers per upstream (server or chained
                                            proxy): max_connections=N,max_pending_requests=N,
                                            max_requests=N,max_retries=N (one left out: Envoy's

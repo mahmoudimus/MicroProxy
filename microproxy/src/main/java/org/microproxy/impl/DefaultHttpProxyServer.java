@@ -117,6 +117,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     final int maxWebSocketMessageSize;
     /** Shared server connection pool, or null when connections are kept per client. */
     final SharedConnectionPool pool;
+    /** When connections to servers and chained proxies are retired (their requests, their age). */
+    final UpstreamConnectionLimits upstreamLimits;
     final boolean poolSharedMitmConnections;
     final boolean poolPerRequestInMitm;
     /** Envoy's circuit breakers: what each upstream has in use, against its thresholds. */
@@ -365,8 +367,10 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         this.allowChunkedLength = b.effectivePolicy(1).allowChunkedLength().orElse(false);
         this.maxWebSocketFrameBufferSize = b.maxWebSocketFrameBufferSize;
         this.maxWebSocketMessageSize = b.maxWebSocketMessageSize;
+        this.upstreamLimits = UpstreamConnectionLimits.of(b.upstreamMaxRequestsPerConnection,
+                b.upstreamMaxConnectionDuration, b.upstreamDrainTimeout);
         this.pool = b.sharedServerConnectionPool
-                ? new SharedConnectionPool(b.maxConnectionsPerHost, b.maxConnections, b.poolIdleTimeout)
+                ? new SharedConnectionPool(b.maxConnectionsPerHost, b.maxConnections, b.poolIdleTimeout, upstreamLimits)
                 : null;
         this.poolSharedMitmConnections = b.poolSharedMitmConnections;
         this.circuitBreakers = new UpstreamCircuitBreakers(b.circuitBreakers, stats.breakersOpen,

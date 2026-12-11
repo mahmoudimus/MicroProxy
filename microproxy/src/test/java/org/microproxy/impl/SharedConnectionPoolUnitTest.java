@@ -21,6 +21,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.microproxy.PoolMetrics;
+import org.microproxy.TestSupport;
 
 /**
  * {@link SharedConnectionPool} on its own: keys, limits, validation, eviction and closing. The
@@ -188,6 +189,69 @@ class SharedConnectionPoolUnitTest {
         assertEquals(0, pool.metrics().totalConnections());
         assertEquals(1, pool.metrics().evictionCount());
         assertFalse(c.isOpen());
+    }
+
+    @Test
+    void aConnectionPastTheMaxConnectionDurationIsNeverHandedOut() throws Exception {
+        Duration max = Duration.ofMillis(500);
+        pool = new SharedConnectionPool(10, 200, null, UpstreamConnectionLimits.of(0, max, Duration.ZERO));
+        ServerConnection c = leaseNew(DIRECT_A, HOST_A);
+        pool.release(c);
+        assertSame(c, pool.acquire(DIRECT_A, HOST_A, 0), "still young: handed out");
+        pool.release(c);
+
+        // The limit is a duration: the wait is what is tested.
+        long left = c.openedAt + max.toNanos() - System.nanoTime();
+        if (left > 0) TimeUnit.NANOSECONDS.sleep(left);
+        assertNull(pool.acquire(DIRECT_A, HOST_A, 0), "too old: a reservation for a new connection instead");
+        // (The evictor, if it took it first, closes it just after it stops counting it.)
+        TestSupport.eventually("the expired connection closed", () -> !c.isOpen());
+        assertEquals(1, pool.metrics().totalConnections(), "only the new reservation counts");
+        assertEquals(1, pool.metrics().evictionCount());
+        assertTrue(c.retireIfDue(UpstreamConnectionLimits.NONE), "it stays retired");
+    }
+
+    @Test
+    void theEvictorRetiresAnIdleConnectionAtTheMaxConnectionDuration() throws Exception {
+        pool = new SharedConnectionPool(10, 200, null, UpstreamConnectionLimits.of(0, Duration.ofMillis(200), Duration.ZERO));
+        ServerConnection c = leaseNew(DIRECT_A, HOST_A);
+        pool.release(c);
+        TestSupport.eventually("the evictor closed the expired connection",
+                () -> !c.isOpen() && pool.metrics().totalConnections() == 0);
+        assertEquals(1, pool.metrics().evictionCount());
+    }
+
+    @Test
+    void aConnectionThatCarriedItsMaxRequestsIsClosedInsteadOfPooled() throws IOException {
+        UpstreamConnectionLimits limits = UpstreamConnectionLimits.of(2, Duration.ZERO, Duration.ZERO);
+        pool = new SharedConnectionPool(10, 200, null, limits);
+        ServerConnection c = leaseNew(DIRECT_A, HOST_A);
+        assertFalse(c.exchangeEnded(limits), "one request of two");
+        pool.release(c);
+        assertSame(c, pool.acquire(DIRECT_A, HOST_A, 0));
+        c.requests = 2; // as if its exchange had ended without the check
+        pool.release(c);
+        assertFalse(c.isOpen());
+        assertEquals(0, pool.metrics().totalConnections());
+        assertEquals(0, pool.metrics().idleConnections());
+    }
+
+    @Test
+    void theLimitsRetireAtTheirEdges() {
+        UpstreamConnectionLimits limits = UpstreamConnectionLimits.of(3, Duration.ofSeconds(10), Duration.ofSeconds(5));
+        long opened = 1_000;
+        long ten = Duration.ofSeconds(10).toNanos();
+        assertNull(limits.due(2, opened, opened + ten - 1));
+        assertEquals(UpstreamConnectionLimits.Reason.MAX_REQUESTS, limits.due(3, opened, opened));
+        assertEquals(UpstreamConnectionLimits.Reason.MAX_DURATION, limits.due(0, opened, opened + ten));
+        assertEquals(UpstreamConnectionLimits.Reason.MAX_REQUESTS, limits.due(3, opened, opened + ten),
+                "its requests come first");
+        assertEquals(1, limits.untilExpiry(opened, opened + ten + 5));
+        assertEquals(Duration.ofSeconds(5).toNanos(), limits.drainNanos());
+        assertSame(UpstreamConnectionLimits.NONE, UpstreamConnectionLimits.of(0, Duration.ZERO, Duration.ofSeconds(5)));
+        assertFalse(UpstreamConnectionLimits.NONE.any());
+        assertNull(UpstreamConnectionLimits.NONE.due(Integer.MAX_VALUE, 0, Long.MAX_VALUE));
+        assertThrows(IllegalArgumentException.class, () -> new UpstreamConnectionLimits(-1, 0, 0));
     }
 
     @Test
