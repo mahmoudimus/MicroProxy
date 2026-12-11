@@ -1061,7 +1061,12 @@ the one the request names. Then it answers `101` and hands the socket to `Tunnel
 ### The agent: `TunnelAgent` and `TunnelDialer`
 
 `TunnelAgent` is the agent's `TunnelService`. `start()` runs `AgentOptions.connections()` loops,
-each on a virtual thread: take the next relay in turn, dial it, upgrade, serve, wait, again.
+each on a virtual thread: dial, upgrade, serve, wait, again. Loop `i` has a home relay,
+`i % relays`: it dials its home first, and after each failed dial the next relay in turn. While
+it serves a tunnel away from home, `returnHome` dials the home relay at the backoff's pace; once
+that works, the away tunnel gets `stopGracefully` and finishes on a thread of its own, and the
+loop serves the new one. A single shared round-robin counter would leave every tunnel on the
+relay that stayed up after another restarted.
 
 - `TunnelDialer` is the only place an agent makes a socket: TCP with the server's connect timeout,
   then `Tls.clientHandshake` with the agent's `SSLContext` (the JVM default without one), the relay
@@ -1073,6 +1078,11 @@ each on a virtual thread: take the next relay in turn, dial it, upgrade, serve, 
   listener (`DefaultHttpProxyServerBootstrap.agentDefaults`), so `run()` reads the relay's HTTP/2
   preface and `Http2Connection` serves the tunnel; `reverseProxyTarget` sends every stream to the
   target. The client address of these connections is the relay's.
+- `open` writes the upgrade request to `OutputStream.nullOutputStream()` before it dials: a token
+  that is not `token68` is an `UnsendableException`, logged at `WARNING` as a configuration error,
+  and nothing is dialed. The backend name is checked at startup (`DefaultHttpProxyServer.checkTunnels`,
+  with `TunnelHandshake.isBackendName`, which allows no `_` where `TunnelPrincipal` does), and so
+  is PROXY protocol on the listener, which the tunnels never carry.
 - Waits: after a failure (a refused upgrade included) or a tunnel that closed, the loop waits
   `backoff.delay(failures)`. A tunnel open longer than `HEALTHY_AFTER` (10 s) resets the count to 1;
   a shorter one counts up, so a relay that accepts and closes is not dialed in a busy loop.
@@ -1082,6 +1092,10 @@ each on a virtual thread: take the next relay in turn, dial it, upgrade, serve, 
 - The tunnel's idleness is `Http2Connection`'s: its idle timer counts any frame, PINGs included,
   so a relay's keepalive keeps a tunnel open, and a relay that goes silent gets GOAWAY after the
   idle timeout and the tunnel is dialed again.
+- That timer skips connections with open streams, and does nothing with no idle timeout, so
+  each tunnel also gets `ClientConnection.keepTunnelAlive` and then `Http2Connection.keepalive`:
+  after `TunnelAgent.KEEPALIVE` (30 s) with no frame from the relay, the tick sends one PING
+  (`Http2Endpoint.ping`), and after `PING_ACK_TIMEOUT` (10 s) more it closes the connection.
 
 ## Notes for later
 

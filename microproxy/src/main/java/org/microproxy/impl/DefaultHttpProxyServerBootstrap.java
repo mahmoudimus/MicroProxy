@@ -1094,13 +1094,15 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
      * not to (so gRPC crosses), and listens on {@code 127.0.0.1} on any free port unless a port or
      * address was given: the backend is served through the relay, not on a public port. A
      * configuration an agent cannot have (TLS on the listener, SOCKS, transparent mode, a {@code
-     * tcp://} target, no http2-codec module) is left as it is, for the server's checks to refuse.
+     * tcp://} target, PROXY protocol, no http2-codec module) is left as it is, for the server's
+     * checks to refuse.
      */
     void agentDefaults() {
         if (agent == null) return;
         if (agent.target() != null && reverseProxy == null) reverseProxy = agent.target();
         if (sslContextSource != null || socksServer || socksDetection || transparent
-                || reverseProxy != null && reverseProxy.rawTcp() || !Http2Support.available()) {
+                || reverseProxy != null && reverseProxy.rawTcp() || !Http2Support.available()
+                || proxyProtocolMode != ProxyProtocolMode.OFF) {
             return;
         }
         http2CleartextOnly = true;

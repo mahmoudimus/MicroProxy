@@ -467,4 +467,134 @@ class TunnelAgentTest {
                 .start()).getMessage();
         assertTrue(e.contains("no TLS of its own"), e);
     }
+
+    // ---- configuration the upgrade cannot carry ---------------------------------------------------
+
+    /** The agent's log records, while the test runs. */
+    private List<java.util.logging.LogRecord> agentLog() {
+        java.util.logging.Logger logger = java.util.logging.Logger.getLogger("org.microproxy.impl.TunnelAgent");
+        List<java.util.logging.LogRecord> records = new CopyOnWriteArrayList<>();
+        java.util.logging.Handler handler = new java.util.logging.Handler() {
+            @Override
+            public void publish(java.util.logging.LogRecord record) {
+                records.add(record);
+            }
+
+            @Override
+            public void flush() {}
+
+            @Override
+            public void close() {}
+        };
+        logger.addHandler(handler);
+        closeAfter.add(() -> logger.removeHandler(handler));
+        return records;
+    }
+
+    @Test
+    void aTokenTheUpgradeCannotCarryIsAConfigurationErrorAndNothingIsDialed() throws Exception {
+        List<java.util.logging.LogRecord> log = agentLog();
+        HttpServer origin = origin(TestSupport.echo());
+        FakeRelay relay = relay();
+        // Not token68 three times (a space), then a valid token: the supplier is asked for each dial.
+        AtomicInteger asked = new AtomicInteger();
+        List<Integer> failures = new CopyOnWriteArrayList<>();
+        start(TunnelProbe.recordingBackoff(MicroProxy.bootstrap().withAgent(agent(origin, relay).connections(1)
+                .token(() -> asked.incrementAndGet() <= 3 ? "not a t0ken" : TOKEN).build()),
+                failures, n -> Duration.ofMillis(20), Duration.ofSeconds(10)));
+
+        Dial d = relay.next();
+        assertEquals(TOKEN, d.upgrade().bearerToken());
+        // Each bad token counted as a failure, with no connection made for it.
+        assertEquals(List.of(1, 2, 3), failures);
+        assertEquals(1, relay.dialNanos.size(), "only the dial with a valid token reached the relay");
+        List<String> warnings = log.stream().filter(r -> r.getLevel() == java.util.logging.Level.WARNING)
+                .map(r -> new java.util.logging.SimpleFormatter().formatMessage(r)).toList();
+        assertEquals(3, warnings.stream().filter(w -> w.contains("invalid bearer token")).count(), warnings.toString());
+        assertTrue(warnings.stream().noneMatch(w -> w.contains("t0ken")), "the token is never logged: " + warnings);
+    }
+
+    // ---- several relays ----------------------------------------------------------------------------
+
+    @Test
+    void aTunnelThatMovedToAnotherRelayGoesBackOnceItsRelayAnswers() throws Exception {
+        HttpServer origin = origin(TestSupport.echo());
+        FakeRelay a = relay();
+        FakeRelay b = relay();
+        start(MicroProxy.bootstrap().withAgent(agent(origin, a, b).connections(2).build()));
+        Dial onA = a.next();
+        Dial onB = b.next();
+
+        // Relay A restarts: it closes its tunnel and refuses for a while. Its tunnel's loop dials
+        // on, and after the refusal reaches relay B, so the backend keeps two tunnels.
+        java.util.concurrent.atomic.AtomicBoolean down = new java.util.concurrent.atomic.AtomicBoolean(true);
+        a.answer = n -> down.get() ? 503 : 101;
+        onA.socket().close();
+        TestSupport.eventually("relay A to have refused a tunnel", () -> a.upgrades.get() >= 2);
+        Dial movedToB = b.next();
+        H2TestClient moved = relayClient(movedToB);
+
+        // Relay A is back: the moved tunnel returns to it, and the one on B gets GOAWAY.
+        down.set(false);
+        Dial backOnA = a.next();
+        assertNotNull(moved.awaitGoAway());
+        H2TestClient h2 = relayClient(backOnA);
+        h2.get(1, "/back");
+        assertEquals(200, h2.response(1).status());
+        // B's own tunnel is untouched.
+        H2TestClient own = relayClient(onB);
+        own.get(1, "/own");
+        assertEquals(200, own.response(1).status());
+    }
+
+    // ---- the agent's own keepalive -----------------------------------------------------------------
+
+    @Test
+    void aRelayThatGoesSilentIsPingedAndRedialedWithNoIdleTimeoutAndAStreamOpen() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        closeAfter.add(release::countDown);
+        CountDownLatch entered = new CountDownLatch(1);
+        HttpServer origin = origin(exchange -> {
+            entered.countDown();
+            try {
+                release.await(30, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            exchange.sendResponseHeaders(204, -1);
+            exchange.close();
+        });
+        FakeRelay relay = relay();
+        start(TunnelProbe.keepalive(MicroProxy.bootstrap().withIdleConnectionTimeout(Duration.ZERO)
+                .withAgent(agent(origin, relay).connections(1).build()),
+                Duration.ofMillis(300), Duration.ofMillis(300)));
+        H2TestClient h2 = relayClient(relay.next());
+        // A long poll: the stream stays open while nothing crosses the tunnel.
+        h2.get(1, "/long-poll");
+        assertTrue(entered.await(10, TimeUnit.SECONDS));
+
+        // The relay goes silent: the agent pings it, gets no answer, closes the tunnel and dials again.
+        Frame.Ping ping = (Frame.Ping) h2.awaitFrame(f -> f instanceof Frame.Ping p && !p.ack());
+        assertNotNull(ping);
+        assertNotNull(relay.next());
+    }
+
+    @Test
+    void aRelayThatAnswersTheAgentsPingsKeepsItsTunnel() throws Exception {
+        HttpServer origin = origin(TestSupport.echo());
+        FakeRelay relay = relay();
+        start(TunnelProbe.keepalive(MicroProxy.bootstrap().withIdleConnectionTimeout(Duration.ZERO)
+                .withAgent(agent(origin, relay).connections(1).build()),
+                Duration.ofMillis(200), Duration.ofMillis(300)));
+        H2TestClient h2 = relayClient(relay.next());
+        // Each silence brings one PING, and the acknowledgement keeps the tunnel open.
+        for (int i = 0; i < 4; i++) {
+            Frame.Ping ping = (Frame.Ping) h2.awaitFrame(f -> f instanceof Frame.Ping p && !p.ack());
+            h2.writer.writePing(true, ping.opaqueData());
+            h2.writer.flush();
+        }
+        h2.get(1, "/still-open");
+        assertEquals(200, h2.response(1).status());
+        assertEquals(1, relay.dialNanos.size());
+    }
 }
