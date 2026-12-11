@@ -2281,7 +2281,7 @@ final class ClientConnection implements Runnable {
         if (server.retryPolicy != null && !(ex.request instanceof FullHttpRequest) && ex.body.hasBody()
                 && ex.channel.tunnelProtocol() == null && Retries.mayRetry(server.retryPolicy, ex.request)) {
             // The retry policy may send the request again, which needs its body at hand.
-            readForReplay(ex, server.retryPolicy.maxReplayBytes());
+            if (!readForReplay(ex, server.retryPolicy.maxReplayBytes())) return false;
         }
 
         HttpResponse shortCircuit = requestHook(ex.filters, ex.request, false);
@@ -2912,9 +2912,11 @@ final class ClientConnection implements Runnable {
      * that fits becomes the request's ({@link FullHttpRequest}, as {@link #aggregateRequest}
      * makes); a larger one (declared, or found to be as it is read) is streamed as it would have
      * been, the pieces read so far first ({@link Retries#readAhead}), and is never retried.
+     * Returns false when the body could not be read: the client left, or sent a malformed body
+     * (answered {@code 400}), as {@link #send} would have found out.
      */
-    private void readForReplay(Exchange ex, int maxBytes) throws IOException {
-        if (ex.body.declaredLength() > maxBytes) return;
+    private boolean readForReplay(Exchange ex, int maxBytes) throws IOException {
+        if (ex.body.declaredLength() > maxBytes) return true;
         HttpRequest request = ex.request;
         if (HttpUtil.is100ContinueExpected(request)) {
             ex.channel.writeContinue();
@@ -2923,14 +2925,20 @@ final class ClientConnection implements Runnable {
         List<HttpContent> read = new ArrayList<>();
         long size = 0;
         HttpHeaders trailers = null;
-        HttpContent content;
-        while ((content = ex.body.next()) != null) {
+        while (true) {
+            HttpContent content;
+            try {
+                content = ex.body.next();
+            } catch (IOException e) {
+                return clientBodyFailed(ex, new ClientFailure(e));
+            }
+            if (content == null) break;
             read.add(content);
             size += content.contentLength();
             if (size > maxBytes) {
                 LOG.log(Level.DEBUG, ex.log + "request body over " + maxBytes + " bytes: streamed, never retried");
                 ex.body = Retries.readAhead(read, ex.body);
-                return;
+                return true;
             }
             if (content instanceof LastHttpContent last) {
                 trailers = last.trailingHeaders();
@@ -2940,12 +2948,32 @@ final class ClientConnection implements Runnable {
         for (HttpContent piece : read) buffer.write(piece.content(), 0, piece.contentLength());
         DefaultFullHttpRequest full = new DefaultFullHttpRequest(request.protocolVersion(), request.method(),
                 request.uri(), request.headers(), buffer.toByteArray());
-        if (trailers != null) {
+        if (trailers != null && !trailers.isEmpty()) {
+            // Content-Length framing has no place for trailers: an HTTP/1.1 server gets the body chunked.
             full.trailingHeaders().set(trailers);
+            HttpUtil.setTransferEncodingChunked(full, true);
+        } else {
+            HttpUtil.setTransferEncodingChunked(full, false);
+            HttpUtil.setContentLength(full, full.content().length);
         }
-        HttpUtil.setTransferEncodingChunked(full, false);
-        HttpUtil.setContentLength(full, full.content().length);
         ex.request = full;
+        return true;
+    }
+
+    /**
+     * The client failed while its request body was read before the exchange went on ({@link
+     * #readForReplay}): the exchange ends as {@link #send} ends it then, a malformed body (bad
+     * chunk framing) answered {@code 400} before the connection closes. Returns false.
+     */
+    private static boolean clientBodyFailed(Exchange ex, ClientFailure e) {
+        LOG.log(Level.DEBUG, ex.log + "client failure reading the request body", e);
+        clientFailed(ex, e);
+        if (e.getCause() instanceof HttpParseException bad) {
+            ex.channel.reject(bad.status());
+        } else {
+            ex.channel.close();
+        }
+        return false;
     }
 
     /** Ends the trace's attempt in progress on a failed connection, if it has one. */
