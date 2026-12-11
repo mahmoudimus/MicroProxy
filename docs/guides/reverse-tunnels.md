@@ -58,9 +58,9 @@ An agent opens a tunnel on one connection that it dials, in four steps:
     | `400` | The request is malformed; on a user listener, also when a byte follows its head. |
     | `401` | The credential is missing or wrong. |
     | `403` | The credential belongs to another backend. |
-    | `404` | On the tunnel port, the request names another path. On a user listener, the request is at the tunnel path but is not a `GET` upgrading to `microproxy-tunnel/1`; such a request is never routed to a backend. |
-    | `405` | On the tunnel port, the method is not `GET`. |
-    | `426` | On the tunnel port, the request does not carry `Upgrade: microproxy-tunnel/1` and `Connection: Upgrade`. |
+    | `404` | The request names another path. On a user listener, also a request at the tunnel path that does not upgrade to `microproxy-tunnel/1`; neither is ever routed to a backend. |
+    | `405` | The method is not `GET`. |
+    | `426` | On the tunnel port, the request does not carry `Upgrade: microproxy-tunnel/1` and `Connection: Upgrade`; on a user listener, it carries the `Upgrade` without `Connection: Upgrade`. |
     | `429` | The address has made too many upgrade attempts. |
     | `431` | The request head is longer than the relay accepts. |
     | `503` | The relay cannot take a tunnel at the moment. |
@@ -180,24 +180,33 @@ MicroProxy.bootstrap()
 ```
 
 - **How an upgrade is told apart.** The listener's HTTP/1.1 parser reads each request head. A
-  `GET` for exactly the tunnel path, with `Upgrade: microproxy-tunnel/1` and `Connection:
-  Upgrade`, goes straight to the `TunnelAuthenticator`, before tracing, activity trackers, the
-  proxy authenticator, filters, scripts and routing, so none of them sees the agent's token. It is
-  answered as on the tunnel port (see [Protocol](#protocol)), with `400` when a byte follows its
-  head.
+  request with `Upgrade: microproxy-tunnel/1`, at any path and with any method, is an agent's: it
+  goes straight to the tunnels, before tracing, activity trackers, the proxy authenticator,
+  filters, scripts and routing, so none of them sees the agent's token. It is answered as on the
+  tunnel port (see [Protocol](#protocol)): a `GET` for exactly the tunnel path with `Connection:
+  Upgrade` goes to the `TunnelAuthenticator`; one at another path, such as an agent configured
+  without the relay's custom `--tunnel-path`, is refused `404` and never forwarded with its token.
+  A byte after its head gets `400`.
 - **Same limits.** These upgrades count towards `maxUpgradeAttemptsPerAddress` as the tunnel
   port's do, in the same table. The request head timeout of the listener bounds the head, and the
   same timeout again bounds the authenticator.
-- **The path is no user's.** Any other request whose path, normalized as routing normalizes it,
-  is the tunnel path, with any method, a query, or over HTTP/2 or HTTP/3, is answered `404`
+- **The path is no user's.** Any other request (no `Upgrade: microproxy-tunnel/1`) whose path,
+  normalized as routing normalizes it, is the tunnel path, with any method, a query, or over HTTP/2 or HTTP/3, is answered `404`
   (flag `NR`, details `tunnel_path`) before the proxy authenticator and the filters. It never
   reaches a backend. Paths below it (`/.well-known/microproxy-tunnel/x`) are users' paths as any
   other.
 - **TLS.** Agents send their tokens inside the listener's TLS (`withSslContextSource`). Starting
   fails without it, even with a tunnel port of its own TLS (`RelayOptions.tls`), unless
-  `allowPlaintextForTests` is set; it also fails with an h2c-only listener. The user listener asks
-  for no client certificate, so `agentTrust` works on the tunnel port only, and agents on the user
-  listener authenticate with a token or whatever else the authenticator accepts.
+  `allowPlaintextForTests` is set; it also fails with an h2c-only listener, even with a tunnel
+  port.
+- **No client certificates.** `agentTrust` applies to the tunnel port only. A client certificate
+  the user listener asks for (`withAuthenticateSslClients`) is verified against the users' trust,
+  not `agentTrust`, so it is never an agent's credential: the authenticator sees the listener's TLS
+  session without a peer certificate, and a `CertificateTunnelAuthenticator` refuses (`401`)
+  every agent there. Agents on the user listener authenticate with a token or whatever else in
+  their request the authenticator accepts.
+- **Draining.** While the relay drains, or once `/drain_listeners` stopped its listeners, an
+  upgrade on the user listener (on a connection still open) is refused `503`.
 - **HTTP/1.1 only.** A TLS client that negotiates ALPN `h2` cannot upgrade, so agents offer
   `http/1.1` only. An HTTP/2 upgrade, with RFC 8441 extended `CONNECT`, is an open question.
 
@@ -492,8 +501,10 @@ MicroProxy.bootstrap()
   `CertificateTunnelAuthenticator`, alone or in an `anyOf` of only those), an agent without a
   certificate fails the handshake. With `anyOf(tokens, certificates)` the relay only asks for one,
   and an agent without a certificate goes on to show its token.
-- **The user listener is unchanged.** It asks its clients for no certificate, even when the tunnel
-  port uses the listener's TLS. `agentTrust` without a tunnel port does not build.
+- **The user listener is unchanged.** `agentTrust` does not make it ask its clients for a
+  certificate, even when the tunnel port uses the listener's TLS, and a certificate it takes is
+  never an agent's (see [Agents on the user listener](#agents-on-the-user-listener)). `agentTrust`
+  without a tunnel port does not build.
 - **The relay's own certificate.** With `agentTrust`, the relay builds the tunnel port's TLS from
   the certificate and key its `SslContextSource` gives (`getKeyMaterial`), as
   `KeyStoreSslContextSource` and `SelfSignedSslContextSource` do. A source that gives only an

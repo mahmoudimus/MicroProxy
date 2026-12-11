@@ -1028,10 +1028,16 @@ the one the request names. Then it answers `101` and hands the socket to `Tunnel
 - **Agents on the user listener.** With `RelayOptions.sameListener()`, the relay gets a
   `TunnelListener` even without a tunnel port (then `start()` binds nothing; a relay with neither
   gets none, and `start()` refuses it with `UnsupportedOperationException`). `ClientConnection`'s
-  HTTP/1 loop (`serveRequests`) checks each request head before `handleRequest`: a `GET` for
-  exactly the tunnel path that upgrades to `microproxy-tunnel/1` (`TunnelHandshake.isUpgrade`)
-  goes to `TunnelListener.acceptUpgraded` with the listener's socket (TLS already done) and TLS
-  session, so no tracer, tracker, authenticator, filter or route sees it. Bytes the parser read
+  HTTP/1 loop (`serveRequests`) checks each request head before `handleRequest`: any request
+  that upgrades to `microproxy-tunnel/1` (`TunnelHandshake.isUpgrade`), at any path and with any
+  method, goes to `TunnelListener.acceptUpgraded` with the listener's socket (TLS already done)
+  and TLS session, so no tracer, tracker, authenticator, filter or route sees it, and an agent
+  that asks at another path gets `404` from `TunnelHandshake.check` (405 for another method), as
+  on the tunnel port, its token never forwarded. The authenticator gets the session as a
+  `PeerlessSession`, whose peer certificates throw `SSLPeerUnverifiedException`: a client
+  certificate the listener asked for (`withAuthenticateSslClients`) was verified against the
+  users' trust, never `agentTrust`, so `CertificateTunnelAuthenticator` (which checks no chain)
+  must not accept it. Bytes the parser read
   past the head would be lost to the tunnel's HTTP/2, so they are refused `400`. From there it
   is the tunnel port's path in `upgrade` (`TunnelHandshake.check` in place of `readRequest`, the
   same attempts, a head-timeout timer that bounds the authenticator), and the connection is set

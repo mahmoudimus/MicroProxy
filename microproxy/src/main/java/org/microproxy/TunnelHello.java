@@ -29,7 +29,10 @@ import javax.net.ssl.SSLSession;
  *     trusted PROXY header named
  * @param sslSession the TLS session the request came in, whose peer certificates are the agent's
  *     client certificate when it presented one; null on a plaintext connection, which only {@link
- *     RelayOptions.Builder#allowPlaintextForTests} lets through
+ *     RelayOptions.Builder#allowPlaintextForTests} lets through. On the user listener ({@link
+ *     RelayOptions.Builder#sameListener}) it has no peer certificates, whatever the client
+ *     presented: the listener checks its clients' certificates against the users' trust, not
+ *     {@link RelayOptions#agentTrust()}
  */
 public record TunnelHello(String backend, String authorization, InetSocketAddress remoteAddress, SSLSession sslSession) {
 
