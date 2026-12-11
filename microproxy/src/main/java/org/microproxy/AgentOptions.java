@@ -9,6 +9,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.function.Supplier;
 import javax.net.ssl.SSLContext;
 import org.microproxy.tls.SslContexts;
@@ -28,6 +30,9 @@ import org.microproxy.tls.SslContexts;
  * unhealthy every tunnel advertises {@code SETTINGS_MAX_CONCURRENT_STREAMS} 0: the relay sends
  * those tunnels no new requests (it routes them to the backend's other agents) while the streams
  * in flight finish, and the tunnels stay connected for when the target is healthy again.
+ *
+ * <p>The relay can also send TCP down the tunnels: a {@code CONNECT} stream reaches one of the
+ * {@link #tcpPorts()} of the {@link #tcpHost()}, and nothing else. None are allowed by default.
  *
  * <pre>{@code
  * MicroProxy.bootstrap()
@@ -123,6 +128,8 @@ public final class AgentOptions {
     }
     private final boolean forwardUser;
     private final boolean stripAuthorization;
+    private final Set<Integer> tcpPorts;
+    private final String tcpHost;
 
     private AgentOptions(Builder b) {
         relays = b.relays;
@@ -140,6 +147,8 @@ public final class AgentOptions {
         healthCheck = b.healthCheck;
         forwardUser = b.forwardUser;
         stripAuthorization = b.stripAuthorization;
+        tcpPorts = b.tcpPorts;
+        tcpHost = b.tcpHost;
     }
 
     /**
@@ -174,6 +183,8 @@ public final class AgentOptions {
         b.healthCheck = healthCheck;
         b.forwardUser = forwardUser;
         b.stripAuthorization = stripAuthorization;
+        b.tcpPorts = tcpPorts;
+        b.tcpHost = tcpHost;
         return b;
     }
 
@@ -320,6 +331,28 @@ public final class AgentOptions {
         return stripAuthorization;
     }
 
+    /**
+     * The ports of the {@link #tcpHost()} the relay may open TCP connections to through the
+     * agent's tunnels, with a {@code CONNECT} stream; empty (the default) for none, so every such
+     * stream is answered {@code 403}.
+     *
+     * @return the ports, in ascending order; never null
+     */
+    public Set<Integer> tcpPorts() {
+        return tcpPorts;
+    }
+
+    /**
+     * The host the agent opens the {@link #tcpPorts()} on, or null (the default) for the host of
+     * the {@link #target()} (or of {@link HttpProxyServerBootstrap#withReverseProxy}). An IPv6
+     * literal is kept without brackets.
+     *
+     * @return the host, or null for the target's
+     */
+    public String tcpHost() {
+        return tcpHost;
+    }
+
     @Override
     public String toString() {
         return "AgentOptions[relays=" + relays + ", backend=" + backend + ", target=" + target
@@ -332,6 +365,7 @@ public final class AgentOptions {
                 + ", noProxy=" + (noProxy.isEmpty() ? "none" : "set")
                 + (healthCheck == null ? "" : ", healthCheck=" + healthCheck)
                 + (forwardUser ? ", forwardUser=true" : "") + (stripAuthorization ? ", stripAuthorization=true" : "")
+                + (tcpPorts.isEmpty() ? "" : ", tcpPorts=" + tcpPorts + ", tcpHost=" + (tcpHost == null ? "target" : tcpHost))
                 + "]";
     }
 
@@ -371,6 +405,8 @@ public final class AgentOptions {
         private HealthCheck healthCheck;
         private boolean forwardUser;
         private boolean stripAuthorization;
+        private Set<Integer> tcpPorts = Set.of();
+        private String tcpHost;
 
         private Builder() {}
 
@@ -579,6 +615,67 @@ public final class AgentOptions {
         public Builder viaTrust(SSLContext trust) {
             this.viaTrust = trust;
             return this;
+        }
+
+        /**
+         * The ports the relay may open TCP connections to through the agent's tunnels, replacing
+         * earlier ones (none by default). The relay sends a user's {@code CONNECT} down a tunnel as
+         * {@code CONNECT <backend>:<port>}; the agent connects to that port of the {@link #tcpHost}
+         * when it is one of these, and answers {@code 403} otherwise. The agent's filters and TCP
+         * hooks ({@link HttpProxyServerBootstrap#withTcpInterceptor}) see the connection as any
+         * {@code CONNECT} tunnel's.
+         *
+         * @param ports the ports, each 1 to 65535; null or empty for none
+         * @return this builder
+         * @throws IllegalArgumentException if a port is out of range
+         * @throws NullPointerException if the set holds null
+         */
+        public Builder tcpPorts(Set<Integer> ports) {
+            if (ports == null || ports.isEmpty()) {
+                tcpPorts = Set.of();
+                return this;
+            }
+            TreeSet<Integer> sorted = new TreeSet<>();
+            for (Integer port : ports) {
+                Objects.requireNonNull(port, "port");
+                if (port < 1 || port > 65535) throw new IllegalArgumentException("a TCP port must be 1 to 65535: " + port);
+                sorted.add(port);
+            }
+            tcpPorts = java.util.Collections.unmodifiableSortedSet(sorted);
+            return this;
+        }
+
+        /**
+         * The host the agent opens its {@link #tcpPorts} on; null (the default) for the host of
+         * its target. A {@code CONNECT} that names another host is answered {@code 403}: the
+         * agent compares names as text, ignoring case, so {@code 127.0.0.1} is not {@code
+         * localhost}, nor {@code localhost.}, and an IPv6 literal matches only as written here.
+         *
+         * @param host a host name or IP literal, without a port (an IPv6 literal with or without
+         *     brackets); or null
+         * @return this builder
+         * @throws IllegalArgumentException if {@code host} is empty or not a host
+         */
+        public Builder tcpHost(String host) {
+            this.tcpHost = host == null ? null : checkTcpHost(host);
+            return this;
+        }
+
+        private static String checkTcpHost(String host) {
+            String h = host.strip();
+            if (h.startsWith("[") && h.endsWith("]")) h = h.substring(1, h.length() - 1);
+            if (h.isEmpty()) throw new IllegalArgumentException("the agent's TCP host is empty");
+            for (int i = 0; i < h.length(); i++) {
+                char c = h.charAt(i);
+                if (c <= ' ' || c >= 0x7f || "/@?#[]%\\".indexOf(c) >= 0) {
+                    throw new IllegalArgumentException("the agent's TCP host is not a host name or IP literal: " + host);
+                }
+            }
+            int colon = h.indexOf(':');
+            if (colon >= 0 && colon == h.lastIndexOf(':')) {
+                throw new IllegalArgumentException("the agent's TCP host takes no port (see tcpPorts): " + host);
+            }
+            return h;
         }
 
         /**

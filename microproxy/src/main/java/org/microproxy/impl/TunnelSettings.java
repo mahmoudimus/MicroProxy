@@ -39,7 +39,8 @@ public final class TunnelSettings {
             "tunnel_routes", "tunnel_same_listener");
     /** The keys only an agent takes. */
     static final List<String> AGENT_KEYS = List.of("tunnel_backend", "tunnel_to", "tunnel_connections", "tunnel_token",
-            "tunnel_token_file", "tunnel_token_env", "tunnel_forward_user", "tunnel_strip_authorization");
+            "tunnel_token_file", "tunnel_token_env", "tunnel_forward_user", "tunnel_strip_authorization",
+            "tunnel_tcp_ports");
     /** The keys both take. */
     static final List<String> SHARED_KEYS = List.of("tunnel_allow_plaintext");
     /** The keys that give an agent's token: at most one in each source. */
@@ -289,6 +290,7 @@ public final class TunnelSettings {
         set(s, "tunnel_allow_plaintext", names, v -> a.allowPlaintextForTests(bool(v)));
         set(s, "tunnel_forward_user", names, v -> a.forwardUser(bool(v)));
         set(s, "tunnel_strip_authorization", names, v -> a.stripAuthorization(bool(v)));
+        set(s, "tunnel_tcp_ports", names, v -> a.tcpPorts(ports(v)));
         if (base == null && !s.containsKey("tunnel_backend")) {
             throw new IllegalArgumentException(names.mode("agent:<uri>") + " needs " + names.keyLikeMode("tunnel_backend")
                     + ", the name of the backend the agent serves");
@@ -377,6 +379,21 @@ public final class TunnelSettings {
         } catch (NumberFormatException e) {
             throw new IllegalArgumentException("not a number: " + value.strip(), e);
         }
+    }
+
+    /**
+     * The TCP ports of an agent ({@code tunnel_tcp_ports}): numbers separated by commas or blanks;
+     * empty for none.
+     */
+    static java.util.Set<Integer> ports(String value) {
+        java.util.Set<Integer> ports = new java.util.LinkedHashSet<>();
+        for (String port : value.strip().split("[,\\s]+")) {
+            if (port.isEmpty()) continue;
+            int p = integer(port);
+            if (p < 1 || p > 65535) throw new IllegalArgumentException("a TCP port must be 1 to 65535: " + p);
+            ports.add(p);
+        }
+        return ports;
     }
 
     /** A boolean setting, as properties files write them: {@code true}, {@code on} or {@code 1}. */

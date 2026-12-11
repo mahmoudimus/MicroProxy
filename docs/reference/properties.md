@@ -54,6 +54,7 @@ replay](../guides/addons.md)), and so are `--mitm` and its CA options.
 | `tunnel_to` | with `mode=agent:<uri>`, where the agent sends requests: `[scheme://]host[:port]`, `http`, `https` or `h2c` | none |
 | `tunnel_connections` | with `mode=agent:<uri>`, tunnels kept open, 1 to 64 | `2` |
 | `tunnel_token` / `tunnel_token_file` / `tunnel_token_env` | with `mode=agent:<uri>`, the agent's bearer token: the value / the first line of a file, read for each tunnel / an environment variable; one of the three | none |
+| `tunnel_tcp_ports` | with `mode=agent:<uri>`, the TCP ports of the `tunnel_to` host that the relay may open with `CONNECT`, separated by commas or spaces | none: `403` |
 | `tunnel_allow_plaintext` | for tests only: a relay takes agents without TLS, an agent dials `http://` relays | `false` |
 | `tunnel_forward_user` | with `mode=agent:<uri>`, pass `MicroProxy-User` (the user the relay authenticated) on to the backend (see [User identity](../guides/reverse-tunnels.md#user-identity)) | `false`: removed |
 | `tunnel_strip_authorization` | with `mode=agent:<uri>`, remove `Authorization` from requests before the agent's filters | `false` |

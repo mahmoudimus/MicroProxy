@@ -27,6 +27,7 @@ as it did; trackers, filters, scripts (`ctx.failure`, `ctx.response_flags`,
 | [outlier detection](../guides/upstream-resilience.md#outlier-detection) has ejected every route of the request, such as the server it goes straight to (`NoHealthyUpstream`) | `UH` | `proxy_failure:no_healthy_upstream` |
 | a relay's route named a backend it does not know (`UnknownBackend`, `404`) | `NR` | `proxy_failure:unknown_backend` |
 | a request for the tunnel path of a relay that takes agents on its user listener, which is no agent's upgrade (`404`) | `NR` | `tunnel_path` |
+| an agent's tunnel `CONNECT` named another host or a TCP port the agent does not list (`403`, see [TCP](../guides/reverse-tunnels.md#tcp)) | none | `tunnel_tcp_refused` |
 | a refused or malformed request (`BadRequest`), or one too large (`RequestTooLarge`) | `DPE` | `proxy_failure:bad_request`, `proxy_failure:request_too_large`, `downstream_protocol_error` |
 | a request head over `max_headers_count` (`431`) | `DPE` | `http1.too_many_headers`, `http2.too_many_headers`, `http3.too_many_headers` |
 | a request head over its size limit, `max_request_headers_kb` or the protocol's own (`431`) | `DPE` | `http1.headers_too_large`, `http2.headers_too_large`, `http3.headers_too_large` |

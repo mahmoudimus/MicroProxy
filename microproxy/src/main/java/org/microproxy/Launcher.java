@@ -125,6 +125,9 @@ public final class Launcher {
                                            relay authenticated, on to the backend (default: removed)
               --tunnel-strip-authorization  with --mode agent:, remove Authorization from requests
                                            before the agent's filters
+              --tunnel-tcp-ports <ports>   with --mode agent:, the TCP ports of the target's host the
+                                           relay may open with CONNECT, comma-separated (default
+                                           none: every CONNECT is answered 403)
               --tunnel-allow-plaintext     for tests only: let a relay take agents without TLS, and
                                            an agent dial http:// relays, sending tokens in the clear
               --idle-timeout <seconds>     idle connection timeout (default 70, 0 = none)
@@ -745,7 +748,7 @@ public final class Launcher {
                 }
                 case "--tunnel-port", "--tunnel-path", "--tunnel-tokens", "--tunnel-default-backend", "--tunnel-routes",
                         "--tunnel-backend", "--tunnel-to", "--tunnel-connections", "--tunnel-token",
-                        "--tunnel-token-file", "--tunnel-token-env" ->
+                        "--tunnel-token-file", "--tunnel-token-env", "--tunnel-tcp-ports" ->
                         tunnel.set(arg.substring(2).replace('-', '_'), value(queue, arg));
                 case "--tunnel-allow-plaintext" -> tunnel.set("tunnel_allow_plaintext", "true");
                 case "--tunnel-forward-user" -> tunnel.set("tunnel_forward_user", "true");

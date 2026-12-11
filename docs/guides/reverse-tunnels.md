@@ -223,9 +223,9 @@ TLS listener (`withSslContextSource`, `withHttp3`). The relay serves them as a
   (the HTTP/2 `:authority`). A request without one (HTTP/1.0, or HTTP/2 or HTTP/3 without
   `:authority`) gets the backend's name, such as `notebooks`. An absolute-form request (`GET http://other.example/ HTTP/1.1`) goes
   down the tunnel too; the relay never connects to the host it names.
-- **No proxy features.** `CONNECT` is answered `400`, so the relay intercepts nothing, and it serves
-  no CONNECT-UDP: `withManInTheMiddle` and `withConnectUdp` have no effect on a relay, which logs a
-  warning when they are set. Filters, scripts, authentication and the other user-side limits apply
+- **No proxy features.** The relay intercepts nothing: a `CONNECT` goes down a tunnel to a TCP
+  port its agent allows (see [TCP](#tcp)), and it serves no CONNECT-UDP. `withManInTheMiddle`
+  and `withConnectUdp` have no effect on a relay, which logs a warning when they are set. Filters, scripts, authentication and the other user-side limits apply
   as on a reverse proxy.
 - **Balancing.** Each request takes a stream on the backend's agent with the fewest open streams
   that has room under its `SETTINGS_MAX_CONCURRENT_STREAMS`.
@@ -329,7 +329,8 @@ the relay starts each tunnel with HTTP/2, not with a PROXY header.
 **Serving.** On each tunnel the agent is the HTTP/2 server, and every stream the relay opens is
 served as a reverse-mode request to the target and nowhere else: `:authority` is replaced by the
 target's host as in [Reverse proxy mode](reverse-proxy.md#reverse-proxy-mode), a stream with an
-absolute `:path` is reset, and `CONNECT` gets `400`. The agent's filters, scripts, HTTP cache,
+absolute `:path` is reset, and a `CONNECT` reaches only the TCP ports the agent allows, else it
+gets `403` (see [TCP](#tcp)). The agent's filters, scripts, HTTP cache,
 WARC recording and access logs apply as on any reverse proxy. The client address they see is the
 relay's. The agent offers HTTP/2 to an `https://` target unless `withHttp2Upstream(false)` turns
 it off, so gRPC crosses. An `h2c://` target (HTTP/2 with prior knowledge, such as a cleartext
@@ -720,7 +721,66 @@ Access logs show the backend and the agent of each request with `%MP_TUNNEL_BACK
 
 ## TCP
 
-Planned.
+A relay also carries TCP to the agents, for a database, SSH or any other TCP service next to the
+backend. A user sends `CONNECT <backend>.relay.example.com:<port>` to the relay, and the agent
+opens that port on its own host. Only the ports listed on the agent can be opened; an agent
+allows none unless configured.
+
+On the agent, list the ports with `AgentOptions.Builder.tcpPorts`, or `--tunnel-tcp-ports`
+(property `tunnel_tcp_ports`) on the command line:
+
+```java
+AgentOptions.builder()
+        .relay(URI.create("https://relay.example.com"))
+        .backend("db")
+        .target(ReverseProxyMode.parse("http://localhost:8080"))
+        .tcpPorts(Set.of(5432, 22))
+        .build();
+```
+
+```sh
+java -jar microproxy.jar --mode agent:https://relay.example.com --tunnel-backend db \
+    --tunnel-to http://localhost:8080 --tunnel-tcp-ports 5432,22 --tunnel-token-file db.token
+```
+
+The ports are opened on the target's host (`localhost` here). `tcpHost(String)` names another
+host, such as `10.0.0.5`, from the Java API; there is no flag for it yet.
+
+A user reaches the port with any client that can tunnel through an HTTP proxy with `CONNECT`
+(through an HTTPS proxy, for the relay's TLS listener), naming `db.relay.example.com:5432`.
+
+**How it crosses.** The relay routes the `CONNECT` like any request (see [Routing](#routing)),
+but by the host the `CONNECT` names, not its `Host` field. A host route or a host-suffix label
+picks the backend, as does a header route, a filter or script that sets the header, or the
+default backend; no path prefix matches a `CONNECT`. The relay then opens a stream on one of the
+backend's tunnels with `CONNECT <backend>:<port>`, since it does not know the agent's host. The
+agent changes that to `<host>:<port>` before its authentication, filters and scripts see the
+request. It connects when the port is listed and the host is its own, and answers `403`
+otherwise. Once the agent answers `200`, the relay answers the user's `CONNECT` with `200` and
+relays bytes both ways. HTTP/2 flow control applies, and one side's end of stream (a TCP
+half-close) crosses to the other while the other direction stays open.
+
+**What the agent allows.** A `CONNECT` stream may name only the agent's host, which the agent
+compares as text, ignoring case, without resolving it. On an agent whose host is `localhost`,
+`127.0.0.1`, `localhost.`, `[::1]` and every other host get `403`. An IPv6 host matches only as
+written in `tcpHost` (`[::1]` is not `[0:0:0:0:0:0:0:1]`). The port must be given and listed. A
+plain reverse proxy, and the agent's own listener, still refuse every `CONNECT` with `400`: only
+the tunnels from the relay take one.
+
+**Hooks and logs.** On the agent the connection is a `CONNECT` tunnel like any other: its
+filters see the request, and its [TCP hooks](tcp-hooks.md) (`withTcpInterceptor`) see the bytes
+with the agent's host and port as the server. On the relay,
+the user's `CONNECT` passes the relay's authentication, filters and limits; the relay's own TCP
+hooks see it with the server `<backend>:<port>`.
+
+When a `CONNECT` cannot cross:
+
+| Case | Answer |
+|---|---|
+| The port is not listed on the agent, or the stream names another host. | `403` from the agent, passed on to the user. Details `tunnel_tcp_refused` on the agent. |
+| The agent's host refuses the connection or cannot be reached. | `502` from the agent, passed on to the user. |
+| The backend is unknown, has no agent connected, or no route matches. | As for any user request: `404`, `503` (`UH`), `502` (`NR`). |
+| The agent leaves the stream unprocessed (`REFUSED_STREAM`, or `GOAWAY` below it). | The relay tries once more, on another agent when there is one, then answers `502`. |
 
 ## Observability
 
@@ -789,7 +849,7 @@ Planned. The design commits to these properties:
 - **Phase 3, authentication:** planned. TLS client certificates, user identity forwarding,
   per-backend access rules, external authorization.
 
-- **Phase 4, TCP:** planned. TCP through the tunnel to allow-listed ports.
+- **Phase 4, TCP:** built. TCP through the tunnel to allow-listed ports (see [TCP](#tcp)).
 
 - **Phase 5, QUIC transport:** planned. A tunnel ALPN in which the relay opens bidirectional
   streams carrying HTTP/3 framing, since HTTP/3 forbids server-initiated request streams.

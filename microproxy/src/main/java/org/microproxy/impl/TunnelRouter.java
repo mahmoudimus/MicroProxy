@@ -25,6 +25,9 @@ import org.microproxy.http.HttpRequest;
  * route would change if its escaped slashes or backslashes ({@code %2F}, {@code %5C}) or raw
  * backslashes were slashes is refused, since its backend may read them so.
  *
+ * <p>A {@code CONNECT} ({@code CONNECT host:port}, TCP through the tunnel) is routed by the host
+ * it names, whatever its {@code Host} field says; no path prefix matches it.
+ *
  * <p>Whatever the decision, the headers routes read, and {@code MicroProxy-Backend}, are removed
  * from the request, so an agent never sees how its requests were routed.
  *
@@ -96,7 +99,8 @@ final class TunnelRouter {
      * @return the decision
      */
     Decision route(HttpRequest request, Predicate<String> connected) {
-        String host = host(request.headers().get(HttpHeaderNames.HOST));
+        // (A CONNECT names its target in its request-target, which is no path.)
+        String host = host(ProxyUtils.isCONNECT(request) ? request.uri() : request.headers().get(HttpHeaderNames.HOST));
         String uri = request.uri();
         int queryAt = uri.indexOf('?');
         String rawPath = queryAt < 0 ? uri : uri.substring(0, queryAt);
