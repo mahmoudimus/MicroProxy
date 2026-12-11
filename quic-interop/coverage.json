@@ -1,0 +1,88 @@
+{
+  "schema": "microproxy.quic-coverage/1",
+  "description": "QUIC requirement coverage ledger, checked by scripts/security/check_quic_coverage.py. Seed rows only: the full inventory against the issue #116 baseline replaces them.",
+  "rows": [
+    {
+      "id": "reliable-stream-reset.reset-stream-at",
+      "standard": "draft-ietf-quic-reliable-stream-reset-11",
+      "standard_section": "3, 4",
+      "role": "both",
+      "requirement_level": "promised-optional",
+      "implementation": [],
+      "tests": [],
+      "status": "unsupported",
+      "issue": 116,
+      "notes": "No RESET_STREAM_AT frame (0x24) or reset_stream_at transport parameter (0x1d); issue #116 F5/F6."
+    },
+    {
+      "id": "rfc9000.varint",
+      "standard": "RFC9000",
+      "standard_section": "16",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/VarInt.java#write",
+        "quic/src/main/java/io/github/mahmoudimus/quic/VarInt.java#read"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/VarIntTest.java#sizesAtBoundaries",
+        "quic/src/test/java/io/github/mahmoudimus/quic/VarIntTest.java#randomRoundTrips",
+        "quic/src/test/java/io/github/mahmoudimus/quic/VarIntTest.java#truncatedInputLeavesPosition"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Variable-length integer encoding and decoding."
+    },
+    {
+      "id": "rfc9001.retry.integrity-tag",
+      "standard": "RFC9001",
+      "standard_section": "5.8",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/crypto/RetryIntegrity.java#tag"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/packet/PacketProtectionVectorsTest.java#retry",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#statelessRetry"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Retry Integrity Tag for v1 and v2, checked against the RFC 9001 and RFC 9369 vectors."
+    },
+    {
+      "id": "rfc9221.datagram.frame",
+      "standard": "RFC9221",
+      "standard_section": "4, 5",
+      "role": "both",
+      "requirement_level": "promised-optional",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/frame/Frame.java#Datagram",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/DatagramState.java#send"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/frame/FrameTest.java#datagramWithoutLength",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#datagramSendReceive",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#datagramUnsupported"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "DATAGRAM frames, both types, and sending only when the peer allows them."
+    },
+    {
+      "id": "rfc9368.client.compatible-version-following",
+      "standard": "RFC9368",
+      "standard_section": "2.3, 4",
+      "role": "client",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#followVersion",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#handlePeerParams"
+      ],
+      "tests": [],
+      "status": "partial",
+      "issue": 116,
+      "notes": "The client follows one compatible v1/v2 switch and checks the server's chosen version; no test exercises the switch. Issue #116 F1."
+    }
+  ]
+}
