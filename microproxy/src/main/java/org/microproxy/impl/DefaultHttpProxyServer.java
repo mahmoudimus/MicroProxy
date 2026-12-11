@@ -686,8 +686,9 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             if (pool != null) pool.closeAll();
             state.set(ServerState.STOPPED);
             throw new UnsupportedOperationException(config.relay != null
-                    ? "the relay (withRelay) takes its agents on a tunnel port of its own (RelayOptions.Builder.tunnelPort)"
-                            + " in this version: agents on the proxy's listener are not available yet"
+                    ? "the relay (withRelay) takes its agents on a tunnel port of its own (RelayOptions.Builder.tunnelPort,"
+                            + " --tunnel-port, tunnel_port) in this version: agents on the proxy's listener are not"
+                            + " available yet"
                     : "the agent (withAgent) is not available yet: reverse tunnels are not implemented in this version");
         }
         state.set(ServerState.INITIALIZING);

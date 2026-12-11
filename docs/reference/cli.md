@@ -93,20 +93,21 @@ name; the file's other tunnel settings are kept. The file and the flags are chec
 a shared file can leave a required setting, such as `--tunnel-tokens` or `--tunnel-backend`, to
 each host's command line. A token flag replaces the file's token, however the file gives it. A
 `--mode` replaces the file's mode; one of the other role, or a mode that is not a tunnel mode,
-drops the file's tunnel settings too.
+drops the file's tunnel settings too. In this version agents connect only on a relay's tunnel
+port, so a relay needs `--tunnel-port` and its agents' relay URIs name that port.
 
 ```bash
-# The relay, with its users' TLS listener; agents upgrade on it at /.well-known/microproxy-tunnel.
+# The relay: users on its TLS listener, agents on its tunnel port at /.well-known/microproxy-tunnel.
 java -jar microproxy.jar --server --port 443 --listener-keystore relay.p12 \
-    --mode relay --tunnel-tokens tunnel-tokens --tunnel-default-backend notebooks
+    --mode relay --tunnel-port 8443 --tunnel-tokens tunnel-tokens --tunnel-default-backend notebooks
 # The agent, next to the backend.
-java -jar microproxy.jar --mode agent:https://relay.example.com --tunnel-backend notebooks \
+java -jar microproxy.jar --mode agent:https://relay.example.com:8443 --tunnel-backend notebooks \
     --tunnel-to http://localhost:8080 --tunnel-token-file notebooks.token
 ```
 
 | Flag | Meaning | Property |
 |---|---|---|
-| `--tunnel-port <port>` | with --mode relay, agents connect on this port instead of the listener (0 = any free port; default: the listener, where the tunnel path is never routed to a backend) | `tunnel_port` |
+| `--tunnel-port <port>` | with --mode relay (required in this version: agents cannot yet connect on the listener, so a relay without a tunnel port does not start), the port agents connect on, with the listener's TLS (0 = any free port) | `tunnel_port` |
 | `--tunnel-path <path>` | with --mode relay, the path agents upgrade at (default /.well-known/microproxy-tunnel); in normal form: no `.` or `..` segments, upper-case percent-encodings | `tunnel_path` |
 | `--tunnel-tokens <file>` | with --mode relay (required), the agents' tokens: `backend=token` entries, one per line or comma-separated, `#` comments; several tokens per backend for rotation, a token for one backend only | `tunnel_tokens` |
 | `--tunnel-default-backend <name>` | with --mode relay, the backend of user requests that routing gives none (default: answer 502) | `tunnel_default_backend` |

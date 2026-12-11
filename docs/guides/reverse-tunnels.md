@@ -355,9 +355,6 @@ MicroProxy.bootstrap()
         .start();
 ```
 
-Like every relay, this one does not start yet (see [Relay](#relay)); the tunnel port and its
-client certificates are built.
-
 - **Verification.** The TLS handshake checks the agent's certificate against those CAs: the
   chain, the validity dates, and the extended key usage, which must allow `clientAuth` when the
   certificate has one. Revocation is not checked. A certificate that fails these checks fails the
