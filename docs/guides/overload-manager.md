@@ -42,10 +42,18 @@ over the maximum the monitor was given.
 | your own (`monitor(name, supplier)`) | the name you give | whatever the `DoubleSupplier` returns |
 
 The heap is sampled when the JVM reports that a garbage collection has ended (a listener on every
-`GarbageCollectorMXBean`), and that sample stands until the next collection. Between collections
-the heap in use also holds garbage, so reading it then would report pressure that the next
-collection removes. Until the first collection, the heap in use now counts. After a young
-collection, old-generation garbage still counts, until a mixed or full collection clears it.
+`GarbageCollectorMXBean`), and that sample stands until the next collection. The sample is the
+heap in use at the end of the collection, as the notification records it (the heap pools' usage
+after the collection, `GcInfo.getMemoryUsageAfterGc()`), not the heap in use when the notification
+arrives, by which time the application has allocated again. Between collections the heap in use
+also holds garbage, so reading it then would report pressure that the next collection removes.
+Until the first collection, the heap in use now counts. After a young collection,
+old-generation garbage still counts, until a mixed or full collection clears it.
+
+With a concurrent collector (ZGC, Shenandoah), only the end of a collection cycle counts. Their
+pause notifications record no heap usage and are ignored, since nothing has been reclaimed at a
+pause. The sample at the end of a cycle includes what the application allocated while the cycle
+ran, so under a high allocation rate it sits above the live data.
 
 Every refresh interval (1 second by default, as Envoy's; `refreshInterval`,
 `--overload-refresh-interval`) and after each garbage collection, the proxy measures every
@@ -91,7 +99,8 @@ table describes them, are not applied by the proxy yet.
 With `failReadinessOnStopAcceptingRequests(true)` (`--overload-fail-readiness`,
 `overload.fail_readiness=true`), the admin's `/ready`, and the stats listener's, answer
 `503 OVERLOADED` while `stop_accepting_requests` is active, so that a load balancer sends traffic
-elsewhere. A failed health check (`HEALTH_CHECK_FAILED`) and the server's state (`DRAINING`, ...)
+elsewhere. It needs a trigger for `stop_accepting_requests`: without one the proxy refuses to
+start, since `/ready` would never fail. A failed health check (`HEALTH_CHECK_FAILED`) and the server's state (`DRAINING`, ...)
 are reported first. `/live` is not affected. Envoy has no such option.
 
 ## Stats and the admin listener
@@ -110,7 +119,9 @@ overload.envoy.overload_actions.stop_accepting_requests.scale_percent: 0
 is 100 only when it is saturated. Only configured actions have gauges. See the
 [stats reference](../reference/stats.md).
 
-`GET /overload` on the admin listener shows the same at the latest refresh, as JSON:
+`GET /overload` on the admin listener shows the same at the latest refresh, as JSON. Each
+monitor's details (`used_bytes`, `current`, ...) are the reading its pressure was worked out from
+at that refresh:
 
 ```json
 {
@@ -146,7 +157,10 @@ The connections monitor adds `current` and `limit`, and the active requests moni
 | `refreshInterval(Duration)` | `--overload-refresh-interval <millis>` | `overload.refresh_interval` |
 | `failReadinessOnStopAcceptingRequests(true)` | `--overload-fail-readiness` | `overload.fail_readiness=true` |
 
-Flags add to the overload manager a properties file (`--config`) sets up: a flag's trigger joins
-the file's, and a flag's refresh interval replaces the file's. A server and its clones each run
+Flags add to the overload manager a properties file (`--config`) sets up. A flag's trigger joins
+the file's triggers for that action, or replaces the file's trigger on the same action and monitor
+(`--overload-action stop_accepting_requests=0.9@heap` over
+`overload.action.stop_accepting_requests=0.95@heap`). Two flags on the same action and monitor are
+refused. A flag's refresh interval replaces the file's. A server and its clones each run
 their own monitors on the same configuration; a clone's connections monitor weighs the
 connections they share (see [Client connection limits](../security.md#client-connection-limits)).

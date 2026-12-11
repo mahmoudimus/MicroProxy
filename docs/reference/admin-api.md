@@ -23,7 +23,7 @@ model, server states and draining.
 | `/healthcheck/ok` | POST | restores it |
 | `/drain_listeners` | POST | stops accepting connections now (open ones are left alone); with `?graceful`, drains for the drain time first, still accepting; `?inboundonly` is accepted, every proxy listener being inbound |
 | `/quitquitquit` | POST | stops the proxy gracefully, as `stop()` does |
-| `/overload` | GET | JSON: the [overload manager](../guides/overload-manager.md#stats-and-the-admin-listener)'s monitors with their pressures, and its actions with their triggers, scales and whether each is active, at the latest refresh; `{"enabled": false, ...}` without one |
+| `/overload` | GET | JSON: the [overload manager](../guides/overload-manager.md#stats-and-the-admin-listener)'s monitors with their pressures, and its actions with their triggers, scales and whether each is active, all at the latest refresh (each monitor's details are the reading its pressure came from); `{"enabled": false, ...}` without one |
 
 Reads are `GET` (and `HEAD`); what changes the proxy takes `POST` only, so that a link or a
 prefetch cannot change it; any other method gets `405` with an `Allow` header. An unknown path
@@ -66,4 +66,4 @@ the proxy's state nor its health-check path nor `/live`.
 | `--drain-strategy <strategy>` | `drain_strategy` | `gradual` (the default) or `immediate` |
 | `--health-check-path <path>` | `health_check_path` | answer health checks on the proxy's listener |
 | `--health-check-pass-through` | `health_check_pass_through` | forward a healthy health check to the server instead |
-| `--overload-fail-readiness` | `overload.fail_readiness` | `/ready` answers `503 OVERLOADED` while the overload manager's `stop_accepting_requests` is saturated |
+| `--overload-fail-readiness` | `overload.fail_readiness` | `/ready` answers `503 OVERLOADED` while the overload manager's `stop_accepting_requests` is saturated; needs a trigger for that action |

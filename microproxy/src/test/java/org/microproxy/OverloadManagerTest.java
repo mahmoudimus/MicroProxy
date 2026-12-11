@@ -11,9 +11,11 @@ import com.sun.net.httpserver.HttpServer;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.PrintStream;
+import java.lang.management.MemoryUsage;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -216,48 +218,96 @@ class OverloadManagerTest {
         o.refresh();
         assertEquals(0.5, o.pressure(OverloadManager.HEAP), 1e-9, "before any collection: the heap in use now");
         assertEquals(false, ((Map<?, ?>) monitor(o.describe(), 0)).get("sampled_after_gc"));
-        used.set(950);
+        used.set(990);
         o.notify("jmx.attribute.change");
         assertEquals(0.5, o.pressure(OverloadManager.HEAP), 1e-9, "another notification does nothing");
         o.notify(OverloadProbe.GC_NOTIFICATION);
-        assertEquals(0.95, o.pressure(OverloadManager.HEAP), 1e-9, "a collection refreshes at once");
+        assertEquals(0.5, o.pressure(OverloadManager.HEAP), 1e-9, "nor does one without the collection's GcInfo");
+        o.notifyGc(950);
+        assertEquals(0.95, o.pressure(OverloadManager.HEAP), 1e-9,
+                "a collection refreshes at once, with the heap its notification records, not the heap in use now");
         assertTrue(o.saturated(OverloadAction.STOP_ACCEPTING_REQUESTS));
-        used.set(990);
         o.refresh();
         assertEquals(0.95, o.pressure(OverloadManager.HEAP), 1e-9,
                 "between collections, the heap after the latest one: garbage is not pressure");
-        used.set(200);
-        o.notify(OverloadProbe.GC_NOTIFICATION);
+        o.notifyGc(200);
         assertEquals(0.2, o.pressure(OverloadManager.HEAP), 1e-9);
         assertFalse(o.saturated(OverloadAction.STOP_ACCEPTING_REQUESTS));
-        assertEquals(true, ((Map<?, ?>) monitor(o.describe(), 0)).get("sampled_after_gc"));
+        Map<?, ?> heap = (Map<?, ?>) monitor(o.describe(), 0);
+        assertEquals(true, heap.get("sampled_after_gc"));
+        assertEquals(200L, heap.get("used_bytes"));
+    }
+
+    @Test
+    void pausesThatRecordNoUsageAreIgnoredAndOnlyHeapPoolsCount() {
+        // ZGC's and Shenandoah's pauses notify with every pool's usage zero, committed included,
+        // while the heap still holds the garbage the cycle has yet to reclaim (the heap in use now:
+        // 990 of 1000).
+        AtomicLong used = new AtomicLong(990);
+        OverloadProbe.Handle o = OverloadProbe.create(OverloadManager.builder().heapMonitor(1000)
+                .action(OverloadAction.STOP_ACCEPTING_REQUESTS, Trigger.threshold(0.9))
+                .failReadinessOnStopAcceptingRequests(true).build(), 0, used::get, -1, StatsRegistry.create());
+        o.notify(OverloadProbe.gcNotification("ZGC Cycles", "end of GC cycle", OverloadProbe.heapUsage(200)));
+        assertEquals(0.2, o.pressure(OverloadManager.HEAP), 1e-9);
+        Map<String, MemoryUsage> nothing = new LinkedHashMap<>();
+        for (String pool : OverloadProbe.heapPools()) nothing.put(pool, new MemoryUsage(0, 0, 0, 0));
+        for (String[] pause : List.of(new String[] {"ZGC Pauses", "end of GC pause"},
+                new String[] {"ZGC Minor Pauses", "end of GC pause"}, new String[] {"ZGC Major Pauses", "end of GC pause"},
+                new String[] {"Shenandoah Pauses", "Init Mark"}, new String[] {"Shenandoah Pauses", "Final Mark"})) {
+            o.notify(OverloadProbe.gcNotification(pause[0], pause[1], nothing));
+            assertEquals(0.2, o.pressure(OverloadManager.HEAP), 1e-9, pause[0] + " " + pause[1] + " records nothing");
+            assertFalse(o.failsReadiness());
+        }
+        assertEquals(-1, OverloadProbe.heapAfterGc(OverloadProbe.gcNotification("ZGC Pauses", "end of GC pause", nothing)));
+        assertEquals(-1, OverloadProbe.heapAfterGc(OverloadProbe.gcNotification("ZGC Cycles", "end of GC cycle",
+                Map.of("Metaspace", new MemoryUsage(0, 5000, 5000, -1)))), "no heap pool recorded");
+        // The next cycle's end records the heap: taken, summed over the heap's pools only.
+        Map<String, MemoryUsage> withMetaspace = new LinkedHashMap<>(OverloadProbe.heapUsage(400));
+        withMetaspace.put("Metaspace", new MemoryUsage(0, 5000, 5000, -1));
+        o.notify(OverloadProbe.gcNotification("ZGC Cycles", "end of GC cycle", withMetaspace));
+        assertEquals(0.4, o.pressure(OverloadManager.HEAP), 1e-9, "non-heap pools do not count");
+        Map<String, MemoryUsage> split = new LinkedHashMap<>();
+        long each = 100;
+        for (String pool : OverloadProbe.heapPools()) split.put(pool, new MemoryUsage(0, each, each, -1));
+        assertEquals(each * OverloadProbe.heapPools().size(),
+                OverloadProbe.heapAfterGc(OverloadProbe.gcNotification("G1 Old Generation", "end of major GC", split)),
+                "every heap pool counts");
     }
 
     @Test
     void theRealGarbageCollectorsAreListenedToUntilStopped() {
-        // Counts the heap samples: a started manager without a timer refresh (a long interval)
-        // samples only when a collection is notified, or when described.
-        AtomicLong samples = new AtomicLong();
-        OverloadManager config = OverloadManager.builder().heapMonitor(Long.MAX_VALUE / 2)
-                .refreshInterval(Duration.ofDays(1)).build();
-        OverloadProbe.Handle o = OverloadProbe.create(config, 0, samples::incrementAndGet, -1, StatsRegistry.create());
+        // A started manager without a timer refresh (a long interval) refreshes only when a
+        // collection is notified; its own monitor counts the refreshes. The heap in use "now" is
+        // half the monitor's maximum, so a pressure near 0 shows the heap came from the
+        // collection's notification.
+        long max = Long.MAX_VALUE / 2;
+        AtomicLong refreshes = new AtomicLong();
+        OverloadProbe.Handle o = OverloadProbe.create(OverloadManager.builder().heapMonitor(max)
+                .monitor(FAKE, () -> refreshes.incrementAndGet() * 0).refreshInterval(Duration.ofDays(1)).build(),
+                0, () -> max / 2, -1, StatsRegistry.create());
         o.start();
         try {
             assertTrue(o.gcListeners() > 0, "listens to the JVM's collectors");
-            long before = samples.get();
+            assertEquals(0.5, o.pressure(OverloadManager.HEAP), 1e-9, "before any collection: the heap in use now");
             eventually("a collection is noticed", () -> {
                 System.gc();
-                return samples.get() > before;
+                return Boolean.TRUE.equals(((Map<?, ?>) monitor(o.describe(), 0)).get("sampled_after_gc"));
             });
+            long usedAfterGc = ((Number) ((Map<?, ?>) monitor(o.describe(), 0)).get("used_bytes")).longValue();
+            assertTrue(usedAfterGc > 0 && usedAfterGc <= Runtime.getRuntime().maxMemory(),
+                    "the heap the collection left, not the heap in use now: " + usedAfterGc);
+            assertTrue(o.pressure(OverloadManager.HEAP) < 0.01, "pressure " + o.pressure(OverloadManager.HEAP));
         } finally {
             o.stop();
         }
         assertEquals(0, o.gcListeners(), "stopped listening");
-        long afterStop = samples.get();
+        long afterStop = refreshes.get();
         // A second manager, still listening, shows when a collection has been notified; the
         // stopped one must not have been told of it.
         AtomicLong sentinel = new AtomicLong();
-        OverloadProbe.Handle s = OverloadProbe.create(config, 0, sentinel::incrementAndGet, -1, StatsRegistry.create());
+        OverloadProbe.Handle s = OverloadProbe.create(OverloadManager.builder().heapMonitor(max)
+                .monitor(FAKE, () -> sentinel.incrementAndGet() * 0).refreshInterval(Duration.ofDays(1)).build(),
+                0, () -> 1, -1, StatsRegistry.create());
         s.start();
         try {
             long sentinelBefore = sentinel.get();
@@ -268,7 +318,7 @@ class OverloadManagerTest {
         } finally {
             s.stop();
         }
-        assertEquals(afterStop, samples.get(), "a stopped manager is no longer told of collections");
+        assertEquals(afterStop, refreshes.get(), "a stopped manager is no longer told of collections");
         // Without the heap monitor there is nothing to listen for.
         OverloadProbe.Handle noHeap = OverloadProbe.create(OverloadManager.builder().monitor(FAKE, () -> 0).build(), 0,
                 () -> 1, -1, StatsRegistry.create());
@@ -308,6 +358,43 @@ class OverloadManagerTest {
         IllegalStateException e = assertThrows(IllegalStateException.class, () -> OverloadProbe.create(
                 OverloadManager.builder().connectionsMonitor().build(), 0, () -> 0, -1, StatsRegistry.create()));
         assertTrue(e.getMessage().contains("--global-downstream-max-connections"), e.getMessage());
+    }
+
+    @Test
+    void overloadShowsEachMonitorAsTheLatestRefreshReadIt() {
+        AtomicLong used = new AtomicLong(420);
+        OverloadProbe.Handle o = OverloadProbe.create(OverloadManager.builder().heapMonitor(1000).connectionsMonitor()
+                .activeRequestsMonitor(10).build(), 10, used::get, -1, StatsRegistry.create());
+        o.admit(5);
+        o.requestStarted();
+        o.requestStarted();
+        o.refresh();
+        // Changes after the refresh show at the next one, details and pressures alike.
+        used.set(900);
+        o.admit(4);
+        for (int i = 0; i < 6; i++) o.requestStarted();
+        Map<String, Object> d = o.describe();
+        Map<?, ?> heap = (Map<?, ?>) monitor(d, 0);
+        assertEquals(0.42, heap.get("pressure"));
+        assertEquals(420L, heap.get("used_bytes"), "the heap the pressure was worked out from");
+        Map<?, ?> connections = (Map<?, ?>) monitor(d, 1);
+        assertEquals(0.5, connections.get("pressure"));
+        assertEquals(5, connections.get("current"));
+        assertEquals(10, connections.get("limit"));
+        Map<?, ?> requests = (Map<?, ?>) monitor(d, 2);
+        assertEquals(0.2, requests.get("pressure"));
+        assertEquals(2L, requests.get("current"));
+        o.refresh();
+        d = o.describe();
+        assertEquals(0.9, ((Map<?, ?>) monitor(d, 0)).get("pressure"));
+        assertEquals(900L, ((Map<?, ?>) monitor(d, 0)).get("used_bytes"));
+        assertEquals(9, ((Map<?, ?>) monitor(d, 1)).get("current"));
+        assertEquals(8L, ((Map<?, ?>) monitor(d, 2)).get("current"));
+        // Before the first refresh there is no reading: pressure 0 and nothing besides.
+        Map<?, ?> unread = (Map<?, ?>) monitor(OverloadProbe.create(OverloadManager.builder().heapMonitor(1000).build(), 0,
+                used::get, -1, StatsRegistry.create()).describe(), 0);
+        assertEquals(0.0, unread.get("pressure"));
+        assertFalse(unread.containsKey("used_bytes"), unread.toString());
     }
 
     @Test
@@ -378,6 +465,18 @@ class OverloadManagerTest {
         assertThrows(IllegalArgumentException.class, () -> OverloadManager.builder().action("reduce_timeouts"));
         // Monitors without actions show their pressure only.
         assertEquals(List.of(OverloadManager.HEAP), OverloadManager.builder().heapMonitor().build().monitorNames());
+        // Failing readiness on stop_accepting_requests needs that action, or it never fails.
+        IllegalStateException readiness = assertThrows(IllegalStateException.class, () -> OverloadManager.builder()
+                .heapMonitor().action(OverloadAction.REDUCE_TIMEOUTS, Trigger.scaled(0.8, 0.95))
+                .failReadinessOnStopAcceptingRequests(true).build());
+        assertTrue(readiness.getMessage().contains("stop_accepting_requests"), readiness.getMessage());
+        assertThrows(IllegalStateException.class, () -> OverloadManager.builder().heapMonitor()
+                .failReadinessOnStopAcceptingRequests(true).build());
+        assertTrue(OverloadManager.builder().heapMonitor().failReadinessOnStopAcceptingRequests(true)
+                .action(OverloadAction.STOP_ACCEPTING_REQUESTS, Trigger.threshold(0.9).on("heap")).build()
+                .failsReadinessOnStopAcceptingRequests());
+        assertFalse(OverloadManager.builder().heapMonitor().failReadinessOnStopAcceptingRequests(false).build()
+                .failsReadinessOnStopAcceptingRequests());
     }
 
     @Test
@@ -514,6 +613,10 @@ class OverloadManagerTest {
                 new String[] {"--overload-heap-max", "lots"},
                 new String[] {"--overload-max-active-requests", "0"},
                 new String[] {"--overload-refresh-interval", "0", "--overload-heap-max", "1g"},
+                new String[] {"--overload-heap-max", "90%", "--overload-fail-readiness", "--overload-action",
+                        "reduce_timeouts=0.8:0.95"},
+                new String[] {"--overload-heap-max", "1g", "--overload-action", "stop_accepting_requests=0.9@heap",
+                        "--overload-action", "stop_accepting_requests=0.8@heap"},
                 new String[] {"--overload-action"})) {
             assertThrows(IllegalArgumentException.class, () -> parse(bad), String.join(" ", bad));
         }
@@ -551,11 +654,29 @@ class OverloadManagerTest {
         assertEquals(Duration.ofMillis(100), more.refreshInterval(), "and overrides the file");
         assertEquals(2L << 30, more.heapMaxBytes(), "the file's monitors stay");
 
+        OverloadManager tighter = parse("--config", props.toString(), "--overload-action", "stop_accepting_requests=0.9@heap",
+                "--overload-action", "stop_accepting_connections=0.8:0.9").getOverloadManager();
+        assertEquals(List.of(Trigger.threshold(0.9).on("heap")), tighter.actions().get(OverloadAction.STOP_ACCEPTING_REQUESTS),
+                "a flag replaces the file's trigger on the same action and monitor");
+        assertEquals(List.of(Trigger.scaled(0.8, 0.9)), tighter.actions().get(OverloadAction.STOP_ACCEPTING_CONNECTIONS),
+                "and the file's trigger on every monitor");
+        assertEquals(List.of(Trigger.scaled(0.7, 0.9)), tighter.actions().get(OverloadAction.REDUCE_TIMEOUTS),
+                "the file's other triggers stay");
+        IllegalArgumentException twice = assertThrows(IllegalArgumentException.class, () -> parse("--config",
+                props.toString(), "--overload-action", "stop_accepting_requests=0.95@heap", "--overload-action",
+                "stop_accepting_requests=0.9@heap"));
+        assertTrue(twice.getMessage().contains("already"), "two flags on one action and monitor conflict, even when"
+                + " the first equals the file's trigger: " + twice.getMessage());
+
         Files.writeString(props, "overload.action.reduce_timeouts=0.5\n");
         assertThrows(IllegalArgumentException.class, () -> parse("--config", props.toString()),
                 "an action without a monitor");
         Files.writeString(props, "overload.heap_max=1g\noverload.action.reduce_timeouts=0.9:0.1\n");
         assertThrows(IllegalArgumentException.class, () -> parse("--config", props.toString()));
+        Files.writeString(props, "overload.heap_max=1g\noverload.action.reduce_timeouts=0.8:0.9\noverload.fail_readiness=true\n");
+        IllegalArgumentException readiness = assertThrows(IllegalArgumentException.class,
+                () -> parse("--config", props.toString()), "failing readiness without stop_accepting_requests");
+        assertTrue(readiness.getMessage().contains("stop_accepting_requests"), readiness.getMessage());
     }
 
     private static Object monitor(Map<String, Object> described, int index) {
