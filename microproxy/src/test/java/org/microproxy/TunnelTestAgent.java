@@ -21,7 +21,8 @@ import java.util.concurrent.atomic.AtomicInteger;
  * #refuseStreams}, or {@link #refuseStreamsAfterBody} once their body is read) or answer one with
  * {@code GOAWAY} ({@link #goAwayOnStreams}), as an agent that leaves them unprocessed, or drop its
  * connections ({@link #kill()}), or answer streams with an error status ({@link #failStreams}). The
- * request bodies it answered are kept ({@link #bodies()}).
+ * request bodies it answered are kept ({@link #bodies()}). A plain {@code CONNECT} stream (TCP
+ * through the tunnel) is answered {@code 403} at once, as by an agent that allows no TCP port.
  */
 public final class TunnelTestAgent implements AutoCloseable {
 
@@ -55,6 +56,10 @@ public final class TunnelTestAgent implements AutoCloseable {
         String path = stream.header(":path");
         String authority = stream.header(":authority");
         requests.add(stream.header(":method") + " " + authority + " " + path);
+        if ("CONNECT".equals(stream.header(":method")) && stream.header(":protocol") == null) {
+            stream.respond(403, true);
+            return;
+        }
         if (refuse.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
             stream.reset(ErrorCode.REFUSED_STREAM);
             return;

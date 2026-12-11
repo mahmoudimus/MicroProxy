@@ -230,12 +230,13 @@ class TunnelRelayTest {
     }
 
     @Test
-    void aConnectIsRefusedWith400() throws Exception {
+    void aConnectGoesDownATunnelForItsBackendsPortAndGetsTheAgentsAnswer() throws Exception {
         DefaultHttpProxyServer relay = relay();
         TunnelTestAgent agent = agent(relay, "a");
         Response r = http1(relay, "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n");
-        assertEquals(400, r.status());
-        assertEquals(0, agent.streams());
+        assertEquals(403, r.status(), "the agent's answer (this one allows no TCP port)");
+        assertEquals(List.of("CONNECT notebooks:443 null"), agent.requests(),
+                "the backend's port: the relay never names the host the user asked for");
     }
 
     @Test
@@ -247,13 +248,13 @@ class TunnelRelayTest {
         assertNull(relay.connectUdpTemplate, "no CONNECT-UDP");
         TunnelTestAgent agent = agent(relay, "a");
         Response connect = http1(relay, "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n");
-        assertEquals(400, connect.status(), "no CONNECT, so nothing to intercept");
+        assertEquals(403, connect.status(), "not intercepted: the CONNECT went to the agent, which refused it");
         // A CONNECT-UDP upgrade is an ordinary request for the backend.
         Response udp = http1(relay, "GET /.well-known/masque/udp/127.0.0.1/53/ HTTP/1.1\r\nHost: notebooks.relay.test\r\n"
                 + "Connection: Upgrade\r\nUpgrade: connect-udp\r\nCapsule-Protocol: ?1\r\n\r\n");
         assertEquals(200, udp.status());
         assertEquals("a GET /.well-known/masque/udp/127.0.0.1/53/", udp.body());
-        assertEquals(1, agent.streams());
+        assertEquals(2, agent.streams());
     }
 
     // ---- listeners -----------------------------------------------------------------------------
