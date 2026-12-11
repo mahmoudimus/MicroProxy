@@ -8,22 +8,31 @@
     "commit": "b80932f387b69b50276fd6a4d87bd65a6156955b",
     "tree": "8231287a8a3b1c1ccb13a20c5bdfc4cd26169909"
   },
-  "reason": "Declared changes to keccak-006-pinned paths made after the 0.10.0 release. keccak-006 still seals the 0.10.0 bytes of these paths; the next release epoch absorbs them. (1) HKDF array entry points snapshot caller arrays in verified Dafny (CopyInput/ExtractArrays/ExpandArrays/LabelInfoArray) and the bridge calls the generated array entries instead of cloning in handwritten Java. (2) NativeShake methods return ghost source traces (SourceTrace events) proved equal to functions of public values; the callers in NativeMlKem, native_shake_domain and ShakeOwnership bind the new ghost results. The traces are ghost-only: the delivered verifiedcrypto Java is byte-identical. (3) The QUIC TLS default key-exchange groups put secp256r1 last (X25519, secp384r1, secp256r1); DefaultGroupOrderTest is new.",
+  "reason": "Declared changes to keccak-006-pinned paths made after the 0.10.0 release. keccak-006 still seals the 0.10.0 bytes of these paths; the next release epoch absorbs them. (1) HKDF array entry points snapshot caller arrays in verified Dafny (CopyInput/ExtractArrays/ExpandArrays/LabelInfoArray) and the bridge calls the generated array entries instead of cloning in handwritten Java. (2) NativeShake methods return ghost source traces (SourceTrace events) proved equal to functions of public values; the callers in NativeMlKem, native_shake_domain and ShakeOwnership bind the new ghost results. The traces are ghost-only: the delivered verifiedcrypto Java is byte-identical. (3) The QUIC TLS default key-exchange groups put secp256r1 last (X25519, secp384r1, secp256r1); DefaultGroupOrderTest is new. (4) NativeCodec methods return ghost source traces proved equal to functions of public values (Wipe and the pure helpers keep their value-only signatures and carry public trace functions the coverage checker derives from their bodies); IsCanonical gains a nonnegativity precondition proved at its only caller; the callers in NativeMlKem and native_codec_domain bind the new ghost results. The traces are ghost-only: the delivered verifiedcrypto Java is byte-identical.",
   "verified_by": [
     "formal-security.yml dafny-hkdf-source-traces: verifies the current Hkdf.dfy units and controls, checks the committed generated VerifiedHkdf/__default.java, and runs the JDK 21/25 HKDF runtime suites",
     "ci.yml test: runs HkdfArrayInputTest with the full quic test suite",
     "formal-security.yml dafny-shake-source-traces: verifies NativeShake, its two-run trace harness and every changed caller (NativeMlKem composition included), requires a fresh translation to equal the committed verifiedcrypto Java byte for byte, runs secrecy controls, and runs the resolved-AST coverage checker with its single-mutation controls",
     "formal-security.yml dafny-shake-api, dafny-kem-composition, dafny-native-codec-sampling: unchanged current-source checks of the same files",
-    "ci.yml test: runs DefaultGroupOrderTest and the full quic and microproxy suites on JDK 21 and 25 against the reordered TlsConfig"
+    "ci.yml test: runs DefaultGroupOrderTest and the full quic and microproxy suites on JDK 21 and 25 against the reordered TlsConfig",
+    "formal-security.yml dafny-native-codec-source-traces: verifies NativeCodec, its two-run trace harness, NativeSampling and every changed caller (NativeMlKem composition included), requires a fresh translation to equal the committed verifiedcrypto Java byte for byte, runs secrecy controls, and runs the resolved-AST coverage checker with its single-mutation controls"
   ],
   "paths": {
+    "formal/crypto/NativeCodec.dfy": {
+      "release": "b25e91ee96522883246518d550a6764af7c7f8d8e63c6a84c3b8e42c48bc20f8",
+      "current": "0a01330210c3d09d39fdc4eb353eac55b07d952a84a025bb46be1af1246bd878"
+    },
     "formal/crypto/NativeMlKem.dfy": {
       "release": "267ba21db3434f40c67c8540c30264af9ff7fd93ab211478618e777286c0db3a",
-      "current": "4ef9ff0a59c06066fcbbc8b22f32aaafbd10c0f512aa63363a3574208dc8f5a8"
+      "current": "fbedd6b600aab0dd272b7fa5849b17573c464064a440732ec5c54086ffcae316"
     },
     "formal/crypto/NativeShake.dfy": {
       "release": "97a25d13a672b46b2e947af1537a6eabbd1ada5d3912c83c0f5a8457e31df816",
       "current": "d1873d960b0e0e08230b4c1aee72cd6adb06051c9a1b4abbdc02e183cb229e63"
+    },
+    "formal/crypto/native_codec_domain.dfy": {
+      "release": "64ed991f7bf1e0702fa4220f722b8b5836bc6084c0e307ca69d37fcd1a2c030d",
+      "current": "17dc6c88a799ea8cf71178b2ca6c60b37c0535a683331cd4e3b1a47f2723d70c"
     },
     "formal/crypto/native_shake_domain.dfy": {
       "release": "0029621ea31b6edf10c69b62c197f904f0202270e5f6b3f45b789a031622e084",
