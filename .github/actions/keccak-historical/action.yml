@@ -34,28 +34,8 @@ runs:
           --selection "$GITHUB_WORKSPACE/formal/source/epochs/keccak-004/ci/selection.json" \
           --expected-selection-sha256 "$KECCAK_SELECTION_SHA" \
           --output "$RUNNER_TEMP/keccak-prepared"
-        python -I -B - <<'PY'
-        import hashlib
-        import json
-        import os
-        from pathlib import Path
-        prepared = Path(os.environ["RUNNER_TEMP"]) / "keccak-prepared"
-        raw = (prepared / "receipt.json").read_bytes()
-        receipt = json.loads(raw)
-        outputs = {
-            "prepared": str(prepared),
-            "prepared-sha256": hashlib.sha256(raw).hexdigest(),
-            "historical-root": receipt["historical_root"],
-            "views": receipt["views"],
-            "capsule": receipt["capsule"],
-        }
-        with open(os.environ["GITHUB_OUTPUT"], "a") as out:
-            for key, value in outputs.items():
-                out.write(key + "=" + value + "\n")
-        with open(os.environ["GITHUB_ENV"], "a") as out:
-            out.write("CRYPTO_HISTORICAL_ROOT=" + receipt["historical_root"] + "\n")
-        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
-            out.write("Historical checks use complete Baf commit baf0e693c7d4344c7232ea3c3b9d64e1fac03ab3. "
-                      "Their statuses apply to that source. The required Keccak current-epoch gate separately "
-                      "checks the changed source and retained Darwin qualification.\n")
-        PY
+        python -I -B "$GITHUB_WORKSPACE/scripts/ci/workflow.py" receipt-outputs \
+          --prepared "$RUNNER_TEMP/keccak-prepared" \
+          --output historical-root=historical_root --output views=views --output capsule=capsule \
+          --env CRYPTO_HISTORICAL_ROOT=historical_root \
+          --summary "Historical checks use complete Baf commit baf0e693c7d4344c7232ea3c3b9d64e1fac03ab3. Their statuses apply to that source. The required Keccak current-epoch gate separately checks the changed source and retained Darwin qualification."
