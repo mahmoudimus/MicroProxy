@@ -1,5 +1,9 @@
 # syntax=docker/dockerfile:1
-FROM maven:3.9-eclipse-temurin-21@sha256:99e61abcff91a9b1333463bd8451fb18495d6eba9250ac66a338b518f8278320 AS build
+# A Maven repository to start the build from; empty unless the build is given one with
+# --build-context m2seed=<dir>. CI passes the job's ~/.m2/repository, which its own Maven 3.10 build has
+# already filled, so this build (the same Maven) needs nothing from Central, which refuses the runners.
+FROM scratch AS m2seed
+FROM maven:3.10.2-eclipse-temurin-21@sha256:cb4a3b073836d89b4d9d5589abac7d3d4bf1fc68fb748a8aae5c5b31ae877f9c AS build
 WORKDIR /src
 COPY pom.xml ./
 COPY zstd-decoder/pom.xml zstd-decoder/pom.xml
@@ -13,7 +17,13 @@ COPY quic-interop/pom.xml quic-interop/pom.xml
 COPY http3-codec/src/main http3-codec/src/main
 COPY quic/src/main quic/src/main
 COPY quic-interop/src/main quic-interop/src/main
-RUN --mount=type=cache,target=/root/.m2 mvn --batch-mode -Pinterop -pl quic-interop -am -Dmaven.test.skip=true package
+# Extra Maven options, such as the retry settings CI passes so that downloads Central refuses (HTTP 429)
+# are retried. Maven reads MAVEN_ARGS from the environment, and a build argument is in the environment of
+# every RUN after it.
+ARG MAVEN_ARGS=
+RUN --mount=type=cache,target=/root/.m2 --mount=type=bind,from=m2seed,target=/m2seed \
+    mkdir -p /root/.m2/repository && cp -a /m2seed/. /root/.m2/repository/ \
+    && mvn --batch-mode -Pinterop -pl quic-interop -am -Dmaven.test.skip=true package
 
 FROM eclipse-temurin:21-jre-jammy@sha256:9603446cf51296842eab342514857cf7ab55a8891cd564e6c68ec237fae65a16 AS jre
 FROM martenseemann/quic-network-simulator-endpoint@sha256:3b2b9e6fa317da238c8140a7b6d2bf8d4d45a8464b873eecac3ff2a32520b71a
