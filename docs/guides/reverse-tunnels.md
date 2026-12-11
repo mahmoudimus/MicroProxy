@@ -192,9 +192,13 @@ as well (default port 443, checked with the JVM's default trust or
 percent-encoded characters in them are decoded first. It then opens TLS to the relay inside the
 tunnel, so the relay's certificate is checked as on a direct dial, and the proxy sees neither
 the token nor the requests. A proxy that refuses (`407` for missing or wrong credentials, or any
-other status but `2xx`) or does not answer in HTTP/1 counts as a failed dial: it is logged at
-`WARNING`, with a hint about the credentials for `407`, and the agent waits as `backoff` says
-before it tries again. `noProxy(NoProxyRules)` lists relays to dial directly, in `NO_PROXY`
+other status but `2xx`) or answers in something other than HTTP/1 (a SOCKS or SSH port, say)
+counts as a failed dial: it is logged at `WARNING`, with a hint about the credentials for `407`,
+and the agent waits as `backoff` says before it tries again. A proxy that cannot be reached,
+closes the connection before it answers, or does not answer within the TLS handshake timeout
+(`withTlsHandshakeTimeout`, default 10 s) is a failed dial too, logged at `INFO` like any other.
+A proxy URI, like a relay URI, must have a port of 1 to 65535 if it names one; the builder
+refuses one that does not. `noProxy(NoProxyRules)` lists relays to dial directly, in `NO_PROXY`
 syntax (`localhost,.corp,10.0.0.0/8`). The agent ignores `HTTPS_PROXY` and `NO_PROXY` unless
 the builder calls `viaEnvironment()`, which reads `https_proxy` or `HTTPS_PROXY` (a value
 without a scheme is `http://`) and `no_proxy` or `NO_PROXY` once, when it is called.

@@ -1,5 +1,6 @@
 package org.microproxy.impl;
 
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -34,10 +35,10 @@ import org.microproxy.http.HttpResponseStatus;
  * proxy sees neither the token nor the requests. A relay whose host and port {@link
  * AgentOptions#noProxy()} matches is dialed directly. The proxy's answer is read one byte at a time
  * ({@link TunnelHandshake#readHead}), so the relay's first TLS byte stays in the stream; any answer
- * but {@code 2xx} is a {@link ProxyRefusedException}. ({@code ClientConnection} has a {@code
- * CONNECT} writer for chained proxies, but it is part of a client connection's exchange; this one
- * stands alone, and the {@code upstream_proxy} settings, which are for the requests the agent
- * forwards, do not apply here.)
+ * but {@code 2xx}, or one that is not HTTP/1, is a {@link ProxyRefusedException}. ({@code
+ * ClientConnection} has a {@code CONNECT} writer for chained proxies, but it is part of a client
+ * connection's exchange; this one stands alone, and the {@code upstream_proxy} settings, which are
+ * for the requests the agent forwards, do not apply here.)
  *
  * <p>It is the one place an agent makes its sockets: a client certificate or a way out through an
  * outbound proxy changes this class and leaves the agent's loop as it is. The upgrade that follows
@@ -76,6 +77,11 @@ final class TunnelDialer {
 
     /** The most bytes of the proxy's answer to {@code CONNECT} read, interim heads included. */
     static final int MAX_PROXY_HEAD_BYTES = 16384;
+
+    /** How every head of the proxy's answer to {@code CONNECT} starts. */
+    private static final byte[] HTTP1 = "HTTP/1.".getBytes(StandardCharsets.ISO_8859_1);
+
+    private static final String NOT_HTTP = "the proxy did not answer CONNECT with an HTTP/1 status line";
 
     /**
      * An outbound proxy as the agent dials it ({@link AgentOptions#via()}).
@@ -120,8 +126,10 @@ final class TunnelDialer {
     }
 
     /**
-     * The proxy refused to open a tunnel to the relay: it answered {@code CONNECT} with a status
-     * other than {@code 2xx} ({@code 407} when it wants other credentials).
+     * The proxy did not open a tunnel to the relay: it answered {@code CONNECT} with a status other
+     * than {@code 2xx} ({@code 407} when it wants other credentials), or it answered, but not in
+     * HTTP/1 (a SOCKS or SSH port, say), or with heads too long. A proxy that closes the connection
+     * or stays silent is an ordinary {@link IOException}.
      */
     static final class ProxyRefusedException extends IOException {
         private static final long serialVersionUID = 1L;
@@ -133,7 +141,13 @@ final class TunnelDialer {
             this.status = status;
         }
 
-        /** The status the proxy answered with. */
+        /** The proxy's answer to {@code CONNECT authority} is not HTTP/1: {@code why} says how. */
+        ProxyRefusedException(Via via, String authority, ProtocolException why) {
+            super("proxy " + via + " gave no HTTP/1 answer to CONNECT " + authority + ": " + why.getMessage());
+            this.status = 0;
+        }
+
+        /** The status the proxy answered with; 0 when its answer was not HTTP/1. */
         int status() {
             return status;
         }
@@ -195,7 +209,7 @@ final class TunnelDialer {
      * @param opening given the TCP socket before it connects, so that a stop can close it meanwhile
      * @return the connection, TLS for {@code https}, ready for the upgrade
      * @throws ProxyRefusedException if the proxy answers {@code CONNECT} with a status other than
-     *     {@code 2xx}
+     *     {@code 2xx}, or not in HTTP/1
      * @throws IOException if the connection, the proxy's tunnel or a TLS handshake fails (the
      *     socket is closed)
      */
@@ -245,7 +259,12 @@ final class TunnelDialer {
         socket.setSoTimeout(Math.max(0, timeout));
         String authority = authority(relay);
         writeConnect(socket.getOutputStream(), authority, through.authorization());
-        int status = readConnectResponse(socket.getInputStream());
+        int status;
+        try {
+            status = readConnectResponse(socket.getInputStream());
+        } catch (ProtocolException e) {
+            throw new ProxyRefusedException(through, authority, e);
+        }
         if (status / 100 != 2) throw new ProxyRefusedException(through, authority, status);
         socket.setSoTimeout(previous);
         return socket;
@@ -271,22 +290,32 @@ final class TunnelDialer {
     /**
      * Reads the proxy's answer to {@code CONNECT}, consuming exactly its head (and the heads of
      * interim {@code 1xx} answers before it, which are skipped), and returns its status. A body
-     * that comes with a refusal is not read.
+     * that comes with a refusal is not read. Each head must start with {@code HTTP/1.}, checked
+     * byte by byte, so a server that speaks first in another protocol and then waits (an SSH
+     * banner) fails at its first byte rather than at the read timeout.
      *
      * @throws ProtocolException if a status line is not {@code HTTP/1.x nnn}, or the heads are
      *     too long
-     * @throws java.io.EOFException if the connection ends first
+     * @throws EOFException if the connection ends first
      */
     static int readConnectResponse(InputStream in) throws IOException {
         int remaining = MAX_PROXY_HEAD_BYTES;
         while (true) {
-            if (remaining < 4) throw new ProtocolException("the proxy's answer to CONNECT is too long");
-            byte[] head;
+            if (remaining < 4 + HTTP1.length) throw new ProtocolException("the proxy's answer to CONNECT is too long");
+            for (byte expected : HTTP1) {
+                int b = in.read();
+                if (b < 0) throw new EOFException("connection closed before the proxy's answer to CONNECT");
+                if (b != expected) throw new ProtocolException(NOT_HTTP);
+            }
+            byte[] rest;
             try {
-                head = TunnelHandshake.readHead(in, remaining, HttpResponseStatus.BAD_GATEWAY);
+                rest = TunnelHandshake.readHead(in, remaining - HTTP1.length, HttpResponseStatus.BAD_GATEWAY);
             } catch (HttpParseException e) {
                 throw new ProtocolException("the proxy's answer to CONNECT is too long");
             }
+            byte[] head = new byte[HTTP1.length + rest.length];
+            System.arraycopy(HTTP1, 0, head, 0, HTTP1.length);
+            System.arraycopy(rest, 0, head, HTTP1.length, rest.length);
             remaining -= head.length;
             int status = status(head);
             // Interim answers (100, 103) come before the real one; a 101 is no answer to CONNECT.
@@ -297,20 +326,19 @@ final class TunnelDialer {
 
     /** The status of a head's {@code HTTP/1.0} or {@code HTTP/1.1} status line. */
     private static int status(byte[] head) throws ProtocolException {
-        String notHttp = "the proxy did not answer CONNECT with an HTTP/1 status line";
         // "HTTP/1.x nnn", then a space and a reason, or the line's end.
         if (head.length < 14 || !new String(head, 0, 7, StandardCharsets.ISO_8859_1).equals("HTTP/1.")
                 || (head[7] != '0' && head[7] != '1') || head[8] != ' '
                 || (head[12] != ' ' && head[12] != '\r')) {
-            throw new ProtocolException(notHttp);
+            throw new ProtocolException(NOT_HTTP);
         }
         int status = 0;
         for (int i = 9; i < 12; i++) {
             int c = head[i];
-            if (c < '0' || c > '9') throw new ProtocolException(notHttp);
+            if (c < '0' || c > '9') throw new ProtocolException(NOT_HTTP);
             status = status * 10 + (c - '0');
         }
-        if (status < 100) throw new ProtocolException(notHttp);
+        if (status < 100) throw new ProtocolException(NOT_HTTP);
         return status;
     }
 }
