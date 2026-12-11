@@ -48,6 +48,11 @@ public final class TunnelSettings {
     private static final Pattern B64TOKEN = Pattern.compile("[A-Za-z0-9\\-._~+/]+=*");
 
     private static final String BACKEND_RULE = "1 to 63 of a-z, 0-9, '-' and '_', starting with a letter or digit";
+    /**
+     * An agent's backend goes in {@code MicroProxy-Backend} ({@link TunnelHandshake#isBackendName}),
+     * which takes no {@code _}: checked here, so the flag fails rather than the agent's start.
+     */
+    private static final String AGENT_BACKEND_RULE = "1 to 63 of a-z, 0-9 and '-', starting with a letter or digit";
 
     private TunnelSettings() {}
 
@@ -253,7 +258,7 @@ public final class TunnelSettings {
                 throw new IllegalArgumentException(names.mode("agent:<uri>[,<uri>...]") + ": " + e.getMessage(), e);
             }
         }
-        set(s, "tunnel_backend", names, v -> a.backend(backend(v)));
+        set(s, "tunnel_backend", names, v -> a.backend(agentBackend(v)));
         set(s, "tunnel_to", names, v -> a.target(ReverseProxyMode.parse(v)));
         set(s, "tunnel_connections", names, v -> a.connections(integer(v)));
         List<String> tokens = TOKEN_KEYS.stream().filter(s::containsKey).toList();
@@ -348,6 +353,15 @@ public final class TunnelSettings {
         String name = value.strip();
         if (!TunnelPrincipal.isValidBackend(name)) {
             throw new IllegalArgumentException("\"" + name + "\" is not a backend name (" + BACKEND_RULE + ")");
+        }
+        return name;
+    }
+
+    private static String agentBackend(String value) {
+        String name = value.strip();
+        if (!TunnelHandshake.isBackendName(name)) {
+            throw new IllegalArgumentException("\"" + name + "\" is not an agent's backend name (" + AGENT_BACKEND_RULE
+                    + ")");
         }
         return name;
     }

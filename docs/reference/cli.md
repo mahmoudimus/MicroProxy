@@ -111,7 +111,7 @@ java -jar microproxy.jar --mode agent:https://relay.example.com:8443 --tunnel-ba
 | `--tunnel-path <path>` | with --mode relay, the path agents upgrade at (default /.well-known/microproxy-tunnel); in normal form: no `.` or `..` segments, upper-case percent-encodings | `tunnel_path` |
 | `--tunnel-tokens <file>` | with --mode relay (required), the agents' tokens: `backend=token` entries, one per line or comma-separated, `#` comments; several tokens per backend for rotation, a token for one backend only | `tunnel_tokens` |
 | `--tunnel-default-backend <name>` | with --mode relay, the backend of user requests that routing gives none (default: answer 502) | `tunnel_default_backend` |
-| `--tunnel-backend <name>` | with --mode agent: (required), the backend the agent serves: 1 to 63 of a-z, 0-9, `-` and `_`, starting with a letter or digit | `tunnel_backend` |
+| `--tunnel-backend <name>` | with --mode agent: (required), the backend the agent serves: 1 to 63 of a-z, 0-9 and `-`, starting with a letter or digit (no `_`, which a relay's token file allows: `MicroProxy-Backend` does not carry it) | `tunnel_backend` |
 | `--tunnel-to <spec>` | with --mode agent:, where the agent sends the requests from its tunnels: [scheme://]host[:port], scheme http or https (default https; tcp is refused); without it, the upstream of a `--reverse` given after `--mode` | `tunnel_to` |
 | `--tunnel-connections <n>` | with --mode agent:, how many tunnels the agent keeps open, spread over its relays (1 to 64, default 2) | `tunnel_connections` |
 | `--tunnel-token <token>` | with --mode agent:, the bearer token the agent sends; prints a warning, since other users of the machine can read a command line (`ps`); prefer the next two | `tunnel_token` |
