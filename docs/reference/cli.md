@@ -93,8 +93,9 @@ name; the file's other tunnel settings are kept. The file and the flags are chec
 a shared file can leave a required setting, such as `--tunnel-tokens` or `--tunnel-backend`, to
 each host's command line. A token flag replaces the file's token, however the file gives it. A
 `--mode` replaces the file's mode; one of the other role, or a mode that is not a tunnel mode,
-drops the file's tunnel settings too. In this version agents connect only on a relay's tunnel
-port, so a relay needs `--tunnel-port` and its agents' relay URIs name that port.
+drops the file's tunnel settings too. Agents connect on a relay's tunnel port (`--tunnel-port`),
+on its TLS listener with `--tunnel-same-listener`, or both, and their relay URIs name that port; a
+relay with neither does not start.
 
 ```bash
 # The relay: users on its TLS listener, agents on its tunnel port at /.well-known/microproxy-tunnel.
@@ -107,11 +108,12 @@ java -jar microproxy.jar --mode agent:https://relay.example.com:8443 --tunnel-ba
 
 | Flag | Meaning | Property |
 |---|---|---|
-| `--tunnel-port <port>` | with --mode relay (required in this version: agents cannot yet connect on the listener, so a relay without a tunnel port does not start), the port agents connect on, with the listener's TLS (0 = any free port) | `tunnel_port` |
+| `--tunnel-port <port>` | with --mode relay (required unless `--tunnel-same-listener`: a relay with neither does not start), the port agents connect on, with the listener's TLS (0 = any free port) | `tunnel_port` |
 | `--tunnel-path <path>` | with --mode relay, the path agents upgrade at (default /.well-known/microproxy-tunnel); in normal form: no `.` or `..` segments, upper-case percent-encodings | `tunnel_path` |
 | `--tunnel-tokens <file>` | with --mode relay (required), the agents' tokens: `backend=token` entries, one per line or comma-separated, `#` comments; several tokens per backend for rotation, a token for one backend only | `tunnel_tokens` |
 | `--tunnel-default-backend <name>` | with --mode relay, the backend of user requests that routing gives none (default: answer 502) | `tunnel_default_backend` |
 | `--tunnel-routes <routes>` | with --mode relay, the routes that pick each user request's backend, tried in order and separated by commas or spaces: `host-suffix:.relay.example.com` (`<backend>.relay.example.com`), `host:<host>=<backend>`, `path:<prefix>=<backend>`, `path-strip:<prefix>=<backend>` (the agent gets the path without the prefix), `header` (`MicroProxy-Backend`, which a filter or script may set; no cache with it) or `header:<name>`; see [Routing](../guides/reverse-tunnels.md#routing) | `tunnel_routes` |
+| `--tunnel-same-listener` | with --mode relay, agents may also upgrade on the TLS listener, at `--tunnel-path`; users get 404 there, over any protocol, and it is never routed to a backend; needs `--listener-keystore` (or `--tunnel-allow-plaintext`); see [Agents on the user listener](../guides/reverse-tunnels.md#agents-on-the-user-listener) | `tunnel_same_listener` |
 | `--tunnel-backend <name>` | with --mode agent: (required), the backend the agent serves: 1 to 63 of a-z, 0-9 and `-`, starting with a letter or digit (no `_`, which a relay's token file allows: `MicroProxy-Backend` does not carry it) | `tunnel_backend` |
 | `--tunnel-to <spec>` | with --mode agent:, where the agent sends the requests from its tunnels: [scheme://]host[:port], scheme http, https or h2c (HTTP/2 with prior knowledge, which needs HTTP/2 to servers on: no `--no-http2-upstream`) (default https; tcp is refused); without it, the upstream of a `--reverse` given after `--mode` | `tunnel_to` |
 | `--tunnel-connections <n>` | with --mode agent:, how many tunnels the agent keeps open, spread over its relays (1 to 64, default 2) | `tunnel_connections` |

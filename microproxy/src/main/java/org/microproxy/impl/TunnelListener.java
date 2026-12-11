@@ -36,6 +36,8 @@ import org.microproxy.RelayOptions;
 import org.microproxy.SslContextSource;
 import org.microproxy.TunnelHello;
 import org.microproxy.TunnelPrincipal;
+import org.microproxy.http.HttpRequest;
+import org.microproxy.http.HttpResponseStatus;
 
 /**
  * A relay's tunnel port ({@link RelayOptions#tunnelPort()}): where agents connect, ask to upgrade
@@ -72,10 +74,14 @@ import org.microproxy.TunnelPrincipal;
  * ({@code 503}), counts as a failed attempt of its address: refused, malformed, too slow, or a
  * failed TLS handshake.
  *
- * <p>The server builds one for a relay with a tunnel port ({@code
- * DefaultHttpProxyServer.tunnelService}); its user requests take the {@link #registry()}'s streams.
- * A relay whose agents would connect on the user listener ({@code tunnelPort} -1) does not start
- * yet.
+ * <p>Agents may also upgrade on the proxy's user listener ({@link RelayOptions#sameListener()}),
+ * whose HTTP/1.1 parser reads the request and hands it here ({@link #acceptUpgraded}) to be
+ * answered as on the tunnel port, with the same limits on attempts per address: the
+ * listener's own TLS, and its request head timeout, came first.
+ *
+ * <p>The server builds one for a relay with a tunnel port, agents on its user listener, or both
+ * ({@code DefaultHttpProxyServer.tunnelService}); its user requests take the {@link #registry()}'s
+ * streams.
  */
 final class TunnelListener implements TunnelService {
 
@@ -185,9 +191,20 @@ final class TunnelListener implements TunnelService {
     // TunnelService
     // ---------------------------------------------------------------------------------------
 
-    /** Binds the tunnel port, on the address the proxy's listener has, and starts accepting. */
+    /**
+     * Starts accepting: binds the tunnel port, if the relay has one, on the address the proxy's
+     * listener has; the user listener's upgrades are taken from now on too.
+     */
     @Override
     public void start() {
+        if (options.tunnelPort() < 0) {
+            // Agents on the user listener only (acceptUpgraded): nothing to bind.
+            accepting.set(true);
+            started = true;
+            LOG.log(Level.INFO, "{0} accepting reverse-tunnel agents on its listener at {1}{2}", server.name,
+                    options.tunnelPath(), tls == null ? " without TLS (allowPlaintextForTests)" : "");
+            return;
+        }
         InetSocketAddress listener = server.getListenAddress();
         InetAddress host = listener != null ? listener.getAddress() : null;
         ServerSocket socket = null;
@@ -213,7 +230,7 @@ final class TunnelListener implements TunnelService {
     @Override
     public void stopAccepting() {
         if (!started || !accepting.compareAndSet(true, false)) return;
-        Tls.closeQuietly(serverSocket);
+        if (serverSocket != null) Tls.closeQuietly(serverSocket);
     }
 
     @Override
@@ -284,9 +301,69 @@ final class TunnelListener implements TunnelService {
         }
     }
 
+    /**
+     * Takes an agent's upgrade that the proxy's user listener read ({@link
+     * RelayOptions#sameListener()}): a {@code GET} at the tunnel path that upgrades to {@code
+     * microproxy-tunnel/1} ({@link TunnelHandshake#isUpgrade}), before anything else saw the
+     * request. It is answered as on the tunnel port: validated, refused ({@code 429}) when its
+     * address used up its attempts, authenticated, then {@code 101} and the connection goes to the
+     * registry; and counted as a failed attempt as there. It is refused with {@code 400} when bytes
+     * followed its head ({@code pipelined}), which the listener's parser has read already; with
+     * {@code 429}, not counted, when its address has {@link
+     * RelayOptions#maxUpgradeAttemptsPerAddress()} upgrades in progress; with {@code 403}, not
+     * counted, without TLS unless {@link RelayOptions#allowPlaintextForTests()}; and with {@code
+     * 503} when the relay is stopping. Authentication must be done within the request head
+     * timeout from now, or the connection is closed.
+     *
+     * @param socket the client's connection, as the listener reads it: TLS, or the accepted socket
+     * @param request the request the listener's parser read
+     * @param pipelined whether bytes followed the request head
+     * @param remote the client's address (a PROXY header's source when it had one), whose
+     *     attempts the upgrade counts against
+     * @param session the listener's TLS session with the client, or null without TLS
+     * @return whether the registry took the connection, which the caller then must neither read,
+     *     write nor close; when false, the upgrade was refused (or failed) and the connection is
+     *     closed
+     */
+    boolean acceptUpgraded(Socket socket, HttpRequest request, boolean pipelined, InetSocketAddress remote,
+            SSLSession session) {
+        long id = IDS.incrementAndGet();
+        Attempts.Attempt attempt = attempts.admit(remote);
+        if (attempt == null) {
+            LOG.log(Level.DEBUG, "[tunnel {0} {1}] refused (429): {2} upgrades of its address in progress already", id,
+                    remote, options.maxUpgradeAttemptsPerAddress());
+            try {
+                TunnelHandshake.writeRefusal(socket.getOutputStream(), 429);
+            } catch (IOException e) {
+                // closed below
+            }
+            Tls.closeQuietly(socket);
+            return false;
+        }
+        return upgrade(socket, id, remote, attempt, new Listened(request, pipelined, session));
+    }
+
+    /**
+     * An upgrade the user listener read ({@link #acceptUpgraded}): its request, whether bytes
+     * followed it, and the listener's TLS session (null without TLS).
+     */
+    private record Listened(HttpRequest request, boolean pipelined, SSLSession session) {}
+
     /** Takes one agent's connection through the upgrade; closes it unless the registry took it. */
     private void upgrade(Socket plain, long id, InetSocketAddress remote, Attempts.Attempt attempt) {
-        String logPrefix = "[tunnel " + id + " " + remote + "] ";
+        upgrade(plain, id, remote, attempt, null);
+    }
+
+    /**
+     * Takes one agent's connection through the upgrade, from its TLS handshake on the tunnel port,
+     * or from the request the user listener read ({@code listened}); closes it unless the registry
+     * took it.
+     *
+     * @return whether the registry took it
+     */
+    private boolean upgrade(Socket plain, long id, InetSocketAddress remote, Attempts.Attempt attempt,
+            Listened listened) {
+        String logPrefix = "[tunnel " + id + " " + remote + (listened != null ? " listener" : "") + "] ";
         handshaking.add(plain);
         if (!accepting.get()) handshaking.remove(plain); // stopping already: not tracked, closed below
         Duration headTimeout = server.policy(1).requestHeadTimeout();
@@ -306,12 +383,21 @@ final class TunnelListener implements TunnelService {
         // is asked): counted already, unless given back.
         boolean charged = false;
         try {
-            if (!accepting.get()) return;
-            server.socketBuffers.client(plain);
-            plain.setTcpNoDelay(true);
+            if (!accepting.get()) {
+                // Only an upgrade the user listener read is answered: the tunnel port's has said nothing yet.
+                if (listened != null) {
+                    answered = true;
+                    TunnelHandshake.writeRefusal(plain.getOutputStream(), 503);
+                }
+                return false;
+            }
+            if (listened == null) {
+                server.socketBuffers.client(plain);
+                plain.setTcpNoDelay(true);
+            }
             if (headMillis > 0) plain.setSoTimeout((int) Math.min(Integer.MAX_VALUE, headMillis));
-            SSLSession session = null;
-            if (tls != null) {
+            SSLSession session = listened != null ? listened.session() : null;
+            if (listened == null && tls != null) {
                 SSLContext context = agentContext != null ? agentContext : tls.getSslContext();
                 SSLSocket secure = Tls.serverHandshake(context, plain, new byte[0], false, server.tlsProtocols,
                         this::configure, server.tlsHandshakeTimeout, new TlsLog.Peer(logPrefix, "agent", null));
@@ -320,9 +406,23 @@ final class TunnelListener implements TunnelService {
             }
             InputStream in = socket.getInputStream();
             OutputStream out = socket.getOutputStream();
+            if (listened != null && session == null && !options.allowPlaintextForTests()) {
+                // Credentials only inside TLS; the relay's configuration, not the agent's failure.
+                LOG.log(Level.DEBUG, logPrefix + "upgrade refused (403): no TLS on the listener");
+                answered = true;
+                TunnelHandshake.writeRefusal(out, 403);
+                return false;
+            }
             TunnelHandshake.Head head;
             try {
-                head = TunnelHandshake.readRequest(in, options.tunnelPath(), TunnelHandshake.MAX_HEAD_BYTES);
+                if (listened == null) {
+                    head = TunnelHandshake.readRequest(in, options.tunnelPath(), TunnelHandshake.MAX_HEAD_BYTES);
+                } else if (listened.pipelined()) {
+                    throw new HttpParseException(HttpResponseStatus.BAD_REQUEST, "bytes after the upgrade's head");
+                } else {
+                    head = TunnelHandshake.check(listened.request().protocolVersion().text(),
+                            listened.request().headers());
+                }
             } catch (HttpParseException e) {
                 // A 429 is the relay's limit, not counted; any other refusal is a failed attempt.
                 int status = attempt.blocked() ? 429 : e.status().code();
@@ -330,18 +430,18 @@ final class TunnelListener implements TunnelService {
                 if (status != 429) attempt.failed();
                 answered = true;
                 TunnelHandshake.writeRefusal(out, status);
-                return;
+                return false;
             }
             if (!accepting.get()) {
                 // A relay that stops is no agent's failure.
                 answered = true;
                 TunnelHandshake.writeRefusal(out, 503);
-                return;
+                return false;
             }
             if (!attempt.charge()) {
                 answered = true;
                 TunnelHandshake.writeRefusal(out, 429);
-                return;
+                return false;
             }
             charged = true;
             TunnelPrincipal principal = authenticate(head, remote, session, logPrefix);
@@ -351,19 +451,19 @@ final class TunnelListener implements TunnelService {
                         + (refusal == 403 ? ": the agent " + principal.agentId() + " serves " + principal.backend() : ""));
                 answered = true;
                 TunnelHandshake.writeRefusal(out, refusal); // counted: it keeps its attempt
-                return;
+                return false;
             }
             answered = true;
             attempt.refund(); // an upgrade that succeeds does not count
             charged = false;
             TunnelHandshake.writeAccept(out);
-            if (deadline != null && !deadline.cancel(false)) return; // closed by the deadline meanwhile
+            if (deadline != null && !deadline.cancel(false)) return false; // closed by the deadline meanwhile
             socket.setSoTimeout(0);
             ServerConnection carrier = carrier(socket, remote, session, principal);
             handshaking.remove(plain);
             if (!accepting.get()) {
                 carrier.close();
-                return;
+                return false;
             }
             registry.adopt(carrier, principal, remote);
             adopted = true;
@@ -387,6 +487,7 @@ final class TunnelListener implements TunnelService {
                 Tls.closeQuietly(plain);
             }
         }
+        return adopted;
     }
 
     /**

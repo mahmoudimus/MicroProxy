@@ -214,10 +214,44 @@ final class TunnelHandshake {
         if (!requestLine[0].equals("GET")) {
             throw new HttpParseException(HttpResponseStatus.METHOD_NOT_ALLOWED, "tunnel upgrade must be GET");
         }
-        if (!requestLine[2].equals("HTTP/1.1")) {
+        return check(requestLine[2], headers(lines, malformed));
+    }
+
+    /**
+     * Whether a request a user listener's HTTP/1.1 parser read is an agent's upgrade, for a relay
+     * that takes agents there ({@link org.microproxy.RelayOptions#sameListener()}): a {@code GET}
+     * for exactly {@code path} that upgrades to {@link #UPGRADE_TOKEN} with {@code Connection:
+     * upgrade}. Any other request at the path is no upgrade, and is answered {@code 404}.
+     *
+     * @param method the request's method
+     * @param target the request-target as the request line has it
+     * @param headers the request's header fields
+     * @param path the upgrade path
+     * @return whether it is an upgrade, to be validated with {@link #check}
+     */
+    static boolean isUpgrade(String method, String target, HttpHeaders headers, String path) {
+        return method.equals("GET") && target.equals(path)
+                && headers.containsValue(HttpHeaderNames.UPGRADE, UPGRADE_TOKEN, true)
+                && headers.containsValue(HttpHeaderNames.CONNECTION, "upgrade", true);
+    }
+
+    /**
+     * Validates an upgrade whose request line (a {@code GET} at the upgrade path) was checked
+     * already, as {@link #parse(byte[], String)} does after the request line: the version, a
+     * single {@code Host}, no body, the upgrade, at most one {@code Authorization} and a single
+     * valid {@link #BACKEND_HEADER}.
+     *
+     * @param version the request line's version, such as {@code HTTP/1.1}
+     * @param headers the request's header fields, in order
+     * @return the request
+     * @throws HttpParseException 400 if malformed, 426 without the upgrade; the status is the
+     *     refusal to answer with
+     */
+    static Head check(String version, HttpHeaders headers) throws HttpParseException {
+        HttpResponseStatus malformed = HttpResponseStatus.BAD_REQUEST;
+        if (!version.equals("HTTP/1.1")) {
             throw new HttpParseException(malformed, "tunnel upgrade must be HTTP/1.1");
         }
-        HttpHeaders headers = headers(lines, malformed);
         if (headers.count(HttpHeaderNames.HOST) != 1 || headers.get(HttpHeaderNames.HOST).isEmpty()) {
             throw new HttpParseException(malformed, "tunnel upgrade needs one Host");
         }

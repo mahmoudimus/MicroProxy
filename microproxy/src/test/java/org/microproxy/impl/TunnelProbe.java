@@ -72,6 +72,11 @@ public final class TunnelProbe {
         return ((TunnelListener) ((DefaultHttpProxyServer) relay).tunnel).address().getPort();
     }
 
+    /** {@return the failed upgrades {@code relay} counts against {@code address} in its current window} */
+    public static int failedUpgrades(HttpProxyServer relay, java.net.InetAddress address) {
+        return ((TunnelListener) ((DefaultHttpProxyServer) relay).tunnel).failedUpgrades(address);
+    }
+
     /** {@return whether {@code relay} has a tunnel of {@code backend} that takes new streams} */
     public static boolean hasAgents(HttpProxyServer relay, String backend) {
         return ((DefaultHttpProxyServer) relay).tunnels.hasAgents(backend);

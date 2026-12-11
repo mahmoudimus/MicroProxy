@@ -127,15 +127,20 @@ class TunnelDocsTest {
 
     @Test
     void theReferencesSayARelayNeedsATunnelPort() throws IOException {
-        // In this version agents connect on a tunnel port only: start() refuses a relay without one.
+        // Agents connect on a tunnel port, or on the listener only when asked (sameListener):
+        // start() refuses a relay with neither.
         String cli = row(lines("reference/cli.md"), "| `--tunnel-port ");
-        assertTrue(cli.contains("required"), cli);
+        assertTrue(cli.contains("required unless `--tunnel-same-listener`"), cli);
         assertFalse(cli.contains("default: the listener"), cli);
         String property = row(lines("reference/properties.md"), "| `tunnel_port` ");
-        assertTrue(property.contains("required"), property);
+        assertTrue(property.contains("required unless `tunnel_same_listener`"), property);
         assertFalse(property.endsWith("| the listener |"), property);
         String help = helpEntry("--tunnel-port");
-        assertTrue(help.contains("required"), help);
+        assertTrue(help.contains("required unless --tunnel-same-listener"), help);
+        // Off unless given, as the code has it.
+        String sameListener = row(lines("reference/properties.md"), "| `tunnel_same_listener` ");
+        assertTrue(sameListener.endsWith("| `false` |"), sameListener);
+        assertFalse(RelayOptions.builder().authenticator(TunnelTokens.parse("nb=t0ken", "test")).build().sameListener());
     }
 
     @Test
