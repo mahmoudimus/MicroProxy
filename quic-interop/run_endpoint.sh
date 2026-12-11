@@ -7,7 +7,7 @@ case "${TESTCASE:-}" in
   handshake|transfer|retry|chacha20|keyupdate|multiconnect|resumption|zerortt|http3|rebind-port|rebind-addr|connectionmigration) ;;
   *) exit 127 ;;
 esac
-if [[ $ROLE == server && ( $TESTCASE == keyupdate || $TESTCASE == connectionmigration ) ]]; then exit 127; fi
+if [[ $ROLE == server && $TESTCASE == keyupdate ]]; then exit 127; fi
 
 # Only direct container smoke tests bypass the simulator's routing contract.
 if [[ ${MICROPROXY_INTEROP_SKIP_SETUP:-0} != 1 ]]; then

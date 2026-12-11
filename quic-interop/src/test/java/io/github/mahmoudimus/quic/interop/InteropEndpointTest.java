@@ -28,7 +28,6 @@ import io.github.mahmoudimus.quic.connection.TransportConfig;
 import io.github.mahmoudimus.quic.params.PreferredAddress;
 import io.github.mahmoudimus.quic.tls.TlsConfig;
 import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
@@ -219,9 +218,9 @@ class InteropEndpointTest {
     }
 
     @Test
-    void onlyTheClientSupportsConnectionMigration() {
-        // The server's case waits for the library to validate its preferred path (RFC 9000 section 9.6.3).
-        assertFalse(InteropEndpoint.supports("server", "connectionmigration"));
+    void bothRolesSupportConnectionMigration() {
+        // The server validates the path from its preferred address (RFC 9000 section 9.6.2).
+        assertTrue(InteropEndpoint.supports("server", "connectionmigration"));
         assertTrue(InteropEndpoint.supports("client", "connectionmigration"));
         assertFalse(InteropEndpoint.supports("server", "v2"));
         assertFalse(InteropEndpoint.supports("server", "keyupdate"));
@@ -346,15 +345,12 @@ class InteropEndpointTest {
     }
 
     /**
-     * Reproduces a core gap, kept here for the separate core task: RFC 9000 section 9.6.3 has the
-     * server validate the new path before it sends non-probing packets from its preferred address,
-     * and the upstream runner fails a server whose first packet on a new path has no PATH_CHALLENGE.
-     * The library's server treats the client's unchanged address as validated, so it never
-     * challenges the preferred path: this client receives no PATH_CHALLENGE at all.
+     * RFC 9000 section 9.6.2 has the server validate the path from its preferred address before it
+     * sends non-probing packets from there, and the upstream runner fails a server whose first
+     * packet on a new path has no PATH_CHALLENGE: the adapter's server challenges that path, so
+     * this client receives a PATH_CHALLENGE once it moves.
      */
     @Test
-    @Disabled("core defect: the server sends no PATH_CHALLENGE on its preferred-address path (RFC 9000 section 9.6.3); "
-            + "the server connectionmigration case stays unsupported until it is fixed")
     @Timeout(60)
     void serverChallengesItsPreferredPath() throws Exception {
         byte[] file = data(54, 300_123);
