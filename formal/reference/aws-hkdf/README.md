@@ -59,3 +59,41 @@ This replay does not prove Java refinement, cryptographic hardness, provider
 correctness or JVM timing. Upstream AWS material retains its Apache-2.0
 attribution; the credited recurrence adaptation is described in
 [the HKDF notice](../../dafny/NOTICE).
+
+## Disposition: reference-only obligation (2026-12-11)
+
+The full 71-file graph replay is not delivered. It is resolved as a
+reference-only obligation that the production kernel does not depend on:
+
+- `formal/dafny/hkdf/Hkdf.dfy` has no `include` directive and declares the single
+  module `VerifiedHkdf`. The generated production classes recorded in
+  [`GENERATED.json`](../../dafny/hkdf/GENERATED.json) are translated from that file
+  alone, so no AWS, StandardLibrary or `libraries` declaration is part of the
+  delivered kernel or its 257 own-file verification rows.
+- The upstream graph is used only as attribution for the recurrence structure
+  ([notice](../../dafny/NOTICE)).
+
+One bounded reattempt ran on Linux x64 (`haskell`) with the same pinned inputs
+(manifest `c68298f1…6553`, Dafny `4.9.1+452c3072…`, linux-x64 binary
+`7f6353ce…08ea`), unmodified upstream bodies and the upstream limits. Records are
+in [`linux-2026-12-11/`](linux-2026-12-11/):
+
+| Replay | Result |
+| --- | --- |
+| Runner unit tests | `Ran 9 tests`, `OK` |
+| HKDF target | `status complete`, `verified 9`, exit 0, 71 inputs |
+| All 71 include files | `status failed`, exit -6 (SIGABRT), log `dfc59482…3a04` |
+
+The closure failure has the same classes as the macOS receipt: a determinism
+error at `libraries/src/JSON/Utils/Views.Writers.dfy(117,12)`, 9 out-of-resource
+obligations (UInt, Base64, Base64Lemmas, Sequence, JSON), 2 timeouts at the
+100-second limit (`MulInternals.LemmaMulCommutes`, `LemmaMulDistributes`), failed
+NonlinearArithmetic and `Sequence.dfy` obligations, then "Boogie program had 8
+resolution errors" and an unhandled `System.ArgumentException`. Raising the
+upstream limits or editing upstream bodies was not attempted, because the result
+would no longer be the upstream graph.
+
+The ledger keeps V1 `partial` and `aws-full-upstream-hkdf-replay` `unsupported`.
+Both values are required by the reviewed claim policies; the disposition does not
+change them. Closing the item needs a successful closure replay with
+`full_dependency_graph_verified: true` and a reviewed obligation-count baseline.

@@ -580,6 +580,29 @@ No generic "secure" or exhaustive-verification label follows. Functional
 correctness, cryptographic hardness, side-channel behavior and deployment identity
 are separate claims.
 
+### Dispositions recorded for #117 (2026-12-11)
+
+- **V1 AWS full graph:** reference-only. `Hkdf.dfy` has no `include` and the
+  generated kernel is translated from it alone. A Linux reattempt with the
+  pinned inputs verified the target (9, exit 0) and failed the 71-file closure
+  (exit -6) with the macOS failure classes. See
+  [the replay disposition](reference/aws-hkdf/README.md#disposition-reference-only-obligation-2026-12-11).
+  V1 stays `partial`.
+- **V3 SAW array route:** alternative, not required and not claimed. See
+  [the SAW disposition](saw/README.md#disposition-alternative-route-not-claimed-2026-12-11).
+  V3 stays `blocked`; `saw-portable-alternate-route` stays `not-selected`.
+- **Bytecode residual inventory:** retained unchanged in `formal/timing` (13 open
+  roots, 19 assumed owned callees, 31 unchecked labels).
+  `formal/source/callee-map/residual_inventory.py --check` recomputes the three
+  sets and cross-references them with the joint source callee map:
+  6 of 13 roots, 4 of 19 assumed callees and 8 of 31 labels now have source
+  traces (one more label is partial). Source traces do not discharge a bytecode
+  label; `residual-inventory.json` lists the plan for each label.
+
+The ledger is validated in CI only in the historical Baf scope
+(`.github/actions/keccak-historical`); these notes do not change any ledger
+status.
+
 ## Future renewal and residual gates
 
 HKDF integration pins are now current and are not pending repin. Future renewals

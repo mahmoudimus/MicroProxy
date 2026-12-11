@@ -134,3 +134,23 @@ produced the pinned production class files. Source hashes establish snapshot
 identity; Java compilation itself is not proved. The
 [SAW JVM manual](https://github.com/GaloisInc/saw-script/blob/v1.6/doc/saw-user-manual/verifying-code.md#loading-jvm-code)
 labels support for JDK 9 and later experimental.
+
+## Disposition: alternative route, not claimed (2026-12-11)
+
+The SAW/Crucible array route for `PacketKey.nonce` is not required. The selected
+route is the generated Dafny `VerifiedNonce` implementation
+([`formal/nonce`](../nonce/PRODUCTION-EVIDENCE.json)), which supports
+`packet-nonce-functional-production` on its own evidence.
+
+- **Not claimed:** the ledger claim `saw-portable-alternate-route` stays
+  `not-selected` and V3 stays `blocked`. The nonce claim policy requires V3 to
+  remain `blocked`, so this disposition changes neither value.
+- **Why:** the pinned Crucible translator has no `invokevirtual clone` case for
+  array receivers, and the frozen historical nonce body calls `iv.clone()`. Rewriting production code to
+  avoid `clone` would change the target, and a contract for `Object.clone` is not
+  reached.
+- **What would be needed:** a reviewed Crucible change that translates primitive
+  array `clone` (copied bytes, preserved source, fresh reference), a replay of
+  `blocked/packet-key-nonce.saw` against the frozen historical `PacketKey` class
+  hash with a passing wrong-endian negative control, and a reviewed ledger policy
+  renewal before V3 or the alternate-route claim changes status.

@@ -1,0 +1,1049 @@
+{
+ "adapters": {
+  "exception_paths": [
+   "io.github.mahmoudimus.quic.Hkdf.expand:([B[BI)[B",
+   "io.github.mahmoudimus.quic.crypto.PacketKey.<init>:(Lio/github/mahmoudimus/quic/CipherSuite;[B[B)V",
+   "io.github.mahmoudimus.quic.crypto.PacketKey.open:(JLjava/nio/ByteBuffer;III)I",
+   "io.github.mahmoudimus.quic.crypto.PacketKey.seal:(JLjava/nio/ByteBuffer;III)I",
+   "io.github.mahmoudimus.quic.internal.verifiedhkdf.HkdfBridge.expand:(I[B[BI)[B",
+   "io.github.mahmoudimus.quic.internal.verifiedhkdf.HkdfBridge.extract:(I[B[B)[B",
+   "io.github.mahmoudimus.quic.internal.verifiedhkdf.HkdfBridge.hash:(I)Ljava/math/BigInteger;",
+   "io.github.mahmoudimus.quic.internal.verifiedhkdf.HkdfBridge.labelInfo:(Ljava/lang/String;[BI)[B",
+   "io.github.mahmoudimus.quic.tls.MlKem768.encapsulate:([BLjava/security/SecureRandom;)Lio/github/mahmoudimus/quic/tls/MlKem768$Encapsulation;",
+   "io.github.mahmoudimus.quic.tls.MlKem768.encapsulate:([B[B)Lio/github/mahmoudimus/quic/tls/MlKem768$Encapsulation;",
+   "io.github.mahmoudimus.quic.tls.MlKem768.success:(Lio/github/mahmoudimus/quic/internal/verifiedcrypto/KemSpec/Result;)Ljava/lang/Object;",
+   "io.github.mahmoudimus.quic.tls.Shake.keccak:([J)V",
+   "io.github.mahmoudimus.quic.tls.Shake.update:([BII)Lio/github/mahmoudimus/quic/tls/Shake;",
+   "io.github.mahmoudimus.verifiedcrypto.JdkHmac.bytes:(Ldafny/DafnySequence;)[B",
+   "io.github.mahmoudimus.verifiedcrypto.JdkHmac.compute:(Ljava/math/BigInteger;Ldafny/DafnySequence;Ldafny/DafnySequence;)Ldafny/DafnySequence;",
+   "io.github.mahmoudimus.verifiedcrypto.kem_hash.digest:(Ljava/lang/String;Ldafny/DafnySequence;)Ldafny/DafnySequence;",
+   "io.github.mahmoudimus.verifiedcrypto.native_kem_hash.digest:(Ljava/lang/String;[B)[B"
+  ],
+  "methods": [
+   {
+    "athrow": 0,
+    "exception_table": false,
+    "handlers": 0,
+    "method": "io.github.mahmoudimus.quic.Hkdf.<clinit>:()V",
+    "status": "no-trace-obligation"
+   },
+   {
+    "athrow": 2,
+    "exception_table": false,
+    "handlers": 0,
+    "method": "io.github.mahmoudimus.quic.Hkdf.expand:([B[BI)[B",
+    "status": "no-trace-obligation"
+   },
+   {
+    "athrow": 0,
+    "exception_table": false,
+    "handlers": 0,
+    "method": "io.github.mahmoudimus.quic.Hkdf.expandLabel:([BLjava/lang/String;[BI)[B",
+    "status": "no-trace-obligation"
+   },
+   {
+    "athrow": 0,
+    "exception_table": false,
+    "handlers": 0,
+    "method": "io.github.mahmoudimus.quic.Hkdf.extract:([B[B)[B",
+    "status": "no-trace-obligation"
+   },
+   {
+    "athrow": 0,
+    "exception_table": false,
+    "handlers": 0,
+    "method": "io.github.mahmoudimus.quic.Hkdf.hashLength:()I",
+    "status": "no-trace-obligation"
+   },
+   {
+    "athrow": 0,
+    "exception_table": false,
+    "handlers": 0,
+    "method": "io.github.mahmoudimus.quic.Hkdf.<init>:(I)V",
+    "status": "no-trace-obligation"
+   },
+   {
+    "athrow": 0,
+    "exception_table": false,
+    "handlers": 0,
+    "method": "io.github.mahmoudimus.quic.Hkdf.labelInfo:(Ljava/lang/String;[BI)[B",
+    "status": "no-trace-obligation"
+   },
+   {
+    "athrow": 0,
+    "exception_table": false,
+    "handlers": 0,
+    "method": "io.github.mahmoudimus.quic.crypto.PacketKey.confidentialityLimit:()J",
+    "status": "no-trace-obligation"
+   },
+   {
+    "athrow": 0,
+    "exception_table": false,
+    "handlers": 0,
+    "method": "io.github.mahmoudimus.quic.crypto.PacketKey.fromSecret:(Lio/github/mahmoudimus/quic/CipherSuite;[BLio/github/mahmoudimus/quic/QuicVersion;)Lio/github/mahmoudimus/quic/crypto/PacketKey;",
+    "status": "no-trace-obligation"
+   },
+   {
+    "athrow": 0,
+    "exception_table": false,
+    "handlers": 0,
+    "method": "io.github.mahmoudimus.quic.crypto.PacketKey.integrityLimit:()J",
+    "status": "no-trace-obligation"
+   },
+   {
+    "athrow": 3,
+    "exception_table": true,
+    "handlers": 1,
+    "method": "io.github.mahmoudimus.quic.crypto.PacketKey.<init>:(Lio/github/mahmoudimus/quic/CipherSuite;[B[B)V",
+    "status": "no-trace-obligation"
+   },
+   {
+    "athrow": 0,
+    "exception_table": false,
+    "handlers": 0,
+    "method": "io.github.mahmoudimus.quic.crypto.PacketKey.nonce:(J)[B",
+    "status": "no-trace-obligation"
+   },
+   {
+    "athrow": 0,
+    "exception_table": false,
+    "handlers": 0,
+    "method": "io.github.mahmoudimus.quic.crypto.PacketKey.of:(Lio/github/mahmoudimus/quic/CipherSuite;[B[B)Lio/github/mahmoudimus/quic/crypto/PacketKey;",
+    "status": "no-trace-obligation"
+   },
+   {
+    "athrow": 1,
+    "exception_table": true,
+    "handlers": 2,
+    "method": "io.github.mahmoudimus.quic.crypto.PacketKey.open:(JLjava/nio/ByteBuffer;III)I",
+    "status": "no-trace-obligation"
+   },
+   {
+    "athrow": 0,
+    "exception_table": false,
+    "handlers": 0,
+    "method": "io.github.mahmoudimus.quic.crypto.PacketKey.open:(J[BIII)I",
+    "status": "no-trace-obligation"
+   },
+   {
+    "athrow": 1,
+    "exception_table": true,
+    "handlers": 1,
+    "method": "io.github.mahmoudimus.quic.crypto.PacketKey.seal:(JLjava/nio/ByteBuffer;III)I",
+    "status": "no-trace-obligation"
+   },
+   {
+    "athrow": 0,
+    "exception_table": false,
+    "handlers": 0,
+    "method": "io.github.mahmoudimus.quic.crypto.PacketKey.seal:(J[BIII)I",
+    "status": "no-trace-obligation"
+   },
+   {
+    "athrow": 0,
+    "exception_table": false,
+    "handlers": 0,
+    "method": "io.github.mahmoudimus.quic.crypto.PacketKey.spec:(J)Ljava/security/spec/AlgorithmParameterSpec;",
+    "status": "no-trace-obligation"
+   },
+   {
+    "athrow": 0,
+    "exception_table": false,
+    "handlers": 0,
+    "method": "io.github.mahmoudimus.quic.crypto.PacketKey.suite:()Lio/github/mahmoudimus/quic/CipherSuite;",
+    "status": "no-trace-obligation"
+   },
+   {
+    "athrow": 0,
+    "exception_table": false,
+    "handlers": 0,
+    "method": "io.github.mahmoudimus.quic.crypto.PacketKey.tagLength:()I",
+    "status": "no-trace-obligation"
+   },
+   {
+    "athrow": 0,
+    "exception_table": false,
+    "handlers": 0,
+    "method": "io.github.mahmoudimus.quic.internal.verifiedhkdf.HkdfBridge.<clinit>:()V",
+    "status": "no-trace-obligation"
+   },
+   {
+    "athrow": 0,
+    "exception_table": false,
+    "handlers": 0,
+    "method": "io.github.mahmoudimus.quic.internal.verifiedhkdf.HkdfBridge.bytes:(Ldafny/DafnySequence;)[B",
+    "status": "bytecode-open-root"
+   },
+   {
+    "athrow": 1,
+    "exception_table": false,
+    "handlers": 0,
+    "method": "io.github.mahmoudimus.quic.internal.verifiedhkdf.HkdfBridge.expand:(I[B[BI)[B",
+    "status": "bytecode-open-root"
+   },
+   {
+    "athrow": 1,
+    "exception_table": false,
+    "handlers": 0,
+    "method": "io.github.mahmoudimus.quic.internal.verifiedhkdf.HkdfBridge.extract:(I[B[B)[B",
+    "status": "bytecode-open-root"
+   },
+   {
+    "athrow": 0,
+    "exception_table": false,
+    "handlers": 0,
+    "method": "io.github.mahmoudimus.quic.internal.verifiedhkdf.HkdfBridge.failure:(Lio/github/mahmoudimus/quic/internal/verifiedhkdf/VerifiedHkdf/FailureKind;IZ)Ljava/lang/RuntimeException;",
+    "status": "bytecode-open-root"
+   },
+   {
+    "athrow": 1,
+    "exception_table": false,
+    "handlers": 0,
+    "method": "io.github.mahmoudimus.quic.internal.verifiedhkdf.HkdfBridge.hash:(I)Ljava/math/BigInteger;",
+    "status": "bytecode-open-root"
+   },
+   {
+    "athrow": 0,
+    "exception_table": false,
+    "handlers": 0,
+    "method": "io.github.mahmoudimus.quic.internal.verifiedhkdf.HkdfBridge.<init>:()V",
+    "status": "no-trace-obligation"
+   },
+   {
+    "athrow": 1,
+    "exception_table": false,
+    "handlers": 0,
+    "method": "io.github.mahmoudimus.quic.internal.verifiedhkdf.HkdfBridge.labelInfo:(Ljava/lang/String;[BI)[B",
+    "status": "bytecode-open-root"
+   },
+   {
+    "athrow": 0,
+    "exception_table": false,
+    "handlers": 0,
+    "method": "io.github.mahmoudimus.quic.internal.verifiedhkdf.HkdfBridge.labelUnits:(Ljava/lang/String;)Ldafny/DafnySequence;",
+    "status": "bytecode-certified"
+   },
+   {
+    "athrow": 1,
+    "exception_table": true,
+    "handlers": 2,
+    "method": "io.github.mahmoudimus.quic.tls.MlKem768.encapsulate:([BLjava/security/SecureRandom;)Lio/github/mahmoudimus/quic/tls/MlKem768$Encapsulation;",
+    "status": "no-trace-obligation"
+   },
+   {
+    "athrow": 1,
+    "exception_table": true,
+    "handlers": 2,
+    "method": "io.github.mahmoudimus.quic.tls.MlKem768.encapsulate:([B[B)Lio/github/mahmoudimus/quic/tls/MlKem768$Encapsulation;",
+    "status": "no-trace-obligation"
+   },
+   {
+    "athrow": 0,
+    "exception_table": false,
+    "handlers": 0,
+    "method": "io.github.mahmoudimus.quic.tls.MlKem768.<init>:()V",
+    "status": "no-trace-obligation"
+   },
+   {
+    "athrow": 2,
+    "exception_table": false,
+    "handlers": 0,
+    "method": "io.github.mahmoudimus.quic.tls.MlKem768.success:(Lio/github/mahmoudimus/quic/internal/verifiedcrypto/KemSpec/Result;)Ljava/lang/Object;",
+    "status": "no-trace-obligation"
+   },
+   {
+    "athrow": 0,
+    "exception_table": false,
+    "handlers": 0,
+    "method": "io.github.mahmoudimus.quic.tls.Shake.destroy:()V",
+    "status": "no-trace-obligation"
+   },
+   {
+    "athrow": 0,
+    "exception_table": false,
+    "handlers": 0,
+    "method": "io.github.mahmoudimus.quic.tls.Shake.<init>:(I)V",
+    "status": "no-trace-obligation"
+   },
+   {
+    "athrow": 2,
+    "exception_table": true,
+    "handlers": 1,
+    "method": "io.github.mahmoudimus.quic.tls.Shake.keccak:([J)V",
+    "status": "no-trace-obligation"
+   },
+   {
+    "athrow": 0,
+    "exception_table": false,
+    "handlers": 0,
+    "method": "io.github.mahmoudimus.quic.tls.Shake.read:([B)V",
+    "status": "no-trace-obligation"
+   },
+   {
+    "athrow": 0,
+    "exception_table": false,
+    "handlers": 0,
+    "method": "io.github.mahmoudimus.quic.tls.Shake.shake128:()Lio/github/mahmoudimus/quic/tls/Shake;",
+    "status": "no-trace-obligation"
+   },
+   {
+    "athrow": 0,
+    "exception_table": false,
+    "handlers": 0,
+    "method": "io.github.mahmoudimus.quic.tls.Shake.shake256:()Lio/github/mahmoudimus/quic/tls/Shake;",
+    "status": "no-trace-obligation"
+   },
+   {
+    "athrow": 0,
+    "exception_table": false,
+    "handlers": 0,
+    "method": "io.github.mahmoudimus.quic.tls.Shake.update:([B)Lio/github/mahmoudimus/quic/tls/Shake;",
+    "status": "no-trace-obligation"
+   },
+   {
+    "athrow": 3,
+    "exception_table": false,
+    "handlers": 0,
+    "method": "io.github.mahmoudimus.quic.tls.Shake.update:([BII)Lio/github/mahmoudimus/quic/tls/Shake;",
+    "status": "no-trace-obligation"
+   },
+   {
+    "athrow": 2,
+    "exception_table": true,
+    "handlers": 1,
+    "method": "io.github.mahmoudimus.verifiedcrypto.JdkHmac.bytes:(Ldafny/DafnySequence;)[B",
+    "status": "no-trace-obligation"
+   },
+   {
+    "athrow": 3,
+    "exception_table": true,
+    "handlers": 2,
+    "method": "io.github.mahmoudimus.verifiedcrypto.JdkHmac.compute:(Ljava/math/BigInteger;Ldafny/DafnySequence;Ldafny/DafnySequence;)Ldafny/DafnySequence;",
+    "status": "assumed-by-callers"
+   },
+   {
+    "athrow": 0,
+    "exception_table": false,
+    "handlers": 0,
+    "method": "io.github.mahmoudimus.verifiedcrypto.JdkHmac.<init>:()V",
+    "status": "no-trace-obligation"
+   },
+   {
+    "athrow": 1,
+    "exception_table": true,
+    "handlers": 1,
+    "method": "io.github.mahmoudimus.verifiedcrypto.kem_hash.digest:(Ljava/lang/String;Ldafny/DafnySequence;)Ldafny/DafnySequence;",
+    "status": "no-trace-obligation"
+   },
+   {
+    "athrow": 0,
+    "exception_table": false,
+    "handlers": 0,
+    "method": "io.github.mahmoudimus.verifiedcrypto.kem_hash.<init>:()V",
+    "status": "no-trace-obligation"
+   },
+   {
+    "athrow": 0,
+    "exception_table": false,
+    "handlers": 0,
+    "method": "io.github.mahmoudimus.verifiedcrypto.kem_hash.sha3_256:(Ldafny/DafnySequence;)Ldafny/DafnySequence;",
+    "status": "no-trace-obligation"
+   },
+   {
+    "athrow": 0,
+    "exception_table": false,
+    "handlers": 0,
+    "method": "io.github.mahmoudimus.verifiedcrypto.kem_hash.sha3_512:(Ldafny/DafnySequence;)Ldafny/DafnySequence;",
+    "status": "no-trace-obligation"
+   },
+   {
+    "athrow": 1,
+    "exception_table": true,
+    "handlers": 1,
+    "method": "io.github.mahmoudimus.verifiedcrypto.native_kem_hash.digest:(Ljava/lang/String;[B)[B",
+    "status": "no-trace-obligation"
+   },
+   {
+    "athrow": 0,
+    "exception_table": false,
+    "handlers": 0,
+    "method": "io.github.mahmoudimus.verifiedcrypto.native_kem_hash.<init>:()V",
+    "status": "no-trace-obligation"
+   },
+   {
+    "athrow": 0,
+    "exception_table": false,
+    "handlers": 0,
+    "method": "io.github.mahmoudimus.verifiedcrypto.native_kem_hash.sha3_256:([B)[B",
+    "status": "no-trace-obligation"
+   },
+   {
+    "athrow": 0,
+    "exception_table": false,
+    "handlers": 0,
+    "method": "io.github.mahmoudimus.verifiedcrypto.native_kem_hash.sha3_512:([B)[B",
+    "status": "no-trace-obligation"
+   }
+  ],
+  "methods_with_exception_paths": 17,
+  "methods_without_trace_obligation": 44,
+  "plan": {
+   "exception paths": "The bytecode extractor rejects every method with an exception table, so each method with handlers below has no trace certificate. Source traces cover the Dafny failure variants (BytesResult.Failure, Decode result variants) but not Java exception paths.",
+   "facades (Hkdf, MlKem768, Shake, PacketKey)": "Public API facades with argument-validation throws on public lengths and, for MlKem768/PacketKey, exception handlers around provider calls. No trace obligation exists for them. Add them as bytecode roots whose throws and handlers are admitted only on public conditions, or record them in the ledger as reviewed-java-facades with that restriction stated.",
+   "kem_hash/native_kem_hash": "JDK SHA3 provider shims for NativeJdkHash. They carry the jdk-primitives assumption, but their own bodies (a MessageDigest lookup with a public-condition catch) have no trace obligation anywhere. Add bytecode leaf certificates that admit the handler for a public condition only, or document them as part of the jdk-primitives provider boundary in the ledger."
+  },
+  "sources": {
+   "io.github.mahmoudimus.quic.Hkdf": {
+    "path": "quic/src/main/java/io/github/mahmoudimus/quic/Hkdf.java",
+    "sha256": "a2e267ce32820b3f37b475418636bdf37f0bde69c7efc20643cba57a5d67590f"
+   },
+   "io.github.mahmoudimus.quic.crypto.PacketKey": {
+    "path": "quic/src/main/java/io/github/mahmoudimus/quic/crypto/PacketKey.java",
+    "sha256": "120f456959c3bdd2edd5916d8e9a76e9ed63dbb0ca84f886f31e8ea0814e2c2e"
+   },
+   "io.github.mahmoudimus.quic.internal.verifiedhkdf.HkdfBridge": {
+    "path": "quic/src/main/java/io/github/mahmoudimus/quic/internal/verifiedhkdf/HkdfBridge.java",
+    "sha256": "1c2af7421f63cbff3c742adb4b7f0583d9a1fcd7d995ccf982f900ee26e71105"
+   },
+   "io.github.mahmoudimus.quic.tls.MlKem768": {
+    "path": "quic/src/main/java/io/github/mahmoudimus/quic/tls/MlKem768.java",
+    "sha256": "135928e6645c82c249cca276909ae12ffbea07271c338fc1b701c331132391f3"
+   },
+   "io.github.mahmoudimus.quic.tls.Shake": {
+    "path": "quic/src/main/java/io/github/mahmoudimus/quic/tls/Shake.java",
+    "sha256": "51fc5ae044b73232a702745c94ec1eb725f2bd3558e9d39110e2e7f0c9e6dea1"
+   },
+   "io.github.mahmoudimus.verifiedcrypto.JdkHmac": {
+    "path": "quic/src/main/java/io/github/mahmoudimus/verifiedcrypto/JdkHmac.java",
+    "sha256": "965fedec2266f18f1f3c4c1eef8726159d4eded8123c89fc86cbb8ec3f5e9059"
+   },
+   "io.github.mahmoudimus.verifiedcrypto.kem_hash": {
+    "path": "quic/src/main/java/io/github/mahmoudimus/verifiedcrypto/kem_hash.java",
+    "sha256": "252a5094b4e224408f2a4cbdc97c803d83521d0ff66d6e80f4becaa92afe04a2"
+   },
+   "io.github.mahmoudimus.verifiedcrypto.native_kem_hash": {
+    "path": "quic/src/main/java/io/github/mahmoudimus/verifiedcrypto/native_kem_hash.java",
+    "sha256": "5e16490e4620a17c593ee3a81358184c65c7293d309ca80d5d374210af99e4be"
+   }
+  }
+ },
+ "bytecode_inventory": {
+  "assumed_owned_callees": 19,
+  "distinct_labels": 44,
+  "note": "formal/timing sets, unchanged; the 19 are recomputed from the five caller certificates",
+  "open_roots": 13,
+  "unchecked_owned_callees": 31
+ },
+ "inputs": {
+  "formal/source/callee-map/callee-map.json": "a34612eb9fd2ec2145acb213c7165558019bd898077ae525b8ad0ff1284242b2",
+  "formal/source/callee-map/residual-plan.json": "d8a25444471bff9e33ef3e1bb8d1180fd34d4bcc30152ec60d489926395cdd7c",
+  "formal/timing/PRODUCTION-EVIDENCE.json": "07be9330dc2dc183a726f52f255c5895e3f485dab3746c304fe4fe7f367a44c5",
+  "formal/timing/policy.json": "e3274326a04e4e0f65a9ac1ea3f10bf237babdb413b56ff6025fe875333cf798"
+ },
+ "labels": [
+  {
+   "callee_map_ids": {},
+   "category": "handwritten-adapter",
+   "dafny": {},
+   "label": "NativeHkdf.Expanded bytes via bridges (not all adapter paths)",
+   "plan": "Aggregate for the HkdfBridge paths above; closes with them.",
+   "sets": [
+    "unchecked_owned_callees"
+   ],
+   "source_trace": "none"
+  },
+  {
+   "callee_map_ids": {},
+   "category": "generated-method",
+   "dafny": {
+    "NativeKeccak._default.Permute": "traced"
+   },
+   "label": "NativeKeccak.Permute",
+   "plan": "Source trace exists (Keccak entry root). The bytecode supplement excludes it (array-returning table constructors); retire the bytecode label in favour of the source trace, or extend the extractor to array-returning callees.",
+   "sets": [
+    "unchecked_owned_callees"
+   ],
+   "source_trace": "source-traced"
+  },
+  {
+   "callee_map_ids": {
+    "NativeKeccak._default.PermuteScratch": 1017
+   },
+   "category": "generated-method",
+   "dafny": {
+    "NativeKeccak._default.PermuteScratch": "traced"
+   },
+   "label": "NativeKeccak.PermuteScratch",
+   "plan": "Source trace exists (id 1017) and the bytecode Keccak supplement certifies its seven helpers; record the bytecode certificate for PermuteScratch itself or retire the label.",
+   "sets": [
+    "unchecked_owned_callees"
+   ],
+   "source_trace": "source-traced"
+  },
+  {
+   "callee_map_ids": {},
+   "category": "generated-method",
+   "dafny": {
+    "NativeMlKem._default.Decaps": "none"
+   },
+   "label": "NativeMlKem.Decaps (caller skeleton only)",
+   "plan": "As NativeMlKem.Decaps above.",
+   "sets": [
+    "unchecked_owned_callees"
+   ],
+   "source_trace": "none"
+  },
+  {
+   "callee_map_ids": {},
+   "category": "generated-method",
+   "dafny": {
+    "NativeMlKem._default.Decrypt": "none"
+   },
+   "label": "NativeMlKem.Decrypt",
+   "plan": "No source trace until the MlKem component lands (formal/mlkem-source-traces).",
+   "sets": [
+    "unchecked_owned_callees"
+   ],
+   "source_trace": "none"
+  },
+  {
+   "callee_map_ids": {},
+   "category": "generated-method",
+   "dafny": {
+    "NativeMlKem._default.Encaps": "none"
+   },
+   "label": "NativeMlKem.Encaps",
+   "plan": "As NativeMlKem.Decrypt.",
+   "sets": [
+    "unchecked_owned_callees"
+   ],
+   "source_trace": "none"
+  },
+  {
+   "callee_map_ids": {},
+   "category": "generated-method",
+   "dafny": {
+    "NativeMlKem._default.Encrypt": "none"
+   },
+   "label": "NativeMlKem.Encrypt",
+   "plan": "As NativeMlKem.Decrypt.",
+   "sets": [
+    "unchecked_owned_callees"
+   ],
+   "source_trace": "none"
+  },
+  {
+   "callee_map_ids": {},
+   "category": "generated-method",
+   "dafny": {
+    "NativeMlKem._default.ExpandMatrix": "none"
+   },
+   "label": "NativeMlKem.ExpandMatrix",
+   "plan": "As NativeMlKem.Decrypt.",
+   "sets": [
+    "unchecked_owned_callees"
+   ],
+   "source_trace": "none"
+  },
+  {
+   "callee_map_ids": {},
+   "category": "aggregate",
+   "dafny": {
+    "NativeCodec.*": "traced",
+    "NativeField.*": "traced",
+    "NativePolynomial.*": "traced",
+    "NativeSampling.*": "none"
+   },
+   "label": "NativeMlKem.Field/NTT/codec/sampling helpers",
+   "plan": "Field, polynomial/NTT and codec are source-traced; sampling is not. Closes when the Sampling component lands and its line is added to registry.json.",
+   "sets": [
+    "unchecked_owned_callees"
+   ],
+   "source_trace": "partial"
+  },
+  {
+   "callee_map_ids": {},
+   "category": "generated-method",
+   "dafny": {
+    "NativeMlKem._default.KeyGen": "none"
+   },
+   "label": "NativeMlKem.KeyGen",
+   "plan": "As NativeMlKem.Decrypt; the sampling output/failure declassification item of #117 must be resolved first.",
+   "sets": [
+    "unchecked_owned_callees"
+   ],
+   "source_trace": "none"
+  },
+  {
+   "callee_map_ids": {},
+   "category": "aggregate",
+   "dafny": {
+    "NativeShake.Sponge.*": "traced"
+   },
+   "label": "NativeShake.Sponge.*",
+   "plan": "Every Sponge method has a source trace. The bytecode label stays open only for dispatch; see Sponge.Update.",
+   "sets": [
+    "unchecked_owned_callees"
+   ],
+   "source_trace": "source-traced"
+  },
+  {
+   "callee_map_ids": {},
+   "category": "generated-method",
+   "dafny": {
+    "NativeShake._default.Xof": "traced"
+   },
+   "label": "NativeShake.Xof",
+   "plan": "Source trace exists (NativeShake entry root, no id).",
+   "sets": [
+    "unchecked_owned_callees"
+   ],
+   "source_trace": "source-traced"
+  },
+  {
+   "callee_map_ids": {},
+   "category": "generated-method",
+   "dafny": {
+    "NativeMlKem._default.Decaps": "none"
+   },
+   "label": "io.github.mahmoudimus.quic.internal.verifiedcrypto.NativeMlKem.__default.Decaps",
+   "plan": "No source trace: NativeMlKem traces are in progress (branch formal/mlkem-source-traces). When they land, add the MlKem component line to registry.json, refreeze, and keep the hidden match bit as the only declared release.",
+   "sets": [
+    "open_roots"
+   ],
+   "source_trace": "none"
+  },
+  {
+   "callee_map_ids": {
+    "NativeShake.Sponge.AbsorbOne": 1103
+   },
+   "category": "generated-method",
+   "dafny": {
+    "NativeShake.Sponge.AbsorbOne": "traced"
+   },
+   "label": "io.github.mahmoudimus.quic.internal.verifiedcrypto.NativeShake.Sponge.AbsorbOne",
+   "plan": "As Sponge.Update (source id 1103).",
+   "sets": [
+    "open_roots"
+   ],
+   "source_trace": "source-traced"
+  },
+  {
+   "callee_map_ids": {
+    "NativeShake.Sponge.Next": 1106
+   },
+   "category": "generated-method",
+   "dafny": {
+    "NativeShake.Sponge.Next": "traced"
+   },
+   "label": "io.github.mahmoudimus.quic.internal.verifiedcrypto.NativeShake.Sponge.Next",
+   "plan": "As Sponge.Update (source id 1106).",
+   "sets": [
+    "open_roots"
+   ],
+   "source_trace": "source-traced"
+  },
+  {
+   "callee_map_ids": {
+    "NativeShake.Sponge.Start": 1105
+   },
+   "category": "generated-method",
+   "dafny": {
+    "NativeShake.Sponge.Start": "traced"
+   },
+   "label": "io.github.mahmoudimus.quic.internal.verifiedcrypto.NativeShake.Sponge.Start",
+   "plan": "As Sponge.Update (source id 1105).",
+   "sets": [
+    "open_roots"
+   ],
+   "source_trace": "source-traced"
+  },
+  {
+   "callee_map_ids": {
+    "NativeShake.Sponge.Update": 1104
+   },
+   "category": "generated-method",
+   "dafny": {
+    "NativeShake.Sponge.Update": "traced"
+   },
+   "label": "io.github.mahmoudimus.quic.internal.verifiedcrypto.NativeShake.Sponge.Update",
+   "plan": "Source trace exists (NativeShake, id 1104). The bytecode root stays open on non-final Sponge dispatch. Either prove closed-world dispatch for the exact receiver in the bytecode supplement, or retire this bytecode root in favour of the source trace plus the delivered-Java identity check, recording that swap in the ledger.",
+   "sets": [
+    "open_roots"
+   ],
+   "source_trace": "source-traced"
+  },
+  {
+   "callee_map_ids": {
+    "NativeShake.Sponge.XorByte": 1101
+   },
+   "category": "generated-method",
+   "dafny": {
+    "NativeShake.Sponge.XorByte": "traced"
+   },
+   "label": "io.github.mahmoudimus.quic.internal.verifiedcrypto.NativeShake.Sponge.XorByte",
+   "plan": "As Sponge.Update (source id 1101).",
+   "sets": [
+    "open_roots"
+   ],
+   "source_trace": "source-traced"
+  },
+  {
+   "callee_map_ids": {},
+   "category": "handwritten-adapter",
+   "dafny": {},
+   "label": "io.github.mahmoudimus.quic.internal.verifiedhkdf.HkdfBridge.bytes",
+   "plan": "Handwritten DafnySequence-to-array copy. Bytecode certificate with a public-length copy contract (the timing extractor's clone model does not prove copy ownership).",
+   "sets": [
+    "open_roots"
+   ],
+   "source_trace": "none"
+  },
+  {
+   "callee_map_ids": {},
+   "category": "handwritten-adapter",
+   "dafny": {},
+   "label": "io.github.mahmoudimus.quic.internal.verifiedhkdf.HkdfBridge.expand",
+   "plan": "As HkdfBridge.extract.",
+   "sets": [
+    "open_roots"
+   ],
+   "source_trace": "none"
+  },
+  {
+   "callee_map_ids": {},
+   "category": "handwritten-adapter",
+   "dafny": {},
+   "label": "io.github.mahmoudimus.quic.internal.verifiedhkdf.HkdfBridge.extract",
+   "plan": "Handwritten Java; no Dafny source can trace it. Needs either a bytecode certificate with a closed-world BytesResult/FailureKind dispatch contract, or replacing the bridge body by a generated Dafny entry point so only array marshalling stays handwritten.",
+   "sets": [
+    "open_roots"
+   ],
+   "source_trace": "none"
+  },
+  {
+   "callee_map_ids": {},
+   "category": "handwritten-adapter",
+   "dafny": {},
+   "label": "io.github.mahmoudimus.quic.internal.verifiedhkdf.HkdfBridge.failure",
+   "plan": "Handwritten exception construction for a public failure kind. Bytecode certificate with `new RuntimeException` admitted for public arguments only, or move the kind-to-message mapping into generated code.",
+   "sets": [
+    "open_roots"
+   ],
+   "source_trace": "none"
+  },
+  {
+   "callee_map_ids": {},
+   "category": "handwritten-adapter",
+   "dafny": {},
+   "label": "io.github.mahmoudimus.quic.internal.verifiedhkdf.HkdfBridge.hash",
+   "plan": "Handwritten public hash-length mapping with an athrow on an unsupported length (public). Bytecode certificate admitting the public-argument throw.",
+   "sets": [
+    "open_roots"
+   ],
+   "source_trace": "none"
+  },
+  {
+   "callee_map_ids": {},
+   "category": "handwritten-adapter",
+   "dafny": {},
+   "label": "io.github.mahmoudimus.quic.internal.verifiedhkdf.HkdfBridge.labelInfo",
+   "plan": "As HkdfBridge.extract.",
+   "sets": [
+    "open_roots"
+   ],
+   "source_trace": "none"
+  },
+  {
+   "callee_map_ids": {},
+   "category": "generated-method",
+   "dafny": {
+    "VerifiedHkdf._default.ExpandLabel": "traced"
+   },
+   "label": "io.github.mahmoudimus.quic.internal.verifiedhkdf.VerifiedHkdf.__default.ExpandLabel",
+   "plan": "Source trace exists (HKDF eight-root traces; an entry root, so no id). The bytecode root stays open on BytesResult/FailureKind object dispatch; resolve as for Sponge.Update.",
+   "sets": [
+    "open_roots"
+   ],
+   "source_trace": "source-traced"
+  },
+  {
+   "callee_map_ids": {
+    "NativeCodec._default.Extract": 1308
+   },
+   "category": "generated-method",
+   "dafny": {
+    "NativeCodec._default.Extract": "traced"
+   },
+   "label": "io/github/mahmoudimus/quic/internal/verifiedcrypto/NativeCodec/__default.Extract:(JII)I",
+   "plan": "Source trace exists (NativeCodec untraced root with a derived trace function, id 1308) and the composed bytecode Feed certificate discharges it; the five original caller certificates still assume it. Re-run the original callers against the composed bodies to drop it from the 19.",
+   "sets": [
+    "assumed_owned_callees",
+    "unchecked_owned_callees"
+   ],
+   "source_trace": "source-traced"
+  },
+  {
+   "callee_map_ids": {
+    "NativeCodec._default.PublicMod": 1311
+   },
+   "category": "generated-method",
+   "dafny": {
+    "NativeCodec._default.PublicMod": "traced"
+   },
+   "label": "io/github/mahmoudimus/quic/internal/verifiedcrypto/NativeCodec/__default.PublicMod:(II)I",
+   "plan": "As NativeCodec.Extract (source id 1311).",
+   "sets": [
+    "assumed_owned_callees",
+    "unchecked_owned_callees"
+   ],
+   "source_trace": "source-traced"
+  },
+  {
+   "callee_map_ids": {
+    "NativeCodec._default.Wipe": 1301
+   },
+   "category": "generated-method",
+   "dafny": {
+    "NativeCodec._default.Wipe": "traced"
+   },
+   "label": "io/github/mahmoudimus/quic/internal/verifiedcrypto/NativeCodec/__default.Wipe:([I)V",
+   "plan": "As NativeCodec.Extract (source id 1301).",
+   "sets": [
+    "assumed_owned_callees",
+    "unchecked_owned_callees"
+   ],
+   "source_trace": "source-traced"
+  },
+  {
+   "callee_map_ids": {},
+   "category": "generated-datatype",
+   "dafny": {
+    "NativeSampling.FeedResult": "none"
+   },
+   "label": "io/github/mahmoudimus/quic/internal/verifiedcrypto/NativeSampling/FeedResult.Default:()Lio/github/mahmoudimus/quic/internal/verifiedcrypto/NativeSampling/FeedResult;",
+   "plan": "Generated datatype plumbing of NativeSampling.FeedResult. Sampling traces are in progress (formal/sampling-source-traces); record the result variant as an explicit Alloc/creation event there, then the bytecode assumption can cite it.",
+   "sets": [
+    "assumed_owned_callees",
+    "unchecked_owned_callees"
+   ],
+   "source_trace": "none"
+  },
+  {
+   "callee_map_ids": {},
+   "category": "generated-datatype",
+   "dafny": {
+    "NativeSampling.FeedResult": "none"
+   },
+   "label": "io/github/mahmoudimus/quic/internal/verifiedcrypto/NativeSampling/FeedResult.create_Full:([II)Lio/github/mahmoudimus/quic/internal/verifiedcrypto/NativeSampling/FeedResult;",
+   "plan": "As FeedResult.Default.",
+   "sets": [
+    "assumed_owned_callees",
+    "unchecked_owned_callees"
+   ],
+   "source_trace": "none"
+  },
+  {
+   "callee_map_ids": {},
+   "category": "generated-datatype",
+   "dafny": {
+    "NativeSampling.FeedResult": "none"
+   },
+   "label": "io/github/mahmoudimus/quic/internal/verifiedcrypto/NativeSampling/FeedResult.create_InvalidBlockLength:()Lio/github/mahmoudimus/quic/internal/verifiedcrypto/NativeSampling/FeedResult;",
+   "plan": "As FeedResult.Default.",
+   "sets": [
+    "assumed_owned_callees",
+    "unchecked_owned_callees"
+   ],
+   "source_trace": "none"
+  },
+  {
+   "callee_map_ids": {},
+   "category": "generated-datatype",
+   "dafny": {
+    "NativeSampling.FeedResult": "none"
+   },
+   "label": "io/github/mahmoudimus/quic/internal/verifiedcrypto/NativeSampling/FeedResult.create_InvalidPrefix:()Lio/github/mahmoudimus/quic/internal/verifiedcrypto/NativeSampling/FeedResult;",
+   "plan": "As FeedResult.Default.",
+   "sets": [
+    "assumed_owned_callees",
+    "unchecked_owned_callees"
+   ],
+   "source_trace": "none"
+  },
+  {
+   "callee_map_ids": {},
+   "category": "generated-datatype",
+   "dafny": {
+    "NativeSampling.FeedResult": "none"
+   },
+   "label": "io/github/mahmoudimus/quic/internal/verifiedcrypto/NativeSampling/FeedResult.create_NeedMore:([II)Lio/github/mahmoudimus/quic/internal/verifiedcrypto/NativeSampling/FeedResult;",
+   "plan": "As FeedResult.Default.",
+   "sets": [
+    "assumed_owned_callees",
+    "unchecked_owned_callees"
+   ],
+   "source_trace": "none"
+  },
+  {
+   "callee_map_ids": {},
+   "category": "generated-method",
+   "dafny": {
+    "NativeSampling._default.IsPrefix": "none"
+   },
+   "label": "io/github/mahmoudimus/quic/internal/verifiedcrypto/NativeSampling/__default.IsPrefix:([I)Z",
+   "plan": "No source trace until the Sampling component lands; then add its registry line and refreeze.",
+   "sets": [
+    "assumed_owned_callees",
+    "unchecked_owned_callees"
+   ],
+   "source_trace": "none"
+  },
+  {
+   "callee_map_ids": {},
+   "category": "generated-runtime-plumbing",
+   "dafny": {},
+   "label": "io/github/mahmoudimus/quic/internal/verifiedcrypto/NativeTypes/I._typeDescriptor:()Ldafny/TypeDescriptor;",
+   "plan": "Compiler-generated type descriptor with no Dafny body. Reclassify under the dafny-runtime / generated-runtime-discipline assumptions with a bytecode leaf certificate (it returns a static constant); it cannot get a source trace.",
+   "sets": [
+    "assumed_owned_callees",
+    "unchecked_owned_callees"
+   ],
+   "source_trace": "none"
+  },
+  {
+   "callee_map_ids": {},
+   "category": "generated-datatype",
+   "dafny": {},
+   "label": "io/github/mahmoudimus/quic/internal/verifiedhkdf/VerifiedHkdf/BytesResult.Default:()Lio/github/mahmoudimus/quic/internal/verifiedhkdf/VerifiedHkdf/BytesResult;",
+   "plan": "Generated HKDF result-datatype plumbing. HKDF source traces record result creation as EvCreate events, not Call events, so the callee map does not cover them; a bytecode leaf certificate for the static constructors is the remaining step.",
+   "sets": [
+    "assumed_owned_callees",
+    "unchecked_owned_callees"
+   ],
+   "source_trace": "none"
+  },
+  {
+   "callee_map_ids": {},
+   "category": "generated-datatype",
+   "dafny": {},
+   "label": "io/github/mahmoudimus/quic/internal/verifiedhkdf/VerifiedHkdf/BytesResult.create_Failure:(Lio/github/mahmoudimus/quic/internal/verifiedhkdf/VerifiedHkdf/FailureKind;)Lio/github/mahmoudimus/quic/internal/verifiedhkdf/VerifiedHkdf/BytesResult;",
+   "plan": "As BytesResult.Default.",
+   "sets": [
+    "assumed_owned_callees",
+    "unchecked_owned_callees"
+   ],
+   "source_trace": "none"
+  },
+  {
+   "callee_map_ids": {},
+   "category": "generated-datatype",
+   "dafny": {},
+   "label": "io/github/mahmoudimus/quic/internal/verifiedhkdf/VerifiedHkdf/BytesResult.create_Success:(Ldafny/DafnySequence;)Lio/github/mahmoudimus/quic/internal/verifiedhkdf/VerifiedHkdf/BytesResult;",
+   "plan": "As BytesResult.Default.",
+   "sets": [
+    "assumed_owned_callees",
+    "unchecked_owned_callees"
+   ],
+   "source_trace": "none"
+  },
+  {
+   "callee_map_ids": {},
+   "category": "generated-datatype",
+   "dafny": {},
+   "label": "io/github/mahmoudimus/quic/internal/verifiedhkdf/VerifiedHkdf/FailureKind.create_InvalidHash:()Lio/github/mahmoudimus/quic/internal/verifiedhkdf/VerifiedHkdf/FailureKind;",
+   "plan": "As BytesResult.Default.",
+   "sets": [
+    "assumed_owned_callees",
+    "unchecked_owned_callees"
+   ],
+   "source_trace": "none"
+  },
+  {
+   "callee_map_ids": {},
+   "category": "generated-datatype",
+   "dafny": {},
+   "label": "io/github/mahmoudimus/quic/internal/verifiedhkdf/VerifiedHkdf/FailureKind.create_InvalidKey:()Lio/github/mahmoudimus/quic/internal/verifiedhkdf/VerifiedHkdf/FailureKind;",
+   "plan": "As BytesResult.Default.",
+   "sets": [
+    "assumed_owned_callees",
+    "unchecked_owned_callees"
+   ],
+   "source_trace": "none"
+  },
+  {
+   "callee_map_ids": {},
+   "category": "generated-datatype",
+   "dafny": {},
+   "label": "io/github/mahmoudimus/quic/internal/verifiedhkdf/VerifiedHkdf/FailureKind.create_InvalidLabel:()Lio/github/mahmoudimus/quic/internal/verifiedhkdf/VerifiedHkdf/FailureKind;",
+   "plan": "As BytesResult.Default.",
+   "sets": [
+    "assumed_owned_callees",
+    "unchecked_owned_callees"
+   ],
+   "source_trace": "none"
+  },
+  {
+   "callee_map_ids": {},
+   "category": "generated-datatype",
+   "dafny": {},
+   "label": "io/github/mahmoudimus/quic/internal/verifiedhkdf/VerifiedHkdf/FailureKind.create_InvalidLength:()Lio/github/mahmoudimus/quic/internal/verifiedhkdf/VerifiedHkdf/FailureKind;",
+   "plan": "As BytesResult.Default.",
+   "sets": [
+    "assumed_owned_callees",
+    "unchecked_owned_callees"
+   ],
+   "source_trace": "none"
+  },
+  {
+   "callee_map_ids": {
+    "VerifiedHkdf._default.ValidHash": 1802
+   },
+   "category": "generated-method",
+   "dafny": {
+    "VerifiedHkdf._default.ValidHash": "leaf"
+   },
+   "label": "io/github/mahmoudimus/quic/internal/verifiedhkdf/VerifiedHkdf/__default.ValidHash:(Ljava/math/BigInteger;)Z",
+   "plan": "Source-observed leaf: HKDF traces record EvCall to it (id 1802) and branch on its public result. Its body is a public predicate with no events; a bytecode leaf certificate would drop it from the 19.",
+   "sets": [
+    "assumed_owned_callees",
+    "unchecked_owned_callees"
+   ],
+   "source_trace": "source-traced"
+  },
+  {
+   "callee_map_ids": {},
+   "category": "handwritten-adapter",
+   "dafny": {},
+   "label": "io/github/mahmoudimus/verifiedcrypto/JdkHmac.compute:(Ljava/math/BigInteger;Ldafny/DafnySequence;Ldafny/DafnySequence;)Ldafny/DafnySequence;",
+   "plan": "Handwritten bridge to JDK HMAC with two exception handlers. The JDK HMAC itself stays a provider assumption; the bridge needs a bytecode certificate whose handlers are admitted only for public conditions (algorithm or key-spec failure), or its catch blocks must be removed so that no handler table remains.",
+   "sets": [
+    "assumed_owned_callees",
+    "unchecked_owned_callees"
+   ],
+   "source_trace": "none"
+  }
+ ],
+ "qualification": false,
+ "schema": "microproxy.residual-inventory/1",
+ "source_trace_cross_reference": {
+  "assumed_owned_callees": {
+   "none": 15,
+   "partial": 0,
+   "source-traced": 4,
+   "total": 19
+  },
+  "open_roots": {
+   "none": 7,
+   "partial": 0,
+   "source-traced": 6,
+   "total": 13
+  },
+  "unchecked_owned_callees": {
+   "none": 22,
+   "partial": 1,
+   "source-traced": 8,
+   "total": 31
+  }
+ }
+}

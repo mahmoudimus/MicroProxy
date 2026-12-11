@@ -1,0 +1,22 @@
+{
+ "schema": "microproxy.callee-map-registry/1",
+ "partition": {"Keccak": 1000, "Shake": 1100, "Sampling": 1200, "Codec": 1300, "MlKem": 1400, "Field": 1500, "Polynomial": 1600, "JdkHash": 1700, "HKDF": 1800},
+ "units": [
+  {"entry": "formal/crypto/NativeMlKem.dfy", "markers": ["SourceTrace._default.Call"], "events": ["SourceTrace._default."]},
+  {"entry": "formal/dafny/hkdf/Hkdf.dfy", "markers": ["VerifiedHkdf._default.EvCall"], "events": ["VerifiedHkdf._default.Ev"]}
+ ],
+ "components": [
+  {"component": "Keccak", "module": "NativeKeccak", "unit": "formal/crypto/NativeMlKem.dfy"},
+  {"component": "Shake", "module": "NativeShake", "unit": "formal/crypto/NativeMlKem.dfy"},
+  {"component": "Codec", "module": "NativeCodec", "unit": "formal/crypto/NativeMlKem.dfy"},
+  {"component": "MlKem", "module": "NativeMlKem", "unit": "formal/crypto/NativeMlKem.dfy", "roots": ["Select"]},
+  {"component": "Field", "module": "NativeField", "unit": "formal/crypto/NativeMlKem.dfy"},
+  {"component": "Polynomial", "module": "NativePolynomial", "unit": "formal/crypto/NativeMlKem.dfy", "legacy_local_scopes": ["Field"]},
+  {"component": "HKDF", "module": "VerifiedHkdf", "unit": "formal/dafny/hkdf/Hkdf.dfy"}
+ ],
+ "not_yet_traced": {
+  "Sampling": "NativeSampling: add {\"component\": \"Sampling\", \"module\": \"NativeSampling\", \"unit\": \"formal/crypto/NativeMlKem.dfy\"} when its source traces land",
+  "JdkHash": "NativeJdkHash: add {\"component\": \"JdkHash\", \"module\": \"NativeJdkHash\", \"unit\": \"formal/crypto/NativeMlKem.dfy\"} when its source traces land",
+  "MlKem": "only NativeMlKem.Select is traced; drop the roots filter when the remaining NativeMlKem methods carry traces"
+ }
+}
