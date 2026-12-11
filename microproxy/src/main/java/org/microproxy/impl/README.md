@@ -997,6 +997,53 @@ tunnel with an HTTP/1.1 upgrade, after which the connection carries HTTP/2 with 
   section 15.2) and count toward `maxHeadBytes`; another final status is a `RefusedException`
   carrying it, and a `101` must upgrade to exactly `microproxy-tunnel/1`.
 
+## Reverse tunnels: `TunnelListener` and `TunnelRegistry`
+
+A relay with a tunnel port (`RelayOptions.tunnelPort() >= 0`) gets a `TunnelListener` as its
+`TunnelService`. It binds the port on the listener's address, and runs each connection on a
+virtual thread of its own: TLS as the server (`RelayOptions.tls()`, else the listener's
+`SslContextSource`; plaintext only with `allowPlaintextForTests`, otherwise the constructor
+throws), then `TunnelHandshake.readRequest`, then the `TunnelAuthenticator`. It refuses with 401
+when the authenticator returns null or throws, and with 403 when the principal's backend is not
+the one the request names. Then it answers `101` and hands the socket to `TunnelRegistry.adopt`.
+
+- **Head timeout.** Everything before the `101`, the TLS handshake included, runs under the request
+  head timeout. The read timeout is set to it, and a timer closes the socket at the deadline, so an
+  agent that sends a byte now and then is cut off too.
+- **Failed upgrades per address.** `Attempts` counts them per `InetAddress` in one-minute windows.
+  A window starts at the address's first failure. Refusals count, and so do malformed heads,
+  timeouts and failed TLS handshakes. A `429`, a `503` (the relay is stopping) and an upgrade
+  that succeeded do not count. Once an address reaches `maxUpgradeAttemptsPerAddress` failures,
+  the listener answers it `429` until the window ends, and does not ask the authenticator.
+- **The carrier.** The upgraded socket becomes a `ServerConnection` to `tunnel:<backend>`, counted
+  in `server.stats.cluster(null, "tunnel:<backend>")`. Its flow context is the agent's: its
+  address, and the `agentId` as the user name.
+
+`TunnelRegistry` wraps its own `Http2Origins.forTunnels(server, keepalive, pingAckTimeout)`:
+
+- **Keys.** A tunnel's key is (`Http2Origins.TUNNEL_ISOLATION`, `tunnel:<backend>`). For that
+  isolation, `Key` keeps the authority exactly as given. Normalized as a `host:port`,
+  `tunnel:0443` would become `tunnel:443`, which is another backend's key.
+- **Adopting.** `adoptTunnel` starts `Http2UpstreamConnection` (preface and SETTINGS) on the
+  carrier. No exchange claimed the making of that connection.
+- **Streams.** `reserve` tries the tunnels with the fewest `streamCount()` first. It takes the
+  counts once before sorting, and keeps list order among equal counts. Other `Http2Origins`
+  instances keep their first-with-room order.
+- **`stream(backend, flow, log, head)`.** Calls `Http2Origins.stream` with `waitMillis` 0, and
+  calls `connectFailed` at once when it gets null. Otherwise the caller would hold a claim to make
+  a connection that never comes, and other requests for the backend would wait on it.
+  `hasAgents(backend)` tells "no agent" (503 `UH`) apart from "every agent full".
+- **`snapshot()`.** Lists the open tunnels for the admin: backend, agent id, remote address, when
+  it connected, streams, and whether it is going away.
+
+`Http2UpstreamConnection.tunnel` is set for connections of `Http2Origins.forTunnels` alone:
+
+- A tunnel is never coalesced and never closed for being idle.
+- On the timer it sends a PING once `keepaliveInterval` has passed since the last one was answered.
+- When a PING goes unanswered for `pingAckTimeout`, it closes the connection. `close` then calls
+  `origins.remove`, as a GOAWAY does, so the dead agent takes no new streams.
+- The tick runs at least every quarter of the shorter of the two durations.
+
 ## Notes for later
 
 - CONNECT-UDP to an upstream MASQUE proxy (HTTP/3 chained proxies).
