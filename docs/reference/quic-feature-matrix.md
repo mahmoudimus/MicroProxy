@@ -58,13 +58,15 @@ client to a compatible version it offered (`vn.server.selection`) and sends and 
 `version_information` (`vn.server.version-information`). Session tickets and Retry and NEW_TOKEN
 tokens count only in the QUIC version they were issued in, on both sides and with negotiation on or
 off (`vn.v2.tickets-and-tokens`).
+A client that offers versions, through `ClientConfig.Builder.compatibleVersions` or a transport
+parameter profile, follows the server to one of them once (`vn.client.compatible-follow`) and checks
+the server's `version_information` (`vn.client.downgrade-validation`). With
+`ClientConfig.Builder.versionNegotiationRestart` on (off by default), a Version Negotiation packet
+leads to one new attempt in a version both sides support (`vn.client.restart`).
 
 | Gap | Role | Level | Status | Detail |
 |---|---|---|---|---|
-| `vn.client.compatible-follow` | client | MUST | `partial` | `Connection.followVersion` follows one v1/v2 switch, only when a transport parameter profile offers versions; one happy-path test against aioquic |
-| `vn.client.downgrade-validation` | client | MUST | `partial` | The server's chosen version is checked only when versions were offered; no negative connection test |
-| `vn.client.restart` | client | MUST | `unsupported` | A Version Negotiation packet ends the attempt with `VERSION_MISMATCH`; no new first flight |
-| `vn.v2.version-information` | both | MUST | `partial` | RFC 9369 requires `version_information` from any v2 endpoint; only profiled clients, and servers with compatible version negotiation on, send it |
+| `vn.v2.version-information` | both | MUST | `partial` | RFC 9369 requires `version_information` from any v2 endpoint; a version 1 client that offers no versions, and a server with compatible version negotiation off, send none |
 
 ## TLS and packet protection (RFC 9001)
 

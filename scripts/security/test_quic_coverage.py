@@ -888,6 +888,41 @@ class CommittedRowsFollowTheCodeTest(unittest.TestCase):
                 self.assertTrue(any(test.startswith(tests + '#') for test in row['tests']), row['tests'])
                 self.assertNotIn('never', row['notes'])
 
+    def test_client_version_rows_follow_client_compatible_negotiation(self):
+        # The client gained compatible versions without a profile and a bounded Version Negotiation restart
+        # (ClientConfig); the rows, the feature matrix and the endpoint README may not describe the client before it.
+        config = QUIC_MAIN + 'connection/ClientConfig.java'
+        if not declares(config, 'compatibleVersions'):
+            return
+        tests = QUIC_TEST + 'connection/CompatibleVersionNegotiationTest.java'
+        follow = self.rows['vn.client.compatible-follow']
+        info = self.rows['vn.v2.version-information']
+        validation = self.rows['vn.client.downgrade-validation']
+        for row in (follow, info, validation):
+            with self.subTest(row=row['id']):
+                self.assertIn(config + '#compatibleVersions', row['implementation'])
+                self.assertTrue(any(test.startswith(tests + '#') for test in row['tests']), row['tests'])
+                self.assertNotIn('offers none', row['notes'])
+                self.assertNotIn('Only a client with a transport parameter profile', row['notes'])
+                self.assertNotIn('only when offered versions are non-empty', row['notes'])
+                self.assertNotIn('no test covers', row['notes'])
+                self.assertNotIn('no connection test covers', row['notes'])
+        matrix = FEATURE_MATRIX.read_text(encoding='utf-8')
+        self.assertNotIn('only when a transport parameter profile offers versions', matrix)
+        self.assertNotIn('only profiled clients', matrix)
+        self.assertNotIn('only when versions were offered', matrix)
+        if declares(config, 'versionNegotiationRestart'):
+            restart = self.rows['vn.client.restart']
+            self.assertNotEqual('unsupported', restart['status'], restart['notes'])
+            self.assertIn(QUIC_MAIN + 'connection/Endpoint.java#restartAfterVersionNegotiation',
+                          restart['implementation'])
+            self.assertIn(QUIC_TEST + 'VersionNegotiationRestartLoopbackTest.java'
+                          '#connectRestartsInVersion1AfterVersionNegotiation', restart['tests'])
+            self.assertNotIn('never selects', restart['notes'])
+            self.assertNotIn('no new first flight', matrix)
+            readme = (ROOT / 'quic-interop' / 'README.md').read_text(encoding='utf-8')
+            self.assertNotIn('without automatic retry', readme)
+
 
 if __name__ == '__main__':
     unittest.main()
