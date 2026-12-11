@@ -37,8 +37,10 @@ import java.util.regex.Pattern;
  * <p>The relay serves its users as a {@linkplain HttpProxyServerBootstrap#withReverseProxy reverse
  * proxy} does, on its listeners as configured (HTTP/1, HTTP/2, HTTP/3 next to a TLS listener):
  * requests go to the agent in origin-form with the user's {@code Host} (the backend's name when the
- * request has none), {@code CONNECT} is refused
- * with {@code 400}, and neither MITM nor CONNECT-UDP is served, even when set. Each request takes a
+ * request has none); a {@code CONNECT} goes down a tunnel of the backend its host routes to, as a
+ * {@code CONNECT <backend>:<port>} stream that the agent serves only for a port it allows ({@link
+ * AgentOptions.Builder#tcpPorts}), and the user gets the agent's answer ({@code 403} for a port it
+ * does not allow); neither MITM nor CONNECT-UDP is served, even when set. Each request takes a
  * stream on the backend's agent with the fewest streams. While every agent is at its
  * SETTINGS_MAX_CONCURRENT_STREAMS, the request waits up to the {@linkplain
  * HttpProxyServerBootstrap#withConnectTimeout connect timeout} (at least a second) for a stream,

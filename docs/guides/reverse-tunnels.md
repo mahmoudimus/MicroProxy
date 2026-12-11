@@ -771,7 +771,11 @@ the tunnels from the relay take one.
 filters see the request, and its [TCP hooks](tcp-hooks.md) (`withTcpInterceptor`) see the bytes
 with the agent's host and port as the server. On the relay,
 the user's `CONNECT` passes the relay's authentication, filters and limits; the relay's own TCP
-hooks see it with the server `<backend>:<port>`.
+hooks see it with the server `<backend>:<port>`. With [tracing](../observability/opentelemetry.md)
+on, the relay's `CONNECT` stream carries the relay's `traceparent`: the agent's tunnel span is a
+child of the relay's, which is a child of the user's, so one trace runs from the user through the
+relay and the agent to the server. The relay's `CONNECT` stream carries none of the user's other
+fields.
 
 When a `CONNECT` cannot cross:
 
