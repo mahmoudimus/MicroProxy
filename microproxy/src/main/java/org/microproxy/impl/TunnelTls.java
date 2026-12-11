@@ -32,7 +32,8 @@ final class TunnelTls {
 
     /**
      * A server context that presents the certificate {@code tls} gives for each handshake's SNI
-     * name ({@link SslContextSource#getKeyMaterial}) and verifies client certificates against
+     * name ({@link SslContextSource#getKeyMaterial}), or the one it gives for no name when it has
+     * none for that name, and verifies client certificates against
      * {@code anchors}. Whether it asks for one is the socket's ({@code setWantClientAuth}, {@code
      * setNeedClientAuth}).
      *
@@ -126,8 +127,10 @@ final class TunnelTls {
     }
 
     /**
-     * The certificate an {@link SslContextSource} gives for the handshake's SNI name. The alias is
-     * {@code sni:<name>}, or {@code sni:} without one, so the chain and key are asked for by name.
+     * The certificate an {@link SslContextSource} gives for the handshake's SNI name, or the one it
+     * gives for no name when it has none for that name (as the HTTP/3 listener does). The alias is
+     * {@code sni:<name>}, or {@code sni:} for the one without a name, so the chain and key are
+     * asked for by name.
      */
     private static final class SourceKeys extends X509ExtendedKeyManager {
         private static final String PREFIX = "sni:";
@@ -152,6 +155,11 @@ final class TunnelTls {
             }
             String alias = PREFIX + (name == null ? "" : name);
             KeyMaterial key = material(alias);
+            if (key == null && name != null) {
+                // A name the source has no certificate for gets its default one, as on HTTP/3.
+                alias = PREFIX;
+                key = material(alias);
+            }
             return key != null && suits(key.privateKey().getAlgorithm(), keyType) ? alias : null;
         }
 
