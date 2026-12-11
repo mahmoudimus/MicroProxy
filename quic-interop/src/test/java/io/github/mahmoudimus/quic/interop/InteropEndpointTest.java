@@ -219,8 +219,9 @@ class InteropEndpointTest {
     }
 
     @Test
-    void bothRolesSupportConnectionMigration() {
-        assertTrue(InteropEndpoint.supports("server", "connectionmigration"));
+    void onlyTheClientSupportsConnectionMigration() {
+        // The server's case waits for the library to validate its preferred path (RFC 9000 section 9.6.3).
+        assertFalse(InteropEndpoint.supports("server", "connectionmigration"));
         assertTrue(InteropEndpoint.supports("client", "connectionmigration"));
         assertFalse(InteropEndpoint.supports("server", "v2"));
         assertFalse(InteropEndpoint.supports("server", "keyupdate"));
@@ -345,14 +346,15 @@ class InteropEndpointTest {
     }
 
     /**
-     * Reproduces a core gap, kept here for the separate core task: RFC 9000 section 9.6.2 has the
+     * Reproduces a core gap, kept here for the separate core task: RFC 9000 section 9.6.3 has the
      * server validate the new path before it sends non-probing packets from its preferred address,
      * and the upstream runner fails a server whose first packet on a new path has no PATH_CHALLENGE.
      * The library's server treats the client's unchanged address as validated, so it never
      * challenges the preferred path: this client receives no PATH_CHALLENGE at all.
      */
     @Test
-    @Disabled("core: the server does not validate its preferred-address path (RFC 9000 section 9.6.2)")
+    @Disabled("core defect: the server sends no PATH_CHALLENGE on its preferred-address path (RFC 9000 section 9.6.3); "
+            + "the server connectionmigration case stays unsupported until it is fixed")
     @Timeout(60)
     void serverChallengesItsPreferredPath() throws Exception {
         byte[] file = data(54, 300_123);
