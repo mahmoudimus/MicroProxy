@@ -152,7 +152,10 @@ public final class RelayOptions {
     /**
      * How many upgrades from one address may fail in a minute (refused by the authenticator, or
      * malformed); once that many have, the relay refuses that address's upgrades with {@code 429}
-     * for the rest of the minute, without asking the authenticator.
+     * for the rest of the minute, without asking the authenticator. An upgrade being authenticated
+     * counts until it succeeds, so concurrent upgrades cannot ask the authenticator more often. It
+     * is also how many upgrades an address may have in progress at once: the relay closes a
+     * connection beyond that as it accepts it. An IPv6 address counts for its {@code /64}.
      *
      * @return the failed upgrades allowed per address and minute
      */
