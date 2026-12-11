@@ -12,7 +12,7 @@ traces are ghost-only, so the delivered `verifiedcrypto` Java is byte-identical.
 | --- | --- |
 | `NativeCodecTraceHarness.dfy` | Two-run harness: each traced method on two inputs with equal public values and arbitrary contents; proves `t1 == t2`. |
 | `checker/` | `CodecMethodCoverage`, a Dafny resolved-AST plugin: every recorded event must match an executed operation, branch, call, loop bound or allocation, in order; each root's published trace must mention only public formals plus the named released functions. Error codes `CMC001`-`CMC015`. See its README. |
-| `controls/` | 53 single-mutation controls the checker must reject for their stated reason. |
+| `controls/` | 58 single-mutation controls the checker must reject for their stated reason. |
 | `replay.py` | The current-source replay (verification, Java identity, secrecy controls, checker, controls). |
 
 ## Roots and trace conventions

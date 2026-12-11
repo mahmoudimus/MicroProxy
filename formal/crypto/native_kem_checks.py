@@ -127,7 +127,10 @@ def main():
     before = {str(f.relative_to(ROOT)):sha(f) for f in inputs}
     (out/'input-digests-start.json').write_text(json.dumps(before,indent=2)+'\n')
     solver = args.dafny.parent/'z3/bin/z3-4.12.1'
-    flags = ['--cores','2','--verification-time-limit','30','--resource-limit','50000000','--solver-path',str(solver)]
+    # The 50M resource limit bounds every proof; the 600 s wall clock is only a hang guard (a
+    # time-out is a failure). At 30 s the composition failed on loaded hosts with batches far
+    # below the resource limit (formal/source/sampling/README.md, Resource use).
+    flags = ['--cores','2','--verification-time-limit','600','--resource-limit','50000000','--solver-path',str(solver)]
     receipt = {'scope':args.scope,'commands':[],'proofs':{},'controls':{},'java':[],
                'limitations':['Proposed 280-iteration sampling cap requires production policy review; owned source writes are proved, physical erasure is a compiler/JIT/provider assumption.',
                               'JVM timing, compiler/runtime/provider correctness, entropy and cryptographic security are not proved.',
@@ -137,7 +140,7 @@ def main():
     def call(label,command):
         command = list(map(str,command))
         print(label,flush=True)
-        r = subprocess.run(command,cwd=ROOT,text=True,capture_output=True,timeout=1800)
+        r = subprocess.run(command,cwd=ROOT,text=True,capture_output=True,timeout=7200)
         output = r.stdout+r.stderr
         (out/(label+'.log')).write_text(output)
         receipt['commands'].append({'label':label,'command':command,'exit':r.returncode})
@@ -186,7 +189,7 @@ def main():
         ('constant-selection','Select.','var mask := (((diff as bv64)-1) >> 56) as bv8;','var mask: bv8 := 255;',None),
         ('short-comparison','Select.','for i: T.I := 0 to 1088','for i: T.I := 0 to 1087',None),
         ('modulus-error-kind','Parse.','if words.Failure? { return S.Failure(S.ModulusError); }','if words.Failure? { return S.Failure(S.InvalidKeyLength); }',None),
-        ('short-sampler','SamplePrefix.','var sample := NS.Feed(empty,bytes);','var shortened := Slice(bytes,0,837);\n    var sample := NS.Feed(empty,shortened);',None),
+        ('short-sampler','SamplePrefix.','var sample, feedTrace := NS.Feed(empty,bytes);','var shortened := Slice(bytes,0,837);\n    var sample, feedTrace := NS.Feed(empty,shortened);',None),
         ('missing-failure-wipe','SamplePrefix.','WipeInts(sample.coeffs);','// omitted wipe',None),
         ('missing-byte-wipe','WipeBytes.','{ a[i] := 0; }','{ if i+1 < n { a[i] := 0; } }',None)]
     for name,symbol,old,new,focus in controls:

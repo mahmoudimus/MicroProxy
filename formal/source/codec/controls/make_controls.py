@@ -239,6 +239,24 @@ CONTROLS = [
      "  ghost function Branch(site: int, taken: bool): seq<int>\n  { O.Encode(O.Branch(site, taken)) }",
      "  ghost function Branch(site: int, taken: bool): seq<int>\n  { O.Encode(O.Branch(site, !taken)) }",
      "CMC009", "marker helper changes or reorders positional formal", TRACE),
+    # ---- variable-time operations (CMC016) and slices
+    ("shift_bv16", "shift outside bv64",
+     "var correction: T.I := (((biased as bv64) >> (15 as T.I)) & 1) as T.I;",
+     "var correction: T.I := (((biased as bv16) >> (15 as T.I)) & 1) as T.I;",
+     "CMC016", "shift outside bv64"),
+    ("shift_secret_distance", "shift by a secret distance",
+     "var quotient: T.I := ((product as bv64) >> (24 as T.I)) as T.I;",
+     "var quotient: T.I := ((product as bv64) >> x) as T.I;",
+     "CMC016", "shift distance is neither a literal nor public"),
+    ("div_secret_operand", "division of a secret value",
+     "var dividend: T.I := p*x + 1664;", "var dividend: T.I := p*x/1 + 1664;",
+     "CMC016", "/ or % on a non-public operand"),
+    ("public_div_secret_value", "public-metadata helper called with a secret value",
+     "var dividend: T.I := 3329*y + PublicDiv(p,2);", "var dividend: T.I := 3329*y + PublicDiv(y,2);",
+     "CMC016", "non-public argument value of PublicDiv"),
+    ("array_slice_read", "slice recorded as one read",
+     "      b[i] := EncodedByte(f,d,i);\n", "      b[i] := EncodedByte(f,d,i);\n      var tail := f[i..];\n",
+     "CMC008", "slice is not admitted in executable code"),
 ]
 
 

@@ -48,18 +48,21 @@ than a model of the removed Java copy helper. A reviewed, trusted resolved-AST
 adapter checks observation coverage, short-circuit paths and child-trace order;
 its correctness is not a Dafny theorem. Ghost erasure, generated classes and
 runtime behavior have separate gates and trust boundaries. Native
-sampling/KEM traces beyond SHAKE and codec, and remaining Java-adapter trace composition are unfinished.
+KEM traces beyond SHAKE, codec and sampling, and remaining Java-adapter trace composition are unfinished.
 
-The HKDF array-input change, the NativeShake and NativeCodec source traces and the QUIC TLS
-default group order are a
+The HKDF array-input change, the NativeShake, NativeCodec and NativeSampling source traces and the
+QUIC TLS default group order are a
 [declared pre-release delta](source/epochs/keccak-006-predelta/README.md) against
 keccak-006: the gate checks the 0.10.0 bytes of their paths in a detached view, and
-the HKDF, SHAKE and codec source-trace jobs and the test suite establish the new bytes. The next release epoch
+the HKDF, SHAKE, codec and sampling source-trace jobs and the test suite establish the new bytes. The next release epoch
 qualifies the built library and bundle that contain them. NativeShake's methods
 return ghost traces proved equal to functions of public values, with a two-run
 harness, a resolved-AST coverage checker and controls
 ([`source/shake`](source/shake/)); so are NativeCodec's, with released
-declassification of the canonical-check index ([`source/codec`](source/codec/)).
+declassification of the canonical-check index ([`source/codec`](source/codec/)); so are
+NativeSampling's, with the rejection sampler's acceptance pattern released and a constant trace for
+the noise sampler, and NativeJdkHash's provider calls carry a trace axiom of public lengths
+([`source/sampling`](source/sampling/)).
 
 The [obligation ledger](obligations.md) records the selected implementation route,
 mandatory evidence, assumptions and remaining work for issue #117. Its Python

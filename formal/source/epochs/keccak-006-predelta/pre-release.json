@@ -8,7 +8,7 @@
     "commit": "b80932f387b69b50276fd6a4d87bd65a6156955b",
     "tree": "8231287a8a3b1c1ccb13a20c5bdfc4cd26169909"
   },
-  "reason": "Declared changes to keccak-006-pinned paths made after the 0.10.0 release. keccak-006 still seals the 0.10.0 bytes of these paths; the next release epoch absorbs them. (1) HKDF array entry points snapshot caller arrays in verified Dafny (CopyInput/ExtractArrays/ExpandArrays/LabelInfoArray) and the bridge calls the generated array entries instead of cloning in handwritten Java. (2) NativeShake methods return ghost source traces (SourceTrace events) proved equal to functions of public values; the callers in NativeMlKem, native_shake_domain and ShakeOwnership bind the new ghost results. The traces are ghost-only: the delivered verifiedcrypto Java is byte-identical. (3) The QUIC TLS default key-exchange groups put secp256r1 last (X25519, secp384r1, secp256r1); DefaultGroupOrderTest is new. (4) NativeCodec methods return ghost source traces proved equal to functions of public values (Wipe and the pure helpers keep their value-only signatures and carry public trace functions the coverage checker derives from their bodies); IsCanonical gains a nonnegativity precondition proved at its only caller; the callers in NativeMlKem and native_codec_domain bind the new ghost results. The traces are ghost-only: the delivered verifiedcrypto Java is byte-identical. (5) A QUIC server whose client moves to its preferred address validates the path from there before it sends from there (RFC 9000 section 9.6.2): PATH_CHALLENGE from the preferred address within three times the bytes received there, non-probing packets from the original address until the client answered and sent its newest non-probing packet there, no move if validation times out, and newer packets at the original address dropped once moved; a client that moved there keeps taking the server's packets from the original address, and a client's successful probe is logged as connectivity:path_validated. MigrationTest and MigrationLoopbackTest gain the tests; Pair counts bytes per endpoint address. After review: a newer client packet at the original address takes a moved server back to that validated path instead of being dropped, so an off-path attacker's forged move does not strand it; a validated probe the client never moves to ends at its deadline; and a connection ID a probe used that did not become the path's is skipped and retired (RemoteCidQueue.unused is new), so no connection ID goes on two paths (RFC 9000 section 9.5).",
+  "reason": "Declared changes to keccak-006-pinned paths made after the 0.10.0 release. keccak-006 still seals the 0.10.0 bytes of these paths; the next release epoch absorbs them. (1) HKDF array entry points snapshot caller arrays in verified Dafny (CopyInput/ExtractArrays/ExpandArrays/LabelInfoArray) and the bridge calls the generated array entries instead of cloning in handwritten Java. (2) NativeShake methods return ghost source traces (SourceTrace events) proved equal to functions of public values; the callers in NativeMlKem, native_shake_domain and ShakeOwnership bind the new ghost results. The traces are ghost-only: the delivered verifiedcrypto Java is byte-identical. (3) The QUIC TLS default key-exchange groups put secp256r1 last (X25519, secp384r1, secp256r1); DefaultGroupOrderTest is new. (4) NativeCodec methods return ghost source traces proved equal to functions of public values (Wipe and the pure helpers keep their value-only signatures and carry public trace functions the coverage checker derives from their bodies); IsCanonical gains a nonnegativity precondition proved at its only caller; the callers in NativeMlKem and native_codec_domain bind the new ghost results. The traces are ghost-only: the delivered verifiedcrypto Java is byte-identical. (5) A QUIC server whose client moves to its preferred address validates the path from there before it sends from there (RFC 9000 section 9.6.2): PATH_CHALLENGE from the preferred address within three times the bytes received there, non-probing packets from the original address until the client answered and sent its newest non-probing packet there, no move if validation times out, and newer packets at the original address dropped once moved; a client that moved there keeps taking the server's packets from the original address, and a client's successful probe is logged as connectivity:path_validated. MigrationTest and MigrationLoopbackTest gain the tests; Pair counts bytes per endpoint address. After review: a newer client packet at the original address takes a moved server back to that validated path instead of being dropped, so an off-path attacker's forged move does not strand it; a validated probe the client never moves to ends at its deadline; and a connection ID a probe used that did not become the path's is skipped and retired (RemoteCidQueue.unused is new), so no connection ID goes on two paths (RFC 9000 section 9.5). (6) NativeSampling methods return ghost source traces proved equal to functions of public lengths and of explicitly released values (IsPrefix: the first out-of-range index and its sign; Feed: those for its prefix and the rejection sampler's per-candidate acceptance pattern; Cbd2: nothing, one constant trace); the NativeJdkHash extern provider bindings gain a ghost trace axiom of one ProviderCall with public lengths; the callers in NativeMlKem and native_sampling_domain bind the new ghost results and the native_kem_checks/native_codec_checks anchors follow. The traces are ghost-only: the delivered verifiedcrypto Java is byte-identical. native_kem_checks.py and native_codec_checks.py bound their proofs by the 50M resource limit with a 600 s hang guard; native_kem_checks.py runs on the current checkout in dafny-native-kem-current.",
   "verified_by": [
     "formal-security.yml dafny-hkdf-source-traces: verifies the current Hkdf.dfy units and controls, checks the committed generated VerifiedHkdf/__default.java, and runs the JDK 21/25 HKDF runtime suites",
     "ci.yml test: runs HkdfArrayInputTest with the full quic test suite",
@@ -16,24 +16,46 @@
     "formal-security.yml dafny-shake-api, dafny-kem-composition, dafny-native-codec-sampling: unchanged current-source checks of the same files",
     "ci.yml test: runs DefaultGroupOrderTest and the full quic and microproxy suites on JDK 21 and 25 against the reordered TlsConfig",
     "formal-security.yml dafny-native-codec-source-traces: verifies NativeCodec, its two-run trace harness, NativeSampling and every changed caller (NativeMlKem composition included), requires a fresh translation to equal the committed verifiedcrypto Java byte for byte, runs secrecy controls, and runs the resolved-AST coverage checker with its single-mutation controls",
-    "ci.yml test: runs MigrationTest (serverValidatesItsPreferredPathBeforeSendingFromIt, spuriousMoveToThePreferredAddressIsNotFollowed, serverThatMovedToItsPreferredAddressFollowsANewerPacketBack, offPathCopiesDoNotStrandTheServerAtItsPreferredAddress, validationAloneDoesNotMoveTheServer, validatedProbeTheClientNeverMovesToExpires, serverUsesConnectionIdsOfTheirOwnOnItsPreferredPath, connectionIdOfAnAbandonedProbeIsNotReused, connectionIdOfAProbeThatTimedOutIsNotReused, clientQlogsThePathItValidated) and MigrationLoopbackTest.clientMovesToThePreferredAddress with the full quic suite on JDK 21 and 25 against the changed Connection and RemoteCidQueue"
+    "ci.yml test: runs MigrationTest (serverValidatesItsPreferredPathBeforeSendingFromIt, spuriousMoveToThePreferredAddressIsNotFollowed, serverThatMovedToItsPreferredAddressFollowsANewerPacketBack, offPathCopiesDoNotStrandTheServerAtItsPreferredAddress, validationAloneDoesNotMoveTheServer, validatedProbeTheClientNeverMovesToExpires, serverUsesConnectionIdsOfTheirOwnOnItsPreferredPath, connectionIdOfAnAbandonedProbeIsNotReused, connectionIdOfAProbeThatTimedOutIsNotReused, clientQlogsThePathItValidated) and MigrationLoopbackTest.clientMovesToThePreferredAddress with the full quic suite on JDK 21 and 25 against the changed Connection and RemoteCidQueue",
+    "formal-security.yml dafny-sampling-source-traces: verifies NativeSampling, its two-run trace harness (NativeJdkHash provider axioms included), native_sampling_domain and the NativeMlKem composition, requires a fresh translation to equal the committed verifiedcrypto Java byte for byte, runs secrecy and release-necessity controls, and runs the resolved-AST coverage checker with its single-mutation controls",
+    "formal-security.yml dafny-native-kem-current: runs formal/crypto/native_kem_checks.py --scope owned on the current checkout (owned NativeMlKem/NativeJdkHash/native_kem_domain composition, provider audit, semantic mutation controls, runtime-bytecode guards, JDK 21/25 tests)"
   ],
   "paths": {
     "formal/crypto/NativeCodec.dfy": {
       "release": "b25e91ee96522883246518d550a6764af7c7f8d8e63c6a84c3b8e42c48bc20f8",
       "current": "0a01330210c3d09d39fdc4eb353eac55b07d952a84a025bb46be1af1246bd878"
     },
+    "formal/crypto/NativeJdkHash.dfy": {
+      "release": "464bd26200d43283d48fd9e8c8e810f0d5c59e949fad963aed57b0376f22a698",
+      "current": "c14bfafaab6d1de706f17261be3753e934bda714b8885d22360109e20f465e99"
+    },
     "formal/crypto/NativeMlKem.dfy": {
       "release": "267ba21db3434f40c67c8540c30264af9ff7fd93ab211478618e777286c0db3a",
-      "current": "fbedd6b600aab0dd272b7fa5849b17573c464064a440732ec5c54086ffcae316"
+      "current": "79fcd7a414ccc03466c11fc237124631debf9db58aca9c99039709203496a840"
+    },
+    "formal/crypto/NativeSampling.dfy": {
+      "release": "c6c9eebfe84976295bb868ce7bdd7892833a6bb06f2d92336fe0b2a5dcbe8670",
+      "current": "5b317ae3c185e06519c19cd0e9eea52df34419e24bb382107dd902d39783a39e"
     },
     "formal/crypto/NativeShake.dfy": {
       "release": "97a25d13a672b46b2e947af1537a6eabbd1ada5d3912c83c0f5a8457e31df816",
       "current": "d1873d960b0e0e08230b4c1aee72cd6adb06051c9a1b4abbdc02e183cb229e63"
     },
+    "formal/crypto/native_codec_checks.py": {
+      "release": "ad980f9c818a4aa9c1e66a60bcb4574704050d53ddc54dc7c2dff12822556247",
+      "current": "e0fe957e58ad53c0aa9eca16f1b3ec74b071d82090dcdf19b21d25cd20650316"
+    },
     "formal/crypto/native_codec_domain.dfy": {
       "release": "64ed991f7bf1e0702fa4220f722b8b5836bc6084c0e307ca69d37fcd1a2c030d",
       "current": "17dc6c88a799ea8cf71178b2ca6c60b37c0535a683331cd4e3b1a47f2723d70c"
+    },
+    "formal/crypto/native_kem_checks.py": {
+      "release": "7c0bedc97e02abbdd1a700e58d78c38fa1a4ae63ba4ae820a07b9e0a5b3dd91a",
+      "current": "328a0fff14cce6555a99f61c396297190bd064ef0e2934950bfbc9e90d8af033"
+    },
+    "formal/crypto/native_sampling_domain.dfy": {
+      "release": "86a51509058bc60f52a1a22d1a8c882cb917e833771cd7d03758981a7fab1282",
+      "current": "b98afbcba7dd65efac7afc5b86ebf9435891c1b7ea7be27c1ea6515400d5f29e"
     },
     "formal/crypto/native_shake_domain.dfy": {
       "release": "0029621ea31b6edf10c69b62c197f904f0202270e5f6b3f45b789a031622e084",
