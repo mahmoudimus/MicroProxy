@@ -232,6 +232,9 @@ final class TunnelAgent implements TunnelService {
                         e.status() == 401 || e.status() == 403 ? " (check the agent's token)" : "");
             } catch (UnsendableException e) {
                 logUnsendable(relay, e);
+            } catch (TunnelDialer.ProxyRefusedException e) {
+                LOG.log(Level.WARNING, "{0} no tunnel to relay {1}: {2}{3}", server.name, relay, e.getMessage(),
+                        e.status() == 407 ? " (check the credentials in the agent's proxy URI)" : "");
             } catch (IOException | RuntimeException e) {
                 if (dialing()) {
                     LOG.log(Level.INFO, "{0} no tunnel to relay {1}: {2}", server.name, relay, e.toString());
