@@ -758,6 +758,10 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
             withStatsListenerPaths(org.microproxy.Launcher.statsPaths(p.getProperty("stats_paths")));
         }
         applyOverloadProperties(p);
+        if (p.containsKey("mirror")) {
+            // After the filters set so far, so it copies requests as servers get them.
+            plusFiltersSource(org.microproxy.extras.RequestMirror.of(p.getProperty("mirror")));
+        }
         long read = Long.parseLong(p.getProperty("throttle_read_bytes_per_second", "0").strip());
         long write = Long.parseLong(p.getProperty("throttle_write_bytes_per_second", "0").strip());
         withThrottling(read, write);

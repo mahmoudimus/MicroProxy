@@ -170,6 +170,7 @@ replay](../guides/addons.md)), and so are `--mitm` and its CA options.
 | `cache_memory_mb` | cache responses in memory instead | off |
 | `cache_max_entry_mb` | largest response body cached | `8` |
 | `offline` | answer only from the cache | `false` |
+| `mirror` | `<url>[,<percent>]`: copy a share of requests to a second server and discard its replies (see [Request mirroring](../guides/mirroring.md)); `--mirror` replaces it | off |
 
 ## Protocol policy keys
 
