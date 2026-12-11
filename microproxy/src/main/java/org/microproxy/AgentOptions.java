@@ -134,8 +134,9 @@ public final class AgentOptions {
     /**
      * How long the agent waits before it opens a tunnel again after one closed or failed
      * (default {@code RetryBackoff.exponentialWithJitter(1 s, 30 s)}). Failures in a row count up
-     * and a tunnel that opens starts the count again; the policy's budget does not apply, since an
-     * agent never gives up.
+     * (a refused upgrade, 401 or 403 included, and a tunnel that closes within 10 seconds of
+     * opening) and a tunnel that stayed open longer starts the count again; the policy's budget
+     * does not apply, since an agent never gives up.
      *
      * @return the reconnect backoff
      */

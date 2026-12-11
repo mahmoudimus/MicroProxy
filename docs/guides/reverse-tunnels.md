@@ -163,7 +163,73 @@ time is over.
 
 ## Agent
 
-Planned.
+An agent runs next to the backend and needs no inbound port. Start it with `withAgent`, giving
+the relay, the backend's name, the target the requests go to and the token:
+
+```java
+import java.net.URI;
+import org.microproxy.AgentOptions;
+import org.microproxy.HttpProxyServer;
+import org.microproxy.MicroProxy;
+import org.microproxy.ReverseProxyMode;
+
+HttpProxyServer agent = MicroProxy.bootstrap()
+        .withAgent(AgentOptions.builder()
+                .relay(URI.create("https://relay.example.com"))
+                .backend("notebooks")
+                .target(ReverseProxyMode.parse("http://localhost:8080"))
+                .token(() -> System.getenv("MICROPROXY_TUNNEL_TOKEN"))
+                .build())
+        .start();
+```
+
+The command-line flags (`--mode agent:...`) are planned.
+
+**Dialing.** The agent opens TLS to the relay with the JVM's default trust, or with
+`AgentOptions.Builder.trust(SSLContext)`. It sends the relay's host as SNI, offers ALPN
+`http/1.1`, and checks that the relay's certificate is valid for the host in the relay URI. A
+relay whose certificate fails these checks never receives the upgrade, so it never sees the
+token. The token supplier is called again for each tunnel, so a rotated token is picked up
+without a restart. A relay URI with a path, such as `https://relay.example.com/tunnels/agents`,
+upgrades at that path; with no path, the agent uses `/.well-known/microproxy-tunnel`. An
+`http://` relay is accepted only with `allowPlaintextForTests(true)`.
+
+**Tunnels.** The agent keeps `connections` tunnels open (default 2, at most 64), so the backend
+stays reachable while one reconnects. Each new tunnel goes to the next relay in the list, so with
+several relays the tunnels are spread over them. When a tunnel closes or a dial fails, the agent
+waits as `backoff` says (default `RetryBackoff.exponentialWithJitter(1 s, 30 s)`) and dials again.
+It never gives up. Failures in a row raise the wait up to the cap. A refused upgrade (`401` for a
+wrong token, `403`, `429`) counts as a failure, and so does a tunnel that closes within 10 seconds
+of opening. A tunnel that stayed open longer resets the count, so the wait after it is the
+shortest one. A refusal is logged at `WARNING`, with a hint about the token for `401` and `403`.
+
+**Serving.** On each tunnel the agent is the HTTP/2 server, and every stream the relay opens is
+served as a reverse-mode request to the target and nowhere else: `:authority` is replaced by the
+target's host as in [Reverse proxy mode](reverse-proxy.md#reverse-proxy-mode), a stream with an
+absolute `:path` is reset, and `CONNECT` gets `400`. The agent's filters, scripts, HTTP cache,
+WARC recording and access logs apply as on any reverse proxy. The client address they see is the
+relay's. The agent offers HTTP/2 to an `https://` target unless `withHttp2Upstream(false)` turns
+it off, so gRPC crosses. The agent's HTTP/2 settings
+([HTTP/2 limits](http2.md#limits)) apply to the tunnels: `maxConcurrentStreams` bounds how many requests
+the relay may send down one tunnel at a time.
+
+**Its own listener.** An agent still binds a listener, for local checks. Unless `withPort` or
+`withAddress` gives another, it is `127.0.0.1` on any free port, so the agent does not publish
+the backend. It serves HTTP/2 with prior knowledge only (h2c), to the same target. It has no TLS
+of its own: `withSslContextSource` with `withAgent` fails at startup. The
+[admin listener](../observability/admin.md)'s `/live` and `/ready` work as on any proxy.
+
+**Keepalive and idle tunnels.** A tunnel's idle timeout is the agent's
+`withIdleConnectionTimeout` (default 70 s). Every frame counts as activity, the relay's PINGs
+included, so a relay that pings more often than that keeps an idle tunnel open. When a relay goes
+silent, without closing the connection, the agent sends GOAWAY once the idle timeout passes,
+closes the tunnel and dials again.
+
+**Stopping.** `stop()` sends GOAWAY on every tunnel, so the relay sends it no new streams, and
+lets the streams in flight finish for up to the drain time (`withDrainTime`, default 10 s). The
+agent then stops dialing and closes what is left. `drain(...)` and the admin's
+`/drain_listeners?graceful` do the same, and `abort()` closes the tunnels at once. A
+non-graceful `/drain_listeners` stops dialing new tunnels and leaves the open ones alone.
 
 ## Routing
 

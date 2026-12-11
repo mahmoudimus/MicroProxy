@@ -522,12 +522,17 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             if (target.rawTcp()) {
                 throw new IllegalStateException("an agent's target is an http:// or https:// backend, not " + target);
             }
+            if (b.sslContextSource != null) {
+                throw new IllegalStateException("an agent (withAgent) serves its tunnels inside the TLS it dials, so its"
+                        + " listener has no TLS of its own (withSslContextSource)");
+            }
         }
     }
 
     /** The relay's or agent's tunnels, or null when the proxy is neither (or its side is not built yet). */
     private TunnelService tunnelService(DefaultHttpProxyServerBootstrap b) {
         if (b.tunnelServiceForTests != null) return b.tunnelServiceForTests.apply(this);
+        if (b.agent != null) return new TunnelAgent(this, b.agent);
         return null;
     }
 
@@ -833,6 +838,26 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         (global ? listener.cxOverflow : listener.cxOverflowPerClient).inc();
         LOG.log(Level.DEBUG, "{0} refused a connection from {1}: {2} client connections at once", name, client,
                 global ? "global_downstream_max_connections" : "max_connections_per_client");
+    }
+
+    /**
+     * Serves {@code connection}, which the proxy opened itself (an agent's tunnel to its relay, see
+     * {@link TunnelAgent}), as the acceptor serves a connection it accepted: among the open
+     * connections, so draining and stopping reach it, and on the connection executor, so a graceful
+     * stop waits for its streams.
+     *
+     * @return the connection's run, done once it has closed; null when the proxy takes no new
+     *     connections (the caller closes it)
+     */
+    java.util.concurrent.Future<?> serveTunnel(ClientConnection connection) {
+        if (refusesNewConnections()) return null;
+        connections.add(connection);
+        try {
+            return executor.submit(connection);
+        } catch (RuntimeException e) {
+            connections.remove(connection);
+            return null;
+        }
     }
 
     /** The policy of clients that speak HTTP major version {@code version} (1, 2 or 3). */
