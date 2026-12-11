@@ -33,6 +33,8 @@ but MicroProxy does not prefer it in its own defaults. The default TLS key-excha
 (`TlsConfig`) is X25519, P-384, then P-256 last. P-256 is still offered and accepted, and browser
 fingerprint profiles keep the browsers' own group order.
 
+On the JSSE side, the proxy's own TCP TLS (client-facing MITM, upstream connections without a browser profile and DNS over HTTPS) takes the JDK's default named groups and moves `secp256r1` to the end, leaving every other group in place (`org.microproxy.tls.NamedGroups`).
+
 An existing P-256 CA keeps loading and issuing; its signatures stay ECDSA-SHA256. Chrome
 distrusts chains to P-256 CA keys from 2027-03-15, so regenerate any installed CA before then:
 delete the key store (`microproxy-ca.p12` by default, or the file given to `--mitm-ca`) and its
