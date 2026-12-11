@@ -104,13 +104,26 @@ public final class Launcher {
                                            (0 = any free port)
               --tunnel-path <path>         with --mode relay, the path agents upgrade at (default
                                            /.well-known/microproxy-tunnel)
-              --tunnel-tokens <file>       with --mode relay, the agents' backend=token entries
+              --tunnel-tokens <file>       with --mode relay (required unless --tunnel-agent-ca),
+                                           the agents' backend=token entries
+              --tunnel-agent-ca <file>     with --mode relay (needs --tunnel-port), PEM/DER CA
+                                           certificates that verify agents' TLS client certificates
+                                           (SAN URI urn:microproxy:backend:<name>); may be combined
+                                           with --tunnel-tokens
               --tunnel-default-backend <name>  with --mode relay, the backend of user requests
                                            routing gives none (default: answer 502)
               --tunnel-routes <routes>     with --mode relay, the routes that pick a request's
                                            backend, in order: host-suffix:<.suffix>,
                                            host:<host>=<backend>, path:<prefix>=<backend>,
-                                           path-strip:<prefix>=<backend>, header[:<name>]
+                                           path-strip:<prefix>=<backend>, header[:<name>] (repeatable)
+              --tunnel-backends <names>    with --mode relay, known backend names (comma-separated,
+                                           repeatable) so host-suffix or header routes answer 503
+                                           rather than 404 without a token file
+              --tunnel-user-auth <file>    with --mode relay, HTTP Basic user:password entries for
+                                           per-backend user authentication (401 WWW-Authenticate)
+              --tunnel-backend-access <rules>  with --mode relay, per-backend user access rules
+                                           (<backend>=public|authenticated|users:<u1>[,<u2>...]),
+                                           separated by ';' or spaces (repeatable)
               --tunnel-same-listener       with --mode relay, agents may also upgrade on the TLS
                                            listener at --tunnel-path, which users then get 404 at
               --tunnel-backend <name>      with --mode agent:, the backend the agent serves
@@ -121,6 +134,20 @@ public final class Launcher {
                                            to other local users; prefer the next two)
               --tunnel-token-file <file>   the same, read from the file's first line for each tunnel
               --tunnel-token-env <name>    the same, read from this environment variable
+              --tunnel-client-cert <file>  with --mode agent:, client certificate PEM chain (with
+                                           --tunnel-client-key), combined PEM, or PKCS#12/JKS store
+              --tunnel-client-key <file>   with --mode agent:, PEM private key (PKCS#8, encrypted
+                                           PKCS#8, SEC1 EC or PKCS#1 RSA) for --tunnel-client-cert
+              --tunnel-client-key-password <pw>  with --mode agent:, password for an encrypted
+                                           --tunnel-client-key or PKCS#12/JKS --tunnel-client-cert
+              --tunnel-via <url|env|off>   with --mode agent:, outbound HTTP/HTTPS proxy for CONNECT
+                                           to relays (http(s)://[user:pw@]host[:port]), env for
+                                           HTTPS_PROXY/NO_PROXY, or off/direct
+              --tunnel-no-proxy <list>     with --mode agent:, relays dialed directly despite
+                                           --tunnel-via (NO_PROXY syntax)
+              --tunnel-health-check <spec>  with --mode agent:, probe the target: <path>[,interval=5s]
+                                           [,timeout=2s][,unhealthy=3][,healthy=2], or off; pauses
+                                           tunnels while unhealthy
               --tunnel-forward-user        with --mode agent:, pass MicroProxy-User, the user the
                                            relay authenticated, on to the backend (default: removed)
               --tunnel-strip-authorization  with --mode agent:, remove Authorization from requests
@@ -746,10 +773,17 @@ public final class Launcher {
                         bootstrap.withRelay(null).withAgent(null);
                     }
                 }
-                case "--tunnel-port", "--tunnel-path", "--tunnel-tokens", "--tunnel-default-backend", "--tunnel-routes",
+                case "--tunnel-port", "--tunnel-path", "--tunnel-tokens", "--tunnel-agent-ca",
+                        "--tunnel-default-backend", "--tunnel-user-auth",
                         "--tunnel-backend", "--tunnel-to", "--tunnel-connections", "--tunnel-token",
-                        "--tunnel-token-file", "--tunnel-token-env", "--tunnel-tcp-ports" ->
+                        "--tunnel-token-file", "--tunnel-token-env", "--tunnel-client-cert",
+                        "--tunnel-client-key", "--tunnel-client-key-password", "--tunnel-via",
+                        "--tunnel-no-proxy", "--tunnel-health-check", "--tunnel-tcp-ports" ->
                         tunnel.set(arg.substring(2).replace('-', '_'), value(queue, arg));
+                case "--tunnel-routes", "--tunnel-backends" ->
+                        tunnel.add(arg.substring(2).replace('-', '_'), value(queue, arg), ",");
+                case "--tunnel-backend-access" ->
+                        tunnel.add("tunnel_backend_access", value(queue, arg), ";");
                 case "--tunnel-allow-plaintext" -> tunnel.set("tunnel_allow_plaintext", "true");
                 case "--tunnel-forward-user" -> tunnel.set("tunnel_forward_user", "true");
                 case "--tunnel-strip-authorization" -> tunnel.set("tunnel_strip_authorization", "true");

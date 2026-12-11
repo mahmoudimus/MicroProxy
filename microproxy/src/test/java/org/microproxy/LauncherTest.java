@@ -161,7 +161,10 @@ class LauncherTest {
                 "--health-check-pass-through", "--tunnel-port", "--tunnel-path", "--tunnel-tokens",
                 "--tunnel-default-backend", "--tunnel-routes", "--tunnel-backend", "--tunnel-to", "--tunnel-connections",
                 "--tunnel-token", "--tunnel-token-file", "--tunnel-token-env", "--tunnel-allow-plaintext",
-                "--tunnel-same-listener", "--tunnel-tcp-ports", "--help")) {
+                "--tunnel-same-listener", "--tunnel-tcp-ports", "--tunnel-backends", "--tunnel-agent-ca",
+                "--tunnel-user-auth", "--tunnel-backend-access", "--tunnel-client-cert", "--tunnel-client-key",
+                "--tunnel-client-key-password", "--tunnel-via", "--tunnel-no-proxy", "--tunnel-health-check",
+                "--tunnel-forward-user", "--tunnel-strip-authorization", "--help")) {
             assertTrue(usage.contains(flag + " "), "usage lacks " + flag);
         }
         console.reset();
@@ -1587,7 +1590,7 @@ class LauncherTest {
     @Test
     void relayModeErrorsNameTheFlag(@TempDir Path dir) throws IOException {
         String tokens = file(dir, "tunnel-tokens", "notebooks=tok1").toString();
-        assertEquals("--mode relay needs --tunnel-tokens, a file of the agents' backend=token entries",
+        assertEquals("--mode relay needs --tunnel-tokens or --tunnel-agent-ca",
                 assertThrows(IllegalArgumentException.class, () -> parse("--mode", "relay")).getMessage());
         assertEquals("--tunnel-port needs --mode relay",
                 assertThrows(IllegalArgumentException.class, () -> parse("--tunnel-port", "9443")).getMessage());
@@ -1877,7 +1880,7 @@ class LauncherTest {
         assertEquals("--tunnel-tokens is a relay's setting (--mode relay), not an agent's", assertThrows(
                 IllegalArgumentException.class, () -> parse("--config", agentConfig.toString(), "--tunnel-tokens",
                         tokens.toString())).getMessage());
-        assertEquals("--mode relay needs --tunnel-tokens, a file of the agents' backend=token entries", assertThrows(
+        assertEquals("--mode relay needs --tunnel-tokens or --tunnel-agent-ca", assertThrows(
                 IllegalArgumentException.class, () -> parse("--config", agentConfig.toString(), "--mode", "relay"))
                 .getMessage(), "an agent from the file is no base for a relay");
     }
@@ -1905,7 +1908,7 @@ class LauncherTest {
         assertEquals(ReverseProxyMode.parse("http://localhost:8080"), agent.target());
 
         // What neither gives is still missing; each setting is named as it was given.
-        assertEquals("mode=relay needs tunnel_tokens, a file of the agents' backend=token entries", assertThrows(
+        assertEquals("mode=relay needs tunnel_tokens or tunnel_agent_ca", assertThrows(
                 IllegalArgumentException.class, () -> parse("--config", relayMode.toString(), "--tunnel-port", "1"))
                 .getMessage());
         assertEquals("tunnel_port needs mode=relay", assertThrows(IllegalArgumentException.class,
@@ -1949,5 +1952,683 @@ class LauncherTest {
         assertEquals("[redacted]", shown.get("--tunnel-token"));
         assertEquals("notebooks", shown.get("--tunnel-backend"), "the options after it are read as before");
         assertFalse(shown.toString().contains("Zk9aF0cE4pL2sR7tU"), "/server_info: " + shown);
+    }
+
+    private static String pem(String type, byte[] der) {
+        String body = java.util.Base64.getMimeEncoder(64, new byte[] {'\n'}).encodeToString(der);
+        return "-----BEGIN " + type + "-----\n" + body + "\n-----END " + type + "-----\n";
+    }
+
+    private static java.security.KeyPair ecKeyPair() throws Exception {
+        java.security.KeyPairGenerator gen = java.security.KeyPairGenerator.getInstance("EC");
+        gen.initialize(new java.security.spec.ECGenParameterSpec("secp384r1"));
+        return gen.generateKeyPair();
+    }
+
+    private static java.security.KeyPair rsaKeyPair() throws Exception {
+        java.security.KeyPairGenerator gen = java.security.KeyPairGenerator.getInstance("RSA");
+        gen.initialize(2048);
+        return gen.generateKeyPair();
+    }
+
+    private static java.security.cert.X509Certificate issueAgentCert(CertificateAuthority ca,
+            java.security.PublicKey subjectKey, String cn, String backend) throws Exception {
+        java.time.Instant now = java.time.Instant.now();
+        return new org.microproxy.tls.CertificateBuilder()
+                .subject(cn, "MicroProxy Test")
+                .issuer(ca.getCertificate())
+                .publicKey(subjectKey)
+                .validity(now.minusSeconds(60), now.plusSeconds(3600))
+                .addSubjectAltNameUri(CertificateTunnelAuthenticator.URI_PREFIX + backend)
+                .extendedKeyUsage(false, true)
+                .sign(ca.getPrivateKey());
+    }
+
+    private static byte[] encryptPkcs8(java.security.PrivateKey key, char[] password) throws Exception {
+        String alg = "PBEWithHmacSHA256AndAES_256";
+        javax.crypto.SecretKeyFactory skf = javax.crypto.SecretKeyFactory.getInstance(alg);
+        javax.crypto.SecretKey pbeKey = skf.generateSecret(new javax.crypto.spec.PBEKeySpec(password));
+        javax.crypto.Cipher cipher = javax.crypto.Cipher.getInstance(alg);
+        cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, pbeKey);
+        byte[] encrypted = cipher.doFinal(key.getEncoded());
+        byte[] paramsDer = cipher.getParameters().getEncoded();
+        // RFC 5958 EncryptedPrivateKeyInfo with PBES2 OID 1.2.840.113549.1.5.13, keeping exact PBES2-params
+        // across JDK 21 and JDK 25 (EncryptedPrivateKeyInfo(AlgorithmParameters, byte[]) re-encodes PRF on JDK 25).
+        byte[] pbes2Oid = {0x06, 0x09, 0x2a, (byte) 0x86, 0x48, (byte) 0x86, (byte) 0xf7, 0x0d, 0x01, 0x05, 0x0d};
+        byte[] algId = derTag(0x30, concatBytes(pbes2Oid, paramsDer));
+        return derTag(0x30, concatBytes(algId, derTag(0x04, encrypted)));
+    }
+
+    private static byte[] derTag(int tag, byte[] content) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write(tag);
+        if (content.length < 128) {
+            out.write(content.length);
+        } else {
+            int count = (32 - Integer.numberOfLeadingZeros(content.length) + 7) / 8;
+            out.write(0x80 | count);
+            for (int shift = (count - 1) * 8; shift >= 0; shift -= 8) out.write(content.length >>> shift);
+        }
+        out.writeBytes(content);
+        return out.toByteArray();
+    }
+
+    private static byte[] concatBytes(byte[]... parts) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        for (byte[] p : parts) out.writeBytes(p);
+        return out.toByteArray();
+    }
+
+    private static String basicAuthHeader(String user, String password) {
+        return "Basic " + java.util.Base64.getEncoder()
+                .encodeToString((user + ":" + password).getBytes(StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void relayRoutesRepeatAndBackendsParse(@TempDir Path dir) throws IOException {
+        String tokens = file(dir, "tunnel-tokens", "notebooks=tok1\n").toString();
+        RelayOptions relay = BootstrapView.relay(parse("--mode", "relay", "--tunnel-tokens", tokens,
+                "--tunnel-routes", "host:nb.example.com=notebooks",
+                "--tunnel-routes", "path-strip:/g/=grafana",
+                "--tunnel-routes", "header:X-Backend",
+                "--tunnel-backends", "metrics,logs",
+                "--tunnel-backends", "alerts").bootstrap());
+        assertEquals(List.of(
+                RelayOptions.Route.host("nb.example.com", "notebooks"),
+                RelayOptions.Route.pathPrefix("/g", "grafana", true),
+                RelayOptions.Route.header("X-Backend")), relay.routes());
+        assertEquals(java.util.Set.of("metrics", "logs", "alerts"), relay.backends());
+        assertTrue(relay.knownBackends().containsAll(List.of("notebooks", "grafana", "metrics", "logs", "alerts")));
+
+        // Repeating CLI routes replaces the config file's routes.
+        Path cfg = file(dir, "relay.properties", "mode=relay\ntunnel_tokens=" + tokens.replace("\\", "\\\\")
+                + "\ntunnel_routes=host:old.example=old\ntunnel_backends=old_b\n");
+        RelayOptions overridden = BootstrapView.relay(parse("--config", cfg.toString(),
+                "--tunnel-routes", "host-suffix:.relay.example.com",
+                "--tunnel-routes", "header",
+                "--tunnel-backends", "fresh").bootstrap());
+        assertEquals(List.of(RelayOptions.Route.hostSuffix(".relay.example.com"), RelayOptions.Route.header()),
+                overridden.routes());
+        assertEquals(java.util.Set.of("fresh"), overridden.backends());
+
+        // Properties equivalence.
+        java.util.Properties props = new java.util.Properties();
+        props.setProperty("mode", "relay");
+        props.setProperty("tunnel_tokens", tokens);
+        props.setProperty("tunnel_backends", "metrics logs");
+        assertEquals(java.util.Set.of("metrics", "logs"), BootstrapView.relay(BootstrapView.fromProperties(props)).backends());
+
+        // Invalid route specs and invalid backends are rejected.
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> parse("--mode", "relay", "--tunnel-tokens",
+                tokens, "--tunnel-routes", "bogus:abc")).getMessage().startsWith("--tunnel-routes: "));
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> parse("--mode", "relay", "--tunnel-tokens",
+                tokens, "--tunnel-backends", "BadName")).getMessage().startsWith("--tunnel-backends: "));
+        assertEquals("--tunnel-backends needs --mode relay", assertThrows(IllegalArgumentException.class,
+                () -> parse("--tunnel-backends", "notebooks")).getMessage());
+        assertEquals("--tunnel-backends is a relay's setting (--mode relay), not an agent's",
+                assertThrows(IllegalArgumentException.class, () -> parse("--mode", "agent:https://r.example",
+                        "--tunnel-backend", "nb", "--tunnel-backends", "nb")).getMessage());
+    }
+
+    @Test
+    void relayAgentCaParsesCertOnlyAndCombinedWithTokens(@TempDir Path dir) throws Exception {
+        CertificateAuthority ca1 = CertificateAuthority.generate("agent-ca-1");
+        CertificateAuthority ca2 = CertificateAuthority.generate("agent-ca-2");
+        Path caFile = file(dir, "agent-ca.pem", ca1.getCertificatePem());
+        Path bundleFile = file(dir, "agent-bundle.pem", ca1.getCertificatePem() + ca2.getCertificatePem());
+        String tokens = file(dir, "tunnel-tokens", "notebooks=tok1\n").toString();
+
+        // Cert-only relay: no --tunnel-tokens needed; requires --tunnel-port.
+        RelayOptions certOnly = BootstrapView.relay(parse("--mode", "relay", "--tunnel-port", "8443",
+                "--tunnel-agent-ca", caFile.toString(), "--tunnel-backends", "notebooks").bootstrap());
+        assertEquals(List.of(ca1.getCertificate()), certOnly.agentTrust());
+        assertTrue(certOnly.agentCertificateRequired(), "cert-only relay requires a client certificate");
+        assertInstanceOf(CertificateTunnelAuthenticator.class, certOnly.authenticator());
+        assertEquals(java.util.Set.of("notebooks"), certOnly.knownBackends());
+
+        // Multi-CA PEM bundle loads every CA certificate in order.
+        RelayOptions bundle = BootstrapView.relay(parse("--mode", "relay", "--tunnel-port", "8443",
+                "--tunnel-agent-ca", bundleFile.toString()).bootstrap());
+        assertEquals(List.of(ca1.getCertificate(), ca2.getCertificate()), bundle.agentTrust());
+
+        // DER-encoded CA certificate is accepted too.
+        Path derCa = dir.resolve("agent-ca.der");
+        Files.write(derCa, ca1.getCertificate().getEncoded());
+        RelayOptions fromDer = BootstrapView.relay(parse("--mode", "relay", "--tunnel-port", "8443",
+                "--tunnel-agent-ca", derCa.toString()).bootstrap());
+        assertEquals(List.of(ca1.getCertificate()), fromDer.agentTrust());
+
+        // Combined tokens + agent CA accepts both bearer tokens and client certificates.
+        RelayOptions combined = BootstrapView.relay(parse("--mode", "relay", "--tunnel-port", "8443",
+                "--tunnel-tokens", tokens, "--tunnel-agent-ca", caFile.toString()).bootstrap());
+        assertEquals(List.of(ca1.getCertificate()), combined.agentTrust());
+        assertFalse(combined.agentCertificateRequired(), "tokens + certs only wants a certificate");
+        assertEquals("notebooks", authenticate(combined, "notebooks", "tok1").backend());
+
+        // Properties equivalence.
+        java.util.Properties props = new java.util.Properties();
+        props.setProperty("mode", "relay");
+        props.setProperty("tunnel_port", "8443");
+        props.setProperty("tunnel_agent_ca", caFile.toString());
+        RelayOptions fromProps = BootstrapView.relay(BootstrapView.fromProperties(props));
+        assertEquals(List.of(ca1.getCertificate()), fromProps.agentTrust());
+        assertTrue(fromProps.agentCertificateRequired());
+
+        // Errors: --tunnel-agent-ca without --tunnel-port, missing/corrupt CA file, wrong role.
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> parse("--mode", "relay",
+                "--tunnel-agent-ca", caFile.toString())).getMessage().contains("tunnelPort"));
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> parse("--mode", "relay", "--tunnel-port", "8443",
+                "--tunnel-agent-ca", dir.resolve("missing.pem").toString())).getMessage()
+                .startsWith("--tunnel-agent-ca: "));
+        Path notCert = file(dir, "not-a-cert.pem", "hello world\n");
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> parse("--mode", "relay", "--tunnel-port", "8443",
+                "--tunnel-agent-ca", notCert.toString())).getMessage().startsWith("--tunnel-agent-ca: "));
+        assertEquals("--tunnel-agent-ca needs --mode relay", assertThrows(IllegalArgumentException.class,
+                () -> parse("--tunnel-agent-ca", caFile.toString())).getMessage());
+        assertEquals("--tunnel-agent-ca is a relay's setting (--mode relay), not an agent's",
+                assertThrows(IllegalArgumentException.class, () -> parse("--mode", "agent:https://r.example",
+                        "--tunnel-backend", "nb", "--tunnel-agent-ca", caFile.toString())).getMessage());
+    }
+
+    @Test
+    void relayBackendAccessAndUserAuthParse(@TempDir Path dir) throws IOException {
+        String tokens = file(dir, "tunnel-tokens", "docs=t1\nnotebooks=t2\napi=t3\n").toString();
+        Path users = file(dir, "users.txt",
+                "# Relay users\n\nalice:p@ss:with#chars\nbob:bob-pw\n");
+        RelayOptions relay = BootstrapView.relay(parse("--mode", "relay", "--tunnel-tokens", tokens,
+                "--tunnel-user-auth", users.toString(),
+                "--tunnel-backend-access", "docs=public;notebooks=users:alice,bob",
+                "--tunnel-backend-access", "api=authenticated").bootstrap());
+        assertInstanceOf(org.microproxy.extras.OriginBasicAuthenticator.class, relay.userAuthenticator());
+        assertEquals(RelayOptions.Access.PUBLIC, relay.access("docs"));
+        assertEquals(RelayOptions.Access.users("alice", "bob"), relay.access("notebooks"));
+        assertEquals(RelayOptions.Access.AUTHENTICATED, relay.access("api"));
+        assertEquals(RelayOptions.Access.AUTHENTICATED, relay.access("other"),
+                "unlisted backends require authentication when userAuthenticator is set");
+        assertEquals(java.util.Map.of("docs", RelayOptions.Access.PUBLIC,
+                "notebooks", RelayOptions.Access.users("alice", "bob"),
+                "api", RelayOptions.Access.AUTHENTICATED), relay.backendAccess());
+
+        // Verify the parsed OriginBasicAuthenticator checks credentials and challenges with 401.
+        DefaultHttpRequest okAlice = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/");
+        okAlice.headers().set("Authorization", basicAuthHeader("alice", "p@ss:with#chars"));
+        AuthResult.Accepted accepted = assertInstanceOf(AuthResult.Accepted.class,
+                relay.userAuthenticator().authenticate(okAlice, null));
+        assertEquals("alice", accepted.userName());
+
+        DefaultHttpRequest badPw = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/");
+        badPw.headers().set("Authorization", basicAuthHeader("alice", "wrong"));
+        AuthResult.Rejected rejected = assertInstanceOf(AuthResult.Rejected.class,
+                relay.userAuthenticator().authenticate(badPw, null));
+        assertEquals(401, rejected.challenge().status().code());
+        assertTrue(rejected.challenge().headers().get("WWW-Authenticate").startsWith("Basic "));
+
+        // Backend access alone (without --tunnel-user-auth) is valid (e.g. filter sets user).
+        RelayOptions accessOnly = BootstrapView.relay(parse("--mode", "relay", "--tunnel-tokens", tokens,
+                "--tunnel-backend-access", "docs=public notebooks=users:alice").bootstrap());
+        assertNull(accessOnly.userAuthenticator());
+        assertEquals(RelayOptions.Access.PUBLIC, accessOnly.access("docs"));
+        assertEquals(RelayOptions.Access.users("alice"), accessOnly.access("notebooks"));
+
+        // Properties equivalence.
+        java.util.Properties props = new java.util.Properties();
+        props.setProperty("mode", "relay");
+        props.setProperty("tunnel_tokens", tokens);
+        props.setProperty("tunnel_user_auth", users.toString());
+        props.setProperty("tunnel_backend_access", "docs=public notebooks=users:alice,bob api=authenticated");
+        RelayOptions fromProps = BootstrapView.relay(BootstrapView.fromProperties(props));
+        assertEquals(relay.backendAccess(), fromProps.backendAccess());
+        assertInstanceOf(AuthResult.Accepted.class, fromProps.userAuthenticator().authenticate(okAlice, null));
+
+        // Error cases for --tunnel-user-auth (must never leak passwords).
+        String secret = "Sup3rS3cr3tPass!";
+        Path noColon = file(dir, "no-colon.txt", "alice_" + secret + "\n");
+        String noColonMsg = assertThrows(IllegalArgumentException.class, () -> parse("--mode", "relay",
+                "--tunnel-tokens", tokens, "--tunnel-user-auth", noColon.toString())).getMessage();
+        assertTrue(noColonMsg.startsWith("--tunnel-user-auth: "), noColonMsg);
+        assertFalse(noColonMsg.contains(secret), "error must never quote password: " + noColonMsg);
+
+        Path dupUser = file(dir, "dup.txt", "alice:one\nalice:" + secret + "\n");
+        String dupMsg = assertThrows(IllegalArgumentException.class, () -> parse("--mode", "relay",
+                "--tunnel-tokens", tokens, "--tunnel-user-auth", dupUser.toString())).getMessage();
+        assertTrue(dupMsg.startsWith("--tunnel-user-auth: "), dupMsg);
+        assertFalse(dupMsg.contains(secret), "error must never quote password: " + dupMsg);
+
+        Path emptyPw = file(dir, "empty-pw.txt", "alice:\n");
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> parse("--mode", "relay",
+                "--tunnel-tokens", tokens, "--tunnel-user-auth", emptyPw.toString())).getMessage()
+                .startsWith("--tunnel-user-auth: "));
+
+        Path emptyUsers = file(dir, "empty-users.txt", "# only comments\n\n");
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> parse("--mode", "relay",
+                "--tunnel-tokens", tokens, "--tunnel-user-auth", emptyUsers.toString())).getMessage()
+                .startsWith("--tunnel-user-auth: "));
+
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> parse("--mode", "relay",
+                "--tunnel-tokens", tokens, "--tunnel-user-auth", dir.resolve("missing.txt").toString())).getMessage()
+                .startsWith("--tunnel-user-auth: "));
+
+        // Error cases for --tunnel-backend-access.
+        for (String bad : List.of("docs", "Docs=public", "docs=open", "docs=users:", "docs=users:alice,",
+                "docs=users:,alice", "docs=public,api=authenticated")) {
+            assertTrue(assertThrows(IllegalArgumentException.class, () -> parse("--mode", "relay", "--tunnel-tokens",
+                    tokens, "--tunnel-backend-access", bad), "should reject: " + bad).getMessage()
+                    .startsWith("--tunnel-backend-access: "));
+        }
+        assertEquals("--tunnel-user-auth needs --mode relay", assertThrows(IllegalArgumentException.class,
+                () -> parse("--tunnel-user-auth", users.toString())).getMessage());
+        assertEquals("--tunnel-backend-access needs --mode relay", assertThrows(IllegalArgumentException.class,
+                () -> parse("--tunnel-backend-access", "docs=public")).getMessage());
+        assertEquals("--tunnel-user-auth is a relay's setting (--mode relay), not an agent's",
+                assertThrows(IllegalArgumentException.class, () -> parse("--mode", "agent:https://r.example",
+                        "--tunnel-backend", "nb", "--tunnel-user-auth", users.toString())).getMessage());
+        assertEquals("--tunnel-backend-access is a relay's setting (--mode relay), not an agent's",
+                assertThrows(IllegalArgumentException.class, () -> parse("--mode", "agent:https://r.example",
+                        "--tunnel-backend", "nb", "--tunnel-backend-access", "nb=public")).getMessage());
+    }
+
+    @Test
+    void agentHealthCheckParsesFromFlagAndProperty(@TempDir Path dir) throws IOException {
+        String relay = "agent:https://relay.example.com";
+        AgentOptions defaults = BootstrapView.agent(parse("--mode", relay, "--tunnel-backend", "nb",
+                "--tunnel-health-check", "/healthz").bootstrap());
+        assertEquals(new AgentOptions.HealthCheck("/healthz", Duration.ofSeconds(5), Duration.ofSeconds(2), 3, 2),
+                defaults.healthCheck());
+
+        AgentOptions custom = BootstrapView.agent(parse("--mode", relay, "--tunnel-backend", "nb",
+                "--tunnel-health-check", "/healthz?ready=1,interval=10s,timeout=500ms,unhealthy=4,healthy=1").bootstrap());
+        assertEquals(new AgentOptions.HealthCheck("/healthz?ready=1", Duration.ofSeconds(10),
+                Duration.ofMillis(500), 4, 1), custom.healthCheck());
+
+        AgentOptions named = BootstrapView.agent(parse("--mode", relay, "--tunnel-backend", "nb",
+                "--tunnel-health-check", "path=/ready,interval=1m,timeout=3s,unhealthy_threshold=2,healthy_threshold=5")
+                .bootstrap());
+        assertEquals(new AgentOptions.HealthCheck("/ready", Duration.ofMinutes(1), Duration.ofSeconds(3), 2, 5),
+                named.healthCheck());
+
+        // Properties equivalence and --tunnel-health-check off overriding config file.
+        Path cfg = file(dir, "agent.properties", "mode=" + relay + "\ntunnel_backend=nb\n"
+                + "tunnel_health_check=/healthz,interval=10s,timeout=500ms,unhealthy=4,healthy=1\n");
+        assertEquals(new AgentOptions.HealthCheck("/healthz", Duration.ofSeconds(10), Duration.ofMillis(500), 4, 1),
+                BootstrapView.agent(parse("--config", cfg.toString()).bootstrap()).healthCheck());
+        assertNull(BootstrapView.agent(parse("--config", cfg.toString(), "--tunnel-health-check", "off").bootstrap())
+                .healthCheck());
+
+        // Invalid specs and role checks.
+        for (String bad : List.of("", "healthz", "interval=5s", "/healthz,interval=0s", "/healthz,interval=5",
+                "/healthz,timeout=-1s", "/healthz,timeout=2d", "/healthz,unhealthy=0", "/healthz,healthy=x",
+                "/healthz,retries=2", "/a,/b", "/a,path=/b")) {
+            assertTrue(assertThrows(IllegalArgumentException.class, () -> parse("--mode", relay, "--tunnel-backend",
+                    "nb", "--tunnel-health-check", bad), "should reject: " + bad).getMessage()
+                    .startsWith("--tunnel-health-check: "));
+        }
+        assertEquals("--tunnel-health-check needs --mode agent:<uri>", assertThrows(IllegalArgumentException.class,
+                () -> parse("--tunnel-health-check", "/healthz")).getMessage());
+        String tokens = file(dir, "tunnel-tokens", "nb=tok1\n").toString();
+        assertEquals("--tunnel-health-check is an agent's setting (--mode agent:<uri>), not a relay's",
+                assertThrows(IllegalArgumentException.class, () -> parse("--mode", "relay", "--tunnel-tokens", tokens,
+                        "--tunnel-health-check", "/healthz")).getMessage());
+    }
+
+    @Test
+    void agentClientCertificateParsesPemEncryptedAndKeyStore(@TempDir Path dir) throws Exception {
+        String relay = "agent:https://relay.example.com:8443";
+        CertificateAuthority ca = CertificateAuthority.generate("agent-ca");
+        java.security.KeyPair ec = ecKeyPair();
+        java.security.cert.X509Certificate ecCert = issueAgentCert(ca, ec.getPublic(), "agent-ec", "notebooks");
+        java.security.KeyPair rsa = rsaKeyPair();
+        java.security.cert.X509Certificate rsaCert = issueAgentCert(ca, rsa.getPublic(), "agent-rsa", "notebooks");
+
+        Path ecCertPem = file(dir, "ec.pem", pem("CERTIFICATE", ecCert.getEncoded()) + ca.getCertificatePem());
+        Path ecKeyPem = file(dir, "ec.key", pem("PRIVATE KEY", ec.getPrivate().getEncoded()));
+        String keyPw = "--EncKeyPass#42";
+        Path encKeyPem = file(dir, "ec-enc.key", pem("ENCRYPTED PRIVATE KEY", encryptPkcs8(ec.getPrivate(), keyPw.toCharArray())));
+        Path combinedPem = file(dir, "combined.pem", pem("CERTIFICATE", ecCert.getEncoded())
+                + pem("PRIVATE KEY", ec.getPrivate().getEncoded()));
+        Path rsaCertPem = file(dir, "rsa.pem", pem("CERTIFICATE", rsaCert.getEncoded()));
+        Path rsaKeyPem = file(dir, "rsa.key", pem("PRIVATE KEY", rsa.getPrivate().getEncoded()));
+
+        // PKCS#12 keystore.
+        Path p12 = dir.resolve("agent.p12");
+        java.security.KeyStore store = java.security.KeyStore.getInstance("PKCS12");
+        store.load(null, null);
+        store.setKeyEntry("agent", ec.getPrivate(), "store-pw".toCharArray(),
+                new java.security.cert.Certificate[] {ecCert, ca.getCertificate()});
+        try (var out = Files.newOutputStream(p12)) {
+            store.store(out, "store-pw".toCharArray());
+        }
+
+        // 1. Unencrypted PEM cert chain + PKCS#8 key (EC and RSA).
+        AgentOptions fromPem = BootstrapView.agent(parse("--mode", relay, "--tunnel-backend", "notebooks",
+                "--tunnel-client-cert", ecCertPem.toString(), "--tunnel-client-key", ecKeyPem.toString()).bootstrap());
+        assertNotNull(fromPem.clientKeyMaterial());
+        assertEquals(List.of(ecCert, ca.getCertificate()), fromPem.clientKeyMaterial().chain());
+        assertEquals(ec.getPrivate(), fromPem.clientKeyMaterial().privateKey());
+
+        AgentOptions fromRsa = BootstrapView.agent(parse("--mode", relay, "--tunnel-backend", "notebooks",
+                "--tunnel-client-cert", rsaCertPem.toString(), "--tunnel-client-key", rsaKeyPem.toString()).bootstrap());
+        assertEquals(List.of(rsaCert), fromRsa.clientKeyMaterial().chain());
+        assertEquals(rsa.getPrivate(), fromRsa.clientKeyMaterial().privateKey());
+
+        // 2. Encrypted PKCS#8 PEM key + password (also verify redaction when password starts with "--").
+        HttpProxyServerBootstrap encBootstrap = parse("--mode", relay, "--tunnel-backend", "notebooks",
+                "--tunnel-client-cert", ecCertPem.toString(), "--tunnel-client-key", encKeyPem.toString(),
+                "--tunnel-client-key-password", keyPw).bootstrap();
+        AgentOptions fromEnc = BootstrapView.agent(encBootstrap);
+        assertEquals(ec.getPrivate(), fromEnc.clientKeyMaterial().privateKey());
+        java.util.Map<String, Object> redacted = BootstrapView.redactedCommandLine(encBootstrap);
+        assertEquals("[redacted]", redacted.get("--tunnel-client-key-password"));
+        assertFalse(redacted.toString().contains("EncKeyPass"), "/server_info: " + redacted);
+
+        // 3. Combined PEM (cert + key in one file).
+        AgentOptions fromCombined = BootstrapView.agent(parse("--mode", relay, "--tunnel-backend", "notebooks",
+                "--tunnel-client-cert", combinedPem.toString()).bootstrap());
+        assertEquals(ec.getPrivate(), fromCombined.clientKeyMaterial().privateKey());
+
+        // 3b. Combined PEM with encrypted PKCS#8 key.
+        Path combinedEnc = file(dir, "combined-enc.pem", pem("CERTIFICATE", ecCert.getEncoded())
+                + pem("ENCRYPTED PRIVATE KEY", encryptPkcs8(ec.getPrivate(), keyPw.toCharArray())));
+        AgentOptions fromCombinedEnc = BootstrapView.agent(parse("--mode", relay, "--tunnel-backend", "notebooks",
+                "--tunnel-client-cert", combinedEnc.toString(), "--tunnel-client-key-password", keyPw).bootstrap());
+        assertEquals(ec.getPrivate(), fromCombinedEnc.clientKeyMaterial().privateKey());
+
+        // 3c. PKCS#1 RSA PEM key and SEC1 EC PEM key (with EC PARAMETERS).
+        byte[][] rsaParts = unwrapPkcs8(rsa.getPrivate().getEncoded());
+        Path pkcs1RsaPem = file(dir, "rsa-pkcs1.key", pem("RSA PRIVATE KEY", rsaParts[1]));
+        AgentOptions fromPkcs1 = BootstrapView.agent(parse("--mode", relay, "--tunnel-backend", "notebooks",
+                "--tunnel-client-cert", rsaCertPem.toString(), "--tunnel-client-key", pkcs1RsaPem.toString()).bootstrap());
+        assertEquals(rsa.getPrivate(), fromPkcs1.clientKeyMaterial().privateKey());
+
+        byte[][] ecParts = unwrapPkcs8(ec.getPrivate().getEncoded());
+        Path sec1EcPem = file(dir, "ec-sec1.key",
+                pem("EC PARAMETERS", ecParts[0]) + pem("EC PRIVATE KEY", ecParts[1]));
+        AgentOptions fromSec1 = BootstrapView.agent(parse("--mode", relay, "--tunnel-backend", "notebooks",
+                "--tunnel-client-cert", ecCertPem.toString(), "--tunnel-client-key", sec1EcPem.toString()).bootstrap());
+        assertEquals(ec.getPrivate(), fromSec1.clientKeyMaterial().privateKey());
+
+        // 3d. Legacy OpenSSL PEM-encrypted key is refused with conversion guidance.
+        Path legacyEnc = file(dir, "legacy.key", "-----BEGIN RSA PRIVATE KEY-----\n"
+                + "Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00112233445566778899AABBCCDDEEFF\n\nAAAA\n"
+                + "-----END RSA PRIVATE KEY-----\n");
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> parse("--mode", relay, "--tunnel-backend",
+                "notebooks", "--tunnel-client-cert", rsaCertPem.toString(), "--tunnel-client-key",
+                legacyEnc.toString(), "--tunnel-client-key-password", "pw")).getMessage()
+                .contains("openssl pkcs8 -topk8"));
+
+        // 4. PKCS#12 keystore via --tunnel-client-cert + --tunnel-client-key-password.
+        AgentOptions fromP12 = BootstrapView.agent(parse("--mode", relay, "--tunnel-backend", "notebooks",
+                "--tunnel-client-cert", p12.toString(), "--tunnel-client-key-password", "store-pw").bootstrap());
+        assertEquals(List.of(ecCert, ca.getCertificate()), fromP12.clientKeyMaterial().chain());
+        assertEquals(ec.getPrivate(), fromP12.clientKeyMaterial().privateKey());
+
+        // 5. Properties equivalence & config + CLI password override.
+        Path cfg = file(dir, "agent-cert.properties", "mode=" + relay + "\ntunnel_backend=notebooks\n"
+                + "tunnel_client_cert=" + ecCertPem.toString().replace("\\", "\\\\") + "\n"
+                + "tunnel_client_key=" + encKeyPem.toString().replace("\\", "\\\\") + "\n");
+        AgentOptions fromConfigAndFlag = BootstrapView.agent(parse("--config", cfg.toString(),
+                "--tunnel-client-key-password", keyPw).bootstrap());
+        assertEquals(ec.getPrivate(), fromConfigAndFlag.clientKeyMaterial().privateKey());
+
+        // Error cases: encrypted without password, wrong password (never quoted), mismatched key, missing pair, role.
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> parse("--mode", relay, "--tunnel-backend",
+                "notebooks", "--tunnel-client-cert", ecCertPem.toString(), "--tunnel-client-key", encKeyPem.toString()))
+                .getMessage().contains("--tunnel-client-key-password"));
+        String wrongPw = "WrongSecret999!";
+        String wrongPwMsg = assertThrows(IllegalArgumentException.class, () -> parse("--mode", relay,
+                "--tunnel-backend", "notebooks", "--tunnel-client-cert", ecCertPem.toString(),
+                "--tunnel-client-key", encKeyPem.toString(), "--tunnel-client-key-password", wrongPw)).getMessage();
+        assertTrue(wrongPwMsg.startsWith("--tunnel-client-key: "), wrongPwMsg);
+        assertFalse(wrongPwMsg.contains(wrongPw), "error must never quote password: " + wrongPwMsg);
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> parse("--mode", relay, "--tunnel-backend",
+                "notebooks", "--tunnel-client-cert", ecCertPem.toString())).getMessage()
+                .contains("--tunnel-client-key"));
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> parse("--mode", relay, "--tunnel-backend",
+                "notebooks", "--tunnel-client-cert", ecCertPem.toString(), "--tunnel-client-key", rsaKeyPem.toString()))
+                .getMessage().contains("does not match"));
+        assertEquals("--tunnel-client-key needs --tunnel-client-cert", assertThrows(IllegalArgumentException.class,
+                () -> parse("--mode", relay, "--tunnel-backend", "notebooks", "--tunnel-client-key",
+                        ecKeyPem.toString())).getMessage());
+        assertEquals("--tunnel-client-key-password needs --tunnel-client-cert", assertThrows(
+                IllegalArgumentException.class, () -> parse("--mode", relay, "--tunnel-backend", "notebooks",
+                        "--tunnel-client-key-password", "pw")).getMessage());
+        assertEquals("--tunnel-client-cert needs --mode agent:<uri>", assertThrows(IllegalArgumentException.class,
+                () -> parse("--tunnel-client-cert", ecCertPem.toString())).getMessage());
+        String tokens = file(dir, "tunnel-tokens", "notebooks=tok1\n").toString();
+        assertEquals("--tunnel-client-cert is an agent's setting (--mode agent:<uri>), not a relay's",
+                assertThrows(IllegalArgumentException.class, () -> parse("--mode", "relay", "--tunnel-tokens", tokens,
+                        "--tunnel-client-cert", ecCertPem.toString())).getMessage());
+    }
+
+    @Test
+    void agentViaProxyAndNoProxyParseFromFlagAndProperty(@TempDir Path dir) throws IOException {
+        String relay = "agent:https://relay.example.com";
+        HttpProxyServerBootstrap b = parse("--mode", relay, "--tunnel-backend", "notebooks",
+                "--tunnel-via", "https://agent:s3cr3tPw@proxy.corp:8443",
+                "--tunnel-no-proxy", "localhost,.corp,10.0.0.0/8").bootstrap();
+        AgentOptions agent = BootstrapView.agent(b);
+        assertEquals(java.net.URI.create("https://agent:s3cr3tPw@proxy.corp:8443"), agent.via());
+        assertTrue(agent.noProxy().matches("localhost", 443));
+        assertTrue(agent.noProxy().matches("relay.corp", 443));
+        assertFalse(agent.noProxy().matches("relay.example.com", 443));
+        // Proxy credentials are redacted in /server_info and toString().
+        java.util.Map<String, Object> shown = BootstrapView.redactedCommandLine(b);
+        assertEquals("https://[redacted]@proxy.corp:8443", shown.get("--tunnel-via"));
+        assertFalse(shown.toString().contains("s3cr3tPw"), "/server_info: " + shown);
+        assertFalse(agent.toString().contains("s3cr3tPw"), "toString: " + agent);
+
+        // --tunnel-via off / direct clears a config file's tunnel_via.
+        Path cfg = file(dir, "agent-via.properties", "mode=" + relay + "\ntunnel_backend=notebooks\n"
+                + "tunnel_via=http://proxy.corp:3128\ntunnel_no_proxy=localhost\n");
+        AgentOptions fromFile = BootstrapView.agent(parse("--config", cfg.toString()).bootstrap());
+        assertEquals(java.net.URI.create("http://proxy.corp:3128"), fromFile.via());
+        assertTrue(fromFile.noProxy().matches("localhost", 443));
+        AgentOptions cleared = BootstrapView.agent(parse("--config", cfg.toString(), "--tunnel-via", "off").bootstrap());
+        assertNull(cleared.via());
+        assertTrue(cleared.noProxy().isEmpty());
+
+        // --tunnel-via env reads environment (without crashing when unset).
+        assertNotNull(BootstrapView.agent(parse("--mode", relay, "--tunnel-backend", "notebooks",
+                "--tunnel-via", "env").bootstrap()));
+
+        // Error cases: bad scheme, path in URI, malformed URI (never leak password!), bad port, wrong role.
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> parse("--mode", relay, "--tunnel-backend", "nb",
+                "--tunnel-via", "socks5://proxy.corp:1080")).getMessage().startsWith("--tunnel-via: "));
+        String pw = "MyViaSecret99!";
+        String pathMsg = assertThrows(IllegalArgumentException.class, () -> parse("--mode", relay, "--tunnel-backend",
+                "nb", "--tunnel-via", "http://agent:" + pw + "@proxy.corp:3128/path")).getMessage();
+        assertTrue(pathMsg.startsWith("--tunnel-via: "), pathMsg);
+        assertFalse(pathMsg.contains(pw), "error must never quote proxy password: " + pathMsg);
+        String syntaxMsg = assertThrows(IllegalArgumentException.class, () -> parse("--mode", relay, "--tunnel-backend",
+                "nb", "--tunnel-via", "http://agent:" + pw + "@bad host:3128")).getMessage();
+        assertTrue(syntaxMsg.startsWith("--tunnel-via: "), syntaxMsg);
+        assertFalse(syntaxMsg.contains(pw), "error must never quote proxy password: " + syntaxMsg);
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> parse("--mode", relay, "--tunnel-backend", "nb",
+                "--tunnel-via", "http://proxy.corp:70000")).getMessage().startsWith("--tunnel-via: "));
+        assertEquals("--tunnel-via needs --mode agent:<uri>", assertThrows(IllegalArgumentException.class,
+                () -> parse("--tunnel-via", "http://proxy.corp:3128")).getMessage());
+        assertEquals("--tunnel-no-proxy needs --mode agent:<uri>", assertThrows(IllegalArgumentException.class,
+                () -> parse("--tunnel-no-proxy", "localhost")).getMessage());
+        String tokens = file(dir, "tunnel-tokens", "nb=tok1\n").toString();
+        assertEquals("--tunnel-via is an agent's setting (--mode agent:<uri>), not a relay's",
+                assertThrows(IllegalArgumentException.class, () -> parse("--mode", "relay", "--tunnel-tokens", tokens,
+                        "--tunnel-via", "http://proxy.corp:3128")).getMessage());
+    }
+
+    @Test
+    void propertiesGiveTheSamePhase2And3TunnelOptionsAsTheFlags(@TempDir Path dir) throws Exception {
+        CertificateAuthority ca = CertificateAuthority.generate("agent-ca");
+        Path caFile = file(dir, "ca.pem", ca.getCertificatePem());
+        Path tokens = file(dir, "tunnel-tokens", "notebooks=tok1\n");
+        Path users = file(dir, "users.txt", "alice:alice-pw\n");
+
+        java.util.Properties relayProps = new java.util.Properties();
+        relayProps.setProperty("mode", "relay");
+        relayProps.setProperty("tunnel_port", "8443");
+        relayProps.setProperty("tunnel_path", "/tun");
+        relayProps.setProperty("tunnel_tokens", tokens.toString());
+        relayProps.setProperty("tunnel_agent_ca", caFile.toString());
+        relayProps.setProperty("tunnel_default_backend", "notebooks");
+        relayProps.setProperty("tunnel_routes", "host-suffix:.relay.example.com, path-strip:/g/=grafana");
+        relayProps.setProperty("tunnel_backends", "metrics,logs");
+        relayProps.setProperty("tunnel_user_auth", users.toString());
+        relayProps.setProperty("tunnel_backend_access", "docs=public;notebooks=users:alice");
+        relayProps.setProperty("tunnel_same_listener", "true");
+        relayProps.setProperty("tunnel_allow_plaintext", "true");
+
+        RelayOptions relayFromProps = BootstrapView.relay(BootstrapView.fromProperties(relayProps));
+        RelayOptions relayFromFlags = BootstrapView.relay(parse("--mode", "relay", "--tunnel-port", "8443",
+                "--tunnel-path", "/tun", "--tunnel-tokens", tokens.toString(), "--tunnel-agent-ca", caFile.toString(),
+                "--tunnel-default-backend", "notebooks", "--tunnel-routes", "host-suffix:.relay.example.com",
+                "--tunnel-routes", "path-strip:/g/=grafana", "--tunnel-backends", "metrics,logs",
+                "--tunnel-user-auth", users.toString(), "--tunnel-backend-access", "docs=public",
+                "--tunnel-backend-access", "notebooks=users:alice", "--tunnel-same-listener",
+                "--tunnel-allow-plaintext").bootstrap());
+        assertEquals(relayFromFlags.toString(), relayFromProps.toString());
+
+        java.security.KeyPair kp = ecKeyPair();
+        java.security.cert.X509Certificate cert = issueAgentCert(ca, kp.getPublic(), "agent-1", "notebooks");
+        Path certPem = file(dir, "cert.pem", pem("CERTIFICATE", cert.getEncoded()));
+        Path encKeyPem = file(dir, "enc.key", pem("ENCRYPTED PRIVATE KEY", encryptPkcs8(kp.getPrivate(), "pw".toCharArray())));
+        Path tokenFile = file(dir, "token", "tok1\n");
+
+        java.util.Properties agentProps = new java.util.Properties();
+        agentProps.setProperty("mode", "agent:https://r1.example.com:8443");
+        agentProps.setProperty("tunnel_backend", "notebooks");
+        agentProps.setProperty("tunnel_to", "http://localhost:8080");
+        agentProps.setProperty("tunnel_connections", "3");
+        agentProps.setProperty("tunnel_token_file", tokenFile.toString());
+        agentProps.setProperty("tunnel_client_cert", certPem.toString());
+        agentProps.setProperty("tunnel_client_key", encKeyPem.toString());
+        agentProps.setProperty("tunnel_client_key_password", "pw");
+        agentProps.setProperty("tunnel_via", "http://agent:secret@proxy.corp:3128");
+        agentProps.setProperty("tunnel_no_proxy", "localhost,.corp");
+        agentProps.setProperty("tunnel_health_check", "/healthz,interval=10s,timeout=1s,unhealthy=2,healthy=1");
+        agentProps.setProperty("tunnel_forward_user", "true");
+        agentProps.setProperty("tunnel_strip_authorization", "on");
+        agentProps.setProperty("tunnel_tcp_ports", "5432,22");
+
+        AgentOptions agentFromProps = BootstrapView.agent(BootstrapView.fromProperties(agentProps));
+        AgentOptions agentFromFlags = BootstrapView.agent(parse("--mode", "agent:https://r1.example.com:8443",
+                "--tunnel-backend", "notebooks", "--tunnel-to", "http://localhost:8080", "--tunnel-connections", "3",
+                "--tunnel-token-file", tokenFile.toString(), "--tunnel-client-cert", certPem.toString(),
+                "--tunnel-client-key", encKeyPem.toString(), "--tunnel-client-key-password", "pw",
+                "--tunnel-via", "http://agent:secret@proxy.corp:3128", "--tunnel-no-proxy", "localhost,.corp",
+                "--tunnel-health-check", "/healthz,interval=10s,timeout=1s,unhealthy=2,healthy=1",
+                "--tunnel-forward-user", "--tunnel-strip-authorization", "--tunnel-tcp-ports", "5432,22").bootstrap());
+        assertEquals(agentFromFlags.toString(), agentFromProps.toString());
+        assertEquals(agentFromFlags.healthCheck(), agentFromProps.healthCheck());
+        assertEquals(agentFromFlags.via(), agentFromProps.via());
+        assertEquals(agentFromFlags.clientKeyMaterial().privateKey(), agentFromProps.clientKeyMaterial().privateKey());
+    }
+
+    /** Extracts {algorithmParamsDer, innerKeyOctetString} from a PKCS#8 PrivateKeyInfo DER. */
+    private static byte[][] unwrapPkcs8(byte[] der) {
+        int[] at = {0};
+        if (der[at[0]++] != 0x30) throw new AssertionError("expected SEQUENCE");
+        derLen(der, at);
+        if (der[at[0]++] != 0x02) throw new AssertionError("expected version INTEGER");
+        int verLen = derLen(der, at);
+        at[0] += verLen;
+        if (der[at[0]++] != 0x30) throw new AssertionError("expected AlgorithmIdentifier SEQUENCE");
+        int algLen = derLen(der, at);
+        int algEnd = at[0] + algLen;
+        if (der[at[0]++] != 0x06) throw new AssertionError("expected algorithm OID");
+        int oidLen = derLen(der, at);
+        at[0] += oidLen;
+        byte[] params = Arrays.copyOfRange(der, at[0], algEnd);
+        at[0] = algEnd;
+        if (der[at[0]++] != 0x04) throw new AssertionError("expected privateKey OCTET STRING");
+        int keyLen = derLen(der, at);
+        return new byte[][] {params, Arrays.copyOfRange(der, at[0], at[0] + keyLen)};
+    }
+
+    private static int derLen(byte[] der, int[] at) {
+        int b = der[at[0]++] & 0xff;
+        if (b < 128) return b;
+        int n = b & 0x7f;
+        int len = 0;
+        for (int i = 0; i < n; i++) len = (len << 8) | (der[at[0]++] & 0xff);
+        return len;
+    }
+
+    @Test
+    void relayAndAgentConfiguredFromCliAuthenticateAndForwardEndToEnd(@TempDir Path dir) throws Exception {
+        CertificateAuthority relayCa = CertificateAuthority.generate("relay-ca");
+        java.security.KeyPair relayKey = ecKeyPair();
+        java.security.cert.X509Certificate relayCert = relayCa.issue(relayKey.getPublic(), List.of("localhost", "127.0.0.1"));
+        Path relayStore = dir.resolve("relay.p12");
+        java.security.KeyStore ks = java.security.KeyStore.getInstance("PKCS12");
+        ks.load(null, null);
+        ks.setKeyEntry("relay", relayKey.getPrivate(), "pw".toCharArray(),
+                new java.security.cert.Certificate[] {relayCert, relayCa.getCertificate()});
+        try (var out = Files.newOutputStream(relayStore)) {
+            ks.store(out, "pw".toCharArray());
+        }
+
+        CertificateAuthority agentCa = CertificateAuthority.generate("agent-ca");
+        Path agentCaFile = file(dir, "agent-ca.pem", agentCa.getCertificatePem());
+        java.security.KeyPair agentKey = ecKeyPair();
+        java.security.cert.X509Certificate agentCert = issueAgentCert(agentCa, agentKey.getPublic(), "agent-1", "notebooks");
+        Path agentCertPem = file(dir, "agent.pem", pem("CERTIFICATE", agentCert.getEncoded()));
+        Path agentKeyPem = file(dir, "agent-enc.key", pem("ENCRYPTED PRIVATE KEY",
+                encryptPkcs8(agentKey.getPrivate(), "agent-pw".toCharArray())));
+        Path users = file(dir, "users.txt", "alice:alice-pw\nbob:bob-pw\n");
+
+        HttpServer backend = origin(ex -> {
+            String body = "user=" + ex.getRequestHeaders().getFirst(AgentOptions.USER_HEADER)
+                    + ";auth=" + ex.getRequestHeaders().getFirst("Authorization");
+            byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+            ex.sendResponseHeaders(200, bytes.length);
+            try (var os = ex.getResponseBody()) {
+                os.write(bytes);
+            }
+        });
+
+        HttpProxyServer relay = launch("--port", "0", "--listener-keystore", relayStore.toString(),
+                "--listener-keystore-password", "pw", "--mode", "relay", "--tunnel-port", "0",
+                "--tunnel-agent-ca", agentCaFile.toString(),
+                "--tunnel-routes", "path-strip:/nb/=notebooks",
+                "--tunnel-backends", "docs,notebooks",
+                "--tunnel-user-auth", users.toString(),
+                "--tunnel-backend-access", "docs=public;notebooks=users:alice");
+        assertEquals(ServerState.LIVE, relay.state());
+
+        int tunnelPort = org.microproxy.impl.RelayProbe.tunnelAddress(relay).getPort();
+        HttpProxyServerBootstrap agentBoot = parse(
+                "--mode", "agent:https://localhost:" + tunnelPort,
+                "--tunnel-backend", "notebooks",
+                "--tunnel-to", "http://127.0.0.1:" + backend.getAddress().getPort(),
+                "--tunnel-connections", "1",
+                "--tunnel-client-cert", agentCertPem.toString(),
+                "--tunnel-client-key", agentKeyPem.toString(),
+                "--tunnel-client-key-password", "agent-pw",
+                "--tunnel-forward-user",
+                "--tunnel-strip-authorization").bootstrap();
+        AgentOptions parsedAgent = BootstrapView.agent(agentBoot);
+        HttpProxyServer agent = agentBoot.withAgent(parsedAgent.toBuilder().trust(relayCa.clientContext()).build()).start();
+        servers.add(agent);
+
+        ReverseTunnelHarness.await("the CLI agent to connect",
+                () -> org.microproxy.impl.RelayProbe.agents(relay, "notebooks") == 1);
+
+        HttpClient http = HttpClient.newBuilder().sslContext(relayCa.clientContext()).build();
+        String base = "https://localhost:" + relay.getListenAddress().getPort();
+
+        var unauth = http.send(java.net.http.HttpRequest.newBuilder(java.net.URI.create(base + "/nb/hello")).build(),
+                java.net.http.HttpResponse.BodyHandlers.ofString());
+        assertEquals(401, unauth.statusCode());
+        assertTrue(unauth.headers().firstValue("WWW-Authenticate").orElse("").startsWith("Basic "));
+
+        var forbidden = http.send(java.net.http.HttpRequest.newBuilder(java.net.URI.create(base + "/nb/hello"))
+                .header("Authorization", basicAuthHeader("bob", "bob-pw")).build(),
+                java.net.http.HttpResponse.BodyHandlers.ofString());
+        assertEquals(403, forbidden.statusCode());
+
+        var ok = http.send(java.net.http.HttpRequest.newBuilder(java.net.URI.create(base + "/nb/hello"))
+                .header("Authorization", basicAuthHeader("alice", "alice-pw")).build(),
+                java.net.http.HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, ok.statusCode());
+        assertEquals("user=alice;auth=null", ok.body(),
+                "MicroProxy-User forwarded and Authorization stripped at origin");
     }
 }

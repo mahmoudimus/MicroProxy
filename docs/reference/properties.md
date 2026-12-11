@@ -46,18 +46,26 @@ replay](../guides/addons.md)), and so are `--mitm` and its CA options.
 | `path_with_escaped_slashes_action` | for request paths holding `%2F` or `%5C`: `keep`, `reject` (`400`), `redirect` (`307` to the unescaped path) or `unescape` (and forward); Envoy's names (`keep_unchanged`, `reject_request`, `unescape_and_redirect`, `unescape_and_forward`) work too | `keep` |
 | `tunnel_port` | with `mode=relay` (required unless `tunnel_same_listener`), the port agents connect on (`0` = any free port) | none: a relay does not start without it or `tunnel_same_listener` |
 | `tunnel_path` | with `mode=relay`, the path agents upgrade at | `/.well-known/microproxy-tunnel` |
-| `tunnel_tokens` | with `mode=relay` (required), a file of the agents' `backend=token` entries | none |
+| `tunnel_tokens` | with `mode=relay` (required unless `tunnel_agent_ca`), a file of the agents' `backend=token` entries | none |
+| `tunnel_agent_ca` | with `mode=relay` (needs `tunnel_port`), a PEM or DER file of CA certificates that verify agents' TLS client certificates (SAN URI `urn:microproxy:backend:<name>`); may be combined with `tunnel_tokens` (see [Client certificates](../guides/reverse-tunnels.md#client-certificates)) | none |
 | `tunnel_default_backend` | with `mode=relay`, the backend of user requests that routing gives none | none: `502` |
 | `tunnel_routes` | with `mode=relay`, the routes that pick each user request's backend, in order, separated by commas or spaces: `host-suffix:<.suffix>`, `host:<host>=<backend>`, `path:<prefix>=<backend>`, `path-strip:<prefix>=<backend>`, `header[:<name>]` (see [Routing](../guides/reverse-tunnels.md#routing)) | none: the default backend |
+| `tunnel_backends` | with `mode=relay`, known backend names separated by commas or spaces, so `host-suffix` or `header` routes answer `503` rather than `404` when no token file lists them | none |
+| `tunnel_user_auth` | with `mode=relay`, UTF-8 file of `user:password` lines (`#` comments and blank lines skipped) for per-backend origin-style HTTP Basic authentication (see [Per-backend user access](../guides/reverse-tunnels.md#per-backend-user-access)) | none |
+| `tunnel_backend_access` | with `mode=relay`, per-backend access rules (`<backend>=public`, `<backend>=authenticated`, or `<backend>=users:<u1>[,<u2>...]`), separated by `;` or spaces (see [Per-backend user access](../guides/reverse-tunnels.md#per-backend-user-access)) | none: `authenticated` if `tunnel_user_auth` is set, else `public` |
 | `tunnel_same_listener` | with `mode=relay`, agents may also upgrade on the TLS listener at `tunnel_path`, which users get `404` at (see [Agents on the user listener](../guides/reverse-tunnels.md#agents-on-the-user-listener)) | `false` |
 | `tunnel_backend` | with `mode=agent:<uri>` (required), the backend the agent serves | none |
 | `tunnel_to` | with `mode=agent:<uri>`, where the agent sends requests: `[scheme://]host[:port]`, `http`, `https` or `h2c` | none |
 | `tunnel_connections` | with `mode=agent:<uri>`, tunnels kept open, 1 to 64 | `2` |
 | `tunnel_token` / `tunnel_token_file` / `tunnel_token_env` | with `mode=agent:<uri>`, the agent's bearer token: the value / the first line of a file, read for each tunnel / an environment variable; one of the three | none |
-| `tunnel_tcp_ports` | with `mode=agent:<uri>`, the TCP ports of the `tunnel_to` host that the relay may open with `CONNECT`, separated by commas or spaces | none: `403` |
-| `tunnel_allow_plaintext` | for tests only: a relay takes agents without TLS, an agent dials `http://` relays | `false` |
+| `tunnel_client_cert` / `tunnel_client_key` / `tunnel_client_key_password` | with `mode=agent:<uri>`, client certificate PEM chain (with `tunnel_client_key`: PKCS#8, encrypted PKCS#8, SEC1 EC, or PKCS#1 RSA), combined PEM, or PKCS#12/JKS key store, and its password if encrypted (see [Client certificates](../guides/reverse-tunnels.md#client-certificates)) | none |
+| `tunnel_via` | with `mode=agent:<uri>`, outbound HTTP/HTTPS proxy for `CONNECT` to relays (`http(s)://[user:pw@]host[:port]`), `env` for `HTTPS_PROXY`/`NO_PROXY`, or `off`/`direct` | direct |
+| `tunnel_no_proxy` | with `mode=agent:<uri>`, relays dialed directly despite `tunnel_via` (`NO_PROXY` syntax) | none |
+| `tunnel_health_check` | with `mode=agent:<uri>`, target health probe: `<path>[,interval=<d>][,timeout=<d>][,unhealthy=<n>][,healthy=<n>]` (defaults: `5s`, `2s`, `3`, `2`; units `ms`, `s`, `m`, `h`), or `off` (see [Several agents and draining](../guides/reverse-tunnels.md#several-agents-and-draining)) | off |
 | `tunnel_forward_user` | with `mode=agent:<uri>`, pass `MicroProxy-User` (the user the relay authenticated) on to the backend (see [User identity](../guides/reverse-tunnels.md#user-identity)) | `false`: removed |
 | `tunnel_strip_authorization` | with `mode=agent:<uri>`, remove `Authorization` from requests before the agent's filters | `false` |
+| `tunnel_tcp_ports` | with `mode=agent:<uri>`, the TCP ports of the `tunnel_to` host that the relay may open with `CONNECT`, separated by commas or spaces | none: `403` |
+| `tunnel_allow_plaintext` | for tests only: a relay takes agents without TLS, an agent dials `http://` relays | `false` |
 | `ignore_hosts` / `allow_hosts` | comma-separated regular expressions for `host:port` names (CONNECT target, SNI) whose TLS is tunnelled untouched / the only ones intercepted (see [Ignoring and allowing hosts](../guides/mitm.md#ignoring-and-allowing-hosts)) | none |
 | `tcp_hosts` | comma-separated regular expressions for host names (CONNECT target, SNI) relayed as raw TCP even when they look like HTTP (see [Raw TCP streams](../guides/tcp-hooks.md#raw-tcp-streams)) | none |
 | `quic_hosts` | comma-separated regular expressions for host names (server, SNI) whose intercepted QUIC is relayed stream by stream, even HTTP/3 (see [QUIC stream hooks](../guides/quic-hooks.md)) | none |

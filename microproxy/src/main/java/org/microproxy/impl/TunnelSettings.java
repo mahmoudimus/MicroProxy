@@ -1,26 +1,59 @@
 package org.microproxy.impl;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.GeneralSecurityException;
+import java.security.Key;
+import java.security.KeyFactory;
+import java.security.KeyStore;
+import java.security.PrivateKey;
+import java.security.PublicKey;
+import java.security.Signature;
+import java.security.cert.Certificate;
+import java.security.cert.CertificateFactory;
+import java.security.cert.X509Certificate;
+import java.security.interfaces.RSAPrivateKey;
+import java.security.interfaces.RSAPublicKey;
+import java.security.spec.PKCS8EncodedKeySpec;
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Base64;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import javax.crypto.Cipher;
+import javax.crypto.EncryptedPrivateKeyInfo;
+import javax.crypto.SecretKeyFactory;
+import javax.crypto.spec.PBEKeySpec;
 import org.microproxy.AgentOptions;
+import org.microproxy.CertificateTunnelAuthenticator;
 import org.microproxy.HttpProxyServerBootstrap;
+import org.microproxy.KeyMaterial;
+import org.microproxy.NoProxyRules;
+import org.microproxy.ProxyAuthenticator;
 import org.microproxy.RelayOptions;
 import org.microproxy.ReverseProxyMode;
+import org.microproxy.TunnelAuthenticator;
 import org.microproxy.TunnelPrincipal;
 import org.microproxy.TunnelTokens;
+import org.microproxy.extras.OriginBasicAuthenticator;
 
 /**
  * The reverse-tunnel settings of the command line ({@code --mode relay}, {@code --mode
@@ -35,12 +68,14 @@ import org.microproxy.TunnelTokens;
 public final class TunnelSettings {
 
     /** The keys only a relay takes. */
-    static final List<String> RELAY_KEYS = List.of("tunnel_port", "tunnel_path", "tunnel_tokens", "tunnel_default_backend",
-            "tunnel_routes", "tunnel_same_listener");
+    static final List<String> RELAY_KEYS = List.of("tunnel_port", "tunnel_path", "tunnel_tokens", "tunnel_agent_ca",
+            "tunnel_default_backend", "tunnel_routes", "tunnel_backends", "tunnel_user_auth", "tunnel_backend_access",
+            "tunnel_same_listener");
     /** The keys only an agent takes. */
     static final List<String> AGENT_KEYS = List.of("tunnel_backend", "tunnel_to", "tunnel_connections", "tunnel_token",
-            "tunnel_token_file", "tunnel_token_env", "tunnel_forward_user", "tunnel_strip_authorization",
-            "tunnel_tcp_ports");
+            "tunnel_token_file", "tunnel_token_env", "tunnel_client_cert", "tunnel_client_key",
+            "tunnel_client_key_password", "tunnel_via", "tunnel_no_proxy", "tunnel_health_check",
+            "tunnel_forward_user", "tunnel_strip_authorization", "tunnel_tcp_ports");
     /** The keys both take. */
     static final List<String> SHARED_KEYS = List.of("tunnel_allow_plaintext");
     /** The keys that give an agent's token: at most one in each source. */
@@ -48,6 +83,22 @@ public final class TunnelSettings {
 
     /** RFC 6750 section 2.1, {@code b64token}: what a relay's {@link TunnelTokens} accepts. */
     private static final Pattern B64TOKEN = Pattern.compile("[A-Za-z0-9\\-._~+/]+=*");
+    /** Positive duration with an explicit unit: {@code 500ms}, {@code 5s}, {@code 1m}, {@code 2h}. */
+    private static final Pattern DURATION = Pattern.compile("^(\\d+)(ms|s|m|h)$");
+    /** A PEM block: header label and body (non-greedy so headers like {@code Proc-Type:} match too). */
+    private static final Pattern PEM = Pattern.compile("-----BEGIN ([A-Z0-9 ]+)-----(.*?)-----END \\1-----",
+            Pattern.DOTALL);
+    /** ASN.1 AlgorithmIdentifier for {@code rsaEncryption} ({@code 1.2.840.113549.1.1.1}) with NULL parameters. */
+    private static final byte[] RSA_ALG_ID = {
+            0x30, 0x0d, 0x06, 0x09, 0x2a, (byte) 0x86, 0x48, (byte) 0x86, (byte) 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00
+    };
+    /** ASN.1 OID for {@code id-ecPublicKey} ({@code 1.2.840.10045.2.1}). */
+    private static final byte[] EC_OID = {0x06, 0x07, 0x2a, (byte) 0x86, 0x48, (byte) 0xce, 0x3d, 0x02, 0x01};
+
+    private static final Duration DEFAULT_HEALTH_INTERVAL = Duration.ofSeconds(5);
+    private static final Duration DEFAULT_HEALTH_TIMEOUT = Duration.ofSeconds(2);
+    private static final int DEFAULT_HEALTH_UNHEALTHY = 3;
+    private static final int DEFAULT_HEALTH_HEALTHY = 2;
 
     private static final String BACKEND_RULE = "1 to 63 of a-z, 0-9, '-' and '_', starting with a letter or digit";
     /**
@@ -202,6 +253,19 @@ public final class TunnelSettings {
         }
 
         /**
+         * A repeatable {@code --tunnel-*} flag: appends {@code value} to any earlier value from
+         * the command line, separated by {@code separator}; still replaces any value from {@code
+         * --config}.
+         *
+         * @param key the flag's key (see {@link #keys()})
+         * @param value its value
+         * @param separator the separator between repeated values
+         */
+        public void add(String key, String value, String separator) {
+            flags.merge(key, value, (prev, next) -> prev + separator + next);
+        }
+
+        /**
          * Makes {@code bootstrap} a relay or an agent, if the file and the flags give a tunnel mode,
          * from the file's settings and the flags; errors name each setting as it was given.
          *
@@ -232,23 +296,54 @@ public final class TunnelSettings {
         RelayOptions.Builder r = base != null ? base.toBuilder() : RelayOptions.builder();
         set(s, "tunnel_port", names, v -> r.tunnelPort(integer(v)));
         set(s, "tunnel_path", names, v -> r.tunnelPath(v.strip()));
+        AtomicReference<TunnelTokens> tokens = new AtomicReference<>();
         set(s, "tunnel_tokens", names, v -> {
             Path file = Path.of(v.strip());
             try {
-                return r.authenticator(TunnelTokens.fromFile(file));
+                TunnelTokens loaded = TunnelTokens.fromFile(file);
+                tokens.set(loaded);
+                return loaded;
             } catch (IOException e) {
                 throw new IllegalArgumentException("cannot read " + file + ": " + e, e);
             }
         });
+        AtomicReference<List<X509Certificate>> agentCas = new AtomicReference<>();
+        set(s, "tunnel_agent_ca", names, v -> {
+            List<X509Certificate> loaded = loadCertificates(Path.of(v.strip()));
+            agentCas.set(loaded);
+            return r.agentTrust(loaded);
+        });
+        if (tokens.get() != null && agentCas.get() != null) {
+            r.authenticator(TunnelAuthenticator.anyOf(tokens.get(), CertificateTunnelAuthenticator.create()));
+        } else if (tokens.get() != null) {
+            if (base != null && !base.agentTrust().isEmpty()) {
+                r.authenticator(TunnelAuthenticator.anyOf(tokens.get(), CertificateTunnelAuthenticator.create()));
+            } else {
+                r.authenticator(tokens.get());
+            }
+        } else if (agentCas.get() != null) {
+            if (base != null && base.authenticator() instanceof TunnelTokens existing) {
+                r.authenticator(TunnelAuthenticator.anyOf(existing, CertificateTunnelAuthenticator.create()));
+            } else {
+                r.authenticator(CertificateTunnelAuthenticator.create());
+            }
+        }
         set(s, "tunnel_default_backend", names, v -> r.defaultBackend(backend(v)));
         set(s, "tunnel_routes", names, v -> r.routes(RelayOptions.Route.parseAll(v)));
+        set(s, "tunnel_backends", names, v -> r.backends(backends(v)));
+        set(s, "tunnel_user_auth", names, v -> r.userAuthenticator(loadUserAuth(Path.of(v.strip()))));
+        set(s, "tunnel_backend_access", names, v -> r.backendAccess(parseBackendAccess(v)));
         set(s, "tunnel_same_listener", names, v -> r.sameListener(bool(v)));
         set(s, "tunnel_allow_plaintext", names, v -> r.allowPlaintextForTests(bool(v)));
-        if (base == null && !s.containsKey("tunnel_tokens")) {
+        if (base == null && tokens.get() == null && agentCas.get() == null) {
             throw new IllegalArgumentException(names.mode("relay") + " needs " + names.keyLikeMode("tunnel_tokens")
-                    + ", a file of the agents' backend=token entries");
+                    + " or " + names.keyLikeMode("tunnel_agent_ca"));
         }
-        return r.build();
+        try {
+            return r.build();
+        } catch (IllegalStateException e) {
+            throw new IllegalArgumentException(names.mode("relay") + ": " + e.getMessage(), e);
+        }
     }
 
     private static AgentOptions agent(AgentOptions base, String mode, Map<String, String> s, Names names,
@@ -287,6 +382,16 @@ public final class TunnelSettings {
             String token = checkToken(value.strip(), "the environment variable " + variable);
             return a.token(() -> token);
         });
+        applyClientKeyMaterial(a, s, names);
+        boolean[] viaCleared = {false};
+        set(s, "tunnel_via", names, v -> {
+            viaCleared[0] = applyVia(a, v);
+            return a;
+        });
+        if (!viaCleared[0] || names.flags.contains("tunnel_no_proxy")) {
+            set(s, "tunnel_no_proxy", names, v -> a.noProxy(NoProxyRules.parse(v)));
+        }
+        set(s, "tunnel_health_check", names, v -> a.healthCheck(parseHealthCheck(v)));
         set(s, "tunnel_allow_plaintext", names, v -> a.allowPlaintextForTests(bool(v)));
         set(s, "tunnel_forward_user", names, v -> a.forwardUser(bool(v)));
         set(s, "tunnel_strip_authorization", names, v -> a.stripAuthorization(bool(v)));
@@ -299,6 +404,525 @@ public final class TunnelSettings {
             return a.build();
         } catch (IllegalStateException e) {
             throw new IllegalArgumentException(names.mode("agent:<uri>") + ": " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Applies {@code tunnel_via}: {@code off}/{@code direct} (clears proxy and bypass rules, returning
+     * true), {@code env} ({@link AgentOptions.Builder#viaEnvironment()}), or an {@code http(s)://}
+     * proxy URI. Errors never repeat the input or password.
+     */
+    private static boolean applyVia(AgentOptions.Builder a, String value) {
+        String text = value.strip();
+        if (text.equalsIgnoreCase("off") || text.equalsIgnoreCase("direct")) {
+            a.via(null).noProxy(NoProxyRules.none());
+            return true;
+        }
+        if (text.equalsIgnoreCase("env")) {
+            a.viaEnvironment();
+            return false;
+        }
+        URI uri;
+        try {
+            uri = new URI(text);
+        } catch (java.net.URISyntaxException e) {
+            // Neither the input nor e.getMessage(), which repeats it: it may carry a proxy password.
+            throw new IllegalArgumentException("not a proxy URI: " + e.getReason()
+                    + (e.getIndex() >= 0 ? " at index " + e.getIndex() : ""));
+        }
+        a.via(uri);
+        return false;
+    }
+
+    /**
+     * Parses {@code tunnel_health_check}: {@code off}, or {@code <path>} followed by optional
+     * {@code ,interval=<d>,timeout=<d>,unhealthy=<n>,healthy=<n>} (or {@code path=<path>}, {@code
+     * unhealthy_threshold=<n>}, {@code healthy_threshold=<n>}).
+     */
+    static AgentOptions.HealthCheck parseHealthCheck(String spec) {
+        String text = spec.strip();
+        if (text.isEmpty()) {
+            throw new IllegalArgumentException("health check needs a path (such as /healthz) or off");
+        }
+        if (text.equalsIgnoreCase("off")) return null;
+        String path = null;
+        Duration interval = DEFAULT_HEALTH_INTERVAL;
+        Duration timeout = DEFAULT_HEALTH_TIMEOUT;
+        int unhealthy = DEFAULT_HEALTH_UNHEALTHY;
+        int healthy = DEFAULT_HEALTH_HEALTHY;
+        for (String part : text.split(",")) {
+            String field = part.strip();
+            if (field.isEmpty()) continue;
+            if (field.startsWith("/")) {
+                if (path != null) throw new IllegalArgumentException("health check path set more than once");
+                path = field;
+                continue;
+            }
+            int eq = field.indexOf('=');
+            if (eq < 0) {
+                if (path == null) throw new IllegalArgumentException("a health check path starts with '/': " + field);
+                throw new IllegalArgumentException("health check setting needs name=value: " + field);
+            }
+            String name = field.substring(0, eq).strip().toLowerCase(Locale.ROOT);
+            String value = field.substring(eq + 1).strip();
+            switch (name) {
+                case "path" -> {
+                    if (path != null) throw new IllegalArgumentException("health check path set more than once");
+                    path = value;
+                }
+                case "interval" -> interval = parseDuration(name, value);
+                case "timeout" -> timeout = parseDuration(name, value);
+                case "unhealthy", "unhealthy_threshold" -> unhealthy = integer(value);
+                case "healthy", "healthy_threshold" -> healthy = integer(value);
+                default -> throw new IllegalArgumentException("unknown health check setting: " + name
+                        + " (path, interval, timeout, unhealthy, healthy)");
+            }
+        }
+        if (path == null) {
+            throw new IllegalArgumentException("health check needs a path starting with '/'");
+        }
+        return new AgentOptions.HealthCheck(path, interval, timeout, unhealthy, healthy);
+    }
+
+    private static Duration parseDuration(String name, String value) {
+        Matcher m = DURATION.matcher(value.strip().toLowerCase(Locale.ROOT));
+        if (!m.matches()) {
+            throw new IllegalArgumentException("invalid " + name
+                    + " (expected a positive duration with unit ms, s, m or h, such as 5s or 500ms): " + value);
+        }
+        long n;
+        try {
+            n = Long.parseLong(m.group(1));
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("invalid " + name + ": " + value, e);
+        }
+        Duration d;
+        try {
+            d = switch (m.group(2)) {
+                case "ms" -> Duration.ofMillis(n);
+                case "m" -> Duration.ofMinutes(n);
+                case "h" -> Duration.ofHours(n);
+                default -> Duration.ofSeconds(n);
+            };
+        } catch (ArithmeticException e) {
+            throw new IllegalArgumentException("invalid " + name + ": " + value, e);
+        }
+        if (!d.isPositive()) throw new IllegalArgumentException(name + " must be positive: " + value);
+        return d;
+    }
+
+    /**
+     * Parses {@code tunnel_backend_access}: {@code <backend>=<access>} rules separated by {@code ;}
+     * or white space, where {@code <access>} is {@code public}, {@code authenticated}, or {@code
+     * users:<user>[,<user>...]}.
+     */
+    static Map<String, RelayOptions.Access> parseBackendAccess(String value) {
+        Map<String, RelayOptions.Access> rules = new LinkedHashMap<>();
+        for (String entry : value.strip().split("[;\\s]+")) {
+            if (entry.isEmpty()) continue;
+            int eq = entry.indexOf('=');
+            if (eq < 0) {
+                throw new IllegalArgumentException("expected <backend>=<access>: \"" + entry + "\"");
+            }
+            String name = backend(entry.substring(0, eq));
+            String spec = entry.substring(eq + 1);
+            RelayOptions.Access access;
+            if (spec.equals("public")) {
+                access = RelayOptions.Access.PUBLIC;
+            } else if (spec.equals("authenticated")) {
+                access = RelayOptions.Access.AUTHENTICATED;
+            } else if (spec.startsWith("users:")) {
+                String list = spec.substring("users:".length());
+                if (list.isEmpty()) {
+                    throw new IllegalArgumentException("users: needs at least one user name for backend \"" + name + "\"");
+                }
+                String[] parts = list.split(",", -1);
+                List<String> users = new ArrayList<>(parts.length);
+                for (String u : parts) {
+                    if (u.isEmpty() || u.isBlank()) {
+                        throw new IllegalArgumentException("empty user name in access rule for backend \"" + name + "\"");
+                    }
+                    users.add(u);
+                }
+                access = RelayOptions.Access.users(users);
+            } else {
+                throw new IllegalArgumentException("invalid access rule \"" + spec + "\" for backend \"" + name
+                        + "\" (expected public, authenticated, or users:<user>[,<user>...]; separate rules with ';'"
+                        + " or spaces)");
+            }
+            rules.put(name, access);
+        }
+        return rules;
+    }
+
+    /**
+     * Reads a {@code user:password} file for {@link OriginBasicAuthenticator}: one entry per line,
+     * blank lines and {@code #} comment lines skipped. Splits on the first {@code :} so passwords
+     * may contain {@code :} or {@code #}. Errors name the file and line and never quote passwords.
+     */
+    static ProxyAuthenticator loadUserAuth(Path file) {
+        List<String> lines;
+        try {
+            lines = Files.readAllLines(file, StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new IllegalArgumentException("cannot read " + file + ": " + e, e);
+        }
+        Map<String, String> users = new LinkedHashMap<>();
+        for (int i = 0; i < lines.size(); i++) {
+            String line = lines.get(i);
+            if (line.isBlank() || line.stripLeading().startsWith("#")) continue;
+            int lineNum = i + 1;
+            int colon = line.indexOf(':');
+            if (colon < 0) {
+                throw new IllegalArgumentException(file + " line " + lineNum + ": expected user:password");
+            }
+            String user = line.substring(0, colon);
+            String password = line.substring(colon + 1);
+            if (user.isBlank()) {
+                throw new IllegalArgumentException(file + " line " + lineNum + ": user name must not be blank");
+            }
+            if (password.isEmpty()) {
+                throw new IllegalArgumentException(file + " line " + lineNum + ": password must not be empty");
+            }
+            if (users.putIfAbsent(user, password) != null) {
+                throw new IllegalArgumentException(file + " line " + lineNum + ": duplicate user");
+            }
+        }
+        if (users.isEmpty()) {
+            throw new IllegalArgumentException(file + " has no user:password entries");
+        }
+        try {
+            return OriginBasicAuthenticator.ofUsers(users);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException(file + ": " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Loads the agent's client certificate and private key from {@code tunnel_client_cert}, {@code
+     * tunnel_client_key}, and {@code tunnel_client_key_password}.
+     */
+    private static void applyClientKeyMaterial(AgentOptions.Builder a, Map<String, String> s, Names names) {
+        String cert = s.get("tunnel_client_cert");
+        String key = s.get("tunnel_client_key");
+        String password = s.get("tunnel_client_key_password");
+        if (cert == null) {
+            if (key != null) {
+                throw new IllegalArgumentException(names.key("tunnel_client_key") + " needs "
+                        + names.keyLike("tunnel_client_cert", "tunnel_client_key"));
+            }
+            if (password != null) {
+                throw new IllegalArgumentException(names.key("tunnel_client_key_password") + " needs "
+                        + names.keyLike("tunnel_client_cert", "tunnel_client_key_password"));
+            }
+            return;
+        }
+        Path certPath = Path.of(cert.strip());
+        if (key != null) {
+            List<X509Certificate> chain;
+            try {
+                chain = loadCertificates(certPath);
+            } catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException(names.key("tunnel_client_cert") + ": " + e.getMessage(), e);
+            }
+            Path keyPath = Path.of(key.strip());
+            PrivateKey privateKey;
+            try {
+                privateKey = loadPrivateKey(keyPath, password,
+                        names.keyLike("tunnel_client_key_password", "tunnel_client_key"));
+            } catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException(names.key("tunnel_client_key") + ": " + e.getMessage(), e);
+            }
+            if (!keyMatchesCertificate(privateKey, chain.getFirst())) {
+                throw new IllegalArgumentException(names.key("tunnel_client_key") + ": private key in " + keyPath
+                        + " does not match certificate in " + certPath);
+            }
+            a.clientKeyMaterial(new KeyMaterial(chain, privateKey));
+            return;
+        }
+        // Single file: combined PEM (cert + key) or PKCS#12 / JKS key store.
+        byte[] raw;
+        try {
+            raw = Files.readAllBytes(certPath);
+        } catch (IOException e) {
+            throw new IllegalArgumentException(names.key("tunnel_client_cert") + ": cannot read " + certPath + ": " + e, e);
+        }
+        String text = new String(raw, StandardCharsets.ISO_8859_1);
+        if (text.contains("-----BEGIN CERTIFICATE-----") || text.contains("-----BEGIN X509 CERTIFICATE-----")) {
+            if (!hasPemPrivateKey(text)) {
+                throw new IllegalArgumentException(names.key("tunnel_client_cert") + ": " + certPath
+                        + " has no private key; give " + names.keyLike("tunnel_client_key", "tunnel_client_cert")
+                        + " as well, or pass a PKCS#12 or JKS key store");
+            }
+            try {
+                List<X509Certificate> chain = parseCertificates(raw, certPath);
+                PrivateKey privateKey = parsePrivateKey(raw, certPath, password,
+                        names.keyLike("tunnel_client_key_password", "tunnel_client_cert"));
+                if (!keyMatchesCertificate(privateKey, chain.getFirst())) {
+                    throw new IllegalArgumentException("private key in " + certPath + " does not match its certificate");
+                }
+                a.clientKeyMaterial(new KeyMaterial(chain, privateKey));
+                return;
+            } catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException(names.key("tunnel_client_cert") + ": " + e.getMessage(), e);
+            }
+        }
+        char[] pw = password == null ? new char[0] : password.toCharArray();
+        try {
+            KeyStore store = KeyStore.getInstance(certPath.toFile(), pw);
+            a.clientKeyMaterial(KeyMaterial.fromKeyStore(store, null, pw));
+        } catch (IOException | GeneralSecurityException e) {
+            throw new IllegalArgumentException(names.key("tunnel_client_cert") + ": cannot load key store " + certPath
+                    + " (for PEM certificates, pass " + names.keyLike("tunnel_client_key", "tunnel_client_cert")
+                    + " too): " + e.getMessage(), e);
+        }
+    }
+
+    /** Loads one or more X.509 certificates from a PEM or DER file. */
+    static List<X509Certificate> loadCertificates(Path file) {
+        byte[] raw;
+        try {
+            raw = Files.readAllBytes(file);
+        } catch (IOException e) {
+            throw new IllegalArgumentException("cannot read " + file + ": " + e, e);
+        }
+        return parseCertificates(raw, file);
+    }
+
+    private static List<X509Certificate> parseCertificates(byte[] raw, Path source) {
+        if (raw.length == 0) {
+            throw new IllegalArgumentException("no X.509 certificates in " + source);
+        }
+        try {
+            CertificateFactory factory = CertificateFactory.getInstance("X.509");
+            String text = new String(raw, StandardCharsets.ISO_8859_1);
+            if (text.contains("-----BEGIN ")) {
+                List<X509Certificate> certs = new ArrayList<>();
+                Matcher m = PEM.matcher(text);
+                while (m.find()) {
+                    String label = m.group(1);
+                    if (!label.equals("CERTIFICATE") && !label.equals("X509 CERTIFICATE")) continue;
+                    byte[] der = decodeBase64Strict(m.group(2), source);
+                    Certificate c = factory.generateCertificate(new ByteArrayInputStream(der));
+                    if (!(c instanceof X509Certificate x509)) {
+                        throw new IllegalArgumentException("not an X.509 certificate in " + source + ": " + c.getType());
+                    }
+                    certs.add(x509);
+                }
+                if (certs.isEmpty()) {
+                    throw new IllegalArgumentException("no X.509 certificates in " + source);
+                }
+                return List.copyOf(certs);
+            }
+            var parsed = factory.generateCertificates(new ByteArrayInputStream(raw));
+            List<X509Certificate> certs = new ArrayList<>(parsed.size());
+            for (Certificate c : parsed) {
+                if (!(c instanceof X509Certificate x509)) {
+                    throw new IllegalArgumentException("not an X.509 certificate in " + source + ": " + c.getType());
+                }
+                certs.add(x509);
+            }
+            if (certs.isEmpty()) {
+                throw new IllegalArgumentException("no X.509 certificates in " + source);
+            }
+            return List.copyOf(certs);
+        } catch (GeneralSecurityException e) {
+            throw new IllegalArgumentException("invalid X.509 certificate in " + source + ": " + e.getMessage(), e);
+        }
+    }
+
+    private static boolean hasPemPrivateKey(String text) {
+        Matcher m = PEM.matcher(text);
+        while (m.find()) {
+            switch (m.group(1)) {
+                case "PRIVATE KEY", "ENCRYPTED PRIVATE KEY", "EC PRIVATE KEY", "RSA PRIVATE KEY" -> {
+                    return true;
+                }
+                default -> {}
+            }
+        }
+        return false;
+    }
+
+    /** Loads a PEM (PKCS#8, encrypted PKCS#8, SEC1 EC, PKCS#1 RSA) or DER PKCS#8 private key. */
+    private static PrivateKey loadPrivateKey(Path file, String password, String passwordOptionName) {
+        byte[] raw;
+        try {
+            raw = Files.readAllBytes(file);
+        } catch (IOException e) {
+            throw new IllegalArgumentException("cannot read " + file + ": " + e, e);
+        }
+        return parsePrivateKey(raw, file, password, passwordOptionName);
+    }
+
+    private static PrivateKey parsePrivateKey(byte[] raw, Path source, String password, String passwordOptionName) {
+        String text = new String(raw, StandardCharsets.ISO_8859_1);
+        byte[] pkcs8 = null;
+        if (text.contains("-----BEGIN ")) {
+            byte[] encrypted = null;
+            byte[] sec1 = null;
+            byte[] parameters = null;
+            byte[] pkcs1Rsa = null;
+            Matcher m = PEM.matcher(text);
+            while (m.find()) {
+                String label = m.group(1);
+                String body = m.group(2);
+                if (body.contains("Proc-Type:") && body.contains("ENCRYPTED")) {
+                    throw new IllegalArgumentException("legacy PEM-encrypted private key in " + source
+                            + " is not supported; convert to PKCS#8 with: openssl pkcs8 -topk8");
+                }
+                switch (label) {
+                    case "PRIVATE KEY" -> pkcs8 = decodeBase64Strict(body, source);
+                    case "ENCRYPTED PRIVATE KEY" -> encrypted = decodeBase64Strict(body, source);
+                    case "EC PRIVATE KEY" -> sec1 = decodeBase64Strict(body, source);
+                    case "EC PARAMETERS" -> parameters = decodeBase64Strict(body, source);
+                    case "RSA PRIVATE KEY" -> pkcs1Rsa = decodeBase64Strict(body, source);
+                    default -> {}
+                }
+            }
+            if (pkcs8 == null && encrypted != null) {
+                if (password == null) {
+                    throw new IllegalArgumentException("private key in " + source + " is encrypted; give "
+                            + passwordOptionName);
+                }
+                pkcs8 = decryptPkcs8(encrypted, password.toCharArray(), source);
+            } else if (pkcs8 == null && sec1 != null) {
+                if (parameters == null) parameters = ecCurveParameters(sec1, source);
+                if (parameters == null || parameters.length == 0 || parameters[0] != 0x06) {
+                    throw new IllegalArgumentException("EC private key in " + source + " has no named-curve parameters");
+                }
+                byte[] algorithm = der(0x30, concat(EC_OID, parameters));
+                pkcs8 = der(0x30, concat(new byte[] {0x02, 0x01, 0x00}, algorithm, der(0x04, sec1)));
+            } else if (pkcs8 == null && pkcs1Rsa != null) {
+                pkcs8 = der(0x30, concat(new byte[] {0x02, 0x01, 0x00}, RSA_ALG_ID, der(0x04, pkcs1Rsa)));
+            }
+            if (pkcs8 == null) {
+                throw new IllegalArgumentException("no supported private key (PKCS#8, encrypted PKCS#8, SEC1 EC,"
+                        + " or PKCS#1 RSA) in " + source);
+            }
+        } else {
+            pkcs8 = raw;
+        }
+        PKCS8EncodedKeySpec spec = new PKCS8EncodedKeySpec(pkcs8);
+        for (String algorithm : List.of("EC", "RSA", "Ed25519", "Ed448")) {
+            try {
+                return KeyFactory.getInstance(algorithm).generatePrivate(spec);
+            } catch (GeneralSecurityException ignored) {
+                // Try the next supported algorithm; the final error names the source file.
+            }
+        }
+        throw new IllegalArgumentException("unsupported or invalid private key in " + source);
+    }
+
+    private static byte[] decryptPkcs8(byte[] der, char[] password, Path source) {
+        try {
+            EncryptedPrivateKeyInfo info = new EncryptedPrivateKeyInfo(der);
+            String alg = info.getAlgName();
+            Key pbeKey = SecretKeyFactory.getInstance(alg).generateSecret(new PBEKeySpec(password));
+            Cipher cipher = Cipher.getInstance(alg);
+            cipher.init(Cipher.DECRYPT_MODE, pbeKey, info.getAlgParameters());
+            return info.getKeySpec(cipher).getEncoded();
+        } catch (IOException | GeneralSecurityException e) {
+            // Never quote the password.
+            throw new IllegalArgumentException("cannot decrypt private key in " + source
+                    + " (check the password and encryption algorithm)", e);
+        }
+    }
+
+    private static byte[] decodeBase64Strict(String body, Path source) {
+        String compact = body.replaceAll("\\s+", "");
+        try {
+            return Base64.getDecoder().decode(compact);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("malformed PEM base64 in " + source, e);
+        }
+    }
+
+    private static byte[] ecCurveParameters(byte[] sec1, Path source) {
+        int[] at = {0};
+        if (sec1.length == 0 || sec1[at[0]++] != 0x30) {
+            throw new IllegalArgumentException("invalid SEC1 EC private key in " + source);
+        }
+        derLength(sec1, at, source);
+        while (at[0] < sec1.length) {
+            int tag = sec1[at[0]++] & 0xff;
+            int size = derLength(sec1, at, source);
+            int end;
+            try {
+                end = Math.addExact(at[0], size);
+            } catch (ArithmeticException e) {
+                throw new IllegalArgumentException("invalid SEC1 EC private key in " + source, e);
+            }
+            if (end > sec1.length) throw new IllegalArgumentException("truncated SEC1 EC private key in " + source);
+            if (tag == 0xa0) return Arrays.copyOfRange(sec1, at[0], end);
+            at[0] = end;
+        }
+        return null;
+    }
+
+    private static int derLength(byte[] bytes, int[] at, Path source) {
+        if (at[0] >= bytes.length) throw new IllegalArgumentException("truncated DER in " + source);
+        int len = bytes[at[0]++] & 0xff;
+        if (len < 128) return len;
+        int count = len & 0x7f;
+        if (count == 0 || count > 4 || at[0] + count > bytes.length) {
+            throw new IllegalArgumentException("invalid DER length in " + source);
+        }
+        len = 0;
+        for (int i = 0; i < count; i++) {
+            try {
+                len = Math.addExact(Math.multiplyExact(len, 256), bytes[at[0]++] & 0xff);
+            } catch (ArithmeticException e) {
+                throw new IllegalArgumentException("invalid DER length in " + source, e);
+            }
+        }
+        return len;
+    }
+
+    private static byte[] concat(byte[]... arrays) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        for (byte[] a : arrays) out.writeBytes(a);
+        return out.toByteArray();
+    }
+
+    private static byte[] der(int tag, byte[] content) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write(tag);
+        if (content.length < 128) {
+            out.write(content.length);
+        } else {
+            int count = (32 - Integer.numberOfLeadingZeros(content.length) + 7) / 8;
+            out.write(0x80 | count);
+            for (int shift = (count - 1) * 8; shift >= 0; shift -= 8) out.write(content.length >>> shift);
+        }
+        out.writeBytes(content);
+        return out.toByteArray();
+    }
+
+    private static boolean keyMatchesCertificate(PrivateKey privateKey, X509Certificate certificate) {
+        PublicKey publicKey = certificate.getPublicKey();
+        if (publicKey instanceof RSAPublicKey pub && privateKey instanceof RSAPrivateKey priv) {
+            return pub.getModulus().equals(priv.getModulus());
+        }
+        String sigAlg = switch (publicKey.getAlgorithm()) {
+            case "EC" -> "SHA256withECDSA";
+            case "EdDSA", "Ed25519", "Ed448" -> "EdDSA";
+            case "RSA" -> "SHA256withRSA";
+            default -> null;
+        };
+        if (sigAlg == null) return true;
+        try {
+            byte[] probe = "microproxy-key-check".getBytes(StandardCharsets.US_ASCII);
+            Signature signer = Signature.getInstance(sigAlg);
+            signer.initSign(privateKey);
+            signer.update(probe);
+            byte[] sig = signer.sign();
+            Signature verifier = Signature.getInstance(sigAlg);
+            verifier.initVerify(publicKey);
+            verifier.update(probe);
+            return verifier.verify(sig);
+        } catch (GeneralSecurityException e) {
+            return false;
         }
     }
 
@@ -364,6 +988,14 @@ public final class TunnelSettings {
         return name;
     }
 
+    private static Set<String> backends(String value) {
+        Set<String> names = new LinkedHashSet<>();
+        for (String part : value.strip().split("[,\\s]+")) {
+            if (!part.isEmpty()) names.add(backend(part));
+        }
+        return names;
+    }
+
     private static String agentBackend(String value) {
         String name = value.strip();
         if (!TunnelHandshake.isBackendName(name)) {
@@ -385,8 +1017,8 @@ public final class TunnelSettings {
      * The TCP ports of an agent ({@code tunnel_tcp_ports}): numbers separated by commas or blanks;
      * empty for none.
      */
-    static java.util.Set<Integer> ports(String value) {
-        java.util.Set<Integer> ports = new java.util.LinkedHashSet<>();
+    static Set<Integer> ports(String value) {
+        Set<Integer> ports = new LinkedHashSet<>();
         for (String port : value.strip().split("[,\\s]+")) {
             if (port.isEmpty()) continue;
             int p = integer(port);
@@ -425,6 +1057,11 @@ public final class TunnelSettings {
         /** {@code key} named as the mode is: what to give with that mode. */
         String keyLikeMode(String key) {
             return name(key, modeFlag);
+        }
+
+        /** {@code key} named as {@code other} is: a companion flag or property. */
+        String keyLike(String key, String other) {
+            return name(key, flags.contains(other));
         }
 
         String mode(String mode) {
