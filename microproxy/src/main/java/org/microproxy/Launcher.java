@@ -100,7 +100,7 @@ public final class Launcher {
                                            Connection: close or GOAWAY (default 0 = no limit)
               --max-connection-duration <millis>  longest a client connection lives, then closes
                                            gracefully (default 0 = no limit)
-              --drain-timeout <millis>     how long a connection whose duration is up keeps its
+              --drain-timeout <millis>     how long a connection those limits close keeps its
                                            requests in progress, then resets them (default 5000)
               --request-timeout <millis>   longest a whole request (head and body) may take to
                                            arrive; 408 after (default 0 = no limit)

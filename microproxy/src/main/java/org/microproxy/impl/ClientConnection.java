@@ -1121,9 +1121,16 @@ final class ClientConnection implements Runnable {
     /** Why a lifetime limit retires a client connection ({@link #retire}). */
     enum Retirement {
         /** It carried {@code max_requests_per_connection} requests: {@code downstream_cx_max_requests_reached}. */
-        MAX_REQUESTS,
+        MAX_REQUESTS("max_requests_per_connection_reached"),
         /** It lived {@code max_connection_duration}: {@code downstream_cx_max_duration_reached}. */
-        MAX_DURATION
+        MAX_DURATION("max_connection_duration_reached");
+
+        /** The response code details of what {@code drain_timeout} cut off after this retired the connection. */
+        final String details;
+
+        Retirement(String details) {
+            this.details = details;
+        }
     }
 
     /**
@@ -1134,10 +1141,10 @@ final class ClientConnection implements Runnable {
      * that first told it to go away, once: {@code reason}'s stat, or {@code downstream_cx_drain_close}
      * when the proxy's drain came first.
      *
-     * <p>Once {@link Retirement#MAX_DURATION} retired it, the connection does not outlive its
-     * policy's {@code drain_timeout} either: what is still in progress then is reset (HTTP/2,
-     * HTTP/3) or cut off (HTTP/1), with the {@code DT} response flag, and the connection closes.
-     * A connection retired for its request count is left to finish what it accepted.
+     * <p>Once retired, for either limit, the connection does not outlive its policy's {@code
+     * drain_timeout} either: what is still in progress then is reset (HTTP/2, HTTP/3) or cut off
+     * (HTTP/1), with the {@code DT} response flag and {@code reason}'s details, and the connection
+     * closes. The first retirement's timer stands.
      */
     void retire(Retirement reason) {
         if (closed) return;
@@ -1146,11 +1153,19 @@ final class ClientConnection implements Runnable {
             (reason == Retirement.MAX_REQUESTS ? http.cxMaxRequestsReached : http.cxMaxDurationReached).inc();
             if (LOG.isLoggable(Level.DEBUG)) LOG.log(Level.DEBUG, logPrefix + "retiring the connection: " + reason);
         }
-        if (reason == Retirement.MAX_DURATION && drainTimerArmed.compareAndSet(false, true)) {
+        if (drainTimerArmed.compareAndSet(false, true)) {
             int version = http2 != null ? 2 : http3 != null ? 3 : 1;
-            drainTimer = scheduleLifetime(this::drainTimedOut, server.policy(version).drainTimeout());
+            drainTimer = scheduleLifetime(() -> drainTimedOut(reason), server.policy(version).drainTimeout());
         }
         stopGracefully();
+    }
+
+    /**
+     * Whether the connection was told to go away (the proxy's drain, a lifetime limit): an HTTP/2
+     * session that starts after that says GOAWAY at once ({@link Http2Connection#serve}).
+     */
+    boolean goingAway() {
+        return drained.get();
     }
 
     /** Whether the lifetime limits apply: to a connection a listener accepted, not one inside another's stream or flow. */
@@ -1186,27 +1201,24 @@ final class ClientConnection implements Runnable {
     }
 
     /**
-     * The {@code drain_timeout} after {@code max_connection_duration} is up and the connection is
-     * still open: what it has in progress ends with {@code DT}, and it closes.
+     * The {@code drain_timeout} after {@code reason} retired the connection is up and the
+     * connection is still open: what it has in progress ends with {@code DT}, and it closes.
      */
-    private void drainTimedOut() {
+    private void drainTimedOut(Retirement reason) {
         if (closed) return;
         Http2Connection h2 = http2;
         Http3Connection h3 = http3;
-        LOG.log(Level.DEBUG, logPrefix + "drain_timeout after max_connection_duration: closing");
+        LOG.log(Level.DEBUG, logPrefix + "drain_timeout after " + reason + ": closing");
         if (h2 != null) {
-            h2.drainTimedOut();
+            h2.drainTimedOut(reason.details);
         } else if (h3 != null) {
-            h3.drainTimedOut();
+            h3.drainTimedOut(reason.details);
         } else if (!idle) {
             flowContext.addResponseFlag(ResponseFlag.DURATION_TIMEOUT);
-            flowContext.defaultResponseCodeDetails(MAX_DURATION_DETAILS);
+            flowContext.defaultResponseCodeDetails(reason.details);
         }
         close();
     }
-
-    /** The response code details of an exchange that {@code drain_timeout} cut off after {@code max_connection_duration}. */
-    static final String MAX_DURATION_DETAILS = "max_connection_duration_reached";
 
     /** Closes the client connection and every server connection it owns. */
     void close() {
@@ -1537,6 +1549,8 @@ final class ClientConnection implements Runnable {
      */
     private void serveImplicitConnect(String hostAndPort, int socks, String authorization) throws IOException {
         preCxDone();
+        // A SOCKS, transparent TLS or raw TCP connection lives under HTTP/1's policy, as its made-up CONNECT does.
+        armLifetime(1);
         idle = false;
         flowContext.startExchange();
         HttpRequest connect = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.CONNECT, hostAndPort);
@@ -1860,6 +1874,16 @@ final class ClientConnection implements Runnable {
         if (max <= 0) return false;
         http1Requests++;
         return http1Requests >= max && !implicitConnect && socksConnect == 0 && !ProxyUtils.isCONNECT(request);
+    }
+
+    /**
+     * Whether {@code ex}'s response, not begun yet, is the last on its HTTP/1 connection and says
+     * {@code Connection: close}: the connection was told to go away (the proxy's drain, a lifetime
+     * limit) after the request arrived, and closes after the response either way. (As Envoy, which
+     * says it on every HTTP/1 response a draining connection begins but a tunnel's.)
+     */
+    private boolean goingAwayAfter(Exchange ex) {
+        return drained.get() && ex.channel instanceof Http1ClientChannel;
     }
 
     /** Tells the filters, once, that {@code ex} is over (see {@link HttpFilters#exchangeEnded}). */
@@ -3071,7 +3095,7 @@ final class ClientConnection implements Runnable {
         }
 
         boolean bodyAllowed = Framing.responseMayHaveBody(res, request.method());
-        boolean closeClient = !ex.clientKeepAlive || ex.bodyAbandoned;
+        boolean closeClient = !ex.clientKeepAlive || ex.bodyAbandoned || (!switching && goingAwayAfter(ex));
         // The transport decides how the body is delimited, which may mean closing after it.
         closeClient |= ex.channel.adaptFraming(res, bodyAllowed && !switching && !(res instanceof FullHttpMessage));
         if (!server.transparent) {
@@ -6945,7 +6969,7 @@ final class ClientConnection implements Runnable {
             return false;
         }
         boolean keepAlive = HttpUtil.isKeepAlive(response) && ex.clientKeepAlive
-                && !ex.bodyUnread() && !ex.bodyAbandoned;
+                && !ex.bodyUnread() && !ex.bodyAbandoned && !goingAwayAfter(ex);
         int status = response.status().code();
         ex.flow.hookSource(source(source, response, status, response));
         GeneratedResponses filtering = ex.policy.generatedResponses();

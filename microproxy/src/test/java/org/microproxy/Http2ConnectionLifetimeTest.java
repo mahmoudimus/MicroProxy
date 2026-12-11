@@ -7,18 +7,30 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.microproxy.TestSupport.eventually;
 
 import com.sun.net.httpserver.HttpServer;
+import com.sun.net.httpserver.HttpsServer;
 import io.github.mahmoudimus.http2.ErrorCode;
 import io.github.mahmoudimus.http2.Frame;
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.UnaryOperator;
+import javax.net.ssl.SSLParameters;
+import javax.net.ssl.SSLSocket;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.microproxy.stats.Counter;
 import org.microproxy.stats.StatsRegistry;
+import org.microproxy.tls.CertificateAuthority;
+import org.microproxy.tls.CertificateAuthorityMitmManager;
 
 /**
  * The lifetime limits of HTTP/2 client connections (h2c with prior knowledge): after {@code
@@ -93,6 +105,163 @@ class Http2ConnectionLifetimeTest {
         }
         assertEquals(1, value(REACHED));
         assertEquals(0, value("http.MicroProxy.downstream_cx_drain_close"));
+    }
+
+    @Test
+    void goAwayIsSentBeforeTheNextHeadersIsRead() throws Exception {
+        try (H2TestClient c = client(b -> b.withMaxRequestsPerConnection(2))) {
+            c.get(1, "/one");
+            assertEquals("done /one", body(c.response(1)));
+            // Back to back: the proxy reads stream 5's HEADERS right after stream 3's, which is the last.
+            c.headers(3, c.request("GET", "/two"), true);
+            c.headers(5, c.request("GET", "/three"), true);
+            Frame.GoAway goAway = c.awaitGoAway();
+            assertEquals(3, goAway.lastStreamId(), "GOAWAY was decided on before stream 5 was read");
+            assertEquals(ErrorCode.REFUSED_STREAM, c.awaitReset(5).error());
+            assertEquals("done /two", body(c.response(3)));
+        }
+        assertEquals(1, value(REACHED));
+    }
+
+    @Test
+    void aLimitOfOneServesTheFirstStreamOnly() throws Exception {
+        try (H2TestClient c = client(b -> b.withMaxRequestsPerConnection(1))) {
+            c.get(1, "/one");
+            assertEquals(1, c.awaitGoAway().lastStreamId(), "the first stream is the last");
+            H2TestClient.Response one = c.response(1);
+            assertNull(one.reset());
+            assertEquals("done /one", body(one));
+            c.get(3, "/two");
+            assertEquals(ErrorCode.REFUSED_STREAM, c.awaitReset(3).error());
+            assertTrue(c.closedByServer());
+        }
+        assertEquals(1, value(REACHED));
+    }
+
+    @Test
+    void theDrainTimeoutResetsAStreamThatOutlivesTheRequestLimit() throws Exception {
+        try (H2TestClient c = client(b -> b.withMaxRequestsPerConnection(1).withDrainTimeout(Duration.ofMillis(300)))) {
+            c.get(1, "/slow");
+            assertEquals(1, c.awaitGoAway().lastStreamId());
+            assertTrue(slowArrived.await(10, TimeUnit.SECONDS));
+            // Never released: the stream is reset once the drain timeout is up, and the connection closes.
+            assertEquals(ErrorCode.CANCEL, c.awaitReset(1).error());
+            assertTrue(c.closedByServer());
+        }
+        FlowRecord record = flows.await("the reset stream", r -> r.responseFlags().contains(ResponseFlag.DURATION_TIMEOUT));
+        assertEquals("max_requests_per_connection_reached", record.responseCodeDetails());
+        assertEquals(1, value(REACHED));
+        assertEquals(0, value(DURATION));
+    }
+
+    @Test
+    void aDrainTimeoutOfZeroSendsGoAwayBeforeItCloses() throws Exception {
+        proxy = MicroProxy.bootstrap().withPort(0).withHttp2Cleartext(true).withStats(stats)
+                .withMaxConnectionDuration(Duration.ofMillis(200)).withDrainTimeout(Duration.ZERO).start();
+        String authority = "127.0.0.1:" + origin.getAddress().getPort();
+        // Many at once: GOAWAY and the close race on threads of their own unless the close waits for it.
+        List<H2TestClient> clients = new ArrayList<>();
+        try {
+            for (int i = 0; i < 50; i++) {
+                H2TestClient c = H2TestClient.cleartext(proxy.getListenAddress(), authority).handshake();
+                clients.add(c);
+                c.get(1, "/slow");
+            }
+            int withoutGoAway = 0;
+            for (H2TestClient c : clients) {
+                try {
+                    c.awaitGoAway();
+                } catch (IOException closedFirst) {
+                    withoutGoAway++;
+                }
+            }
+            assertEquals(0, withoutGoAway, "connections closed without GOAWAY");
+        } finally {
+            for (H2TestClient c : clients) c.close();
+        }
+        eventually("all counted", () -> value(DURATION) == 50);
+    }
+
+    @Test
+    void anInterceptedSessionThatStartsAfterTheDurationSaysGoAwayAtOnce() throws Exception {
+        CertificateAuthority originCa = CertificateAuthority.generate("H2 Lifetime Origin CA");
+        CertificateAuthority proxyCa = CertificateAuthority.generate("H2 Lifetime Proxy CA");
+        HttpsServer https = TestSupport.httpsOrigin(originCa.serverContext("localhost", "127.0.0.1"),
+                TestSupport.fixed(200, "inside"));
+        try {
+            proxy = MicroProxy.bootstrap().withPort(0).withStats(stats).withHttp2(true)
+                    .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
+                    .withMaxConnectionDuration(Duration.ofMillis(300)).withDrainTimeout(Duration.ofSeconds(20)).start();
+            InetSocketAddress address = proxy.getListenAddress();
+            int port = https.getAddress().getPort();
+            String target = "localhost:" + port;
+            try (Socket raw = new Socket(address.getAddress(), address.getPort())) {
+                raw.setSoTimeout(10_000);
+                TestSupport.write(raw.getOutputStream(), "CONNECT " + target + " HTTP/1.1\r\nHost: " + target + "\r\n\r\n");
+                String connect = TestSupport.readUntil(raw.getInputStream(), "\r\n\r\n");
+                assertTrue(connect.startsWith("HTTP/1.1 200"), connect);
+                // The duration is up before the session starts.
+                eventually("the duration to be up", () -> value(DURATION) == 1);
+                SSLSocket tls = (SSLSocket) proxyCa.clientContext().getSocketFactory().createSocket(raw, "localhost", port, true);
+                tls.setUseClientMode(true);
+                SSLParameters params = tls.getSSLParameters();
+                params.setApplicationProtocols(new String[] {"h2"});
+                tls.setSSLParameters(params);
+                tls.startHandshake();
+                assertEquals("h2", tls.getApplicationProtocol());
+                try (H2TestClient c = H2TestClient.over(tls, target).handshake()) {
+                    Frame.GoAway goAway = c.awaitGoAway();
+                    assertEquals(0, goAway.lastStreamId(), "no stream is accepted");
+                    assertEquals(ErrorCode.NO_ERROR, goAway.error());
+                    c.get(1, "/late");
+                    assertEquals(ErrorCode.REFUSED_STREAM, c.awaitReset(1).error());
+                }
+            }
+        } finally {
+            https.stop(0);
+        }
+        assertEquals(1, value(DURATION));
+    }
+
+    @Test
+    void aSessionInsideAConnectStreamHasNoLimitsOfItsOwn() throws Exception {
+        CertificateAuthority originCa = CertificateAuthority.generate("H2 Lifetime Nested Origin CA");
+        CertificateAuthority proxyCa = CertificateAuthority.generate("H2 Lifetime Nested Proxy CA");
+        HttpsServer https = TestSupport.httpsOrigin(originCa.serverContext("localhost", "127.0.0.1"),
+                TestSupport.fixed(200, "inside"));
+        try {
+            // HTTP/1's limit would close the session inside the stream after one request, were it its own.
+            proxy = MicroProxy.bootstrap().withPort(0).withStats(stats).withHttp2Cleartext(true)
+                    .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
+                    .onHttp1(p -> p.maxRequestsPerConnection(1))
+                    .onHttp2(p -> p.maxRequestsPerConnection(5)).start();
+            int port = https.getAddress().getPort();
+            String target = "localhost:" + port;
+            try (H2StreamClient c = H2StreamClient.cleartext(proxy.getListenAddress(), "unused:1")) {
+                H2StreamClient.Stream tunnel = c.open(H2StreamClient.connect(target), false);
+                assertEquals(200, tunnel.status());
+                SSLSocket tls = (SSLSocket) proxyCa.clientContext().getSocketFactory()
+                        .createSocket(tunnel.asSocket(), "localhost", port, true);
+                tls.setUseClientMode(true);
+                SSLParameters params = tls.getSSLParameters();
+                params.setApplicationProtocols(new String[] {"http/1.1"});
+                tls.setSSLParameters(params);
+                tls.startHandshake();
+                tls.setSoTimeout(10_000);
+                for (int i = 1; i <= 3; i++) {
+                    TestSupport.write(tls.getOutputStream(), "GET /" + i + " HTTP/1.1\r\nHost: " + target + "\r\n\r\n");
+                    String head = TestSupport.readUntil(tls.getInputStream(), "\r\n\r\n");
+                    assertTrue(head.startsWith("HTTP/1.1 200"), head);
+                    assertFalse(head.toLowerCase(Locale.ROOT).contains("connection: close"), "request " + i + ": " + head);
+                    int length = Integer.parseInt(WebSocketTestSupport.header(head, "Content-Length"));
+                    assertEquals("inside", new String(tls.getInputStream().readNBytes(length), StandardCharsets.UTF_8));
+                }
+                tls.close();
+            }
+        } finally {
+            https.stop(0);
+        }
+        assertEquals(0, value(REACHED), "the CONNECT stream is the first of five");
     }
 
     @Test
