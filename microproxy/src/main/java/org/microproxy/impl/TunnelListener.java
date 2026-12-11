@@ -68,10 +68,10 @@ import org.microproxy.TunnelPrincipal;
  * ({@code 503}), counts as a failed attempt of its address: refused, malformed, too slow, or a
  * failed TLS handshake.
  *
- * <p>The bootstrap does not build one yet ({@code DefaultHttpProxyServer.tunnelService}), so a
- * relay does not start: until its user requests are routed to the tunnels, its user listener would
- * forward them to any host. Tests build it through {@code
- * DefaultHttpProxyServerBootstrap.tunnelServiceForTests}.
+ * <p>The server builds one for a relay with a tunnel port ({@code
+ * DefaultHttpProxyServer.tunnelService}); its user requests take the {@link #registry()}'s streams.
+ * A relay whose agents would connect on the user listener ({@code tunnelPort} -1) does not start
+ * yet.
  */
 final class TunnelListener implements TunnelService {
 
