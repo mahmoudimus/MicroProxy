@@ -11,7 +11,10 @@ import contextlib
 import copy
 import io
 import json
+import os
 from pathlib import Path
+import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -608,6 +611,166 @@ class CoverageCommandTest(unittest.TestCase):
             rc, out = self.run_main('--coverage', str(Path(directory) / 'absent.json'))
             self.assertEqual(1, rc)
             self.assertIn('quic coverage: unreadable ledger', out)
+
+
+# The TESTCASE value the QUIC Interop Runner hands each endpoint, as (client, server), for its 22
+# functional cases (testcases_quic.TESTCASES_QUIC and testname(Perspective) at RUNNER_COMMIT, the
+# runner of the recorded results). A case can send the two roles different values: keyupdate gives
+# the server transfer, and connectionmigration gives the client transfer.
+RUNNER_COMMIT = 'a1004d4b60a6894ea33736a555f294c663e54b22'
+RUNNER_TESTCASES = {
+    'amplificationlimit': ('transfer', 'transfer'),
+    'blackhole': ('transfer', 'transfer'),
+    'chacha20': ('chacha20', 'chacha20'),
+    'connectionmigration': ('transfer', 'connectionmigration'),
+    'ecn': ('ecn', 'ecn'),
+    'handshake': ('handshake', 'handshake'),
+    'handshakecorruption': ('multiconnect', 'multiconnect'),
+    'handshakeloss': ('multiconnect', 'multiconnect'),
+    'http3': ('http3', 'http3'),
+    'ipv6': ('transfer', 'transfer'),
+    'keyupdate': ('keyupdate', 'transfer'),
+    'longrtt': ('handshake', 'handshake'),
+    'multiplexing': ('transfer', 'transfer'),
+    'rebind-addr': ('transfer', 'transfer'),
+    'rebind-port': ('transfer', 'transfer'),
+    'resumption': ('resumption', 'resumption'),
+    'retry': ('retry', 'retry'),
+    'transfer': ('transfer', 'transfer'),
+    'transfercorruption': ('transfer', 'transfer'),
+    'transferloss': ('transfer', 'transfer'),
+    'v2': ('v2', 'v2'),
+    'zerortt': ('zerortt', 'zerortt'),
+}
+# Rows outside runner.* that record a runner case.
+RUNNER_CASE_ALIASES = {'migration.preferred-address.runner': 'connectionmigration'}
+WRAPPER = ROOT / 'quic-interop' / 'run_endpoint.sh'
+CONNECTION = 'quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java'
+TRANSPORT_CONFIG = 'quic/src/main/java/io/github/mahmoudimus/quic/connection/TransportConfig.java'
+
+
+def committed_rows() -> dict[str, dict]:
+    return {row['id']: row for row in coverage.load(ROOT / coverage.DEFAULT_COVERAGE)['rows']}
+
+
+def roles(row) -> tuple[str, ...]:
+    return ('client', 'server') if row['role'] == 'both' else (row['role'],)
+
+
+def wrapper_exit(role: str, testcase: str) -> int:
+    """Runs the image wrapper's dispatch with a stub java: 0 if it starts the endpoint, else its exit."""
+    with tempfile.TemporaryDirectory() as directory:
+        java = Path(directory) / 'java'
+        java.write_text('#!/bin/sh\nexit 0\n')
+        java.chmod(0o755)
+        env = {'PATH': directory + os.pathsep + os.environ.get('PATH', ''), 'ROLE': role, 'TESTCASE': testcase,
+               'MICROPROXY_INTEROP_SKIP_SETUP': '1'}
+        return subprocess.run(['bash', str(WRAPPER)], env=env, capture_output=True, text=True,
+                              timeout=10).returncode
+
+
+class CommittedRunnerRowsTest(unittest.TestCase):
+    """Each runner row's status must follow from the TESTCASE its role receives: unsupported exactly
+    where the wrapper exits 127."""
+
+    rows: dict[str, dict]
+
+    @classmethod
+    def setUpClass(cls):
+        cls.rows = committed_rows()
+
+    def runner_rows(self):
+        for row_id, row in self.rows.items():
+            parts = row_id.split('.')
+            if parts[0] == 'runner':
+                self.assertIn(len(parts), (2, 3), row_id)
+                if len(parts) == 3:
+                    self.assertEqual(parts[2], row['role'], row_id)
+                yield parts[1], row
+            elif row_id in RUNNER_CASE_ALIASES:
+                yield RUNNER_CASE_ALIASES[row_id], row
+
+    def test_the_table_is_the_runner_of_the_recorded_results(self):
+        results = json.loads((ROOT / 'quic-interop' / 'results' / '2026-10-28.json').read_text())
+        self.assertEqual(RUNNER_COMMIT, results['runner_commit'])
+        self.assertEqual(22, len(RUNNER_TESTCASES))
+
+    def test_every_case_and_role_has_exactly_one_runner_row(self):
+        seen: dict[tuple[str, str], str] = {}
+        for row_id, row in self.rows.items():
+            if not row_id.startswith('runner.'):
+                continue
+            case = row_id.split('.')[1]
+            self.assertIn(case, RUNNER_TESTCASES, row_id)
+            for role in roles(row):
+                self.assertNotIn((case, role), seen, row_id)
+                seen[(case, role)] = row_id
+        self.assertEqual({(case, role) for case in RUNNER_TESTCASES for role in ('client', 'server')}, set(seen))
+
+    def test_unsupported_exactly_where_the_wrapper_exits_127(self):
+        exits: dict[tuple[str, str], int] = {}
+        for case, row in self.runner_rows():
+            for role in roles(row):
+                testcase = RUNNER_TESTCASES[case][role == 'server']
+                if (role, testcase) not in exits:
+                    exits[(role, testcase)] = wrapper_exit(role, testcase)
+                rc = exits[(role, testcase)]
+                with self.subTest(row=row['id'], role=role, testcase=testcase):
+                    self.assertIn(rc, (0, 127))
+                    self.assertEqual(rc == 127, row['status'] == 'unsupported',
+                                     '%s: the %s receives TESTCASE=%s and the wrapper exits %d, but the row is %s'
+                                     % (row['id'], role, testcase, rc, row['status']))
+        self.assertIn(('client', 'transfer'), exits)
+        self.assertEqual(127, exits[('server', 'connectionmigration')])
+
+    def test_the_wrapper_probe_tells_the_two_outcomes_apart(self):
+        self.assertEqual(0, wrapper_exit('client', 'transfer'))
+        self.assertEqual(127, wrapper_exit('client', 'connectionmigration'))
+        self.assertEqual(127, wrapper_exit('server', 'keyupdate'))
+
+
+class CommittedCryptoBufferRowsTest(unittest.TestCase):
+    """Rows about receive-side CRYPTO buffering must cite the check that raises CRYPTO_BUFFER_EXCEEDED
+    and the configured bound it compares against, not send-side CRYPTO constants."""
+
+    def receive_bound(self):
+        source = (ROOT / CONNECTION).read_text()
+        check = re.search(r'if \(([^\n]*) > config\.(\w+)\) \{\s*\n\s*throw new QuicException\('
+                          r'QuicException\.CRYPTO_BUFFER_EXCEEDED', source)
+        self.assertIsNotNone(check)
+        methods = list(re.finditer(r'\n    (?=\S)(?:private |public |protected |static |final )*[\w<>\[\], .]+ (\w+)\('
+                                   r'[^)]*\)(?: throws [\w, .]+)? \{\n', source[:check.start()]))
+        self.assertTrue(methods)
+        start = methods[-1].end()
+        depth, end = 1, start
+        while depth:
+            depth += {'{': 1, '}': -1}.get(source[end], 0)
+            end += 1
+        return methods[-1].group(1), check.group(2), source[start:end]
+
+    def test_crypto_buffer_rows_cite_the_receive_check(self):
+        method, field, body = self.receive_bound()
+        self.assertEqual(('readCrypto', 'cryptoBufferSize'), (method, field))
+        rows = [row for row in committed_rows().values()
+                if 'CRYPTO buffering' in row['notes'] or 'CRYPTO_BUFFER_EXCEEDED' in row['notes']
+                or any(ref.startswith(CONNECTION + '#') and 'crypto' in ref.split('#')[1].lower()
+                       for ref in row['implementation'])]
+        self.assertEqual({'rfc9000.handshake.crypto-buffering', 'rfc9000.limits.peer-driven-memory'},
+                         {row['id'] for row in rows})
+        for row in rows:
+            with self.subTest(row=row['id']):
+                self.assertIn('%s#%s' % (CONNECTION, method), row['implementation'])
+                self.assertIn('%s#%s' % (TRANSPORT_CONFIG, field), row['implementation'])
+                for ref in row['implementation']:
+                    path, name = ref.split('#')
+                    if path == CONNECTION and 'crypto' in name.lower() and name != method:
+                        self.assertRegex(body, r'\b%s\b' % re.escape(name),
+                                         '%s cites %s, which %s does not use' % (row['id'], name, method))
+
+    def test_the_documented_bound_is_the_default(self):
+        default = re.search(r'private int cryptoBufferSize = (\d+) \* 1024;', (ROOT / TRANSPORT_CONFIG).read_text())
+        self.assertIsNotNone(default)
+        self.assertIn('%s KiB' % default.group(1), committed_rows()['rfc9000.handshake.crypto-buffering']['notes'])
 
 
 if __name__ == '__main__':
