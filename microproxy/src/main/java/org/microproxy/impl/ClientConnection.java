@@ -1939,12 +1939,14 @@ final class ClientConnection implements Runnable {
 
     /**
      * Hands an agent's upgrade to the relay's tunnels, for a relay that takes agents on its user
-     * listener ({@link org.microproxy.RelayOptions#sameListener()}): a {@code GET} at the tunnel
-     * path that upgrades to {@code microproxy-tunnel/1} ({@link TunnelHandshake#isUpgrade}). It goes
-     * to {@link TunnelListener#acceptUpgraded} before the request is traced, tracked,
-     * authenticated, filtered or routed, so that only the tunnel's authenticator sees the agent's
-     * credentials. Any other request goes on as usual (one at the tunnel path is answered {@code
-     * 404} by {@link #handleRequest}).
+     * listener ({@link org.microproxy.RelayOptions#sameListener()}): any request that upgrades to
+     * {@code microproxy-tunnel/1} ({@link TunnelHandshake#isUpgrade}), at whatever path and with
+     * whatever method, which the tunnels refuse ({@code 404} at another path) unless it is a {@code
+     * GET} at the tunnel path. It goes to {@link TunnelListener#acceptUpgraded} before the request
+     * is traced, tracked, authenticated, filtered or routed, so that only the tunnel's
+     * authenticator sees the agent's credentials, and a misconfigured agent's never reach a
+     * backend. Any other request goes on as usual (one at the tunnel path is answered {@code 404}
+     * by {@link #handleRequest}).
      *
      * @return whether it was an upgrade: the connection then belongs to the tunnels, or was
      *     refused and closes; either way this connection serves no more requests
@@ -1953,8 +1955,7 @@ final class ClientConnection implements Runnable {
         org.microproxy.RelayOptions relay = server.relay;
         if (relay == null || !relay.sameListener() || owner != this || via != null || mitmHostAndPort != null
                 || !(server.tunnel instanceof TunnelListener tunnels)
-                || !TunnelHandshake.isUpgrade(request.method().name(), request.uri(), request.headers(),
-                        relay.tunnelPath())) {
+                || !TunnelHandshake.isUpgrade(request.headers())) {
             return false;
         }
         // The agent sends nothing before the 101: bytes the parser read past the head would be lost

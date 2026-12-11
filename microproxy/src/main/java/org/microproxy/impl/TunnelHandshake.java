@@ -218,21 +218,40 @@ final class TunnelHandshake {
     }
 
     /**
-     * Whether a request a user listener's HTTP/1.1 parser read is an agent's upgrade, for a relay
-     * that takes agents there ({@link org.microproxy.RelayOptions#sameListener()}): a {@code GET}
-     * for exactly {@code path} that upgrades to {@link #UPGRADE_TOKEN} with {@code Connection:
-     * upgrade}. Any other request at the path is no upgrade, and is answered {@code 404}.
+     * Whether a request a user listener's HTTP/1.1 parser read asks for a tunnel, for a relay
+     * that takes agents there ({@link org.microproxy.RelayOptions#sameListener()}): its {@code
+     * Upgrade} names {@link #UPGRADE_TOKEN}, whatever its method, target or {@code Connection}.
+     * Such a request is an agent's, and is the tunnels' to answer ({@link #check(String, String,
+     * String, HttpHeaders, String)}), never a user's to route: an agent that asks at another path
+     * is refused {@code 404} as on a tunnel port, its credentials never forwarded.
+     *
+     * @param headers the request's header fields
+     * @return whether it asks to upgrade to {@link #UPGRADE_TOKEN}
+     */
+    static boolean isUpgrade(HttpHeaders headers) {
+        return headers.containsValue(HttpHeaderNames.UPGRADE, UPGRADE_TOKEN, true);
+    }
+
+    /**
+     * Validates an upgrade the user listener's parser read, in {@link #parse(byte[], String)}'s
+     * order: exactly {@code path}, then {@code GET}, then as {@link #check(String, HttpHeaders)}.
      *
      * @param method the request's method
      * @param target the request-target as the request line has it
-     * @param headers the request's header fields
-     * @param path the upgrade path
-     * @return whether it is an upgrade, to be validated with {@link #check}
+     * @param version the request line's version, such as {@code HTTP/1.1}
+     * @param headers the request's header fields, in order
+     * @param path the upgrade path the request must name exactly
+     * @return the request
+     * @throws HttpParseException 400 if malformed, 404 for another path, 405 for another method,
+     *     426 without the upgrade; the status is the refusal to answer with
      */
-    static boolean isUpgrade(String method, String target, HttpHeaders headers, String path) {
-        return method.equals("GET") && target.equals(path)
-                && headers.containsValue(HttpHeaderNames.UPGRADE, UPGRADE_TOKEN, true)
-                && headers.containsValue(HttpHeaderNames.CONNECTION, "upgrade", true);
+    static Head check(String method, String target, String version, HttpHeaders headers, String path)
+            throws HttpParseException {
+        if (!target.equals(path)) throw new HttpParseException(HttpResponseStatus.NOT_FOUND, "not the tunnel path");
+        if (!method.equals("GET")) {
+            throw new HttpParseException(HttpResponseStatus.METHOD_NOT_ALLOWED, "tunnel upgrade must be GET");
+        }
+        return check(version, headers);
     }
 
     /**

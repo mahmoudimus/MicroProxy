@@ -77,7 +77,8 @@ import org.microproxy.http.HttpResponseStatus;
  * <p>Agents may also upgrade on the proxy's user listener ({@link RelayOptions#sameListener()}),
  * whose HTTP/1.1 parser reads the request and hands it here ({@link #acceptUpgraded}) to be
  * answered as on the tunnel port, with the same limits on attempts per address: the
- * listener's own TLS, and its request head timeout, came first.
+ * listener's own TLS, and its request head timeout, came first. A client certificate the listener
+ * took is a user's, never shown to the authenticator ({@link PeerlessSession}).
  *
  * <p>The server builds one for a relay with a tunnel port, agents on its user listener, or both
  * ({@code DefaultHttpProxyServer.tunnelService}); its user requests take the {@link #registry()}'s
@@ -151,6 +152,11 @@ final class TunnelListener implements TunnelService {
         return registry;
     }
 
+    /** {@return whether new agents are taken: from {@link #start} until {@link #stopAccepting} or {@link #stop}} */
+    boolean accepting() {
+        return accepting.get();
+    }
+
     /** {@return the failed upgrades counted against {@code address} in its current window (for tests)} */
     int failedUpgrades(InetAddress address) {
         return attempts.failures(address);
@@ -175,11 +181,6 @@ final class TunnelListener implements TunnelService {
     /** {@return the address of the tunnel port, once started; null before} */
     InetSocketAddress address() {
         return address;
-    }
-
-    /** {@return whether the tunnel port accepts agents now: started, and not stopped} */
-    boolean accepting() {
-        return accepting.get();
     }
 
     /** {@return whether agents connect with TLS: false only for {@link RelayOptions#allowPlaintextForTests()}} */
@@ -303,9 +304,10 @@ final class TunnelListener implements TunnelService {
 
     /**
      * Takes an agent's upgrade that the proxy's user listener read ({@link
-     * RelayOptions#sameListener()}): a {@code GET} at the tunnel path that upgrades to {@code
-     * microproxy-tunnel/1} ({@link TunnelHandshake#isUpgrade}), before anything else saw the
-     * request. It is answered as on the tunnel port: validated, refused ({@code 429}) when its
+     * RelayOptions#sameListener()}): a request that upgrades to {@code microproxy-tunnel/1} ({@link
+     * TunnelHandshake#isUpgrade}), at any path, before anything else saw the request. It is
+     * answered as on the tunnel port: validated ({@code 404} at another path than the tunnel
+     * path, {@code 405} for another method than {@code GET}), refused ({@code 429}) when its
      * address used up its attempts, authenticated, then {@code 101} and the connection goes to the
      * registry; and counted as a failed attempt as there. It is refused with {@code 400} when bytes
      * followed its head ({@code pipelined}), which the listener's parser has read already; with
@@ -313,7 +315,10 @@ final class TunnelListener implements TunnelService {
      * RelayOptions#maxUpgradeAttemptsPerAddress()} upgrades in progress; with {@code 403}, not
      * counted, without TLS unless {@link RelayOptions#allowPlaintextForTests()}; and with {@code
      * 503} when the relay is stopping. Authentication must be done within the request head
-     * timeout from now, or the connection is closed.
+     * timeout from now, or the connection is closed. The authenticator gets the listener's TLS
+     * session without its peer ({@link PeerlessSession}): a client certificate the listener asked
+     * for was verified against the users' trust, not {@link RelayOptions#agentTrust()}, so it
+     * authenticates no agent here.
      *
      * @param socket the client's connection, as the listener reads it: TLS, or the accepted socket
      * @param request the request the listener's parser read
@@ -396,7 +401,9 @@ final class TunnelListener implements TunnelService {
                 plain.setTcpNoDelay(true);
             }
             if (headMillis > 0) plain.setSoTimeout((int) Math.min(Integer.MAX_VALUE, headMillis));
-            SSLSession session = listened != null ? listened.session() : null;
+            // The listener's client certificate, if it asked for one, is a user's (withAuthenticateSslClients),
+            // verified against its own trust, never agentTrust: no credential of an agent's (PeerlessSession).
+            SSLSession session = listened != null ? PeerlessSession.of(listened.session()) : null;
             if (listened == null && tls != null) {
                 SSLContext context = agentContext != null ? agentContext : tls.getSslContext();
                 SSLSocket secure = Tls.serverHandshake(context, plain, new byte[0], false, server.tlsProtocols,
@@ -420,8 +427,9 @@ final class TunnelListener implements TunnelService {
                 } else if (listened.pipelined()) {
                     throw new HttpParseException(HttpResponseStatus.BAD_REQUEST, "bytes after the upgrade's head");
                 } else {
-                    head = TunnelHandshake.check(listened.request().protocolVersion().text(),
-                            listened.request().headers());
+                    HttpRequest request = listened.request();
+                    head = TunnelHandshake.check(request.method().name(), request.uri(),
+                            request.protocolVersion().text(), request.headers(), options.tunnelPath());
                 }
             } catch (HttpParseException e) {
                 // A 429 is the relay's limit, not counted; any other refusal is a failed attempt.

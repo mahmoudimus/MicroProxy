@@ -77,6 +77,16 @@ public final class TunnelProbe {
         return ((TunnelListener) ((DefaultHttpProxyServer) relay).tunnel).failedUpgrades(address);
     }
 
+    /** {@return the tunnels of {@code backend} that {@code relay}'s registry lists} */
+    public static int agents(HttpProxyServer relay, String backend) {
+        return ((TunnelListener) ((DefaultHttpProxyServer) relay).tunnel).registry().tunnels(backend).size();
+    }
+
+    /** {@return whether {@code relay}'s tunnels take new agents: false once it drains or its listeners stop} */
+    public static boolean accepting(HttpProxyServer relay) {
+        return ((TunnelListener) ((DefaultHttpProxyServer) relay).tunnel).accepting();
+    }
+
     /** {@return whether {@code relay} has a tunnel of {@code backend} that takes new streams} */
     public static boolean hasAgents(HttpProxyServer relay, String backend) {
         return ((DefaultHttpProxyServer) relay).tunnels.hasAgents(backend);

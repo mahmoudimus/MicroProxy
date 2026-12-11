@@ -685,16 +685,18 @@ public final class RelayOptions {
         /**
          * Lets agents upgrade on the proxy's user listener too (off by default), at the
          * {@linkplain #tunnelPath tunnel path}, beside the {@linkplain #tunnelPort tunnel port}
-         * if there is one. The listener's HTTP/1.1 parser reads each request head; a {@code GET}
-         * for exactly the tunnel path that upgrades to {@code microproxy-tunnel/1} goes to the
-         * tunnel's {@linkplain #authenticator authenticator} before the request is traced,
-         * authenticated as a user's, filtered or routed, and is answered as on the tunnel port:
-         * {@code 101}, or a refusal after which the relay closes the connection. It is refused
+         * if there is one. The listener's HTTP/1.1 parser reads each request head; one that
+         * upgrades to {@code microproxy-tunnel/1}, at any path and with any method, is an agent's,
+         * taken before the request is traced, authenticated as a user's, filtered or routed, and is
+         * answered as on the tunnel port: a {@code GET} for exactly the tunnel path goes to the
+         * tunnel's {@linkplain #authenticator authenticator}, for {@code 101} or a refusal; one at
+         * another path is refused {@code 404}, never forwarded with its credentials. After a
+         * refusal the relay closes the connection. It is refused
          * with {@code 400} when a byte follows its head, which the agent must not send before
          * the {@code 101}. Such upgrades count towards the {@link #maxUpgradeAttemptsPerAddress
          * limit on attempts per address}, as on the tunnel port.
          *
-         * <p>Any other request whose path is the tunnel path (after normalization, with any
+         * <p>Any other request (no such upgrade) whose path is the tunnel path (after normalization, with any
          * method, over HTTP/1.1, HTTP/2 or HTTP/3) is answered {@code 404}, before the
          * authenticator, the filters and routing: it never reaches a backend. HTTP/2 and HTTP/3
          * users, a TLS client that negotiated {@code h2} among them, cannot upgrade, so agents
@@ -703,9 +705,14 @@ public final class RelayOptions {
          * <p>Agents send their credentials inside the listener's TLS ({@link
          * HttpProxyServerBootstrap#withSslContextSource}): starting fails without it unless {@link
          * #allowPlaintextForTests} is set, and with an h2c-only listener ({@link
-         * HttpProxyServerBootstrap#withHttp2CleartextOnly}). The user listener asks for no client
-         * certificate ({@link #agentTrust} applies to the tunnel port only), so its agents
-         * authenticate with what their upgrade request carries, such as a bearer token.
+         * HttpProxyServerBootstrap#withHttp2CleartextOnly}), even with a tunnel port. {@link
+         * #agentTrust} applies to the tunnel port only: a client certificate the user listener asks
+         * for ({@link HttpProxyServerBootstrap#withAuthenticateSslClients}) is verified against the
+         * users' trust, so the authenticator is given the listener's TLS session without a peer
+         * certificate ({@link TunnelHello#sslSession()}), and a {@link
+         * CertificateTunnelAuthenticator} refuses every agent there. The listener's agents
+         * authenticate with what their upgrade request carries, such as a bearer token. While the
+         * relay drains or its listeners are stopped, their upgrades are refused {@code 503}.
          *
          * @param enabled whether the user listener takes agents
          * @return this builder

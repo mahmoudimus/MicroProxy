@@ -116,8 +116,17 @@ class ReverseTunnelSameListenerTest {
 
     /** A real agent of {@code nb} dialing the relay's user listener, its tunnel up once this returns. */
     private void agent(HttpProxyServer relay, HttpServer origin, boolean tls) {
+        agent(relay, origin, tls, relay.getListenAddress().getPort(), "");
+    }
+
+    /**
+     * A real agent of {@code nb} dialing {@code port} of the relay at {@code path} (empty for the
+     * default tunnel path), its tunnel up once this returns.
+     */
+    private void agent(HttpProxyServer relay, HttpServer origin, boolean tls, int port, String path) {
+        int before = TunnelProbe.agents(relay, "nb");
         AgentOptions.Builder options = AgentOptions.builder()
-                .relay(URI.create((tls ? "https" : "http") + "://localhost:" + relay.getListenAddress().getPort()))
+                .relay(URI.create((tls ? "https" : "http") + "://localhost:" + port + path))
                 .backend("nb")
                 .target(ReverseProxyMode.parse("http://127.0.0.1:" + origin.getAddress().getPort()))
                 .token(() -> TOKEN)
@@ -127,7 +136,7 @@ class ReverseTunnelSameListenerTest {
         else options.allowPlaintextForTests(true);
         HttpProxyServer agent = MicroProxy.bootstrap().withAgent(options.build()).start();
         closing.add(agent::abort);
-        TestSupport.eventually("the tunnel of nb", () -> TunnelProbe.hasAgents(relay, "nb"));
+        TestSupport.eventually("the tunnel of nb", () -> TunnelProbe.agents(relay, "nb") == before + 1);
     }
 
     /** A TLS connection to the relay's listener offering ALPN {@code http/1.1}, as an agent's is. */
@@ -217,8 +226,6 @@ class ReverseTunnelSameListenerTest {
         assertEquals(404, exchange(relay, "POST " + PATH + " HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n"
                 + "Connection: close\r\n\r\nhi"));
         assertEquals(404, exchange(relay, upgrade(TOKEN, "nb").replace("microproxy-tunnel/1", "websocket")));
-        assertEquals(404, exchange(relay, upgrade(TOKEN, "nb").replace("Connection: Upgrade", "Connection: close")));
-        assertEquals(404, exchange(relay, upgrade(TOKEN, "nb").replace("GET ", "HEAD ")));
         // HTTP/2 users (ALPN h2) cannot upgrade: the path is no user's there either.
         HttpClient h2 = HttpClient.newBuilder().sslContext(CA.clientContext()).version(HttpClient.Version.HTTP_2).build();
         java.net.http.HttpResponse<String> viaH2 = h2.send(java.net.http.HttpRequest.newBuilder(
@@ -330,5 +337,105 @@ class ReverseTunnelSameListenerTest {
         assertEquals(200, exchange(relay, get(PATH)));
         assertEquals(List.of(PATH), seen);
         assertEquals(List.of(PATH), filtered, "a user's request, filtered as any other");
+    }
+
+    @Test
+    void anUpgradeAtAnotherPathOrWithAnotherMethodIsRefusedAsOnATunnelPortAndNeverRouted() throws Exception {
+        HttpServer origin = origin();
+        HttpProxyServer relay = relay(options().tunnelPath("/custom-tunnel"), true);
+        agent(relay, origin, true, relay.getListenAddress().getPort(), "/custom-tunnel");
+        int authenticatedBefore = authenticated.get();
+
+        // An agent of another backend configured without the relay's path asks at the default one:
+        // refused 404, as the tunnel port does, never routed to nb with its token.
+        Socket s = tls(relay);
+        TestSupport.write(s.getOutputStream(), upgrade("othert0ken", "other"));
+        assertEquals(404, status(s.getInputStream()));
+        assertTrue(closedByPeer(s.getInputStream()), "a refusal closes the connection");
+        // At any other path, with another method, or without Connection: Upgrade, as on a tunnel port.
+        assertEquals(404, exchange(relay, upgrade(TOKEN, "nb").replace(PATH, "/tree")));
+        assertEquals(405, exchange(relay, upgrade(TOKEN, "nb").replace("GET " + PATH, "HEAD /custom-tunnel")));
+        assertEquals(426, exchange(relay, upgrade(TOKEN, "nb").replace(PATH, "/custom-tunnel")
+                .replace("Connection: Upgrade", "Connection: close")));
+
+        assertEquals(List.of(), seen, "no backend saw them, nor an agent's token");
+        assertEquals(List.of(), filtered);
+        assertEquals(List.of(), tracked);
+        assertTrue(flows.records.stream().noneMatch(r -> r.request() != null), "nor any access record");
+        assertEquals(authenticatedBefore, authenticated.get(), "refused before the authenticator");
+        assertEquals(4, TunnelProbe.failedUpgrades(relay, TestSupport.LOOPBACK), "each counted, as on a tunnel port");
+        // A user's request with another Upgrade at that path is still the users' 404.
+        assertEquals(404, exchange(relay, upgrade(TOKEN, "nb").replace(PATH, "/custom-tunnel")
+                .replace("microproxy-tunnel/1", "websocket")));
+        assertEquals(200, exchange(relay, get("/tree")));
+        assertEquals(List.of("/tree"), seen);
+    }
+
+    @Test
+    void anH2cOnlyListenerRefusesSameListenerEvenWithATunnelPort() {
+        String e = assertThrows(IllegalStateException.class, () -> {
+            HttpProxyServer relay = MicroProxy.bootstrap().withPort(0).withHttp2CleartextOnly(true)
+                    .withRelay(options().tunnelPort(0).tls(() -> RELAY_TLS).allowPlaintextForTests(true).build())
+                    .start();
+            closing.add(relay::abort);
+        }).getMessage();
+        assertTrue(e.contains("h2c-only"), e);
+        // Without sameListener such a relay starts: its agents use the tunnel port.
+        HttpProxyServer relay = MicroProxy.bootstrap().withPort(0).withHttp2CleartextOnly(true)
+                .withRelay(options().sameListener(false).tunnelPort(0).tls(() -> RELAY_TLS).build()).start();
+        closing.add(relay::abort);
+        assertTrue(TunnelProbe.tunnelPort(relay) > 0);
+    }
+
+    @Test
+    void anUpgradeAfterTheListenersStopGets503AndDoesNotCount() throws Exception {
+        HttpProxyServer relay = relay(options(), true);
+        Socket open = tls(relay); // a user connection, open before the listeners stop
+        relay.stopListeners();
+        assertFalse(TunnelProbe.accepting(relay));
+        TestSupport.write(open.getOutputStream(), upgrade(TOKEN, "nb"));
+        assertEquals(503, status(open.getInputStream()));
+        assertTrue(closedByPeer(open.getInputStream()), "a refusal closes the connection");
+        assertEquals(0, authenticated.get(), "refused before the authenticator");
+        assertEquals(0, TunnelProbe.failedUpgrades(relay, TestSupport.LOOPBACK), "a relay that stops is no agent's failure");
+        assertFalse(TunnelProbe.hasAgents(relay, "nb"));
+    }
+
+    @Test
+    void anUpgradeWhileTheRelayDrainsGets503() throws Exception {
+        HttpProxyServer relay = relay(options(), true);
+        Thread draining = Thread.ofVirtual().start(() -> relay.drain(Duration.ofMinutes(5)));
+        closing.add(draining::interrupt);
+        TestSupport.eventually("the drain", () -> !TunnelProbe.accepting(relay));
+        // The listener still takes connections while it drains; the tunnels take no agent.
+        assertEquals(503, exchange(relay, upgrade(TOKEN, "nb")));
+        assertEquals(0, authenticated.get());
+        assertEquals(0, TunnelProbe.failedUpgrades(relay, TestSupport.LOOPBACK));
+    }
+
+    @Test
+    void aRelayWithATunnelPortAlsoTakesAgentsOnTheUserListener() throws Exception {
+        HttpServer origin = origin();
+        HttpProxyServer relay = relay(options().tunnelPort(0), true);
+        int tunnelPort = TunnelProbe.tunnelPort(relay);
+        assertTrue(tunnelPort != relay.getListenAddress().getPort());
+        agent(relay, origin, true); // on the user listener
+        agent(relay, origin, true, tunnelPort, ""); // on the tunnel port
+        assertEquals(2, TunnelProbe.agents(relay, "nb"));
+        assertEquals(2, authenticated.get(), "one upgrade on each");
+        assertEquals(200, exchange(relay, get("/both")));
+        assertEquals(List.of("/both"), seen);
+        // The user listener's tunnel path is no user's; the tunnel port serves no user.
+        assertEquals(404, exchange(relay, get(PATH)));
+        assertEquals(List.of("/both"), seen);
+        // A bad token is refused on each, counted in the one table of the address.
+        assertEquals(401, exchange(relay, upgrade("wrong-t0ken", "nb")));
+        Socket port = CA.clientContext().getSocketFactory().createSocket(TestSupport.LOOPBACK, tunnelPort);
+        closing.add(port);
+        port.setSoTimeout(20_000);
+        TestSupport.write(port.getOutputStream(), upgrade("wrong-t0ken", "nb"));
+        assertEquals(401, status(port.getInputStream()));
+        assertEquals(2, TunnelProbe.failedUpgrades(relay, TestSupport.LOOPBACK));
+        assertEquals(2, TunnelProbe.agents(relay, "nb"));
     }
 }
