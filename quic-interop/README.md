@@ -34,6 +34,9 @@ delivery are absent.
 
 The preferred-address `connectionmigration` runner setup is not exposed by this
 adapter. This is distinct from the migration machinery already in the library.
+The runner sends `connectionmigration` only to the server; its client gets `transfer`,
+which this adapter accepts, and follows the peer's preferred address by default
+(`ClientConfig.preferredAddress`). That client role is unmeasured, not unsupported.
 For the tiny `zerortt` transfers, the client disables MTU discovery: padded MTU
 probes alone otherwise exceed the runner's 1-RTT byte ceiling. Request bytes are
 queued before response tasks and filesystem work so they can leave as early data.
