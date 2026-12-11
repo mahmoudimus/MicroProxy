@@ -2367,12 +2367,28 @@
       "role": "server",
       "requirement_level": "SHOULD",
       "implementation": [
-        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Endpoint.java#handleFirstPacket"
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Endpoint.java#handleFirstPacket",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Endpoint.java#versionSelection",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#selectVersion",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#negotiate",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/ServerConfig.java#compatibleVersionNegotiation",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/ServerConfig.java#fullyDeployedVersions"
       ],
-      "tests": [],
-      "status": "unsupported",
-      "issue": 116,
-      "notes": "The server creates the connection in the client's Initial version and never selects a compatible version. RFC 9369 section 4 asks endpoints with both versions to support compatible negotiation (SHOULD). Issue #116 F2."
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ServerVersionNegotiationTest.java#version1FirstFlightOfferingVersion2EndsInVersion2",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ServerVersionNegotiationTest.java#version2FirstFlightOfferingVersion1EndsInVersion1",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ServerVersionNegotiationTest.java#serverThatPrefersVersion1KeepsIt",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ServerVersionNegotiationTest.java#versionNotFullyDeployedIsNotChosen",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ServerVersionNegotiationTest.java#clientsRetransmittedOriginalVersionInitialIsAcceptedAfterTheSwitch",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ServerVersionNegotiationTest.java#retryInTheOriginalVersionThenSwitch",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ServerVersionNegotiationTest.java#helloRetryRequestKeepsTheClientsVersion",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ServerVersionNegotiationTest.java#zeroRttInTheOriginalVersionIsAcceptedAcrossTheSwitch",
+        "quic/src/test/java/io/github/mahmoudimus/quic/VersionNegotiationLoopbackTest.java#serverMovesAVersion1ClientThatOffersVersion2ToVersion2",
+        "quic/src/test/java/io/github/mahmoudimus/quic/AioquicInteropTest.java#javaServerMovesAnAioquicClientToVersion2"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Opt-in: with ServerConfig.Builder.compatibleVersionNegotiation on (off by default, which keeps the client's Initial version), the server picks, once TLS has read the ClientHello and before its first CRYPTO frame, the first of EndpointConfig.supportedVersions that is the client's version or a Fully Deployed compatible version the client offered (v1 and v2), moves its Initial keys to it, keeps accepting the client's original-version Initials until Initial keys are discarded, and keeps 0-RTT in the original version. Retry and a HelloRetryRequest stay in the client's version. Issue #116 F2."
     },
     {
       "id": "vn.server.version-information",
@@ -2380,11 +2396,21 @@
       "standard_section": "3, 4",
       "role": "server",
       "requirement_level": "MUST",
-      "implementation": [],
-      "tests": [],
-      "status": "unsupported",
-      "issue": 116,
-      "notes": "The server never sends or validates version_information; RFC 9369 section 4 makes this a MUST for any endpoint that supports v2. Issue #116 F2."
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#selectVersion",
+        "quic/src/main/java/io/github/mahmoudimus/quic/tls/TlsSession.java#serverTransportParameters",
+        "quic/src/main/java/io/github/mahmoudimus/quic/tls/ServerHandshake.java#onClientHello"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ServerVersionNegotiationTest.java#chosenVersionOtherThanTheInitialVersionClosesWithVersionNegotiationError",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ServerVersionNegotiationTest.java#clientThatOffersNoOtherVersionKeepsItsVersion",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ServerVersionNegotiationTest.java#clientThatListsOnlyItsOwnVersionKeepsIt",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ServerVersionNegotiationTest.java#fullyDeployedVersionTheEndpointDoesNotSupportIsLeftOut",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ServerVersionNegotiationTest.java#defaultServerKeepsTheClientsVersionAndSendsNoVersionInformation"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "With compatible version negotiation on, the server sends version_information (Chosen Version and its Fully Deployed Versions) and closes with VERSION_NEGOTIATION_ERROR when the client's Chosen Version is not the version of its Initial packets. With it off (the default) the server sends none; vn.v2.version-information tracks RFC 9369's requirement for every v2 endpoint. Issue #116 F2."
     },
     {
       "id": "vn.server.vn-packet",
@@ -2413,15 +2439,23 @@
       "requirement_level": "MUST",
       "implementation": [
         "quic/src/main/java/io/github/mahmoudimus/quic/tls/ServerTicket.java#ServerTicket",
+        "quic/src/main/java/io/github/mahmoudimus/quic/tls/ServerHandshake.java#acceptPsk",
+        "quic/src/main/java/io/github/mahmoudimus/quic/tls/TlsSession.java#quicVersion",
         "quic/src/main/java/io/github/mahmoudimus/quic/token/TokenPayload.java#TokenPayload",
+        "quic/src/main/java/io/github/mahmoudimus/quic/token/TokenValidator.java#validate",
         "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#cacheKey"
       ],
       "tests": [
-        "quic/src/test/java/io/github/mahmoudimus/quic/connection/CompatibleVersionNegotiationTest.java#ticketsAndTokensOfAVersion2ConnectionDoNotStartAVersion1One"
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/CompatibleVersionNegotiationTest.java#ticketsAndTokensOfAVersion2ConnectionDoNotStartAVersion1One",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ServerVersionNegotiationTest.java#ticketOfAnotherVersionIsRefusedWithItsZeroRtt",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ServerVersionNegotiationTest.java#serverWithNegotiationOffRefusesATicketOfAnotherVersion",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ServerVersionNegotiationTest.java#newTokenOfAnotherVersionDoesNotValidateTheAddress",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ServerVersionNegotiationTest.java#retryTokenOfAnotherVersionClosesWithInvalidToken",
+        "quic/src/test/java/io/github/mahmoudimus/quic/token/TokenTest.java#tokensCountOnlyInTheQuicVersionTheyWereIssuedIn"
       ],
-      "status": "partial",
-      "issue": 116,
-      "notes": "Client: tickets and NEW_TOKEN tokens are cached per QUIC version (Connection.cacheKey: the bare key for version 1, the key and the version number otherwise), stored under the version the connection ends in and taken only for the version an attempt starts in. Server: session tickets and tokens carry no QUIC version, and the server does not check the version they were issued under. Found by F0; needs an owned issue (#116 until created)."
+      "status": "supported",
+      "issue": null,
+      "notes": "Client: tickets and NEW_TOKEN tokens are cached per QUIC version (Connection.cacheKey: the bare key for version 1, the key and the version number otherwise), stored under the version the connection ends in and taken only for the version an attempt starts in. Server, with compatible version negotiation on or off: session tickets (ServerTicket format 2) and Retry and NEW_TOKEN tokens record the QUIC version they were issued in, the negotiated one after a switch; a ticket of another version is passed over (full handshake, no 0-RTT), a NEW_TOKEN token of another version leaves the address unvalidated, and a Retry token of another version closes with INVALID_TOKEN. Tickets and tokens issued before the format change do not decode and count as none."
     },
     {
       "id": "vn.v2.version-information",
@@ -2431,14 +2465,16 @@
       "requirement_level": "MUST",
       "implementation": [
         "quic/src/main/java/io/github/mahmoudimus/quic/params/TransportParameterProfile.java#availableVersions",
-        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#handlePeerParams"
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#handlePeerParams",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#selectVersion"
       ],
       "tests": [
-        "quic/src/test/java/io/github/mahmoudimus/quic/params/TransportParametersTest.java#versionInformation"
+        "quic/src/test/java/io/github/mahmoudimus/quic/params/TransportParametersTest.java#versionInformation",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ServerVersionNegotiationTest.java#defaultServerKeepsTheClientsVersionAndSendsNoVersionInformation"
       ],
       "status": "partial",
       "issue": 116,
-      "notes": "An endpoint that supports v2 must send, process and validate version_information. Only a client with a transport parameter profile sends it; the default client and the server do not. Issue #116 F1/F2."
+      "notes": "An endpoint that supports v2 must send, process and validate version_information. Only a client with a transport parameter profile sends it; the default client does not, and the server sends it only with ServerConfig.Builder.compatibleVersionNegotiation on. Issue #116 F1/F2."
     }
   ]
 }
