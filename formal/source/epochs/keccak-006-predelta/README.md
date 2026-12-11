@@ -95,3 +95,6 @@ equal the committed `verifiedcrypto` Java byte for byte, so no delivered class c
 mismatch, a no-op path, deletion, unsafe paths, policy and delivery-base binding, unknown keys, a dirty
 tracked tree, an existing output, and a non-isolated interpreter. It also checks that undeclared drift
 survives into the view.
+
+`test_readme_table.py` checks that every row of the table above agrees with `pre-release.json`: each row
+matches one declared path with the same release and current SHA-256 prefixes, and every declared path has a row.
