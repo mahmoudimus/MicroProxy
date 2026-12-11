@@ -76,7 +76,7 @@ properties key with the same name as the policy field:
 |---|---|---|---|
 | `maxRequestsPerConnection` / `max_requests_per_connection` (`withMaxRequestsPerConnection`, `--max-requests-per-connection`) | requests a client connection may carry; after them HTTP/1 answers `Connection: close`, HTTP/2 and HTTP/3 send GOAWAY and drain (`downstream_cx_max_requests_reached`) | `0`, no limit | none |
 | `maxConnectionDuration` / `max_connection_duration` (`withMaxConnectionDuration`, `--max-connection-duration`) | how long a client connection lives; then it closes as above (`downstream_cx_max_duration_reached`) | zero, no limit | none |
-| `drainTimeout` / `drain_timeout` (`withDrainTimeout`, `--drain-timeout`) | how long a connection whose `max_connection_duration` is up keeps its requests in progress; then they are reset with `DT` | 5 seconds | 5 seconds |
+| `drainTimeout` / `drain_timeout` (`withDrainTimeout`, `--drain-timeout`) | how long a connection those two limits close keeps its requests in progress; then they are reset with `DT` | 5 seconds | 5 seconds |
 | `requestTimeout` / `request_timeout` (`withRequestTimeout`, `--request-timeout`) | how long a whole request, head and body, may take to arrive; `408` after (`downstream_rq_timeout`) | zero, no limit | none |
 | `streamIdleTimeout` / `stream_idle_timeout` (`withStreamIdleTimeout`, `--stream-idle-timeout`) | how long an HTTP/2 or HTTP/3 stream may go without a frame (`downstream_rq_idle_timeout`, `SI`); zero for no limit | unset: the idle connection timeout | 5 minutes |
 | `maxStreamDuration` / `max_stream_duration` (`withMaxStreamDuration`, `--max-stream-duration`) | how long a whole exchange may take, response included (`downstream_rq_max_duration_reached`) | zero, no limit | none |
@@ -118,23 +118,24 @@ balancer, for example) and no connection lives for ever:
 
 - **HTTP/1**: the response to the last request a connection may carry says `Connection: close`,
   and the connection closes after it. When its duration is up, an idle connection closes at
-  once; a busy one closes after the exchange in progress (whose response, which had begun,
-  cannot say `Connection: close` any more).
+  once; a busy one closes after the exchange in progress, whose response says `Connection: close`
+  if it had not begun yet (one that had cannot say it any more, nor can a tunnel).
 - **HTTP/2**: GOAWAY names the stream that reaches the limit as the last one, before the proxy
   reads the next HEADERS; streams the client opens after it are refused (`REFUSED_STREAM`), which
   clients retry on a new connection. When its duration is up, GOAWAY names the last stream
-  opened so far.
+  opened so far; an HTTP/2 session that starts after that (one the proxy intercepts after a
+  `CONNECT`) sends GOAWAY right after its SETTINGS, and refuses every stream.
 - **HTTP/3**: GOAWAY names the stream after the one that reaches the limit as the first refused;
   later streams get `H3_REQUEST_REJECTED`. The same when its duration is up.
 
-The connection closes once the requests it accepted are done. After `max_connection_duration`
-it waits for them at most `drain_timeout` (5 seconds by default, Envoy's): those still in
-progress then are reset (HTTP/2 `CANCEL`, HTTP/3 `H3_REQUEST_CANCELLED`) or cut off (HTTP/1),
-their access-log records get the `DT` [response flag](../reference/response-flags.md) with the
-details `max_connection_duration_reached`, and the connection closes. A tunnel, a WebSocket or a
-CONNECT-UDP flow on the connection is a request in progress like any other. A connection that
-`max_requests_per_connection` retires is left to finish its last requests, however long they take:
-it accepted them within its limit.
+The connection closes once the requests it accepted are done, and waits for them at most
+`drain_timeout` (5 seconds by default, Envoy's) after either limit retired it: those still in
+progress then are reset (HTTP/2 `CANCEL`, HTTP/3 `H3_REQUEST_CANCELLED`, after GOAWAY) or cut off
+(HTTP/1), their access-log records get the `DT` [response flag](../reference/response-flags.md)
+with the details `max_connection_duration_reached` or `max_requests_per_connection_reached`, and
+the connection closes. A tunnel, a WebSocket or a CONNECT-UDP flow on the connection is a request
+in progress like any other: with `max_requests_per_connection`, raise `drain_timeout` above the
+longest such request the connection's last ones may be (a long download, a gRPC stream).
 
 ```java
 MicroProxy.bootstrap()
@@ -153,18 +154,23 @@ Details:
 - The limits count per client connection the listeners accepted. A connection inside another's
   stream (the TLS session the proxy intercepts inside an HTTP/2 `CONNECT` stream) or the QUIC
   inside a CONNECT-UDP flow has none of its own.
+- A SOCKS connection, a transparent TLS connection and a raw TCP reverse proxy's connection carry
+  a tunnel (or a session the proxy intercepts) under HTTP/1's policy: `max_connection_duration`
+  ends them as it ends an HTTP/1 `CONNECT` tunnel, after `drain_timeout`, and their made-up
+  `CONNECT` counts against `max_requests_per_connection` as a real one does.
 - Every request counts, `CONNECT`s included (on HTTP/2 and HTTP/3, every stream the proxy
   accepted). On HTTP/1 the answer to a `CONNECT` cannot close its connection, which becomes the
   tunnel; the requests inside a session the proxy intercepts count on the same connection, and the
   first of them at or past the limit closes it.
 - The duration counts from when the proxy accepted the connection, TLS handshake included. It is
   the policy of the protocol the connection starts with that applies: an intercepted session that
-  turns to HTTP/2 keeps its HTTP/1 duration.
+  turns to HTTP/2 keeps its HTTP/1 duration and `drain_timeout`.
 - A connection counts once in `downstream_cx_max_requests_reached`,
   `downstream_cx_max_duration_reached` or `downstream_cx_drain_close`: under what first told it to
   go away. A connection the proxy's [drain](../observability/admin.md#lifecycle-draining-and-shutdown) reaches after a limit
   retired it is not counted again, and one whose duration is up after it carried its last request
-  counts only in `downstream_cx_max_requests_reached`; its `drain_timeout` still applies.
+  counts only in `downstream_cx_max_requests_reached`; the `drain_timeout` that runs is the first
+  limit's.
 
 ## Which policy applies
 

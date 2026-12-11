@@ -100,6 +100,37 @@ class Http3ConnectionLifetimeTest {
     }
 
     @Test
+    void aLimitOfOneServesTheFirstStreamOnly() throws Exception {
+        try (H3TestClient client = client(b -> b.withMaxRequestsPerConnection(1))) {
+            assertEquals("done /one", client.get("/one").text());
+            assertEquals(4, client.awaitGoAway(Duration.ofSeconds(10)), "only stream 0 was processed");
+            QuicStreamException refused = assertThrows(QuicStreamException.class,
+                    () -> client.readResponse(client.send(client.head("GET", "/two", List.of()), true)));
+            assertEquals(REQUEST_REJECTED, refused.errorCode());
+            assertNotNull(client.quic.awaitClosed(Duration.ofSeconds(15)), "the proxy closes the connection");
+        }
+        assertEquals(1, value(REACHED));
+    }
+
+    @Test
+    void theDrainTimeoutResetsAStreamThatOutlivesTheRequestLimit() throws Exception {
+        try (H3TestClient client = client(b -> b.withMaxRequestsPerConnection(1).withDrainTimeout(Duration.ofMillis(300)));
+                ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<H3TestClient.Response> slow = pool.submit(() -> client.get("/slow"));
+            assertTrue(slowArrived.await(10, TimeUnit.SECONDS));
+            assertEquals(4, client.awaitGoAway(Duration.ofSeconds(10)));
+            // Never released: the stream is reset once the drain timeout is up, and the connection closes.
+            ExecutionException failed = assertThrows(ExecutionException.class, () -> slow.get(20, TimeUnit.SECONDS));
+            assertTrue(failed.getCause() instanceof java.io.IOException, failed.toString());
+            assertNotNull(client.quic.awaitClosed(Duration.ofSeconds(15)), "the proxy closes the connection");
+        }
+        FlowRecord record = flows.await("the reset stream", r -> r.responseFlags().contains(ResponseFlag.DURATION_TIMEOUT));
+        assertEquals("max_requests_per_connection_reached", record.responseCodeDetails());
+        assertEquals(1, value(REACHED));
+        assertEquals(0, value(DURATION));
+    }
+
+    @Test
     void withoutALimitTenStreamsShareOneConnection() throws Exception {
         try (H3TestClient client = client(b -> b.onHttp1(p -> p.maxRequestsPerConnection(1))
                 .onHttp2(p -> p.maxRequestsPerConnection(1)))) {

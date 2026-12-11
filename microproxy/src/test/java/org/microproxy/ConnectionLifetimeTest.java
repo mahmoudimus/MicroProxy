@@ -7,20 +7,37 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.microproxy.TestSupport.eventually;
 
 import com.sun.net.httpserver.HttpServer;
+import com.sun.net.httpserver.HttpsServer;
+import java.io.IOException;
+import java.io.InputStream;
 import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.net.SocketTimeoutException;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.LinkedHashMap;
+import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.function.UnaryOperator;
+import javax.net.ssl.SSLSocket;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.microproxy.DrainTest.Client;
 import org.microproxy.DrainTest.Response;
+import org.microproxy.http.DefaultFullHttpResponse;
+import org.microproxy.http.HttpObject;
+import org.microproxy.http.HttpResponse;
+import org.microproxy.http.HttpResponseStatus;
+import org.microproxy.http.HttpVersion;
 import org.microproxy.stats.Counter;
 import org.microproxy.stats.StatsRegistry;
+import org.microproxy.tls.CertificateAuthority;
+import org.microproxy.tls.CertificateAuthorityMitmManager;
 
 /**
  * The lifetime limits of HTTP/1 client connections: {@code max_requests_per_connection} answers
@@ -161,10 +178,156 @@ class ConnectionLifetimeTest {
             Response r = c.read();
             assertEquals(200, r.status());
             assertEquals("done /slow", r.body());
+            // Its response began after the duration was up: it says so before the connection closes.
+            assertEquals("close", r.headers().get("connection"));
             assertTrue(c.closedByProxy(), "closed after its exchange");
         }
         FlowRecord record = flows.await("the slow exchange", r -> r.responseCode() == 200);
         assertTrue(record.responseFlags().isEmpty(), record.responseFlags().toString());
+    }
+
+    @Test
+    void aResponseTheProxyMakesAfterTheDurationIsUpSaysConnectionClose() throws Exception {
+        CountDownLatch filtering = new CountDownLatch(1);
+        InetSocketAddress address = start(b -> b.withMaxConnectionDuration(Duration.ofMillis(300))
+                .withFiltersSource((original, ctx) -> new HttpFiltersAdapter(original, ctx) {
+                    @Override
+                    public HttpResponse clientToProxyRequest(HttpObject o) {
+                        filtering.countDown();
+                        try {
+                            release.await(30, TimeUnit.SECONDS);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                        return new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.FORBIDDEN, "no");
+                    }
+                }));
+        try (Client c = new Client(address)) {
+            c.send(url("/refused"));
+            assertTrue(filtering.await(10, TimeUnit.SECONDS));
+            eventually("the duration to be up", () -> value(DURATION) == 1);
+            release.countDown();
+            Response r = c.read();
+            assertEquals(403, r.status());
+            assertEquals("close", r.headers().get("connection"));
+            assertTrue(c.closedByProxy());
+        }
+    }
+
+    @Test
+    void theDrainTimeoutCutsOffTheLastRequestAfterTheRequestLimit() throws Exception {
+        InetSocketAddress address = start(b -> b.withMaxRequestsPerConnection(1).withDrainTimeout(Duration.ofMillis(300)));
+        try (Client c = new Client(address)) {
+            c.send(url("/slow"));
+            assertTrue(slowArrived.await(10, TimeUnit.SECONDS));
+            // Never released: the proxy closes the connection once the drain timeout is up.
+            flows.await("the cut-off exchange", r -> r.responseFlags().contains(ResponseFlag.DURATION_TIMEOUT));
+            assertTrue(c.closedByProxy());
+        }
+        FlowRecord record = flows.await("the cut-off exchange", r -> r.responseFlags().contains(ResponseFlag.DURATION_TIMEOUT));
+        assertEquals("max_requests_per_connection_reached", record.responseCodeDetails());
+        assertEquals(1, value(REACHED));
+        assertEquals(0, value(DURATION));
+    }
+
+    // -------------------------------------------------------------------------------------------
+    // Connections that carry no HTTP/1 requests of their own: SOCKS, raw TCP, interception
+    // -------------------------------------------------------------------------------------------
+
+    /** Whether the proxy closes {@code s} within its read timeout (not whether the read timed out). */
+    private static boolean closedByProxy(Socket s) throws IOException {
+        s.setSoTimeout(10_000);
+        try {
+            return s.getInputStream().read() < 0;
+        } catch (SocketTimeoutException e) {
+            return false;
+        } catch (IOException e) {
+            return true;
+        }
+    }
+
+    @Test
+    void theDurationEndsASocksTunnel() throws Exception {
+        try (TestSupport.RawServer echo = TcpInterceptorTest.lineEcho()) {
+            HttpProxyServer server = MicroProxy.bootstrap().withPort(0).withStats(stats).plusActivityTracker(flows)
+                    .withSocksServer(true).withMaxConnectionDuration(Duration.ofMillis(300))
+                    .withDrainTimeout(Duration.ofMillis(300)).start();
+            proxy = server;
+            try (SocksClient c = new SocksClient(server)) {
+                assertEquals(0, c.open("127.0.0.1", echo.port()));
+                TcpInterceptorTest.send(c.socket, "hello");
+                assertEquals("echo: hello", TcpInterceptorTest.line(c.socket));
+                assertTrue(closedByProxy(c.socket), "the tunnel ends after the duration and the drain timeout");
+            }
+        }
+        flows.await("the cut-off tunnel", r -> r.responseFlags().contains(ResponseFlag.DURATION_TIMEOUT));
+        assertEquals(1, value(DURATION));
+    }
+
+    @Test
+    void theDurationEndsARawTcpReverseProxysConnection() throws Exception {
+        try (TestSupport.RawServer echo = TcpInterceptorTest.lineEcho()) {
+            InetSocketAddress address = start(b -> b.withReverseProxy("tcp://127.0.0.1:" + echo.port())
+                    .withMaxConnectionDuration(Duration.ofMillis(300)).withDrainTimeout(Duration.ofMillis(300)));
+            try (Socket s = new Socket(address.getAddress(), address.getPort())) {
+                TcpInterceptorTest.send(s, "hello");
+                assertEquals("echo: hello", TcpInterceptorTest.line(s));
+                assertTrue(closedByProxy(s), "the connection ends after the duration and the drain timeout");
+            }
+        }
+        flows.await("the cut-off connection", r -> r.responseFlags().contains(ResponseFlag.DURATION_TIMEOUT));
+        assertEquals(1, value(DURATION));
+    }
+
+    @Test
+    void theRequestsOfAnInterceptedSessionCountOnItsConnectionAfterTheConnect() throws Exception {
+        CertificateAuthority originCa = CertificateAuthority.generate("Lifetime Origin CA");
+        CertificateAuthority proxyCa = CertificateAuthority.generate("Lifetime Proxy CA");
+        HttpsServer https = TestSupport.httpsOrigin(originCa.serverContext("localhost", "127.0.0.1"),
+                TestSupport.fixed(200, "inside"));
+        try {
+            // The CONNECT is the first of three: the second request inside the session is the last.
+            InetSocketAddress address = start(b -> b.withMaxRequestsPerConnection(3)
+                    .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext())));
+            String target = "localhost:" + https.getAddress().getPort();
+            try (Socket raw = new Socket(address.getAddress(), address.getPort())) {
+                raw.setSoTimeout(10_000);
+                TestSupport.write(raw.getOutputStream(), "CONNECT " + target + " HTTP/1.1\r\nHost: " + target + "\r\n\r\n");
+                String connect = TestSupport.readUntil(raw.getInputStream(), "\r\n\r\n");
+                assertTrue(connect.startsWith("HTTP/1.1 200"), connect);
+                assertFalse(connect.toLowerCase(Locale.ROOT).contains("connection: close"), "a CONNECT's answer does not close");
+                SSLSocket tls = (SSLSocket) proxyCa.clientContext().getSocketFactory()
+                        .createSocket(raw, "localhost", https.getAddress().getPort(), true);
+                tls.setUseClientMode(true);
+                tls.startHandshake();
+                Response first = get(tls, target, "/one");
+                assertEquals("inside", first.body());
+                assertNull(first.headers().get("connection"), "the second request keeps the connection");
+                Response second = get(tls, target, "/two");
+                assertEquals("inside", second.body());
+                assertEquals("close", second.headers().get("connection"), "the third request is the last");
+                assertTrue(closedByProxy(tls));
+            }
+        } finally {
+            https.stop(0);
+        }
+        assertEquals(1, value(REACHED));
+    }
+
+    /** Sends {@code GET path} on {@code s} and reads its response. */
+    private static Response get(Socket s, String host, String path) throws IOException {
+        TestSupport.write(s.getOutputStream(), "GET " + path + " HTTP/1.1\r\nHost: " + host + "\r\n\r\n");
+        InputStream in = s.getInputStream();
+        String head = TestSupport.readUntil(in, "\r\n\r\n");
+        String[] lines = head.split("\r\n");
+        Map<String, String> headers = new LinkedHashMap<>();
+        for (int i = 1; i < lines.length; i++) {
+            int colon = lines[i].indexOf(':');
+            if (colon > 0) headers.put(lines[i].substring(0, colon).toLowerCase(Locale.ROOT), lines[i].substring(colon + 1).strip());
+        }
+        int length = Integer.parseInt(headers.getOrDefault("content-length", "0"));
+        return new Response(Integer.parseInt(lines[0].split(" ")[1]), headers,
+                new String(in.readNBytes(length), StandardCharsets.UTF_8));
     }
 
     @Test

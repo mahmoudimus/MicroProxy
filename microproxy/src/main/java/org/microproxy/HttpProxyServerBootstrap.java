@@ -388,8 +388,7 @@ public interface HttpProxyServerBootstrap {
      * max_requests_per_connection}): after that many, HTTP/1 answers with {@code Connection:
      * close}, and HTTP/2 and HTTP/3 send GOAWAY and drain. Zero, the default, for no limit. A
      * protocol policy may override it ({@link ProtocolPolicy.Builder#maxRequestsPerConnection}).
-     * The requests the connection accepted are left to finish: {@link #withDrainTimeout} does not
-     * cut them off.
+     * The requests the connection accepted may take {@link #withDrainTimeout} more.
      *
      * @param max the most requests per client connection; zero for no limit
      * @return this bootstrap
@@ -412,8 +411,8 @@ public interface HttpProxyServerBootstrap {
     }
 
     /**
-     * How long a client connection that {@link #withMaxConnectionDuration} closes may keep its
-     * requests in progress, for every client protocol (Envoy's {@code drain_timeout}, default 5
+     * How long a client connection that {@link #withMaxRequestsPerConnection} or {@link
+     * #withMaxConnectionDuration} closes may keep its requests in progress, for every client protocol (Envoy's {@code drain_timeout}, default 5
      * seconds); what is still in progress then is reset or cut off, with the {@code DT} response
      * flag. Not {@link #withDrainTime}, which is about the whole proxy draining. A protocol policy
      * may override it ({@link ProtocolPolicy.Builder#drainTimeout}).

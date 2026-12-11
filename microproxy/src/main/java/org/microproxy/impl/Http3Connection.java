@@ -91,6 +91,12 @@ final class Http3Connection extends Http3Endpoint {
     /** The highest request stream id the client has opened, or -1. */
     private long lastStreamId = -1;
     private boolean goAwaySent;
+    /** The first stream id GOAWAY names as not processed, once decided on. */
+    private long goAwayId;
+    /** Held while GOAWAY is written, so that whoever finds it written may close the connection ({@link #drainTimedOut}). */
+    private final java.util.concurrent.locks.ReentrantLock goAwayWrite = new java.util.concurrent.locks.ReentrantLock();
+    /** GOAWAY was written (or failed to be); guarded by goAwayWrite. */
+    private boolean goAwayWritten;
 
     private volatile int activeStreams;
     /** The request streams the proxy accepted, for max_requests_per_connection; the accepting thread's. */
@@ -600,26 +606,52 @@ final class Http3Connection extends Http3Endpoint {
      */
     void stopGracefully() {
         if (closed) return;
-        long next;
         boolean idle;
         stateLock.lock();
         try {
-            if (goAwaySent) return;
-            goAwaySent = true;
-            // The first client-initiated bidirectional stream id not processed (RFC 9114 section 5.2).
-            next = lastStreamId < 0 ? 0 : lastStreamId + 4;
+            if (!decideGoAway()) return;
             idle = streams.isEmpty();
         } finally {
             stateLock.unlock();
         }
         Thread.ofVirtual().name(server.name + "-h3-stop-" + connectionFlow.getConnectionId()).start(() -> {
-            try {
-                sendGoAway(next);
-            } catch (IOException e) {
-                // the connection is failing
-            }
+            writeGoAway();
             if (idle) closeWhenClientDone();
         });
+    }
+
+    /**
+     * Decides on GOAWAY, once: no stream is accepted after it, and it names the first
+     * client-initiated bidirectional stream id not processed (RFC 9114 section 5.2). Holds stateLock.
+     *
+     * @return whether this call decided
+     */
+    private boolean decideGoAway() {
+        if (goAwaySent) return false;
+        goAwaySent = true;
+        goAwayId = lastStreamId < 0 ? 0 : lastStreamId + 4;
+        return true;
+    }
+
+    /** Writes the GOAWAY decided on, once; returns when it was written, by this call or another. */
+    private void writeGoAway() {
+        long id;
+        stateLock.lock();
+        try {
+            id = goAwayId;
+        } finally {
+            stateLock.unlock();
+        }
+        goAwayWrite.lock();
+        try {
+            if (goAwayWritten) return;
+            goAwayWritten = true;
+            sendGoAway(id);
+        } catch (IOException e) {
+            // the connection is failing
+        } finally {
+            goAwayWrite.unlock();
+        }
     }
 
     /**
@@ -643,12 +675,21 @@ final class Http3Connection extends Http3Endpoint {
     }
 
     /**
-     * The connection outlived {@code max_connection_duration} and then {@code drain_timeout}: each
-     * request stream still open is reset ({@code H3_REQUEST_CANCELLED}) and ends with the {@code DT}
-     * response flag; the caller then closes the connection.
+     * The connection outlived its {@code drain_timeout} after a lifetime limit retired it: GOAWAY,
+     * if the graceful stop has not written it yet, is written first, so that it reaches the client
+     * before the connection closes; then each request stream still open is reset ({@code
+     * H3_REQUEST_CANCELLED}) and ends with the {@code DT} response flag and {@code details}. The
+     * caller then closes the connection.
      */
-    void drainTimedOut() {
+    void drainTimedOut(String details) {
         List<Http3StreamChannel> open;
+        stateLock.lock();
+        try {
+            decideGoAway();
+        } finally {
+            stateLock.unlock();
+        }
+        writeGoAway();
         stateLock.lock();
         try {
             open = new ArrayList<>(streams.values());
@@ -657,7 +698,7 @@ final class Http3Connection extends Http3Endpoint {
         }
         for (Http3StreamChannel s : open) {
             s.flowContext().addResponseFlag(org.microproxy.ResponseFlag.DURATION_TIMEOUT);
-            s.flowContext().defaultResponseCodeDetails(ClientConnection.MAX_DURATION_DETAILS);
+            s.flowContext().defaultResponseCodeDetails(details);
             s.resetStream(Http3ErrorCode.H3_REQUEST_CANCELLED);
         }
     }

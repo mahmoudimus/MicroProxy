@@ -62,8 +62,9 @@ public enum ResponseFlag {
     /** {@code NFCF}: no filter configuration was found. Not set by the proxy. */
     NO_FILTER_CONFIG_FOUND("NFCF", "NoFilterConfigFound"),
     /**
-     * {@code DT}: the request exceeded its maximum duration: its client connection's {@code
-     * max_connection_duration} and then {@code drain_timeout} were up while it was in progress.
+     * {@code DT}: the request exceeded its maximum duration: a lifetime limit of its client
+     * connection ({@code max_connection_duration}, {@code max_requests_per_connection}) and then
+     * {@code drain_timeout} were up while it was in progress.
      */
     DURATION_TIMEOUT("DT", "DurationTimeout"),
     /** {@code UPE}: the server's response was malformed. */
