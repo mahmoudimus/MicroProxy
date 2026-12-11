@@ -370,7 +370,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         this.authenticateSslClients = b.authenticateSslClients;
         this.proxyAuthenticator = b.proxyAuthenticator;
         this.chainProxyManager = b.chainProxyManager;
-        // A relay refuses CONNECT: it intercepts nothing (checkTunnels warns of a MITM manager set).
+        // A relay intercepts nothing: its CONNECTs go down the tunnels (checkTunnels warns of a MITM manager set).
         this.mitmManager = b.relay != null ? null : b.mitmManager;
         // The cache runs last, so other filters see requests before it answers them.
         this.filtersSource = b.httpCache == null ? b.filtersSource
@@ -508,9 +508,10 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                         + " to its TLS listener (withSslContextSource, --listener-keystore)");
             }
             if (b.mitmManager != null || b.connectUdp) {
-                // As a reverse proxy, it refuses CONNECT and serves no CONNECT-UDP: nothing to intercept or relay.
-                LOG.log(Level.WARNING, "a relay (withRelay) serves its users as an origin: it refuses CONNECT, so"
-                        + " {0} off", b.mitmManager != null && b.connectUdp ? "MITM and CONNECT-UDP are"
+                // As a reverse proxy, it intercepts no CONNECT (it sends them down its agents' tunnels) and
+                // serves no CONNECT-UDP: nothing to intercept or relay.
+                LOG.log(Level.WARNING, "a relay (withRelay) serves its users as an origin: it intercepts no CONNECT"
+                        + " (it sends them to its agents' TCP ports), so {0} off", b.mitmManager != null && b.connectUdp ? "MITM and CONNECT-UDP are"
                         : b.mitmManager != null ? "MITM (withManInTheMiddle) is" : "CONNECT-UDP (withConnectUdp) is");
             }
         } else {

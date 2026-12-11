@@ -50,6 +50,7 @@ replay](../guides/addons.md)), and so are `--mitm` and its CA options.
 | `tunnel_to` | with `mode=agent:<uri>`, where the agent sends requests: `[scheme://]host[:port]`, `http`, `https` or `h2c` | none |
 | `tunnel_connections` | with `mode=agent:<uri>`, tunnels kept open, 1 to 64 | `2` |
 | `tunnel_token` / `tunnel_token_file` / `tunnel_token_env` | with `mode=agent:<uri>`, the agent's bearer token: the value / the first line of a file, read for each tunnel / an environment variable; one of the three | none |
+| `tunnel_tcp_ports` | with `mode=agent:<uri>`, the TCP ports of the `tunnel_to` host that the relay may open with `CONNECT`, separated by commas or spaces | none: `403` |
 | `tunnel_allow_plaintext` | for tests only: a relay takes agents without TLS, an agent dials `http://` relays | `false` |
 | `ignore_hosts` / `allow_hosts` | comma-separated regular expressions for `host:port` names (CONNECT target, SNI) whose TLS is tunnelled untouched / the only ones intercepted (see [Ignoring and allowing hosts](../guides/mitm.md#ignoring-and-allowing-hosts)) | none |
 | `tcp_hosts` | comma-separated regular expressions for host names (CONNECT target, SNI) relayed as raw TCP even when they look like HTTP (see [Raw TCP streams](../guides/tcp-hooks.md#raw-tcp-streams)) | none |

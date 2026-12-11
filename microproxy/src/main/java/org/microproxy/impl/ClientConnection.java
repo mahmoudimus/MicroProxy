@@ -867,6 +867,11 @@ final class ClientConnection implements Runnable {
     /** For an agent's tunnel ({@link #keepTunnelAlive}): when to PING the relay, and to give up on it; 0 for never. */
     private volatile long tunnelKeepaliveNanos;
     private volatile long tunnelPingAckNanos;
+    /**
+     * For an agent's tunnel ({@link #agentTunnel}): the TCP its relay's {@code CONNECT} streams
+     * may reach; null for any other connection, which a reverse proxy refuses {@code CONNECT} on.
+     */
+    private volatile TunnelTcp agentTcp;
     /** The HTTP/3 connection this client is, for a client of the HTTP/3 listener; else null. */
     private volatile Http3Connection http3;
     /** Whether this client may have HTTP/2 connections to servers of its own ({@link #http2Owner}). */
@@ -1086,6 +1091,15 @@ final class ClientConnection implements Runnable {
     void keepTunnelAlive(java.time.Duration interval, java.time.Duration ackTimeout) {
         tunnelPingAckNanos = ackTimeout.toNanos();
         tunnelKeepaliveNanos = interval.toNanos();
+    }
+
+    /**
+     * Makes this connection, an agent's tunnel ({@link TunnelAgent}) that has not started yet,
+     * take {@code CONNECT} streams from its relay to the TCP {@code tcp} allows ({@link
+     * org.microproxy.AgentOptions#tcpPorts()}); others get {@code 403}.
+     */
+    void agentTunnel(TunnelTcp tcp) {
+        agentTcp = java.util.Objects.requireNonNull(tcp, "tcp");
     }
 
     /**
@@ -1637,6 +1651,11 @@ final class ClientConnection implements Runnable {
         if (server.reverseProxy != null && !ex.implicit && !ProxyUtils.isCONNECT(request)) {
             reverseProxyTarget(request);
         }
+        TunnelTcp tcp = agentTcp;
+        if (tcp != null && ProxyUtils.isCONNECT(request)) {
+            // The relay names the backend: the agent's filters see the host the port is opened on.
+            tcp.resolve(request);
+        }
 
         if (server.proxyAuthenticator != null) {
             // Requests in an intercepted session (HTTP/2 streams included) are covered by the
@@ -1987,8 +2006,15 @@ final class ClientConnection implements Runnable {
         }
 
         if (ProxyUtils.isCONNECT(ex.request)) {
-            if (server.reverseProxy != null && !ex.implicit) {
-                return respondFailure(ex, new ProxyFailure.BadRequest("CONNECT is not supported by a reverse proxy"), true);
+            // A relay sends CONNECT down its agents' tunnels (connectThroughTunnel); an agent's
+            // tunnel takes it to the TCP ports it allows.
+            if (server.reverseProxy != null && !ex.implicit && server.relay == null) {
+                TunnelTcp tcp = agentTcp;
+                if (tcp == null) {
+                    return respondFailure(ex, new ProxyFailure.BadRequest("CONNECT is not supported by a reverse proxy"),
+                            true);
+                }
+                if (!tcp.allows(ex.request.uri())) return refuseTunnelTcp(ex);
             }
             if (!ex.channel.supportsTunnels()) {
                 // A future transport may carry requests without supporting tunnels.
@@ -1996,6 +2022,7 @@ final class ClientConnection implements Runnable {
                         "Not Implemented: CONNECT on this transport");
                 return respondDirect(ex, notImplemented, true, ResponseSource.PROXY);
             }
+            if (server.relay != null && !ex.implicit) return connectThroughTunnel(ex);
             return handleConnect(ex);
         }
 
@@ -2518,6 +2545,91 @@ final class ClientConnection implements Runnable {
         }
         server.stats.cluster(null, hostAndPort).cxPoolOverflow.inc();
         return new ProxyFailure.NoConnectionAvailable(hostAndPort);
+    }
+
+    /**
+     * Opens a relay user's {@code CONNECT host:port} on a tunnel of the backend the relay's routes
+     * pick by its host ({@link TunnelRouter}), as a chained HTTP/2 proxy's tunnel is opened
+     * ({@link #tunnelOverHttp2}): a {@code CONNECT <backend>:<port>} stream, which the agent takes
+     * to that port of its own host when it allows the port ({@link
+     * org.microproxy.AgentOptions#tcpPorts()}). Once the agent answers 2xx, the user's {@code
+     * CONNECT} is answered 200 and the stream carries the tunnel's bytes, half-closes included.
+     * The agent's refusal ({@code 403} for a port it does not allow, {@code 502} for one its host
+     * refused) reaches the user with its status; a stream the agent left unprocessed goes again
+     * once, on another tunnel when there is one.
+     */
+    private boolean connectThroughTunnel(Exchange ex) throws IOException {
+        ex.kind = FlowRecord.Kind.TUNNEL;
+        HostAndPort target;
+        try {
+            target = HostAndPort.parse(ex.request.uri(), 443);
+        } catch (IllegalArgumentException e) {
+            return respondFailure(ex, new ProxyFailure.BadRequest("invalid CONNECT target"), false);
+        }
+        TunnelRegistry registry = server.tunnels;
+        String backend;
+        switch (server.tunnelRouter.route(ex.request, b -> registry != null && registry.hasAgents(b))) {
+            case TunnelRouter.Backend b -> backend = b.backend();
+            case TunnelRouter.Unknown u -> {
+                return respondFailure(ex, new ProxyFailure.UnknownBackend(u.backend()), false);
+            }
+            case TunnelRouter.NoRoute n -> {
+                return respondFailure(ex, new ProxyFailure.NoRoute(null), false);
+            }
+            case TunnelRouter.Refused r -> {
+                return respondFailure(ex, new ProxyFailure.BadRequest(r.reason()), true);
+            }
+        }
+        ex.tunnelBackend = backend;
+        // What the agent is asked for: its backend's port, which it maps to its own host.
+        HostAndPort agentTarget = new HostAndPort(backend, target.port());
+        String hostAndPort = agentTarget.toString();
+        modifyRequestHeadersToReflectProxying(ex.request, false, false);
+        HttpResponse shortCircuit = ex.filters.proxyToServerRequest(ex.request);
+        if (shortCircuit != null) {
+            return respondDirect(ex, shortCircuit, true, ResponseSource.FILTER);
+        }
+        ServerConnection conn = null;
+        ServerConnection unprocessed = null;
+        for (int attempt = 0; conn == null; attempt++) {
+            ServerConnection stream = tunnelStream(ex, unprocessed);
+            if (stream == null) return respondFailure(ex, noTunnelStream(ex, TunnelRegistry.hostAndPort(backend)), false);
+            ex.attempt = stream.flowContext;
+            try {
+                conn = tunnelOverHttp2((Http2UpstreamStream) stream, hostAndPort, ex, null, Mode.TUNNEL);
+            } catch (Http2UpstreamConnection.Unprocessed e) {
+                LOG.log(Level.DEBUG, ex.log + "CONNECT " + hostAndPort + " not processed by an agent of " + backend
+                        + ": " + e.getMessage());
+                stream.cluster.rqRetry.inc();
+                if (attempt >= 1) return respondFailure(ex, new ProxyFailure.BadServerResponse(hostAndPort, e), false);
+                unprocessed = stream;
+            } catch (ChainedProxyConnectException e) {
+                if (e.outcome() != ChainedProxyConnectException.Outcome.REFUSED || e.status().isEmpty()) {
+                    return respondFailure(ex, new ProxyFailure.BadServerResponse(hostAndPort, e), false);
+                }
+                // The agent's answer, such as 403 for a port it does not allow.
+                HttpResponseStatus status = HttpResponseStatus.valueOf(e.status().getAsInt());
+                LOG.log(Level.DEBUG, ex.log + "an agent of " + backend + " refused CONNECT " + hostAndPort + ": " + status);
+                return respondDirect(ex, errorResponse(ex, status, status.reasonPhrase()), true, ResponseSource.SERVER);
+            } catch (IOException e) {
+                LOG.log(Level.DEBUG, ex.log + "CONNECT " + hostAndPort + " on a tunnel of " + backend + " failed: " + e);
+                return respondFailure(ex, new ProxyFailure.BadServerResponse(hostAndPort, e), false);
+            }
+        }
+        return answerConnect(ex, conn, false, false, Mode.TUNNEL, null, null, agentTarget, hostAndPort, null, null);
+    }
+
+    /**
+     * Answers {@code 403} to a {@code CONNECT} an agent's tunnel does not allow: another host than
+     * its own, or a port it does not list ({@link TunnelTcp#allows}). Nothing is connected.
+     */
+    private boolean refuseTunnelTcp(Exchange ex) throws IOException {
+        ex.kind = FlowRecord.Kind.TUNNEL;
+        LOG.log(Level.DEBUG, ex.log + "refusing CONNECT " + ex.request.uri() + " from the relay: not a TCP port this"
+                + " agent allows");
+        ex.flow.setResponseCodeDetails("tunnel_tcp_refused");
+        return respondDirect(ex, errorResponse(ex, HttpResponseStatus.FORBIDDEN,
+                "Forbidden: not a TCP port this agent allows"), true, ResponseSource.PROXY);
     }
 
     /** Whether {@code ex}'s request to {@code hostAndPort} goes straight to the server, through no chained proxy. */
@@ -3871,12 +3983,14 @@ final class ClientConnection implements Runnable {
             if (conn != null) serverConnections.put(conn.key, conn);
         }
         if (!inspect) {
-            // In reverse:tcp:// mode behind a TLS listener, the bytes are the decrypted ones.
-            boolean decrypted = server.reverseProxy != null && sslSession != null;
+            // In reverse:tcp:// mode behind a TLS listener, the bytes are the decrypted ones. (A
+            // relay's or an agent's CONNECT, the only others in reverse mode, is no such tunnel.)
+            boolean rawTcp = server.reverseProxy != null && ex.implicit;
+            boolean decrypted = rawTcp && sslSession != null;
             TcpSession tcp = tcpSession(ex.flow, target, decrypted);
             if (tcp != null) ex.kind = FlowRecord.Kind.TCP;
             relayCounted(ex.channel, ex, conn, null, tcp, server.name + "-tunnel-" + id,
-                    server.reverseProxy != null ? server.stats.tunnel.raw : tunnelKind(ex, conn));
+                    rawTcp ? server.stats.tunnel.raw : tunnelKind(ex, conn));
             conn.close();
             return false;
         }
@@ -6287,6 +6401,11 @@ final class ClientConnection implements Runnable {
      * its own. The connection returned closes the stream when it closes; its bytes are counted for
      * the trackers by it, and in the proxy's cluster by the HTTP/2 connection.
      *
+     * <p>A relay's {@code CONNECT} down an agent's tunnel ({@link #connectThroughTunnel}) goes the
+     * same way, {@code proxy} null: a bare {@code CONNECT} to {@code hostAndPort}, with none of
+     * the user's fields but the trace context.
+     *
+     * @param proxy the chained proxy; null for a relay's tunnel stream
      * @throws ConnectException if the proxy refused the tunnel
      * @throws Http2UpstreamConnection.Unprocessed if the proxy did not process the stream
      */
@@ -6294,8 +6413,9 @@ final class ClientConnection implements Runnable {
             ChainedProxy proxy, Mode mode) throws IOException {
         ServerConnection conn = null;
         try {
-            HttpRequest connect = upstreamConnectRequest(ex.request, hostAndPort, proxy);
-            proxy.filterRequest(connect);
+            HttpRequest connect = proxy != null ? upstreamConnectRequest(ex.request, hostAndPort, proxy)
+                    : connectRequest(hostAndPort);
+            if (proxy != null) proxy.filterRequest(connect);
             stripRequestHeaders(connect.headers());
             traceUpstream(ex, connect.headers());
             HttpResponse reply;

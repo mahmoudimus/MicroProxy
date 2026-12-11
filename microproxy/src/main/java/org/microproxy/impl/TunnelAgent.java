@@ -47,6 +47,10 @@ import org.microproxy.AgentOptions;
  * tunnel and dials again, whatever the idle timeout and whether streams are open ({@link
  * Http2Connection#keepalive}).
  *
+ * <p>A plain {@code CONNECT} stream from the relay ({@code CONNECT <backend>:<port>}) opens a TCP
+ * connection to that port of the agent's TCP host, when {@link AgentOptions#tcpPorts()} lists it
+ * ({@link TunnelTcp}); any other {@code CONNECT} is answered {@code 403}.
+ *
  * <p>Stopping sends GOAWAY on every tunnel, whose streams in flight finish, and dials no more.
  */
 final class TunnelAgent implements TunnelService {
@@ -78,6 +82,8 @@ final class TunnelAgent implements TunnelService {
     private final long healthyAfterNanos;
     private final Duration keepalive;
     private final Duration pingAckTimeout;
+    /** The TCP the relay's {@code CONNECT} streams may reach. */
+    private final TunnelTcp tcp;
 
     private final ReentrantLock lock = new ReentrantLock();
     /** Signalled when the loops must stop waiting: dialing has stopped. */
@@ -118,6 +124,7 @@ final class TunnelAgent implements TunnelService {
         this.pingAckTimeout = Objects.requireNonNull(pingAckTimeout, "pingAckTimeout");
         this.dialer = new TunnelDialer(options);
         this.relays = options.relays().stream().map(TunnelDialer.Relay::of).toList();
+        this.tcp = TunnelTcp.of(options, server.reverseProxy);
     }
 
     @Override
@@ -341,6 +348,7 @@ final class TunnelAgent implements TunnelService {
     private void serve(TunnelDialer.Relay relay, Socket socket, int home) {
         ClientConnection connection = new ClientConnection(server, socket);
         connection.keepTunnelAlive(keepalive, pingAckTimeout);
+        connection.agentTunnel(tcp);
         tunnels.add(connection);
         boolean handedOver = false;
         try {

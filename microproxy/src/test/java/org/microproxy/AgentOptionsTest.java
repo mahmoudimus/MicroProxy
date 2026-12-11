@@ -154,6 +154,40 @@ class AgentOptionsTest {
     }
 
     @Test
+    void tcpPortsAndTheirHost() {
+        AgentOptions none = minimal().build();
+        assertEquals(java.util.Set.of(), none.tcpPorts(), "no TCP by default");
+        assertNull(none.tcpHost(), "the target's host by default");
+        assertFalse(none.toString().contains("tcp"), none.toString());
+
+        AgentOptions o = minimal().tcpPorts(java.util.Set.of(5432, 22, 6379)).tcpHost(" [::1] ").build();
+        assertEquals(List.of(22, 5432, 6379), List.copyOf(o.tcpPorts()), "in ascending order");
+        assertEquals("::1", o.tcpHost(), "an IPv6 literal without brackets");
+        assertThrows(UnsupportedOperationException.class, () -> o.tcpPorts().add(80));
+        assertTrue(o.toString().endsWith(", tcpPorts=[22, 5432, 6379], tcpHost=::1]"), o.toString());
+        assertEquals(o.tcpPorts(), o.toBuilder().build().tcpPorts());
+        assertEquals("::1", o.toBuilder().build().tcpHost());
+        assertEquals("db.internal", minimal().tcpHost("db.internal").build().tcpHost());
+        assertEquals(java.util.Set.of(), o.toBuilder().tcpPorts(null).build().tcpPorts());
+        assertNull(o.toBuilder().tcpHost(null).build().tcpHost());
+        assertTrue(minimal().tcpPorts(java.util.Set.of(22)).build().toString().endsWith("tcpHost=target]"));
+
+        AgentOptions.Builder b = minimal();
+        for (int bad : new int[] {0, -1, 65536}) {
+            assertThrows(IllegalArgumentException.class, () -> b.tcpPorts(java.util.Set.of(22, bad)), "" + bad);
+        }
+        java.util.Set<Integer> withNull = new java.util.HashSet<>(java.util.Arrays.asList(22, null));
+        assertThrows(NullPointerException.class, () -> b.tcpPorts(withNull));
+        for (String bad : new String[] {"", " ", "[]", "db.internal:5432", "[::1]:5432", "a b", "a/b", "user@db",
+                "db?x", "db#x", "fe80::1%en0", "d\\b", "d\u00e9"}) {
+            assertThrows(IllegalArgumentException.class, () -> b.tcpHost(bad), bad);
+        }
+        AgentOptions unchanged = b.build();
+        assertEquals(java.util.Set.of(), unchanged.tcpPorts(), "nothing refused changed the builder");
+        assertNull(unchanged.tcpHost());
+    }
+
+    @Test
     void toStringShowsNoToken() {
         String s = minimal().token(() -> "s3cr3t").build().toString();
         assertFalse(s.contains("s3cr3t"), s);

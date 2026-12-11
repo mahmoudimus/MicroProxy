@@ -74,6 +74,32 @@ class TunnelRouterTest {
                 request("/x", null)), "no routes: the default backend, as before routes");
     }
 
+    // ---- CONNECT (TCP through the tunnel) ------------------------------------------------------------
+
+    private static HttpRequest connect(String authority, String host) {
+        HttpRequest r = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.CONNECT, authority);
+        if (host != null) r.headers().set("Host", host);
+        return r;
+    }
+
+    @Test
+    void aConnectIsRoutedByTheHostItNamesNotItsHostField() {
+        TunnelRouter r = router(Route.hostSuffix(".relay.test"), Route.host("db.example.com", "admin"),
+                Route.pathPrefix("/grafana", "grafana"));
+        assertEquals("nb", backend(r, connect("nb.relay.test:5432", null)));
+        assertEquals("nb", backend(r, connect("NB.Relay.Test.:5432", "grafana.relay.test")),
+                "the target decides, not the Host field");
+        assertEquals("admin", backend(r, connect("db.example.com:22", "nb.relay.test")));
+        HttpRequest unrouted = connect("other.example:5432", "nb.relay.test");
+        assertInstanceOf(TunnelRouter.NoRoute.class, route(r, unrouted), "no path prefix matches a CONNECT");
+        assertEquals("other.example:5432", unrouted.uri(), "a CONNECT's target is never rewritten");
+        assertInstanceOf(TunnelRouter.Unknown.class, route(r, connect("nobody.relay.test:22", null)));
+        HttpRequest byHeader = connect("anything.example:22", null);
+        byHeader.headers().set(Route.BACKEND_HEADER, "grafana");
+        assertEquals("grafana", backend(router(Route.header()), byHeader));
+        assertNull(byHeader.headers().get(Route.BACKEND_HEADER), "removed, as from any request");
+    }
+
     // ---- hosts ---------------------------------------------------------------------------------------
 
     @Test

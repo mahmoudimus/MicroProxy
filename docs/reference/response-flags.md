@@ -24,6 +24,7 @@ as it did; trackers, filters, scripts (`ctx.failure`, `ctx.response_flags`,
 | the shared pool was exhausted, or a relay's agents stayed full (`NoConnectionAvailable`) | `UO` | `proxy_failure:no_connection_available` |
 | a relay's backend had no tunnel agent connected (`NoTunnelAgent`, `503`) | `UH` | `proxy_failure:no_tunnel_agent` |
 | a relay's route named a backend it does not know (`UnknownBackend`, `404`) | `NR` | `proxy_failure:unknown_backend` |
+| an agent's tunnel `CONNECT` named another host or a TCP port the agent does not list (`403`, see [TCP](../guides/reverse-tunnels.md#tcp)) | none | `tunnel_tcp_refused` |
 | a refused or malformed request (`BadRequest`), or one too large (`RequestTooLarge`) | `DPE` | `proxy_failure:bad_request`, `proxy_failure:request_too_large`, `downstream_protocol_error` |
 | the client left before the response was complete | `DC` | `downstream_remote_disconnect` |
 | the client reset its HTTP/2 or HTTP/3 stream | `DR` | `downstream_remote_reset` |
