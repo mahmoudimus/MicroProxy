@@ -289,7 +289,106 @@ Planned.
 
 ## Authentication
 
-Planned.
+The relay asks its `TunnelAuthenticator` about each upgrade (see [Relay](#relay)). It answers
+`401` when the authenticator accepts nothing, and `403` when the credential is valid for another
+backend than the one `MicroProxy-Backend` names. Three authenticators come with MicroProxy:
+
+- **`TunnelTokens`**: a bearer token per backend, from a file or an environment variable.
+- **`CertificateTunnelAuthenticator`**: a TLS client certificate that names the backend.
+- **`TunnelAuthenticator.anyOf(...)`**: accepts an agent when any of the authenticators it
+  combines does, for example a token or a certificate.
+
+An embedder can write its own; it gets the agent's `TunnelHello`, with the backend, the
+`Authorization` field, the agent's address and the TLS session.
+
+### Client certificates
+
+A relay asks agents for a client certificate only on its tunnel port, and only when it is given
+the CAs that issue them (`RelayOptions.Builder.agentTrust`):
+
+```java
+X509Certificate agentCa = ...; // the CA that issues your agents' certificates
+MicroProxy.bootstrap()
+        .withPort(8080)
+        .withRelay(RelayOptions.builder()
+                .tunnelPort(8443)
+                .tls(new KeyStoreSslContextSource(Path.of("relay.p12"), password))
+                .agentTrust(List.of(agentCa))
+                .authenticator(CertificateTunnelAuthenticator.builder()
+                        .dnsSuffix("agents.example.com")  // optional
+                        .build())
+                .build())
+        .start();
+```
+
+Like every relay, this one does not start yet (see [Relay](#relay)); the tunnel port and its
+client certificates are built.
+
+- **Verification.** The TLS handshake checks the agent's certificate against those CAs: the
+  chain, the validity dates, and the extended key usage, which must allow `clientAuth` when the
+  certificate has one. Revocation is not checked. A certificate that fails these checks fails the
+  handshake, before any HTTP, so the authenticator never sees it. A failed handshake counts
+  towards the address's upgrade attempts.
+- **Asked for, or required.** When the authenticator accepts nothing but certificates (a
+  `CertificateTunnelAuthenticator`, alone or in an `anyOf` of only those), an agent without a
+  certificate fails the handshake. With `anyOf(tokens, certificates)` the relay only asks for one,
+  and an agent without a certificate goes on to show its token.
+- **The user listener is unchanged.** It asks its clients for no certificate, even when the tunnel
+  port uses the listener's TLS. `agentTrust` without a tunnel port does not build.
+- **The relay's own certificate.** With `agentTrust`, the relay builds the tunnel port's TLS from
+  the certificate and key its `SslContextSource` gives (`getKeyMaterial`), as
+  `KeyStoreSslContextSource` and `SelfSignedSslContextSource` do. A source that gives only an
+  `SSLContext` is refused at startup.
+
+A certificate names backend `<name>` with any of:
+
+| Name | Example for `notebooks` | Counts |
+|---|---|---|
+| Subject alternative name URI `urn:microproxy:backend:<name>` | `URI:urn:microproxy:backend:notebooks` | Always |
+| Subject alternative name DNS name `<name>.<suffix>` | `DNS:notebooks.agents.example.com` | With `dnsSuffix("agents.example.com")`. Only one label counts, so `*.agents.example.com` names no backend. |
+| Subject common name `<name>` | `CN=notebooks` | With `matchCommonName(true)`, off by default |
+
+The agent's identity in logs and the admin listing is the certificate's subject, such as
+`CN=agent-7,O=Example`. A certificate that names only other backends gets `403`, so a
+certificate for `grafana` cannot open a tunnel for `notebooks`. A certificate may name several
+backends, and serves each of them.
+
+An agent presents its certificate with `AgentOptions.Builder.clientKeyMaterial`:
+
+```java
+KeyStore store = KeyStore.getInstance("PKCS12");
+try (InputStream in = Files.newInputStream(Path.of("agent.p12"))) {
+    store.load(in, password);
+}
+MicroProxy.bootstrap()
+        .withAgent(AgentOptions.builder()
+                .relay(URI.create("https://relay.example.com:8443"))
+                .backend("notebooks")
+                .target(ReverseProxyMode.parse("http://localhost:8080"))
+                .clientKeyMaterial(KeyMaterial.fromKeyStore(store, null, password))
+                .build())
+        .start();
+```
+
+The agent presents the certificate whenever the relay asks for one, and checks the relay's
+certificate with the JVM's default trust, or with `trust(...)` when that context comes from
+`SslContexts` or `CertificateAuthority.clientContext()`. A `trust(...)` context of another kind
+cannot be combined with `clientKeyMaterial`; put the key in that context's key manager instead.
+
+Any CA can issue agent certificates. With OpenSSL 3, for example, the agent makes a key and a
+request, and the CA signs it, keeping the request's extensions:
+
+```sh
+openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-384 -nodes \
+    -keyout agent.key -subj "/CN=agent-7" \
+    -addext "subjectAltName=URI:urn:microproxy:backend:notebooks" \
+    -addext "extendedKeyUsage=clientAuth" -out agent.csr
+openssl x509 -req -in agent.csr -CA ca.pem -CAkey ca.key -CAcreateserial \
+    -days 365 -copy_extensions copy -out agent.pem
+```
+
+In Java, `org.microproxy.tls.CertificateBuilder` has `addSubjectAltNameUri` and
+`extendedKeyUsage(false, true)` for such certificates.
 
 ## User identity
 

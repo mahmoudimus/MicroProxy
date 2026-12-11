@@ -25,6 +25,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSession;
 import javax.net.ssl.SSLSocket;
 import org.microproxy.ClientDetails;
@@ -49,7 +51,9 @@ import org.microproxy.TunnelPrincipal;
  * <ol>
  *   <li>runs the TLS handshake as the server, with {@link RelayOptions#tls()} or else the proxy
  *       listener's {@link SslContextSource} (plaintext only with {@link
- *       RelayOptions#allowPlaintextForTests()}: without either, the relay does not start);
+ *       RelayOptions#allowPlaintextForTests()}: without either, the relay does not start); with
+ *       {@link RelayOptions#agentTrust()} it asks the agent for a client certificate, verified
+ *       against those CAs, and requires one when {@link RelayOptions#agentCertificateRequired()};
  *   <li>reads the upgrade request, one byte at a time so that nothing after its head is consumed;
  *   <li>refuses with {@code 429}, without asking the authenticator, an address that has used up
  *       its {@link RelayOptions#maxUpgradeAttemptsPerAddress()} attempts for the minute: its
@@ -93,6 +97,12 @@ final class TunnelListener implements TunnelService {
     private final TunnelRegistry registry;
     /** The TLS agents connect with; null for plaintext, which only a test allows. */
     private final SslContextSource tls;
+    /**
+     * The context of the TLS handshakes when agents are asked for client certificates ({@link
+     * RelayOptions#agentTrust()}): {@link #tls}'s certificate, the agents' CAs; null otherwise,
+     * when {@link #tls}'s own context is used.
+     */
+    private final SSLContext agentContext;
     private final Attempts attempts = new Attempts(System::nanoTime);
     /** Connections not yet upgraded, closed when the relay stops. */
     private final Set<Socket> handshaking = ConcurrentHashMap.newKeySet();
@@ -108,7 +118,8 @@ final class TunnelListener implements TunnelService {
 
     /**
      * @throws IllegalStateException if neither the options nor the proxy's listener have TLS and
-     *     plaintext is not allowed for tests
+     *     plaintext is not allowed for tests, or the options have {@link RelayOptions#agentTrust()}
+     *     and the TLS has no key material or there is none
      */
     TunnelListener(DefaultHttpProxyServer server, RelayOptions options) {
         this.server = server;
@@ -117,6 +128,14 @@ final class TunnelListener implements TunnelService {
         if (tls == null && !options.allowPlaintextForTests()) {
             throw new IllegalStateException("a relay takes agents' credentials only inside TLS: give the listener TLS"
                     + " (withSslContextSource) or the tunnel port its own (RelayOptions.Builder.tls)");
+        }
+        if (options.agentTrust().isEmpty()) {
+            this.agentContext = null;
+        } else if (tls == null) {
+            throw new IllegalStateException("agents' client certificates (RelayOptions.Builder.agentTrust) need TLS on"
+                    + " the tunnel port (RelayOptions.Builder.tls, or the listener's withSslContextSource)");
+        } else {
+            this.agentContext = TunnelTls.relayContext(tls, options.agentTrust());
         }
         this.registry = new TunnelRegistry(server, options.keepaliveInterval(), options.pingAckTimeout());
     }
@@ -283,9 +302,9 @@ final class TunnelListener implements TunnelService {
             if (headMillis > 0) plain.setSoTimeout((int) Math.min(Integer.MAX_VALUE, headMillis));
             SSLSession session = null;
             if (tls != null) {
-                SSLSocket secure = Tls.serverHandshake(tls.getSslContext(), plain, new byte[0], false, server.tlsProtocols,
-                        s -> tls.configure(s, false), server.tlsHandshakeTimeout,
-                        new TlsLog.Peer(logPrefix, "agent", null));
+                SSLContext context = agentContext != null ? agentContext : tls.getSslContext();
+                SSLSocket secure = Tls.serverHandshake(context, plain, new byte[0], false, server.tlsProtocols,
+                        this::configure, server.tlsHandshakeTimeout, new TlsLog.Peer(logPrefix, "agent", null));
                 socket = secure;
                 session = secure.getSession();
             }
@@ -358,6 +377,20 @@ final class TunnelListener implements TunnelService {
                 Tls.closeQuietly(plain);
             }
         }
+    }
+
+    /**
+     * Configures an agent's TLS socket as the TLS source says, then asks for a client certificate
+     * when agents may present one: on this socket's own parameters, so the user listener, which
+     * may share the source, is not changed.
+     */
+    private void configure(SSLSocket socket) {
+        tls.configure(socket, false);
+        if (agentContext == null) return;
+        SSLParameters params = socket.getSSLParameters();
+        if (options.agentCertificateRequired()) params.setNeedClientAuth(true);
+        else params.setWantClientAuth(true);
+        socket.setSSLParameters(params);
     }
 
     /** Asks the authenticator; null if it refuses or fails (logged, never with the credential). */
