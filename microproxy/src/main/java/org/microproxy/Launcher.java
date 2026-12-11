@@ -240,8 +240,9 @@ public final class Launcher {
                                            may carry before it is retired (default 0 = no limit)
               --upstream-max-connection-duration <millis>  longest a connection to a server
                                            lives before it is retired (default 0 = no limit)
-              --upstream-drain-timeout <millis>  how long a retired connection to a server keeps
-                                           its requests in progress (default 5000; 0 = no limit)
+              --upstream-drain-timeout <millis>  how long a connection to a server retired for its
+                                           age keeps its requests in progress (default 5000;
+                                           0 = no limit)
               --circuit-breakers <spec>    Envoy's circuit breakers per upstream (server or chained
                                            proxy): max_connections=N,max_pending_requests=N,
                                            max_requests=N,max_retries=N (one left out: Envoy's

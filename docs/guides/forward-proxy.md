@@ -226,18 +226,21 @@ progress are done. Both are off by default.
 |---|---|---|---|
 | `withUpstreamMaxRequestsPerConnection(n)` | `--upstream-max-requests-per-connection` / `upstream_max_requests_per_connection` | retires a connection after `n` requests (streams on HTTP/2 and HTTP/3) | `cluster.<cluster>.upstream_cx_max_requests` |
 | `withUpstreamMaxConnectionDuration(d)` | `--upstream-max-connection-duration` / `upstream_max_connection_duration` | retires a connection once it is `d` old | `cluster.<cluster>.upstream_cx_max_duration_reached` |
-| `withUpstreamDrainTimeout(d)` | `--upstream-drain-timeout` / `upstream_drain_timeout` | closes a retired HTTP/2 or HTTP/3 connection after `d` even with streams open, which fail (default 5 seconds; `0` waits for them) | |
+| `withUpstreamDrainTimeout(d)` | `--upstream-drain-timeout` / `upstream_drain_timeout` | fails the streams still open `d` after an HTTP/2 or HTTP/3 connection was retired for its age, and closes it (default 5 seconds; `0` waits for them) | |
 
 - **HTTP/1.1:** a connection carries one request at a time, so it is retired between requests. It
   is closed, rather than kept for the client or returned to the pool, when the response to its
-  last request is complete, or when it is next taken for a request after it has grown too old.
-  The pool also closes connections it holds idle once they are too old.
+  last request is complete. One kept idle, by its client or the pool, is closed when it grows too
+  old; one in use then is closed when its request is done.
 - **HTTP/2 and HTTP/3:** a connection is retired as its last allowed stream starts, or at its age,
   idle or not. It is no longer offered to exchanges (nor [coalesced](http2.md#connection-coalescing)), so the next one
   gets a new connection, while its streams in progress finish. It closes (GOAWAY on HTTP/2) once
-  they are done, or at the drain timeout.
-- **Tunnels:** a `CONNECT` tunnel that is not intercepted is not cut at the age; over an HTTP/2
-  connection to a chained proxy, each tunnel counts as one of its streams.
+  they are done. Retired for its age, it also has the drain timeout, which fails the streams still
+  in progress then; retired for its requests, it has none, as in Envoy, since its last stream is
+  one the limit allowed.
+- **Tunnels:** a `CONNECT` tunnel that is not intercepted is not cut at the age. Over an HTTP/2
+  connection to a chained proxy, each tunnel counts as one of its streams, and the drain timeout
+  leaves it open, as it does a WebSocket's stream: the connection closes once the last ends.
 - Each retired connection counts once, in the stat of its reason; `/config_dump` shows the limits
   under `upstream_connection_limits`.
 

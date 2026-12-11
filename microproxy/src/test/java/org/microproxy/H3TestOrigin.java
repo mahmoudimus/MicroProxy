@@ -53,7 +53,8 @@ import org.microproxy.tls.CertificateAuthority;
  *   <li>{@code /trailers}: a body and the trailer {@code x-checksum: 42};
  *   <li>{@code /goaway}: {@code ok}, then GOAWAY on the connection;
  *   <li>{@code /too-early}: {@code 425} to a request that arrived as 0-RTT data, else {@code
- *       after the handshake}.
+ *       after the handshake};
+ *   <li>{@code /hold}: {@code hello over h3}, once {@link #release} opens.
  * </ul>
  *
  * <p>An extended {@code CONNECT} for {@code websocket} (RFC 9220), which it allows unless {@link
@@ -74,6 +75,10 @@ final class H3TestOrigin implements AutoCloseable {
     final AtomicInteger requests = new AtomicInteger();
     /** WebSockets opened with extended CONNECT. */
     final AtomicInteger webSockets = new AtomicInteger();
+    /** Counted down as a {@code /hold} request arrives, whose answer waits for {@link #release}. */
+    final java.util.concurrent.CountDownLatch held = new java.util.concurrent.CountDownLatch(1);
+    /** Lets {@code /hold} requests be answered ({@code hello over h3}). */
+    final java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
     /** Whether connections made from now on send SETTINGS_ENABLE_CONNECT_PROTOCOL. */
     volatile boolean extendedConnect = true;
     /** An optional reserved control frame after SETTINGS, for tests that order peer SETTINGS against a request. */
@@ -334,6 +339,14 @@ final class H3TestOrigin implements AutoCloseable {
             List<HeaderField> responseTrailers = List.of();
             if (path.equals("/hello") || path.equals("/goaway")) {
                 out = path.equals("/hello") ? HELLO : "ok".getBytes(StandardCharsets.US_ASCII);
+            } else if (path.equals("/hold")) {
+                held.countDown();
+                try {
+                    if (!release.await(30, TimeUnit.SECONDS)) throw new IOException("/hold never released");
+                } catch (InterruptedException e) {
+                    throw new InterruptedIOException();
+                }
+                out = HELLO;
             } else if (path.startsWith("/echo")) {
                 StringBuilder sb = new StringBuilder();
                 sb.append("method: ").append(request.method()).append('\n');

@@ -93,7 +93,7 @@ final class SharedConnectionPool {
                 while (candidates != null && !candidates.isEmpty()) {
                     ServerConnection c = candidates.pollFirst();
                     idleSince.remove(c);
-                    if (c.isOpen() && c.retireIfDue(limits)) {
+                    if (c.isOpen() && !c.take(limits)) {
                         // Past its upstream max_connection_duration while it was idle.
                         forget(c);
                         evictions.incrementAndGet();

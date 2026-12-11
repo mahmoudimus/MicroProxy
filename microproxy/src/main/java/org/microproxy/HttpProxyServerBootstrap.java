@@ -1633,8 +1633,9 @@ public interface HttpProxyServerBootstrap {
      *
      * <p>An HTTP/1.1 connection is closed, rather than kept or pooled, when its last request's
      * response is complete. An HTTP/2 or HTTP/3 connection is retired as its last stream is
-     * started: new exchanges go to a new connection, and it closes once its streams are done, or
-     * at {@link #withUpstreamDrainTimeout the drain timeout}. Every stream counts, a CONNECT
+     * started: new exchanges go to a new connection, and it closes once its streams are done,
+     * however long they take: {@link #withUpstreamDrainTimeout the drain timeout} does not apply,
+     * as in Envoy, since the last stream is one the limit allowed. Every stream counts, a CONNECT
      * tunnel's to a chained proxy included.
      *
      * @param max the most requests per upstream connection; zero for no limit
@@ -1650,10 +1651,13 @@ public interface HttpProxyServerBootstrap {
      * max_connection_duration} in Envoy). Zero, the default, for no limit. Counts {@code
      * upstream_cx_max_duration_reached}.
      *
-     * <p>An HTTP/2 or HTTP/3 connection is retired when it reaches the age, idle or not. An
+     * <p>A connection is retired when it reaches the age, idle or not; an idle one closes then. An
      * HTTP/1.1 connection carries one request at a time: one in progress at that age ends first,
-     * and the connection is closed then, or when it is next taken for a request; the shared pool
-     * also closes those it holds idle. A tunnel that is not intercepted is not cut.
+     * and the connection closes when it does. An HTTP/2 or HTTP/3 connection closes once its
+     * streams are done, or at {@link #withUpstreamDrainTimeout the drain timeout}, which fails
+     * those still in progress. A tunnel that is not intercepted is not cut: a {@code CONNECT}
+     * tunnel's stream on an HTTP/2 connection to a chained proxy, or a WebSocket's stream, is left
+     * open at the drain timeout, and the connection closes once the last of them ends.
      *
      * @param duration the longest an upstream connection may live; zero for no limit
      * @return this bootstrap
@@ -1663,12 +1667,13 @@ public interface HttpProxyServerBootstrap {
     }
 
     /**
-     * How long a retired connection to a server or chained proxy ({@link
-     * #withUpstreamMaxRequestsPerConnection}, {@link #withUpstreamMaxConnectionDuration}) may keep
-     * its requests in progress before it is closed anyway, failing them; default 5 seconds, as
-     * Envoy's {@code drain_timeout}. It applies to HTTP/2 and HTTP/3 connections, whose streams in
-     * progress may outlive the request that retired them; an HTTP/1.1 connection is retired only
-     * between requests.
+     * How long a connection to a server or chained proxy retired for its age ({@link
+     * #withUpstreamMaxConnectionDuration}) may keep its requests in progress before they are failed
+     * and it is closed; default 5 seconds, as Envoy's {@code drain_timeout}. It applies to HTTP/2
+     * and HTTP/3 connections, whose streams in progress may outlive the moment they were retired;
+     * an HTTP/1.1 connection is retired only between requests. It does not apply to a connection
+     * retired for its requests ({@link #withUpstreamMaxRequestsPerConnection}), whose last stream
+     * the limit allowed, nor to streams that carry a tunnel or WebSocket, which are not cut.
      *
      * @param timeout the drain timeout; zero for none: a retired connection waits for its requests
      *     in progress however long they take
