@@ -444,9 +444,11 @@ public final class ProtocolPolicy {
 
     /**
      * How long the client of an HTTP/2 or HTTP/3 stream may leave it without sending data while
-     * the proxy waits for more of its request body (or its tunnel's bytes), separately from its
-     * connection (Envoy's {@code stream_idle_timeout}); zero for no limit. Left unset by the
-     * presets, so that streams keep the connection's idle timeout ({@link
+     * the proxy waits for more of its request body, separately from its connection (Envoy's
+     * {@code stream_idle_timeout}); zero for no limit. Tunnels ({@code CONNECT}, WebSockets, and
+     * the session inside an intercepted {@code CONNECT}) are not under it: they keep the
+     * connection's idle timeout. Left unset by the presets, so that streams keep the
+     * connection's idle timeout ({@link
      * HttpProxyServerBootstrap#withIdleConnectionTimeout(Duration)}), as before; Envoy's default
      * is 5 minutes. A request's filters can choose for it ({@link HttpFilters#streamIdleTimeout()}).
      * A request body that stalls is answered {@code 408} if its response has not started, and

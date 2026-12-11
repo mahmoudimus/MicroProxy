@@ -128,8 +128,10 @@ are: no timer thread writes to a connection.
   whose body and response flow together (gRPC streaming) is not cut off by it. `CONNECT` tunnels
   and WebSockets are not under it.
 - `stream_idle_timeout` is each HTTP/2 or HTTP/3 stream's own read timeout: a wait for the
-  client's next DATA, on a request body or a tunnel, ends after it. Unset, it is the idle
-  connection timeout, as before. HTTP/1 has no streams and ignores it. A request's filters can
+  client's next DATA of a request body ends after it. Unset, it is the idle connection timeout,
+  as before. Tunnels are not under it: a `CONNECT` stream, a WebSocket, and the session inside an
+  intercepted `CONNECT` (served as a client connection of its own) keep the idle connection
+  timeout. HTTP/1 has no streams and ignores it. A request's filters can
   choose it with `HttpFilters.streamIdleTimeout()`; the proxy asks once the filters are made, and
   the value applies from then on. An HTTP/3 stream to a server keeps the idle connection timeout.
 
