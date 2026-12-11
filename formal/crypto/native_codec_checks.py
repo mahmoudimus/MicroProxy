@@ -294,7 +294,7 @@ def main():
         # Narrow the high-word multiplication before widening its result. The
         # mathematical value is unchanged, but legal d=10 words overflow int.
         ('native-int-overflow', 'NativeCodec', 'NativeCodec.GroupValue.', '1073741824*(f[k+3] as T.L)', '((1073741824*f[k+3]) as T.L)'),
-        ('decode-modulus', 'NativeCodec', 'NativeCodec.Decode.', 'if d == 12 && !valid { Wipe(a); return ModulusError; }', 'if false { return ModulusError; }'),
+        ('decode-modulus', 'NativeCodec', 'NativeCodec.Decode.', 'if d == 12 && !valid {', 'if false {'),
         ('wipe', 'NativeCodec', 'NativeCodec.Wipe.', '{ a[i] := 0; }', '{ a[i] := 1; }'),
         ('cbd-sign', 'NativeSampling', 'NativeSampling.Cbd2.', 'f[i], ft := F.ReduceOnce(3329+low-high);', 'f[i], ft := F.ReduceOnce(3329+high-low);'),
         ('feed-order', 'NativeSampling', 'NativeSampling.Feed.', 'var x: T.I := (b[off] as T.I)+256*N.Extract(b[off+1] as T.L,0,4);\n      var y: T.I := N.Extract(b[off+1] as T.L,4,4)+16*(b[off+2] as T.I);', 'var y: T.I := (b[off] as T.I)+256*N.Extract(b[off+1] as T.L,0,4);\n      var x: T.I := N.Extract(b[off+1] as T.L,4,4)+16*(b[off+2] as T.I);'),
@@ -319,14 +319,14 @@ def main():
                     source = source.replace('opaque function {:isolate_assertions} Extract(value: T.L, shift: T.I, bits: T.I): T.I',
                         'opaque function {:isolate_assertions} Extract(value: T.L, shift: T.I, bits: T.I): T.I\n    requires value == 1 && shift == 0 && bits == 1')
                 if name == 'compress-rounding':
-                    source = source.replace('method {:isolate_assertions} Compress(x: T.I, d: T.I) returns (r: T.I)',
-                        'method {:isolate_assertions} Compress(x: T.I, d: T.I) returns (r: T.I)\n    requires x == 833 && d == 1')
+                    source = source.replace('method {:isolate_assertions} Compress(x: T.I, d: T.I) returns (r: T.I, ghost trace: seq<int>)',
+                        'method {:isolate_assertions} Compress(x: T.I, d: T.I) returns (r: T.I, ghost trace: seq<int>)\n    requires x == 833 && d == 1')
                 if name == 'decompress-half-tie':
-                    source = source.replace('method {:isolate_assertions} Decompress(y: T.I, d: T.I) returns (r: T.I)',
-                        'method {:isolate_assertions} Decompress(y: T.I, d: T.I) returns (r: T.I)\n    requires y == 1 && d == 1')
+                    source = source.replace('method {:isolate_assertions} Decompress(y: T.I, d: T.I) returns (r: T.I, ghost trace: seq<int>)',
+                        'method {:isolate_assertions} Decompress(y: T.I, d: T.I) returns (r: T.I, ghost trace: seq<int>)\n    requires y == 1 && d == 1')
                 if name == 'compress-reciprocal':
-                    source = source.replace('method {:isolate_assertions} Compress(x: T.I, d: T.I) returns (r: T.I)',
-                        'method {:isolate_assertions} Compress(x: T.I, d: T.I) returns (r: T.I)\n    requires x == 3328 && d == 11')
+                    source = source.replace('method {:isolate_assertions} Compress(x: T.I, d: T.I) returns (r: T.I, ghost trace: seq<int>)',
+                        'method {:isolate_assertions} Compress(x: T.I, d: T.I) returns (r: T.I, ghost trace: seq<int>)\n    requires x == 3328 && d == 11')
                 if name in ('feed-reject-q', 'feed-cap', 'feed-consumption'):
                     # A concrete legal witness only in the negative-control copy;
                     # positive public domains remain unrestricted.

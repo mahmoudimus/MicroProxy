@@ -391,7 +391,7 @@ module NativeMlKem {
     requires (d == 1 || d == 4 || d == 10) && bytes.Length == 32*(d as int)
     ensures fresh(f) && T.Canonical(f) && T.Ints(f) == S.Expanded(bytes[..],d as int)
   {
-    var decoded := NC.DecodeAndDecompress(bytes,d);
+    var decoded, decodeTrace := NC.DecodeAndDecompress(bytes,d);
     assert decoded.Decoded?;
     f := decoded.words;
   }
@@ -408,7 +408,7 @@ module NativeMlKem {
       invariant r[..(i as int)*32*(d as int)] == S.EncodedVector(model,d as int,i as int)
     {
       assert T.Ints(a[i]) == model[i as int];
-      var bytes := NC.CompressAndEncode(a[i],d);
+      var bytes, encodeTrace := NC.CompressAndEncode(a[i],d);
       ghost var part := bytes[..];
       ByteOutsidePolys(bytes,a);
       CopyInto(bytes,r,i*32*d);
@@ -721,7 +721,8 @@ module NativeMlKem {
     ensures f.Decoded? ==> fresh(f.words) && T.Canonical(f.words)
   {
     var part := Slice(bytes,384*i,384);
-    f := NC.Decode(part,12);
+    ghost var decodeTrace: seq<int>;
+    f, decodeTrace := NC.Decode(part,12);
     ghost var model := NC.Model(f);
     if f.Decoded? {
       NativeCanonical(f.words);
@@ -856,7 +857,8 @@ module NativeMlKem {
     var noisy, addTrace1 := NP.Add(inverse,e2);
     var v, addTrace2 := NP.Add(noisy,mu);
     assert T.Ints(v) == S.V(Polys(t),m[..],coins[..]);
-    c2 := NC.CompressAndEncode(v,4);
+    ghost var encodeTrace: seq<int>;
+    c2, encodeTrace := NC.CompressAndEncode(v,4);
     assert c2[..] == model;
     assert {e2,mu,product,inverse,noisy,v} !! (PolyObjects(t)+PolyObjects(y)+{m,coins,c2});
     WipeInts(e2); WipeInts(mu); WipeInts(product); WipeInts(inverse); WipeInts(noisy); WipeInts(v);
@@ -946,7 +948,8 @@ module NativeMlKem {
     assert last[..] == cModel[960..];
     var v := Expand(last,4);
     var w, subTrace := NP.Sub(v,mask);
-    m := NC.CompressAndEncode(w,1);
+    ghost var encodeTrace: seq<int>;
+    m, encodeTrace := NC.CompressAndEncode(w,1);
     assert T.Ints(w) == P.Sub(S.Expanded(cModel[960..],4),P.InverseNtt(S.Dot(sModel,CipherU(cModel),3)));
     DecryptEquation(sModel,cModel,T.Ints(w),m[..]);
     assert m[..] == model;
