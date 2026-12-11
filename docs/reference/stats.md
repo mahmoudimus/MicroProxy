@@ -21,7 +21,7 @@ cardinality](../observability/metrics.md#clusters-and-cardinality)).
 | `http.<name>.downstream_rq_rx_reset` / `_tx_reset` | counter | requests the client reset (`DR`) / the proxy reset or cut off after its response started |
 | `http.<name>.downstream_rq_too_large` | counter | requests the proxy answered `413` |
 | `http.<name>.downstream_rq_head_timeout` | counter | HTTP/1 request heads that exceeded their total deadline and received `408` |
-| `http.<name>.downstream_rq_failed_path_normalization` | counter | requests [path normalization](../guides/reverse-proxy.md#path-normalization) answered `400`: an escaped slash with `reject`, or a target with no path |
+| `http.<name>.downstream_rq_failed_path_normalization` | counter | requests [path normalization](../guides/reverse-proxy.md#path-normalization) answered `400`: a target with `#`, an escaped slash with `reject`, or with `normalize_path` a target with no path or a path with `%00` |
 | `http.<name>.downstream_rq_redirected_with_normalized_path` | counter | requests answered `307` to their path with its escaped slashes unescaped (`redirect`) |
 | `http.<name>.downstream_rq_chunked_length` | counter | MicroProxy's: HTTP/1.1 requests with both `Transfer-Encoding` and `Content-Length` accepted by `--allow-chunked-length` (a request smuggling signal) |
 | `http.<name>.downstream_rq_response_flag.<flag>` | counter | MicroProxy's: requests that ended with a 4xx or 5xx response, or none, by [response flag](response-flags.md#response-flags-and-details) (tag `microproxy_response_flag`: `UF`, `UT`, `DC`, ...) |

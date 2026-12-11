@@ -129,6 +129,25 @@ class PathNormalizationTest {
     }
 
     @Test
+    void parametersBackslashesFragmentsAndNulsCannotPassAPrefixRule() throws Exception {
+        HttpProxyServer proxy = proxies.start(reverse().withNormalizePath(true).withFiltersSource(adminRule()));
+        // Tomcat, Jetty and Spring resolve "..;" as "..", IIS resolves "\" as "/": the rule sees /admin.
+        assertEquals(403, status(get(proxy, "/public/..;/admin")));
+        assertEquals(403, status(get(proxy, "/public/.;x/../admin")));
+        assertEquals(403, status(get(proxy, "/public/..\\admin")));
+        assertEquals("GET /public/x/ HTTP/1.1", body(get(proxy, "/public\\x\\.;y")));
+        // What follows "#" is never normalized, and %00 is refused, as Envoy refuses both.
+        assertEquals(400, status(get(proxy, "/a/../b#/../admin")));
+        assertEquals(400, status(get(proxy, "/xyz/.%00../admin")));
+        assertEquals(2L, counter(proxy, "downstream_rq_failed_path_normalization"));
+        assertEquals(List.of("GET /public/x/ HTTP/1.1"), originSaw);
+
+        HttpProxyServer unescape = proxies.start(reverse().withNormalizePath(true).withFiltersSource(adminRule())
+                .withPathWithEscapedSlashesAction(PathWithEscapedSlashesAction.UNESCAPE_AND_FORWARD));
+        assertEquals(403, status(get(unescape, "/public%5C..%5Cadmin")));
+    }
+
+    @Test
     void aBlockListRuleCannotBePassedWithDoubledSlashes() throws Exception {
         // URL rules remove dot segments themselves, but leave "//" as it is.
         BlockList admin = BlockList.of("|~u ^[a-z]+://[^/]+/admin|403");

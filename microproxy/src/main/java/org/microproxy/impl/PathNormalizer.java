@@ -15,12 +15,17 @@ import org.microproxy.PathWithEscapedSlashesAction;
  * <p>Only the path changes, never the scheme, authority or query. The steps run in Envoy's order:
  *
  * <ol>
+ *   <li>a target holding {@code #} is refused, as Envoy refuses a {@code :path} with a fragment:
+ *       what follows it would never be normalized;
  *   <li>escaped slashes ({@code %2F}, {@code %5C}, in either case) are kept, refused, or unescaped
  *       to {@code /} and {@code \};
- *   <li>with {@code normalize_path}, dot segments are removed as RFC 3986 section 5.2.4 does
- *       ({@code ..} above the root stays at the root), a segment of {@code %2E} or {@code
- *       %2E%2E} (in either case, or mixed with plain dots) counting as {@code .} or {@code ..}
- *       too, as browsers and Envoy count it;
+ *   <li>with {@code normalize_path}, a path holding {@code %00} (or a NUL) is refused, as Envoy's
+ *       canonicalizer refuses it; each {@code \} becomes {@code /}, as that canonicalizer writes
+ *       it; and dot segments are removed as RFC 3986 section 5.2.4 does ({@code ..} above the root
+ *       stays at the root), a segment of {@code %2E} or {@code %2E%2E} (in either case, or mixed
+ *       with plain dots) counting as {@code .} or {@code ..} too, as browsers and Envoy count it,
+ *       and so does a dot segment with path parameters ({@code ..;jsessionid=1}), which Tomcat,
+ *       Jetty and Spring resolve as {@code ..} and Envoy strips;
  *   <li>with {@code merge_slashes}, runs of slashes become one.
  * </ol>
  *
@@ -35,7 +40,10 @@ final class PathNormalizer {
     enum Verdict {
         /** Forwarded, with the {@linkplain Result#uri() normalized target}. */
         FORWARD,
-        /** Answered {@code 400}: an escaped slash with {@code reject}, or a target with no path. */
+        /**
+         * Answered {@code 400}: a fragment, an escaped slash with {@code reject}, or with {@code
+         * normalize_path} a target with no path or a path holding {@code %00}.
+         */
         REJECT,
         /** Answered {@code 307} to {@link Result#location()}: escaped slashes unescaped with {@code redirect}. */
         REDIRECT
@@ -81,26 +89,33 @@ final class PathNormalizer {
      * @return what becomes of the request, and its target
      */
     Result normalize(String uri) {
+        Result reject = new Result(Verdict.REJECT, uri, null);
+        // Envoy refuses a fragment first (http_reject_path_with_fragment): what follows it would
+        // never be normalized, and a server may take it as part of the path.
+        if (uri.indexOf('#') >= 0) return reject;
         int start;
         if (uri.startsWith("/")) {
             start = 0;
         } else if (ProxyUtils.isAbsoluteUri(uri)) {
-            start = indexOfAny(uri, uri.indexOf("://") + 3, "/?#");
+            start = indexOfAny(uri, uri.indexOf("://") + 3, "/?");
         } else if (uri.equals("*") || !normalizePath) {
             return new Result(Verdict.FORWARD, uri, null);
         } else {
-            return new Result(Verdict.REJECT, uri, null);
+            return reject;
         }
-        int end = indexOfAny(uri, start, "?#");
+        int end = indexOfAny(uri, start, "?");
         String original = uri.substring(start, end);
         String path = original;
         Verdict verdict = Verdict.FORWARD;
         if (escapedSlashes != PathWithEscapedSlashesAction.KEEP_UNCHANGED && hasEscapedSlash(path)) {
-            if (escapedSlashes == PathWithEscapedSlashesAction.REJECT_REQUEST) return new Result(Verdict.REJECT, uri, null);
+            if (escapedSlashes == PathWithEscapedSlashesAction.REJECT_REQUEST) return reject;
             path = unescapeSlashes(path);
             if (escapedSlashes == PathWithEscapedSlashesAction.UNESCAPE_AND_REDIRECT) verdict = Verdict.REDIRECT;
         }
-        if (normalizePath) path = removeDotSegments(path);
+        if (normalizePath) {
+            if (hasNul(path)) return reject;
+            path = removeDotSegments(path.replace('\\', '/'));
+        }
         if (mergeSlashes) path = mergeSlashes(path);
         String normalized = path.equals(original) ? uri : uri.substring(0, start) + path + uri.substring(end);
         String location = null;
@@ -117,6 +132,15 @@ final class PathNormalizer {
             if (chars.indexOf(s.charAt(i)) >= 0) return i;
         }
         return s.length();
+    }
+
+    /**
+     * Whether {@code path} holds {@code %00} or a NUL, which Envoy's canonicalizer (Chromium's)
+     * refuses. A {@code %} is never the second or third character of an escape, so each {@code
+     * %00} in the string is one.
+     */
+    static boolean hasNul(String path) {
+        return path.indexOf('\0') >= 0 || path.contains("%00");
     }
 
     /** Whether {@code path} holds {@code %2F} or {@code %5C}, in either case. */
@@ -155,7 +179,8 @@ final class PathNormalizer {
      * {@code path} without its dot segments, as RFC 3986 section 5.2.4's {@code
      * remove_dot_segments}: a {@code .} segment goes, a {@code ..} one takes the segment before it
      * along (none above the root), and a path that ended in either ends in {@code /}. Segments of
-     * {@code %2E} count as dots. An empty path stays empty.
+     * {@code %2E} count as dots, and so does a dot segment with path parameters ({@code ..;x}),
+     * which goes with its parameters. An empty path stays empty.
      *
      * @param path an absolute path (starting with {@code /}), or empty
      * @return the path without dot segments
@@ -180,13 +205,20 @@ final class PathNormalizer {
         return changed ? "/" + String.join("/", out) : path;
     }
 
-    /** 1 for a {@code .} segment, 2 for a {@code ..} one ({@code %2E} counting as a dot), else 0. */
+    /**
+     * 1 for a {@code .} segment, 2 for a {@code ..} one ({@code %2E} counting as a dot), else 0.
+     * Path parameters ({@code ;} and after) are not looked at: {@code ..;x} is a {@code ..}
+     * segment, as Envoy's {@code strip_dotdot_segments_with_parameters} and the servers that drop
+     * parameters before resolving dot segments make it.
+     */
     private static int dots(String segment) {
+        int length = segment.indexOf(';');
+        if (length < 0) length = segment.length();
         int dots = 0;
-        for (int i = 0; i < segment.length(); dots++) {
+        for (int i = 0; i < length; dots++) {
             if (segment.charAt(i) == '.') {
                 i++;
-            } else if (segment.regionMatches(true, i, "%2e", 0, 3)) {
+            } else if (i + 3 <= length && segment.regionMatches(true, i, "%2e", 0, 3)) {
                 i += 3;
             } else {
                 return 0;
