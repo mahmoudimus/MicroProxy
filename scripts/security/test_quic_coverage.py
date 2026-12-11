@@ -725,7 +725,7 @@ class CommittedRunnerRowsTest(unittest.TestCase):
 
     def test_the_wrapper_probe_tells_the_two_outcomes_apart(self):
         self.assertEqual(0, wrapper_exit('client', 'transfer'))
-        self.assertEqual(127, wrapper_exit('client', 'connectionmigration'))
+        self.assertEqual(127, wrapper_exit('client', 'v2'))
         self.assertEqual(127, wrapper_exit('server', 'keyupdate'))
 
 

@@ -12,6 +12,11 @@ RUNNER_RESULTS = {"succeeded", "failed", "unsupported"}
 # Attempts that did not measure the endpoint pair. They must be recorded as "invalid", never as a runner result.
 INVALIDATING_CAUSES = {"harness_interference_concurrent_runner"}
 SHA256 = re.compile(r"[0-9a-f]{64}")
+# A manifest that records only some runner cases (its "case_scope") need not carry the full-matrix fields of the
+# reference (Maven run, 0-RTT sizes, aioquic image identity, bring-up history); it must still carry these, pin every
+# peer image by digest and record results only for the cases in its scope.
+CASE_SCOPED_KEYS = ("schema", "date", "scope", "source_commit", "image", "jar_sha256", "runner_commit", "runs",
+                    "passed_test_role_pairs")
 
 
 def load(path):
@@ -50,8 +55,34 @@ class ResultManifestTest(unittest.TestCase):
     def test_every_manifest_keeps_the_reference_keys_and_types(self):
         reference = load(REFERENCE)
         for path in manifests():
+            manifest = load(path)
             with self.subTest(manifest=path.name):
-                self.assert_shape(reference, load(path), "$")
+                if "case_scope" not in manifest:
+                    self.assert_shape(reference, manifest, "$")
+                    continue
+                self.assert_shape({k: reference[k] for k in CASE_SCOPED_KEYS}, manifest, "$")
+                self.assertIsInstance(manifest["case_scope"], list)
+                self.assertTrue(manifest["case_scope"], "an empty case_scope records nothing")
+                self.assertIn("simulator", manifest["peer_images"])
+                for name, image in manifest["peer_images"].items():
+                    self.assertRegex(image, r"@sha256:[0-9a-f]{64}$", f"peer image {name} is not pinned")
+                for runs in run_lists(manifest):
+                    for run in runs:
+                        for result in run["results"]:
+                            self.assertIn(result["name"], manifest["case_scope"],
+                                          f"{run['name']} records a case outside the manifest's case_scope")
+
+    def test_case_scoped_manifest_still_needs_its_core_keys_and_scope(self):
+        case = load(RESULTS / "2026-12-11-connectionmigration.json")
+        reference = load(REFERENCE)
+        core = {k: reference[k] for k in CASE_SCOPED_KEYS}
+        dropped = dict(case)
+        del dropped["jar_sha256"]
+        with self.assertRaises(AssertionError):
+            self.assert_shape(core, dropped, "$")
+        self.assertNotIn("maven_java21", case)
+        with self.assertRaises(AssertionError):
+            self.assert_shape(reference, case, "$")
 
     def test_shape_check_rejects_a_dropped_key_and_a_null_object(self):
         reference = load(REFERENCE)
