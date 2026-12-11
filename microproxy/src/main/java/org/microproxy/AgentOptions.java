@@ -260,9 +260,10 @@ public final class AgentOptions {
 
         /**
          * The relays the agent dials (required), replacing earlier ones: each an absolute {@code
-         * https} URI with a host, and without user information, a query or a fragment. A path
-         * other than empty or {@code /} must be one a relay accepts as its tunnel path (see
-         * {@link RelayOptions.Builder#tunnelPath}). The agent's tunnels are spread over them.
+         * https} URI with a host, a port of 1 to 65535 if any, and without user information, a
+         * query or a fragment. A path other than empty or {@code /} must be one a relay accepts as
+         * its tunnel path (see {@link RelayOptions.Builder#tunnelPath}). The agent's tunnels are
+         * spread over them.
          *
          * @param relays the relays, at least one
          * @return this builder
@@ -429,8 +430,8 @@ public final class AgentOptions {
          *     or fragment; percent-encoded user information is decoded and sent as {@code
          *     Proxy-Authorization: Basic}; or null
          * @return this builder
-         * @throws IllegalArgumentException if the URI is not such a URI, or its user name has a
-         *     {@code :}, which Basic credentials cannot carry
+         * @throws IllegalArgumentException if the URI is not such a URI, its port is not 1 to
+         *     65535, or its user name has a {@code :}, which Basic credentials cannot carry
          */
         public Builder via(URI proxy) {
             if (proxy != null) checkVia(proxy);
@@ -497,7 +498,9 @@ public final class AgentOptions {
                 try {
                     uri = new URI(proxy.contains("://") ? proxy : "http://" + proxy);
                 } catch (java.net.URISyntaxException e) {
-                    throw new IllegalArgumentException("HTTPS_PROXY is not a URI", e);
+                    // Neither the input nor the exception, whose message repeats it: it may carry a password.
+                    throw new IllegalArgumentException("HTTPS_PROXY is not a URI: " + e.getReason()
+                            + (e.getIndex() >= 0 ? " at index " + e.getIndex() : ""));
                 }
             }
             via(uri);
@@ -555,10 +558,18 @@ public final class AgentOptions {
                     || proxy.getRawFragment() != null) {
                 throw new IllegalArgumentException("the agent's proxy URI has a path, query or fragment");
             }
+            if (!portInRange(proxy.getPort())) {
+                throw new IllegalArgumentException("the agent's proxy port is not 1 to 65535: " + proxy.getPort());
+            }
             if (proxy.getRawUserInfo() != null && proxyUser(proxy).indexOf(':') >= 0) {
                 throw new IllegalArgumentException("the agent's proxy user name has a ':', which Basic credentials"
                         + " cannot carry");
             }
+        }
+
+        /** Whether a URI's {@code port} is none ({@code -1}) or one a socket can connect to. */
+        private static boolean portInRange(int port) {
+            return port == -1 || (port >= 1 && port <= 65535);
         }
 
         private static URI checkRelay(URI relay) {
@@ -575,6 +586,9 @@ public final class AgentOptions {
             }
             if (relay.getRawQuery() != null || relay.getRawFragment() != null) {
                 throw new IllegalArgumentException("the relay " + relay + " has a query or fragment");
+            }
+            if (!portInRange(relay.getPort())) {
+                throw new IllegalArgumentException("the relay " + relay + " has a port that is not 1 to 65535");
             }
             String path = relay.getRawPath();
             if (path != null && !path.isEmpty() && !path.equals("/")) {
