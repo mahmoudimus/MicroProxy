@@ -85,8 +85,8 @@ public final class Launcher {
                                            told apart by their first byte
               --reverse <spec>             reverse proxy to one upstream: [scheme://]host[:port]
               --keep-host-header           in reverse mode, keep the client's Host
-              --tunnel-port <port>         with --mode relay, agents connect on this port instead of
-                                           the listener (0 = any free port)
+              --tunnel-port <port>         with --mode relay (required in this version), the port
+                                           agents connect on (0 = any free port)
               --tunnel-path <path>         with --mode relay, the path agents upgrade at (default
                                            /.well-known/microproxy-tunnel)
               --tunnel-tokens <file>       with --mode relay, the agents' backend=token entries

@@ -41,7 +41,7 @@ replay](../guides/addons.md)), and so are `--mitm` and its CA options.
 | `mode` | `regular`, `transparent`, `socks5` (see [SOCKS5 mode](../guides/socks.md#socks5-mode)), `reverse:<scheme>://<host>[:<port>]` with `http`, `https`, `h2c` or `tcp` (see [Reverse proxy mode](../guides/reverse-proxy.md#reverse-proxy-mode)), or the reverse-tunnel modes `relay` and `agent:<uri>[,<uri>...]` (see [Reverse tunnels](cli.md#reverse-tunnels)) | `regular` |
 | `socks` | also serve SOCKS5 and SOCKS4(a) clients on the regular listener, told apart by their first byte | `false` |
 | `keep_host_header` | in reverse mode, keep the client's `Host` | `false` |
-| `tunnel_port` | with `mode=relay`, the port agents connect on instead of the listener (`0` = any free port) | the listener |
+| `tunnel_port` | with `mode=relay` (required in this version: agents cannot yet connect on the listener), the port agents connect on (`0` = any free port) | none: a relay does not start without it |
 | `tunnel_path` | with `mode=relay`, the path agents upgrade at | `/.well-known/microproxy-tunnel` |
 | `tunnel_tokens` | with `mode=relay` (required), a file of the agents' `backend=token` entries | none |
 | `tunnel_default_backend` | with `mode=relay`, the backend of user requests that routing gives none | none: `502` |

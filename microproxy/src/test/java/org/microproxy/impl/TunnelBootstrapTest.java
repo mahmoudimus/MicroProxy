@@ -117,6 +117,7 @@ class TunnelBootstrapTest {
         String relay = assertThrows(UnsupportedOperationException.class,
                 () -> tlsProxy().withRelay(relay().build()).start()).getMessage();
         assertTrue(relay.contains("relay (withRelay)"), relay);
+        assertTrue(relay.contains("--tunnel-port, tunnel_port"), "names the flag and the property too: " + relay);
         // An agent is (T05): it starts, and dials its relay meanwhile.
         startsAsAgent(MicroProxy.bootstrap().withPort(0)
                 .withAgent(agent().target(ReverseProxyMode.parse("http://localhost:8080")).build()));
