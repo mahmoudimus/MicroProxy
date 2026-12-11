@@ -22,9 +22,11 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import io.github.mahmoudimus.quic.CipherSuite;
 import io.github.mahmoudimus.quic.ConnectionId;
 import io.github.mahmoudimus.quic.QuicConnection;
+import io.github.mahmoudimus.quic.QuicVersion;
 import io.github.mahmoudimus.quic.connection.ClientConfig;
 import io.github.mahmoudimus.quic.connection.ConnectionEvent;
 import io.github.mahmoudimus.quic.connection.TransportConfig;
+import io.github.mahmoudimus.quic.packet.PacketType;
 import io.github.mahmoudimus.quic.params.PreferredAddress;
 import io.github.mahmoudimus.quic.tls.TlsConfig;
 import org.junit.jupiter.api.BeforeAll;
@@ -32,6 +34,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class InteropEndpointTest {
@@ -222,8 +225,66 @@ class InteropEndpointTest {
         // The server validates the path from its preferred address (RFC 9000 section 9.6.2).
         assertTrue(InteropEndpoint.supports("server", "connectionmigration"));
         assertTrue(InteropEndpoint.supports("client", "connectionmigration"));
-        assertFalse(InteropEndpoint.supports("server", "v2"));
         assertFalse(InteropEndpoint.supports("server", "keyupdate"));
+    }
+
+    @Test
+    void bothRolesSupportV2() {
+        assertTrue(InteropEndpoint.supports("client", "v2"));
+        assertTrue(InteropEndpoint.supports("server", "v2"));
+    }
+
+    /**
+     * The runner's v2 case through both adapter roles, as the wire shows it (RFC 9368, RFC 9369):
+     * the client's first Initial is in version 1, the server answers in version 2 from its first
+     * Initial on, and every Handshake packet of either side is in version 2, which is what the
+     * runner checks in its traces. A client that starts in version 2 or a server that stays in
+     * version 1 fails here. Without both halves, as when either side runs another case, every long
+     * header stays in version 1, which the runner's other cases require.
+     */
+    @ParameterizedTest(name = "client {0}, server {1}")
+    @CsvSource({"v2, v2, V2", "handshake, v2, V1", "v2, handshake, V1", "handshake, handshake, V1"})
+    @Timeout(60)
+    void v2CaseMovesFromVersionOneToVersionTwoOnTheWire(String clientTestcase, String serverTestcase,
+            QuicVersion negotiated) throws Exception {
+        Path www = Files.createDirectory(temporary.resolve("www"));
+        byte[] file = data(55, 1024);
+        Files.write(www.resolve("file"), file);
+        try (var server = InteropEndpoint.startServer(InteropEndpoint.Options.from(environment(serverTestcase, www)),
+                        new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+                var capture = new DatagramCapture(server.server.localAddress())) {
+            var served = new CopyOnWriteArrayList<QuicConnection>();
+            server.server.observe(new QuicConnection.Observer() {
+                @Override public void handshakeCompleted(QuicConnection connection, java.time.Duration elapsed) {
+                    served.add(connection);
+                }
+            });
+            accept(server);
+            Map<String, String> env = environment(clientTestcase, www);
+            env.put("REQUESTS", "https://localhost:" + capture.port() + "/file");
+            assertEquals(0, InteropEndpoint.execute(env));
+            assertArrayEquals(file, Files.readAllBytes(Path.of(env.get("DOWNLOADS")).resolve("file")));
+            assertEquals(1, served.size());
+            assertEquals(negotiated, served.getFirst().version());
+
+            List<DatagramCapture.LongHeader> client = capture.longHeaders(true);
+            List<DatagramCapture.LongHeader> answers = capture.longHeaders(false);
+            assertEquals(new DatagramCapture.LongHeader(PacketType.INITIAL, QuicVersion.V1), client.getFirst(),
+                    "the client's first packet: " + client);
+            assertEquals(new DatagramCapture.LongHeader(PacketType.INITIAL, negotiated), answers.getFirst(),
+                    "the server's first packet: " + answers);
+            for (List<DatagramCapture.LongHeader> side : List.of(client, answers)) {
+                List<DatagramCapture.LongHeader> handshake = side.stream()
+                        .filter(h -> h.type() == PacketType.HANDSHAKE).toList();
+                assertFalse(handshake.isEmpty(), "Handshake packets: " + side);
+                for (DatagramCapture.LongHeader h : handshake) assertEquals(negotiated, h.version(), "Handshake: " + side);
+            }
+            // The server never sends a version-1 Initial once it chose version 2 (it chooses before its first).
+            for (DatagramCapture.LongHeader h : answers) assertEquals(negotiated, h.version(), "server: " + answers);
+            if (negotiated == QuicVersion.V1) {
+                for (DatagramCapture.LongHeader h : client) assertEquals(QuicVersion.V1, h.version(), "client: " + client);
+            }
+        }
     }
 
     @Test

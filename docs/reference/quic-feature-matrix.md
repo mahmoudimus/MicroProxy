@@ -172,7 +172,8 @@ runner traced the path and connection ID change. The server failed against the q
 which did not move to the preferred address, and the client failed against the ngtcp2 server,
 whose first packet from its preferred address carries no PATH_CHALLENGE.
 
-`unsupported`: `v2` (the adapter exits 127 in both roles) and `ecn`. `unverified`, because the 2026-10-28
+`unsupported`: `ecn`. `unverified`: `v2`, which the adapter
+runs in both roles but the upstream runner has not yet measured, and, because the 2026-10-28
 image never ran them: multiplexing, longrtt, amplificationlimit, blackhole,
 handshakeloss, transferloss, handshakecorruption, transfercorruption, rebind-port and rebind-addr.
 The complete functional matrix is #116's F7. These are local runs of the upstream runner, not
