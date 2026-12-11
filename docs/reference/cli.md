@@ -65,7 +65,7 @@ See [Transparent mode](../guides/transparent-mode.md), [Reverse proxy](../guides
 
 | Flag | Meaning | Property |
 |---|---|---|
-| `--mode <mode>` | regular, transparent, socks5 or reverse:<scheme>://<host>[:<port>] (scheme http, https or tcp; default https) | `mode` |
+| `--mode <mode>` | regular, transparent, socks5 or reverse:<scheme>://<host>[:<port>] (scheme http, https, h2c (HTTP/2 with prior knowledge) or tcp; default https) | `mode` |
 | `--transparent` | do not add Via / strip hop-by-hop headers, and route TLS that arrives without CONNECT by its SNI | `transparent` |
 | `--transparent-tls-port <port>` | port SNI-routed TLS and QUIC go to (default 443) | `transparent_tls_port` |
 | `--allow-requests-to-origin-server` | accept origin-form requests, routed by Host (for transparent HTTP) | `allow_requests_to_origin_server` |

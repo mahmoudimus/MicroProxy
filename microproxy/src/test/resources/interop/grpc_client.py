@@ -13,6 +13,9 @@ the tunnel). The cases run in order on one channel:
 * cancel: Hold, cancelled once its first message has arrived;
 * large: Echo of 8 MiB, Split into 4 messages of 2 MiB, Collect of 6 MiB and 1 MiB.
 
+With --plaintext instead of --proxy and --ca, it calls --target itself in HTTP/2 with prior
+knowledge (h2c) over plain TCP: the target is then the proxy, as a reverse proxy's client sees it.
+
 It prints one line, "RESULT <json>": {"ok": true, "results": {case: what it saw}}, or {"ok":
 false, "error": ...}.
 """
@@ -147,19 +150,27 @@ CASES = {"unary": unary, "server_streaming": server_streaming, "client_streaming
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--proxy", required=True, help="host:port of the forward proxy")
+    parser.add_argument("--proxy", help="host:port of the forward proxy")
     parser.add_argument("--target", required=True, help="host:port of the server, as the proxy is asked for it")
-    parser.add_argument("--ca", required=True, help="PEM certificates to trust: the proxy's MITM CA")
+    parser.add_argument("--ca", help="PEM certificates to trust: the proxy's MITM CA")
+    parser.add_argument("--plaintext", action="store_true", help="h2c to --target itself, no proxy and no TLS")
     parser.add_argument("--cases", default=",".join(CASES))
     args = parser.parse_args()
+    if not args.plaintext and not (args.proxy and args.ca):
+        parser.error("--proxy and --ca are required without --plaintext")
     try:
-        with open(args.ca, "rb") as f:
-            credentials = grpc.ssl_channel_credentials(root_certificates=f.read())
-        options = [("grpc.http_proxy", "http://" + args.proxy),
-                   ("grpc.max_send_message_length", MAX_MESSAGE),
+        options = [("grpc.max_send_message_length", MAX_MESSAGE),
                    ("grpc.max_receive_message_length", MAX_MESSAGE)]
+        if args.plaintext:
+            # No proxy from the environment either: the target is the proxy.
+            channel = grpc.insecure_channel(args.target, options=options + [("grpc.enable_http_proxy", 0)])
+        else:
+            with open(args.ca, "rb") as f:
+                credentials = grpc.ssl_channel_credentials(root_certificates=f.read())
+            channel = grpc.secure_channel(args.target, credentials,
+                                          options=options + [("grpc.http_proxy", "http://" + args.proxy)])
         results = {}
-        with grpc.secure_channel(args.target, credentials, options=options) as channel:
+        with channel:
             grpc.channel_ready_future(channel).result(timeout=TIMEOUT)
             for name in args.cases.split(","):
                 results[name] = CASES[name](channel)
