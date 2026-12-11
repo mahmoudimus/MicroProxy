@@ -442,7 +442,54 @@ authenticated for, so no route can send one backend's requests to another's agen
 
 ## Several agents and draining
 
-Planned.
+A backend may have several agents, each with its own tunnels, on one relay or several. The relay
+sends each user request to the backend's tunnel with the fewest open streams that has room (see
+[User requests](#user-requests)). What happens when an agent leaves:
+
+- **It stops** (`stop()`, `drain(...)`, the admin's `/drain_listeners?graceful`). It sends GOAWAY
+  on its tunnels. The relay takes them out of the backend's tunnels at once, so new requests go to
+  the other agents, while the streams in flight on them finish, bodies and all.
+- **It drops** (the process dies, the network fails). Requests in flight on its tunnels are
+  answered `502`, or the user's connection is reset if the response had begun. They are not sent
+  again, since the agent may have processed them. New requests go to the other agents.
+- **No agent is left.** Requests get `503` with the `UH` flag.
+
+**Health checks.** An agent can check its target with `AgentOptions.Builder.healthCheck(path,
+interval, timeout, unhealthyThreshold, healthyThreshold)`. Every `interval` it sends `GET path` to
+the target, over HTTP/1.1 to an `http://` or `https://` target and over HTTP/2 with prior
+knowledge to an `h2c://` one. TLS to an `https://` target uses the MITM manager's
+`serverSslContext(host, port)` when the agent has one, and the JVM's default otherwise. A `2xx` answer within
+`timeout` passes. Anything else fails: another status, an error, or no answer in time. A target
+starts healthy. After `unhealthyThreshold` failures in a row it is unhealthy, and after
+`healthyThreshold` passes in a row healthy again. The changes are logged at `WARNING` and `INFO`.
+
+```java
+AgentOptions.builder()
+        .relay(URI.create("https://relay.example.com"))
+        .backend("notebooks")
+        .target(ReverseProxyMode.parse("http://localhost:8080"))
+        .healthCheck("/healthz", Duration.ofSeconds(5), Duration.ofSeconds(2), 3, 2)
+        .build();
+```
+
+While its target is unhealthy, the agent keeps its tunnels connected but **pauses** them: each
+sends `SETTINGS_MAX_CONCURRENT_STREAMS` 0, and so does the preface of each tunnel it opens
+meanwhile. The relay then opens no new streams on them, and routes the backend's requests to its
+other agents, while the streams in flight finish. When every agent of a backend has paused, the
+relay answers `503` with the `UH` flag at once, as with no agent: a paused agent is not one to
+wait for. A request the relay sent before it read the new setting is refused by the agent
+(`REFUSED_STREAM`), unprocessed, and the relay sends it again on another agent. Such refusals do
+not count towards the agent's rapid-reset limit until the relay has acknowledged the setting.
+When the target is healthy again, the tunnels send the configured limit
+([`maxConcurrentStreams`](http2.md#limits)) and take requests again, on the same connections.
+
+The issue asks for GOAWAY while the backend is unhealthy. HTTP/2's GOAWAY is final: a connection
+that sent it can never take new streams again, so the tunnel would have to close and be dialed
+again once the backend recovers. A stream limit of 0 has the same effect on routing and keeps the
+tunnel. An agent without a health check never changes its limit.
+
+Health checks are an API option in this version. There is no command-line flag or property for
+them yet.
 
 ## Authentication
 

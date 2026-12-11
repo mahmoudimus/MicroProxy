@@ -1001,6 +1001,10 @@ final class ClientConnection implements Runnable {
     private volatile long tunnelPingAckNanos;
     /** Whether this connection is an agent's tunnel to its relay ({@link #keepTunnelAlive}). */
     private volatile boolean agentTunnel;
+    /** For an agent's tunnel ({@link #limitTunnelStreams}): the stream limit to advertise; -1 for the options'. */
+    private volatile int tunnelStreamLimit = -1;
+    /** Serializes {@link #applyTunnelStreamLimit}, so the last call sends the latest limit. */
+    private final Object tunnelStreamLimitLock = new Object();
     /** The HTTP/3 connection this client is, for a client of the HTTP/3 listener; else null. */
     private volatile Http3Connection http3;
     /** Whether this client may have HTTP/2 connections to servers of its own ({@link #http2Owner}). */
@@ -1267,6 +1271,28 @@ final class ClientConnection implements Runnable {
      */
     boolean agentTunnel() {
         return agentTunnel;
+    }
+
+    /**
+     * Sets the SETTINGS_MAX_CONCURRENT_STREAMS this connection, an agent's tunnel ({@link
+     * TunnelAgent}), advertises: {@code 0} while the agent's backend is unhealthy, the options'
+     * value when it is healthy again ({@link Http2Connection#limitStreams}). Called before the
+     * tunnel starts, it sets what its preface says.
+     *
+     * @param limit 0 to the options' {@link org.microproxy.Http2Options#maxConcurrentStreams()}
+     */
+    void limitTunnelStreams(int limit) {
+        tunnelStreamLimit = limit;
+        applyTunnelStreamLimit();
+    }
+
+    /** Hands {@link #tunnelStreamLimit} to the HTTP/2 connection, once there is one. */
+    private void applyTunnelStreamLimit() {
+        synchronized (tunnelStreamLimitLock) {
+            Http2Connection h2 = http2;
+            int limit = tunnelStreamLimit;
+            if (h2 != null && limit >= 0) h2.limitStreams(limit);
+        }
     }
 
     /**
@@ -6117,6 +6143,8 @@ final class ClientConnection implements Runnable {
         Http2Connection h2 = new Http2Connection(server, this, socket, received, flowContext, logPrefix, target);
         if (tunnelKeepaliveNanos > 0) h2.keepalive(tunnelKeepaliveNanos, tunnelPingAckNanos);
         http2 = h2;
+        // (After http2 is set: a limitTunnelStreams meanwhile then sees it, or this sees its limit.)
+        if (tunnelStreamLimit >= 0) applyTunnelStreamLimit();
         if (closed) return;
         try {
             h2.serve();
