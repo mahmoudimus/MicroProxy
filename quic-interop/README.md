@@ -15,8 +15,8 @@ priorities are exposed on the sans-I/O `Connection` and on the blocking `QuicStr
 Basic Version Negotiation includes server responses and client version-mismatch
 detection, without automatic retry. The library also has partial client-side
 RFC 9368 compatible-version following and chosen-version validation. Complete
-client/server conformance and the adapter's `v2` case remain unverified;
-direct v2 alone does not satisfy that test. Reliable stream resets with partial
+client/server conformance remains unverified. The adapter's `v2` case
+negotiates from v1 to v2 in both roles; direct v2 alone does not satisfy that test. Reliable stream resets with partial
 delivery (RESET_STREAM_AT) are implemented in the library, off by default; the
 endpoint does not advertise them and the runner has no case for them.
 
@@ -32,7 +32,7 @@ endpoint does not advertise them and the runner has no case for them.
 | `http3` | yes | yes | Static QPACK, control stream, framed file response |
 | `rebind-port`, `rebind-addr` | yes | yes | Ordinary transfer; runner normally sends `transfer` and mutates the network |
 | `connectionmigration` | yes | unsupported | The runner sends the client `transfer`, and the client follows preferred addresses in every case; the server exits 127 until the library validates its preferred path |
-| `v2` | yes | yes | Client starts in version 1 and offers version 2; server negotiates compatibly (RFC 9368) with version 2 preferred; other cases never leave version 1 |
+| `v2` | yes | yes | Client starts in version 1 and offers version 2; server negotiates compatibly (RFC 9368) with version 2 preferred; other cases never leave version 1. Passed in both roles against ngtcp2, picoquic and aioquic, with pcap evidence ([2026-12-11 manifest](results/2026-12-11-v2.json)) |
 | Unknown cases/roles | unsupported | unsupported | Exit 127 before configuration or network setup |
 
 The server's `connectionmigration` case exits 127: the library's server answers

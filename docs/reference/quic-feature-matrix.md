@@ -164,10 +164,13 @@ aioquic, and handshake and transfer against quic-go. http3 and ipv6 are outside 
 The client role of `connectionmigration` is `supported` from the
 [2026-12-11 connectionmigration run](https://github.com/mahmoudimus/MicroProxy/blob/main/quic-interop/results/2026-12-11-connectionmigration.json):
 it passed against picoquic, and the runner traced the path and connection ID change.
+`v2` is `supported` in both roles from the
+[2026-12-11 v2 run](https://github.com/mahmoudimus/MicroProxy/blob/main/quic-interop/results/2026-12-11-v2.json):
+it passed against ngtcp2, picoquic and aioquic, and each pcap shows the client starting in v1 and
+the server moving the connection to v2.
 
 `unsupported`: the server role of
-`connectionmigration` (the adapter exits 127) and `ecn`. `unverified`: `v2`, which the adapter
-runs in both roles but the upstream runner has not yet measured, and, because the 2026-10-28
+`connectionmigration` (the adapter exits 127) and `ecn`. `unverified`, because the 2026-10-28
 image never ran them: multiplexing, longrtt, amplificationlimit, blackhole,
 handshakeloss, transferloss, handshakecorruption, transfercorruption, rebind-port and rebind-addr.
 The complete functional matrix is #116's F7. These are local runs of the upstream runner, not
