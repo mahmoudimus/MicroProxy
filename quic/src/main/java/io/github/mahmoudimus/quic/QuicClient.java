@@ -1,6 +1,7 @@
 package io.github.mahmoudimus.quic;
 
 import io.github.mahmoudimus.quic.connection.ClientConfig;
+import io.github.mahmoudimus.quic.connection.ConnectionError;
 import io.github.mahmoudimus.quic.connection.EndpointConfig;
 import io.github.mahmoudimus.quic.connection.SessionCache;
 import java.io.IOException;
@@ -135,9 +136,7 @@ public final class QuicClient implements AutoCloseable {
     public QuicConnection connect(InetSocketAddress remote, String serverName, Duration timeout, SessionCache cache)
             throws IOException {
         ConnectionDriver connection = driver.connect(config, remote, serverName, cache);
-        QuicConnection c = connection.facade();
-        c.awaitConnected(timeout == null ? -1 : timeout.toNanos());
-        return c;
+        return awaitConnected(connection, timeout, false);
     }
 
     /**
@@ -177,11 +176,38 @@ public final class QuicClient implements AutoCloseable {
     public QuicConnection connectEarly(InetSocketAddress remote, String serverName, Duration timeout,
             SessionCache cache) throws IOException {
         ConnectionDriver connection = driver.connect(config, remote, serverName, cache);
+        return awaitConnected(connection, timeout, true);
+    }
+
+    /**
+     * Waits for a connection's handshake (unless {@code early} and it can send 0-RTT data). If
+     * Version Negotiation ends the attempt and the configuration has {@link
+     * ClientConfig.Builder#versionNegotiationRestart} on, waits instead for the one new attempt the
+     * endpoint starts, within what remains of the timeout.
+     */
+    private QuicConnection awaitConnected(ConnectionDriver connection, Duration timeout, boolean early)
+            throws IOException {
+        long start = System.nanoTime();
         QuicConnection c = connection.facade();
-        if (!c.isZeroRtt()) {
-            c.awaitConnected(timeout == null ? -1 : timeout.toNanos());
+        if (early && c.isZeroRtt()) {
+            return c;
         }
-        return c;
+        try {
+            c.awaitConnected(timeout == null ? -1 : timeout.toNanos());
+            return c;
+        } catch (QuicConnectionException e) {
+            if (!config.versionNegotiationRestart()
+                    || e.error().kind() != ConnectionError.Kind.VERSION_MISMATCH) {
+                throw e;
+            }
+            ConnectionDriver retry = driver.restartAfterVersionNegotiation(connection);
+            if (retry == null) {
+                throw e;
+            }
+            QuicConnection r = retry.facade();
+            r.awaitConnected(timeout == null ? -1 : Math.max(1, timeout.toNanos() - (System.nanoTime() - start)));
+            return r;
+        }
     }
 
     /**

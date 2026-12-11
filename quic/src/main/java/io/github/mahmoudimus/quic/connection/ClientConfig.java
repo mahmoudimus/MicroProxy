@@ -6,6 +6,8 @@ package io.github.mahmoudimus.quic.connection;
 import io.github.mahmoudimus.quic.ConnectionId;
 import io.github.mahmoudimus.quic.QuicVersion;
 import io.github.mahmoudimus.quic.tls.TlsConfig;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
 
 /**
@@ -24,6 +26,8 @@ public final class ClientConfig {
     final boolean preferredAddress;
     final io.github.mahmoudimus.quic.params.TransportParameterProfile transportParameterProfile;
     final InitialPacketShape initialPacketShape;
+    final List<QuicVersion> compatibleVersions;
+    final boolean versionNegotiationRestart;
 
     private ClientConfig(Builder b) {
         this.tls = b.tls;
@@ -35,6 +39,8 @@ public final class ClientConfig {
         this.preferredAddress = b.preferredAddress;
         this.transportParameterProfile = b.transportParameterProfile;
         this.initialPacketShape = b.initialPacketShape;
+        this.compatibleVersions = List.copyOf(b.compatibleVersions);
+        this.versionNegotiationRestart = b.versionNegotiationRestart;
     }
 
     /**
@@ -84,6 +90,28 @@ public final class ClientConfig {
         return version;
     }
 
+    /**
+     * The versions a server may move connections to from {@link #version()} (RFC 9368 compatible
+     * version negotiation), in the client's order of preference.
+     *
+     * @return the versions; empty when only a {@link Builder#transportParameterProfile profile}
+     *     (or nothing) offers any
+     */
+    public List<QuicVersion> compatibleVersions() {
+        return compatibleVersions;
+    }
+
+    /**
+     * Whether a Version Negotiation packet makes {@link Endpoint#restartAfterVersionNegotiation}
+     * start one new connection attempt.
+     *
+     * @return true if it does; false (the default) leaves the attempt failed with {@link
+     *     ConnectionError.Kind#VERSION_MISMATCH}
+     */
+    public boolean versionNegotiationRestart() {
+        return versionNegotiationRestart;
+    }
+
     /** Builds a {@link ClientConfig}. Not thread-safe. */
     public static final class Builder {
         private final TlsConfig tls;
@@ -95,6 +123,8 @@ public final class ClientConfig {
         private boolean preferredAddress = true;
         private io.github.mahmoudimus.quic.params.TransportParameterProfile transportParameterProfile;
         private InitialPacketShape initialPacketShape;
+        private List<QuicVersion> compatibleVersions = List.of();
+        private boolean versionNegotiationRestart;
 
         private Builder(TlsConfig tls) {
             this.tls = Objects.requireNonNull(tls, "tls");
@@ -200,6 +230,56 @@ public final class ClientConfig {
          */
         public Builder initialPacketShape(InitialPacketShape shape) {
             this.initialPacketShape = shape;
+            return this;
+        }
+
+        /**
+         * The versions the server may move a connection to (RFC 9368 compatible version
+         * negotiation), in order of preference; none by default. With any besides {@link
+         * #version}, a client without a {@link #transportParameterProfile profile} sends {@code
+         * version_information} naming {@link #version} as its chosen version and these, then
+         * {@link #version} unless listed, as available (list {@link #version} first to prefer
+         * staying in it), follows the server
+         * once, during the handshake, to one of them that is compatible with {@link #version} (QUIC
+         * versions 1 and 2 are, RFC 9369), and closes with {@code VERSION_NEGOTIATION_ERROR} (0x11)
+         * if the server's authenticated {@code version_information} does not confirm the version
+         * in use. A profile's own {@code version_information} takes precedence over this list, so
+         * that its bytes stay the browser's. Each version must be enabled in the endpoint's {@link
+         * EndpointConfig#supportedVersions()}.
+         *
+         * @param versions the versions; none to offer none
+         * @return this builder
+         */
+        public Builder compatibleVersions(QuicVersion... versions) {
+            List<QuicVersion> list = new ArrayList<>();
+            for (QuicVersion v : versions) {
+                Objects.requireNonNull(v, "version");
+                if (!list.contains(v)) {
+                    list.add(v);
+                }
+            }
+            this.compatibleVersions = List.copyOf(list);
+            return this;
+        }
+
+        /**
+         * Whether a Version Negotiation packet (RFC 9000 section 6) leads to one new connection
+         * attempt, off by default. On, {@link Endpoint#restartAfterVersionNegotiation} starts that
+         * attempt with the client's most preferred version the packet lists (first {@link
+         * #version}, then {@link #compatibleVersions}, then the endpoint's {@link
+         * EndpointConfig#supportedVersions()}); the attempt ignores further Version Negotiation
+         * packets and, once the handshake authenticates the server's {@code version_information},
+         * closes with {@code VERSION_NEGOTIATION_ERROR} (0x11) if the client would have chosen
+         * another version from the server's available ones (RFC 9368 section 4, downgrade
+         * prevention). Off, or with no version in common, the attempt fails with {@link
+         * ConnectionError.Kind#VERSION_MISMATCH}. {@link io.github.mahmoudimus.quic.QuicClient}
+         * restarts by itself when this is on.
+         *
+         * @param restart whether to restart after Version Negotiation
+         * @return this builder
+         */
+        public Builder versionNegotiationRestart(boolean restart) {
+            this.versionNegotiationRestart = restart;
             return this;
         }
 
