@@ -8,11 +8,13 @@
   "image_digest_kind": "Local containerd OCI image index digest of an unpublished build (docker build of quic-interop/Dockerfile at source_commit with SOURCE_REVISION=source_commit). Not pushed; a registry push may produce a different index digest.",
   "image_manifest_amd64": "sha256:02970dd62e277f7cb1b66603f8739086769b5d5412ff2b34bec225f9bfc27cef",
   "image_config": "sha256:478782e5520689ebd35b20671bf1d651a110e6595e8a4fcfb923f4bde94fdd2e",
+  "aioquic_tested_image_config": "sha256:478782e5520689ebd35b20671bf1d651a110e6595e8a4fcfb923f4bde94fdd2e",
+  "image_identity_check": "aioquic and quic-go runs tested the same image, so aioquic_tested_image_config equals image_config. Every runner log (baseline, diagnostic, repetition and the aborted first attempt) passes SERVER or CLIENT mahmoudimus/microproxy-quic-interop:92c49ef2c8c1 and no other MicroProxy image. build.log exports manifest list sha256:400b272c... and config sha256:478782e5... at 2026-12-11T05:56:18Z under the mistyped tag :92c49ef2fa61, later replaced by :92c49ef2c8c1 on the same index digest. Runs span 06:00:14Z-09:01:31Z; the tag resolved to image_digest when this manifest was built. Docker keeps no tag history, so a retag-and-restore during the runs is not excluded.",
   "jar_sha256": "1d22a9e7006fd8ce550a137ffa2d692c1055d6ccc1cb00ea09d076f85207e680",
   "runner_commit": "a1004d4b60a6894ea33736a555f294c663e54b22",
   "runner_local_changes": "implementations_quic.json only: adds \"microproxy\" {image: the image above, role: both}; git diff sha256 d3819fb3507819dc70897fff9855461585a61bd21329bc9aa5b050c1e7b3710f.",
   "runner_upstream_head_at_run": "75fb917a53bb0fd99b5989ac8b2971cad7c164f9",
-  "runner_invocation": "python run.py -d -s <server> -c <client> -t <all 22 TESTCASES_QUIC> -r microproxy=<image>,aioquic=<pin>,quic-go=<pin> -n <server>,<client> -f 1 -l <dir> -j <file>. -n disables the runner's rewrite of a failure against every peer into 'unsupported'; with one peer per invocation that rewrite would otherwise hide every failure.",
+  "runner_invocation": "python run.py -d -s <server> -c <client> -t <all 22 TESTCASES_QUIC> -r microproxy=<image>,aioquic=<pin>,quic-go=<pin> -n <server>,<client> -f 1 -l <dir> -j <file>. -n has no effect here: at runner_commit, run.py already adds a lone server and a lone client to no_auto_unsupported by default, and interop.py rewrites a failure against every peer to 'unsupported' only when an invocation has more than one server or client. Each invocation had one of each, so every result is the runner's own label.",
   "functional_cases": [
     "handshake",
     "transfer",
@@ -57,7 +59,11 @@
     "baseline": "Unprivileged runner (uid 1000). This is the recorded baseline.",
     "diagnostic_root_runner": "Same runner, images and arguments, runner process as root, so it can read files the MicroProxy client writes with mode 0600 as root. Separates the download-permission defect from protocol behavior in the client role. Not a substitute for the baseline."
   },
-  "repetition_policy": "Every baseline failure that is not a pre-network exit 127 was rerun 5 more times (6 attempts) with the same images, runner and arguments: server role blackhole, keyupdate, ecn, rebind-port, rebind-addr against both peers; client role handshake and amplificationlimit against both peers, unprivileged. Client-role failures seen in the diagnostic condition (quic-go: amplificationlimit, rebind-addr, plus rebind-port) were rerun 5 more times as root. No seeds: the simulator scenarios and runner have no seed parameter at runner_commit. A result is reported as deterministic only when all attempts agree.",
+  "invalid_result_causes": [
+    "harness_interference_concurrent_runner"
+  ],
+  "result_values": "'succeeded', 'failed' and 'unsupported' are the runner's labels. 'invalid' marks an attempt that did not measure the endpoint pair (cause in invalid_result_causes); runner_result keeps the runner's label. Invalid attempts are not counted as passes, failures or unsupported cases: baseline_result_counts lists them separately and repetition_summary excludes them from valid_attempts.",
+  "repetition_policy": "Repeated: every baseline failure except those with cause runner_cannot_read_client_download_eacces, and both invalid baseline attempts, were rerun 5 more times (6 attempts) with the same images, runner and arguments. Server role: blackhole, keyupdate, ecn, rebind-port, rebind-addr against both peers. Client role: handshake and amplificationlimit against both peers, unprivileged. Not repeated: the other 34 baseline client-role failures, all runner_cannot_read_client_download_eacces (listed in repetition_exemptions); each has one unprivileged attempt and one root diagnostic attempt. Every failure in the root diagnostic condition (quic-go amplificationlimit and rebind-addr), plus quic-go rebind-port, was rerun 5 more times as root. reps.sh's header comment states the broader 'each baseline failure' policy; its commands are the ones listed here. No seeds: the simulator scenarios and runner have no seed parameter at runner_commit. A result is reported as deterministic only when all attempts agree.",
   "known_defects_found": [
     {
       "id": "client-download-mode-0600",
@@ -82,26 +88,107 @@
   "harness_incidents": [
     {
       "when": "2026-12-11T06:00:14Z-06:04:00Z",
-      "what": "First attempt ran tshark through a per-call 'docker run' wrapper; pyshark treated the wrapper's exit 255 after kill as a tshark crash and the runner aborted after 6 aioquic_server cases. Discarded and rerun with tshark inside the runner container; not counted."
+      "what": "First attempt ran tshark through a per-call 'docker run' wrapper; pyshark treated the wrapper's exit 255 after kill as a tshark crash and the runner aborted after 6 aioquic_server cases. The quic_go_server invocation then passed handshake and was stopped. Discarded and rerun with tshark inside the runner container; not counted (superseded_bringup lists its results)."
     },
     {
       "when": "2026-12-11T06:09:12Z-06:09:44Z",
-      "what": "Another agent's runner (container names sim/client/server, same networks) ran during baseline aioquic_server blackhole and keyupdate. Those two results show recreated containers, 'No such container' and a SIGKILLed simulator, and are labelled harness_interference_concurrent_runner. Both were rerun under the lock (repetition_summary)."
+      "what": "Another agent's runner (container names sim/client/server, same networks) ran during baseline aioquic_server blackhole and keyupdate. Those two attempts show recreated containers, 'No such container' and a SIGKILLed simulator. They are recorded with result 'invalid' (runner_result 'unsupported' for blackhole, 'failed' for keyupdate) and cause harness_interference_concurrent_runner, and are excluded from the succeeded/failed/unsupported counts. Both cases were rerun 5 times under the lock and passed 5/5."
     }
   ],
   "raw_evidence": {
-    "location": "haskell.local:~/microproxy-formal-117/tmp/e116-t12-run (outside the repository): runner JSON, full -d logs, per-case client/server/sim logs, pcaps, key logs and qlogs for every failed or succeeded case, harness scripts and Dockerfiles",
+    "location": "The archive below (outside the repository): runner JSON, full -d logs, per-case client/server/sim logs, pcaps, key logs and qlogs for every attempt, the aborted first attempt, harness scripts, Dockerfiles, this manifest's generator (build.py, parse.py, static.json) and the source-commit Maven log. The unpacked working copy on the run host is not retained evidence.",
     "contains_test_secrets": true,
-    "archive": "haskell.local:~/microproxy-formal-117/tmp/e116-t12-evidence.tar.zst",
-    "archive_sha256": "ee92b57b1276af8956d32cac303e728a0bc0434d07a48388ab92d21da7c1b182"
+    "retention": "Two checked copies, listed in copies. The haskell.local copy is inside the per-host work root, which that host's cleanup.sh deletes as a whole; the maintainer-workstation copy is outside any agent work root. Neither is public, so only the maintainer can verify the hash. Publishing the archive (it holds test-only TLS secrets) is an owner decision.",
+    "archive_sha256": "60d3983c25c50f9c062f5c75848c33e394f2a4cef21e56d884e1039ae55a4c12",
+    "archive_bytes": 1589079351,
+    "copies": [
+      {
+        "host": "haskell.local",
+        "path": "~/microproxy-formal-117/evidence/e116-t12/e116-t12-evidence.tar.zst",
+        "sha256_checked": "60d3983c25c50f9c062f5c75848c33e394f2a4cef21e56d884e1039ae55a4c12",
+        "bytes_checked": 1589079351,
+        "checked_at": "2026-12-11"
+      },
+      {
+        "host": "maintainer workstation (local APFS)",
+        "path": "/Volumes/code/src/java/microproxy-evidence/e116-t12/e116-t12-evidence.tar.zst",
+        "sha256_checked": "60d3983c25c50f9c062f5c75848c33e394f2a4cef21e56d884e1039ae55a4c12",
+        "bytes_checked": 1589079351,
+        "checked_at": "2026-12-11"
+      }
+    ]
   },
-  "maven_java21": null,
-  "maven_java21_note": "No Java source changed; the image's jar was built by the Dockerfile's Maven stage with tests skipped.",
+  "maven_java21": {
+    "command": "mvn --batch-mode -Pinterop verify",
+    "jdk": "Temurin-21.0.13.1+2",
+    "source_tree": "git archive of source_commit, unpacked outside any worktree",
+    "tests_reported": 3502,
+    "skipped": 28,
+    "failures": 1,
+    "errors": 0,
+    "result": "BUILD FAILURE",
+    "counts_from": "attempt 2 of 2",
+    "attempts": [
+      {
+        "log": "maven/mvn-verify-jdk21-1.log",
+        "log_sha256": "014cf7cb6c7c6f14bf825c42b8ed25e8628a42790ec702ac3ea5b51ebfeb7f0b",
+        "result": "BUILD FAILURE",
+        "tests_reported": 3502,
+        "skipped": 28,
+        "failures": 1,
+        "errors": 0,
+        "summary_lines_summed": 5,
+        "failed_tests": [
+          "org.microproxy.SharedConnectionPoolTest.separateClientsShareOneServerConnection"
+        ],
+        "modules_not_run": [
+          "MicroProxy OpenTelemetry",
+          "MicroProxy Starlark scripting",
+          "QUIC Interop Runner endpoint"
+        ]
+      },
+      {
+        "log": "maven/mvn-verify-jdk21-2.log",
+        "log_sha256": "fedb263c4600d19ef048ad2d527d7141f7ac390c141db74f252eca432280719b",
+        "result": "BUILD FAILURE",
+        "tests_reported": 3502,
+        "skipped": 28,
+        "failures": 1,
+        "errors": 0,
+        "summary_lines_summed": 5,
+        "failed_tests": [
+          "org.microproxy.SharedConnectionPoolTest.separateClientsShareOneServerConnection"
+        ],
+        "modules_not_run": [
+          "MicroProxy OpenTelemetry",
+          "MicroProxy Starlark scripting",
+          "QUIC Interop Runner endpoint"
+        ]
+      }
+    ]
+  },
+  "maven_java21_note": "Full reactor verification of source_commit on JDK 21; the jar in the image was built by the Dockerfile's Maven stage with tests skipped. Both attempts (attempts[]) failed the same test, org.microproxy.SharedConnectionPoolTest.separateClientsShareOneServerConnection (expected 1 server connection, got 2), so the microproxy module failed and the OpenTelemetry, Starlark and quic-interop modules did not run: this is not a full verification. Spot samples of the host's 1-minute load average during the attempts were 54.05, 64.93 and 65.74 on 20 CPUs. The same class run alone three times at source_commit passed 10/10 each time (maven/sharedpool-isolated-<n>.log), at a load average of about 70. Counts are the sums of the per-plugin 'Tests run' summary lines of each log in maven/ in the evidence archive. No -Dquic.interop.python or QUIC_INTEROP_PYTHON was set and the host's python3 has no aioquic, so tests that need a Python aioquic peer skip and are counted in skipped.",
+  "superseded_bringup": {
+    "source": "Aborted first attempt (harness_incidents[0]): same image and runner, tshark through a per-call 'docker run' wrapper",
+    "resolution": "pyshark treated the wrapper's exit 255 as a tshark crash and the runner aborted; rerun from scratch with tshark inside the runner container. These results are excluded from every count.",
+    "passed": [
+      "aioquic_server/handshake",
+      "aioquic_server/transfer",
+      "aioquic_server/longrtt",
+      "aioquic_server/chacha20",
+      "aioquic_server/multiplexing",
+      "aioquic_server/retry",
+      "quic_go_server/handshake"
+    ],
+    "unsupported": [],
+    "failed": []
+  },
   "passed_test_role_pairs": 33,
   "baseline_result_counts": {
-    "failed": 43,
+    "failed": 42,
+    "invalid": 2,
     "succeeded": 33,
-    "unsupported": 12
+    "unsupported": 11
   },
   "runs": [
     {
@@ -230,22 +317,24 @@
         {
           "abbr": "B",
           "name": "blackhole",
-          "result": "unsupported",
+          "result": "invalid",
           "seconds": 29.9,
           "container_exits": {
             "sim": 143,
             "server": 127,
             "client": 137
           },
-          "cause": "harness_interference_concurrent_runner"
+          "cause": "harness_interference_concurrent_runner",
+          "runner_result": "unsupported"
         },
         {
           "abbr": "U",
           "name": "keyupdate",
-          "result": "failed",
+          "result": "invalid",
           "seconds": 9.8,
           "container_exits": {},
-          "cause": "harness_interference_concurrent_runner"
+          "cause": "harness_interference_concurrent_runner",
+          "runner_result": "failed"
         },
         {
           "abbr": "E",
@@ -3480,6 +3569,7 @@
       "succeeded": 0,
       "failed": 6,
       "unsupported": 0,
+      "invalid": 0,
       "causes": {
         "runner_cannot_read_client_download_eacces": 6
       },
@@ -3494,6 +3584,7 @@
       "succeeded": 0,
       "failed": 6,
       "unsupported": 0,
+      "invalid": 0,
       "causes": {
         "runner_cannot_read_client_download_eacces": 6
       },
@@ -3507,7 +3598,8 @@
       "attempts": 6,
       "succeeded": 5,
       "failed": 0,
-      "unsupported": 1,
+      "unsupported": 0,
+      "invalid": 1,
       "causes": {
         "harness_interference_concurrent_runner": 1
       },
@@ -3522,6 +3614,7 @@
       "succeeded": 0,
       "failed": 1,
       "unsupported": 5,
+      "invalid": 0,
       "causes": {
         "microproxy_exit_127_then_runner_timeout": 1,
         "microproxy_exit_127": 5
@@ -3535,8 +3628,9 @@
       "test": "keyupdate",
       "attempts": 6,
       "succeeded": 5,
-      "failed": 1,
+      "failed": 0,
       "unsupported": 0,
+      "invalid": 1,
       "causes": {
         "harness_interference_concurrent_runner": 1
       },
@@ -3551,6 +3645,7 @@
       "succeeded": 3,
       "failed": 3,
       "unsupported": 0,
+      "invalid": 0,
       "causes": {
         "runner_timeout": 2,
         "client_exit_1": 1
@@ -3566,6 +3661,7 @@
       "succeeded": 2,
       "failed": 4,
       "unsupported": 0,
+      "invalid": 0,
       "causes": {
         "runner_timeout": 4
       },
@@ -3580,6 +3676,7 @@
       "succeeded": 0,
       "failed": 6,
       "unsupported": 0,
+      "invalid": 0,
       "causes": {
         "client_exit_1": 5,
         "runner_cannot_read_client_download_eacces": 1
@@ -3595,6 +3692,7 @@
       "succeeded": 0,
       "failed": 6,
       "unsupported": 0,
+      "invalid": 0,
       "causes": {
         "runner_cannot_read_client_download_eacces": 6
       },
@@ -3609,6 +3707,7 @@
       "succeeded": 6,
       "failed": 0,
       "unsupported": 0,
+      "invalid": 0,
       "causes": {},
       "valid_attempts": 6,
       "classification": "passed_all_valid_attempts"
@@ -3621,6 +3720,7 @@
       "succeeded": 0,
       "failed": 0,
       "unsupported": 6,
+      "invalid": 0,
       "causes": {
         "microproxy_exit_127": 6
       },
@@ -3635,6 +3735,7 @@
       "succeeded": 6,
       "failed": 0,
       "unsupported": 0,
+      "invalid": 0,
       "causes": {},
       "valid_attempts": 6,
       "classification": "passed_all_valid_attempts"
@@ -3647,6 +3748,7 @@
       "succeeded": 1,
       "failed": 5,
       "unsupported": 0,
+      "invalid": 0,
       "causes": {
         "client_exit_1": 5
       },
@@ -3661,6 +3763,7 @@
       "succeeded": 0,
       "failed": 6,
       "unsupported": 0,
+      "invalid": 0,
       "causes": {
         "client_exit_1": 6
       },
@@ -3675,6 +3778,7 @@
       "succeeded": 2,
       "failed": 4,
       "unsupported": 0,
+      "invalid": 0,
       "causes": {
         "client_exit_1": 4
       },
@@ -3689,6 +3793,7 @@
       "succeeded": 5,
       "failed": 1,
       "unsupported": 0,
+      "invalid": 0,
       "causes": {
         "check_failed": 1
       },
@@ -3703,9 +3808,75 @@
       "succeeded": 6,
       "failed": 0,
       "unsupported": 0,
+      "invalid": 0,
       "causes": {},
       "valid_attempts": 6,
       "classification": "passed_all_valid_attempts"
     }
-  ]
+  ],
+  "repetition_exemptions": [
+    {
+      "condition": "baseline",
+      "cause": "runner_cannot_read_client_download_eacces",
+      "cases": [
+        "aioquic_client/blackhole",
+        "aioquic_client/chacha20",
+        "aioquic_client/handshakecorruption",
+        "aioquic_client/handshakeloss",
+        "aioquic_client/http3",
+        "aioquic_client/ipv6",
+        "aioquic_client/keyupdate",
+        "aioquic_client/longrtt",
+        "aioquic_client/multiplexing",
+        "aioquic_client/rebind-addr",
+        "aioquic_client/rebind-port",
+        "aioquic_client/resumption",
+        "aioquic_client/retry",
+        "aioquic_client/transfer",
+        "aioquic_client/transfercorruption",
+        "aioquic_client/transferloss",
+        "aioquic_client/zerortt",
+        "quic_go_client/blackhole",
+        "quic_go_client/chacha20",
+        "quic_go_client/handshakecorruption",
+        "quic_go_client/handshakeloss",
+        "quic_go_client/http3",
+        "quic_go_client/ipv6",
+        "quic_go_client/keyupdate",
+        "quic_go_client/longrtt",
+        "quic_go_client/multiplexing",
+        "quic_go_client/rebind-addr",
+        "quic_go_client/rebind-port",
+        "quic_go_client/resumption",
+        "quic_go_client/retry",
+        "quic_go_client/transfer",
+        "quic_go_client/transfercorruption",
+        "quic_go_client/transferloss",
+        "quic_go_client/zerortt"
+      ],
+      "reason": "The runner (uid 1000) cannot open the MicroProxy client's root-owned mode-0600 downloads, so the file check fails independently of protocol behaviour (known_defects_found client-download-mode-0600). The repeated client cases show this: handshake against both peers and amplificationlimit against aioquic failed 18/18 with this cause; amplificationlimit against quic-go failed 6/6, 5 with client exit 1 and 1 with this cause. Each exempted case ran once more with a root runner (diagnostic_runs): 33 of the 34 passed, and the one that failed (quic_go_client/rebind-addr) was rerun 5 more times in that condition. Protocol behaviour behind the other 33 rests on one root attempt each."
+    }
+  ],
+  "zero_rtt_client_payload_bytes": {
+    "zero_rtt": 9358,
+    "one_rtt": 2851,
+    "one_rtt_limit": 5000,
+    "source": "diagnostic_root_runner run aioquic_client: the MicroProxy-client zerortt attempt with the largest 1-RTT payload. Sizes are the runner's debug '0-RTT size'/'1-RTT size' lines; per_run lists every MicroProxy-client attempt that logged them. Baseline client-role zerortt attempts failed the file check (EACCES) before the size check, so they log no sizes.",
+    "per_run": [
+      {
+        "condition": "diagnostic_root_runner",
+        "run": "aioquic_client",
+        "result": "succeeded",
+        "zero_rtt": 9358,
+        "one_rtt": 2851
+      },
+      {
+        "condition": "diagnostic_root_runner",
+        "run": "quic_go_client",
+        "result": "succeeded",
+        "zero_rtt": 9614,
+        "one_rtt": 2533
+      }
+    ]
+  }
 }
