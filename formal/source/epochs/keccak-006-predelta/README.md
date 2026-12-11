@@ -50,7 +50,7 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `formal/crypto/native_kem_checks.py` | `7c0bedc9…` | `9e3651b5…` | short-sampler control anchor follows the new binding; short-sampler anchor follows the new binding; 600 s hang guard; runs on the current checkout; short-sampler anchor follows the new binding; 600 s hang guard; runs on the current checkout; mutation-control anchors follow the NativeSampling and NativeMlKem trace bindings; short-sampler anchor follows the new binding; 600 s hang guard; runs on the current checkout; mutation-control anchors follow the NativeMlKem trace bindings; missing-failure-wipe must fail only at its ZeroInts assertion |
 | `formal/crypto/native_codec_checks.py` | `ad980f9c…` | `e0fe957e…` | Feed control anchors follow the trace packets and signature; 600 s hang guard |
 | `formal/crypto/native_kem_domain.dfy` | `30bda846…` | `8fba0e1b…` | binds NativeMlKem's ghost trace results |
-| `quic/.../quic/QuicStream.java` | `69a570d3…` | `76eb4e1c…` | stream send priorities (#116 F4); reliable stream reset delivery (#116 F6) |
+| `quic/.../quic/QuicStream.java` | `69a570d3…` | `85a97060…` | stream send priorities (#116 F4); reliable stream reset delivery (#116 F6); reset review fix (#116 F6) |
 | `quic/.../connection/Connection.java` | `4e25d6b8…` | `0fa9b463…` | stream send priorities (#116 F4); RESET_STREAM_AT (#116 F5); compatible version negotiation (#116 F1); reliable stream reset delivery (#116 F6) |
 | `quic/.../connection/PendingStreamsQueue.java` | `007e7307…` | `60fdc03b…` | stream send priorities (#116 F4) |
 | `quic/.../connection/StreamsState.java` | `590546f6…` | `1221874f…` | stream send priorities (#116 F4); RESET_STREAM_AT (#116 F5); reliable stream reset delivery (#116 F6) |
@@ -84,7 +84,7 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `quic/.../connection/Send.java` | `19b766cc…` | `e979c320…` | reliable stream reset delivery (#116 F6) |
 | `quic/.../connection/SendBuffer.java` | `2eacb1bb…` | `1c907488…` | reliable stream reset delivery (#116 F6) |
 | `quic/.../connection/SendState.java` | `adf05284…` | `683e1fc1…` | reliable stream reset delivery (#116 F6) |
-| `quic/src/test/.../PartialResetLoopbackTest.java` | absent | `25c3a7d2…` | reliable stream reset delivery (#116 F6) |
+| `quic/src/test/.../PartialResetLoopbackTest.java` | absent | `c3458909…` | reliable stream reset delivery (#116 F6); reset review fix (#116 F6) |
 | `quic/src/test/.../Pair.java` | `530179f1…` | `33077fe9…` | reliable stream reset delivery (#116 F6) |
 | `quic/src/test/.../PartialResetTest.java` | absent | `5c8fa336…` | reliable stream reset delivery (#116 F6) |
 
