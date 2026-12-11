@@ -46,6 +46,8 @@ final class ByteReader {
     private boolean deadlineBound;
     /** The deadline is the whole request's ({@link RequestTimeoutException}), not the head's. */
     private boolean deadlineWholeRequest;
+    /** The deadline is the exchange's {@code max_stream_duration} ({@link RequestTimeoutException#maxDuration}). */
+    private boolean deadlineMaxDuration;
     /** A read under the deadline changed the socket's timeout, which {@link #endDeadline} restores. */
     private boolean deadlineTimeoutChanged;
 
@@ -108,6 +110,16 @@ final class ByteReader {
         beginDeadline(socket, startedNanos, timeoutNanos, true);
     }
 
+    /**
+     * Starts the exchange's {@code max_stream_duration} deadline, {@code timeoutNanos} from {@code
+     * startedNanos}, for the reads of its request body until {@link #endDeadline}: one that expires
+     * fails with a {@link RequestTimeoutException#maxDuration RequestTimeoutException}.
+     */
+    void beginMaxDurationDeadline(Socket socket, long startedNanos, long timeoutNanos) throws IOException {
+        beginDeadline(socket, startedNanos, timeoutNanos, true);
+        deadlineMaxDuration = true;
+    }
+
     private void beginDeadline(Socket socket, long startedNanos, long timeoutNanos, boolean wholeRequest)
             throws IOException {
         deadlineOriginalTimeout = socket.getSoTimeout();
@@ -115,6 +127,7 @@ final class ByteReader {
         deadlineStartedNanos = startedNanos;
         deadlineTimeoutNanos = timeoutNanos;
         deadlineWholeRequest = wholeRequest;
+        deadlineMaxDuration = false;
         deadlineTimeoutChanged = false;
         deadlineEnabled = true;
     }
@@ -477,6 +490,7 @@ final class ByteReader {
     }
 
     private SocketTimeoutException deadlineExpired(Throwable cause) {
+        if (deadlineMaxDuration) return RequestTimeoutException.maxDuration(cause);
         if (deadlineWholeRequest) {
             return cause == null ? RequestTimeoutException.wholeRequest() : RequestTimeoutException.wholeRequest(cause);
         }

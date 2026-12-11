@@ -178,6 +178,11 @@ final class Http3StreamChannel implements ClientChannel, StreamSocket.Stream, Ud
     }
 
     @Override
+    public void maxDurationDeadline(ReadDeadline deadline) {
+        reader.maxDurationDeadline(deadline);
+    }
+
+    @Override
     public void awaitUnlessClientLeaves(long deadline) throws IOException {
         IOException failed = reader.awaitFailure(deadline);
         if (failed != null) throw new ClientConnection.ClientFailure(failed);

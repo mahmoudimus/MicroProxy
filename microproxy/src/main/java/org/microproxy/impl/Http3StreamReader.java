@@ -132,6 +132,11 @@ final class Http3StreamReader {
     private volatile boolean requestDeadline;
     private volatile long requestStartedNanos;
     private volatile long requestTimeoutNanos;
+    /**
+     * A client's request body is under its exchange's {@code max_stream_duration} ({@link
+     * #maxDurationDeadline}); null if not.
+     */
+    private volatile ClientChannel.ReadDeadline maxDuration;
 
     /** The exchange the stream carries, for the interceptor; null until it exists. */
     volatile FlowContext flow;
@@ -579,9 +584,19 @@ final class Http3StreamReader {
         requestDeadline = true;
     }
 
-    /** The response started (or a tunnel opened): reads are no longer under the request's deadline. */
+    /**
+     * Puts reads of a client's request body under its exchange's {@code max_stream_duration}
+     * ({@code deadline}; null for none), until {@link #endRequestDeadline}. A read that waits past
+     * it fails with a {@link RequestTimeoutException#maxDuration RequestTimeoutException}.
+     */
+    void maxDurationDeadline(ClientChannel.ReadDeadline deadline) {
+        maxDuration = deadline;
+    }
+
+    /** The response started (or a tunnel opened): reads are no longer under the request's deadlines. */
     void endRequestDeadline() {
         requestDeadline = false;
+        maxDuration = null;
     }
 
     /** How long reads of the body wait, in ms, 0 for ever. */
@@ -725,6 +740,12 @@ final class Http3StreamReader {
                     if (requestDeadline) {
                         long left = requestTimeoutNanos - (now - requestStartedNanos);
                         if (left <= 0) throw RequestTimeoutException.wholeRequest();
+                        wait = Math.min(wait, left);
+                    }
+                    ClientChannel.ReadDeadline duration = maxDuration;
+                    if (duration != null) {
+                        long left = duration.left(now);
+                        if (left <= 0) throw RequestTimeoutException.maxDuration(null);
                         wait = Math.min(wait, left);
                     }
                     changed.awaitNanos(wait);

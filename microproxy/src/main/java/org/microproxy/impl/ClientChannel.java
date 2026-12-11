@@ -106,6 +106,25 @@ interface ClientChannel {
      */
     void awaitUnlessClientLeaves(long deadline) throws IOException;
 
+    /**
+     * Puts the reads of the current request's body under its exchange's {@code
+     * max_stream_duration} ({@code deadline}; null for none), until its response starts: a read
+     * that would wait past it fails with a {@link RequestTimeoutException#maxDuration
+     * RequestTimeoutException}, so an exchange whose thread waits on a client that stopped sending
+     * its body still ends at the deadline. Called on the exchange's thread before the body is read.
+     */
+    default void maxDurationDeadline(ReadDeadline deadline) {
+    }
+
+    /** A deadline {@code timeoutNanos} after {@code startedNanos} ({@link System#nanoTime()}). */
+    record ReadDeadline(long startedNanos, long timeoutNanos) {
+
+        /** How many nanoseconds are left at {@code now}: zero or less once it has passed. */
+        long left(long now) {
+            return timeoutNanos - (now - startedNanos);
+        }
+    }
+
     // ---------------------------------------------------------------------------------------
     // Interim responses
     // ---------------------------------------------------------------------------------------

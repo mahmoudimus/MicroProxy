@@ -1879,8 +1879,8 @@ final class ClientConnection implements Runnable {
         implicitConnect = false;
         socksConnect = 0;
         long requestStart = ex.flow.startNanos();
+        // Armed once the filters are made (they may choose another limit), still counted from here.
         ex.durationStart = requestStart != 0 ? requestStart : System.nanoTime();
-        armDuration(ex, ex.policy.maxStreamDuration());
         if (ex.kind == FlowRecord.Kind.HTTP1) cxCarries(1);
         if (pathResult != null && pathResult.verdict() != PathNormalizer.Verdict.FORWARD) {
             return answerPathNormalization(ex, pathResult);
@@ -1941,9 +1941,10 @@ final class ClientConnection implements Runnable {
         java.time.Duration streamIdle = ex.filters.streamIdleTimeout();
         if (streamIdle != null) streamIdleTimeout(channel, streamIdle);
         java.time.Duration maxDuration = ex.filters.maxStreamDuration();
-        if (maxDuration != null) armDuration(ex, maxDuration);
         requestStarted(ex);
         try {
+            // Inside the try, whose finally disarms it: nothing that fails can leave it scheduled.
+            armDuration(ex, maxDuration != null ? maxDuration : ex.policy.maxStreamDuration());
             return handleFilteredRequest(ex);
         } catch (ClientFailure e) {
             if (ex.durationExceeded && !ex.durationHandled) return durationReached(ex, null);
@@ -2031,11 +2032,13 @@ final class ClientConnection implements Runnable {
 
     /**
      * (Re)arms {@code ex}'s {@code max_stream_duration} timer for {@code limit}, counted from the
-     * request's start ({@link Exchange#durationStart}), as Envoy refreshes a stream's duration
-     * timer when its route chooses another: the policy's when the exchange starts, then its
-     * filters' ({@link HttpFilters#maxStreamDuration()}) once they are made. Zero turns it off.
-     * Tunnels are not under it: a {@code CONNECT} (WebSockets over HTTP/2 and HTTP/3, CONNECT-UDP)
-     * is never armed, and an HTTP/1 upgrade's timer stops once its {@code 101} is relayed.
+     * request's start ({@link Exchange#durationStart}): its filters' ({@link
+     * HttpFilters#maxStreamDuration()}), else the policy's, once the filters are made. Zero turns
+     * it off. The reads of the request body are under the same deadline ({@link
+     * ClientChannel#maxDurationDeadline}), so an exchange whose client stops sending its body ends
+     * at it too. A {@code CONNECT} tunnel is never armed. An upgrade (an HTTP/1 {@code Upgrade}, a
+     * WebSocket or CONNECT-UDP over HTTP/2 or HTTP/3, which arrive as a {@code GET}) is timed
+     * until its {@code 101} (or {@code 200}) is relayed, then its timer stops.
      */
     private void armDuration(Exchange ex, java.time.Duration limit) {
         java.util.concurrent.ScheduledFuture<?> previous = ex.durationTimer;
@@ -2056,7 +2059,11 @@ final class ClientConnection implements Runnable {
         } finally {
             ex.durationLock.unlock();
         }
-        if (limit == null || limit.isZero() || ProxyUtils.isCONNECT(ex.request) || ex.durationDisarmed) return;
+        if (limit == null || limit.isZero() || ProxyUtils.isCONNECT(ex.request) || ex.durationDisarmed) {
+            ex.channel.maxDurationDeadline(null);
+            return;
+        }
+        ex.channel.maxDurationDeadline(new ClientChannel.ReadDeadline(ex.durationStart, ByteReader.nanos(limit)));
         ex.durationTimer = server.exchangeDeadlines.arm(ex.durationStart, limit, () -> durationExpired(ex, arming));
     }
 
@@ -2064,9 +2071,10 @@ final class ClientConnection implements Runnable {
      * {@code ex}'s {@code max_stream_duration} expired (on a thread of its own): marks it, and
      * aborts what its thread waits on, without writing to the client, so that thread ends the
      * exchange ({@link #durationReached}). Before the response starts, only the server connection
-     * in use is closed, so the client can still get its {@code 408}; with none in use (connecting,
-     * reading a body that filters buffer) the exchange is ended when that step does. Once the
-     * response has started, the client's stream is reset too (an HTTP/1 connection closed),
+     * in use is closed, so the client can still get its {@code 408}; a read of the request body
+     * ends at the same deadline on its own ({@link ClientChannel#maxDurationDeadline}); with no
+     * server connection in use yet (connecting) the exchange is ended when that step does. Once
+     * the response has started, the client's stream is reset too (an HTTP/1 connection closed),
      * however its thread is blocked.
      */
     private void durationExpired(Exchange ex, int arming) {
@@ -2132,13 +2140,25 @@ final class ClientConnection implements Runnable {
 
     /**
      * A read of {@code ex}'s request passed one of its deadlines ({@code request_timeout}, or the
-     * stream idle timeout): counted ({@code downstream_rq_timeout}, {@code
+     * stream idle timeout; its {@code max_stream_duration} is {@link #durationReached}): counted ({@code downstream_rq_timeout}, {@code
      * downstream_rq_idle_timeout} with {@code SI}), then, as Envoy does, answered {@code 408} if
      * its response has not started, else reset (an HTTP/1 connection closed). The client
      * connection (an HTTP/2 or HTTP/3 stream, the stream) never stays open: the request is unread.
      */
     private boolean requestTimedOut(Exchange ex, RequestTimeoutException timeout) {
         LOG.log(Level.DEBUG, ex.log + timeout.getMessage());
+        if (timeout.maxDuration()) {
+            // The body's read deadline (max_stream_duration) came as soon as its timer, or sooner:
+            // the exchange ends here, and the timer may no longer act.
+            ex.durationLock.lock();
+            try {
+                ex.durationExceeded = true;
+            } finally {
+                ex.durationLock.unlock();
+            }
+            ex.disarmDuration();
+            return durationReached(ex, null);
+        }
         if (timeout.streamIdle()) {
             server.stats.http.rqIdleTimeout.inc();
             ex.flow.addResponseFlag(ResponseFlag.STREAM_IDLE_TIMEOUT);

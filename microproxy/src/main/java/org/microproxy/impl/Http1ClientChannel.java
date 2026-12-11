@@ -86,6 +86,8 @@ final class Http1ClientChannel implements ClientChannel {
     private long requestStartedNanos;
     /** The body under the request's request_timeout, until its response starts; null when none is. */
     private DeadlineBody requestDeadline;
+    /** The request's max_stream_duration ({@link #maxDurationDeadline}); null for none. */
+    private ReadDeadline maxDuration;
     /** What counts the bytes read from and written to the client, or null when nothing does. */
     private java.util.function.IntConsumer rxBytes;
     private java.util.function.IntConsumer txBytes;
@@ -310,6 +312,7 @@ final class Http1ClientChannel implements ClientChannel {
         long started = requestHeadStartedNanos != 0 ? requestHeadStartedNanos : System.nanoTime();
         requestStartedNanos = started;
         requestDeadline = null;
+        maxDuration = null;
         try {
             EffectivePolicy policy = server.policy(1);
             in.beginRequestHeadDeadline(socket, policy.requestHeadTimeout(), policy.requestTimeout(), started);
@@ -380,16 +383,24 @@ final class Http1ClientChannel implements ClientChannel {
         }
         MessageBody body = new HttpCodec.BodyReader(in, framing, server.limits(1));
         long timeout = ByteReader.nanos(server.policy(1).requestTimeout());
-        if (timeout == 0 || !framing.hasBody()) return body;
+        // Even without a request_timeout: the exchange's max_stream_duration may come later.
+        if (!framing.hasBody()) return body;
         requestDeadline = new DeadlineBody(body, requestStartedNanos, timeout);
         return requestDeadline;
     }
 
+    @Override
+    public void maxDurationDeadline(ReadDeadline deadline) {
+        maxDuration = deadline;
+    }
+
     /**
      * A request body read by the whole request's deadline ({@code request_timeout}, from the head's
-     * first byte): a read that waits past it fails with a {@link RequestTimeoutException}. As in
-     * Envoy, the deadline ends once the response starts ({@link #hop}). Each read sets it on the
-     * reader and ends it, so nothing else read from the client meanwhile is under it.
+     * first byte; {@code timeoutNanos} 0 for none) and the exchange's {@code max_stream_duration}
+     * ({@link #maxDurationDeadline}), whichever comes first: a read that waits past it fails with a
+     * {@link RequestTimeoutException}. As in Envoy, the deadline ends once the response starts
+     * ({@link #hop}). Each read sets it on the reader and ends it, so nothing else read from the
+     * client meanwhile is under it.
      */
     private final class DeadlineBody implements MessageBody {
         private final MessageBody body;
@@ -402,9 +413,19 @@ final class Http1ClientChannel implements ClientChannel {
             this.timeoutNanos = timeoutNanos;
         }
 
-        /** Sets the deadline on the reader, unless the response has started; whether it did. */
+        /** Sets the sooner deadline on the reader, unless the response started or none applies; whether it did. */
         private boolean arm() throws IOException {
             if (requestDeadline != this) return false;
+            ReadDeadline duration = maxDuration;
+            if (duration != null) {
+                long now = System.nanoTime();
+                // (On a tie, the request_timeout's, as before the duration's existed.)
+                if (timeoutNanos == 0 || duration.left(now) < timeoutNanos - (now - startedNanos)) {
+                    in.beginMaxDurationDeadline(socket, duration.startedNanos(), duration.timeoutNanos());
+                    return true;
+                }
+            }
+            if (timeoutNanos == 0) return false;
             in.beginRequestDeadline(socket, startedNanos, timeoutNanos);
             return true;
         }
@@ -569,7 +590,8 @@ final class Http1ClientChannel implements ClientChannel {
      * without trailers unless the request accepted them.
      */
     private void hop(HttpResponse response) {
-        // The response starts: the rest of the request is no longer under its request_timeout.
+        // The response starts: the rest of the request is no longer under its request_timeout (nor
+        // its max_stream_duration's read deadline: its timer ends the response).
         requestDeadline = null;
         if (response.protocolVersion().majorVersion() >= 2) response.setProtocolVersion(HttpVersion.HTTP_1_1);
         writer.trailers(trailersAccepted);
