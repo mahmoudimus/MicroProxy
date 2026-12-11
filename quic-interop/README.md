@@ -30,10 +30,23 @@ delivery are absent.
 | `resumption`, `zerortt` | yes | yes | First connection obtains ticket, second resumes; 0-RTT uses early connection API |
 | `http3` | yes | yes | Static QPACK, control stream, framed file response |
 | `rebind-port`, `rebind-addr` | yes | yes | Ordinary transfer; runner normally sends `transfer` and mutates the network |
-| `v2`, `connectionmigration`, unknown cases/roles | unsupported | unsupported | Exit 127 before configuration or network setup; library version negotiation is partial |
+| `connectionmigration` | yes | yes | Server advertises a preferred address on its own host; the runner sends the client `transfer`, and the client follows preferred addresses in every case |
+| `v2`, unknown cases/roles | unsupported | unsupported | Exit 127 before configuration or network setup; library version negotiation is partial |
 
-The preferred-address `connectionmigration` runner setup is not exposed by this
-adapter. This is distinct from the migration machinery already in the library.
+For `connectionmigration` the server advertises a preferred address (RFC 9000
+section 9.6) on the addresses it finds on its own interfaces at startup: the
+first IPv4 and IPv6 address that is not loopback, link-local, wildcard or
+multicast, or the bound address for a server bound to one. `QuicServer` binds
+each on an ephemeral port and advertises that port, so the preferred path
+differs from the handshake path even on the same address; the runner's trace
+check treats such a port-only change as a new path. In the
+[2026-12-11 manifest](results/2026-12-11-connectionmigration.json) the client
+passed against picoquic. The server fails against ngtcp2 and picoquic: the
+runner requires a PATH_CHALLENGE in the server's first packet on the new path,
+and the library's server answers the client's probe without validating the
+preferred path. Against ngtcp2 the client run fails the same check on the
+ngtcp2 server's packets, and the quic-go client does not follow preferred
+addresses.
 For the tiny `zerortt` transfers, the client disables MTU discovery: padded MTU
 probes alone otherwise exceed the runner's 1-RTT byte ceiling. Request bytes are
 queued before response tasks and filesystem work so they can leave as early data.
