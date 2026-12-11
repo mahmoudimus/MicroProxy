@@ -101,10 +101,9 @@ public final class Launcher {
                                            not enforced yet (#93): accepted, changes nothing
               --request-timeout <millis>   longest a whole request (head and body) may take to
                                            arrive; 408 after (default 0 = no limit)
-                                           not enforced yet (#93): accepted, changes nothing
-              --stream-idle-timeout <millis>  longest an HTTP/2 or HTTP/3 stream may be idle
+              --stream-idle-timeout <millis>  longest an HTTP/2 or HTTP/3 stream's client may
+                                           send nothing while its body is read; 408 (SI)
                                            (default: the idle connection timeout; 0 = none)
-                                           not enforced yet (#93): accepted, changes nothing
               --max-stream-duration <millis>  longest a whole exchange may take (default 0 =
                                            no limit)
                                            not enforced yet (#93): accepted, changes nothing

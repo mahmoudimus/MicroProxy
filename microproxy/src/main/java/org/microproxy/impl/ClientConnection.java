@@ -1516,6 +1516,13 @@ final class ClientConnection implements Runnable {
                     flowContext.startExchange();
                 }
                 request = http1.readRequest();
+            } catch (RequestTimeoutException e) {
+                // The whole request's deadline (request_timeout) came before the head's.
+                flowContext.setResponseCodeDetails(e.details());
+                server.stats.http.rqTimeout.inc();
+                http1.reject(HttpResponseStatus.REQUEST_TIMEOUT);
+                recordRejected(flowContext, FlowRecord.Kind.HTTP1, null, HttpResponseStatus.REQUEST_TIMEOUT);
+                return;
             } catch (RequestHeadTimeoutException e) {
                 flowContext.setResponseCodeDetails("downstream_rq_head_timeout");
                 server.stats.http.rqHeadTimeout.inc();
@@ -1647,12 +1654,19 @@ final class ClientConnection implements Runnable {
             if (filters instanceof HttpFiltersBuilder.Built built) filters = built.filterRequest(original, ex.flow);
         }
         ex.filters = filters != null ? filters : NOOP;
+        java.time.Duration streamIdle = ex.filters.streamIdleTimeout();
+        if (streamIdle != null) streamIdleTimeout(channel, streamIdle);
         requestStarted(ex);
         try {
             return handleFilteredRequest(ex);
         } catch (ClientFailure e) {
+            RequestTimeoutException timeout = RequestTimeoutException.in(e);
+            if (timeout != null) return requestTimedOut(ex, timeout);
             clientFailed(ex, e);
             throw e;
+        } catch (RequestTimeoutException e) {
+            // A body buffered for the filters (aggregateRequest) came too slowly.
+            return requestTimedOut(ex, e);
         } catch (SocketTimeoutException e) {
             ex.flow.addResponseFlag(ResponseFlag.STREAM_IDLE_TIMEOUT);
             ex.flow.defaultResponseCodeDetails("stream_idle_timeout");
@@ -1661,6 +1675,51 @@ final class ClientConnection implements Runnable {
             endExchange(ex);
             recordExchange(ex);
         }
+    }
+
+    /**
+     * The request's filters chose its stream idle timeout ({@link HttpFilters#streamIdleTimeout()}):
+     * reads of an HTTP/2 or HTTP/3 stream's body wait that long from now on. HTTP/1 has no stream.
+     */
+    private static void streamIdleTimeout(ClientChannel channel, java.time.Duration timeout) {
+        int millis = Http2StreamChannel.readTimeoutMillis(timeout, 0);
+        if (channel instanceof Http2StreamChannel stream) {
+            stream.setReadTimeout(millis);
+        } else if (channel instanceof Http3StreamChannel stream) {
+            stream.setReadTimeout(millis);
+        }
+    }
+
+    /**
+     * A read of {@code ex}'s request passed one of its deadlines ({@code request_timeout}, or the
+     * stream idle timeout): counted ({@code downstream_rq_timeout}, {@code
+     * downstream_rq_idle_timeout} with {@code SI}), then, as Envoy does, answered {@code 408} if
+     * its response has not started, else reset (an HTTP/1 connection closed). The client
+     * connection (an HTTP/2 or HTTP/3 stream, the stream) never stays open: the request is unread.
+     */
+    private boolean requestTimedOut(Exchange ex, RequestTimeoutException timeout) {
+        LOG.log(Level.DEBUG, ex.log + timeout.getMessage());
+        if (timeout.streamIdle()) {
+            server.stats.http.rqIdleTimeout.inc();
+            ex.flow.addResponseFlag(ResponseFlag.STREAM_IDLE_TIMEOUT);
+        } else {
+            server.stats.http.rqTimeout.inc();
+        }
+        ex.flow.setResponseCodeDetails(timeout.details());
+        if (ex.responseStarted || ex.completed) {
+            if (!timeout.streamIdle()) ex.flow.addResponseFlag(ResponseFlag.LOCAL_RESET);
+            ex.channel.close();
+            return false;
+        }
+        FullHttpResponse response = errorResponse(ex, HttpResponseStatus.REQUEST_TIMEOUT, "Request Timeout");
+        HttpUtil.setKeepAlive(response, false);
+        try {
+            respondDirect(ex, response, true, ResponseSource.PROXY);
+        } catch (IOException e) {
+            LOG.log(Level.DEBUG, ex.log + "client left before its 408: " + e);
+            ex.channel.close();
+        }
+        return false;
     }
 
     /** Tells the filters, once, that {@code ex} is over (see {@link HttpFilters#exchangeEnded}). */
@@ -2581,6 +2640,11 @@ final class ClientConnection implements Runnable {
             throw e;
         } catch (ClientFailure e) {
             LOG.log(Level.DEBUG, ex.log + "client failure", e);
+            RequestTimeoutException timeout = RequestTimeoutException.in(e);
+            if (timeout != null) {
+                if (ex.releasedServer != conn) conn.close();
+                return requestTimedOut(ex, timeout);
+            }
             clientFailed(ex, e);
             if (ex.releasedServer != conn) conn.close();
             if (e.getCause() instanceof HttpParseException bad && !ex.responseStarted) {
@@ -2609,9 +2673,17 @@ final class ClientConnection implements Runnable {
                 && (conn.chainedProxy == null || !FILTERS_REQUEST_CONTENT.get(conn.chainedProxy.getClass()));
     }
 
-    /** The client went away while its request body was being relayed: the exchange ends. */
-    private static boolean clientLeft(Exchange ex, ServerConnection conn, RequestPump pump) {
+    /**
+     * The client went away while its request body was being relayed, or sent it too slowly (a
+     * request deadline, {@link #requestTimedOut}): the exchange ends.
+     */
+    private boolean clientLeft(Exchange ex, ServerConnection conn, RequestPump pump) {
         LOG.log(Level.DEBUG, ex.log + "client failure while relaying the request body", pump.failure);
+        RequestTimeoutException timeout = RequestTimeoutException.in(pump.failure);
+        if (timeout != null) {
+            conn.close();
+            return requestTimedOut(ex, timeout);
+        }
         clientFailed(ex, pump.failure);
         conn.close();
         ex.channel.close();

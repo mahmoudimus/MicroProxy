@@ -366,9 +366,9 @@ final class ProxyStats {
             rqChunkedLength = registry.counter(prefix + "downstream_rq_chunked_length",
                     "HTTP/1.1 requests with both Transfer-Encoding and Content-Length, accepted with the Content-Length dropped");
             rqTimeout = registry.counter(prefix + "downstream_rq_timeout",
-                    "Requests answered 408 because the whole request did not arrive within request_timeout");
+                    "Requests whose whole request did not arrive within request_timeout (408, or reset once the response started)");
             rqIdleTimeout = registry.counter(prefix + "downstream_rq_idle_timeout",
-                    "HTTP/2 and HTTP/3 streams reset after stream_idle_timeout without a frame");
+                    "HTTP/2 and HTTP/3 requests whose body stalled for stream_idle_timeout (408, or reset once the response started)");
             rqMaxDurationReached = registry.counter(prefix + "downstream_rq_max_duration_reached",
                     "Exchanges ended because they exceeded max_stream_duration");
             rqHeadersWithUnderscoresDropped = registry.counter(prefix + "downstream_rq_headers_with_underscores_dropped",

@@ -433,9 +433,7 @@ public interface HttpProxyServerBootstrap {
      * How long a client may take to send a whole request, head and body, for every client protocol
      * (Envoy's {@code request_timeout}); a request still incomplete then is answered {@code 408}.
      * Zero, the default (Envoy's too), for no limit. A protocol policy may override it ({@link
-     * ProtocolPolicy.Builder#requestTimeout}).
-     *
-     * <p>Not enforced yet: epic #93's task T1c enforces it.
+     * ProtocolPolicy.Builder#requestTimeout}). See {@link ProtocolPolicy#requestTimeout()}.
      *
      * @param timeout the longest a whole request may take to arrive; zero for no limit
      * @return this bootstrap
@@ -445,13 +443,13 @@ public interface HttpProxyServerBootstrap {
     }
 
     /**
-     * How long an HTTP/2 or HTTP/3 stream may go without a frame either way (Envoy's {@code
-     * stream_idle_timeout}, whose default is 5 minutes). Unset by default, so that streams keep the
-     * connection's idle timeout ({@link #withIdleConnectionTimeout(Duration)}); zero for no limit.
-     * A protocol policy ({@link ProtocolPolicy.Builder#streamIdleTimeout}) and a request's filters
-     * ({@link HttpFilters#streamIdleTimeout()}) may override it.
-     *
-     * <p>Not enforced yet: epic #93's task T1c enforces it.
+     * How long the client of an HTTP/2 or HTTP/3 stream may leave it without sending while its
+     * request body (or tunnel) is read (Envoy's {@code stream_idle_timeout}, whose default is 5
+     * minutes). Unset by default, so that streams keep the connection's idle timeout ({@link
+     * #withIdleConnectionTimeout(Duration)}); zero for no limit. A protocol policy ({@link
+     * ProtocolPolicy.Builder#streamIdleTimeout}) and a request's filters ({@link
+     * HttpFilters#streamIdleTimeout()}) may override it. See {@link
+     * ProtocolPolicy#streamIdleTimeout()}.
      *
      * @param timeout the longest a stream may be idle; zero for no limit
      * @return this bootstrap
