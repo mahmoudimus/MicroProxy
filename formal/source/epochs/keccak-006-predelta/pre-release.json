@@ -8,14 +8,15 @@
     "commit": "b80932f387b69b50276fd6a4d87bd65a6156955b",
     "tree": "8231287a8a3b1c1ccb13a20c5bdfc4cd26169909"
   },
-  "reason": "Declared changes to keccak-006-pinned paths made after the 0.10.0 release. keccak-006 still seals the 0.10.0 bytes of these paths; the next release epoch absorbs them. (1) HKDF array entry points snapshot caller arrays in verified Dafny (CopyInput/ExtractArrays/ExpandArrays/LabelInfoArray) and the bridge calls the generated array entries instead of cloning in handwritten Java. (2) NativeShake methods return ghost source traces (SourceTrace events) proved equal to functions of public values; the callers in NativeMlKem, native_shake_domain and ShakeOwnership bind the new ghost results. The traces are ghost-only: the delivered verifiedcrypto Java is byte-identical. (3) The QUIC TLS default key-exchange groups put secp256r1 last (X25519, secp384r1, secp256r1); DefaultGroupOrderTest is new. (4) NativeCodec methods return ghost source traces proved equal to functions of public values (Wipe and the pure helpers keep their value-only signatures and carry public trace functions the coverage checker derives from their bodies); IsCanonical gains a nonnegativity precondition proved at its only caller; the callers in NativeMlKem and native_codec_domain bind the new ghost results. The traces are ghost-only: the delivered verifiedcrypto Java is byte-identical.",
+  "reason": "Declared changes to keccak-006-pinned paths made after the 0.10.0 release. keccak-006 still seals the 0.10.0 bytes of these paths; the next release epoch absorbs them. (1) HKDF array entry points snapshot caller arrays in verified Dafny (CopyInput/ExtractArrays/ExpandArrays/LabelInfoArray) and the bridge calls the generated array entries instead of cloning in handwritten Java. (2) NativeShake methods return ghost source traces (SourceTrace events) proved equal to functions of public values; the callers in NativeMlKem, native_shake_domain and ShakeOwnership bind the new ghost results. The traces are ghost-only: the delivered verifiedcrypto Java is byte-identical. (3) The QUIC TLS default key-exchange groups put secp256r1 last (X25519, secp384r1, secp256r1); DefaultGroupOrderTest is new. (4) NativeCodec methods return ghost source traces proved equal to functions of public values (Wipe and the pure helpers keep their value-only signatures and carry public trace functions the coverage checker derives from their bodies); IsCanonical gains a nonnegativity precondition proved at its only caller; the callers in NativeMlKem and native_codec_domain bind the new ghost results. The traces are ghost-only: the delivered verifiedcrypto Java is byte-identical. (5) Stream send priorities (issue #116 F4): QuicStream.setPriority(int)/priority() set a stream's priority under the connection lock; StreamsState.setPriority requeues a stream with queued data at once through PendingStreamsQueue.requeue and rejects reset streams; the public Connection.setPriority Javadoc states the reset rejection and the requeue. No cryptographic code changes; StreamPriorityTest and StreamPriorityLoopbackTest are new.",
   "verified_by": [
     "formal-security.yml dafny-hkdf-source-traces: verifies the current Hkdf.dfy units and controls, checks the committed generated VerifiedHkdf/__default.java, and runs the JDK 21/25 HKDF runtime suites",
     "ci.yml test: runs HkdfArrayInputTest with the full quic test suite",
     "formal-security.yml dafny-shake-source-traces: verifies NativeShake, its two-run trace harness and every changed caller (NativeMlKem composition included), requires a fresh translation to equal the committed verifiedcrypto Java byte for byte, runs secrecy controls, and runs the resolved-AST coverage checker with its single-mutation controls",
     "formal-security.yml dafny-shake-api, dafny-kem-composition, dafny-native-codec-sampling: unchanged current-source checks of the same files",
     "ci.yml test: runs DefaultGroupOrderTest and the full quic and microproxy suites on JDK 21 and 25 against the reordered TlsConfig",
-    "formal-security.yml dafny-native-codec-source-traces: verifies NativeCodec, its two-run trace harness, NativeSampling and every changed caller (NativeMlKem composition included), requires a fresh translation to equal the committed verifiedcrypto Java byte for byte, runs secrecy controls, and runs the resolved-AST coverage checker with its single-mutation controls"
+    "formal-security.yml dafny-native-codec-source-traces: verifies NativeCodec, its two-run trace harness, NativeSampling and every changed caller (NativeMlKem composition included), requires a fresh translation to equal the committed verifiedcrypto Java byte for byte, runs secrecy controls, and runs the resolved-AST coverage checker with its single-mutation controls",
+    "ci.yml test: runs StreamsStateTest, StreamPriorityTest and StreamPriorityLoopbackTest with the full quic test suite on JDK 21 and 25 against the changed QuicStream, StreamsState and PendingStreamsQueue; StreamPriorityTest.resetStreamIsRejectedThroughConnection checks the reset rejection at the public Connection.setPriority entry point (Connection.java changes Javadoc only)"
   ],
   "paths": {
     "formal/crypto/NativeCodec.dfy": {
@@ -46,6 +47,22 @@
       "release": "3ed874d01c9479e6bfc99c9e3f3001e16ad4987007484e5c197594745f840e4a",
       "current": "53f0b631a1c579f2a2a27830c0070de0d54d7c9fda0b82fcdc1302b48e67da26"
     },
+    "quic/src/main/java/io/github/mahmoudimus/quic/QuicStream.java": {
+      "release": "69a570d356ead78f5f3a0103dc9527a2c414d62a375c214764dbe56ad8015c05",
+      "current": "b4415263b9db558057cbb6cbf2b1354e6dad5dbc18f59cfbb83f09e673606ba5"
+    },
+    "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java": {
+      "release": "4e25d6b802b83a92cb87135757ba489f26735d6783b3760b1e333841df79d175",
+      "current": "fb4efc750c846528fc6c584bf500baef58c084689e39cd85e4c21b9335915380"
+    },
+    "quic/src/main/java/io/github/mahmoudimus/quic/connection/PendingStreamsQueue.java": {
+      "release": "007e73074429ab71546923825223af1cdebc629c27a5d5d7177829ebe20db2a1",
+      "current": "60fdc03b8384deb87e499d73f0d50445110002cee35a175470bd3416cc6198cf"
+    },
+    "quic/src/main/java/io/github/mahmoudimus/quic/connection/StreamsState.java": {
+      "release": "590546f6a5250ebf5e4718873a07c07d9e31aea2c98b2c7b3bb742349b92eeda",
+      "current": "71d0c9a41a04a8f84044b766dbaaed2c177da7cc8fc630d43acad1eadf1966e9"
+    },
     "quic/src/main/java/io/github/mahmoudimus/quic/internal/verifiedhkdf/HkdfBridge.java": {
       "release": "ddd8d59fa08271e66d69e3826190ad3acad98fcda5a7d8c795f2d87e05b1b160",
       "current": "1c2af7421f63cbff3c742adb4b7f0583d9a1fcd7d995ccf982f900ee26e71105"
@@ -61,6 +78,18 @@
     "quic/src/test/java/io/github/mahmoudimus/quic/HkdfArrayInputTest.java": {
       "release": null,
       "current": "36da90751e388ac643689edece6b3e9c1efa54150ee9bfdbc452c8ea1e608da3"
+    },
+    "quic/src/test/java/io/github/mahmoudimus/quic/StreamPriorityLoopbackTest.java": {
+      "release": null,
+      "current": "7b58c2b2a521ffeadef26e960ed1a5a598b0e6ccf5d5e5582a93eec3ec0b80b8"
+    },
+    "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamPriorityTest.java": {
+      "release": null,
+      "current": "230d0c2513042caea9c612e265958244a9a4df40da94e94514aaefeb50737ee5"
+    },
+    "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamsStateTest.java": {
+      "release": "3a4fc7bae95d11eab81c6e08efebdac6b7df54b215e7d11f67ca123b9dc43f7f",
+      "current": "47cf7edd9236cc9d71fa6f2fc76de066ad5686edce640b33819d97e4207a6099"
     },
     "quic/src/test/java/io/github/mahmoudimus/quic/tls/DefaultGroupOrderTest.java": {
       "release": null,

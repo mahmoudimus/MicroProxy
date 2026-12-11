@@ -31,13 +31,20 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `quic/.../verifiedhkdf/VerifiedHkdf/__default.java` | `e0301697…` | `4d44ac80…` | HKDF array entry points |
 | `quic/src/test/.../HkdfArrayInputTest.java` | absent | `36da9075…` | HKDF array entry points |
 | `formal/crypto/NativeShake.dfy` | `97a25d13…` | `d1873d96…` | NativeShake ghost source traces |
-| `formal/crypto/NativeMlKem.dfy` | `267ba21d…` | `fbedd6b6…` | binds the ghost trace results of NativeShake and NativeCodec |
+| `formal/crypto/NativeMlKem.dfy` | `267ba21d…` | `fbedd6b6…` | binds the ghost trace results of NativeShake and NativeCodec; binds NativeShake's ghost trace results |
 | `formal/crypto/native_shake_domain.dfy` | `0029621e…` | `f066e510…` | binds NativeShake's ghost trace results |
 | `formal/source/ShakeOwnership.dfy` | `3ed874d0…` | `53f0b631…` | binds NativeShake's ghost trace results |
 | `quic/.../quic/tls/TlsConfig.java` | `dc173c40…` | `5e547008…` | secp256r1 last in the default groups |
 | `quic/src/test/.../DefaultGroupOrderTest.java` | absent | `9f5e44b0…` | secp256r1 last in the default groups |
 | `formal/crypto/NativeCodec.dfy` | `b25e91ee…` | `0a013302…` | NativeCodec ghost source traces |
 | `formal/crypto/native_codec_domain.dfy` | `64ed991f…` | `17dc6c88…` | binds NativeCodec's ghost trace results |
+| `quic/.../quic/QuicStream.java` | `69a570d3…` | `b4415263…` | stream send priorities (#116 F4) |
+| `quic/.../connection/Connection.java` | `4e25d6b8…` | `fb4efc75…` | stream send priorities (#116 F4) |
+| `quic/.../connection/PendingStreamsQueue.java` | `007e7307…` | `60fdc03b…` | stream send priorities (#116 F4) |
+| `quic/.../connection/StreamsState.java` | `590546f6…` | `71d0c9a4…` | stream send priorities (#116 F4) |
+| `quic/src/test/.../StreamPriorityLoopbackTest.java` | absent | `7b58c2b2…` | stream send priorities (#116 F4) |
+| `quic/src/test/.../StreamPriorityTest.java` | absent | `230d0c25…` | stream send priorities (#116 F4) |
+| `quic/src/test/.../StreamsStateTest.java` | `3a4fc7ba…` | `47cf7edd…` | stream send priorities (#116 F4) |
 
 The NativeShake traces are ghost-only: `dafny-shake-source-traces` requires a fresh translation to
 equal the committed `verifiedcrypto` Java byte for byte, so no delivered class changes.
