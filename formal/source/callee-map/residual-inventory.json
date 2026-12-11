@@ -435,7 +435,7 @@
   "unchecked_owned_callees": 31
  },
  "inputs": {
-  "formal/source/callee-map/callee-map.json": "a34612eb9fd2ec2145acb213c7165558019bd898077ae525b8ad0ff1284242b2",
+  "formal/source/callee-map/callee-map.json": "0b79c36b842c595b5d1dd279113e4b8bb44ebad432dcc28a09693242da977e8d",
   "formal/source/callee-map/residual-plan.json": "d8a25444471bff9e33ef3e1bb8d1180fd34d4bcc30152ec60d489926395cdd7c",
   "formal/timing/PRODUCTION-EVIDENCE.json": "07be9330dc2dc183a726f52f255c5895e3f485dab3746c304fe4fe7f367a44c5",
   "formal/timing/policy.json": "e3274326a04e4e0f65a9ac1ea3f10bf237babdb413b56ff6025fe875333cf798"
@@ -481,69 +481,77 @@
    "source_trace": "source-traced"
   },
   {
-   "callee_map_ids": {},
+   "callee_map_ids": {
+    "NativeMlKem._default.Decaps": 1440
+   },
    "category": "generated-method",
    "dafny": {
-    "NativeMlKem._default.Decaps": "none"
+    "NativeMlKem._default.Decaps": "traced"
    },
    "label": "NativeMlKem.Decaps (caller skeleton only)",
    "plan": "As NativeMlKem.Decaps above.",
    "sets": [
     "unchecked_owned_callees"
    ],
-   "source_trace": "none"
+   "source_trace": "source-traced"
   },
   {
-   "callee_map_ids": {},
+   "callee_map_ids": {
+    "NativeMlKem._default.Decrypt": 1436
+   },
    "category": "generated-method",
    "dafny": {
-    "NativeMlKem._default.Decrypt": "none"
+    "NativeMlKem._default.Decrypt": "traced"
    },
    "label": "NativeMlKem.Decrypt",
    "plan": "No source trace until the MlKem component lands (formal/mlkem-source-traces).",
    "sets": [
     "unchecked_owned_callees"
    ],
-   "source_trace": "none"
+   "source_trace": "source-traced"
   },
   {
    "callee_map_ids": {},
    "category": "generated-method",
    "dafny": {
-    "NativeMlKem._default.Encaps": "none"
+    "NativeMlKem._default.Encaps": "traced"
    },
    "label": "NativeMlKem.Encaps",
    "plan": "As NativeMlKem.Decrypt.",
    "sets": [
     "unchecked_owned_callees"
    ],
-   "source_trace": "none"
+   "source_trace": "source-traced"
   },
   {
-   "callee_map_ids": {},
+   "callee_map_ids": {
+    "NativeMlKem._default.Encrypt": 1432
+   },
    "category": "generated-method",
    "dafny": {
-    "NativeMlKem._default.Encrypt": "none"
+    "NativeMlKem._default.Encrypt": "traced"
    },
    "label": "NativeMlKem.Encrypt",
    "plan": "As NativeMlKem.Decrypt.",
    "sets": [
     "unchecked_owned_callees"
    ],
-   "source_trace": "none"
+   "source_trace": "source-traced"
   },
   {
-   "callee_map_ids": {},
+   "callee_map_ids": {
+    "NativeMlKem._default.ExpandMatrix": 1412
+   },
    "category": "generated-method",
    "dafny": {
-    "NativeMlKem._default.ExpandMatrix": "none"
+    "NativeMlKem._default.ExpandMatrix": "traced"
    },
    "label": "NativeMlKem.ExpandMatrix",
    "plan": "As NativeMlKem.Decrypt.",
    "sets": [
     "unchecked_owned_callees"
    ],
-   "source_trace": "none"
+   "source_trace": "source-traced"
   },
   {
    "callee_map_ids": {},
@@ -552,27 +560,29 @@
     "NativeCodec.*": "traced",
     "NativeField.*": "traced",
     "NativePolynomial.*": "traced",
-    "NativeSampling.*": "none"
+    "NativeSampling.*": "traced"
    },
    "label": "NativeMlKem.Field/NTT/codec/sampling helpers",
    "plan": "Field, polynomial/NTT and codec are source-traced; sampling is not. Closes when the Sampling component lands and its line is added to registry.json.",
    "sets": [
     "unchecked_owned_callees"
    ],
-   "source_trace": "partial"
+   "source_trace": "source-traced"
   },
   {
-   "callee_map_ids": {},
+   "callee_map_ids": {
+    "NativeMlKem._default.KeyGen": 1426
+   },
    "category": "generated-method",
    "dafny": {
-    "NativeMlKem._default.KeyGen": "none"
+    "NativeMlKem._default.KeyGen": "traced"
    },
    "label": "NativeMlKem.KeyGen",
    "plan": "As NativeMlKem.Decrypt; the sampling output/failure declassification item of #117 must be resolved first.",
    "sets": [
     "unchecked_owned_callees"
    ],
-   "source_trace": "none"
+   "source_trace": "source-traced"
   },
   {
    "callee_map_ids": {},
@@ -588,7 +598,9 @@
    "source_trace": "source-traced"
   },
   {
-   "callee_map_ids": {},
+   "callee_map_ids": {
+    "NativeShake._default.Xof": 1112
+   },
    "category": "generated-method",
    "dafny": {
     "NativeShake._default.Xof": "traced"
@@ -601,17 +613,19 @@
    "source_trace": "source-traced"
   },
   {
-   "callee_map_ids": {},
+   "callee_map_ids": {
+    "NativeMlKem._default.Decaps": 1440
+   },
    "category": "generated-method",
    "dafny": {
-    "NativeMlKem._default.Decaps": "none"
+    "NativeMlKem._default.Decaps": "traced"
    },
    "label": "io.github.mahmoudimus.quic.internal.verifiedcrypto.NativeMlKem.__default.Decaps",
    "plan": "No source trace: NativeMlKem traces are in progress (branch formal/mlkem-source-traces). When they land, add the MlKem component line to registry.json, refreeze, and keep the hidden match bit as the only declared release.",
    "sets": [
     "open_roots"
    ],
-   "source_trace": "none"
+   "source_trace": "source-traced"
   },
   {
    "callee_map_ids": {
@@ -886,10 +900,12 @@
    "source_trace": "none"
   },
   {
-   "callee_map_ids": {},
+   "callee_map_ids": {
+    "NativeSampling._default.IsPrefix": 1201
+   },
    "category": "generated-method",
    "dafny": {
-    "NativeSampling._default.IsPrefix": "none"
+    "NativeSampling._default.IsPrefix": "traced"
    },
    "label": "io/github/mahmoudimus/quic/internal/verifiedcrypto/NativeSampling/__default.IsPrefix:([I)Z",
    "plan": "No source trace until the Sampling component lands; then add its registry line and refreeze.",
@@ -897,7 +913,7 @@
     "assumed_owned_callees",
     "unchecked_owned_callees"
    ],
-   "source_trace": "none"
+   "source_trace": "source-traced"
   },
   {
    "callee_map_ids": {},
@@ -1028,21 +1044,21 @@
  "schema": "microproxy.residual-inventory/1",
  "source_trace_cross_reference": {
   "assumed_owned_callees": {
-   "none": 15,
+   "none": 14,
    "partial": 0,
-   "source-traced": 4,
+   "source-traced": 5,
    "total": 19
   },
   "open_roots": {
-   "none": 7,
+   "none": 6,
    "partial": 0,
-   "source-traced": 6,
+   "source-traced": 7,
    "total": 13
   },
   "unchecked_owned_callees": {
-   "none": 22,
-   "partial": 1,
-   "source-traced": 8,
+   "none": 15,
+   "partial": 0,
+   "source-traced": 16,
    "total": 31
   }
  }

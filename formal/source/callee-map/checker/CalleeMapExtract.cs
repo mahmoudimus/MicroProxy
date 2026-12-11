@@ -11,7 +11,8 @@ using Microsoft.Dafny.Plugins;
 // policy: it reports, for the configured modules, every executable root that
 // carries a trace (traced methods, ghost-trace tuple functions, untraced roots
 // with a sibling `<Name>Trace` function, constructors publishing a ghost trace
-// field) and every Call marker occurrence with the callee the occurrence is
+// field, constructors without one whose class has a module-level ghost
+// `<Class>InitTrace()`) and every Call marker occurrence with the callee the occurrence is
 // bound to in the resolved program.  callee_map.py applies the namespace,
 // collision and drift policy to that JSON.  The binding rules are syntactic
 // over Dafny's own resolved AST (no lexing or regexes):
@@ -19,6 +20,8 @@ using Microsoft.Dafny.Plugins;
 //   Call(..) + x            x a local defined by a call statement   -> call-output
 //   Call(..) + s.f          s defined by `new C(..)`, f a ghost field -> constructor-field
 //   Call(..) + G(..)        G the trace function of a root            -> trace-function
+//                            (a constructor's `<Class>InitTrace` counts: bound by convention)
+// A root's arity counts its non-ghost formals only (SourceTrace convention).
 //   Call(..) + F(..).1      F an executable ghost-trace tuple function -> tuple-trace
 //   Call(..) + Ev(.., F(..), ..) exactly one executable call of the
 //                            marker's arity inside the next event       -> argument
@@ -339,6 +342,13 @@ public sealed class CalleeMapExtractRewriter : Rewriter {
               if (tf != null) break;
             }
             if (tf != null) r = new RootInfo { Kind = "constructor", TraceFunction = tf, TraceBinding = "ensures" };
+            // A constructor without a ghost trace field (NativeMlKem's key classes): its trace function is
+            // the module-level ghost function `<Class>InitTrace`, which the caller appends after
+            // Call(site,id,arity). Dafny cannot state it (a constructor has no outputs); the component's
+            // coverage checker derives it from the constructor body. Bound by convention, like an
+            // untraced method's `<Name>Trace` sibling.
+            else if (moduleGhost.TryGetValue(td.Name + "InitTrace", out var init) && IsTraceSeq(init.ResultType) && init.Ins.Count == 0)
+              r = new RootInfo { Kind = "untraced-constructor", TraceFunction = init.FullName, TraceBinding = "convention" };
           } else if (traceOut.Count == 1) {
             string tf = null; bool anyInline = false;
             foreach (var en in m.Ens) {
@@ -351,7 +361,7 @@ public sealed class CalleeMapExtractRewriter : Rewriter {
             var s = Sibling(m.Name);
             if (s != null) r = new RootInfo { Kind = "untraced-method", TraceFunction = s.FullName, TraceBinding = "convention" };
           }
-          if (r != null) r.Arity = m.Ins.Count;
+          if (r != null) r.Arity = m.Ins.Count(i => !i.IsGhost);
         } else if (member is Function f && !f.IsGhost) {
           if (IsGhostTraceTuple(f)) {
             string tf = null; bool anyInline = false;
@@ -365,7 +375,7 @@ public sealed class CalleeMapExtractRewriter : Rewriter {
             var s = Sibling(f.Name);
             if (s != null) r = new RootInfo { Kind = "untraced-function", TraceFunction = s.FullName, TraceBinding = "convention" };
           }
-          if (r != null) r.Arity = f.Ins.Count;
+          if (r != null) r.Arity = f.Ins.Count(i => !i.IsGhost);
         }
         bool executable = (member is Method em && !em.IsGhost && !em.IsLemmaLike) || (member is Function ef && !ef.IsGhost);
         if (r != null && filter != null && !filter.Contains(member.Name)) r = null;

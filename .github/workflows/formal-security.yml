@@ -486,7 +486,7 @@ jobs:
       - name: Check the residual inventory cross-reference
         run: python -I -B formal/source/callee-map/residual_inventory.py --check
       - name: Extract, check and compare the joint callee map; run its controls
-        run: python -I -B formal/source/callee-map/replay.py --dafny "$CALLEE_MAP_DAFNY" --output "$RUNNER_TEMP/callee-map" --expected-map-sha256 a34612eb9fd2ec2145acb213c7165558019bd898077ae525b8ad0ff1284242b2
+        run: python -I -B formal/source/callee-map/replay.py --dafny "$CALLEE_MAP_DAFNY" --output "$RUNNER_TEMP/callee-map" --expected-map-sha256 0b79c36b842c595b5d1dd279113e4b8bb44ebad432dcc28a09693242da977e8d
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
