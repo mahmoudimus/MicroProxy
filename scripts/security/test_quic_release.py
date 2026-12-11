@@ -541,6 +541,16 @@ class ManifestRuleTest(RepoTestCase):
                           ' against quic-go was unsupported (exit 127), but the matrix requires it to succeed'],
                          self.changed(require_v2))
 
+    def test_declared_unsupported_case_recorded_as_failed_never_satisfies_expected_unsupported(self):
+        # 2026-12-11-baseline.json declares ecn unsupported, but its aioquic_server run recorded a failure.
+        def failed_but_declared(m):
+            document = declare_unsupported(fixture('results-valid.json'), 'v2', 'not exposed')
+            set_result(document, 'aioquic_server', 'v2', 'failed')
+            self.bind(m, 'declared', document)
+        self.assertEqual(["quic-interop/results/scratch-declared.json run 'aioquic_server': v2 as server against"
+                          ' aioquic failed, but the matrix expects unsupported (exit 127); a failure is not'
+                          ' unsupported'], self.changed(failed_but_declared))
+
     def test_result_file_listed_twice(self):
         self.assertEqual(['results[1]: quic-interop/results/valid.json is listed twice'],
                          self.changed(lambda m: m['results'].append(dict(m['results'][0]))))
@@ -599,6 +609,41 @@ class ResultFileTest(unittest.TestCase):
         self.assertIn(release.Outcome('zerortt', 'server', 'aioquic', 'succeeded', "committed run 'aioquic_server'"),
                       parsed.outcomes)
 
+    def test_every_committed_result_file_parses(self):
+        # A release manifest binds result files "in the format of results/" (quic-interop/README.md), so every
+        # file committed there must be one the gate can read.
+        files = sorted(COMMITTED_RESULTS.parent.glob('*.json'))
+        self.assertIn(COMMITTED_RESULTS, files)
+        self.assertGreaterEqual(len(files), 3)
+        for path in files:
+            with self.subTest(file=path.name):
+                self.assertEqual([], release.parse_results(release.loads(path.read_bytes()), path.name)[1])
+
+    def test_committed_baseline_outcomes(self):
+        path = COMMITTED_RESULTS.parent / '2026-12-11-baseline.json'
+        parsed, problems = release.parse_results(release.loads(path.read_bytes()), 'baseline')
+        self.assertEqual([], problems)
+        by_pair = {(o.case, o.role, o.peer): o for o in parsed.outcomes}
+        # The two invalid attempts (another runner on the host) are neither passes, failures nor unsupported.
+        self.assertNotIn(('blackhole', 'server', 'aioquic'), by_pair)
+        self.assertNotIn(('keyupdate', 'server', 'aioquic'), by_pair)
+        self.assertEqual(86, len(parsed.outcomes))
+        # ecn is declared unsupported, but the runner recorded a failure against the aioquic client; it stays failed.
+        self.assertEqual('failed', by_pair[('ecn', 'server', 'aioquic')].result)
+        self.assertEqual('unsupported', by_pair[('ecn', 'server', 'quic-go')].result)
+        # connectionmigration is declared for the server role only; the client runs keep the runner's own label.
+        self.assertEqual("baseline run 'aioquic_client'", by_pair[('connectionmigration', 'client', 'aioquic')].where)
+        self.assertEqual("baseline run 'aioquic_server'", by_pair[('connectionmigration', 'server', 'aioquic')].where)
+
+    def test_committed_connectionmigration_outcomes(self):
+        path = COMMITTED_RESULTS.parent / '2026-12-11-connectionmigration.json'
+        parsed, problems = release.parse_results(release.loads(path.read_bytes()), 'cm')
+        self.assertEqual([], problems)
+        self.assertEqual({('connectionmigration', 'client', 'picoquic', 'succeeded'),
+                          ('connectionmigration', 'server', 'ngtcp2', 'unsupported')},
+                         {(o.case, o.role, o.peer, o.result) for o in parsed.outcomes})
+        self.assertRegex(parsed.image_digest, release.DIGEST)
+
     def test_valid_fixture_parses(self):
         parsed, problems = release.parse_results(self.document, 'r.json')
         self.assertEqual([], problems)
@@ -633,7 +678,7 @@ class ResultFileTest(unittest.TestCase):
 
     def test_result_values(self):
         self.assertEqual(["r.json run 'aioquic_client': handshake result 'passed' is not one of succeeded, failed,"
-                          ' unsupported'],
+                          ' unsupported, invalid'],
                          self.problems(lambda d: d['runs'][0]['results'][0].update(result='passed')))
         self.assertEqual(["r.json run 'aioquic_client': handshake is recorded twice"],
                          self.problems(lambda d: d['runs'][0]['results'].append(dict(d['runs'][0]['results'][0]))))
@@ -656,14 +701,79 @@ class ResultFileTest(unittest.TestCase):
                           if o.case in ('v2', 'connectionmigration')})
 
     def test_declared_unsupported_cases_are_checked(self):
-        self.assertEqual(['r.json unsupported_endpoint_cases must be a list of "<case> (<reason>)" strings'],
-                         self.problems(lambda d: d.update(unsupported_endpoint_cases='v2')))
-        for bad in ('V2', 'v2 ()', 'v2(reason)', 'v2 (reason', 7, ''):
+        self.assertEqual(['r.json unsupported_endpoint_cases must be a list of "<case>[ as <role>][ (<reason>)]"'
+                          ' strings'], self.problems(lambda d: d.update(unsupported_endpoint_cases='v2')))
+        for bad in ('V2', 'v2 ()', 'v2(reason)', 'v2 (reason', 7, '', 'v2 as both', 'v2 as', 'v2 as server()'):
             with self.subTest(entry=bad):
-                self.assertEqual(['r.json unsupported_endpoint_cases[0]: %r is not "<case>" or "<case> (<reason>)"'
+                self.assertEqual(['r.json unsupported_endpoint_cases[0]: %r is not "<case>[ as <role>][ (<reason>)]"'
                                   % (bad,)], self.problems(lambda d: d.update(unsupported_endpoint_cases=[bad])))
         self.assertEqual(['r.json unsupported_endpoint_cases: v2 is listed twice'],
                          self.problems(lambda d: d.update(unsupported_endpoint_cases=['v2 (a)', 'v2'])))
+        self.assertEqual(['r.json unsupported_endpoint_cases: v2 is listed twice'],
+                         self.problems(lambda d: d.update(unsupported_endpoint_cases=['v2 as client', 'v2'])))
+        self.assertEqual(['r.json unsupported_endpoint_cases: v2 as server is listed twice'],
+                         self.problems(lambda d: d.update(unsupported_endpoint_cases=['v2 (a)', 'v2 as server'])))
+        self.assertEqual([], self.problems(lambda d: d.update(unsupported_endpoint_cases=['v2 as client (a)',
+                                                                                          'v2 as server (b)'])))
+
+    def test_declared_unsupported_case_for_one_role(self):
+        # The server exits 127 for connectionmigration, while the client receives transfer and runs.
+        document = declare_unsupported(self.document, 'connectionmigration', 'x')
+        document['unsupported_endpoint_cases'] = ['connectionmigration as server (exits 127)']
+        document['passed_test_role_pairs'] -= 4
+        parsed, problems = release.parse_results(document, 'r.json')
+        self.assertEqual([], problems)
+        self.assertEqual({('connectionmigration', 'server', peer, 'unsupported') for peer in ('aioquic', 'quic-go')},
+                         {(o.case, o.role, o.peer, o.result) for o in parsed.outcomes
+                          if o.case == 'connectionmigration'})
+        # Declared for the server only, a client success is no contradiction.
+        set_result(document, 'aioquic_client', 'connectionmigration', 'succeeded')
+        parsed, problems = release.parse_results(document, 'r.json')
+        self.assertEqual([], problems)
+        self.assertIn(release.Outcome('connectionmigration', 'client', 'aioquic', 'succeeded',
+                                      "r.json run 'aioquic_client'"), parsed.outcomes)
+        # Declared for every role, it is one.
+        document['unsupported_endpoint_cases'] = ['connectionmigration (exits 127)']
+        self.assertEqual(["r.json unsupported_endpoint_cases: connectionmigration as client against aioquic is"
+                          " declared unsupported, but r.json run 'aioquic_client' records it as succeeded"],
+                         release.parse_results(document, 'r.json')[1])
+
+    def test_declared_unsupported_case_recorded_as_failed_stays_failed(self):
+        # The endpoint exits 127, but the runner recorded a failure (a timeout, say): the failure is the result.
+        document = declare_unsupported(self.document, 'ecn', 'exits 127')
+        set_result(document, 'aioquic_server', 'ecn', 'failed')
+        parsed, problems = release.parse_results(document, 'r.json')
+        self.assertEqual([], problems)
+        ecn = {(o.role, o.peer): o.result for o in parsed.outcomes if o.case == 'ecn'}
+        self.assertEqual({('server', 'aioquic'): 'failed', ('server', 'quic-go'): 'unsupported',
+                          ('client', 'aioquic'): 'unsupported', ('client', 'quic-go'): 'unsupported'}, ecn)
+        self.assertEqual(1, sum(1 for o in parsed.outcomes if o.case == 'ecn' and o.role == 'server'
+                                and o.peer == 'aioquic'))
+
+    def test_invalid_attempts_are_no_result(self):
+        def invalid(entry):
+            entry.update(result='invalid', cause='harness_interference_concurrent_runner', runner_result='failed')
+        document = copy.deepcopy(self.document)
+        invalid(document['runs'][0]['results'][0])
+        parsed, problems = release.parse_results(document, 'r.json')
+        self.assertEqual(["r.json: passed_test_role_pairs 84 is not the 83 succeeded result(s) in runs"], problems)
+        document['passed_test_role_pairs'] = 83
+        parsed, problems = release.parse_results(document, 'r.json')
+        self.assertEqual([], problems)
+        self.assertEqual(87, len(parsed.outcomes))
+        self.assertNotIn(('handshake', 'client', 'aioquic'), {(o.case, o.role, o.peer) for o in parsed.outcomes})
+        self.assertEqual(["r.json run 'aioquic_client': invalid handshake attempt has no cause"],
+                         self.problems(lambda d: (invalid(d['runs'][0]['results'][0]),
+                                                  d['runs'][0]['results'][0].pop('cause'),
+                                                  d.update(passed_test_role_pairs=83))))
+        self.assertEqual(["r.json run 'aioquic_client': invalid handshake attempt has runner_result 'invalid', not"
+                          ' one of succeeded, failed, unsupported'],
+                         self.problems(lambda d: (invalid(d['runs'][0]['results'][0]),
+                                                  d['runs'][0]['results'][0].update(runner_result='invalid'),
+                                                  d.update(passed_test_role_pairs=83))))
+        self.assertEqual(["r.json run 'aioquic_client': handshake is recorded twice"],
+                         self.problems(lambda d: (d['runs'][0]['results'].append(dict(d['runs'][0]['results'][0])),
+                                                  invalid(d['runs'][0]['results'][-1]))))
 
     def test_declared_unsupported_case_recorded_otherwise_in_a_run(self):
         # The fixture runs record handshake as succeeded everywhere; declaring it unsupported contradicts them.
@@ -676,6 +786,10 @@ class ResultFileTest(unittest.TestCase):
                                                   ('server', 'quic-go', 'quic_go_server'))], problems)
         # A run that records the declared case as unsupported agrees with it.
         self.assertEqual([], self.problems(lambda d: d.update(unsupported_endpoint_cases=['v2'])))
+        # A run that records it as failed is no contradiction, but its failure is kept (see the matrix tests).
+        problems = self.problems(lambda d: (set_result(d, 'aioquic_client', 'v2', 'failed'),
+                                            d.update(unsupported_endpoint_cases=['v2'])))
+        self.assertEqual([], problems)
 
     def test_not_an_object(self):
         self.assertEqual(['r.json: a result file must be a JSON object'], release.parse_results([], 'r.json')[1])

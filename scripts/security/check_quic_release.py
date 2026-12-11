@@ -73,6 +73,10 @@ SIMULATOR = 'simulator'
 BASELINE = tuple(standard for standard in coverage.STANDARDS if standard != 'out-of-baseline')
 ROLES = ('client', 'server')
 OUTCOMES = ('succeeded', 'failed', 'unsupported')
+# A result file's label for an attempt that did not measure the endpoint pair (another runner on the
+# host interfered, say). It carries the runner's own label in ``runner_result`` and its ``cause``, and
+# counts as no result at all.
+INVALID = 'invalid'
 EXPECTATIONS = ('succeeded', 'unsupported')
 UNSUPPORTED_EXIT = 127
 # What the interop image is built from: quic-interop/Dockerfile, its build-context allowlist
@@ -107,8 +111,10 @@ DIGEST = re.compile(r'sha256:[0-9a-f]{64}')
 PINNED = re.compile(r'[^\s@]+@sha256:[0-9a-f]{64}')
 CASE = re.compile(r'[a-z0-9][a-z0-9-]*')
 PEER = re.compile(r'[a-z0-9][a-z0-9._-]*')
-# An unsupported_endpoint_cases entry: a case name, optionally followed by its reason in parentheses.
-DECLARED = re.compile(r'(?P<case>[a-z0-9][a-z0-9-]*)(?: \(.*\S.*\))?')
+# An unsupported_endpoint_cases entry: a case name, optionally limited to one endpoint role with
+# " as client" or " as server", optionally followed by its reason in parentheses.
+DECLARED = re.compile(r'(?P<case>[a-z0-9][a-z0-9-]*)(?: as (?P<role>client|server))?(?: \(.*\S.*\))?')
+DECLARED_FORM = '"<case>[ as <role>][ (<reason>)]"'
 MAX_LISTED = 10
 
 
@@ -242,11 +248,16 @@ def parse_results(document: Any, name: str) -> tuple[Results, list[str]]:
     """Read a runner result file in the schema-1 format of quic-interop/results/: ``schema`` 1,
     ``source_commit``, ``image_digest``, ``runner_commit``, ``peer_images`` (peer and
     ``simulator`` images pinned by digest) and ``runs``, each with one server, one client (one of
-    them ``microproxy``) and ``results`` of ``{"name", "result"}``. An optional
-    ``unsupported_endpoint_cases`` lists the cases the endpoint does not expose at all (it exits 127
-    for them before any peer is involved), each ``"<case>"`` or ``"<case> (<reason>)"``; each counts
-    as an ``unsupported`` result in every role and against every peer of the file's runs. Other keys
-    are allowed. Returns the parsed file and its problems, each prefixed with ``name``."""
+    them ``microproxy``) and ``results`` of ``{"name", "result"}``. A result is ``succeeded``,
+    ``failed``, ``unsupported`` or ``invalid``: an attempt that did not measure the pair, with its
+    ``cause`` and the runner's own label in ``runner_result``; an invalid attempt is no result. An
+    optional ``unsupported_endpoint_cases`` lists the cases the endpoint does not expose (it exits 127
+    for them before any peer is involved), each ``"<case>"``, ``"<case> as <role>"`` for one role
+    only, either followed by `` (<reason>)``. Each counts as an ``unsupported`` result in its roles
+    (every role unless one is named) against every peer of the file's runs, except where a run
+    records the case: ``unsupported`` agrees, a recorded ``failed`` stands (the runner did not report
+    it unsupported, so it is never taken as such), and ``succeeded`` contradicts the declaration.
+    Other keys are allowed. Returns the parsed file and its problems, each prefixed with ``name``."""
     problems: list[str] = []
     parsed = Results(None, None, None, {}, [])
     if not isinstance(document, dict):
@@ -315,42 +326,56 @@ def _parse_run(name: str, index: int, run: Any, images: dict[str, Any], outcomes
         if not isinstance(case, str) or not CASE.fullmatch(case):
             problems.append('%s: results[%d] has no test case name' % (where, position))
             continue
-        if value not in OUTCOMES:
-            problems.append('%s: %s result %r is not one of %s' % (where, case, value, ', '.join(OUTCOMES)))
+        if value not in OUTCOMES and value != INVALID:
+            problems.append('%s: %s result %r is not one of %s' % (where, case, value,
+                                                                   ', '.join(OUTCOMES + (INVALID,))))
             continue
         if case in seen:
             problems.append('%s: %s is recorded twice' % (where, case))
             continue
         seen.add(case)
+        if value == INVALID:
+            cause = result.get('cause')
+            if not isinstance(cause, str) or not cause.strip():
+                problems.append('%s: invalid %s attempt has no cause' % (where, case))
+            if result.get('runner_result') not in OUTCOMES:
+                problems.append('%s: invalid %s attempt has runner_result %r, not one of %s'
+                                % (where, case, result.get('runner_result'), ', '.join(OUTCOMES)))
+            continue
         outcomes.append(Outcome(case, role, peer, value, where))
     return problems
 
 
 def _declared_unsupported(name: str, declared: Any, outcomes: list[Outcome]) -> list[str]:
-    """Add an ``unsupported`` outcome for every ``unsupported_endpoint_cases`` entry in each role and
-    against each peer the runs recorded; a run that records the same case otherwise is a problem."""
+    """Add an ``unsupported`` outcome for every ``unsupported_endpoint_cases`` entry in its roles and
+    against each peer the runs recorded, where no run recorded that case. A recorded ``failed`` stays
+    the only result for its pair; a recorded ``succeeded`` contradicts the declaration (a problem)."""
     where = '%s unsupported_endpoint_cases' % name
     if not isinstance(declared, list):
-        return ['%s must be a list of "<case> (<reason>)" strings' % where]
+        return ['%s must be a list of %s strings' % (where, DECLARED_FORM)]
     pairs = sorted({(outcome.role, outcome.peer) for outcome in outcomes})
     recorded = {(outcome.case, outcome.role, outcome.peer): outcome for outcome in outcomes}
     problems: list[str] = []
-    seen = set()
+    seen: set[tuple[str, str]] = set()
     for index, text in enumerate(declared):
         match = DECLARED.fullmatch(text) if isinstance(text, str) else None
         if match is None:
-            problems.append('%s[%d]: %r is not "<case>" or "<case> (<reason>)"' % (where, index, text))
+            problems.append('%s[%d]: %r is not %s' % (where, index, text, DECLARED_FORM))
             continue
         case = match.group('case')
-        if case in seen:
-            problems.append('%s: %s is listed twice' % (where, case))
+        roles = (match.group('role'),) if match.group('role') else ROLES
+        if any((case, role) in seen for role in roles):
+            problems.append('%s: %s is listed twice' % (where, case if len(roles) > 1 else
+                                                        '%s as %s' % (case, roles[0])))
             continue
-        seen.add(case)
+        seen.update((case, role) for role in roles)
         for role, peer in pairs:
+            if role not in roles:
+                continue
             run = recorded.get((case, role, peer))
             if run is None:
                 outcomes.append(Outcome(case, role, peer, 'unsupported', where))
-            elif run.result != 'unsupported':
+            elif run.result == 'succeeded':
                 problems.append('%s: %s is declared unsupported, but %s records it as %s'
                                 % (where, label(case, role, peer), run.where, run.result))
     return problems

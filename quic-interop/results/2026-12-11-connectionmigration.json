@@ -6,6 +6,8 @@
   "source_commit": "6fe56b67e6016c069ab964822c8cd1756f755f62",
   "image": "mahmoudimus/microproxy-quic-interop:6fe56b67e601",
   "image_id": "sha256:471e0a8a6cbff4d50dc985b7f96d3a20862f035f9f4063bb3a75495da6d7b9ba",
+  "image_digest": "sha256:471e0a8a6cbff4d50dc985b7f96d3a20862f035f9f4063bb3a75495da6d7b9ba",
+  "image_digest_kind": "Local containerd OCI image index digest of an unpublished build, the same value as image_id: the run host uses the containerd snapshotter, where an image's ID is its index digest (as for the baseline image_id below, which equals the image_digest of 2026-12-11-baseline.json). Not pushed; a registry push may produce a different index digest.",
   "jar_sha256": "2489dcb7a4db00f43bde53cdf83ef6839cebabe46af2fba666b4d98fbdb2a637",
   "runner_commit": "a1004d4b60a6894ea33736a555f294c663e54b22",
   "peer_images": {
