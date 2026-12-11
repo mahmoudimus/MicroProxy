@@ -4,9 +4,12 @@ import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -65,7 +68,13 @@ import java.util.regex.Pattern;
  *
  * <p>Agents authenticate with a bearer token ({@link TunnelTokens}), a TLS client certificate on
  * the tunnel port ({@link Builder#agentTrust}, {@link CertificateTunnelAuthenticator}), either
- * ({@link TunnelAuthenticator#anyOf}), or whatever an embedder's authenticator checks.
+ * ({@link TunnelAuthenticator#anyOf}), or whatever an embedder's authenticator checks. Users can be
+ * authenticated per backend after routing with {@link Builder#userAuthenticator} and {@link
+ * Builder#backend} ({@link Access#PUBLIC}, {@link Access#AUTHENTICATED}, {@link
+ * Access#users(Collection)}), answering {@code 401} with {@code WWW-Authenticate} when
+ * unauthenticated and {@code 403} when the user is not allowed for that backend; {@link
+ * HttpProxyServerBootstrap#withProxyAuthenticator} instead applies globally to every backend before
+ * routing and cannot be combined with per-backend access rules.
  *
  * <p>Starting fails when the relay has no TLS for its agents (neither {@link Builder#tls} nor the
  * listener's {@link HttpProxyServerBootstrap#withSslContextSource}) unless {@link
@@ -100,6 +109,8 @@ public final class RelayOptions {
     private final List<X509Certificate> agentTrust;
     private final List<Route> routes;
     private final Set<String> backends;
+    private final ProxyAuthenticator userAuthenticator;
+    private final Map<String, Access> backendAccess;
     private final Set<String> knownBackends;
 
     private RelayOptions(Builder b) {
@@ -116,7 +127,10 @@ public final class RelayOptions {
         agentTrust = b.agentTrust;
         routes = List.copyOf(b.routes);
         backends = b.backends;
+        userAuthenticator = b.userAuthenticator;
+        backendAccess = Collections.unmodifiableMap(new LinkedHashMap<>(b.backendAccess));
         Set<String> known = new LinkedHashSet<>(backends);
+        known.addAll(backendAccess.keySet());
         for (Route route : routes) {
             switch (route) {
                 case Route.Host r -> known.add(r.backend());
@@ -127,7 +141,7 @@ public final class RelayOptions {
         }
         if (defaultBackend != null) known.add(defaultBackend);
         known.addAll(AnyTunnelAuthenticator.tokenBackends(authenticator));
-        knownBackends = java.util.Collections.unmodifiableSet(known);
+        knownBackends = Collections.unmodifiableSet(known);
     }
 
     /**
@@ -159,6 +173,8 @@ public final class RelayOptions {
         b.agentTrust = agentTrust;
         b.routes = new ArrayList<>(routes);
         b.backends = backends;
+        b.userAuthenticator = userAuthenticator;
+        b.backendAccess = new LinkedHashMap<>(backendAccess);
         return b;
     }
 
@@ -265,10 +281,10 @@ public final class RelayOptions {
 
     /**
      * The backends this relay knows whether or not an agent of theirs is connected: those {@link
-     * Builder#backends} declares, those a {@link Route.Host} or {@link Route.PathPrefix} names, the
-     * {@linkplain #defaultBackend() default backend}, and those the {@linkplain #authenticator()
-     * authenticator} has tokens for ({@link TunnelTokens#backends()}, also inside {@link
-     * TunnelAuthenticator#anyOf}). A {@link Route.HostSuffix} or {@link Route.Header} that names a
+     * Builder#backends} or {@link Builder#backend} declares, those a {@link Route.Host} or {@link
+     * Route.PathPrefix} names, the {@linkplain #defaultBackend() default backend}, and those the
+     * {@linkplain #authenticator() authenticator} has tokens for ({@link TunnelTokens#backends()},
+     * also inside {@link TunnelAuthenticator#anyOf}). A {@link Route.HostSuffix} or {@link Route.Header} that names a
      * backend outside this set, which has no agent connected either, is answered {@code 404}
      * ({@link ProxyFailure.UnknownBackend}); one in it without an agent, {@code 503} ({@link
      * ProxyFailure.NoTunnelAgent}).
@@ -277,6 +293,44 @@ public final class RelayOptions {
      */
     public Set<String> knownBackends() {
         return knownBackends;
+    }
+
+    /**
+     * What authenticates users after routing, for non-public backends ({@link
+     * Builder#userAuthenticator}); null (the default) when no per-backend user authenticator is
+     * set.
+     *
+     * @return the user authenticator, or null
+     */
+    public ProxyAuthenticator userAuthenticator() {
+        return userAuthenticator;
+    }
+
+    /**
+     * The per-backend access rules explicitly configured with {@link Builder#backend} or {@link
+     * Builder#backendAccess}, in insertion order; empty by default. See {@link #access(String)} for
+     * the effective rule of a backend that has no entry here.
+     *
+     * @return backend names to their access rules, unmodifiable
+     */
+    public Map<String, Access> backendAccess() {
+        return backendAccess;
+    }
+
+    /**
+     * The access rule in effect for {@code backend}: its configured rule if present in {@link
+     * #backendAccess()}, else {@link Access#AUTHENTICATED} when {@link #userAuthenticator()} is set
+     * and {@link Access#PUBLIC} otherwise.
+     *
+     * @param backend the backend's name
+     * @return the effective access rule
+     * @throws NullPointerException if {@code backend} is null
+     */
+    public Access access(String backend) {
+        Objects.requireNonNull(backend, "backend");
+        Access rule = backendAccess.get(backend);
+        if (rule != null) return rule;
+        return userAuthenticator != null ? Access.AUTHENTICATED : Access.PUBLIC;
     }
 
     /**
@@ -349,8 +403,135 @@ public final class RelayOptions {
                 + ", defaultBackend=" + defaultBackend
                 + (routes.isEmpty() ? "" : ", routes=" + routes)
                 + (backends.isEmpty() ? "" : ", backends=" + backends)
+                + (userAuthenticator == null ? "" : ", userAuthenticator=" + userAuthenticator.getClass().getName())
+                + (backendAccess.isEmpty() ? "" : ", backendAccess=" + backendAccess)
                 + (agentTrust.isEmpty() ? "" : ", agentTrust=" + agentTrust.stream()
                         .map(c -> c.getSubjectX500Principal().getName()).toList()) + "]";
+    }
+
+    /**
+     * Who may reach a relay's backend ({@link BackendBuilder#access}): {@link #PUBLIC} (open
+     * without credentials), {@link #AUTHENTICATED} (any user accepted by {@link
+     * Builder#userAuthenticator}, or set by a {@code clientToProxyRequest} filter), or {@link
+     * #users(Collection)} (only the named users; any other authenticated user receives {@code
+     * 403}).
+     */
+    public sealed interface Access {
+
+        /** Open without credentials: the relay's user authenticator is not called. */
+        Access PUBLIC = new Public();
+
+        /** Any authenticated user: accepted by the user authenticator, or named by a {@code clientToProxyRequest} filter. */
+        Access AUTHENTICATED = new Authenticated();
+
+        /**
+         * Only the named users may reach the backend; any other authenticated user is answered
+         * {@code 403 Forbidden}. User names are compared exactly (case-sensitive).
+         *
+         * @param users the allowed user names; must be non-empty with no null or blank names
+         * @return the access rule
+         * @throws IllegalArgumentException if {@code users} is empty or a name is blank
+         * @throws NullPointerException if {@code users} or a name is null
+         */
+        static Access users(Collection<String> users) {
+            return new Users(checkUsers(users));
+        }
+
+        /**
+         * Only the named users may reach the backend; see {@link #users(Collection)}.
+         *
+         * @param users the allowed user names; must be non-empty with no null or blank names
+         * @return the access rule
+         * @throws IllegalArgumentException if {@code users} is empty or a name is blank
+         * @throws NullPointerException if {@code users} or a name is null
+         */
+        static Access users(String... users) {
+            Objects.requireNonNull(users, "users");
+            Set<String> set = new LinkedHashSet<>();
+            for (String u : users) {
+                Objects.requireNonNull(u, "a user name");
+                if (u.isBlank()) throw new IllegalArgumentException("an allowed user name must not be blank");
+                set.add(u);
+            }
+            return new Users(set);
+        }
+
+        /** {@link Access#PUBLIC}: open without credentials. */
+        record Public() implements Access {
+            @Override
+            public String toString() {
+                return "public";
+            }
+        }
+
+        /** {@link Access#AUTHENTICATED}: any authenticated user. */
+        record Authenticated() implements Access {
+            @Override
+            public String toString() {
+                return "authenticated";
+            }
+        }
+
+        /**
+         * {@link Access#users(Collection)}: only users in {@code users}.
+         *
+         * @param users the allowed user names, unmodifiable and non-empty
+         */
+        record Users(Set<String> users) implements Access {
+            /**
+             * Checks that {@code users} is non-empty and contains no null or blank names.
+             *
+             * @param users the allowed user names
+             */
+            public Users {
+                users = checkUsers(users);
+            }
+
+            @Override
+            public String toString() {
+                return "users:" + String.join(",", users);
+            }
+        }
+
+        private static Set<String> checkUsers(Collection<String> users) {
+            Objects.requireNonNull(users, "users");
+            Set<String> checked = new LinkedHashSet<>();
+            for (String u : users) {
+                Objects.requireNonNull(u, "a user name");
+                if (u.isBlank()) {
+                    throw new IllegalArgumentException("an allowed user name must not be blank");
+                }
+                checked.add(u);
+            }
+            if (checked.isEmpty()) {
+                throw new IllegalArgumentException("Access.users needs at least one user name");
+            }
+            return Collections.unmodifiableSet(checked);
+        }
+    }
+
+    /** Configures per-backend settings on a {@link Builder} ({@link Builder#backend}). */
+    public static final class BackendBuilder {
+        private final Builder parent;
+        private final String backend;
+
+        private BackendBuilder(Builder parent, String backend) {
+            this.parent = parent;
+            this.backend = backend;
+        }
+
+        /**
+         * Sets who may reach this backend ({@link Access#PUBLIC}, {@link Access#AUTHENTICATED}, or
+         * {@link Access#users(Collection)}), replacing any earlier rule for it.
+         *
+         * @param access the access rule
+         * @return the relay options builder
+         * @throws NullPointerException if {@code access} is null
+         */
+        public Builder access(Access access) {
+            parent.backendAccess.put(backend, Objects.requireNonNull(access, "access"));
+            return parent;
+        }
     }
 
     /**
@@ -667,6 +848,8 @@ public final class RelayOptions {
         private List<X509Certificate> agentTrust = List.of();
         private List<Route> routes = new ArrayList<>();
         private Set<String> backends = Set.of();
+        private ProxyAuthenticator userAuthenticator;
+        private Map<String, Access> backendAccess = new LinkedHashMap<>();
 
         private Builder() {}
 
@@ -889,7 +1072,76 @@ public final class RelayOptions {
         public Builder backends(Collection<String> backends) {
             Set<String> checked = new LinkedHashSet<>();
             for (String b : backends) checked.add(TunnelPrincipal.checkBackend(b, "a backend"));
-            this.backends = java.util.Collections.unmodifiableSet(checked);
+            this.backends = Collections.unmodifiableSet(checked);
+            return this;
+        }
+
+        /**
+         * Configures settings for one backend, such as its {@linkplain BackendBuilder#access access
+         * rule}. A backend named here is also a {@linkplain RelayOptions#knownBackends() known
+         * backend}.
+         *
+         * @param name the backend's name (see {@link TunnelPrincipal})
+         * @return a builder for that backend's settings
+         * @throws IllegalArgumentException if {@code name} is not a valid backend name
+         * @throws NullPointerException if {@code name} is null
+         */
+        public BackendBuilder backend(String name) {
+            return new BackendBuilder(this, TunnelPrincipal.checkBackend(name, "a backend"));
+        }
+
+        /**
+         * Replaces all per-backend access rules with {@code access} (see {@link
+         * BackendBuilder#access}).
+         *
+         * @param access backend names to their access rules; empty for none
+         * @return this builder
+         * @throws IllegalArgumentException if a backend name is invalid
+         * @throws NullPointerException if the map, a key, or a value is null
+         */
+        public Builder backendAccess(Map<String, Access> access) {
+            Objects.requireNonNull(access, "access");
+            Map<String, Access> checked = new LinkedHashMap<>();
+            access.forEach((b, a) -> checked.put(TunnelPrincipal.checkBackend(b, "a backend"),
+                    Objects.requireNonNull(a, "access")));
+            this.backendAccess = checked;
+            return this;
+        }
+
+        /**
+         * Authenticates users after routing, for every backend whose {@linkplain
+         * RelayOptions#access(String) access rule} is not {@link Access#PUBLIC}; null (the default)
+         * authenticates none unless a {@code clientToProxyRequest} filter sets {@link
+         * ClientDetails#setUserName(String)} on the exchange.
+         *
+         * <p>Unlike {@link HttpProxyServerBootstrap#withProxyAuthenticator}, which runs before
+         * routing and answers {@code 407} for every backend, this authenticator runs after routing
+         * (with {@link FlowContext#tunnelBackend()} already set), skips {@link Access#PUBLIC}
+         * backends, authenticates every non-public request independently (never caching
+         * authentication across keep-alive requests or HTTP/2 streams), and defaults to an
+         * origin-style {@code 401 Unauthorized} with {@code WWW-Authenticate} when {@link
+         * AuthResult#reject()} carries no response. A 2-arg {@link ProxyAuthenticator} that
+         * inherits the default {@link ProxyAuthenticator#authenticate(org.microproxy.http.HttpRequest, FlowContext)}
+         * (such as a lambda {@code (user, password) -> ...} or a Basic authenticator migrated from
+         * {@code withProxyAuthenticator}) automatically reads HTTP Basic credentials from {@code
+         * Authorization} (RFC 7617) rather than {@code Proxy-Authorization}. Use {@link
+         * org.microproxy.extras.OriginBasicAuthenticator} for constant-time SHA-256 static user
+         * tables, or override {@link ProxyAuthenticator#authenticate(org.microproxy.http.HttpRequest, FlowContext)}
+         * (for example returning {@link AuthResult#reject(org.microproxy.http.HttpResponse)} for
+         * Bearer tokens or passing a Starlark {@code ScriptedProxy} defining {@code
+         * authenticate(req, ctx)}) for custom schemes.
+         *
+         * <p>The accepted user name is recorded on the exchange's {@link ClientDetails} (so {@code
+         * MicroProxy-User} and {@code %MP_USER%} use it) and checked against the backend's {@link
+         * Access} rule: an authenticated user not listed in {@link Access#users(Collection)} is
+         * answered {@code 403 Forbidden}. Cannot be combined with {@link
+         * HttpProxyServerBootstrap#withProxyAuthenticator} or an HTTP cache.
+         *
+         * @param authenticator the user authenticator, or null for none
+         * @return this builder
+         */
+        public Builder userAuthenticator(ProxyAuthenticator authenticator) {
+            this.userAuthenticator = authenticator;
             return this;
         }
 

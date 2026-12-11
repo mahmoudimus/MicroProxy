@@ -214,6 +214,10 @@ final class Semconv {
         a.put("microproxy.connection_id", r.context().getConnectionId());
         if (r.context().getStreamId() != 0) a.put("microproxy.stream_id", (long) r.context().getStreamId());
         r.context().socksVersion().ifPresent(v -> a.put("microproxy.socks_version", (long) v));
+        r.context().tunnelBackend().ifPresent(backend -> {
+            a.put("microproxy.tunnel.backend", backend);
+            r.context().tunnelAgent().ifPresent(agent -> a.put("microproxy.tunnel.agent", agent));
+        });
     }
 
     static String address(InetSocketAddress address) {

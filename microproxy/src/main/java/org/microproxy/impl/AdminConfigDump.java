@@ -365,6 +365,12 @@ final class AdminConfigDump {
         m.put("default_backend", r.defaultBackend());
         m.put("routes", r.routes().stream().map(Object::toString).toList());
         m.put("backends", r.backends().stream().sorted().toList());
+        m.put("user_authenticator", className(r.userAuthenticator()));
+        Map<String, String> access = new LinkedHashMap<>();
+        r.backendAccess().entrySet().stream()
+                .sorted(Map.Entry.comparingByKey())
+                .forEach(e -> access.put(e.getKey(), e.getValue().toString()));
+        m.put("backend_access", access);
         m.put("keepalive_interval", duration(r.keepaliveInterval()));
         m.put("ping_ack_timeout", duration(r.pingAckTimeout()));
         m.put("max_upgrade_attempts_per_address", r.maxUpgradeAttemptsPerAddress());

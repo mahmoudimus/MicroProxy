@@ -114,12 +114,19 @@ configured propagators' headers) on each request it sends, after the filters, so
 client → proxy SERVER span → proxy CLIENT span → server. Requests inside an intercepted session
 are exchanges of their own, with the context they carry.
 
+Across a [reverse tunnel](../guides/reverse-tunnels.md), `traceparent` (and the other configured
+propagators' headers) crosses from the relay to the agent on each tunnel stream: an HTTP request
+traces client → relay SERVER span → relay CLIENT span → agent SERVER span → agent CLIENT span →
+backend, and a `CONNECT` TCP tunnel traces client → relay tunnel INTERNAL span → agent tunnel
+INTERNAL span → agent connection CLIENT span → backend. With `--strip-tracing-headers` and
+`--otel-when-stripped none` on the relay, the agent receives no context and starts a new trace.
+
 | attribute | on | value |
 |---|---|---|
 | `http.request.method` (`_OTHER` and `http.request.method_original` for others) | all | the method |
-| `url.full` | CLIENT; SERVER for absolute-form (proxy) requests | the URL; a CLIENT span's scheme is `https` when the proxy speaks TLS to the server itself (an `https://` URI a client asked for without `CONNECT`, an intercepted session's server, a reverse proxy's `https://` upstream, HTTP/2 except to a reverse proxy's `h2c://` upstream, and HTTP/3), on any port, and `http` otherwise |
+| `url.full` | CLIENT; SERVER for absolute-form (proxy) requests | the URL; a CLIENT span's scheme is `https` when the proxy speaks TLS to the server itself (an `https://` URI a client asked for without `CONNECT`, an intercepted session's server, a reverse proxy's `https://` upstream, HTTP/2 except to a reverse proxy's `h2c://` upstream, and HTTP/3), on any port, and `http` otherwise; omitted on a reverse-tunnel relay's CLIENT span (whose target is a tunnel backend rather than a `host:port`, while the agent's CLIENT span records the origin's URL) |
 | `url.scheme`, `url.path`, `url.query` | SERVER | the request target |
-| `server.address`, `server.port` | all | the target (CLIENT: the server the attempt was for) |
+| `server.address`, `server.port` | all | the target (CLIENT: the server the attempt was for; omitted on a reverse-tunnel relay's CLIENT span, which identifies the backend with `upstream_cluster` and `microproxy.tunnel.backend`) |
 | `client.address`, `client.port` | SERVER, INTERNAL | the client (the PROXY protocol's source, when there was one) |
 | `user_agent.original` | SERVER | `User-Agent` |
 | `network.protocol.name`, `network.protocol.version` | SERVER; CLIENT once its request went out | `http`, `1.1`, `2`, `3`: the client's; a CLIENT span's, the connection's to the server |
@@ -131,6 +138,7 @@ are exchanges of their own, with the context they carry.
 | `microproxy.connection_id`, `microproxy.stream_id`, `microproxy.socks_version`, `microproxy.chained_proxy` | | the client connection and stream; the SOCKS version; a CLIENT span's chained proxy |
 | `microproxy.mitm_server_handshake` | SERVER, INTERNAL | `DEFERRED` or `EAGER` for an intercepted `CONNECT` and the requests inside its session, as `%MP_SERVER_HANDSHAKE%`; absent otherwise |
 | `microproxy.upstream_protocol` | SERVER, INTERNAL | the protocol spoken to `upstream_cluster`, as `%MP_UPSTREAM_PROTOCOL%` (`HTTP/2` to a [chained HTTP/2 proxy](../guides/chained-proxies.md#http2-to-chained-proxies)) |
+| `microproxy.tunnel.backend`, `microproxy.tunnel.agent` | SERVER, INTERNAL; relay CLIENT | on a [reverse-tunnel](../guides/reverse-tunnels.md) relay and agent, the backend (`FlowContext.tunnelBackend()`, `%MP_TUNNEL_BACKEND%`) and the agent or tunnel that carried the exchange or attempt (`FlowContext.tunnelAgent()`, `%MP_TUNNEL_AGENT%`; absent when no agent took a relay request); absent outside reverse tunnels |
 | `network.transport`, `microproxy.bytes_received`, `microproxy.bytes_sent`, `microproxy.upstream_bytes_sent`, `microproxy.upstream_bytes_received` | INTERNAL | `tcp` or `udp`, and the payload each way |
 
 The SERVER (or INTERNAL) span's events come from the exchange's [timings](activity-tracking.md#observability):

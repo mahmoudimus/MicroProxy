@@ -13,7 +13,8 @@ import org.microproxy.http.HttpVersion;
  *
  * <p>The proxy calls the attempt methods on the exchange's thread, in this order for each attempt:
  * {@link #attemptStarted} when it begins to connect to the server or a chained proxy (or to send
- * the request on a connection at hand), {@link #upstreamRequest} once the exchange's request is
+ * the request on a connection at hand), or {@link #tunnelAttemptStarted} for a relay's request down
+ * a reverse tunnel, {@link #upstreamRequest} once the exchange's request is
  * about to go on the connection, {@link #injectUpstream} right before a request head (the
  * exchange's, or a {@code CONNECT} to a chained proxy) is written, and {@link #attemptEnded}. A
  * failed connection to one chained proxy, the next one tried, and a request sent again after a
@@ -24,6 +25,9 @@ public interface FlowTrace {
 
     /** No trace: ids are {@code null} and every call does nothing. */
     FlowTrace NONE = new FlowTrace() {
+        @Override
+        public void tunnelAttemptStarted(String backend, String agent, boolean tls) {}
+
         @Override
         public String toString() {
             return "FlowTrace.NONE";
@@ -129,6 +133,23 @@ public interface FlowTrace {
      *     the connection to a chained proxy is
      */
     default void attemptStarted(String hostAndPort, ChainedProxy chainedProxy, boolean tls) {}
+
+    /**
+     * An attempt to send a relay's request down a reverse tunnel of {@code backend} begins. Unlike
+     * {@link #attemptStarted}, a reverse-tunnel backend is a logical name rather than a {@code
+     * host:port} (its cluster name is {@code tunnel:<backend>}).
+     *
+     * <p>The default delegates to {@link #attemptStarted} with {@code "tunnel:" + backend} and no
+     * chained proxy, so tracers that do not distinguish tunnel attempts still see them.
+     *
+     * @param backend the backend's name ({@link TunnelPrincipal#backend()})
+     * @param agent the agent's identity ({@link FlowContext#tunnelAgent()}), or {@code null} when
+     *     not known
+     * @param tls whether the tunnel connection speaks TLS
+     */
+    default void tunnelAttemptStarted(String backend, String agent, boolean tls) {
+        if (backend != null) attemptStarted("tunnel:" + backend, null, tls);
+    }
 
     /**
      * The exchange's request is about to go to the server on the current attempt's connection, as

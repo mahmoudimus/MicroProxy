@@ -43,6 +43,8 @@ final class RecordingSpan extends PropagatedTrace {
         final long startNanoTime = System.nanoTime();
         final String hostAndPort;
         final String chainedProxy;
+        final String tunnelBackend;
+        final String tunnelAgent;
         final int index;
         /** Whether the proxy speaks TLS to the server, and the connection's protocol once known. */
         boolean tls;
@@ -52,9 +54,12 @@ final class RecordingSpan extends PropagatedTrace {
         String errorType;
         boolean ended;
 
-        Attempt(String hostAndPort, String chainedProxy, int index, boolean tls) {
+        Attempt(String hostAndPort, String chainedProxy, String tunnelBackend, String tunnelAgent,
+                int index, boolean tls) {
             this.hostAndPort = hostAndPort;
             this.chainedProxy = chainedProxy;
+            this.tunnelBackend = tunnelBackend;
+            this.tunnelAgent = tunnelAgent;
             this.index = index;
             this.tls = tls;
         }
@@ -108,6 +113,17 @@ final class RecordingSpan extends PropagatedTrace {
         String via = chainedProxy == null || chainedProxy == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION
                 || chainedProxy.getChainedProxyAddress() == null ? null
                 : Semconv.address(chainedProxy.getChainedProxyAddress());
+        startAttempt(hostAndPort, via, null, null, tls);
+    }
+
+    @Override
+    public void tunnelAttemptStarted(String backend, String agent, boolean tls) {
+        if (backend == null) return;
+        startAttempt("tunnel:" + backend, null, backend, agent, tls);
+    }
+
+    private void startAttempt(String hostAndPort, String chainedProxy, String tunnelBackend, String tunnelAgent,
+            boolean tls) {
         lock.lock();
         try {
             if (finished) return;
@@ -117,7 +133,8 @@ final class RecordingSpan extends PropagatedTrace {
                 current = null;
                 return;
             }
-            current = new Attempt(hostAndPort, via, attempts.size() + droppedAttempts, tls);
+            current = new Attempt(hostAndPort, chainedProxy, tunnelBackend, tunnelAgent,
+                    attempts.size() + droppedAttempts, tls);
             attempts.add(current);
         } finally {
             lock.unlock();
@@ -245,15 +262,22 @@ final class RecordingSpan extends PropagatedTrace {
         if (open && errorType == null && Semconv.isError(record)) errorType = Semconv.errorType(record);
         Attrs a = new Attrs(limits.maxAttributes(), limits.maxAttributeValueLength());
         a.put("http.request.method", Semconv.method(request.method()));
-        String url = Semconv.upstreamUrl(request, attempt.hostAndPort, attempt.tls);
-        if (url != null) a.put("url.full", url);
+        if (attempt.tunnelBackend == null) {
+            String url = Semconv.upstreamUrl(request, attempt.hostAndPort, attempt.tls);
+            if (url != null) a.put("url.full", url);
+        }
         if (attempt.version != null) {
             a.put("network.protocol.name", "http");
             a.put("network.protocol.version", attempt.version);
         }
-        a.put("server.address", Semconv.hostOf(attempt.hostAndPort));
-        long port = Semconv.portOf(attempt.hostAndPort, -1);
-        if (port > 0) a.put("server.port", port);
+        if (attempt.tunnelBackend != null) {
+            a.put("microproxy.tunnel.backend", attempt.tunnelBackend);
+            if (attempt.tunnelAgent != null) a.put("microproxy.tunnel.agent", attempt.tunnelAgent);
+        } else {
+            a.put("server.address", Semconv.hostOf(attempt.hostAndPort));
+            long port = Semconv.portOf(attempt.hostAndPort, -1);
+            if (port > 0) a.put("server.port", port);
+        }
         a.put("upstream_cluster", attempt.chainedProxy != null ? attempt.chainedProxy : attempt.hostAndPort);
         if (attempt.chainedProxy != null) a.put("microproxy.chained_proxy", attempt.chainedProxy);
         if (attempt.index > 0) a.put("http.request.resend_count", (long) attempt.index);

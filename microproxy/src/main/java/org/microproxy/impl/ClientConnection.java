@@ -2110,7 +2110,9 @@ final class ClientConnection implements Runnable {
         if (server.proxyAuthenticator != null) {
             // Requests in an intercepted session (HTTP/2 streams included) are covered by the
             // CONNECT that started it. Streams of an h2c connection, which run concurrently,
-            // each authenticate on their own.
+            // each authenticate on their own. On a relay, withProxyAuthenticator applies globally
+            // to every backend before routing; per-backend authentication (RelayOptions.userAuthenticator
+            // and RelayOptions.Access) cannot be combined with it and runs after routing instead.
             HttpResponse refusal = null;
             if (mitmHostAndPort == null && channel.multiplexed()) {
                 refusal = authenticateStream(ex);
@@ -3337,8 +3339,13 @@ final class ClientConnection implements Runnable {
         }
         ex.tunnelBackend = backend;
         ex.flow.tunnelBackend(backend);
+        HttpResponse refusal = authorizeTunnelBackend(ex, backend);
+        if (refusal != null) {
+            return respondDirect(ex, refusal, false, ResponseSource.PROXY);
+        }
         // Who the user is, for the agent to pass on (forwardUser): the exchange's own
-        // (tunnelRequestArrived), which proxyToServerRequest filters see; set again after them.
+        // (tunnelRequestArrived, updated by authorizeTunnelBackend), which proxyToServerRequest
+        // filters see; set again after them.
         TunnelIdentity.toTunnel(ex.request, ex.flow.getClientDetails().getUserName());
         String host = ex.request.headers().get(HttpHeaderNames.HOST);
         if (host == null || host.isBlank()) {
@@ -3430,6 +3437,10 @@ final class ClientConnection implements Runnable {
         }
         ex.tunnelBackend = backend;
         ex.flow.tunnelBackend(backend);
+        HttpResponse refusal = authorizeTunnelBackend(ex, backend);
+        if (refusal != null) {
+            return respondDirect(ex, refusal, false, ResponseSource.PROXY);
+        }
         // What the agent is asked for: its backend's port, which it maps to its own host.
         HostAndPort agentTarget = new HostAndPort(backend, target.port());
         String hostAndPort = agentTarget.toString();
@@ -3741,7 +3752,13 @@ final class ClientConnection implements Runnable {
     private boolean exchange(Exchange ex, ServerConnection conn, boolean retryAllowed) throws IOException {
         FlowTrace trace = ex.trace;
         if (trace == FlowTrace.NONE) return send(ex, conn, retryAllowed);
-        if (!ex.attemptTraced) trace.attemptStarted(conn.hostAndPort, conn.chainedProxy, upstreamTls(ex, conn));
+        if (!ex.attemptTraced) {
+            if (ex.tunnelBackend != null) {
+                trace.tunnelAttemptStarted(ex.tunnelBackend, ex.flow.tunnelAgent().orElse(null), upstreamTls(ex, conn));
+            } else {
+                trace.attemptStarted(conn.hostAndPort, conn.chainedProxy, upstreamTls(ex, conn));
+            }
+        }
         ex.attemptTraced = false;
         String error = null;
         try {
@@ -8579,6 +8596,91 @@ final class ClientConnection implements Runnable {
             HttpUtil.setContentLength(challenge, full.content().length);
         }
         return challenge;
+    }
+
+    /**
+     * Enforces the relay's per-backend access rule ({@link org.microproxy.RelayOptions#access}) for
+     * {@code backend}: {@link org.microproxy.RelayOptions.Access.Public} needs no credentials;
+     * anything else authenticates with {@link org.microproxy.RelayOptions#userAuthenticator()} when
+     * set (via {@link TunnelRouter#authenticateUser}, which adapts a 2-arg {@link
+     * org.microproxy.ProxyAuthenticator} to read HTTP Basic from {@code Authorization}, otherwise
+     * taking the user a {@code clientToProxyRequest} filter set on the exchange), answering {@code
+     * 401} with {@code WWW-Authenticate} (or the authenticator's challenge) when unauthenticated
+     * and {@code 403} when the authenticated user is not listed.
+     * The accepted user is recorded on the exchange's own {@link ClientDetails}, never on the
+     * connection's, so concurrent HTTP/2 or HTTP/3 streams and later keep-alive requests stay
+     * independent.
+     *
+     * @return the refusal response to send, or null when the request may proceed
+     */
+    private HttpResponse authorizeTunnelBackend(Exchange ex, String backend) {
+        org.microproxy.RelayOptions relay = server.relay;
+        org.microproxy.RelayOptions.Access access = server.tunnelRouter.access(backend);
+        if (access instanceof org.microproxy.RelayOptions.Access.Public) {
+            if (relay.userAuthenticator() != null) {
+                ex.request.headers().remove(HttpHeaderNames.PROXY_AUTHORIZATION);
+            }
+            return null;
+        }
+        org.microproxy.ProxyAuthenticator userAuth = relay.userAuthenticator();
+        String user;
+        if (userAuth != null) {
+            AuthResult result = server.tunnelRouter.authenticateUser(ex.request, ex.flow);
+            // Proxy-Authorization is never forwarded, whatever scheme the authenticator read.
+            ex.request.headers().remove(HttpHeaderNames.PROXY_AUTHORIZATION);
+            if (result instanceof AuthResult.Accepted ok) {
+                user = ok.userName();
+                ex.flow.getClientDetails().setUserName(user);
+            } else {
+                ex.flow.getClientDetails().setUserName(null);
+                ex.flow.addResponseFlag(ResponseFlag.UNAUTHORIZED_EXTERNAL_SERVICE);
+                ex.flow.setResponseCodeDetails("auth_rejected");
+                HttpResponse challenge = result instanceof AuthResult.Rejected rejected ? rejected.challenge() : null;
+                if (challenge == null) {
+                    return unauthorized(ex, userAuth.getRealm());
+                }
+                if (challenge instanceof FullHttpMessage full) {
+                    challenge.headers().remove(HttpHeaderNames.TRANSFER_ENCODING);
+                    HttpUtil.setContentLength(challenge, full.content().length);
+                }
+                return challenge;
+            }
+        } else {
+            user = ex.flow.getClientDetails().getUserName();
+            if (user == null || user.isBlank()) {
+                ex.flow.getClientDetails().setUserName(null);
+                ex.flow.addResponseFlag(ResponseFlag.UNAUTHORIZED_EXTERNAL_SERVICE);
+                ex.flow.setResponseCodeDetails("auth_rejected");
+                return unauthorized(ex, null);
+            }
+        }
+        if (access instanceof org.microproxy.RelayOptions.Access.Users allowed) {
+            if (user == null || !allowed.users().contains(user)) {
+                ex.flow.addResponseFlag(ResponseFlag.UNAUTHORIZED_EXTERNAL_SERVICE);
+                ex.flow.setResponseCodeDetails("access_denied");
+                return errorResponse(ex, HttpResponseStatus.FORBIDDEN, "Forbidden\n");
+            }
+        }
+        return null;
+    }
+
+    private static FullHttpResponse unauthorized(Exchange ex, String realm) {
+        FullHttpResponse response = errorResponse(ex, HttpResponseStatus.UNAUTHORIZED, "Unauthorized\n");
+        response.headers().set(HttpHeaderNames.WWW_AUTHENTICATE,
+                "Basic realm=\"" + escapeQuoted(realm == null ? "Restricted" : realm) + "\", charset=\"UTF-8\"");
+        return response;
+    }
+
+    /** Strips control characters and escapes {@code \} and {@code "} for an RFC 9110 quoted-string. */
+    private static String escapeQuoted(String value) {
+        StringBuilder sb = new StringBuilder(value.length());
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c < 0x20 || c == 0x7f || c > 0xff) continue;
+            if (c == '\\' || c == '"') sb.append('\\');
+            sb.append(c);
+        }
+        return sb.toString();
     }
 
     private FullHttpResponse authenticationRequired() {

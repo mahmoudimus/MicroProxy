@@ -413,6 +413,10 @@ AgentOptions.builder()
         .build();
 ```
 
+On the command line, pass `--tunnel-via http://agent:secret@proxy.corp:3128` (or `--tunnel-via env`
+to read `HTTPS_PROXY`/`NO_PROXY`, or `--tunnel-via off` to override a config file) and
+`--tunnel-no-proxy localhost,.corp` (properties `tunnel_via` and `tunnel_no_proxy`).
+
 ## Routing
 
 A relay picks the backend of each user request with its routes (`RelayOptions.Builder.route`), tried
@@ -491,7 +495,7 @@ its requests were routed, and a user cannot pass a routing header on to a backen
 
 - that a host or path route, or `defaultBackend`, names;
 - that the token file has tokens for (`TunnelTokens`, also inside `TunnelAuthenticator.anyOf`);
-- that `RelayOptions.Builder.backends(...)` declares, for agents that present client certificates;
+- that `RelayOptions.Builder.backends(...)` (`--tunnel-backends`, `tunnel_backends`) declares, for agents that present client certificates;
 - or that has an agent connected now, even one that has paused its tunnel while its target is
   unhealthy (see [Several agents and draining](#several-agents-and-draining)).
 
@@ -557,8 +561,11 @@ that sent it can never take new streams again, so the tunnel would have to close
 again once the backend recovers. A stream limit of 0 has the same effect on routing and keeps the
 tunnel. An agent without a health check never changes its limit.
 
-Health checks are an API option in this version. There is no command-line flag or property for
-them yet.
+On the command line, configure the same probe with `--tunnel-health-check` (property
+`tunnel_health_check`): `--tunnel-health-check /healthz` uses defaults (`interval=5s`, `timeout=2s`,
+`unhealthy=3`, `healthy=2`), or override any field with
+`--tunnel-health-check /healthz,interval=5s,timeout=2s,unhealthy=3,healthy=2` (units `ms`, `s`, `m`,
+`h`; `off` disables a config file's check).
 
 ## Authentication
 
@@ -666,6 +673,74 @@ openssl x509 -req -in agent.csr -CA ca.pem -CAkey ca.key -CAcreateserial \
 
 In Java, `org.microproxy.tls.CertificateBuilder` has `addSubjectAltNameUri` and
 `extendedKeyUsage(false, true)` for such certificates.
+
+On the command line, pass `--tunnel-agent-ca ca.pem` on the relay (with `--tunnel-port`; matches
+SAN URI `urn:microproxy:backend:<name>`, and combines with `--tunnel-tokens` when both are given;
+DNS suffix and common-name matching remain Java API options on `CertificateTunnelAuthenticator`).
+On the agent, pass `--tunnel-client-cert agent.pem --tunnel-client-key agent.key` (adding
+`--tunnel-client-key-password` for an encrypted PKCS#8 key), a combined PEM file, or a PKCS#12/JKS
+key store via `--tunnel-client-cert agent.p12 --tunnel-client-key-password <pw>` (properties
+`tunnel_agent_ca`, `tunnel_client_cert`, `tunnel_client_key`, `tunnel_client_key_password`).
+
+### Per-backend user access
+
+A relay can enforce access rules per backend, as inverting-proxy's `endUser` does, while leaving
+public backends open without credentials. Configure a user authenticator with
+`RelayOptions.Builder.userAuthenticator(ProxyAuthenticator)` and per-backend rules with
+`RelayOptions.Builder.backend(name).access(...)`:
+
+```java
+MicroProxy.bootstrap()
+        .withPort(8080)
+        .withRelay(RelayOptions.builder()
+                .tunnelPort(8443)
+                .tls(new KeyStoreSslContextSource(Path.of("relay.p12"), password))
+                .authenticator(TunnelTokens.fromFile(Path.of("tunnel-tokens")))
+                .route(RelayOptions.Route.hostSuffix(".relay.example.com"))
+                .userAuthenticator(OriginBasicAuthenticator.ofUsers("Relay",
+                        Map.of("alice", "alice-pw", "bob", "bob-pw")))
+                .backend("docs").access(RelayOptions.Access.PUBLIC)
+                .backend("notebooks").access(RelayOptions.Access.users(Set.of("alice")))
+                .build())
+        .start();
+```
+
+- **Rules.** `Access.PUBLIC` needs no credentials and never invokes `userAuthenticator`.
+  `Access.AUTHENTICATED` allows any user accepted by `userAuthenticator` (or named by a
+  `clientToProxyRequest` filter) and is the default for unlisted backends whenever
+  `userAuthenticator` is set. `Access.users(...)` allows only the named users (exact,
+  case-sensitive match). Any backend named with `backend(name)` is also a known backend for routing.
+- **Origin-style `401` and `403`.** Because access rules depend on the routed backend,
+  `userAuthenticator` runs after routing (with `FlowContext.tunnelBackend()` already set) on both
+  HTTP requests and `CONNECT`. Missing or invalid credentials answer `401 Unauthorized` with
+  `WWW-Authenticate` (never `407`), using `OriginBasicAuthenticator` or any 2-arg
+  `ProxyAuthenticator` (such as a `(user, password) -> ...` lambda migrated from
+  `withProxyAuthenticator`) for HTTP Basic in `Authorization` (RFC 7617), a custom
+  `AuthResult.reject(HttpResponse)` for Bearer tokens or other schemes, or a default `401` Basic
+  challenge when `AuthResult.reject()` carries no response. An authenticated user who is not listed
+  for the backend gets `403 Forbidden`. Refused requests never open a tunnel stream or reach the
+  agent's origin.
+- **Per-request isolation and identity.** Every non-public request is checked independently (never
+  cached across HTTP/1.1 keep-alive requests or HTTP/2 and HTTP/3 streams). The accepted user name
+  is recorded on the exchange's `ClientDetails`, so `MicroProxy-User` (see
+  [User identity](#user-identity)) and `%MP_USER%` receive it; a `403` refusal also records the
+  denied user in `%MP_USER%` with flag `UAEX` and details `access_denied`.
+- **Filters, scripts, and global `withProxyAuthenticator`.** Without `userAuthenticator`, a Java
+  `clientToProxyRequest` filter that sets `ClientDetails.setUserName(...)` satisfies
+  `Access.AUTHENTICATED` and `Access.users(...)` (unauthenticated requests to those backends get
+  `401`, wrong users `403`). A Starlark script's `ctx.user` is read-only; to authenticate from a
+  Starlark script per backend, define `authenticate(req, ctx)` and pass the `ScriptedProxy` to
+  `RelayOptions.Builder.userAuthenticator(...)` rather than `withProxyAuthenticator`. Setting
+  `withProxyAuthenticator` alone on a relay still authenticates every backend globally before
+  routing with proxy-style `407`, and cannot be combined with `userAuthenticator` or
+  `backend(...).access(...)`. A relay with `userAuthenticator` or non-public backend access rules
+  also refuses to start with an HTTP cache, which would otherwise answer before routing and access
+  checks.
+
+On the command line, pass `--tunnel-user-auth users.txt` (UTF-8 `user:password` lines, `#` comments
+and blank lines skipped; backed by `OriginBasicAuthenticator`) and repeatable
+`--tunnel-backend-access` rules (`docs=public`, `notebooks=users:alice,bob`, `api=authenticated`,
+separated by `;` or spaces; properties `tunnel_user_auth` and `tunnel_backend_access`).
 
 ## User identity
 
@@ -827,7 +902,8 @@ notebooks::tunnel-tokens#2::198.51.100.4:40112::age_seconds=12.031::active_strea
 
 `/listeners` shows the tunnel port as `<name>_tunnel`, and `/config_dump` shows the relay's
 settings (`relay`: tunnel port and address, whether agents may use the user listener, path,
-authenticator by class, agents' CAs, default backend, routes, declared backends, keepalive) or the
+authenticator by class, agents' CAs, default backend, routes, declared backends, user authenticator
+by class, per-backend access rules, keepalive) or the
 agent's (`agent`: relays, backend, target, connections, backoff, outbound proxy, health check, user
 forwarding, `Authorization` stripping, TCP ports and host), with tokens, the agent's client key and
 proxy credentials `[redacted]`. See [Admin endpoints](../reference/admin-api.md).
@@ -839,7 +915,72 @@ refuses a request, `upstream_rq_retry` for its retries and resends), apart from
 
 ## Configuration
 
-Planned.
+Both relay and agent modes are configured with `--mode` and `--tunnel-*` flags on the command line,
+or with equivalent `mode` and `tunnel_*` keys in a `--config` properties file. Flags override the
+file's setting of the same name (and any `--tunnel-token*` flag replaces the file's token), while
+keeping the file's other tunnel settings; switching `--mode` to the other role or to a non-tunnel
+mode drops the file's tunnel settings. See [Reverse tunnels](../reference/cli.md#reverse-tunnels) in
+the CLI reference and [Properties](../reference/properties.md) for every flag and key.
+
+### Relay example
+
+```bash
+java -jar microproxy.jar --server --port 443 --listener-keystore relay.p12 \
+    --mode relay --tunnel-port 8443 \
+    --tunnel-tokens tunnel-tokens --tunnel-agent-ca agent-ca.pem \
+    --tunnel-routes host-suffix:.relay.example.com \
+    --tunnel-routes path-strip:/nb/=notebooks \
+    --tunnel-backends docs,notebooks \
+    --tunnel-user-auth users.txt \
+    --tunnel-backend-access docs=public \
+    --tunnel-backend-access notebooks=users:alice,bob
+```
+
+The equivalent properties file (`--config relay.properties`):
+
+```properties
+allow_local_only=false
+port=443
+listener_keystore=relay.p12
+mode=relay
+tunnel_port=8443
+tunnel_tokens=tunnel-tokens
+tunnel_agent_ca=agent-ca.pem
+tunnel_routes=host-suffix:.relay.example.com, path-strip:/nb/=notebooks
+tunnel_backends=docs,notebooks
+tunnel_user_auth=users.txt
+tunnel_backend_access=docs=public; notebooks=users:alice,bob
+```
+
+### Agent example
+
+```bash
+java -jar microproxy.jar --mode agent:https://relay.example.com:8443 \
+    --tunnel-backend notebooks --tunnel-to http://localhost:8080 \
+    --tunnel-connections 2 \
+    --tunnel-client-cert agent.pem --tunnel-client-key agent.key \
+    --tunnel-via http://proxy.corp:3128 --tunnel-no-proxy localhost,.corp \
+    --tunnel-health-check /healthz,interval=5s,timeout=2s,unhealthy=3,healthy=2 \
+    --tunnel-forward-user --tunnel-strip-authorization \
+    --tunnel-tcp-ports 5432,22
+```
+
+The equivalent properties file (`--config agent.properties`):
+
+```properties
+mode=agent:https://relay.example.com:8443
+tunnel_backend=notebooks
+tunnel_to=http://localhost:8080
+tunnel_connections=2
+tunnel_client_cert=agent.pem
+tunnel_client_key=agent.key
+tunnel_via=http://proxy.corp:3128
+tunnel_no_proxy=localhost,.corp
+tunnel_health_check=/healthz,interval=5s,timeout=2s,unhealthy=3,healthy=2
+tunnel_forward_user=true
+tunnel_strip_authorization=true
+tunnel_tcp_ports=5432,22
+```
 
 ## Security
 

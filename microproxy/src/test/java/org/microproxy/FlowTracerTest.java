@@ -95,6 +95,53 @@ class FlowTracerTest {
     }
 
     @Test
+    void aRelayCallsTunnelAttemptStartedAndDefaultDelegatesToAttemptStarted() throws Exception {
+        origin = TestSupport.origin(TestSupport.fixed(200, "ok"));
+        List<String> tunnelEvents = new CopyOnWriteArrayList<>();
+        FlowTracer tunnelAware = new FlowTracer() {
+            @Override
+            public FlowTrace startExchange(FlowContext flow, HttpRequest request) {
+                return new FlowTrace() {
+                    @Override
+                    public void attemptStarted(String hostAndPort, ChainedProxy chainedProxy, boolean tls) {
+                        tunnelEvents.add("attempt " + hostAndPort + " tls=" + tls);
+                    }
+
+                    @Override
+                    public void tunnelAttemptStarted(String backend, String agent, boolean tls) {
+                        tunnelEvents.add("tunnel " + backend + " " + agent + " tls=" + tls);
+                    }
+
+                    @Override
+                    public void attemptEnded(int status, String errorType) {
+                        tunnelEvents.add("end " + status + " " + errorType);
+                    }
+                };
+            }
+        };
+        try (java.net.http.HttpClient http = java.net.http.HttpClient.newHttpClient()) {
+            try (ReverseTunnelHarness tunnel = ReverseTunnelHarness.builder(TestSupport.url(origin, ""))
+                    .backend("8080")
+                    .relay(b -> b.withTracer(tunnelAware))
+                    .start()) {
+                assertEquals(200, get(http, "http://127.0.0.1:" + tunnel.userAddress().getPort() + "/items").statusCode());
+                TestSupport.eventually("the tunnel attempt ended", () -> tunnelEvents.size() == 2);
+                assertEquals(List.of("tunnel 8080 harness#1 tls=true", "end 200 null"), tunnelEvents);
+            }
+            // A tracer that overrides only attemptStarted still receives tunnel attempts via the default method.
+            try (ReverseTunnelHarness tunnel = ReverseTunnelHarness.builder(TestSupport.url(origin, ""))
+                    .backend("8080")
+                    .relay(b -> b.withTracer(tracer))
+                    .start()) {
+                assertEquals(200, get(http, "http://127.0.0.1:" + tunnel.userAddress().getPort() + "/items").statusCode());
+                TestSupport.eventually("the relay record", () -> tracer.ended.size() == 1);
+                assertEquals(List.of("start tunnel:8080 direct tls=true", "request tls=true HTTP/2.0",
+                        "inject stripped=false", "end 200 null"), tracer.traces.getFirst().events);
+            }
+        }
+    }
+
+    @Test
     void aFailingTracerTracesNothing() {
         origin = TestSupport.origin(TestSupport.fixed(200, "ok"));
         HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withTracer(new FlowTracer() {

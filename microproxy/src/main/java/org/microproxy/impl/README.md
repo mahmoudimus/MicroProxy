@@ -1256,7 +1256,15 @@ its trailers lose them too (`StrippedTrailers`). An agent keeps `MicroProxy-User
 `ClientDetails` (`ClientFlowContext.exchangeUser`, cleared by `startExchange`), starting as
 `Exchange.streamUser`, which `authenticateStream` records for an HTTP/2 or HTTP/3 stream, else the
 connection's authenticated user, else none: a name a filter sets stays that exchange's, never a
-later one's on the connection nor a concurrent stream's. `proxyToTunnel` sets the field to that
+later one's on the connection nor a concurrent stream's. After routing picks the backend (for both `proxyToTunnel` and `connectThroughTunnel`),
+`authorizeTunnelBackend` enforces `TunnelRouter.access(backend)` (`RelayOptions.Access`): `Public`
+skips authentication, while `Authenticated` and `Users` authenticate via
+`TunnelRouter.authenticateUser` when `RelayOptions.userAuthenticator()` is set (adapting a 2-arg
+`ProxyAuthenticator` to read RFC 7617 HTTP Basic from `Authorization` instead of
+`Proxy-Authorization`, and invoking custom `authenticate(HttpRequest, FlowContext)` overrides as
+written; otherwise using the filter-set `ClientDetails` user), recording
+the accepted user on the exchange's own `ClientDetails` and answering origin-style `401`
+(`WWW-Authenticate`) or `403` without opening a tunnel stream. `proxyToTunnel` sets the field to that
 user, and `proxyRequest` sets it again after the `proxyToServerRequest` hook; a name outside
 ASCII goes as its UTF-8 bytes (`TunnelIdentity.fieldValue`). The flow records the
 backend (`ClientFlowContext.tunnelBackend`, in `proxyToTunnel`) and the agent
