@@ -29,7 +29,8 @@ public final class FrameDecoder {
     private FrameDecoder() {}
 
     /**
-     * Decodes every frame of a packet payload, checking each against the packet type.
+     * Decodes every frame of a packet payload, checking each against the packet type. RESET_STREAM_AT
+     * is decoded as a known frame type; see {@link #decodeAll(ByteBuffer, PacketType, boolean)}.
      *
      * @param payload the plaintext payload between its position and limit; its position moves to
      *     the limit
@@ -38,12 +39,32 @@ public final class FrameDecoder {
      * @throws FrameException if the payload is empty or a frame is malformed or not allowed
      */
     public static List<Frame> decodeAll(ByteBuffer payload, PacketType packetType) throws FrameException {
+        return decodeAll(payload, packetType, true);
+    }
+
+    /**
+     * Decodes every frame of a packet payload, checking each against the packet type, for a
+     * receiver that did or did not advertise {@code reset_stream_at}. To one that did not, type
+     * 0x24 is an unknown frame type, a {@code FRAME_ENCODING_ERROR} (RFC 9000 section 12.4) in every
+     * packet type: the frame is checked before the packet type rules apply, and before any frame
+     * of the payload is returned.
+     *
+     * @param payload the plaintext payload between its position and limit; its position moves to
+     *     the limit
+     * @param packetType the type of the packet the payload came in
+     * @param resetStreamAt whether the receiver advertised {@code reset_stream_at}
+     *     (draft-ietf-quic-reliable-stream-reset-11 section 3) and so knows RESET_STREAM_AT
+     * @return the frames, with each run of PADDING as one {@link Frame.Padding}
+     * @throws FrameException if the payload is empty or a frame is malformed, unknown or not allowed
+     */
+    public static List<Frame> decodeAll(ByteBuffer payload, PacketType packetType, boolean resetStreamAt)
+            throws FrameException {
         if (!payload.hasRemaining()) {
             throw new FrameException(QuicException.PROTOCOL_VIOLATION, 0, "packet payload is empty");
         }
         List<Frame> frames = new ArrayList<>();
         while (payload.hasRemaining()) {
-            Frame frame = decode(payload);
+            Frame frame = decode(payload, resetStreamAt);
             if (!frame.type().isAllowedIn(packetType)) {
                 throw new FrameException(QuicException.PROTOCOL_VIOLATION, frame.typeCode(),
                         frame.type() + " frame not allowed in " + packetType + " packets");
@@ -61,6 +82,10 @@ public final class FrameDecoder {
      * @throws FrameException if the frame is malformed, truncated or of an unknown type
      */
     public static Frame decode(ByteBuffer in) throws FrameException {
+        return decode(in, true);
+    }
+
+    private static Frame decode(ByteBuffer in, boolean resetStreamAt) throws FrameException {
         int start = in.position();
         long type;
         try {
@@ -72,7 +97,7 @@ public final class FrameDecoder {
             throw new FrameException(QuicException.PROTOCOL_VIOLATION, type, "frame type not minimally encoded");
         }
         FrameType frameType = FrameType.forCode(type);
-        if (frameType == null) {
+        if (frameType == null || (frameType == FrameType.RESET_STREAM_AT && !resetStreamAt)) {
             throw new FrameException(QuicException.FRAME_ENCODING_ERROR, type, String.format("unknown frame type 0x%x", type));
         }
         try {

@@ -24,7 +24,6 @@ import io.github.mahmoudimus.quic.crypto.Keys;
 import io.github.mahmoudimus.quic.crypto.PacketKey;
 import io.github.mahmoudimus.quic.frame.Frame;
 import io.github.mahmoudimus.quic.frame.FrameDecoder;
-import io.github.mahmoudimus.quic.frame.FrameException;
 import io.github.mahmoudimus.quic.packet.Packet;
 import io.github.mahmoudimus.quic.packet.PacketBuilder;
 import io.github.mahmoudimus.quic.packet.PacketDecodeException;
@@ -452,6 +451,7 @@ public final class Connection {
         TlsSession tls = TlsSession.client(config.tls, name, params, ticket);
         Connection c = new Connection(Side.CLIENT, now, transport, endpointConfig, config.version, tls, remote,
                 initialDcid, localCid, initialDcid, true, token != null ? token : EMPTY, allowMtud, random, null);
+        c.resetStreamAtAdvertised = advertisesResetStreamAt(params);
         c.activeMigration = config.activeMigration;
         c.followPreferredAddress = config.preferredAddress;
         c.initialShape = config.initialPacketShape;
@@ -477,6 +477,26 @@ public final class Connection {
 
     /** The ticket a client offered, whose transport parameters 0-RTT uses. */
     private SessionTicket ticket;
+
+    /**
+     * Whether the transport parameters this endpoint sent carry {@code reset_stream_at}, which a
+     * browser profile's fixed bytes may add or leave out whatever the configuration says: the
+     * frames it accepts are those it advertised (draft-ietf-quic-reliable-stream-reset-11 section
+     * 3).
+     */
+    private boolean resetStreamAtAdvertised;
+
+    /**
+     * Whether a client's encoded transport parameters carry {@code reset_stream_at} as the server
+     * decodes them. Parameters the server cannot decode fail the handshake, so they advertise nothing.
+     */
+    private static boolean advertisesResetStreamAt(byte[] params) {
+        try {
+            return TransportParameters.decode(params, false).resetStreamAt();
+        } catch (QuicException e) {
+            return false;
+        }
+    }
 
     /**
      * Accepts a server connection for a client's first Initial, which the endpoint checked.
@@ -543,6 +563,7 @@ public final class Connection {
         Connection c = new Connection(Side.SERVER, now, config.transport, endpointConfig, version, tls, remote, dcid,
                 localCid, clientScid, addressValidated, token, allowMtud, random, preferredCid);
         c.remoteMayMigrate = config.migration;
+        c.resetStreamAtAdvertised = local.resetStreamAt();
         c.retrySrcCid = retrySrcCid;
         c.tokenValidator = tokens;
         c.newTokens = tokens != null ? config.newTokens : 0;
@@ -805,7 +826,7 @@ public final class Connection {
             PacketHeader.Numbered header, int ecn) {
         List<Frame> frames;
         try {
-            frames = FrameDecoder.decodeAll(packet.payload(), header.type());
+            frames = FrameDecoder.decodeAll(packet.payload(), header.type(), resetStreamAtAdvertised);
         } catch (QuicException e) {
             return ConnectionError.transport(e);
         }
@@ -1201,23 +1222,9 @@ public final class Connection {
                     }
                 }
                 case Frame.ResetStreamAt r -> {
-                    if (!config.resetStreamAt) {
-                        // draft-ietf-quic-reliable-stream-reset-11 section 3: reset_stream_at
-                        // advertises support for receiving the frame and names no error for one
-                        // that arrives without it. To an endpoint that did not advertise it, 0x24
-                        // is an unknown frame type: FRAME_ENCODING_ERROR (RFC 9000 sections 12.4
-                        // and 19.21).
-                        throw new FrameException(QuicException.FRAME_ENCODING_ERROR, r.typeCode(),
-                                "RESET_STREAM_AT without the reset_stream_at transport parameter");
-                    }
-                    if (r.reliableSize() != 0) {
-                        // Reliable-prefix delivery is not implemented; fail closed rather than
-                        // drop data the peer promised (draft section 5)
-                        throw new QuicException(QuicException.INTERNAL_ERROR,
-                                "RESET_STREAM_AT with a nonzero Reliable Size is not supported");
-                    }
-                    // A Reliable Size of 0 delivers what RESET_STREAM does (draft section 5)
-                    if (streams.receivedReset(new Frame.ResetStream(r.streamId(), r.errorCode(), r.finalSize()))) {
+                    // Decoded only if this endpoint advertised reset_stream_at: to one that did
+                    // not, 0x24 is an unknown frame type and the decoder rejects the whole packet
+                    if (streams.receivedResetAt(r)) {
                         pending.maxData = true;
                     }
                 }

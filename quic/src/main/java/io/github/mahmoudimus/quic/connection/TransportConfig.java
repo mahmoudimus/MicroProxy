@@ -63,9 +63,10 @@ public final class TransportConfig {
     final KeyLog keyLog;
     final QlogSink qlog;
     /**
-     * Whether to advertise {@code reset_stream_at} and so accept RESET_STREAM_AT frames
-     * (draft-ietf-quic-reliable-stream-reset-11). Off by default and settable only from this
-     * package, for tests, until the partial-reset receive path exists.
+     * Whether to advertise {@code reset_stream_at} (draft-ietf-quic-reliable-stream-reset-11). Off
+     * by default and settable only from this package, for tests, until the partial-reset receive
+     * path exists. A client's transport parameter profile decides what is sent instead, and the
+     * connection accepts RESET_STREAM_AT frames only if the parameters it sent carried it.
      */
     final boolean resetStreamAt;
 
@@ -626,10 +627,11 @@ public final class TransportConfig {
         /**
          * Whether to advertise {@code reset_stream_at} (draft-ietf-quic-reliable-stream-reset-11
          * section 3). Package-private and off by default: an endpoint that advertises it must
-         * deliver each RESET_STREAM_AT's reliable prefix, which only a Reliable Size of 0 gets so
-         * far, so tests alone turn it on.
+         * deliver each RESET_STREAM_AT's reliable prefix, which is not implemented for a prefix
+         * the application has not read yet, so tests alone turn it on. A client's transport
+         * parameter profile, which sends its own set of parameters, overrides it.
          *
-         * @param advertise whether to advertise it and accept RESET_STREAM_AT
+         * @param advertise whether to advertise it, and so accept RESET_STREAM_AT
          * @return this builder
          */
         Builder resetStreamAt(boolean advertise) {
