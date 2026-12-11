@@ -196,7 +196,7 @@
       ],
       "status": "unsupported",
       "issue": 116,
-      "notes": "The runner sends TESTCASE=connectionmigration only to the server, and the adapter exits 127 for it; no packet trace shows the path and connection ID change against an independent peer (aioquic's client ignores the preferred address). The client receives TESTCASE=transfer (runner.connectionmigration.client). Issue #116 F3."
+      "notes": "The runner sends TESTCASE=connectionmigration only to the server, and the adapter exits 127 for it (run srv-ngtcp2 in quic-interop/results/2026-12-11-connectionmigration.json). With the case enabled (that file's library_defect runs, image 544ae5ad), the server failed against ngtcp2 and picoquic because its first packet on the client's new path to the preferred address carried no PATH_CHALLENGE (RFC 9000 section 9.6.3), and against quic-go the runner saw a single path. The client role passed against picoquic with a traced path and connection ID change (runner.connectionmigration.client). Issue #116 F3."
     },
     {
       "id": "migration.preferred-address.server",
@@ -1883,9 +1883,9 @@
         "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#endpointTransfersParallelFilesOverRealUdp",
         "quic/src/test/java/io/github/mahmoudimus/quic/MigrationLoopbackTest.java#clientMovesToThePreferredAddress"
       ],
-      "status": "unverified",
-      "issue": 116,
-      "notes": "Runner sends TESTCASE=transfer to the client, which the adapter accepts. The peer server advertises a preferred address, and the client follows it: ClientConfig preferredAddress defaults to true and the adapter does not change it. Not measured on the 2026-10-28 image (aioquic as the server never answers a path probe, see quic/README.md, so that pairing is not expected to pass); the runner requires a trace-observed path and connection ID change. Issue #116 F3."
+      "status": "supported",
+      "issue": null,
+      "notes": "Runner sends TESTCASE=transfer to the client, which the adapter accepts; the client follows the peer server's preferred address (ClientConfig preferredAddress defaults to true and the adapter does not change it). Measured in quic-interop/results/2026-12-11-connectionmigration.json (source 6fe56b67, unprivileged runner): run cli-picoquic succeeded, with the runner's trace check \"DCID changed ... during active migration\". Its baseline section records the same pass on the base image and a failure against ngtcp2 that it attributes to the peer server (its first packet from the preferred address carries PATH_RESPONSE without PATH_CHALLENGE); the pinned aioquic and quic-go servers exit 127 for this case (2026-12-11-baseline.json). Issue #116 F3."
     },
     {
       "id": "runner.connectionmigration.server",
@@ -1903,7 +1903,7 @@
       ],
       "status": "unsupported",
       "issue": 116,
-      "notes": "The runner sends TESTCASE=connectionmigration only to the server, and the adapter exits 127 for it (see migration.preferred-address.runner). Issue #116 F3."
+      "notes": "The runner sends TESTCASE=connectionmigration only to the server, and the adapter exits 127 for it; run srv-ngtcp2 in quic-interop/results/2026-12-11-connectionmigration.json records unsupported (see migration.preferred-address.runner). Issue #116 F3."
     },
     {
       "id": "runner.ecn",

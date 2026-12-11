@@ -723,6 +723,28 @@ class CommittedRunnerRowsTest(unittest.TestCase):
         self.assertIn(('client', 'transfer'), exits)
         self.assertEqual(127, exits[('server', 'connectionmigration')])
 
+    def test_runner_rows_follow_the_case_scoped_results(self):
+        # A result file with a case_scope was run to measure those cases; each runner row for a case and
+        # role it records as succeeded or unsupported must have that status and name the file.
+        checked = 0
+        for path in sorted((ROOT / 'quic-interop' / 'results').glob('*.json')):
+            document = json.loads(path.read_text(encoding='utf-8'))
+            if 'case_scope' not in document:
+                continue
+            for run in document['runs']:
+                role = 'server' if run['servers'] == ['microproxy'] else 'client'
+                for result in run['results']:
+                    status = {'succeeded': 'supported', 'unsupported': 'unsupported'}.get(result['result'])
+                    rows = [row for case, row in self.runner_rows() if case == result['name'] and role in roles(row)]
+                    self.assertTrue(rows, (path.name, run['name']))
+                    for row in rows:
+                        with self.subTest(file=path.name, run=run['name'], row=row['id']):
+                            if status is not None:
+                                self.assertEqual(status, row['status'], row['notes'])
+                            self.assertIn(path.name, row['notes'])
+                            checked += 1
+        self.assertGreaterEqual(checked, 3)
+
     def test_the_wrapper_probe_tells_the_two_outcomes_apart(self):
         self.assertEqual(0, wrapper_exit('client', 'transfer'))
         self.assertEqual(127, wrapper_exit('client', 'v2'))
