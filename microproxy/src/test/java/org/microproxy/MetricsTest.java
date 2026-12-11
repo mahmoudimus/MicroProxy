@@ -456,6 +456,42 @@ class MetricsTest {
     }
 
     @Test
+    void aStatsSourceNeverGetsAPrefixAnotherWasNumberedInto() throws Exception {
+        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withName("edge").withMetrics(true)
+                .withFiltersSource(new CountingSource("x", 1))
+                .plusFiltersSource(new CountingSource("x", 2))
+                .plusFiltersSource(new CountingSource("x_2", 3))
+                .plusFiltersSource(new CountingSource("x", 4)));
+        StatsRegistry r = proxy.getStats();
+        assertEquals(1, value(r, "x.registered"));
+        assertEquals(2, value(r, "x_2.registered"), "the second x");
+        assertEquals(3, value(r, "x_2_2.registered"), "x_2 was taken by the second x");
+        assertEquals(4, value(r, "x_3.registered"), "the third x");
+    }
+
+    @Test
+    void aStatsSourceWithAnInvalidOrReservedPrefixStopsTheStart() {
+        for (String prefix : java.util.Arrays.asList(null, "", "has space", "a..b", ".a", "a.", "server", "cache",
+                "cluster", "http", "http2", "listener", "server.mine")) {
+            IllegalArgumentException e = org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                    () -> proxies.start(MicroProxy.bootstrap().withMetrics(true)
+                            .withFiltersSource(new CountingSource(prefix, 1))), String.valueOf(prefix));
+            assertTrue(e.getMessage().contains("CountingSource"), e.getMessage());
+        }
+    }
+
+    @Test
+    void statsSourcePrefixesMatterOnlyWithMetrics() throws Exception {
+        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withFiltersSource(new CountingSource("server", 1)));
+        assertNull(proxy.getStats().get("server.registered"));
+        HttpProxyServer dotted = proxies.start(MicroProxy.bootstrap().withMetrics(true)
+                .withFiltersSource(new CountingSource("my_team.limiter", 5))
+                .plusFiltersSource(new CountingSource("my_team.limiter", 6)));
+        assertEquals(5, value(dotted.getStats(), "my_team.limiter.registered"));
+        assertEquals(6, value(dotted.getStats(), "my_team.limiter_2.registered"));
+    }
+
+    @Test
     void theConnectionStreamAndHeaderLimitStatsAreRegistered() throws Exception {
         HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withName("edge").withMetrics(true));
         StatsRegistry r = proxy.getStats();

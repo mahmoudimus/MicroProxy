@@ -536,7 +536,7 @@ class AdminTest {
         assertEquals("PT5S", timeouts.get("drain"));
         assertEquals("PT0S", timeouts.get("max_stream_duration"));
         assertEquals("PT0S", timeouts.get("max_connection_duration"));
-        assertTrue(timeouts.containsKey("stream_idle"));
+        assertEquals("PT5M", timeouts.get("stream_idle"), "HTTP/2's: HTTP/1 ignores stream_idle_timeout");
         Map<?, ?> upstream = (Map<?, ?>) boot.get("upstream_connection_limits");
         assertEquals(1000L, ((Number) upstream.get("max_requests_per_connection")).longValue());
         assertEquals("PT1M", upstream.get("max_connection_duration"));

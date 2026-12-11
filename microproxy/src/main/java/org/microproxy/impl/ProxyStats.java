@@ -176,8 +176,7 @@ final class ProxyStats {
      * Registers the gauges and counters read from elsewhere: {@code server.*}, the shared pool's
      * ({@code connection_pool.*}), the cache's ({@code cache.*}) and those of every {@link
      * StatsSource} found among {@code filters}, such as the concurrency limiters' ({@code
-     * concurrency_limit.*}): the first under its {@link StatsSource#statsPrefix()}, later ones with
-     * the same prefix under {@code <prefix>_2}, {@code <prefix>_3} and so on.
+     * concurrency_limit.*}), each under a prefix of its own ({@link #statsSourceNames}).
      */
     void registerServer(DefaultHttpProxyServer server, HttpCache httpCache, HttpFiltersSource filters) {
         if (!enabled) return;
@@ -221,14 +220,65 @@ final class ProxyStats {
             registry.counter("cache.revalidations", "Cached responses revalidated", () -> httpCache.stats().revalidations());
             registry.counter("cache.stale_served", "Stale responses served", () -> httpCache.stats().staleServed());
         }
+        for (Map.Entry<StatsSource, String> source : statsSourceNames(filters)) {
+            source.getKey().registerStats(registry, source.getValue());
+        }
+    }
+
+    /**
+     * The first parts of the names of the proxy's own stats, which no {@link StatsSource} may
+     * take: its {@link StatsSource#statsPrefix()} would mix its stats with the proxy's, or fail
+     * where both register a name as different kinds of metric.
+     */
+    static final java.util.Set<String> RESERVED_PREFIXES = java.util.Set.of("cache", "cluster", "connection_pool",
+            "hooks", "http", "http2", "http3", "listener", "listener_manager", "masque", "proxy_proto", "quic",
+            "quic_transparent", "script", "server", "socks", "tls_inspector", "tunnel", "websocket");
+
+    private static final java.util.regex.Pattern STATS_PREFIX =
+            java.util.regex.Pattern.compile("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)*");
+
+    /**
+     * Checks the {@link StatsSource}s among {@code filters} before the proxy binds anything, when
+     * it keeps metrics: {@link #registerServer} would otherwise fail on them after it has.
+     *
+     * @throws IllegalArgumentException as {@link #statsSourceNames}
+     */
+    void checkStatsSources(HttpFiltersSource filters) {
+        if (enabled) statsSourceNames(filters);
+    }
+
+    /**
+     * The {@link StatsSource}s among {@code filters}, in the order filters run, each with the
+     * prefix its stats are registered under: its {@link StatsSource#statsPrefix()}, or when an
+     * earlier source took that, the prefix with {@code _2}, {@code _3} and so on appended, the
+     * first that no earlier source took (so {@code x}, {@code x} and {@code x_2} get {@code x},
+     * {@code x_2} and {@code x_2_2}).
+     *
+     * @throws IllegalArgumentException if a prefix is null, is not letters, digits and {@code _}
+     *     in parts separated by dots, or starts with a part of {@link #RESERVED_PREFIXES}
+     */
+    static List<Map.Entry<StatsSource, String>> statsSourceNames(HttpFiltersSource filters) {
         List<StatsSource> sources = new ArrayList<>();
         statsSources(filters, sources);
-        Map<String, Integer> seen = new java.util.HashMap<>();
+        List<Map.Entry<StatsSource, String>> named = new ArrayList<>(sources.size());
+        java.util.Set<String> taken = new java.util.HashSet<>();
         for (StatsSource source : sources) {
             String prefix = source.statsPrefix();
-            int n = seen.merge(prefix, 1, Integer::sum);
-            source.registerStats(registry, n == 1 ? prefix : prefix + "_" + n);
+            if (prefix == null || !STATS_PREFIX.matcher(prefix).matches()) {
+                throw new IllegalArgumentException("not a stats prefix: " + (prefix == null ? "null" : "'" + prefix + "'")
+                        + " (statsPrefix() of " + source.getClass().getName() + "; letters, digits and _, in parts"
+                        + " separated by dots)");
+            }
+            String first = prefix.substring(0, prefix.indexOf('.') < 0 ? prefix.length() : prefix.indexOf('.'));
+            if (RESERVED_PREFIXES.contains(first)) {
+                throw new IllegalArgumentException("stats prefix '" + prefix + "' (statsPrefix() of "
+                        + source.getClass().getName() + ") would mix its stats with the proxy's own " + first + ".*");
+            }
+            String name = prefix;
+            for (int n = 2; !taken.add(name); n++) name = prefix + "_" + n;
+            named.add(Map.entry(source, name));
         }
+        return named;
     }
 
     /** The {@link StatsSource}s among {@code source}, in the order filters run. */

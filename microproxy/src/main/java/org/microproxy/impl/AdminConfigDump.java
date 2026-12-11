@@ -61,10 +61,11 @@ final class AdminConfigDump {
         timeouts.put("idle_connection", duration(server.getIdleConnectionTimeout()));
         timeouts.put("connect", duration(Duration.ofMillis(server.getConnectTimeout())));
         timeouts.put("request_head", duration(server.policy(1).requestHeadTimeout()));
-        // Epic #93's, as HTTP/1 clients have them (protocol_policies has each protocol's).
+        // Epic #93's, as HTTP/1 clients have them (protocol_policies has each protocol's), but for
+        // stream_idle, which HTTP/1 ignores: HTTP/2's (null: the idle connection timeout applies).
         EffectivePolicy http1 = server.policy(1);
         timeouts.put("request", duration(http1.requestTimeout()));
-        timeouts.put("stream_idle", duration(http1.streamIdleTimeout()));
+        timeouts.put("stream_idle", duration(server.policy(2).streamIdleTimeout()));
         timeouts.put("max_stream_duration", duration(http1.maxStreamDuration()));
         timeouts.put("max_connection_duration", duration(http1.maxConnectionDuration()));
         timeouts.put("drain", duration(http1.drainTimeout()));

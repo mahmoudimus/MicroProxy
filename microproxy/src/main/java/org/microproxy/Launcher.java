@@ -92,23 +92,32 @@ public final class Launcher {
               --request-head-timeout <millis>  longest HTTP/1 request head (default 30000, 0 = none)
               --max-requests-per-connection <n>  requests a client connection may carry, then
                                            Connection: close or GOAWAY (default 0 = no limit)
+                                           not enforced yet (#93): accepted, changes nothing
               --max-connection-duration <millis>  longest a client connection lives, then closes
                                            gracefully (default 0 = no limit)
+                                           not enforced yet (#93): accepted, changes nothing
               --drain-timeout <millis>     how long a connection those limits close keeps its
                                            requests in progress (default 5000)
+                                           not enforced yet (#93): accepted, changes nothing
               --request-timeout <millis>   longest a whole request (head and body) may take to
                                            arrive; 408 after (default 0 = no limit)
+                                           not enforced yet (#93): accepted, changes nothing
               --stream-idle-timeout <millis>  longest an HTTP/2 or HTTP/3 stream may be idle
                                            (default: the idle connection timeout; 0 = none)
+                                           not enforced yet (#93): accepted, changes nothing
               --max-stream-duration <millis>  longest a whole exchange may take (default 0 =
                                            no limit)
+                                           not enforced yet (#93): accepted, changes nothing
               --max-headers-count <n>      header fields a request may have; 431 over (default
                                            100, 0 = no limit; none with --littleproxy-compat)
+                                           not enforced yet (#93): accepted, changes nothing
               --max-request-headers-kb <KiB>  largest request head for every protocol, 1 to
                                            8192; 431 over (default: each protocol's own
                                            header size limit)
+                                           not enforced yet (#93): accepted, changes nothing
               --headers-with-underscores <action>  request headers whose names contain an
                                            underscore: allow (default), drop or reject (400)
+                                           not enforced yet (#93): accepted, changes nothing
               --tls-handshake-timeout <millis>  longest TLS handshake (default 10000, 0 = none)
               --tls-protocols <list>       TLS versions allowed on every TLS connection
                                            (default TLSv1.3,TLSv1.2; "" = JDK defaults)
@@ -132,7 +141,7 @@ public final class Launcher {
                                            max_stream_duration, max_headers_count,
                                            max_request_headers_kb,
                                            headers_with_underscores_action (allow, drop_header,
-                                           reject_request)
+                                           reject_request); the limits are not enforced yet (#93)
               --http1-policy <field=value,...>  the same for HTTP/1.x clients only, which also
                                            take allow_chunked_length
               --http2-policy <field=value,...>  the same for HTTP/2 clients only
@@ -221,10 +230,13 @@ public final class Launcher {
               --shared-pool                share server connections between clients
               --upstream-max-requests-per-connection <n>  requests a connection to a server
                                            may carry before it is retired (default 0 = no limit)
+                                           not enforced yet (#93): accepted, changes nothing
               --upstream-max-connection-duration <millis>  longest a connection to a server
                                            lives before it is retired (default 0 = no limit)
+                                           not enforced yet (#93): accepted, changes nothing
               --upstream-drain-timeout <millis>  how long a retired connection to a server keeps
                                            its requests in progress (default 5000)
+                                           not enforced yet (#93): accepted, changes nothing
               --max-concurrent-per-client <n>  exchanges each client IP may run at once; more
                                            get 429 (CONNECT tunnels count while open)
               --cache-dir <dir>            cache responses on disk (RFC 9111); survives restarts

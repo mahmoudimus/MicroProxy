@@ -101,11 +101,13 @@ Envoy's routes can: `HttpFilters.maxStreamDuration()` and `HttpFilters.streamIdl
 (`HttpFiltersBuilder.maxStreamDuration` and `.streamIdleTimeout`), where `null` keeps the
 policy's, zero turns the limit off, and the first filter of a chain that chooses wins.
 
-!!! note "Configuration first"
-    These fields are accepted, checked and shown by `/config_dump` now, and their stats are
-    registered at zero; the proxy enforces each as the work of
-    [#93](https://github.com/mahmoudimus/MicroProxy/issues/93) lands. Until then they do not
-    change how traffic is handled.
+!!! warning "Not enforced yet"
+    These fields, the upstream limits included, are accepted, checked and shown by
+    `/config_dump` now, and their stats are registered at zero; the proxy enforces each as the
+    work of [#93](https://github.com/mahmoudimus/MicroProxy/issues/93) lands. Until then they do
+    not change how traffic is handled: no request is refused, no header is dropped and no
+    connection is closed for them. Do not rely on `headers_with_underscores_action` or
+    `max_headers_count` to protect a server yet.
 
 ## Which policy applies
 
