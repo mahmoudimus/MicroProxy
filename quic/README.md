@@ -54,7 +54,7 @@ for (ProtectedPacket p : ProtectedPacket.splitDatagram(datagram, localIdLength, 
 | --- | --- |
 | `io.github.mahmoudimus.quic` | `VarInt` (RFC 9000 section 16), `ConnectionId` (0 to 20 bytes, value semantics), `QuicVersion` (`V1`, `V2`: salts, labels, Retry keys), `StatelessResetToken` (constant-time comparison, datagram check, HMAC derivation) |
 | `...quic.packet` | `PacketHeader` (sealed: `Initial`, `ZeroRtt`, `Handshake`, `Short`, `Retry`, `VersionNegotiation`), `PacketType`, `PacketNumber` (RFC 9000 appendix A.2 and A.3), `ProtectedPacket` (partial decode, sample offset, coalesced datagrams, header and payload unprotection, Retry verification), `PacketProtection`, `PacketBuilder`, `Packet`, `PacketDecodeException`, `UnsupportedVersionException` (with the Version Negotiation reply) |
-| `...quic.frame` | `Frame` (sealed records for every RFC 9000 frame, DATAGRAM, ACK_FREQUENCY and IMMEDIATE_ACK), `FrameType` (codes and the RFC 9000 Table 3 packet rules), `FrameDecoder`, `FrameException` |
+| `...quic.frame` | `Frame` (sealed records for every RFC 9000 frame, DATAGRAM, ACK_FREQUENCY, IMMEDIATE_ACK and RESET_STREAM_AT), `FrameType` (codes and the RFC 9000 Table 3 packet rules), `FrameDecoder`, `FrameException` |
 | `...quic.params` | `TransportParameters` (with a builder), `PreferredAddress`, `VersionInformation` (RFC 9368), `UnknownParameter` (preserved and GREASE parameters) |
 | `...quic.crypto` | `Keys` (from TLS `Secrets`, Initial keys from a connection ID, key updates), `DirectionalKeys`, `PacketKey` (AEAD seal and open in place, AEAD limits), `HeaderKey` (AES-ECB or ChaCha20 masks), `RetryIntegrity` |
 
@@ -76,8 +76,11 @@ may be up to 255 bytes (RFC 8999) so that a server can answer with Version Negot
 RFC 9368 support is partial: clients can follow an offered compatible v1/v2 switch
 and validate the server's chosen version. Full client/server conformance and the
 runner's negotiation case remain unverified. Direct v2 alone does not establish
-the extension. Reliable stream resets with partial delivery (`RESET_STREAM_AT`)
-are not implemented. See the [completion roadmap](../docs/project/2026-10-28-quic-crypto-assurance-design.md).
+the extension. Reliable stream resets with partial delivery
+(draft-ietf-quic-reliable-stream-reset-11) are partial: the `RESET_STREAM_AT` frame (0x24) and
+the empty `reset_stream_at` transport parameter (0x1d) are encoded, decoded and validated, but
+reliable-prefix delivery, retransmission and a sending API are not implemented, so connections
+never advertise the parameter. See the [completion roadmap](../docs/project/2026-10-28-quic-crypto-assurance-design.md).
 
 The [QUIC feature matrix](../docs/reference/quic-feature-matrix.md) summarizes support per
 area, and its ledger, [`quic-interop/coverage.json`](../quic-interop/coverage.json), lists each
@@ -107,6 +110,17 @@ requirement of the baseline with its role, status, tests and the issue that owns
   RFC 9000 section 7.3 once the connection layer knows them.
 - ACK_FREQUENCY and IMMEDIATE_ACK follow quinn's implementation of the ACK frequency draft, and
   `min_ack_delay` uses its draft code point `0xff04de1b`.
+- RESET_STREAM_AT (draft-ietf-quic-reliable-stream-reset-11): a Reliable Size above the Final
+  Size is a `FRAME_ENCODING_ERROR`, and the frame is allowed only in 0-RTT and 1-RTT packets. A
+  `reset_stream_at` parameter with a value is a `TRANSPORT_PARAMETER_ERROR`. The parameter is
+  remembered for 0-RTT: a server whose parameters drop it refuses 0-RTT (`allowsResumptionFrom`),
+  and a client whose accepted 0-RTT lost it closes with `PROTOCOL_VIOLATION`
+  (`validateResumptionFrom`). A connection that did not advertise the parameter, which is every
+  connection with the public configuration, closes on a RESET_STREAM_AT with
+  `FRAME_ENCODING_ERROR`, the error for a frame type it does not understand (RFC 9000 section
+  12.4); the draft names no other. The captured Firefox 159 profile still sends an empty
+  `reset_stream_at` as part of its fingerprint, so a client using it advertises a frame it then
+  rejects.
 
 ## TLS 1.3 handshake
 

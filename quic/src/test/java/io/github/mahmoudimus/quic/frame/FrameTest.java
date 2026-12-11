@@ -57,6 +57,7 @@ class FrameTest {
         frames.add(new Frame.ImmediateAck());
         for (long v : EDGES) {
             frames.add(new Frame.ResetStream(v, VarInt.MAX - v, v));
+            frames.add(new Frame.ResetStreamAt(v, VarInt.MAX - v, v, v / 2));
             frames.add(new Frame.StopSending(v, v));
             frames.add(new Frame.Crypto(v == VarInt.MAX ? v - 5 : v, bytes(5)));
             frames.add(new Frame.MaxData(v));
