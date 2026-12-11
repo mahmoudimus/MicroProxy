@@ -198,6 +198,8 @@ jobs:
       - name: Install the pinned documentation tools
         # Into the runner's Python, outside the repository; pip keeps its cache in the home directory
         run: python -m pip install -r docs/requirements.txt
+      - name: Test the llms.txt generator
+        run: python -m unittest discover -s docs/scripts -p 'test_*.py' -v
       - name: Check that docs/llms.txt is current
         run: python docs/scripts/gen_llms.py check
       - name: Build the site

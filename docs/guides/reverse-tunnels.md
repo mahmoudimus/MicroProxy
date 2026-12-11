@@ -17,7 +17,8 @@ release yet. A section that says *Planned.* describes a part that is not built;
 
 An agent opens a tunnel on one connection that it dials, in four steps:
 
-1. **Dial.** The agent opens TLS to the relay, offering ALPN `http/1.1`.
+1. **Dial.** The agent opens TLS to the relay, offering ALPN `http/1.1`: to the relay's tunnel
+    port, or to a user TLS listener when the relay takes agents there.
 
 2. **Upgrade.** It sends one HTTP/1.1 request:
 
@@ -36,6 +37,10 @@ An agent opens a tunnel on one connection that it dials, in four steps:
     backend, a TLS client certificate that names it, or whatever the relay's `TunnelAuthenticator`
     accepts.
 
+    After the request head the agent sends nothing more until it has read the relay's answer. A
+    relay that takes agents on its user TLS listener has already read the head with that
+    listener's HTTP/1.1 parser, so it refuses an upgrade with any byte after the head.
+
 3. **Accept.** The relay checks that the credential is valid for the backend named, and answers:
 
     ```http
@@ -44,16 +49,28 @@ An agent opens a tunnel on one connection that it dials, in four steps:
     Upgrade: microproxy-tunnel/1
     ```
 
-    Otherwise it answers with an error status and closes the connection: `400` for a malformed
-    request, `401` for a missing or wrong credential, `403` for a credential that belongs to
-    another backend, and `429` when the address has made too many attempts. A refusal never
-    echoes what the agent sent.
+    Any other answer is a refusal, after which the relay closes the connection. An agent treats
+    every status other than `101` as a refusal, including statuses not listed here. A refusal
+    never echoes what the agent sent. The relay refuses with:
+
+    | Status | When |
+    |---|---|
+    | `400` | The request is malformed; on a user listener, also when a byte follows its head. |
+    | `401` | The credential is missing or wrong. |
+    | `403` | The credential belongs to another backend. |
+    | `404` | On the tunnel port, the request names another path. On a user listener, the request is at the tunnel path but is not a `GET` upgrading to `microproxy-tunnel/1`; such a request is never routed to a backend. |
+    | `405` | On the tunnel port, the method is not `GET`. |
+    | `426` | On the tunnel port, the request does not carry `Upgrade: microproxy-tunnel/1` and `Connection: Upgrade`. |
+    | `429` | The address has made too many upgrade attempts. |
+    | `431` | The request head is longer than the relay accepts. |
+    | `503` | The relay cannot take a tunnel at the moment. |
 
 4. **Swap roles.** On the same connection, after the `101`, the relay is the HTTP/2 client and
     the agent is the HTTP/2 server. The relay sends the connection preface and opens one stream
-    per user request; the agent answers each stream from its backend. Both sides read the
-    HTTP/1.1 heads byte by byte, so none of the HTTP/2 bytes that follow are consumed by the
-    handshake.
+    per user request; the agent answers each stream from its backend. The relay's HTTP/2 bytes
+    may follow the `101` in the same packet, so the agent reads the `101` one byte at a time up to
+    its empty line and hands the next byte to its HTTP/2 codec. The agent sends its own HTTP/2
+    `SETTINGS` only after that.
 
 The agent's HTTP/2 settings govern the tunnel: `SETTINGS_MAX_CONCURRENT_STREAMS` bounds how many
 requests the relay may send it at once, and `SETTINGS_ENABLE_CONNECT_PROTOCOL` lets WebSockets
