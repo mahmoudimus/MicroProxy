@@ -5,6 +5,7 @@
  */
 package io.github.mahmoudimus.quic.connection;
 
+import io.github.mahmoudimus.quic.QuicVersion;
 import io.github.mahmoudimus.quic.tls.TlsConfig;
 import io.github.mahmoudimus.quic.token.BloomTokenLog;
 import io.github.mahmoudimus.quic.token.TokenKey;
@@ -16,13 +17,15 @@ import java.net.InetSocketAddress;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.InstantSource;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
 
 /**
  * How a server accepts connections: its TLS configuration (certificates, possibly selected per SNI,
  * ALPN, session tickets and 0-RTT), the transport settings, Retry-based address validation, the
  * NEW_TOKEN tokens that let returning clients skip the Retry, the connection cap, whether clients
- * may migrate, and a preferred address. Immutable and shareable.
+ * may migrate, a preferred address, and compatible version negotiation. Immutable and shareable.
  */
 public final class ServerConfig {
 
@@ -38,6 +41,9 @@ public final class ServerConfig {
     final boolean migration;
     final InetSocketAddress preferredIpv4;
     final InetSocketAddress preferredIpv6;
+    final boolean compatibleVersionNegotiation;
+    /** The Fully Deployed Versions (RFC 9368 section 5), or null for the endpoint's supported versions. */
+    final List<QuicVersion> fullyDeployedVersions;
 
     private ServerConfig(Builder b) {
         this.tls = b.tls;
@@ -52,6 +58,29 @@ public final class ServerConfig {
         this.migration = b.migration;
         this.preferredIpv4 = b.preferredIpv4;
         this.preferredIpv6 = b.preferredIpv6;
+        this.compatibleVersionNegotiation = b.compatibleVersionNegotiation;
+        this.fullyDeployedVersions = b.fullyDeployedVersions;
+    }
+
+    /**
+     * Whether the server takes part in compatible version negotiation (RFC 9368, RFC 9369): see
+     * {@link Builder#compatibleVersionNegotiation}.
+     *
+     * @return true if it sends {@code version_information} and may move a connection to a
+     *     compatible version the client offered
+     */
+    public boolean compatibleVersionNegotiation() {
+        return compatibleVersionNegotiation;
+    }
+
+    /**
+     * The Fully Deployed Versions configured with {@link Builder#fullyDeployedVersions}.
+     *
+     * @return the versions, or null for the endpoint's {@linkplain EndpointConfig#supportedVersions()
+     *     supported versions}
+     */
+    public List<QuicVersion> fullyDeployedVersions() {
+        return fullyDeployedVersions;
     }
 
     /**
@@ -100,6 +129,8 @@ public final class ServerConfig {
         b.migration = migration;
         b.preferredIpv4 = preferredIpv4;
         b.preferredIpv6 = preferredIpv6;
+        b.compatibleVersionNegotiation = compatibleVersionNegotiation;
+        b.fullyDeployedVersions = fullyDeployedVersions;
         return b;
     }
 
@@ -179,6 +210,8 @@ public final class ServerConfig {
         private boolean migration = true;
         private InetSocketAddress preferredIpv4;
         private InetSocketAddress preferredIpv6;
+        private boolean compatibleVersionNegotiation;
+        private List<QuicVersion> fullyDeployedVersions;
 
         private Builder(TlsConfig tls) {
             this.tls = Objects.requireNonNull(tls, "tls");
@@ -291,6 +324,70 @@ public final class ServerConfig {
             }
             this.preferredIpv4 = ipv4;
             this.preferredIpv6 = ipv6;
+            return this;
+        }
+
+        /**
+         * Turns compatible version negotiation on or off (off by default, which keeps every
+         * connection in the version of the client's first Initial and sends no {@code
+         * version_information}).
+         *
+         * <p>On, each connection sends {@code version_information} (RFC 9368 section 3; RFC 9369
+         * section 4 asks it of every endpoint with version 2) naming the version it chose and the
+         * {@linkplain #fullyDeployedVersions Fully Deployed Versions}. Once the ClientHello's
+         * transport parameters are read, and before the server writes its first CRYPTO frame, the
+         * connection checks the client's {@code version_information}: a Chosen Version other than
+         * the version of the client's Initial packets closes the connection with {@code
+         * VERSION_NEGOTIATION_ERROR} (0x11, RFC 9368 section 4), and a malformed one with {@code
+         * TRANSPORT_PARAMETER_ERROR}. It then picks, in the order of the endpoint's {@linkplain
+         * EndpointConfig#supportedVersions() supported versions}, the first that is the client's
+         * version or a Fully Deployed Version the client listed as available and that is
+         * compatible with the client's (versions 1 and 2 are, RFC 9369); versions it does not know
+         * are passed over. A client that sent no {@code version_information}, or a ClientHello
+         * answered with a HelloRetryRequest (already sent in the client's version), keeps the
+         * client's version.
+         *
+         * <p>When the server moves a connection to another version, every Initial and Handshake
+         * packet it sends from then on, and the 1-RTT keys, are in that version (RFC 9369 section
+         * 4.1); it still accepts the client's Initials in the original version until its Initial
+         * keys are discarded, and 0-RTT packets only in the original version. Retry is always in
+         * the client's version, before any choice. A session ticket is resumed (and 0-RTT
+         * accepted) only in the QUIC version the ticket was issued in, which its {@code
+         * version_information} records; a ticket without one counts as version 1's (RFC 9369
+         * section 5).
+         *
+         * @param enabled whether to negotiate
+         * @return this builder
+         */
+        public Builder compatibleVersionNegotiation(boolean enabled) {
+            this.compatibleVersionNegotiation = enabled;
+            return this;
+        }
+
+        /**
+         * The Fully Deployed Versions (RFC 9368 section 5): the versions every server instance of
+         * this deployment supports and negotiates. With {@link #compatibleVersionNegotiation} on,
+         * they are the Available Versions of the server's {@code version_information}, and the
+         * only versions it moves a connection to. Leave a version out while adding it to or
+         * removing it from a fleet. The order carries no meaning: the server prefers versions in
+         * the order of the endpoint's {@linkplain EndpointConfig#supportedVersions() supported
+         * versions}, and leaves out of both lists a version its endpoint does not support.
+         *
+         * @param versions the versions, possibly none
+         * @return this builder
+         * @throws IllegalArgumentException if a version is listed twice
+         * @throws NullPointerException if a version is null
+         */
+        public Builder fullyDeployedVersions(QuicVersion... versions) {
+            List<QuicVersion> list = new ArrayList<>();
+            for (QuicVersion v : versions) {
+                Objects.requireNonNull(v, "version");
+                if (list.contains(v)) {
+                    throw new IllegalArgumentException("version " + v + " listed twice");
+                }
+                list.add(v);
+            }
+            this.fullyDeployedVersions = List.copyOf(list);
             return this;
         }
 

@@ -243,6 +243,7 @@ final class ServerHandshake implements Handshake {
         session.serverName(serverName);
         session.alpn(alpn);
         session.peerTransportParameters(parameters);
+        session.selectTransportParameters(parameters);
         session.negotiated(suite, group);
 
         keySchedule = resuming != null ? new KeySchedule(suite, resuming.ticket().psk()) : new KeySchedule(suite);
@@ -304,6 +305,9 @@ final class ServerHandshake implements Handshake {
             if (serverAge < 0 || serverAge > ticket.lifetimeSeconds() * 1000) {
                 continue; // expired
             }
+            if (!resumable(ticket)) {
+                continue; // refused by the connection layer: another QUIC version's ticket
+            }
             if (prefix == null) {
                 prefix = Arrays.copyOf(raw, raw.length - offer.bindersLength());
             }
@@ -339,6 +343,18 @@ final class ServerHandshake implements Handshake {
                     Duration.ofMillis(resuming.clientAgeMillis()), Duration.ofMillis(resuming.serverAgeMillis())));
         } catch (RuntimeException e) {
             return false; // a failing policy rejects early data; the handshake goes on
+        }
+    }
+
+    /** Whether the session's resumption check, if any, accepts the transport parameters a ticket remembers. */
+    private boolean resumable(ServerTicket ticket) {
+        if (session.resumptionParameters == null) {
+            return true;
+        }
+        try {
+            return session.resumptionParameters.test(ticket.transportParameters());
+        } catch (RuntimeException e) {
+            return false; // a failing check refuses the ticket; the handshake goes on in full
         }
     }
 

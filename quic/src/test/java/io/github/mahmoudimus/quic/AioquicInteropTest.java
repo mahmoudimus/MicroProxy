@@ -8,8 +8,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.mahmoudimus.quic.connection.ClientConfig;
 import io.github.mahmoudimus.quic.connection.ConnectionError;
+import io.github.mahmoudimus.quic.connection.EndpointConfig;
 import io.github.mahmoudimus.quic.connection.ServerConfig;
 import io.github.mahmoudimus.quic.connection.TransportConfig;
+import io.github.mahmoudimus.quic.params.VersionInformation;
 import io.github.mahmoudimus.quic.tls.CertifiedKey;
 import io.github.mahmoudimus.quic.tls.NamedGroup;
 import io.github.mahmoudimus.quic.tls.ClientSessionMemoryCache;
@@ -47,6 +49,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Interoperability with aioquic, an independent QUIC implementation, used only as an external peer:
@@ -314,6 +317,47 @@ class AioquicInteropTest {
             assertEquals(Integer.toString(QuicVersion.V2.wireValue()), field(result, "version"));
             QuicConnection c = server.accepted.poll(10, TimeUnit.SECONDS);
             assertEquals(QuicVersion.V2, c.version());
+        }
+    }
+
+    /** A Java server with compatible version negotiation on, preferring version 2. */
+    private static EchoServer negotiatingServer(boolean retry) throws IOException {
+        return new EchoServer(javaServer(null, null, retry).toBuilder().compatibleVersionNegotiation(true).build(),
+                EndpointConfig.builder().supportedVersions(QuicVersion.V2, QuicVersion.V1).build());
+    }
+
+    @ParameterizedTest(name = "retry {0}")
+    @ValueSource(booleans = {false, true})
+    void javaServerMovesAnAioquicClientToVersion2(boolean retry) throws Exception {
+        // aioquic's client starts in version 1 and lists versions 1 and 2 as available; the Java
+        // server prefers version 2 and moves it there (RFC 9368 compatible version negotiation),
+        // after a Retry in version 1 when Retry is on. aioquic checks the server's
+        // version_information against the version of the packets that carried it.
+        try (EchoServer server = negotiatingServer(retry)) {
+            String result = runClient(server.address(), "--streams", "2", "--size", "50000");
+            assertEquals(Integer.toString(QuicVersion.V2.wireValue()), field(result, "version"));
+            QuicConnection c = server.accepted.poll(10, TimeUnit.SECONDS);
+            assertNotNull(c);
+            assertEquals(QuicVersion.V2, c.version());
+            assertEquals(QuicVersion.V1, c.withLock(() -> c.connection().originalVersion()));
+            assertEquals(new VersionInformation(QuicVersion.V1.wireValue(),
+                    List.of(QuicVersion.V1.wireValue(), QuicVersion.V2.wireValue())),
+                    c.withLock(() -> c.connection().peerParams().versionInformation()), "aioquic offered version 2");
+            assertEquals(retry ? 1 : 0, server.server.endpointStats().retriesSent());
+            assertTrue(server.errors().isEmpty(), server.errors().toString());
+        }
+    }
+
+    @Test
+    void javaServerKeepsAnAioquicClientThatListsOnlyVersion1() throws Exception {
+        try (EchoServer server = negotiatingServer(false)) {
+            String result = runClient(server.address(), "--available-version", "1", "--size", "20000");
+            assertEquals(Integer.toString(QuicVersion.V1.wireValue()), field(result, "version"));
+            QuicConnection c = server.accepted.poll(10, TimeUnit.SECONDS);
+            assertNotNull(c);
+            assertEquals(QuicVersion.V1, c.version());
+            assertEquals(new VersionInformation(QuicVersion.V1.wireValue(), List.of(QuicVersion.V1.wireValue())),
+                    c.withLock(() -> c.connection().peerParams().versionInformation()));
         }
     }
 
