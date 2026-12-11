@@ -74,7 +74,7 @@ class CoverageFixtureTest(unittest.TestCase):
             'dangling-symbol.json',
             "row 'fixture.rfc9368.partial': implementation reference"
             " 'scripts/security/check_quic_coverage.py#followVersionNowhere': 'followVersionNowhere'"
-            " does not occur in scripts/security/check_quic_coverage.py")
+            " is not declared in scripts/security/check_quic_coverage.py")
 
     def test_duplicate_id_fails(self):
         self.assertSingleProblem('duplicate-id.json', "row 'fixture.rfc9000.supported': duplicate id (also rows[3])")
@@ -227,8 +227,8 @@ class CoverageRuleTest(unittest.TestCase):
         # "validat" is a prefix of "validate" and must not count as an occurrence
         problems = self.changed(lambda d: self.row(d, 'fixture.rfc9000.supported')
                                 .update(implementation=[CHECKER + '#validat']))
-        self.assertEqual(["row 'fixture.rfc9000.supported': implementation reference '%s#validat': 'validat' does"
-                          " not occur in %s" % (CHECKER, CHECKER)], problems)
+        self.assertEqual(["row 'fixture.rfc9000.supported': implementation reference '%s#validat': 'validat' is"
+                          " not declared in %s" % (CHECKER, CHECKER)], problems)
 
     def test_section_and_notes_types(self):
         problems = self.changed(lambda d: self.row(d, 'fixture.rfc9000.supported')
@@ -243,6 +243,332 @@ class CoverageRuleTest(unittest.TestCase):
     def test_duplicate_json_keys_are_rejected(self):
         with self.assertRaisesRegex(ValueError, "duplicate key 'status'"):
             json.loads('{"status": "supported", "status": "partial"}', object_pairs_hook=coverage._unique_keys)
+
+
+class ScratchTree:
+    """A directory of source files, treated as tracked, for checks that must not touch the checkout."""
+
+    def __init__(self, files: dict[str, str]):
+        self._directory = tempfile.TemporaryDirectory()
+        self.root = Path(self._directory.name)
+        for path, text in files.items():
+            (self.root / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / path).write_text(text, encoding='utf-8')
+        self.tracked = set(files)
+
+    def sources(self) -> coverage.Sources:
+        return coverage.Sources(self.root, self.tracked)
+
+    def close(self):
+        self._directory.cleanup()
+
+
+def supported_row(implementation, tests):
+    return {'id': 'scratch.rfc9000.row', 'standard': 'RFC9000', 'standard_section': '16', 'role': 'both',
+            'requirement_level': 'MUST', 'implementation': implementation, 'tests': tests, 'status': 'supported',
+            'issue': None, 'notes': ''}
+
+
+def ledger(*rows):
+    return {'schema': coverage.SCHEMA, 'rows': list(rows)}
+
+
+JAVA_SAMPLE = '''package p;
+
+import java.util.List;
+
+/** Mentions {@link #javadocOnly} and javadocOnly(). */
+@SuppressWarnings({"a", "b"})
+public final class Outer<T extends Comparable<T>, U> extends Base implements First, Second {
+    // lineCommentOnly();
+    /* blockCommentOnly(); */
+    static final String STRING = "stringOnly(";
+    static final String BLOCK = """
+        textBlockOnly();
+        """;
+    static final char QUOTE = '"';
+    private final List<String> items = List.of("x", "y");
+    int[] array = {arrayElementCall(1)};
+    static final int CAST = (int) castCall(1L);
+    static final Object GENERIC = Outer.<String>genericCall();
+    static final Runnable LAMBDA = () -> lambdaCall();
+    static final int TERNARY = flag ? leftCall() : rightCall();
+    static final boolean COMPARE = a < b && c > comparedOnly;
+    static final java.util.Map<String, List<Integer>> NESTED = null;
+    int first, second;
+
+    Outer(int parameterOnly) {
+        int localOnly = localCall(parameterOnly);
+        other.memberCall();
+        new Object() {
+            void anonymousMember() {}
+        };
+        java.util.function.Supplier<String> s = new java.util.function.Supplier<>() {
+            public String diamondMember() { return lambdaLocal(() -> { int inLambda = 1; }); }
+        };
+        for (Object o : new java.util.ArrayList<String>()) {
+            loopCall(o);
+        }
+        class LocalType {
+            void localTypeMember() {}
+        }
+    }
+
+    @Deprecated
+    @SafeVarargs(x = 1) Outer() {
+        this(1);
+    }
+
+    public <V> V genericMethod() throws IllegalStateException, Thrown {
+        return returnCall();
+    }
+
+    byte[] arrayMethod() { return null; }
+
+    abstract void abstractMethod();
+
+    static {
+        staticBlockCall();
+    }
+
+    enum Kind {
+        PLAIN, WITH_ARGS(1, callInEnumArgs(2)), WITH_BODY {
+            @Override int weight() { return 2; }
+        };
+
+        Kind() {}
+        Kind(int weight) {}
+        int weight() { return 1; }
+    }
+
+    sealed interface Shape permits Circle {
+        int SIDES = 0;
+        double area();
+    }
+
+    record Circle(double radius) implements Shape {
+        public Circle {
+            check(radius);
+        }
+        public double area() { return radius; }
+    }
+
+    @interface Marker {
+        String value() default "markerDefault";
+    }
+}
+'''
+
+JAVA_DECLARED = {
+    'Outer', 'STRING', 'BLOCK', 'QUOTE', 'items', 'array', 'CAST', 'GENERIC', 'LAMBDA', 'TERNARY', 'COMPARE',
+    'NESTED', 'first',
+    'LocalType', 'localTypeMember', 'anonymousMember', 'diamondMember', 'genericMethod', 'arrayMethod',
+    'abstractMethod', 'Kind', 'PLAIN',
+    'WITH_ARGS', 'WITH_BODY', 'weight', 'Shape', 'SIDES', 'area', 'Circle', 'Marker', 'value',
+}
+
+PYTHON_SAMPLE = '''"""Mentions docstringOnly()."""
+import os
+CONSTANT = 1
+annotated: int = 2
+pair, (left, right) = 1, (2, 3)
+# commentOnly()
+
+
+def top():
+    local = 'stringOnly'
+    def inner():
+        pass
+    return local
+
+
+async def coroutine():
+    pass
+
+
+class Klass:
+    """classDocstringOnly"""
+    attribute = 1
+
+    def method(self):
+        self.instance_attribute = os.sep
+'''
+
+PYTHON_DECLARED = {'CONSTANT', 'annotated', 'pair', 'left', 'right', 'top', 'inner', 'coroutine', 'Klass',
+                   'attribute', 'method'}
+
+
+class DeclarationTest(unittest.TestCase):
+    """A reference names a declaration: a comment, string, call, local or parameter does not count."""
+
+    def test_java_declarations(self):
+        self.assertEqual(JAVA_DECLARED, coverage.java_declarations(JAVA_SAMPLE))
+
+    def test_python_declarations(self):
+        self.assertEqual(PYTHON_DECLARED, coverage.python_declarations(PYTHON_SAMPLE))
+
+    def test_names_outside_declarations_are_dangling(self):
+        tree = ScratchTree({'src/main/java/p/Outer.java': JAVA_SAMPLE, 'src/test/java/p/OuterTest.java': JAVA_SAMPLE,
+                            'tools/sample.py': PYTHON_SAMPLE, 'tools/test_sample.py': PYTHON_SAMPLE})
+        self.addCleanup(tree.close)
+        sources = tree.sources()
+        undeclared = {
+            '.java': ('javadocOnly', 'lineCommentOnly', 'blockCommentOnly', 'stringOnly', 'textBlockOnly',
+                      'arrayElementCall', 'castCall', 'genericCall', 'lambdaCall', 'leftCall', 'parameterOnly',
+                      'localOnly', 'localCall', 'memberCall', 'lambdaLocal', 'inLambda', 'loopCall', 'o',
+                      'returnCall', 'staticBlockCall',
+                      'callInEnumArgs', 'check', 'radius', 'markerDefault', 'Base', 'First', 'Second', 'Thrown',
+                      'second', 'List', 'comparedOnly', 'rightCall'),
+            '.py': ('docstringOnly', 'commentOnly', 'stringOnly', 'local', 'classDocstringOnly',
+                    'instance_attribute', 'os'),
+        }
+        paths = {'.java': ('src/main/java/p/Outer.java', 'src/test/java/p/OuterTest.java'),
+                 '.py': ('tools/sample.py', 'tools/test_sample.py')}
+        for suffix, names in undeclared.items():
+            implementation, test = paths[suffix]
+            for name in names:
+                with self.subTest(suffix=suffix, name=name):
+                    problems = coverage.validate(
+                        ledger(supported_row([implementation + '#' + name], [test + '#' + name])), sources)
+                    self.assertEqual(["row 'scratch.rfc9000.row': %s reference '%s#%s': %r is not declared in %s"
+                                      % (field, path, name, name, path)
+                                      for field, path in (('implementation', implementation), ('tests', test))],
+                                     problems)
+
+    def test_renamed_ledger_symbols_are_dangling(self):
+        # The committed ledger cites read, tag and retry, which also occur in javadoc, comments and the
+        # string ".retry"; renaming the declarations must leave those references dangling.
+        committed = coverage.load(ROOT / coverage.DEFAULT_COVERAGE)
+        cited = {ref.split('#')[0] for row in committed['rows'] for ref in row['implementation'] + row['tests']}
+        renames = {
+            'quic/src/main/java/io/github/mahmoudimus/quic/VarInt.java': ('read(', 'readRenamed('),
+            'quic/src/main/java/io/github/mahmoudimus/quic/crypto/RetryIntegrity.java': ('tag(', 'tagRenamed('),
+            'quic/src/test/java/io/github/mahmoudimus/quic/packet/PacketProtectionVectorsTest.java':
+                ('void retry(', 'void retryRenamed('),
+        }
+        files = {}
+        for path in cited:
+            text = (ROOT / path).read_text(encoding='utf-8')
+            if path in renames:
+                old, new = renames[path]
+                self.assertIn(old, text, path)
+                text = text.replace(old, new)
+            files[path] = text
+        tree = ScratchTree(files)
+        self.addCleanup(tree.close)
+        problems = coverage.validate(committed, tree.sources())
+        expected = [
+            ('rfc9000.varint', 'implementation', 'quic/src/main/java/io/github/mahmoudimus/quic/VarInt.java', 'read'),
+            ('rfc9001.retry.integrity-tag', 'implementation',
+             'quic/src/main/java/io/github/mahmoudimus/quic/crypto/RetryIntegrity.java', 'tag'),
+            ('rfc9001.retry.integrity-tag', 'tests',
+             'quic/src/test/java/io/github/mahmoudimus/quic/packet/PacketProtectionVectorsTest.java', 'retry'),
+        ]
+        self.assertEqual(["row %r: %s reference '%s#%s': %r is not declared in %s"
+                          % (rid, field, path, name, name, path) for rid, field, path, name in expected], problems)
+
+    def test_unparseable_python_is_a_problem(self):
+        tree = ScratchTree({'tools/test_broken.py': 'def broken(:\n', 'tools/fine.py': 'def fine():\n    pass\n'})
+        self.addCleanup(tree.close)
+        problems = coverage.validate(ledger(supported_row(['tools/fine.py#fine'], ['tools/test_broken.py#broken'])),
+                                     tree.sources())
+        self.assertEqual(1, len(problems), problems)
+        self.assertRegex(problems[0], r"^row 'scratch.rfc9000.row': tests reference 'tools/test_broken.py#broken':"
+                                      r" tools/test_broken.py does not parse \(.*, line 1\)$")
+
+
+class EvidenceKindTest(unittest.TestCase):
+    """References point at source files, and test references at test sources."""
+
+    sources: coverage.Sources
+
+    @classmethod
+    def setUpClass(cls):
+        cls.sources = sources()
+        cls.valid = fixture('valid.json')
+
+    def problems_for(self, field, refs):
+        document = copy.deepcopy(self.valid)
+        next(row for row in document['rows'] if row['id'] == 'fixture.rfc9000.supported')[field] = refs
+        return coverage.validate(document, self.sources)
+
+    def test_ledger_and_docs_are_not_evidence(self):
+        # Each name does occur in its file, so only the file kind can reject it.
+        for field, ref in (('tests', 'quic-interop/coverage.json#supported'),
+                           ('tests', 'quic-interop/README.md#tests'),
+                           ('implementation', 'quic-interop/README.md#implementation'),
+                           ('implementation', '.github/workflows/ci.yml#quic')):
+            with self.subTest(field=field, ref=ref):
+                path = ref.split('#')[0]
+                self.assertIn(ref.split('#')[1], (ROOT / path).read_text(encoding='utf-8'))
+                self.assertEqual(["row 'fixture.rfc9000.supported': %s reference %r: %s is not a Java or Python"
+                                  " source file" % (field, ref, path)], self.problems_for(field, [ref]))
+
+    def test_tests_must_be_test_sources(self):
+        for ref in ('quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#followVersion',
+                    CHECKER + '#validate'):
+            with self.subTest(ref=ref):
+                self.assertEqual(["row 'fixture.rfc9000.supported': tests reference %r: %s is not a test source"
+                                  " (src/test/ for Java, test_*.py for Python)" % (ref, ref.split('#')[0])],
+                                 self.problems_for('tests', [ref]))
+
+    def test_test_source_paths(self):
+        for path, expected in (('quic/src/test/java/a/BTest.java', True), ('src/test/java/A.java', True),
+                               ('quic/src/main/java/a/B.java', False), ('quic/test/java/A.java', False),
+                               ('scripts/security/test_quic_coverage.py', True), ('tools/thing_test.py', True),
+                               ('scripts/security/check_quic_coverage.py', False), ('test_x.java', False),
+                               ('src/test/resources/x.py', False)):
+            with self.subTest(path=path):
+                self.assertEqual(expected, coverage.is_test_source(path))
+
+
+class UnreadableSourceTest(unittest.TestCase):
+    """A tracked file missing from the tree, or a root outside Git, is a reported problem, not a traceback."""
+
+    def setUp(self):
+        self.tree = ScratchTree({'src/main/java/p/Impl.java': 'class Impl { void impl() {} }\n'})
+        self.addCleanup(self.tree.close)
+        self.document = ledger(supported_row(['src/main/java/p/Impl.java#impl'],
+                                             ['src/test/java/p/GoneTest.java#gone']))
+
+    def test_tracked_file_missing_from_the_tree_is_a_problem(self):
+        sources = coverage.Sources(self.tree.root, self.tree.tracked | {'src/test/java/p/GoneTest.java'})
+        self.assertEqual(["row 'scratch.rfc9000.row': tests reference 'src/test/java/p/GoneTest.java#gone':"
+                          " src/test/java/p/GoneTest.java is tracked by git but cannot be read (No such file or"
+                          " directory)"], coverage.validate(self.document, sources))
+
+    def test_missing_file_still_prints_the_summary(self):
+        path = self.tree.root / 'coverage.json'
+        path.write_text(json.dumps(self.document), encoding='utf-8')
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = coverage.main(['--root', str(self.tree.root), '--coverage', str(path)],
+                               tracked=lambda root: self.tree.tracked | {'src/test/java/p/GoneTest.java'})
+        self.assertEqual(1, rc, out.getvalue())
+        self.assertIn('cannot be read', out.getvalue())
+        self.assertTrue(out.getvalue().endswith('quic coverage: 1 row(s) (1 supported, 0 partial, 0 unsupported,'
+                                                ' 0 unverified), 1 problem(s)\n'), out.getvalue())
+
+    def test_root_outside_git_exits_one(self):
+        path = self.tree.root / 'coverage.json'
+        path.write_text(json.dumps(self.document), encoding='utf-8')
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = coverage.main(['--root', str(self.tree.root), '--coverage', str(path)])
+        self.assertEqual(1, rc, out.getvalue())
+        lines = out.getvalue().splitlines()
+        self.assertEqual(2, len(lines), lines)
+        self.assertIn('git ls-files failed: fatal: not a git repository', lines[0])
+        self.assertEqual('quic coverage: cannot list the files git tracks', lines[1])
+
+    def test_git_that_cannot_run_exits_one(self):
+        def no_git(root):
+            raise coverage.TrackedFilesError('cannot run git: [Errno 2] No such file or directory')
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = coverage.main(['--root', str(ROOT)], tracked=no_git)
+        self.assertEqual(1, rc)
+        self.assertIn('cannot run git', out.getvalue())
 
 
 class CoverageCommandTest(unittest.TestCase):

@@ -130,7 +130,12 @@ with `schema`, an optional `description` and `rows`, sorted by `id`. Each row ha
 | `issue` | Issue number, or `null` |
 | `notes` | String |
 
-A reference's path must be a file Git tracks, relative to the repository root, and the name
-after `#` must occur in it as a whole word. A `supported` row cites at least one implementation
-and one test. Any other status on a `MUST` or `promised-optional` row needs an `issue`. The
-checker confirms that the cited evidence exists, not that the tests prove the requirement.
+A reference's path must be a Java or Python source file that Git tracks, relative to the
+repository root, and the name after `#` must be declared in it: a type, method, field or enum
+constant directly in a Java type body (anonymous classes included), or a Python function, class
+or module- or class-level name. A name that only appears in a comment, a string, a call, a local
+variable or a parameter does not count, and neither does a constructor (cite its type). A `tests`
+reference must be a test source: a Java file under `src/test/` or a Python `test_*.py` or
+`*_test.py` file. A `supported` row cites at least one implementation and one test. Any other
+status on a `MUST` or `promised-optional` row needs an `issue`. The checker confirms that the
+cited evidence exists, not that the tests prove the requirement.

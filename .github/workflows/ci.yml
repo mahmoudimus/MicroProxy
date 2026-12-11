@@ -186,9 +186,10 @@ jobs:
         run: python scripts/ci/lint_workflows.py
 
   quic-coverage:
-    # The QUIC coverage ledger (quic-interop/coverage.json): every row cites tracked files and names
-    # that occur in them, supported rows cite tests, and gaps in MUST and promised-optional rows name
-    # an owning issue. The validator's tests include one failing fixture per rule. No build needed.
+    # The QUIC coverage ledger (quic-interop/coverage.json): every row cites tracked Java or Python
+    # sources and names declared in them, tests come from test sources, supported rows cite tests,
+    # and gaps in MUST and promised-optional rows name an owning issue. The validator's tests include
+    # one failing fixture per rule. No build needed.
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7.0.1

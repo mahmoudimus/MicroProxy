@@ -21,8 +21,12 @@ Rules (each violation is one problem line; any problem exits 1):
   values in the sets below; a row whose standard is ``out-of-baseline`` has the
   requirement level ``out-of-baseline``;
 - ``implementation`` and ``tests`` are lists of ``path#Name`` references: the
-  path is a repository-relative file tracked by Git and ``Name`` (a symbol or
-  test method) occurs in it as a whole word;
+  path is a repository-relative Java or Python source file tracked by Git and
+  readable in the working tree, and ``Name`` is declared in it (see
+  ``java_declarations`` and ``python_declarations``); a name that only occurs in
+  a comment, a string literal, a call or a local variable does not count;
+- a ``tests`` reference is a test source: a Java file under ``src/test/`` or a
+  Python file named ``test_*.py`` or ``*_test.py``;
 - a ``supported`` row cites at least one implementation and one test;
 - a row that is not ``supported`` and is ``MUST`` or ``promised-optional`` names
   an issue (a positive integer); ``issue`` is otherwise an integer or null;
@@ -33,6 +37,7 @@ Usage: check_quic_coverage.py [--coverage PATH] [--root DIR]
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 from pathlib import Path, PurePosixPath
 import re
@@ -81,25 +86,230 @@ def load(path: Path) -> Any:
     return json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=_unique_keys)
 
 
+class TrackedFilesError(Exception):
+    """Git could not list the tracked files (no Git, or the root is not a checkout)."""
+
+
 def tracked_files(root: Path) -> set[str]:
     """The paths Git tracks under ``root``, relative to it, with forward slashes."""
-    out = subprocess.run(['git', '-C', str(root), 'ls-files', '-z'], check=True,
-                         stdout=subprocess.PIPE).stdout
-    return {name for name in out.decode('utf-8').split('\0') if name}
+    try:
+        result = subprocess.run(['git', '-C', str(root), 'ls-files', '-z'],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except OSError as error:
+        raise TrackedFilesError('cannot run git: %s' % error) from error
+    if result.returncode != 0:
+        lines = result.stderr.decode('utf-8', 'replace').split('\n')
+        detail = ' '.join(line.strip() for line in lines if line.strip()) or 'exit status %d' % result.returncode
+        raise TrackedFilesError('git ls-files failed: %s' % detail)
+    return {name for name in result.stdout.decode('utf-8').split('\0') if name}
+
+
+# Java: comments and literals are blanked before scanning, so a name that only appears in a
+# javadoc, a comment or a string is not a declaration.
+_JAVA_LITERAL = re.compile(r'''
+      //[^\n]*                      # line comment
+    | /\*.*?\*/                     # block or javadoc comment
+    | """.*?(?<!\\)"""              # text block
+    | "(?:\\.|[^"\\\n])*"           # string
+    | '(?:\\.|[^'\\\n])+'           # char
+''', re.S | re.X)
+_JAVA_TOKEN = re.compile(r'->|::|[A-Za-z_$][A-Za-z0-9_$]*|[0-9][A-Za-z0-9_.]*|\S')
+# Words that can stand before "name(" or "name;" without that being a declaration.
+_JAVA_NOT_A_TYPE = frozenset((
+    'new', 'return', 'throw', 'throws', 'case', 'default', 'instanceof', 'yield', 'else', 'assert',
+    'do', 'extends', 'implements', 'permits', 'import', 'package',
+))
+_JAVA_TYPE_KEYWORDS = ('class', 'interface', 'enum', 'record')
+
+
+def _blank(match: re.Match[str]) -> str:
+    """A literal or comment with everything but its newlines turned to spaces (lines keep their numbers)."""
+    return re.sub(r'[^\n]', ' ', match.group(0))
+
+
+def _is_name(token: str) -> bool:
+    return bool(NAME.fullmatch(token))
+
+
+def _type_name_at(tokens: list[str], i: int) -> str | None:
+    """The name a type declaration at ``tokens[i]`` declares (``class Foo``, ``record Bar(``), or None."""
+    word = tokens[i]
+    if word not in _JAVA_TYPE_KEYWORDS or (i > 0 and tokens[i - 1] in ('.', '::')):
+        return None
+    name = tokens[i + 1] if i + 1 < len(tokens) else ''
+    if not _is_name(name):
+        return None
+    # "record" is only a keyword in "record Name(" or "record Name<"; elsewhere it can be a variable.
+    if word == 'record' and (i + 2 >= len(tokens) or tokens[i + 2] not in ('(', '<')):
+        return None
+    return name
+
+
+def _anonymous_body(tokens: list[str], i: int) -> bool:
+    """Whether the ``{`` at ``tokens[i]`` opens an anonymous class: ``new a.B<C>(args) {``."""
+    if i < 1 or tokens[i - 1] != ')':
+        return False
+    depth, j = 0, i - 1
+    while j >= 0:
+        depth += {')': 1, '(': -1}.get(tokens[j], 0)
+        if depth == 0:
+            break
+        j -= 1
+    j -= 1
+    if j >= 0 and tokens[j] == '>':              # type arguments, possibly the diamond "<>"
+        depth = 0
+        while j >= 0:
+            depth += {'>': 1, '<': -1}.get(tokens[j], 0)
+            if depth == 0:
+                break
+            j -= 1
+        j -= 1
+    if j < 0 or not _is_name(tokens[j]):
+        return False
+    while j >= 2 and tokens[j - 1] == '.' and _is_name(tokens[j - 2]):
+        j -= 2
+    return j >= 1 and tokens[j - 1] == 'new'
+
+
+def _type_arguments_before(tokens: list[str], i: int) -> bool:
+    """Whether ``tokens[i]``, a ``>``, closes type arguments that are not those of a call
+    (``List<String> name``, not ``Foo.<T>name(`` or ``a < b && c > name``)."""
+    depth = 0
+    for j in range(i, -1, -1):
+        token = tokens[j]
+        if token == '>':
+            depth += 1
+        elif token == '<':
+            depth -= 1
+            if depth == 0:
+                return j > 0 and _is_name(tokens[j - 1])
+        elif not (_is_name(token) or token in (',', '.', '?', '[', ']', '@')):
+            return False
+    return False
+
+
+def _declares_member(tokens: list[str], i: int) -> bool:
+    """Whether the name at ``tokens[i]``, directly in a type body, is the name of a method or field
+    (``Type name(``, ``Type name =``, ``Type name;``). Constructors share their type's name."""
+    after = tokens[i + 1] if i + 1 < len(tokens) else ''
+    if after not in ('(', '=', ';', ','):
+        return False
+    before = tokens[i - 1] if i > 0 else ''
+    if _is_name(before):
+        return before not in _JAVA_NOT_A_TYPE
+    if before == '>':
+        return _type_arguments_before(tokens, i - 1)
+    return before == ']'
+
+
+def java_declarations(text: str) -> set[str]:
+    """The names a Java source declares: types (at any depth), and the methods, constructors,
+    fields and enum constants declared directly in a type body (anonymous classes included).
+    Locals, parameters, lambda bodies and calls are not collected; neither is anything in a
+    comment or literal. A second field of one declaration (``int a, b;``) is not collected."""
+    tokens = _JAVA_TOKEN.findall(_JAVA_LITERAL.sub(_blank, text))
+    names: set[str] = set()
+    # One entry per open brace: its kind ('type', 'enum' while its constants run, or 'block')
+    # and the parenthesis depth it was opened at.
+    braces: list[tuple[str, int]] = []
+    parens = 0
+    header = 0                                   # first token since the last ';', '{' or '}'
+    for i, token in enumerate(tokens):
+        member = bool(braces) and braces[-1][0] in ('type', 'enum') and braces[-1][1] == parens
+        if token == '(':
+            parens += 1
+        elif token == ')':
+            parens = max(0, parens - 1)
+        elif token == '{':
+            kind = 'type' if _anonymous_body(tokens, i) else 'block'
+            if member and braces[-1][0] == 'enum' and _is_name(tokens[header] if header < i else ''):
+                kind = 'type'                    # body of an enum constant: "A { ... }"
+            for j in range(header, i):
+                if _type_name_at(tokens, j):
+                    kind = 'enum' if tokens[j] == 'enum' else 'type'
+                    break
+            braces.append((kind, parens))
+            header = i + 1
+        elif token == '}':
+            if braces:
+                braces.pop()
+            header = i + 1
+        elif token == ';':
+            if member and braces[-1][0] == 'enum':
+                braces[-1] = ('type', braces[-1][1])  # the enum's constants end at its first ';'
+            header = i + 1
+        elif token == ',' and member and braces[-1][0] == 'enum':
+            header = i + 1                       # each enum constant starts its own header
+        name = _type_name_at(tokens, i)
+        if name:
+            names.add(name)
+        elif member and _is_name(token):
+            before = tokens[i - 1] if i > 0 else ''
+            if braces[-1][0] == 'enum' and before in ('{', ','):
+                names.add(token)                 # enum constant
+            elif _declares_member(tokens, i):
+                names.add(token)
+    return names
+
+
+def python_declarations(text: str) -> set[str]:
+    """The names a Python source declares: functions and classes at any depth, and names
+    assigned at module or class level. Raises SyntaxError for a file that does not parse."""
+    names: set[str] = set()
+
+    def assigned(body: list[ast.stmt]) -> None:
+        for statement in body:
+            if isinstance(statement, ast.Assign):
+                targets = statement.targets
+            elif isinstance(statement, ast.AnnAssign):
+                targets = [statement.target]
+            else:
+                continue
+            for target in targets:
+                for node in ast.walk(target):
+                    if isinstance(node, ast.Name):
+                        names.add(node.id)
+
+    tree = ast.parse(text)
+    assigned(tree.body)
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(node.name)
+        if isinstance(node, ast.ClassDef):
+            assigned(node.body)
+    return names
+
+
+DECLARATIONS: dict[str, Callable[[str], set[str]]] = {'.java': java_declarations, '.py': python_declarations}
+
+
+def is_test_source(path: str) -> bool:
+    """A Java file under a ``src/test/`` tree, or a Python ``test_*.py`` / ``*_test.py`` file."""
+    pure = PurePosixPath(path)
+    if pure.suffix == '.java':
+        return any(pure.parts[k:k + 2] == ('src', 'test') for k in range(len(pure.parts) - 1))
+    return pure.suffix == '.py' and (pure.name.startswith('test_') or pure.stem.endswith('_test'))
 
 
 class Sources:
-    """Reads the text of tracked files once each, for the name-occurrence checks."""
+    """Reads tracked source files once each and lists the names they declare."""
 
     def __init__(self, root: Path, tracked: set[str]):
         self.root = root
         self.tracked = tracked
-        self._text: dict[str, str] = {}
+        self._declared: dict[str, set[str] | str] = {}
 
-    def text(self, path: str) -> str:
-        if path not in self._text:
-            self._text[path] = (self.root / path).read_text(encoding='utf-8', errors='replace')
-        return self._text[path]
+    def declared(self, path: str) -> set[str] | str:
+        """The names ``path`` declares, or a message saying why it could not be read or parsed."""
+        if path not in self._declared:
+            try:
+                text = (self.root / path).read_text(encoding='utf-8', errors='replace')
+                self._declared[path] = DECLARATIONS[PurePosixPath(path).suffix](text)
+            except OSError as error:
+                self._declared[path] = 'is tracked by git but cannot be read (%s)' % (error.strerror or error)
+            except SyntaxError as error:
+                self._declared[path] = 'does not parse (%s, line %s)' % (error.msg, error.lineno)
+        return self._declared[path]
 
 
 def _enum(problems: list[str], where: str, field: str, value: Any, allowed: tuple[str, ...]) -> bool:
@@ -135,8 +345,18 @@ def _references(problems: list[str], where: str, field: str, value: Any, sources
         if path not in sources.tracked:
             problems.append('%s: %s reference %r: %s is not a file tracked by git' % (where, field, ref, path))
             continue
-        if not re.search(r'(?<![A-Za-z0-9_$])' + re.escape(name) + r'(?![A-Za-z0-9_$])', sources.text(path)):
-            problems.append('%s: %s reference %r: %r does not occur in %s' % (where, field, ref, name, path))
+        if PurePosixPath(path).suffix not in DECLARATIONS:
+            problems.append('%s: %s reference %r: %s is not a Java or Python source file' % (where, field, ref, path))
+            continue
+        if field == 'tests' and not is_test_source(path):
+            problems.append('%s: %s reference %r: %s is not a test source (src/test/ for Java, test_*.py for'
+                            ' Python)' % (where, field, ref, path))
+            continue
+        declared = sources.declared(path)
+        if isinstance(declared, str):
+            problems.append('%s: %s reference %r: %s %s' % (where, field, ref, path, declared))
+        elif name not in declared:
+            problems.append('%s: %s reference %r: %r is not declared in %s' % (where, field, ref, name, path))
     return len(seen)
 
 
@@ -246,7 +466,13 @@ def main(argv: list[str] | None = None, tracked: Callable[[Path], set[str]] = tr
         print('%s: %s' % (path, error))
         print('quic coverage: unreadable ledger')
         return 1
-    problems = validate(document, Sources(root, tracked(root)))
+    try:
+        files = tracked(root)
+    except TrackedFilesError as error:
+        print('%s: %s' % (root, error))
+        print('quic coverage: cannot list the files git tracks')
+        return 1
+    problems = validate(document, Sources(root, files))
     for problem in problems:
         print('%s: %s' % (path, problem))
     rows = document.get('rows') if isinstance(document, dict) else None
