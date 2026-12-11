@@ -2562,7 +2562,8 @@ final class ClientConnection implements Runnable {
             // Every request goes to the one upstream, unless a filter pointed it at an absolute URI
             // of its own (as in an intercepted session, below); its TLS is set up as an
             // intercepted server's.
-            return proxyRequest(ex, server.reverseProxy.hostAndPort(), server.reverseProxy.tls());
+            return proxyRequest(ex, server.reverseProxy.hostAndPort(), server.reverseProxy.tls(),
+                    server.reverseProxy.h2c());
         }
 
         if (mitmHostAndPort == null
@@ -2712,17 +2713,30 @@ final class ClientConnection implements Runnable {
      *     https://} URI
      */
     private boolean proxyRequest(Exchange ex, String hostAndPort, boolean tls) throws IOException {
+        return proxyRequest(ex, hostAndPort, tls, false);
+    }
+
+    /**
+     * Proxies a request as {@link #proxyRequest(Exchange, String, boolean)} does, or, with {@code
+     * priorKnowledge} (a reverse proxy's {@code h2c://} upstream), on HTTP/2 with prior knowledge
+     * over plain TCP: no negotiation, and no HTTP/1.1 if the server does not speak HTTP/2.
+     */
+    private boolean proxyRequest(Exchange ex, String hostAndPort, boolean tls, boolean priorKnowledge)
+            throws IOException {
         try {
-            return proxyRequestHoldingSlots(ex, hostAndPort, tls);
+            return proxyRequestHoldingSlots(ex, hostAndPort, tls, priorKnowledge);
         } finally {
             releaseUpstreamSlots(ex);
         }
     }
 
     /** Proxies a request as {@link #proxyRequest} says, taking the circuit breaker slots it needs on {@code ex}. */
-    private boolean proxyRequestHoldingSlots(Exchange ex, String hostAndPort, boolean tls) throws IOException {
+    private boolean proxyRequestHoldingSlots(Exchange ex, String hostAndPort, boolean tls, boolean priorKnowledge)
+            throws IOException {
         // (A reverse proxy's upstream says whether it is reached over TLS, whatever the client's scheme.)
         Mode mode = tls || ex.channel.secureWebSocket() && server.reverseProxy == null ? Mode.TLS : Mode.PLAIN;
+        // (HTTP/2 to servers is on: a proxy with an h2c:// upstream does not start without it.)
+        priorKnowledge &= mode == Mode.PLAIN && server.http2Origins != null;
         if (mode == Mode.TLS && mitmHostAndPort == null && server.mitmManager != null) {
             // TLS to an https:// URI (or a reverse proxy's upstream) outside an intercepted
             // session: the manager's server trust applies, as it does to intercepted requests.
@@ -2735,14 +2749,17 @@ final class ClientConnection implements Runnable {
             // proxy their requests (the proxy request is the session's server's).
             key += "|proxy";
         }
+        // (An h2c:// upstream's connections are HTTP/2's alone: none for HTTP/1.1 is kept under its key.)
+        if (priorKnowledge) key += "|h2c";
         boolean webSocket = ProxyUtils.isSwitchingToWebSocketProtocol(ex.request);
         if (webSocket || "websocket".equals(ex.channel.tunnelProtocol())) ex.kind = FlowRecord.Kind.WEBSOCKET;
-        boolean pooled = !webSocket && !ex.proxyForm && usesPool(mode);
+        boolean pooled = !webSocket && !ex.proxyForm && !priorKnowledge && usesPool(mode);
         // Concurrent exchanges (HTTP/2 streams) never share an HTTP/1.1 server connection: each
         // takes an idle one of the client's for the exchange, or makes one.
         boolean multiplexed = ex.channel.multiplexed();
-        // HTTP/2 to the server is negotiated on TLS; WebSockets additionally need RFC 8441.
-        boolean http2 = server.http2Origins != null && mode == Mode.TLS
+        // HTTP/2 to the server is negotiated on TLS, or known (an h2c:// upstream); WebSockets
+        // additionally need RFC 8441.
+        boolean http2 = priorKnowledge || server.http2Origins != null && mode == Mode.TLS
                 && (mitmHostAndPort == null || sessionAllowsHttp2Upstream());
         ex.offerHttp2 = http2;
         ex.upstreamTls = mode == Mode.TLS;
@@ -2920,8 +2937,11 @@ final class ClientConnection implements Runnable {
                     try {
                         // (A plain proxy request needs a way to the session's server itself: a
                         // tunnel through an HTTP chained proxy, which would take it for its own.)
+                        // (So does HTTP/2 with prior knowledge, which a chained HTTP proxy would
+                        // take for requests of its own.)
                         conn = pooled ? lease(hostAndPort, ex, route, mode)
-                                : connect(hostAndPort, ex, route, ex.proxyForm && mode == Mode.PLAIN ? Mode.TUNNEL : mode);
+                                : connect(hostAndPort, ex, route, ex.proxyForm && mode == Mode.PLAIN || priorKnowledge
+                                        ? Mode.TUNNEL : mode);
                     } catch (SharedConnectionPool.PoolExhaustedException e) {
                         LOG.log(Level.DEBUG, ex.log + e.getMessage());
                         server.stats.cluster(route.getFirst(), hostAndPort).cxPoolOverflow.inc();
@@ -2945,9 +2965,14 @@ final class ClientConnection implements Runnable {
                         }
                         return respondFailure(ex, failure, false);
                     }
+                    if (priorKnowledge && !conn.multiplexed()) {
+                        // HTTP/2 with prior knowledge: the connection is HTTP/2's from its first byte.
+                        conn.http2 = true;
+                        conn.priorKnowledge = true;
+                    }
                     if (conn.http2) {
-                        // The server chose HTTP/2: the connection is shared from now on, and this
-                        // exchange takes its first stream.
+                        // The server chose HTTP/2 (or is known to speak it): the connection is
+                        // shared from now on, and this exchange takes its first stream.
                         reported = true;
                         ServerConnection carrier = conn;
                         try {
@@ -2978,6 +3003,13 @@ final class ClientConnection implements Runnable {
                 }
             }
             releasePending(ex);
+            if (webSocket && priorKnowledge && conn.multiplexed() && !conn.supportsWebSockets()) {
+                // An h2c:// upstream gets the WebSocket as an extended CONNECT stream or not at
+                // all: HTTP/1.1 is never tried on it.
+                conn.close();
+                return respondFailure(ex, new ProxyFailure.BadServerResponse(hostAndPort, new IOException(
+                        "the h2c upstream does not enable extended CONNECT (RFC 8441) for WebSockets")), false);
+            }
             if (webSocket && conn.multiplexed() && !conn.supportsWebSockets()) {
                 // Keep the HTTP/2 (or HTTP/3) connection for ordinary requests. This WebSocket
                 // needs a separate HTTP/1.1 connection when the origin does not advertise
@@ -6377,7 +6409,7 @@ final class ClientConnection implements Runnable {
             String hostAndPort, Exchange ex) throws IOException {
         ChainedProxy actual = carrier.chainedProxy == null ? ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION
                 : carrier.chainedProxy;
-        LOG.log(Level.DEBUG, ex.log + "HTTP/2 to " + hostAndPort + " (ALPN h2)");
+        LOG.log(Level.DEBUG, ex.log + "HTTP/2 to " + hostAndPort + (carrier.priorKnowledge ? " (prior knowledge)" : " (ALPN h2)"));
         return server.http2Origins.adopt(carrier, lookupKey, http2Key(ex, mode, hostAndPort, actual), http2Owner(mode, via),
                 ex.flow, hostAndPort, ex.log, ProxyUtils.isHEAD(ex.request));
     }

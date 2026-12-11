@@ -38,7 +38,7 @@ replay](../guides/addons.md)), and so are `--mitm` and its CA options.
 | `transparent_tls_port` | the port SNI-routed transparent TLS (and QUIC) goes to | `443` |
 | `transparent_quic_port` | with `transparent`, a UDP port for redirected QUIC, intercepted or relayed by its SNI (see [Transparent QUIC](../guides/transparent-mode.md#transparent-quic)) | none |
 | `transparent_quic_relay_idle_timeout` | seconds a relayed QUIC flow lives without a datagram | `60` |
-| `mode` | `regular`, `transparent`, `socks5` (see [SOCKS5 mode](../guides/socks.md#socks5-mode)), or `reverse:<scheme>://<host>[:<port>]` with `http`, `https` or `tcp` (see [Reverse proxy mode](../guides/reverse-proxy.md#reverse-proxy-mode)) | `regular` |
+| `mode` | `regular`, `transparent`, `socks5` (see [SOCKS5 mode](../guides/socks.md#socks5-mode)), or `reverse:<scheme>://<host>[:<port>]` with `http`, `https`, `h2c` or `tcp` (see [Reverse proxy mode](../guides/reverse-proxy.md#reverse-proxy-mode)) | `regular` |
 | `socks` | also serve SOCKS5 and SOCKS4(a) clients on the regular listener, told apart by their first byte | `false` |
 | `keep_host_header` | in reverse mode, keep the client's `Host` | `false` |
 | `normalize_path` | remove dot segments from request paths (RFC 3986; `/a/../b` is `/b`) before the health check, routing, authentication, filters and scripts see them (see [Path normalization](../guides/reverse-proxy.md#path-normalization)) | `false` |

@@ -84,8 +84,8 @@ public final class Launcher {
                                            opening TLS to the server for them, which
                                            --originate-tls (the default) does
               --mode <mode>                regular, transparent, socks5 or
-                                           reverse:<scheme>://<host>[:<port>] (scheme http, https
-                                           or tcp; default https)
+                                           reverse:<scheme>://<host>[:<port>] (scheme http, https,
+                                           h2c (HTTP/2 with prior knowledge) or tcp; default https)
               --socks                      also serve SOCKS5 and SOCKS4(a) clients on the listener,
                                            told apart by their first byte
               --reverse <spec>             reverse proxy to one upstream: [scheme://]host[:port]

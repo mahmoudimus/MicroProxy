@@ -40,8 +40,9 @@ import javax.net.ssl.SSLServerSocket;
 import javax.net.ssl.SSLSocket;
 
 /**
- * A minimal HTTP/2 origin server for tests, built on the codec: TLS with ALPN {@code h2} only, one
- * virtual thread per connection reading frames and one per stream running the test's handler. It
+ * A minimal HTTP/2 origin server for tests, built on the codec: TLS with ALPN {@code h2} only (or,
+ * with {@link Options#cleartext}, HTTP/2 with prior knowledge over plain TCP), one virtual thread
+ * per connection reading frames and one per stream running the test's handler. It
  * honours flow control in both directions, so a test can see how much the proxy let it send, and
  * it counts what tests assert on: accepted connections, concurrent streams, resets received.
  */
@@ -66,6 +67,8 @@ final class H2TestOrigin implements AutoCloseable {
         volatile List<String> origins;
         /** Ask clients for a certificate (they may send none). */
         boolean wantClientAuth;
+        /** Plain TCP, HTTP/2 with prior knowledge ({@code h2c}): no TLS, the preface first. */
+        boolean cleartext;
     }
 
     private static final Object END = new Object();
@@ -84,6 +87,8 @@ final class H2TestOrigin implements AutoCloseable {
     final List<String> proxyHeaders = new CopyOnWriteArrayList<>();
     /** The ALPN protocols each connection's client offered (connections that sent ALPN only). */
     final List<List<String>> offeredAlpn = new CopyOnWriteArrayList<>();
+    /** Connections that began with the client connection preface. */
+    final AtomicInteger prefaces = new AtomicInteger();
     private final SSLContext context;
     final List<Conn> connections = new CopyOnWriteArrayList<>();
 
@@ -95,7 +100,7 @@ final class H2TestOrigin implements AutoCloseable {
         this.handler = handler;
         this.options = options;
         this.context = context;
-        if (options.proxyProtocol) {
+        if (options.proxyProtocol || options.cleartext) {
             serverSocket = new ServerSocket(0, 50, TestSupport.LOOPBACK);
         } else {
             SSLServerSocket s = (SSLServerSocket) context.getServerSocketFactory().createServerSocket(0, 50, TestSupport.LOOPBACK);
@@ -133,7 +138,7 @@ final class H2TestOrigin implements AutoCloseable {
     }
 
     String url(String path) {
-        return "https://localhost:" + port() + path;
+        return (options.cleartext ? "http" : "https") + "://localhost:" + port() + path;
     }
 
     private void acceptLoop() {
@@ -147,6 +152,12 @@ final class H2TestOrigin implements AutoCloseable {
             accepts.incrementAndGet();
             Thread.ofVirtual().name("h2-origin-conn").start(() -> {
                 try {
+                    if (options.cleartext) {
+                        Conn c = new Conn(s);
+                        connections.add(c);
+                        c.serve();
+                        return;
+                    }
                     SSLSocket tls = options.proxyProtocol ? afterProxyHeader(s) : (SSLSocket) s;
                     // h2 when offered; http/1.1 for the HTTP/1 handler, if there is one.
                     tls.setHandshakeApplicationProtocolSelector((socket, offered) -> {
@@ -182,12 +193,15 @@ final class H2TestOrigin implements AutoCloseable {
     @Override
     public void close() throws IOException {
         serverSocket.close();
-        for (Conn c : connections) c.socket.close();
+        for (Conn c : connections) c.transport.close();
     }
 
     /** One connection from the proxy. */
     final class Conn {
+        /** The TLS socket; null in cleartext. */
         final SSLSocket socket;
+        /** The socket frames go over: {@link #socket}, or the plain one in cleartext. */
+        final Socket transport;
         private final FrameReader reader;
         private final FrameWriter writer;
         private final HpackDecoder decoder = new HpackDecoder();
@@ -201,16 +215,20 @@ final class H2TestOrigin implements AutoCloseable {
         private int lastStreamId;
         private boolean goingAway;
 
-        Conn(SSLSocket socket) throws IOException {
-            this.socket = socket;
-            socket.startHandshake();
-            if (!"h2".equals(socket.getApplicationProtocol())) throw new IOException("no h2");
-            reader = new FrameReader(new BufferedInputStream(socket.getInputStream()));
-            writer = new FrameWriter(new BufferedOutputStream(socket.getOutputStream()));
+        Conn(Socket transport) throws IOException {
+            this.transport = transport;
+            this.socket = transport instanceof SSLSocket tls ? tls : null;
+            if (socket != null) {
+                socket.startHandshake();
+                if (!"h2".equals(socket.getApplicationProtocol())) throw new IOException("no h2");
+            }
+            reader = new FrameReader(new BufferedInputStream(transport.getInputStream()));
+            writer = new FrameWriter(new BufferedOutputStream(transport.getOutputStream()));
         }
 
         void serve() throws IOException {
             reader.readClientPreface();
+            prefaces.incrementAndGet();
             lock.lock();
             try {
                 Map<Integer, Long> settings = new LinkedHashMap<>();
@@ -362,7 +380,7 @@ final class H2TestOrigin implements AutoCloseable {
 
         /** The server name the client asked for (SNI), or null if it sent none. */
         String sni() {
-            if (!(socket.getSession() instanceof ExtendedSSLSession session)) return null;
+            if (socket == null || !(socket.getSession() instanceof ExtendedSSLSession session)) return null;
             for (SNIServerName name : session.getRequestedServerNames()) {
                 if (name instanceof SNIHostName host) return host.getAsciiName();
             }
