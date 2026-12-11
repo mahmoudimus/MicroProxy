@@ -11,6 +11,7 @@ import java.net.http.HttpResponse.BodySubscribers;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -64,6 +65,11 @@ import org.microproxy.stats.StatsSource;
  *       failure mode allow} lets the request proceed.
  * </ul>
  *
+ * <p>A request the check cannot carry, such as one with a control character in a header value
+ * sent to the service or in its {@code Host}, is the client's fault, not the service's: it gets
+ * {@code 400} with the {@code DPE} response flag and the details {@code ext_authz_invalid_request},
+ * whatever the failure mode, without a call to the service and without counting as an error.
+ *
  * <pre>{@code
  * ExternalAuthorization authz = ExternalAuthorization.builder()
  *         .service(URI.create("http://authz.internal:9000/check"))
@@ -78,7 +84,10 @@ import org.microproxy.stats.StatsSource;
  * <p>The request to the service: its method is the client's ({@code GET} for a {@code CONNECT},
  * which the JDK's HTTP client cannot send), its path is the service URI's path followed by the
  * client's path and query ({@code /check/orders?id=1} for {@code /orders?id=1}; the service path
- * alone for a {@code CONNECT} or {@code *}), and it has no body. It carries {@code
+ * alone for a {@code CONNECT} or {@code *}), and it has no body. The client's path has its dot
+ * segments removed first (RFC 3986 section 5.2.4, also when written {@code %2e} or followed by
+ * {@code ;} parameters), so that {@code /../admin} is checked at {@code /check/admin}, never
+ * outside the service path; {@code X-Forwarded-Uri} keeps the target as sent. It carries {@code
  * X-Forwarded-Method}, {@code X-Forwarded-Host} (the client's {@code Host}, which the JDK's client
  * cannot set), {@code X-Forwarded-Uri} (the client's request target) and {@code X-Forwarded-For}
  * (the client's address), as Traefik's {@code forwardAuth} and nginx's {@code auth_request} do,
@@ -383,9 +392,8 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
         }
     }
 
-    /** Asks the service about {@code request}; throws on any failure, a {@code 5xx} included. */
-    Answer ask(HttpRequest request, FlowContext flow) throws IOException, InterruptedException, TimeoutException {
-        java.net.http.HttpRequest check = checkRequest(request, flow);
+    /** Sends {@code check} to the service; throws on any failure, a {@code 5xx} included. */
+    Answer ask(java.net.http.HttpRequest check) throws IOException, InterruptedException, TimeoutException {
         CompletableFuture<java.net.http.HttpResponse<byte[]>> pending = client().sendAsync(check, BODY);
         java.net.http.HttpResponse<byte[]> response;
         try {
@@ -408,12 +416,19 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
         return new Answer(status, List.copyOf(headers), response.body());
     }
 
-    /** The request sent to the service for the client's {@code request}. */
+    /**
+     * The request sent to the service for the client's {@code request}.
+     *
+     * @throws IllegalArgumentException if a value taken from the client's request (a header sent
+     *     to the service, its {@code Host}, method or target) cannot be sent, as the JDK's HTTP
+     *     client refuses control characters and characters above {@code U+00FF} in header values
+     */
     java.net.http.HttpRequest checkRequest(HttpRequest request, FlowContext flow) {
         String method = request.method().name();
         String target = request.uri();
         boolean connect = HttpMethod.CONNECT.equals(request.method());
         String pathAndQuery = connect ? null : pathAndQuery(target);
+        if (pathAndQuery != null) pathAndQuery = removeDotSegments(pathAndQuery);
         String base = service.getRawPath() == null ? "" : service.getRawPath();
         String path;
         if (pathAndQuery == null) {
@@ -459,6 +474,42 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
     private static String stripFragment(String s) {
         int hash = s.indexOf('#');
         return hash >= 0 ? s.substring(0, hash) : s;
+    }
+
+    /**
+     * {@code pathAndQuery} (starting with {@code /}) with the dot segments of its path removed as
+     * RFC 3986 section 5.2.4 does, counting {@code %2e} as a dot and ignoring a segment's {@code ;}
+     * parameters, as servlet containers do. The query is kept as it is.
+     */
+    static String removeDotSegments(String pathAndQuery) {
+        int q = pathAndQuery.indexOf('?');
+        String path = q >= 0 ? pathAndQuery.substring(0, q) : pathAndQuery;
+        if (path.indexOf('.') < 0 && !path.contains("%2e") && !path.contains("%2E")) return pathAndQuery;
+        String[] segments = path.split("/", -1);
+        ArrayDeque<String> out = new ArrayDeque<>();
+        boolean endsInDirectory = false;
+        for (int i = 1; i < segments.length; i++) {
+            String dots = dotSegment(segments[i]);
+            if (dots == null) {
+                out.addLast(segments[i]);
+                endsInDirectory = false;
+            } else {
+                if (dots.equals("..") && !out.isEmpty()) out.removeLast();
+                endsInDirectory = true;
+            }
+        }
+        StringBuilder sb = new StringBuilder(pathAndQuery.length());
+        for (String s : out) sb.append('/').append(s);
+        if (endsInDirectory || sb.isEmpty()) sb.append('/');
+        return q >= 0 ? sb.append(pathAndQuery, q, pathAndQuery.length()).toString() : sb.toString();
+    }
+
+    /** {@code "."} or {@code ".."} if {@code segment} is a dot segment, else null. */
+    private static String dotSegment(String segment) {
+        int semicolon = segment.indexOf(';');
+        String name = (semicolon >= 0 ? segment.substring(0, semicolon) : segment)
+                .replace("%2e", ".").replace("%2E", ".");
+        return name.equals(".") || name.equals("..") ? name : null;
     }
 
     /** The authority the client asked for: an absolute URI's, else the {@code Host} header. */
@@ -577,10 +628,24 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
         return response;
     }
 
+    private static HttpResponse badRequest() {
+        FullHttpResponse response = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1,
+                HttpResponseStatus.BAD_REQUEST, "Bad Request\n");
+        response.headers().set(HttpHeaderNames.CONTENT_TYPE, "text/plain; charset=utf-8");
+        response.headers().set(HttpHeaderNames.CONTENT_LENGTH, response.content().length);
+        return response;
+    }
+
+    /** Removes the client's copies of the upstream headers, which only the service may set. */
+    private void removeUpstreamHeaders(HttpRequest request) {
+        for (String name : allowedUpstreamHeaders) request.headers().remove(name);
+    }
+
     /** Applies an answer to the request: null to let it proceed, else the client's response. */
     private HttpResponse apply(Answer answer, HttpRequest request, FlowContext flow) {
         if (answer.allows()) {
             ok.increment();
+            removeUpstreamHeaders(request);
             for (String name : allowedUpstreamHeaders) {
                 List<String> values = new ArrayList<>();
                 for (Map.Entry<String, String> h : answer.headers()) {
@@ -615,7 +680,10 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
             if (!(httpObject instanceof HttpRequest request) || checked) return null;
             checked = true;
             try {
-                if (when != null && !when.test(request, flow)) return null;
+                if (when != null && !when.test(request, flow)) {
+                    removeUpstreamHeaders(request);
+                    return null;
+                }
             } catch (RuntimeException e) {
                 LOG.log(Level.WARNING, "ext_authz condition failed; checking the request", e);
             }
@@ -625,8 +693,14 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
                 cacheHits.increment();
                 return apply(answer, request, flow);
             }
+            java.net.http.HttpRequest check;
             try {
-                answer = ask(request, flow);
+                check = checkRequest(request, flow);
+            } catch (IllegalArgumentException e) {
+                return invalid(request, e);
+            }
+            try {
+                answer = ask(check);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 return failed(request, e);
@@ -646,11 +720,26 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
             }
             if (failureModeAllow) {
                 failureModeAllowed.increment();
+                removeUpstreamHeaders(request);
                 return null;
             }
             flow.addResponseFlag(ResponseFlag.UNAUTHORIZED_EXTERNAL_SERVICE);
             flow.setResponseCodeDetails("ext_authz_error");
             return forbidden();
+        }
+
+        /**
+         * Refuses a request the check cannot carry: bad client input, which neither reaches the
+         * service nor counts as its failure, so failure mode allow does not apply.
+         */
+        private HttpResponse invalid(HttpRequest request, IllegalArgumentException e) {
+            if (LOG.isLoggable(Level.DEBUG)) {
+                LOG.log(Level.DEBUG, "[conn " + flow.getConnectionId() + "] ext_authz cannot check " + request.method()
+                        + ": " + e.getMessage());
+            }
+            flow.addResponseFlag(ResponseFlag.DOWNSTREAM_PROTOCOL_ERROR);
+            flow.setResponseCodeDetails("ext_authz_invalid_request");
+            return badRequest();
         }
     }
 
@@ -735,11 +824,14 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
         /**
          * The client's request headers sent to the service, by name (case-insensitive). None by
          * default. {@code Host}, {@code Content-Length}, {@code Proxy-Authorization} and
-         * hop-by-hop headers cannot be sent ({@code X-Forwarded-Host} carries the host).
+         * hop-by-hop headers cannot be sent ({@code X-Forwarded-Host} carries the host). A
+         * request whose value for one of them cannot be sent (a control character, say) gets
+         * {@code 400}.
          *
          * @param names header names
          * @return this builder
-         * @throws IllegalArgumentException for a header that cannot be sent
+         * @throws IllegalArgumentException for a header that cannot be sent, or a name that is
+         *     not a header name
          */
         public Builder allowedRequestHeaders(String... names) {
             this.allowedRequestHeaders = names(names, "request");
@@ -748,13 +840,17 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
 
         /**
          * The headers of a {@code 200} answer set on the request before it goes on, by name
-         * (case-insensitive), replacing the client's values. None by default. A client can send
-         * these headers itself; when the service does not always answer with them, remove them
-         * from requests first (as {@code --strip-request-headers} does).
+         * (case-insensitive). None by default. Only the service sets them: the filter removes the
+         * client's copies from every request it lets through, a {@code 200} without the header,
+         * failure mode allow and requests {@link #when} skips included. (Envoy keeps the client's
+         * value when the answer lacks the header.) Do not also list them in {@code
+         * --strip-request-headers}, which runs after every filter and would remove the service's
+         * values.
          *
          * @param names header names
          * @return this builder
-         * @throws IllegalArgumentException for {@code Host}, {@code Content-Length} or a hop-by-hop header
+         * @throws IllegalArgumentException for {@code Host}, {@code Content-Length}, a hop-by-hop
+         *     header, or a name that is not a header name
          */
         public Builder allowedUpstreamHeaders(String... names) {
             this.allowedUpstreamHeaders = names(names, "upstream");
@@ -884,6 +980,11 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
                 if (name.isEmpty()) throw new IllegalArgumentException("empty ext_authz " + kind + " header name");
                 if (NOT_SENT.contains(name)) {
                     throw new IllegalArgumentException("ext_authz cannot pass the " + kind + " header " + name);
+                }
+                try {
+                    java.net.http.HttpRequest.newBuilder().header(name, "v");
+                } catch (IllegalArgumentException e) {
+                    throw new IllegalArgumentException("not a header name ext_authz can pass: " + name, e);
                 }
                 if (!list.contains(name)) list.add(name);
             }
