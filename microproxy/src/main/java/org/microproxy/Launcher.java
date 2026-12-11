@@ -30,6 +30,7 @@ import org.microproxy.extras.ConcurrencyLimiter;
 import org.microproxy.extras.FlowFilter;
 import org.microproxy.extras.HarRecorder;
 import org.microproxy.extras.HttpLogger;
+import org.microproxy.extras.LocalRateLimiter;
 import org.microproxy.extras.LogFormat;
 import org.microproxy.extras.MapLocal;
 import org.microproxy.extras.MapRemote;
@@ -239,6 +240,12 @@ public final class Launcher {
                                            not enforced yet (#93): accepted, changes nothing
               --max-concurrent-per-client <n>  exchanges each client IP may run at once; more
                                            get 429 (CONNECT tunnels count while open)
+              --local-rate-limit <spec>    a token bucket per key, as <tokens>/<interval>
+                                           [,key=client|host|user|header:<name>][,burst=<n>]
+                                           [,headers]: <tokens> every <interval> (1s, 500ms, m,
+                                           1h), per client IP by default; requests over it get
+                                           429; runs after scripts, which may set the key header
+              --local-rate-limit-shadow    count requests over --local-rate-limit, refuse none
               --cache-dir <dir>            cache responses on disk (RFC 9111); survives restarts
               --cache-size <MB>            disk cache limit (default 1024)
               --cache-memory <MB>          cache responses in memory instead
@@ -519,6 +526,8 @@ public final class Launcher {
         String logHttpView = null;
         Path protoDescriptors = null;
         int maxConcurrentPerClient = 0;
+        LocalRateLimiter.Builder localRateLimit = null;
+        boolean localRateLimitShadow = false;
         int http2MaxStreams = 0;
         boolean http2Coalesce = false;
         int http3MaxStreams = 0;
@@ -716,6 +725,8 @@ public final class Launcher {
                         throw new IllegalArgumentException(arg + " needs a positive number");
                     }
                 }
+                case "--local-rate-limit" -> localRateLimit = LocalRateLimiter.parse(value(queue, arg));
+                case "--local-rate-limit-shadow" -> localRateLimitShadow = true;
                 case "--cache-dir" -> cacheDir = Path.of(value(queue, arg));
                 case "--cache-size" -> cacheSizeMb = longValue(queue, arg);
                 case "--cache-memory" -> cacheMemoryMb = longValue(queue, arg);
@@ -997,6 +1008,17 @@ public final class Launcher {
         for (LauncherExtension extension : extensions) {
             extension.configure(bootstrap, console);
         }
+        if (localRateLimit != null) {
+            // After the scripts, so a key a script computes (a header it sets) is there to read,
+            // and in place of a limiter from the properties file.
+            bootstrap.withFiltersSource(withRateLimiterLast(bootstrap.getFiltersSource(),
+                    localRateLimit.shadow(localRateLimitShadow).build()));
+        } else if (localRateLimitShadow) {
+            throw new IllegalArgumentException("--local-rate-limit-shadow needs --local-rate-limit");
+        } else {
+            // A limiter from the properties file goes after the scripts too.
+            bootstrap.withFiltersSource(withRateLimiterLast(bootstrap.getFiltersSource(), null));
+        }
         if (!serverReplay.isEmpty()) {
             for (Path recording : serverReplay) replayOptions.load(recording);
             ServerReplay replay = replayOptions.build();
@@ -1227,6 +1249,24 @@ public final class Launcher {
             }
         }
         sources.add(Math.max(at, 0), limiter);
+        return HttpFiltersChain.of(sources.toArray(HttpFiltersSource[]::new));
+    }
+
+    /**
+     * {@code source} with its local rate limiters moved to the end, or replaced there by {@code
+     * limiter} when it is not null.
+     */
+    private static HttpFiltersSource withRateLimiterLast(HttpFiltersSource source, LocalRateLimiter limiter) {
+        List<HttpFiltersSource> sources = source instanceof HttpFiltersChain chain
+                ? new ArrayList<>(chain.sources()) : new ArrayList<>(List.of(source));
+        List<HttpFiltersSource> limiters = new ArrayList<>();
+        sources.removeIf(s -> s instanceof LocalRateLimiter && limiters.add(s));
+        if (limiter == null && limiters.isEmpty()) return source;
+        if (limiter != null) {
+            sources.add(limiter);
+        } else {
+            sources.addAll(limiters);
+        }
         return HttpFiltersChain.of(sources.toArray(HttpFiltersSource[]::new));
     }
 

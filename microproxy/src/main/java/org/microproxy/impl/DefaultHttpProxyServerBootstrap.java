@@ -602,6 +602,14 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
             // Before the other filters, so they do no work for refused requests.
             withFiltersSource(HttpFiltersChain.of(ConcurrencyLimiter.builder().permits(n).build(), filtersSource));
         }
+        if (p.containsKey("local_rate_limit")) {
+            // After the other filters (the launcher moves it after its scripts too), so a filter
+            // can compute the key it reads.
+            plusFiltersSource(org.microproxy.extras.LocalRateLimiter.parse(p.getProperty("local_rate_limit"))
+                    .shadow(bool(p, "local_rate_limit_shadow")).build());
+        } else if (bool(p, "local_rate_limit_shadow")) {
+            throw new IllegalArgumentException("local_rate_limit_shadow needs local_rate_limit");
+        }
         if (p.containsKey("log_http")) {
             String level = p.getProperty("log_http").strip();
             String format = p.getProperty("log_http_format", "text").strip();
