@@ -1,18 +1,1018 @@
 {
   "schema": "microproxy.quic-coverage/1",
-  "description": "QUIC requirement coverage ledger, checked by scripts/security/check_quic_coverage.py. Seed rows only: the full inventory against the issue #116 baseline replaces them.",
+  "description": "QUIC requirement coverage ledger for issue #116 (F0), checked by scripts/security/check_quic_coverage.py. Section- and feature-level inventory of RFC 9000, 9001, 9002, 9368, 9369, 9221 and draft-ietf-quic-reliable-stream-reset-11 (rechecked 2026-12-11 on datatracker: revision 11 of 2026-09-06, RFC Editor queue, no RFC number; frame 0x24, transport parameter 0x1d), plus the QUIC Interop Runner functional cases. Provenance: PR #114 merged on 2026-10-30 (merge commit 67777e80); the runner results of 2026-10-28 used source f18f94f0 and image mahmoudimus/microproxy-quic-interop:f18f94f04ead, digest sha256:823b3748071eb3f653357e9b476a3ec254fb7f3d95bb0cabd1951432efa59cdf, which is also :latest on 2026-12-11. Gaps point at #116 until per-gap issues exist. Human-readable summary: docs/reference/quic-feature-matrix.md.",
   "rows": [
     {
-      "id": "reliable-stream-reset.reset-stream-at",
+      "id": "ecn.sans-io",
+      "standard": "RFC9000",
+      "standard_section": "13.4.1, 13.4.2, 19.3.2",
+      "role": "both",
+      "requirement_level": "MAY",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/PacketSpace.java#onEcnReceived",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/PacketSpace.java#ecnCounters",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/PacketSpace.java#detectEcn",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Recovery.java#processEcn"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/PacketSpaceTest.java#ecnCountsAreValidated",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/RecoveryTest.java#ecnCongestionAndValidation",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/RecoveryTest.java#ecnBleachingTurnsEcnOff",
+        "quic/src/test/java/io/github/mahmoudimus/quic/congestion/CubicTest.java#ecnEventsAreNotUndone"
+      ],
+      "status": "partial",
+      "issue": 116,
+      "notes": "ECN counts, ACK_ECN, validation and the RFC 9002 section 7.1 congestion response exist in the sans-I/O layer and are unit tested. They never run over UDP: the socket drivers pass ECN 0 and nothing marks packets (ecn.socket-marking, ecn.socket-reading)."
+    },
+    {
+      "id": "ecn.socket-marking",
+      "standard": "RFC9000",
+      "standard_section": "13.4, 13.4.2",
+      "role": "both",
+      "requirement_level": "MAY",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#Connection",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Recovery.java#setSendingEcn",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Recovery.java#sendingEcn",
+        "quic/src/main/java/io/github/mahmoudimus/quic/EndpointDriver.java#openChannel",
+        "quic/src/main/java/io/github/mahmoudimus/quic/EndpointDriver.java#send"
+      ],
+      "tests": [],
+      "status": "unsupported",
+      "issue": 116,
+      "notes": "Not implemented: the Connection constructor calls recovery.setSendingEcn(false) and EndpointDriver sets no IP_TOS. The JDK can mark: on 2026-12-11, JDK 21 DatagramChannel with StandardSocketOptions.IP_TOS 1, 2 and 3 sent IPv4 and IPv6 loopback datagrams that a Linux receiver read back as ECN 1, 2 and 3 (other platforms unchecked). IP_TOS applies to a whole socket, which an endpoint shares among its connections, so a path whose ECN validation fails cannot stop marking alone. Decision: optional send-side marking is a separate issue (#116 until it exists); it needs no new dependency."
+    },
+    {
+      "id": "ecn.socket-reading",
+      "standard": "RFC9000",
+      "standard_section": "13.4.1",
+      "role": "both",
+      "requirement_level": "MAY",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/EndpointDriver.java#receiveLoop",
+        "quic/src/main/java/io/github/mahmoudimus/quic/EndpointDriver.java#route",
+        "quic/src/main/java/io/github/mahmoudimus/quic/ConnectionDriver.java#loop"
+      ],
+      "tests": [],
+      "status": "unsupported",
+      "issue": 116,
+      "notes": "DatagramChannel.receive returns only the source address, not the IP ECN field, so EndpointDriver.route and ConnectionDriver.loop pass ECN 0 and no counts are reported (RFC 9000 section 13.4.1 requires feedback only when the marks are accessible). Decision: reading needs a native or FFM socket transport, which is a separate reviewed issue (#116 until it exists), not an implied new dependency."
+    },
+    {
+      "id": "migration.client.disable-active-migration",
+      "standard": "RFC9000",
+      "standard_section": "9, 18.2",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#checkMayMigrate",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/ServerConfig.java#migration",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/ClientConfig.java#activeMigration"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/MigrationTest.java#serverThatDisablesMigrationDropsPacketsFromNewAddresses",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/MigrationTest.java#clientThatDisablesMigrationSaysSoAndDoesNotMigrate",
+        "quic/src/test/java/io/github/mahmoudimus/quic/MigrationLoopbackTest.java#migrationRefusedWhenTheServerDisablesIt"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "disable_active_migration sent and honoured in both directions."
+    },
+    {
+      "id": "migration.client.probe-and-migrate",
+      "standard": "RFC9000",
+      "standard_section": "9.1, 9.2, 9.5",
+      "role": "client",
+      "requirement_level": "MAY",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#probePath",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#startProbe",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#switchToProbe",
+        "quic/src/main/java/io/github/mahmoudimus/quic/QuicConnection.java#migrate"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/MigrationTest.java#clientProbesANewPathAndMovesThere",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/MigrationTest.java#clientProbeWithoutAnAnswerKeepsTheOldPath",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/MigrationTest.java#probeAnsweredOnTheOldPathValidatesTheNewOne",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/MigrationTest.java#probingRequiresAConfirmedHandshake",
+        "quic/src/test/java/io/github/mahmoudimus/quic/MigrationLoopbackTest.java#clientMigratesToANewPortMidStream",
+        "quic/src/test/java/io/github/mahmoudimus/quic/MigrationLoopbackTest.java#clientMigratesOntoASocketOfItsOwn"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Client path probing with an unused connection ID; aioquic never answers the probe (AioquicInteropTest.javaClientProbeIsNotAnsweredByAioquicAndTheConnectionStays)."
+    },
+    {
+      "id": "migration.client.rebind",
+      "standard": "RFC9000",
+      "standard_section": "9.2, 9.5",
+      "role": "client",
+      "requirement_level": "MAY",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#rebind",
+        "quic/src/main/java/io/github/mahmoudimus/quic/QuicConnection.java#rebind"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/MigrationTest.java#clientRebindsWithoutProbing",
+        "quic/src/test/java/io/github/mahmoudimus/quic/MigrationLoopbackTest.java#clientRebindsMidStreamWithoutProbing",
+        "quic/src/test/java/io/github/mahmoudimus/quic/AioquicInteropTest.java#javaClientRebindsAgainstAioquic"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Immediate switch to a new local address with a fresh connection ID and a PING."
+    },
+    {
+      "id": "migration.path-validation",
+      "standard": "RFC9000",
+      "standard_section": "8.2, 19.17, 19.18",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#challenge",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#onPathResponse",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#onPathValidated",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/PathResponses.java#push"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/MigrationTest.java#addressChangeValidatesThePathAndResetsCongestion",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/MigrationTest.java#serverValidatesAPathByAResponseFromAnotherAddress",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/MigrationTest.java#failedValidationFallsBackAndRespectsTheAmplificationLimit",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/MigrationTest.java#aRebindingClientSlowToAnswerIsWaitedFor"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "PATH_CHALLENGE/PATH_RESPONSE matched by data, padded to 1200 bytes within the amplification limit; failure falls back."
+    },
+    {
+      "id": "migration.preferred-address.client",
+      "standard": "RFC9000",
+      "standard_section": "9.6.2, 9.6.3",
+      "role": "client",
+      "requirement_level": "MAY",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#probePreferredAddress",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#followPreferredAddress",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/ClientConfig.java#preferredAddress"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/MigrationTest.java#clientMovesToThePreferredAddress",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/MigrationTest.java#clientMayIgnoreThePreferredAddress",
+        "quic/src/test/java/io/github/mahmoudimus/quic/MigrationLoopbackTest.java#clientMovesToThePreferredAddress"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Library support: the client probes the preferred address of its path family and switches when it answers. Runner exposure is migration.preferred-address.runner."
+    },
+    {
+      "id": "migration.preferred-address.fallback",
+      "standard": "RFC9000",
+      "standard_section": "9.6.2",
+      "role": "client",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#probePreferredAddress",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#startProbe"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/MigrationTest.java#clientProbeWithoutAnAnswerKeepsTheOldPath"
+      ],
+      "status": "unverified",
+      "issue": 116,
+      "notes": "Probe failure keeps the old path, but no test covers an unreachable or late-validating preferred address (IPv4 and IPv6). Issue #116 F3."
+    },
+    {
+      "id": "migration.preferred-address.runner",
+      "standard": "RFC9000",
+      "standard_section": "9.6",
+      "role": "both",
+      "requirement_level": "promised-optional",
+      "implementation": [
+        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#supports",
+        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#BOTH"
+      ],
+      "tests": [
+        "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/EndpointFilesTest.java#unsupportedDispatchDoesNotTouchCertificatesOrParseOtherOptions",
+        "quic-interop/test_endpoint_contract.py#test_unsupported_inputs_need_no_setup_certificates_or_network"
+      ],
+      "status": "unsupported",
+      "issue": 116,
+      "notes": "The adapter exits 127 for connectionmigration; no packet trace shows the path and connection ID change against an independent peer (aioquic's client ignores the preferred address). Issue #116 F3."
+    },
+    {
+      "id": "migration.preferred-address.server",
+      "standard": "RFC9000",
+      "standard_section": "9.6.1, 18.2",
+      "role": "server",
+      "requirement_level": "MAY",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/ServerConfig.java#preferredAddress",
+        "quic/src/main/java/io/github/mahmoudimus/quic/params/PreferredAddress.java#encode",
+        "quic/src/main/java/io/github/mahmoudimus/quic/params/PreferredAddress.java#decode"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/MigrationTest.java#clientMovesToThePreferredAddress",
+        "quic/src/test/java/io/github/mahmoudimus/quic/MigrationLoopbackTest.java#clientMovesToThePreferredAddress",
+        "quic/src/test/java/io/github/mahmoudimus/quic/AioquicInteropTest.java#aioquicClientIgnoresThePreferredAddress"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "A socket at each preferred address, advertised with connection ID sequence 1 and its reset token."
+    },
+    {
+      "id": "migration.server.follow-client",
+      "standard": "RFC9000",
+      "standard_section": "9.3, 9.3.1, 9.3.2, 9.3.3, 9.4",
+      "role": "server",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#migrate",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#pathChanged",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/PathData.java#fromPrevious"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/MigrationTest.java#migration",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/MigrationTest.java#natRebindingMidTransferKeepsTheCongestionState",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/MigrationTest.java#unvalidatedPathIsLimitedToThreeTimesWhatItSent",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/MigrationTest.java#spoofedSourceAddressDoesNotHijackTheConnection",
+        "quic/src/test/java/io/github/mahmoudimus/quic/MigrationLoopbackTest.java#natRebindingMidStream",
+        "quic/src/test/java/io/github/mahmoudimus/quic/AioquicInteropTest.java#aioquicClientMovesToANewPortMidTransfer"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "The server follows a non-probing packet from a new address, validates it, keeps congestion state for a port change only and moves to an unused connection ID."
+    },
+    {
+      "id": "reset-stream-at.api",
       "standard": "draft-ietf-quic-reliable-stream-reset-11",
-      "standard_section": "3, 4",
+      "standard_section": "5, 6",
       "role": "both",
       "requirement_level": "promised-optional",
       "implementation": [],
       "tests": [],
       "status": "unsupported",
       "issue": 116,
-      "notes": "No RESET_STREAM_AT frame (0x24) or reset_stream_at transport parameter (0x1d); issue #116 F5/F6."
+      "notes": "No QuicStream.resetAt(errorCode, reliableSize) application API. Issue #116 F6."
+    },
+    {
+      "id": "reset-stream-at.frame",
+      "standard": "draft-ietf-quic-reliable-stream-reset-11",
+      "standard_section": "4",
+      "role": "both",
+      "requirement_level": "promised-optional",
+      "implementation": [],
+      "tests": [],
+      "status": "unsupported",
+      "issue": 116,
+      "notes": "No RESET_STREAM_AT frame (type 0x24) codec, packet-type rule or size checks. Issue #116 F5."
+    },
+    {
+      "id": "reset-stream-at.reliable-delivery",
+      "standard": "draft-ietf-quic-reliable-stream-reset-11",
+      "standard_section": "5, 5.1, 5.2, 5.3, 5.4",
+      "role": "both",
+      "requirement_level": "promised-optional",
+      "implementation": [],
+      "tests": [],
+      "status": "unsupported",
+      "issue": 116,
+      "notes": "No retained-prefix retransmission or delivery up to the reliable size; ordinary RESET_STREAM discards the stream. Issue #116 F6."
+    },
+    {
+      "id": "reset-stream-at.transport-parameter",
+      "standard": "draft-ietf-quic-reliable-stream-reset-11",
+      "standard_section": "3",
+      "role": "both",
+      "requirement_level": "promised-optional",
+      "implementation": [],
+      "tests": [],
+      "status": "unsupported",
+      "issue": 116,
+      "notes": "No reset_stream_at transport parameter (0x1d); it stays unadvertised until reset-stream-at.reliable-delivery is complete. Issue #116 F5."
+    },
+    {
+      "id": "reset-stream-at.zero-rtt-memory",
+      "standard": "draft-ietf-quic-reliable-stream-reset-11",
+      "standard_section": "3",
+      "role": "both",
+      "requirement_level": "promised-optional",
+      "implementation": [],
+      "tests": [],
+      "status": "unsupported",
+      "issue": 116,
+      "notes": "Remembered reset_stream_at for 0-RTT is not stored or validated. Issue #116 F5."
+    },
+    {
+      "id": "rfc9000.address-validation.amplification",
+      "standard": "RFC9000",
+      "standard_section": "8.1, 21.3",
+      "role": "server",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Recovery.java#antiAmplificationBudget",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Recovery.java#antiAmplificationBlocked"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#serverRespectsAntiAmplificationLimit",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/RecoveryTest.java#serverIsBlockedByTheAmplificationLimit"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "At most three times the bytes received before the client address is validated."
+    },
+    {
+      "id": "rfc9000.address-validation.new-token",
+      "standard": "RFC9000",
+      "standard_section": "8.1.3, 19.7",
+      "role": "both",
+      "requirement_level": "MAY",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/token/TokenValidator.java#validationToken",
+        "quic/src/main/java/io/github/mahmoudimus/quic/token/TokenValidator.java#validate",
+        "quic/src/main/java/io/github/mahmoudimus/quic/token/BloomTokenLog.java#checkAndInsert",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/SessionCache.java#SessionCache"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ZeroRttTest.java#newTokenSkipsRetry",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ZeroRttTest.java#reusedTokenIsNotValidatedTwice",
+        "quic/src/test/java/io/github/mahmoudimus/quic/token/TokenTest.java#newTokenValidatesItsIpOnceWithinItsLifetime"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "NEW_TOKEN tokens bound to the client IP for two weeks, single use through a bloom log."
+    },
+    {
+      "id": "rfc9000.address-validation.retry",
+      "standard": "RFC9000",
+      "standard_section": "8.1.2, 17.2.5",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Endpoint.java#retry",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#handleRetry",
+        "quic/src/main/java/io/github/mahmoudimus/quic/token/TokenValidator.java#retryToken"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#statelessRetry",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#retryTokenExpired",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#retryWithLossAndSmallCids",
+        "quic/src/test/java/io/github/mahmoudimus/quic/token/TokenTest.java#retryTokenValidatesItsClientUntilExpiry",
+        "quic/src/test/java/io/github/mahmoudimus/quic/AioquicInteropTest.java#javaServerWithRetry",
+        "quic/src/test/java/io/github/mahmoudimus/quic/AioquicInteropTest.java#aioquicServerWithRetry"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Server Retry is optional (ServerConfig.retry); a client must handle Retry. Expired or foreign tokens get INVALID_TOKEN."
+    },
+    {
+      "id": "rfc9000.address-validation.token-integrity",
+      "standard": "RFC9000",
+      "standard_section": "8.1.4",
+      "role": "server",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/token/TokenValidator.java#validate",
+        "quic/src/main/java/io/github/mahmoudimus/quic/token/Token.java#Token"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/token/TokenTest.java#tamperedOrForeignTokensDoNotOpen",
+        "quic/src/test/java/io/github/mahmoudimus/quic/token/TokenTest.java#invalidTokenReturnsNull",
+        "quic/src/test/java/io/github/mahmoudimus/quic/token/TokenTest.java#missingOrForeignTokensLeaveTheClientUnvalidated"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Tokens are sealed with AES-256-GCM under a key derived from the server key."
+    },
+    {
+      "id": "rfc9000.cid.lifecycle",
+      "standard": "RFC9000",
+      "standard_section": "5.1.1, 5.1.2, 19.15, 19.16",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/LocalCidState.java#issue",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/LocalCidState.java#onRetireConnectionId",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/RemoteCidQueue.java#insert",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#issueCids"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionIdTest.java#issuanceHasSequenceNumbersAndResetTokens",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionIdTest.java#retirementIsLimitedByThePeersLimit",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionIdTest.java#invalidRetirementsAreProtocolViolations",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionIdTest.java#lifetimesRotateIdsThroughRetirePriorTo",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionIdTest.java#remoteQueueHonoursOurActiveConnectionIdLimit",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionIdTest.java#remoteQueueRejectsReusedSequenceNumbersAndRetiresStaleOnes",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#cidRotation",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#cidRetirement"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Issuing min(active_connection_id_limit, 8) IDs, Retire Prior To, CONNECTION_ID_LIMIT_ERROR and PROTOCOL_VIOLATION on bad retirements."
+    },
+    {
+      "id": "rfc9000.cid.zero-length",
+      "standard": "RFC9000",
+      "standard_section": "5.1, 5.2",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Endpoint.java#route",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Endpoint.java#knows"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#zeroLengthCid",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionIdTest.java#zeroLengthPeerIdsCannotBeReplaced"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Zero-length connection IDs are routed by address; routing by Destination Connection ID otherwise."
+    },
+    {
+      "id": "rfc9000.close.idle-timeout",
+      "standard": "RFC9000",
+      "standard_section": "10.1",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#idleTimeout",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#resetKeepAlive",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/TransportConfig.java#maxIdleTimeout",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/TransportConfig.java#keepAliveInterval"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#idleTimeout",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#idleTimeoutIsTheMinimumOfBothSides",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#keepAlive"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Idle timeout is the smaller non-zero value of both sides; keep-alive PINGs."
+    },
+    {
+      "id": "rfc9000.close.immediate",
+      "standard": "RFC9000",
+      "standard_section": "10.2",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#close",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#writeCloseFrames",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#setCloseTimer"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#instantClose1",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#instantClose2",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#instantServerClose",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#connectionCloseInEveryHandshakeSpace",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#connectionCloseWhileCongestionBlocked"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "CONNECTION_CLOSE in every space with keys, closing and draining for three PTOs."
+    },
+    {
+      "id": "rfc9000.close.stateless-reset",
+      "standard": "RFC9000",
+      "standard_section": "10.3",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Endpoint.java#statelessReset",
+        "quic/src/main/java/io/github/mahmoudimus/quic/StatelessResetToken.java#derive",
+        "quic/src/main/java/io/github/mahmoudimus/quic/StatelessResetToken.java#matches",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#isStatelessReset"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#serverStatelessReset",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#clientStatelessReset",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#statelessResetLimit",
+        "quic/src/test/java/io/github/mahmoudimus/quic/VarIntTest.java#statelessResetToken"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "HMAC-derived tokens; resets are rate limited and smaller than the packet that caused them."
+    },
+    {
+      "id": "rfc9000.datagram-size.initial",
+      "standard": "RFC9000",
+      "standard_section": "14.1",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/packet/PacketBuilder.java#MIN_INITIAL_DATAGRAM",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#MIN_INITIAL_SIZE"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#clientInitialsArePadded",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#largeInitial"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Client Initials and server datagrams with ack-eliciting Initials are padded to 1200 bytes; short Initials are dropped."
+    },
+    {
+      "id": "rfc9000.datagram-size.pmtud",
+      "standard": "RFC9000",
+      "standard_section": "14.2, 14.3, 14.4",
+      "role": "both",
+      "requirement_level": "SHOULD",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/MtuDiscovery.java#MtuDiscovery",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/MtuDiscovery.java#pollTransmit",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/MtuDiscovery.java#onProbeLost",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#buildMtuProbe"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/MtuDiscoveryTest.java#mtuDiscoveryNoLostProbesFindsMaximumUdpPayload",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/MtuDiscoveryTest.java#mtuDiscoveryLostThreeProbesLowersProbeSize",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/MtuDiscoveryTest.java#simpleBlackHoleDetection",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#connectDetectsMtu",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#mtuDiscoveryOff",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/MigrationTest.java#migrationDetectsTheNewMtuAndKeepsThePeersMaxUdpPayloadSize"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "DPLPMTUD by binary search with black hole detection. Off where IP_DONTFRAGMENT is unavailable and on unbound servers."
+    },
+    {
+      "id": "rfc9000.errors.codes",
+      "standard": "RFC9000",
+      "standard_section": "11, 20.1",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/QuicException.java#QuicException",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/ConnectionError.java#ConnectionError"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionFuzzTest.java#randomAndMutatedDatagramsNeverThrow",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionFuzzTest.java#authenticatedRandomFramesCloseCleanly",
+        "quic/src/test/java/io/github/mahmoudimus/quic/frame/FrameTest.java#malformedFrames"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Peer errors close with the RFC 9000 code and frame type; fuzzed input never closes with INTERNAL_ERROR."
+    },
+    {
+      "id": "rfc9000.flow-control.blocked",
+      "standard": "RFC9000",
+      "standard_section": "4.1, 19.12, 19.13, 19.14",
+      "role": "both",
+      "requirement_level": "SHOULD",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/StreamsState.java#canSendDataBlocked",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/StreamsState.java#streamDataBlockedLimit",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/StreamsState.java#streamsBlocked"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamLifecycleTest.java#streamDataBlockedIsGeneratedOncePerLimit",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamLifecycleTest.java#dataBlockedOnConnectionLimit",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamLifecycleTest.java#streamsBlockedAndMaxStreams"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "DATA_BLOCKED, STREAM_DATA_BLOCKED and STREAMS_BLOCKED, once per limit."
+    },
+    {
+      "id": "rfc9000.flow-control.credit",
+      "standard": "RFC9000",
+      "standard_section": "4.1, 4.2, 19.9, 19.10",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/StreamsState.java#receivedMaxData",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/StreamsState.java#receivedMaxStreamData",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/StreamsState.java#addReadCredits"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamLifecycleTest.java#streamFlowControlViolation",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamLifecycleTest.java#connectionFlowControlViolation",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamLifecycleTest.java#creditIsIssuedAsTheApplicationReads",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#streamFlowControl",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#connectionFlowControl"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "MAX_DATA and MAX_STREAM_DATA limits enforced as FLOW_CONTROL_ERROR; credit moves by an eighth of the window."
+    },
+    {
+      "id": "rfc9000.flow-control.final-size",
+      "standard": "RFC9000",
+      "standard_section": "4.4, 4.5",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/StreamsState.java#receivedReset",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Recv.java#finalSize"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamLifecycleTest.java#finalSizeErrors",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamsStateTest.java#finalOffsetFlowControl",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamsStateTest.java#resetFlowControl",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamsStateTest.java#duplicateResetFlowControl"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Final size accounting on FIN and RESET_STREAM; changes are FINAL_SIZE_ERROR."
+    },
+    {
+      "id": "rfc9000.flow-control.stream-limits",
+      "standard": "RFC9000",
+      "standard_section": "4.6, 19.11",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/StreamsState.java#receivedMaxStreams",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/StreamsState.java#queueMaxStreamId"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamLifecycleTest.java#streamLimitErrors",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamLifecycleTest.java#maxStreamsIsIssuedAsRemoteStreamsClose",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamsStateTest.java#streamLimitGrows",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamsStateTest.java#streamLimitShrinks",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#streamIdLimit"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "MAX_STREAMS credit and STREAM_LIMIT_ERROR."
+    },
+    {
+      "id": "rfc9000.frames.codec",
+      "standard": "RFC9000",
+      "standard_section": "12.4, 19",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/frame/Frame.java#Frame",
+        "quic/src/main/java/io/github/mahmoudimus/quic/frame/FrameDecoder.java#decodeAll"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/frame/FrameTest.java#everyFrameRoundTrips",
+        "quic/src/test/java/io/github/mahmoudimus/quic/frame/FrameTest.java#framesRoundTripTogether",
+        "quic/src/test/java/io/github/mahmoudimus/quic/frame/FrameTest.java#streamFlagCombinations",
+        "quic/src/test/java/io/github/mahmoudimus/quic/frame/FrameTest.java#constructorsRejectBadValues",
+        "quic/src/test/java/io/github/mahmoudimus/quic/DecoderFuzzTest.java#frames"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Every RFC 9000 frame type; FRAME_ENCODING_ERROR for malformed frames."
+    },
+    {
+      "id": "rfc9000.frames.packet-types",
+      "standard": "RFC9000",
+      "standard_section": "12.4, 12.5",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/frame/FrameType.java#isAllowedIn"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/frame/FrameTest.java#packetTypeRules",
+        "quic/src/test/java/io/github/mahmoudimus/quic/frame/FrameTest.java#ackEliciting"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Table 3 frame and packet type rules; a disallowed frame is PROTOCOL_VIOLATION."
+    },
+    {
+      "id": "rfc9000.handshake.cid-authentication",
+      "standard": "RFC9000",
+      "standard_section": "7.3",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/params/TransportParameters.java#authenticateConnectionIds",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#handlePeerParams"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/params/TransportParametersTest.java#connectionIdAuthentication"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "original_destination_connection_id, initial_source_connection_id and retry_source_connection_id checks."
+    },
+    {
+      "id": "rfc9000.handshake.crypto-buffering",
+      "standard": "RFC9000",
+      "standard_section": "7.5",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#CRYPTO_SIZE_BOUND",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#readCrypto",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/TransportConfig.java#cryptoBufferSize"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/tls/HandshakeTest.java#oversizedMessage",
+        "quic/src/test/java/io/github/mahmoudimus/quic/tls/HandshakeTest.java#messageSizeLimitIsConfigurable",
+        "quic/src/test/java/io/github/mahmoudimus/quic/tls/HandshakeTest.java#randomFragmentationManySeeds"
+      ],
+      "status": "unverified",
+      "issue": 116,
+      "notes": "Out-of-order CRYPTO data beyond 16 KiB per level is CRYPTO_BUFFER_EXCEEDED. The tests cover fragmented handshakes and the TLS message bound; no connection test drives out-of-order CRYPTO frames past the connection bound."
+    },
+    {
+      "id": "rfc9000.handshake.transport-parameters",
+      "standard": "RFC9000",
+      "standard_section": "7.4, 18",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/params/TransportParameters.java#decode",
+        "quic/src/main/java/io/github/mahmoudimus/quic/params/TransportParameters.java#encode",
+        "quic/src/main/java/io/github/mahmoudimus/quic/params/TransportParameters.java#validate"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/params/TransportParametersTest.java#coding",
+        "quic/src/test/java/io/github/mahmoudimus/quic/params/TransportParametersTest.java#everyParameterRoundTrips",
+        "quic/src/test/java/io/github/mahmoudimus/quic/params/TransportParametersTest.java#defaults",
+        "quic/src/test/java/io/github/mahmoudimus/quic/params/TransportParametersTest.java#greaseParametersArePreserved",
+        "quic/src/test/java/io/github/mahmoudimus/quic/params/TransportParametersTest.java#serverOnlyParametersFromAClient",
+        "quic/src/test/java/io/github/mahmoudimus/quic/params/TransportParametersTest.java#limits",
+        "quic/src/test/java/io/github/mahmoudimus/quic/params/TransportParametersTest.java#duplicates",
+        "quic/src/test/java/io/github/mahmoudimus/quic/params/TransportParametersTest.java#malformed",
+        "quic/src/test/java/io/github/mahmoudimus/quic/DecoderFuzzTest.java#transportParameters"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Encoding, defaults, limits, duplicates, server-only parameters and GREASE parameters."
+    },
+    {
+      "id": "rfc9000.handshake.zero-rtt-parameters",
+      "standard": "RFC9000",
+      "standard_section": "7.4.1",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/params/TransportParameters.java#forZeroRtt",
+        "quic/src/main/java/io/github/mahmoudimus/quic/params/TransportParameters.java#validateResumptionFrom",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#initZeroRtt"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ZeroRttTest.java#smallerTransportParametersRejectEarlyData"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Remembered parameters bound 0-RTT; an accepting server must not lower them."
+    },
+    {
+      "id": "rfc9000.limits.connection-cap",
+      "standard": "RFC9000",
+      "standard_section": "5.2.2, 21.2",
+      "role": "server",
+      "requirement_level": "MAY",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/ServerConfig.java#maxConnections",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Endpoint.java#connectionsRefused"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#connectionCap"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Connections beyond maxConnections are refused with CONNECTION_REFUSED."
+    },
+    {
+      "id": "rfc9000.limits.peer-driven-memory",
+      "standard": "RFC9000",
+      "standard_section": "21.6, 21.7, 21.9",
+      "role": "both",
+      "requirement_level": "SHOULD",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Assembler.java#MAX_CHUNKS",
+        "quic/src/main/java/io/github/mahmoudimus/quic/ConnectionDriver.java#INBOUND_CAPACITY",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/DatagramState.java#SIZE_BOUND",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#MAX_EARLY_1RTT_PACKETS",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#CRYPTO_SIZE_BOUND"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/AssemblerTest.java#boundedChunksDuplicateFlood",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/AssemblerTest.java#boundedChunksUnorderedOverlapFlood",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamsStateTest.java#churnKeepsMapsBounded",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/PacketSpaceTest.java#storageIsBoundedByLivePackets",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/PacketSpaceTest.java#nonAckElicitingTailIsBounded",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#datagramReceiveBufferOverflow"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Bounds on reassembly pieces, queued datagrams, early 1-RTT packets, CRYPTO buffering and packet tracking."
+    },
+    {
+      "id": "rfc9000.packets.coalescing",
+      "standard": "RFC9000",
+      "standard_section": "12.2",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/packet/ProtectedPacket.java#splitDatagram"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/packet/PacketHeaderTest.java#coalescedDatagram",
+        "quic/src/test/java/io/github/mahmoudimus/quic/packet/PacketHeaderTest.java#coalescedStopsAtADifferentConnectionIdOrGarbage"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Coalesced packets after a different Destination Connection ID or garbage are ignored."
+    },
+    {
+      "id": "rfc9000.packets.headers",
+      "standard": "RFC9000",
+      "standard_section": "17.2, 17.3",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/packet/PacketHeader.java#PacketHeader",
+        "quic/src/main/java/io/github/mahmoudimus/quic/packet/ProtectedPacket.java#parse"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/packet/PacketHeaderTest.java#longHeaderRoundTrips",
+        "quic/src/test/java/io/github/mahmoudimus/quic/packet/PacketHeaderTest.java#reservedBitsAreAProtocolViolation",
+        "quic/src/test/java/io/github/mahmoudimus/quic/packet/PacketHeaderTest.java#fixedBitMustBeSetUnlessGreased",
+        "quic/src/test/java/io/github/mahmoudimus/quic/packet/PacketHeaderTest.java#malformedHeaders",
+        "quic/src/test/java/io/github/mahmoudimus/quic/packet/PacketHeaderTest.java#initialTokenSurvives"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Long and short headers, reserved bits and the fixed bit (with GREASE)."
+    },
+    {
+      "id": "rfc9000.packets.numbers",
+      "standard": "RFC9000",
+      "standard_section": "12.3, 17.1, A.2, A.3",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/packet/PacketNumber.java#decode",
+        "quic/src/main/java/io/github/mahmoudimus/quic/packet/PacketNumber.java#truncate"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/packet/PacketNumberTest.java#rfc9000EncodingExamples",
+        "quic/src/test/java/io/github/mahmoudimus/quic/packet/PacketNumberTest.java#rfc9000DecodingExample",
+        "quic/src/test/java/io/github/mahmoudimus/quic/packet/PacketNumberTest.java#roundtripPacketNumbers"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Packet number truncation and recovery, with the RFC examples."
+    },
+    {
+      "id": "rfc9000.packets.spin-bit",
+      "standard": "RFC9000",
+      "standard_section": "17.4",
+      "role": "both",
+      "requirement_level": "MAY",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/TransportConfig.java#allowSpin",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#spinEnabled"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/packet/PacketHeaderTest.java#shortHeaderSpinAndKeyPhase"
+      ],
+      "status": "unverified",
+      "issue": null,
+      "notes": "The spin bit is off for a random one in eight connections and random when off. Only the header codec is tested; no connection-level test checks the spin value."
+    },
+    {
+      "id": "rfc9000.reliability.acks",
+      "standard": "RFC9000",
+      "standard_section": "13.2",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/PendingAcks.java#ackFrame",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/PendingAcks.java#packetReceived",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/PendingAcks.java#immediateAckRequired"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/PacketSpaceTest.java#everySecondAckElicitingPacketIsAcknowledgedAtOnce",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/PacketSpaceTest.java#reorderingTriggersAnImmediateAck",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/PacketSpaceTest.java#maxAckDelayTimeoutRequiresAnAck",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/PacketSpaceTest.java#ackFrameHasDescendingRangesAndScaledDelay",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/PacketSpaceTest.java#ackRangesAreBounded",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/PacketSpaceTest.java#nonAckElicitingPacketsGetALazyAck"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "ACK generation, delay, ranges (at most 64) and the ACK delay exponent."
+    },
+    {
+      "id": "rfc9000.reliability.optimistic-ack",
+      "standard": "RFC9000",
+      "standard_section": "21.4",
+      "role": "both",
+      "requirement_level": "MAY",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/PacketNumberFilter.java#checkAck"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/PacketSpaceTest.java#packetNumberFilterSkipsAndRejectsAcksOfSkippedNumbers",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/RecoveryTest.java#ackOfSkippedPacketNumberIsAProtocolViolation"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Skipped packet numbers detect optimistic ACKs."
+    },
+    {
+      "id": "rfc9000.reliability.retransmission",
+      "standard": "RFC9000",
+      "standard_section": "13.3",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Retransmits.java#Retransmits",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/StreamsState.java#retransmit"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/RecoveryTest.java#lostPacketControlFramesAreQueuedAgain",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamLifecycleTest.java#lostFrameIsRetransmittedWithItsFin",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#lossyReorderingTransfer",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#finishRetransmit"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Lost STREAM, CRYPTO and control frames are queued again, not packets."
+    },
+    {
+      "id": "rfc9000.streams.ids",
+      "standard": "RFC9000",
+      "standard_section": "2.1",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/StreamId.java#StreamId",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/StreamId.java#initiator",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/StreamId.java#dir"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamLifecycleTest.java#streamIdLayout",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamLifecycleTest.java#framesImplicitlyOpenLowerStreams"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Stream ID layout (initiator and direction bits) and implicit opening of lower streams."
+    },
+    {
+      "id": "rfc9000.streams.recv-states",
+      "standard": "RFC9000",
+      "standard_section": "3.2",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Recv.java#Recv",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Recv.java#state",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/StreamsState.java#received",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/StreamsState.java#receivedReset"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamLifecycleTest.java#recvStateMachineToDataRead",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamLifecycleTest.java#resetRecvdThenResetRead",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamLifecycleTest.java#readReportsResetAfterBufferedDataIsDropped"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Recv, Size Known, Data Recvd, Data Read, Reset Recvd and Reset Read."
+    },
+    {
+      "id": "rfc9000.streams.send-states",
+      "standard": "RFC9000",
+      "standard_section": "3.1",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Send.java#Send",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Send.java#state",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/StreamsState.java#write",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/StreamsState.java#finish",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/StreamsState.java#reset"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamLifecycleTest.java#sendStateMachineToDataRecvd",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamLifecycleTest.java#resetSendsResetStreamWithFinalSizeAndReleasesOnAck",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamLifecycleTest.java#stopSendingStopsWritesAndFinish"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Ready, Send, Data Sent, Reset Sent, Data Recvd and Reset Recvd."
+    },
+    {
+      "id": "rfc9000.streams.state-errors",
+      "standard": "RFC9000",
+      "standard_section": "3.3, 3.5, 19.4, 19.5",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/StreamsState.java#receivedStopSending",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/StreamsState.java#validateReceiveId"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamLifecycleTest.java#streamStateErrors",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamLifecycleTest.java#stopQueuesStopSendingAndCredit",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#resetStream",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#stopStream",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#stopBeforeFinish",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#stopDuringFinish"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Frames on the wrong stream direction are STREAM_STATE_ERROR; STOP_SENDING solicits RESET_STREAM."
     },
     {
       "id": "rfc9000.varint",
@@ -27,11 +1027,274 @@
       "tests": [
         "quic/src/test/java/io/github/mahmoudimus/quic/VarIntTest.java#sizesAtBoundaries",
         "quic/src/test/java/io/github/mahmoudimus/quic/VarIntTest.java#randomRoundTrips",
-        "quic/src/test/java/io/github/mahmoudimus/quic/VarIntTest.java#truncatedInputLeavesPosition"
+        "quic/src/test/java/io/github/mahmoudimus/quic/VarIntTest.java#truncatedInputLeavesPosition",
+        "quic/src/test/java/io/github/mahmoudimus/quic/VarIntTest.java#rfc9000Examples"
       ],
       "status": "supported",
       "issue": null,
       "notes": "Variable-length integer encoding and decoding."
+    },
+    {
+      "id": "rfc9001.alpn",
+      "standard": "RFC9001",
+      "standard_section": "8.1",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/tls/ServerHandshake.java#selectAlpn"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/tls/HandshakeTest.java#alpnIsRequired",
+        "quic/src/test/java/io/github/mahmoudimus/quic/tls/HandshakeTest.java#alpnMismatch",
+        "quic/src/test/java/io/github/mahmoudimus/quic/tls/HandshakeTest.java#alpnServerPreference",
+        "quic/src/test/java/io/github/mahmoudimus/quic/tls/HandshakeTest.java#alpnSelector",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#alpnMismatch"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "ALPN is required; no common protocol is no_application_protocol."
+    },
+    {
+      "id": "rfc9001.handshake.confirmed",
+      "standard": "RFC9001",
+      "standard_section": "4.1.1, 4.1.2, 19.20",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#confirmHandshake",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#isHandshakeConfirmed"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#handshake1rttHandling",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#dataSentBeforeTheHandshakeIsConfirmedIsSentAgainWhenLost",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#lifecycle"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "HANDSHAKE_DONE confirms the handshake on the client; the server confirms on completion."
+    },
+    {
+      "id": "rfc9001.handshake.crypto-levels",
+      "standard": "RFC9001",
+      "standard_section": "4.1.3, 4.1.4",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/tls/TlsSession.java#readHandshake",
+        "quic/src/main/java/io/github/mahmoudimus/quic/tls/TlsSession.java#writeHandshake",
+        "quic/src/main/java/io/github/mahmoudimus/quic/tls/TlsSession.java#nextSecrets",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#installSecrets"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/tls/HandshakeTest.java#randomFragmentationManySeeds",
+        "quic/src/test/java/io/github/mahmoudimus/quic/tls/HandshakeTest.java#secretsAppearInOrder",
+        "quic/src/test/java/io/github/mahmoudimus/quic/tls/HandshakeTest.java#clientHelloAtTheWrongLevel",
+        "quic/src/test/java/io/github/mahmoudimus/quic/tls/HandshakeTest.java#initialDataAfterTheKeysChanged",
+        "quic/src/test/java/io/github/mahmoudimus/quic/tls/HandshakeTest.java#dataAfterServerHelloInTheSameFlight"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Handshake bytes travel in CRYPTO frames per encryption level; data at the wrong level or after a key change is refused."
+    },
+    {
+      "id": "rfc9001.hello-retry-request",
+      "standard": "RFC9001",
+      "standard_section": "4.7",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/tls/ServerHandshake.java#sendHelloRetryRequest",
+        "quic/src/main/java/io/github/mahmoudimus/quic/tls/ClientHandshake.java#onHelloRetryRequest"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/tls/HandshakeTest.java#helloRetryRequestWhenServerPrefersX25519",
+        "quic/src/test/java/io/github/mahmoudimus/quic/tls/HandshakeTest.java#helloRetryRequestWithSha384Suite",
+        "quic/src/test/java/io/github/mahmoudimus/quic/tls/ProtocolValidationTest.java#retryCookieIsEchoedAndOnlyOneRetryIsAllowed",
+        "quic/src/test/java/io/github/mahmoudimus/quic/tls/Rfc8448Test.java#helloRetryRequestTranscript"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "HelloRetryRequest with message_hash and cookie echo; at most one retry."
+    },
+    {
+      "id": "rfc9001.key-update",
+      "standard": "RFC9001",
+      "standard_section": "6.1, 6.2, 6.3, 6.4, 6.5",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#updateKeys",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#forceKeyUpdate",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#nextKeys",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#prevKeys",
+        "quic/src/main/java/io/github/mahmoudimus/quic/crypto/Keys.java#update"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#keyUpdateSimple",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#keyUpdateReordered",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#keyUpdateWaitsThreeCurrentPtosNotThreeHandshakePtos",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#routineKeyUpdatesDuringLongTransfer",
+        "quic/src/test/java/io/github/mahmoudimus/quic/packet/PacketProtectionVectorsTest.java#keyUpdateVector",
+        "quic/src/test/java/io/github/mahmoudimus/quic/packet/PacketProtectionVectorsTest.java#keyUpdateKeepsHeaderKeys",
+        "quic/src/test/java/io/github/mahmoudimus/quic/AioquicInteropTest.java#aioquicServerStartsKeyUpdate"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Local, routine and peer-initiated updates; previous keys are kept for three PTOs."
+    },
+    {
+      "id": "rfc9001.key-update-error",
+      "standard": "RFC9001",
+      "standard_section": "6.7",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#prevUpdateUnacked",
+        "quic/src/main/java/io/github/mahmoudimus/quic/QuicException.java#KEY_UPDATE_ERROR"
+      ],
+      "tests": [],
+      "status": "unverified",
+      "issue": 116,
+      "notes": "A second update before the first is acknowledged closes with KEY_UPDATE_ERROR; no test sends one."
+    },
+    {
+      "id": "rfc9001.keys.aead-limits",
+      "standard": "RFC9001",
+      "standard_section": "6.6, B",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/crypto/PacketKey.java#confidentialityLimit",
+        "quic/src/main/java/io/github/mahmoudimus/quic/crypto/PacketKey.java#integrityLimit",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#authenticationFailures"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#routineKeyUpdatesDuringLongTransfer"
+      ],
+      "status": "partial",
+      "issue": 116,
+      "notes": "The confidentiality limit triggers routine updates. The integrity limit closes with AEAD_LIMIT_REACHED, but no test drives forged packets past it."
+    },
+    {
+      "id": "rfc9001.keys.discard",
+      "standard": "RFC9001",
+      "standard_section": "4.9, 4.9.1, 4.9.2, 4.9.3",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Recovery.java#discardSpace",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Recovery.java#discardZeroRttPackets"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/RecoveryTest.java#discardingInitialKeysDropsItsPackets",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/RecoveryTest.java#idleAndKeyDiscardTimers"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Initial keys dropped on the first Handshake packet, Handshake keys on confirmation, 0-RTT keys three PTOs after the first 1-RTT packet."
+    },
+    {
+      "id": "rfc9001.packet-protection.aead",
+      "standard": "RFC9001",
+      "standard_section": "5.1, 5.3",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/crypto/PacketKey.java#seal",
+        "quic/src/main/java/io/github/mahmoudimus/quic/crypto/PacketKey.java#open",
+        "quic/src/main/java/io/github/mahmoudimus/quic/crypto/PacketKey.java#nonce"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/crypto/PacketKeyNonceTest.java#nonceDrivesPacketProtectionRoundTripsForEveryAvailableSuiteAndSize",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#handshakeWithEveryCipherSuiteAndVersion"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "AES-128-GCM, AES-256-GCM and ChaCha20-Poly1305 packet protection."
+    },
+    {
+      "id": "rfc9001.packet-protection.header",
+      "standard": "RFC9001",
+      "standard_section": "5.4",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/crypto/HeaderKey.java#protect",
+        "quic/src/main/java/io/github/mahmoudimus/quic/crypto/HeaderKey.java#unprotect",
+        "quic/src/main/java/io/github/mahmoudimus/quic/crypto/HeaderKey.java#computeMask"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/packet/PacketProtectionVectorsTest.java#clientInitialMask",
+        "quic/src/test/java/io/github/mahmoudimus/quic/packet/HeaderProtectionTimingTest.java#everyLengthPreservesWireBytesAndBufferState",
+        "quic/src/test/java/io/github/mahmoudimus/quic/packet/PacketHeaderTest.java#minimumPayloadIsPaddedForTheSample"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "AES and ChaCha20 header protection with the 16-byte sample."
+    },
+    {
+      "id": "rfc9001.packet-protection.initial",
+      "standard": "RFC9001",
+      "standard_section": "5.2, A.1, A.2, A.3",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/crypto/Keys.java#initial",
+        "quic/src/main/java/io/github/mahmoudimus/quic/crypto/Keys.java#initialSecrets"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/packet/PacketProtectionVectorsTest.java#initialKeys",
+        "quic/src/test/java/io/github/mahmoudimus/quic/packet/PacketProtectionVectorsTest.java#clientInitial",
+        "quic/src/test/java/io/github/mahmoudimus/quic/packet/PacketProtectionVectorsTest.java#clientInitialFromBuilder",
+        "quic/src/test/java/io/github/mahmoudimus/quic/packet/PacketProtectionVectorsTest.java#serverInitial"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Initial secrets from the Destination Connection ID, checked against RFC 9001 appendix A."
+    },
+    {
+      "id": "rfc9001.packet-protection.receive-order",
+      "standard": "RFC9001",
+      "standard_section": "5.5, 5.6, 5.7",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#early1rtt",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#MAX_EARLY_1RTT_PACKETS",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#handleZeroRtt"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#handshake1rttHandling",
+        "quic/src/test/java/io/github/mahmoudimus/quic/packet/PacketHeaderTest.java#authenticationFailureReturnsNull"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "A server buffers up to 100 1-RTT packets that overtake the client Finished; packets that fail authentication are dropped."
+    },
+    {
+      "id": "rfc9001.peer-authentication",
+      "standard": "RFC9001",
+      "standard_section": "4.4",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/tls/HostnameChecker.java#matches",
+        "quic/src/main/java/io/github/mahmoudimus/quic/tls/ClientHandshake.java#onCertificate",
+        "quic/src/main/java/io/github/mahmoudimus/quic/tls/ClientHandshake.java#onCertificateVerify",
+        "quic/src/main/java/io/github/mahmoudimus/quic/tls/ServerHandshake.java#onCertificate"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/tls/HandshakeTest.java#untrustedCertificate",
+        "quic/src/test/java/io/github/mahmoudimus/quic/tls/HandshakeTest.java#hostnameMismatch",
+        "quic/src/test/java/io/github/mahmoudimus/quic/tls/HandshakeTest.java#wildcardCertificate",
+        "quic/src/test/java/io/github/mahmoudimus/quic/tls/HandshakeTest.java#corruptedCertificateVerify",
+        "quic/src/test/java/io/github/mahmoudimus/quic/tls/HandshakeTest.java#clientCertificateRequired",
+        "quic/src/test/java/io/github/mahmoudimus/quic/tls/HandshakeTest.java#clientCertificateUntrusted",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#rejectUntrustedServerCertificate"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Server certificate chain and host name checks; optional client certificates."
     },
     {
       "id": "rfc9001.retry.integrity-tag",
@@ -49,6 +1312,359 @@
       "status": "supported",
       "issue": null,
       "notes": "Retry Integrity Tag for v1 and v2, checked against the RFC 9001 and RFC 9369 vectors."
+    },
+    {
+      "id": "rfc9001.session-resumption",
+      "standard": "RFC9001",
+      "standard_section": "4.5",
+      "role": "both",
+      "requirement_level": "MAY",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/tls/Ticketer.java#encrypt",
+        "quic/src/main/java/io/github/mahmoudimus/quic/tls/Ticketer.java#decrypt",
+        "quic/src/main/java/io/github/mahmoudimus/quic/tls/ServerHandshake.java#acceptPsk",
+        "quic/src/main/java/io/github/mahmoudimus/quic/tls/ServerHandshake.java#sendTicket",
+        "quic/src/main/java/io/github/mahmoudimus/quic/tls/ClientHandshake.java#onNewSessionTicket",
+        "quic/src/main/java/io/github/mahmoudimus/quic/tls/ClientSessionMemoryCache.java#take"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/tls/ResumptionTest.java#resumesWithATicket",
+        "quic/src/test/java/io/github/mahmoudimus/quic/tls/ResumptionTest.java#expiredTicketMakesAFullHandshake",
+        "quic/src/test/java/io/github/mahmoudimus/quic/tls/ResumptionTest.java#anotherServersTicketMakesAFullHandshake",
+        "quic/src/test/java/io/github/mahmoudimus/quic/tls/ResumptionTest.java#badBinderIsDecryptError",
+        "quic/src/test/java/io/github/mahmoudimus/quic/tls/Rfc8448ResumptionTest.java#resumptionPskFromTheTicket",
+        "quic/src/test/java/io/github/mahmoudimus/quic/tls/Rfc8448ResumptionTest.java#pskBinder",
+        "quic/src/test/java/io/github/mahmoudimus/quic/ZeroRttLoopbackTest.java#resumes"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Stateless AES-256-GCM tickets with rotating keys; psk_dhe_ke only."
+    },
+    {
+      "id": "rfc9001.tls-acceptance",
+      "standard": "RFC9001",
+      "standard_section": "4.4",
+      "role": "both",
+      "requirement_level": "SHOULD",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/tls/TlsAcceptancePolicy.java#TlsAcceptancePolicy",
+        "quic/src/main/java/io/github/mahmoudimus/quic/tls/TlsAcceptancePolicy.java#checkRules"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/tls/TlsAcceptancePolicyTest.java#suiteWildcardsRejectStaticRsaWhileAllowingEcdhe",
+        "quic/src/test/java/io/github/mahmoudimus/quic/tls/TlsAcceptancePolicyTest.java#cipherKeySizeChecksUseTheNegotiatedKeyLength",
+        "quic/src/test/java/io/github/mahmoudimus/quic/tls/TlsAcceptancePolicyTest.java#anUninterpretableKeySizeRestrictionFailsClosed",
+        "quic/src/test/java/io/github/mahmoudimus/quic/tls/TlsAcceptancePolicyTest.java#disabledDelegationSignaturesAreRejectedBeforeCertificateVerify"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Local acceptance policy from the JDK security properties (disabled algorithms, key sizes); unknown restrictions fail closed."
+    },
+    {
+      "id": "rfc9001.tls-adjustments",
+      "standard": "RFC9001",
+      "standard_section": "8.2, 8.3, 8.4",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/tls/ServerHandshake.java#onClientHello",
+        "quic/src/main/java/io/github/mahmoudimus/quic/tls/ClientHandshake.java#onEncryptedExtensions"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/tls/HandshakeTest.java#clientWithoutTransportParameters",
+        "quic/src/test/java/io/github/mahmoudimus/quic/tls/HandshakeTest.java#serverWithoutTransportParameters",
+        "quic/src/test/java/io/github/mahmoudimus/quic/tls/ProtocolValidationTest.java#legacySessionIdIsAProtocolViolation"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "quic_transport_parameters required; no EndOfEarlyData; a legacy_session_id (middlebox compatibility) is PROTOCOL_VIOLATION."
+    },
+    {
+      "id": "rfc9001.tls-errors",
+      "standard": "RFC9001",
+      "standard_section": "4.8",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/tls/TlsAlert.java#TlsAlert",
+        "quic/src/main/java/io/github/mahmoudimus/quic/QuicException.java#tlsAlert"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/tls/HandshakeTest.java#corruptedServerFinished",
+        "quic/src/test/java/io/github/mahmoudimus/quic/tls/HandshakeTest.java#noCommonCipherSuite",
+        "quic/src/test/java/io/github/mahmoudimus/quic/tls/HandshakeTest.java#keyUpdateMessageIsRefused"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "TLS alerts become CRYPTO_ERROR 0x0100 + alert."
+    },
+    {
+      "id": "rfc9001.tls-version",
+      "standard": "RFC9001",
+      "standard_section": "4.2",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/tls/ServerHandshake.java#onClientHello"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/tls/ProtocolValidationTest.java#tls13Required",
+        "quic/src/test/java/io/github/mahmoudimus/quic/tls/ProtocolValidationTest.java#serverHelloVersion"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "TLS 1.3 only."
+    },
+    {
+      "id": "rfc9001.zero-rtt.accept-reject",
+      "standard": "RFC9001",
+      "standard_section": "4.6.1, 4.6.2, 5.6",
+      "role": "both",
+      "requirement_level": "MAY",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/tls/ServerHandshake.java#acceptEarlyData",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#zeroRttAccepted",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#zeroRttRejected"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/tls/ResumptionTest.java#earlyDataAccepted",
+        "quic/src/test/java/io/github/mahmoudimus/quic/tls/ResumptionTest.java#earlyDataRejectedWhenTheServerHasItOff",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ZeroRttTest.java#earlyDataAccepted",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ZeroRttTest.java#earlyDataRejectedIsSentAgainIn1Rtt",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ZeroRttTest.java#earlyDataRejectedIsSentAgainWhenItsFirst1RttPacketIsLost",
+        "quic/src/test/java/io/github/mahmoudimus/quic/ZeroRttLoopbackTest.java#zeroRttRequestIsServedFromEarlyData",
+        "quic/src/test/java/io/github/mahmoudimus/quic/ZeroRttLoopbackTest.java#rejectedZeroRttIsSentAgain",
+        "quic/src/test/java/io/github/mahmoudimus/quic/AioquicInteropTest.java#aioquicClientResumesWithZeroRttAgainstJavaServer",
+        "quic/src/test/java/io/github/mahmoudimus/quic/AioquicInteropTest.java#javaClientResumesWithZeroRttAgainstAioquicServer"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "max_early_data_size must be 0xffffffff; rejected 0-RTT is sent again in 1-RTT without counting as lost."
+    },
+    {
+      "id": "rfc9001.zero-rtt.config",
+      "standard": "RFC9001",
+      "standard_section": "4.6.3",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/tls/ServerHandshake.java#acceptEarlyData",
+        "quic/src/main/java/io/github/mahmoudimus/quic/params/TransportParameters.java#validateResumptionFrom"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/tls/ResumptionTest.java#alpnChangeRejectsEarlyData",
+        "quic/src/test/java/io/github/mahmoudimus/quic/tls/ResumptionTest.java#transportParameterCheckRejectsEarlyData",
+        "quic/src/test/java/io/github/mahmoudimus/quic/tls/ResumptionTest.java#helloRetryRequestDropsEarlyDataButResumes",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ZeroRttTest.java#alpnChangeRejectsEarlyData"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "ALPN, suite, server name and transport parameters must match the ticket."
+    },
+    {
+      "id": "rfc9001.zero-rtt.replay",
+      "standard": "RFC9001",
+      "standard_section": "9.2",
+      "role": "server",
+      "requirement_level": "SHOULD",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/tls/AntiReplay.java#accept",
+        "quic/src/main/java/io/github/mahmoudimus/quic/tls/EarlyDataPolicy.java#antiReplay"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/tls/ResumptionTest.java#replayedTicketGetsNoEarlyData",
+        "quic/src/test/java/io/github/mahmoudimus/quic/tls/ResumptionTest.java#staleTicketAgeGetsNoEarlyData",
+        "quic/src/test/java/io/github/mahmoudimus/quic/tls/ResumptionTest.java#antiReplayWindowAndSingleUse",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ZeroRttTest.java#replayedFirstFlightGetsNoEarlyData"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Ticket-age window and a bounded single-use record, per process."
+    },
+    {
+      "id": "rfc9002.congestion-control",
+      "standard": "RFC9002",
+      "standard_section": "7, 7.2, 7.3",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/congestion/NewReno.java#onAck",
+        "quic/src/main/java/io/github/mahmoudimus/quic/congestion/NewReno.java#onCongestionEvent",
+        "quic/src/main/java/io/github/mahmoudimus/quic/congestion/Cubic.java#onAck",
+        "quic/src/main/java/io/github/mahmoudimus/quic/congestion/Cubic.java#onCongestionEvent"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/congestion/NewRenoTest.java#defaultsFollowRfc9002",
+        "quic/src/test/java/io/github/mahmoudimus/quic/congestion/NewRenoTest.java#slowStartThenHalvingThenLinearGrowth",
+        "quic/src/test/java/io/github/mahmoudimus/quic/congestion/NewRenoTest.java#repeatedLossesHalveDownToTheMinimumWindow",
+        "quic/src/test/java/io/github/mahmoudimus/quic/congestion/CubicTest.java#lossReducesByBetaAndIgnoresPacketsSentBeforeRecovery",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#newRenoCongestionControl",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#congestion"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "NewReno (RFC 9002) and CUBIC (RFC 9438, the default); BBR is experimental and outside the baseline."
+    },
+    {
+      "id": "rfc9002.loss-detection",
+      "standard": "RFC9002",
+      "standard_section": "6.1, 6.1.1, 6.1.2",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Recovery.java#detectLostPackets",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Recovery.java#onAckReceived"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/RecoveryTest.java#packetThresholdThenTimeThresholdLoss",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/RecoveryTest.java#spuriousLossRestoresTheCubicWindow"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Packet and time thresholds; spurious loss detection."
+    },
+    {
+      "id": "rfc9002.pacing",
+      "standard": "RFC9002",
+      "standard_section": "7.7",
+      "role": "both",
+      "requirement_level": "SHOULD",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Pacer.java#delay",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Pacer.java#onTransmit"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/PacerTest.java#computesPauseCorrectly",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/PacerTest.java#computesPauseCorrectlyForRateLimited",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/RecoveryTest.java#pacingDelaysBurstsAndSetsTheTimer"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Token-bucket pacer from the first RTT sample."
+    },
+    {
+      "id": "rfc9002.persistent-congestion",
+      "standard": "RFC9002",
+      "standard_section": "7.6",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Recovery.java#onPacketLost"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/RecoveryTest.java#persistentCongestionCollapsesTheWindow",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/RecoveryTest.java#lossesWithinThePeriodAreOrdinaryCongestion",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/RecoveryTest.java#anAcknowledgedPacketInBetweenPreventsPersistentCongestion",
+        "quic/src/test/java/io/github/mahmoudimus/quic/congestion/NewRenoTest.java#persistentCongestionCollapsesToMinimumWindow"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Persistent congestion collapses the window to the minimum."
+    },
+    {
+      "id": "rfc9002.pto",
+      "standard": "RFC9002",
+      "standard_section": "6.2, 6.2.1, 6.2.2, 6.2.3, 6.2.4",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Recovery.java#pto",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Recovery.java#onLossDetectionTimeout",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Recovery.java#setLossDetectionTimer"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/RecoveryTest.java#ptoBacksOffExponentially",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/RecoveryTest.java#backoffIsCapped",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/RecoveryTest.java#clientArmsAnAntiDeadlockProbe",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/RecoveryTest.java#applicationDataPtoWaitsForHandshakeConfirmation",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#handshakeAntiDeadlockProbe",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#congestedTailLoss",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#initialRetransmit",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#serverHandshakeRetransmit"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "PTO with exponential backoff, probes and the client anti-deadlock probe."
+    },
+    {
+      "id": "rfc9002.retry-and-key-discard",
+      "standard": "RFC9002",
+      "standard_section": "6.3, 6.4",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Recovery.java#discardSpace",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#handleRetry"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/RecoveryTest.java#discardingInitialKeysDropsItsPackets",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ZeroRttTest.java#zeroRttDataSentBeforeARetryIsSentAgain"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Discarding a space removes its packets from bytes in flight and resets the PTO backoff."
+    },
+    {
+      "id": "rfc9002.rtt",
+      "standard": "RFC9002",
+      "standard_section": "5, 5.1, 5.2, 5.3",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/congestion/RttEstimator.java#update",
+        "quic/src/main/java/io/github/mahmoudimus/quic/congestion/RttEstimator.java#ptoBase"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/congestion/RttEstimatorTest.java#firstSampleResetsEverything",
+        "quic/src/test/java/io/github/mahmoudimus/quic/congestion/RttEstimatorTest.java#laterSamplesAreSmoothedAndAckDelayIsSubtracted",
+        "quic/src/test/java/io/github/mahmoudimus/quic/congestion/RttEstimatorTest.java#minRttIgnoresAckDelayAndConservativeTakesTheMax",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/RecoveryTest.java#ackTakesRttSamples",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/RecoveryTest.java#ackDelayIsIgnoredDuringTheHandshake"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "min_rtt, smoothed_rtt and rttvar with ACK delay handling."
+    },
+    {
+      "id": "rfc9002.underutilization",
+      "standard": "RFC9002",
+      "standard_section": "7.8",
+      "role": "both",
+      "requirement_level": "SHOULD",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Recovery.java#setAppLimited",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Recovery.java#isAppLimited"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/congestion/NewRenoTest.java#appLimitedAcksDoNotGrowTheWindow",
+        "quic/src/test/java/io/github/mahmoudimus/quic/congestion/CubicTest.java#appLimitedAcksDoNotGrowTheWindow",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#appLimitedAfterAPollRunsOutOfData"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "An application-limited sender does not grow its window."
+    },
+    {
+      "id": "rfc9221.behavior",
+      "standard": "RFC9221",
+      "standard_section": "5, 5.1, 5.2, 5.3, 5.4",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/DatagramState.java#send",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/DatagramState.java#received",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/DatagramState.java#dropOversized"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#datagramReceiveBufferOverflow",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#datagramLargerThanSendBufferIsTooLarge",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#maxDatagramSizeIncludesSendBufferCap",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/MigrationTest.java#pathChangesDropOversizedDatagrams",
+        "quic/src/test/java/io/github/mahmoudimus/quic/LoopbackTest.java#datagrams"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Bounded buffers in both directions, oldest dropped first; DATAGRAM frames are never retransmitted (Retransmits has no DATAGRAM entry)."
     },
     {
       "id": "rfc9221.datagram.frame",
@@ -70,19 +1686,674 @@
       "notes": "DATAGRAM frames, both types, and sending only when the peer allows them."
     },
     {
-      "id": "rfc9368.client.compatible-version-following",
+      "id": "rfc9221.peer-interop",
+      "standard": "RFC9221",
+      "standard_section": "4, 5",
+      "role": "both",
+      "requirement_level": "promised-optional",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/QuicConnection.java#sendDatagram",
+        "quic/src/main/java/io/github/mahmoudimus/quic/QuicConnection.java#receiveDatagram"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/AioquicInteropTest.java#javaServerLargeTransferManyStreamsDatagramsAndKeyUpdates",
+        "quic/src/test/java/io/github/mahmoudimus/quic/AioquicInteropTest.java#javaClientLargeTransferManyStreamsDatagramsAndKeyUpdates"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "DATAGRAM exchange with aioquic 1.4.0 in both roles; CI requires aioquic on JDK 21 and 25. These are the separate DATAGRAM peer tests F7 asks for."
+    },
+    {
+      "id": "rfc9221.transport-parameter",
+      "standard": "RFC9221",
+      "standard_section": "3",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/params/TransportParameters.java#maxDatagramFrameSize",
+        "quic/src/main/java/io/github/mahmoudimus/quic/params/TransportParameters.java#MAX_DATAGRAM_FRAME_SIZE",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/TransportConfig.java#datagramReceiveBufferSize"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#datagramUnsupported",
+        "quic/src/test/java/io/github/mahmoudimus/quic/params/TransportParametersTest.java#everyParameterRoundTrips"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "max_datagram_frame_size is the receive buffer size capped at 65535; 0 disables DATAGRAM, and sending to such a peer fails."
+    },
+    {
+      "id": "rfc9369.cryptography",
+      "standard": "RFC9369",
+      "standard_section": "3.3, A",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/QuicVersion.java#initialSalt",
+        "quic/src/main/java/io/github/mahmoudimus/quic/QuicVersion.java#labelPrefix",
+        "quic/src/main/java/io/github/mahmoudimus/quic/QuicVersion.java#retryIntegrityKey",
+        "quic/src/main/java/io/github/mahmoudimus/quic/crypto/Keys.java#initial"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/packet/PacketProtectionVectorsTest.java#initialKeys",
+        "quic/src/test/java/io/github/mahmoudimus/quic/packet/PacketProtectionVectorsTest.java#clientInitial",
+        "quic/src/test/java/io/github/mahmoudimus/quic/packet/PacketProtectionVectorsTest.java#serverInitial",
+        "quic/src/test/java/io/github/mahmoudimus/quic/packet/PacketProtectionVectorsTest.java#chaCha20ShortHeader",
+        "quic/src/test/java/io/github/mahmoudimus/quic/packet/PacketProtectionVectorsTest.java#chaCha20KeyUpdateSecret"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "v2 Initial salt, HKDF labels and Retry integrity key, checked against RFC 9369 appendix A (the Retry vector is under rfc9001.retry.integrity-tag)."
+    },
+    {
+      "id": "rfc9369.packet-format",
+      "standard": "RFC9369",
+      "standard_section": "3.1, 3.2",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/QuicVersion.java#V2",
+        "quic/src/main/java/io/github/mahmoudimus/quic/QuicVersion.java#wireValue",
+        "quic/src/main/java/io/github/mahmoudimus/quic/packet/PacketHeader.java#PacketHeader"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/packet/PacketHeaderTest.java#versionTwoTypeBitsDiffer",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#handshakeWithEveryCipherSuiteAndVersion",
+        "quic/src/test/java/io/github/mahmoudimus/quic/AioquicInteropTest.java#javaServerSpeaksQuicVersion2",
+        "quic/src/test/java/io/github/mahmoudimus/quic/AioquicInteropTest.java#javaClientSpeaksQuicVersion2"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Direct v2: version field and long header type bits. A forced v2 handshake is not compatible-negotiation evidence."
+    },
+    {
+      "id": "runner.amplificationlimit",
+      "standard": "RFC9000",
+      "standard_section": "8.1",
+      "role": "both",
+      "requirement_level": "promised-optional",
+      "implementation": [
+        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#supports",
+        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#execute"
+      ],
+      "tests": [
+        "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#endpointTransfersParallelFilesOverRealUdp"
+      ],
+      "status": "unverified",
+      "issue": 116,
+      "notes": "Runner sends TESTCASE=transfer. Not measured on the 2026-10-28 image; the complete functional matrix is issue #116 F7."
+    },
+    {
+      "id": "runner.blackhole",
+      "standard": "RFC9002",
+      "standard_section": "6.2",
+      "role": "both",
+      "requirement_level": "promised-optional",
+      "implementation": [
+        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#supports",
+        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#execute"
+      ],
+      "tests": [
+        "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#endpointTransfersParallelFilesOverRealUdp"
+      ],
+      "status": "unverified",
+      "issue": 116,
+      "notes": "Runner sends TESTCASE=transfer. Not measured on the 2026-10-28 image; the complete functional matrix is issue #116 F7."
+    },
+    {
+      "id": "runner.chacha20",
+      "standard": "RFC9001",
+      "standard_section": "5.3, 5.4.4",
+      "role": "both",
+      "requirement_level": "promised-optional",
+      "implementation": [
+        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#supports",
+        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#execute"
+      ],
+      "tests": [
+        "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#endpointTransfersParallelFilesOverRealUdp"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Passed both roles against aioquic. Measured 2026-10-28 with image sha256:823b3748...a59cdf (source f18f94f0, PR #114), see quic-interop/results/2026-10-28.json; current main is not re-measured."
+    },
+    {
+      "id": "runner.connectionmigration",
+      "standard": "RFC9000",
+      "standard_section": "9.6",
+      "role": "both",
+      "requirement_level": "promised-optional",
+      "implementation": [
+        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#supports",
+        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#execute"
+      ],
+      "tests": [
+        "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/EndpointFilesTest.java#unsupportedDispatchDoesNotTouchCertificatesOrParseOtherOptions",
+        "quic-interop/test_endpoint_contract.py#test_unsupported_inputs_need_no_setup_certificates_or_network"
+      ],
+      "status": "unsupported",
+      "issue": 116,
+      "notes": "The adapter exits 127 in both roles (see migration.preferred-address.runner). Issue #116 F3."
+    },
+    {
+      "id": "runner.ecn",
+      "standard": "RFC9000",
+      "standard_section": "13.4",
+      "role": "both",
+      "requirement_level": "MAY",
+      "implementation": [
+        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#supports",
+        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#execute"
+      ],
+      "tests": [],
+      "status": "unsupported",
+      "issue": 116,
+      "notes": "The adapter does not accept TESTCASE=ecn (exit 127), and the socket layer neither marks nor reads ECN (ecn.socket-marking, ecn.socket-reading)."
+    },
+    {
+      "id": "runner.handshake",
+      "standard": "RFC9000",
+      "standard_section": "7",
+      "role": "both",
+      "requirement_level": "promised-optional",
+      "implementation": [
+        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#supports",
+        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#execute"
+      ],
+      "tests": [
+        "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#endpointTransfersParallelFilesOverRealUdp"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Passed both roles against aioquic and quic-go. Measured 2026-10-28 with image sha256:823b3748...a59cdf (source f18f94f0, PR #114), see quic-interop/results/2026-10-28.json; current main is not re-measured."
+    },
+    {
+      "id": "runner.handshakecorruption",
+      "standard": "RFC9001",
+      "standard_section": "5.5",
+      "role": "both",
+      "requirement_level": "promised-optional",
+      "implementation": [
+        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#supports",
+        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#execute"
+      ],
+      "tests": [
+        "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#endpointTransfersParallelFilesOverRealUdp"
+      ],
+      "status": "unverified",
+      "issue": 116,
+      "notes": "Runner sends TESTCASE=multiconnect. Not measured on the 2026-10-28 image; the complete functional matrix is issue #116 F7."
+    },
+    {
+      "id": "runner.handshakeloss",
+      "standard": "RFC9002",
+      "standard_section": "6.2",
+      "role": "both",
+      "requirement_level": "promised-optional",
+      "implementation": [
+        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#supports",
+        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#execute"
+      ],
+      "tests": [
+        "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#endpointTransfersParallelFilesOverRealUdp"
+      ],
+      "status": "unverified",
+      "issue": 116,
+      "notes": "Runner sends TESTCASE=multiconnect. Not measured on the 2026-10-28 image; the complete functional matrix is issue #116 F7."
+    },
+    {
+      "id": "runner.http3",
+      "standard": "out-of-baseline",
+      "standard_section": "RFC 9114",
+      "role": "both",
+      "requirement_level": "out-of-baseline",
+      "implementation": [
+        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#supports",
+        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#execute",
+        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/Http3Files.java#Http3Files"
+      ],
+      "tests": [
+        "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#endpointTransfersParallelFilesOverRealUdp"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "HTTP/3 is a separate application layer, outside the #116 baseline. Passed both roles against aioquic. Measured 2026-10-28 with image sha256:823b3748...a59cdf (source f18f94f0, PR #114), see quic-interop/results/2026-10-28.json; current main is not re-measured."
+    },
+    {
+      "id": "runner.ipv6",
+      "standard": "out-of-baseline",
+      "standard_section": "QUIC Interop Runner ipv6",
+      "role": "both",
+      "requirement_level": "out-of-baseline",
+      "implementation": [
+        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#supports",
+        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#execute"
+      ],
+      "tests": [
+        "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#endpointTransfersParallelFilesOverRealUdp"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Transfer over IPv6 (runner sends TESTCASE=transfer); not a separate baseline requirement. Passed both roles against aioquic. Measured 2026-10-28 with image sha256:823b3748...a59cdf (source f18f94f0, PR #114), see quic-interop/results/2026-10-28.json; current main is not re-measured."
+    },
+    {
+      "id": "runner.keyupdate",
+      "standard": "RFC9001",
+      "standard_section": "6",
+      "role": "both",
+      "requirement_level": "promised-optional",
+      "implementation": [
+        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#supports",
+        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#execute"
+      ],
+      "tests": [
+        "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#endpointTransfersParallelFilesOverRealUdp"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Client role initiates the update; the runner sends TESTCASE=transfer to the server. Passed both roles against aioquic. Measured 2026-10-28 with image sha256:823b3748...a59cdf (source f18f94f0, PR #114), see quic-interop/results/2026-10-28.json; current main is not re-measured."
+    },
+    {
+      "id": "runner.longrtt",
+      "standard": "RFC9002",
+      "standard_section": "6.2",
+      "role": "both",
+      "requirement_level": "promised-optional",
+      "implementation": [
+        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#supports",
+        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#execute"
+      ],
+      "tests": [
+        "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#endpointTransfersParallelFilesOverRealUdp"
+      ],
+      "status": "unverified",
+      "issue": 116,
+      "notes": "Runner sends TESTCASE=handshake. Not measured on the 2026-10-28 image; the complete functional matrix is issue #116 F7."
+    },
+    {
+      "id": "runner.multiplexing",
+      "standard": "RFC9000",
+      "standard_section": "4.6",
+      "role": "both",
+      "requirement_level": "promised-optional",
+      "implementation": [
+        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#supports",
+        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#execute"
+      ],
+      "tests": [
+        "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#endpointTransfersParallelFilesOverRealUdp"
+      ],
+      "status": "unverified",
+      "issue": 116,
+      "notes": "Runner sends TESTCASE=transfer. Passed only in the superseded bringup run. Not measured on the 2026-10-28 image; the complete functional matrix is issue #116 F7."
+    },
+    {
+      "id": "runner.rebind-addr",
+      "standard": "RFC9000",
+      "standard_section": "9.3",
+      "role": "both",
+      "requirement_level": "promised-optional",
+      "implementation": [
+        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#supports",
+        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#execute"
+      ],
+      "tests": [
+        "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#endpointTransfersParallelFilesOverRealUdp"
+      ],
+      "status": "unverified",
+      "issue": 116,
+      "notes": "Runner sends TESTCASE=transfer. Passed only in the superseded bringup run. Not measured on the 2026-10-28 image; the complete functional matrix is issue #116 F7."
+    },
+    {
+      "id": "runner.rebind-port",
+      "standard": "RFC9000",
+      "standard_section": "9.3, 9.4",
+      "role": "both",
+      "requirement_level": "promised-optional",
+      "implementation": [
+        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#supports",
+        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#execute"
+      ],
+      "tests": [
+        "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#endpointTransfersParallelFilesOverRealUdp"
+      ],
+      "status": "unverified",
+      "issue": 116,
+      "notes": "Runner sends TESTCASE=transfer. Passed only in the superseded bringup run. Not measured on the 2026-10-28 image; the complete functional matrix is issue #116 F7."
+    },
+    {
+      "id": "runner.resumption",
+      "standard": "RFC9001",
+      "standard_section": "4.5",
+      "role": "both",
+      "requirement_level": "promised-optional",
+      "implementation": [
+        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#supports",
+        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#execute"
+      ],
+      "tests": [
+        "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#endpointTransfersParallelFilesOverRealUdp"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Passed both roles against aioquic. Measured 2026-10-28 with image sha256:823b3748...a59cdf (source f18f94f0, PR #114), see quic-interop/results/2026-10-28.json; current main is not re-measured."
+    },
+    {
+      "id": "runner.retry",
+      "standard": "RFC9000",
+      "standard_section": "8.1.2",
+      "role": "both",
+      "requirement_level": "promised-optional",
+      "implementation": [
+        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#supports",
+        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#execute"
+      ],
+      "tests": [
+        "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#endpointTransfersParallelFilesOverRealUdp"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Passed both roles against aioquic. Measured 2026-10-28 with image sha256:823b3748...a59cdf (source f18f94f0, PR #114), see quic-interop/results/2026-10-28.json; current main is not re-measured."
+    },
+    {
+      "id": "runner.transfer",
+      "standard": "RFC9000",
+      "standard_section": "2, 4",
+      "role": "both",
+      "requirement_level": "promised-optional",
+      "implementation": [
+        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#supports",
+        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#execute"
+      ],
+      "tests": [
+        "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#endpointTransfersParallelFilesOverRealUdp"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Passed both roles against aioquic and quic-go. Measured 2026-10-28 with image sha256:823b3748...a59cdf (source f18f94f0, PR #114), see quic-interop/results/2026-10-28.json; current main is not re-measured."
+    },
+    {
+      "id": "runner.transfercorruption",
+      "standard": "RFC9001",
+      "standard_section": "5.5",
+      "role": "both",
+      "requirement_level": "promised-optional",
+      "implementation": [
+        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#supports",
+        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#execute"
+      ],
+      "tests": [
+        "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#endpointTransfersParallelFilesOverRealUdp"
+      ],
+      "status": "unverified",
+      "issue": 116,
+      "notes": "Runner sends TESTCASE=transfer. Not measured on the 2026-10-28 image; the complete functional matrix is issue #116 F7."
+    },
+    {
+      "id": "runner.transferloss",
+      "standard": "RFC9002",
+      "standard_section": "6",
+      "role": "both",
+      "requirement_level": "promised-optional",
+      "implementation": [
+        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#supports",
+        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#execute"
+      ],
+      "tests": [
+        "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#endpointTransfersParallelFilesOverRealUdp"
+      ],
+      "status": "unverified",
+      "issue": 116,
+      "notes": "Runner sends TESTCASE=transfer. Not measured on the 2026-10-28 image; the complete functional matrix is issue #116 F7."
+    },
+    {
+      "id": "runner.v2",
+      "standard": "RFC9368",
+      "standard_section": "2.3",
+      "role": "both",
+      "requirement_level": "promised-optional",
+      "implementation": [
+        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#supports",
+        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#execute"
+      ],
+      "tests": [
+        "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/EndpointFilesTest.java#unsupportedDispatchDoesNotTouchCertificatesOrParseOtherOptions",
+        "quic-interop/test_endpoint_contract.py#test_unsupported_inputs_need_no_setup_certificates_or_network"
+      ],
+      "status": "unsupported",
+      "issue": 116,
+      "notes": "The adapter exits 127 for v2 in both roles. The runner case needs compatible negotiation from v1 to v2 (vn.client.compatible-follow, vn.server.selection); a forced v2 handshake is not evidence. Issue #116 F2."
+    },
+    {
+      "id": "runner.zerortt",
+      "standard": "RFC9001",
+      "standard_section": "4.6",
+      "role": "both",
+      "requirement_level": "promised-optional",
+      "implementation": [
+        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#supports",
+        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#execute"
+      ],
+      "tests": [
+        "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#endpointTransfersParallelFilesOverRealUdp",
+        "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#zeroRttDownloadsTheRunnersFortyLongFilenameRequests"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Passed both roles against aioquic. Measured 2026-10-28 with image sha256:823b3748...a59cdf (source f18f94f0, PR #114), see quic-interop/results/2026-10-28.json; current main is not re-measured."
+    },
+    {
+      "id": "streams.priority.facade",
+      "standard": "RFC9000",
+      "standard_section": "2.3",
+      "role": "both",
+      "requirement_level": "promised-optional",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#setPriority",
+        "quic/src/main/java/io/github/mahmoudimus/quic/QuicStream.java#QuicStream"
+      ],
+      "tests": [],
+      "status": "unsupported",
+      "issue": 116,
+      "notes": "Priorities exist only on the sans-I/O Connection; the blocking QuicStream has no thread-safe setPriority(int). Issue #116 F4."
+    },
+    {
+      "id": "streams.priority.reprioritize-queued",
+      "standard": "RFC9000",
+      "standard_section": "2.3",
+      "role": "both",
+      "requirement_level": "promised-optional",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/StreamsState.java#setPriority",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/PendingStreamsQueue.java#pushPending",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/PendingStreamsQueue.java#reinsertPending"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamsStateTest.java#requeueStreamPriority"
+      ],
+      "status": "partial",
+      "issue": 116,
+      "notes": "A queued entry keeps the priority it was queued with for one more send, then requeues with the new one; no loopback test observes the transmitted order. Issue #116 F4."
+    },
+    {
+      "id": "streams.priority.rfc9218-scheduling",
+      "standard": "out-of-baseline",
+      "standard_section": "RFC 9218",
+      "role": "server",
+      "requirement_level": "out-of-baseline",
+      "implementation": [],
+      "tests": [],
+      "status": "unsupported",
+      "issue": null,
+      "notes": "HTTP/3 extensible priorities (urgency, incremental, PRIORITY_UPDATE) are outside the #116 baseline; no claim is made."
+    },
+    {
+      "id": "streams.priority.sans-io",
+      "standard": "RFC9000",
+      "standard_section": "2.3",
+      "role": "both",
+      "requirement_level": "SHOULD",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#setPriority",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/StreamsState.java#setPriority",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/PendingStreamsQueue.java#pop",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/TransportConfig.java#sendFairness"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamsStateTest.java#streamPriority",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamsStateTest.java#sameStreamPriority",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamsStateTest.java#unfairPriorityBump"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Higher priority first, round-robin among equals when sendFairness is on."
+    },
+    {
+      "id": "vn.client.compatible-follow",
       "standard": "RFC9368",
       "standard_section": "2.3, 4",
       "role": "client",
       "requirement_level": "MUST",
       "implementation": [
         "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#followVersion",
-        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#handlePeerParams"
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#versionSwitched",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#offeredVersions"
       ],
-      "tests": [],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/AioquicInteropTest.java#firefoxsProfileFollowsAnAioquicServerToVersion2"
+      ],
       "status": "partial",
       "issue": 116,
-      "notes": "The client follows one compatible v1/v2 switch and checks the server's chosen version; no test exercises the switch. Issue #116 F1."
+      "notes": "The client follows one compatible v1/v2 switch, only with a transport parameter profile that offers versions (the Firefox profile); the default client offers none. The one test is a happy path against aioquic; no test covers forged or repeated switches or unoffered versions. Issue #116 F1."
+    },
+    {
+      "id": "vn.client.downgrade-validation",
+      "standard": "RFC9368",
+      "standard_section": "3, 4",
+      "role": "client",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#handlePeerParams",
+        "quic/src/main/java/io/github/mahmoudimus/quic/params/VersionInformation.java#VersionInformation"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/params/TransportParametersTest.java#versionInformation"
+      ],
+      "status": "partial",
+      "issue": 116,
+      "notes": "handlePeerParams checks the server's chosen version only when offered versions are non-empty. The codec is tested; no connection test covers missing or mismatched version information. Issue #116 F1."
+    },
+    {
+      "id": "vn.client.restart",
+      "standard": "RFC9368",
+      "standard_section": "2.1",
+      "role": "client",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#handleVersionNegotiation"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#versionNegotiateClient",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#serverRespondsToUnknownVersionWithNegotiationAndClientConnectsWithV2"
+      ],
+      "status": "unsupported",
+      "issue": 116,
+      "notes": "A Version Negotiation packet without our version ends the attempt with VERSION_MISMATCH; the client never selects a mutually supported version and sends a new first flight. The cited tests show the current termination. Issue #116 F1."
+    },
+    {
+      "id": "vn.client.vn-packet",
+      "standard": "RFC9000",
+      "standard_section": "6.2",
+      "role": "client",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#handleVersionNegotiation"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#versionNegotiateClient",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#versionNegotiationListingOurVersionIsIgnored"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "A client abandons the attempt, ignores a Version Negotiation packet that lists its version or arrives after another packet was processed."
+    },
+    {
+      "id": "vn.server.selection",
+      "standard": "RFC9368",
+      "standard_section": "2.3, 5",
+      "role": "server",
+      "requirement_level": "SHOULD",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Endpoint.java#handleFirstPacket"
+      ],
+      "tests": [],
+      "status": "unsupported",
+      "issue": 116,
+      "notes": "The server creates the connection in the client's Initial version and never selects a compatible version. RFC 9369 section 4 asks endpoints with both versions to support compatible negotiation (SHOULD). Issue #116 F2."
+    },
+    {
+      "id": "vn.server.version-information",
+      "standard": "RFC9368",
+      "standard_section": "3, 4",
+      "role": "server",
+      "requirement_level": "MUST",
+      "implementation": [],
+      "tests": [],
+      "status": "unsupported",
+      "issue": 116,
+      "notes": "The server never sends or validates version_information; RFC 9369 section 4 makes this a MUST for any endpoint that supports v2. Issue #116 F2."
+    },
+    {
+      "id": "vn.server.vn-packet",
+      "standard": "RFC9000",
+      "standard_section": "5.2.2, 6.1, 6.3",
+      "role": "server",
+      "requirement_level": "SHOULD",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Endpoint.java#versionNegotiation",
+        "quic/src/main/java/io/github/mahmoudimus/quic/packet/UnsupportedVersionException.java#versionNegotiation"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#versionNegotiateServer",
+        "quic/src/test/java/io/github/mahmoudimus/quic/packet/PacketHeaderTest.java#versionNegotiation",
+        "quic/src/test/java/io/github/mahmoudimus/quic/packet/PacketHeaderTest.java#unsupportedVersion"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Version Negotiation with a GREASE version for unknown versions in datagrams of at least 1200 bytes."
+    },
+    {
+      "id": "vn.v2.tickets-and-tokens",
+      "standard": "RFC9369",
+      "standard_section": "5",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/tls/ServerTicket.java#ServerTicket",
+        "quic/src/main/java/io/github/mahmoudimus/quic/token/TokenPayload.java#TokenPayload",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#cacheKey"
+      ],
+      "tests": [],
+      "status": "unsupported",
+      "issue": 116,
+      "notes": "Session tickets and NEW_TOKEN tokens carry no QUIC version, the client cache is keyed by server name only, and the server does not check the originating version. Found by F0; needs an owned issue (#116 until created)."
+    },
+    {
+      "id": "vn.v2.version-information",
+      "standard": "RFC9369",
+      "standard_section": "4",
+      "role": "both",
+      "requirement_level": "MUST",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/params/TransportParameterProfile.java#availableVersions",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#handlePeerParams"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/params/TransportParametersTest.java#versionInformation"
+      ],
+      "status": "partial",
+      "issue": 116,
+      "notes": "An endpoint that supports v2 must send, process and validate version_information. Only a client with a transport parameter profile sends it; the default client and the server do not. Issue #116 F1/F2."
     }
   ]
 }

@@ -117,7 +117,7 @@ checks, and keep the revision tag and immutable image digest with the results.
 [`coverage.json`](coverage.json) records, per requirement of the baseline standards (RFC 9000,
 9001, 9002, 9368, 9369, 9221 and draft-ietf-quic-reliable-stream-reset-11), the code that
 implements it, the tests that exercise it, its status and the issue that owns any gap. The
-committed rows are a seed; the full inventory replaces them. Check it with:
+[QUIC feature matrix](../docs/reference/quic-feature-matrix.md) summarizes it by area. Check it with:
 
 ```sh
 python3 scripts/security/check_quic_coverage.py
