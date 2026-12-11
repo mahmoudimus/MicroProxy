@@ -1,0 +1,426 @@
+package org.microproxy;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import io.github.mahmoudimus.http2.ErrorCode;
+import java.io.BufferedInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.net.SocketTimeoutException;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.microproxy.http.HttpRequest;
+import org.microproxy.impl.ExchangeDeadlinesView;
+import org.microproxy.stats.Counter;
+import org.microproxy.tls.SelfSignedSslContextSource;
+
+/**
+ * {@code max_stream_duration} (Envoy's): an exchange that takes longer, response included, is
+ * ended. Before the response starts the client gets {@code 408} ({@code DT}, details {@code
+ * max_duration_timeout}) and the server connection is closed; once it has started, the client's
+ * HTTP/2 stream is reset or its HTTP/1 connection closed, so the client sees a truncated
+ * response. Each ending counts {@code downstream_rq_max_duration_reached}. A request's filters
+ * may choose another limit, and timers of exchanges that end in time are gone at once.
+ */
+class MaxStreamDurationTest {
+
+    private static final Duration DURATION = Duration.ofMillis(500);
+    /** How long the origin withholds an answer: far longer than {@link #DURATION}. */
+    private static final int STALL_MILLIS = 5_000;
+
+    private final RecordedFlows flows = new RecordedFlows();
+    private final List<AutoCloseable> closing = new ArrayList<>();
+    private HttpProxyServer proxy;
+
+    @AfterEach
+    void tearDown() throws Exception {
+        if (proxy != null) proxy.abort();
+        for (AutoCloseable c : closing.reversed()) c.close();
+    }
+
+    /**
+     * An HTTP/1 origin, keep-alive: {@code /stall} sends nothing for {@link #STALL_MILLIS} (then
+     * {@code 200}); {@code /stream} sends a head and one chunk's data, then nothing for as long; {@code
+     * /delay/<ms>} answers {@code 200} after that long; anything else at once. A connection the
+     * proxy closes while the origin waits counts in {@link #closedWhileWaiting}.
+     */
+    private static final class Origin implements AutoCloseable {
+        final AtomicInteger closedWhileWaiting = new AtomicInteger();
+        final CountDownLatch closed = new CountDownLatch(1);
+        final TestSupport.RawServer server = TestSupport.rawServer(this::serve);
+
+        int port() {
+            return server.port();
+        }
+
+        String authority() {
+            return "127.0.0.1:" + port();
+        }
+
+        private void serve(Socket s) throws Exception {
+            InputStream in = new BufferedInputStream(s.getInputStream());
+            OutputStream out = s.getOutputStream();
+            while (true) {
+                String head = TestSupport.readUntil(in, "\r\n\r\n");
+                if (!head.endsWith("\r\n\r\n")) return;
+                String path = head.split(" ", 3)[1];
+                if (path.endsWith("/stall")) {
+                    if (!waitForClose(s, in)) return;
+                } else if (path.endsWith("/stream")) {
+                    // The chunk's CRLF waits too: the proxy flushes what it relays once nothing
+                    // more is buffered, and a buffered CRLF would hold the chunk back.
+                    TestSupport.write(out, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nfirst");
+                    if (!waitForClose(s, in)) return;
+                    TestSupport.write(out, "\r\n0\r\n\r\n");
+                    continue;
+                } else if (path.contains("/delay/")) {
+                    Thread.sleep(Long.parseLong(path.substring(path.lastIndexOf('/') + 1)));
+                }
+                TestSupport.write(out, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+            }
+        }
+
+        /** Waits up to {@link #STALL_MILLIS}; returns false (and counts it) if the proxy closed the connection first. */
+        private boolean waitForClose(Socket s, InputStream in) throws IOException {
+            s.setSoTimeout(STALL_MILLIS);
+            try {
+                if (in.read() < 0) {
+                    closedWhileWaiting.incrementAndGet();
+                    closed.countDown();
+                    return false;
+                }
+                return true;
+            } catch (SocketTimeoutException stillOpen) {
+                return true;
+            } catch (IOException reset) {
+                closedWhileWaiting.incrementAndGet();
+                closed.countDown();
+                return false;
+            } finally {
+                s.setSoTimeout(0);
+            }
+        }
+
+        @Override
+        public void close() throws IOException {
+            server.close();
+        }
+    }
+
+    private Origin origin() {
+        Origin origin = new Origin();
+        closing.add(origin);
+        return origin;
+    }
+
+    private HttpProxyServerBootstrap bootstrap() {
+        return MicroProxy.bootstrap().withPort(0).withMetrics(true).plusActivityTracker(flows)
+                .withIdleConnectionTimeout(Duration.ofSeconds(30));
+    }
+
+    private long counter(String name) {
+        return ((Counter) proxy.getStats().get("http.MicroProxy." + name)).value();
+    }
+
+    private Socket connect() throws IOException {
+        Socket client = new Socket(proxy.getListenAddress().getAddress(), proxy.getListenAddress().getPort());
+        client.setSoTimeout(10_000);
+        closing.add(client);
+        return client;
+    }
+
+    private static String get(Origin origin, String path) {
+        return "GET http://" + origin.authority() + path + " HTTP/1.1\r\nHost: " + origin.authority() + "\r\n\r\n";
+    }
+
+    /** Reads one response with a {@code Content-Length} body (or none) from {@code in}: its head and body. */
+    private static String readResponse(InputStream in) throws IOException {
+        String head = TestSupport.readUntil(in, "\r\n\r\n");
+        int length = 0;
+        for (String line : head.split("\r\n")) {
+            if (line.regionMatches(true, 0, "Content-Length:", 0, 15)) length = Integer.parseInt(line.substring(15).trim());
+        }
+        return head + new String(in.readNBytes(length), StandardCharsets.ISO_8859_1);
+    }
+
+    private static long millisSince(long started) {
+        return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+    }
+
+    private static void assertExpiredAbout(long started, Duration limit) {
+        long elapsed = millisSince(started);
+        assertTrue(elapsed >= limit.toMillis() - 50 && elapsed < STALL_MILLIS, "ended after " + elapsed + " ms");
+    }
+
+    private FlowRecord assertDurationRecord(int status) {
+        FlowRecord r = flows.await("a " + status + " record", x -> x.responseCode() == status
+                && x.responseFlags().contains(ResponseFlag.DURATION_TIMEOUT));
+        assertEquals("max_duration_timeout", r.responseCodeDetails());
+        return r;
+    }
+
+    private static HttpFiltersSource limitFilters(Duration limit) {
+        return new HttpFiltersSourceAdapter() {
+            @Override
+            public HttpFilters filterRequest(HttpRequest originalRequest, FlowContext flowContext) {
+                return new HttpFiltersAdapter(originalRequest) {
+                    @Override
+                    public Duration maxStreamDuration() {
+                        return limit;
+                    }
+                };
+            }
+        };
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Before the response: 408
+
+    @Test
+    void anHttp1ExchangeWhoseOriginSendsNoHeadIsAnswered408AtTheDuration() throws Exception {
+        Origin origin = origin();
+        proxy = bootstrap().withMaxStreamDuration(DURATION).start();
+        Socket client = connect();
+        long started = System.nanoTime();
+        TestSupport.write(client.getOutputStream(), get(origin, "/stall"));
+        String response = new String(client.getInputStream().readAllBytes(), StandardCharsets.ISO_8859_1);
+        assertTrue(response.startsWith("HTTP/1.1 408 Request Timeout\r\n"), response);
+        assertTrue(response.endsWith("downstream duration timeout"), response);
+        assertExpiredAbout(started, DURATION);
+        FlowRecord r = assertDurationRecord(408);
+        assertEquals(FlowRecord.Kind.HTTP1, r.kind());
+        assertEquals(1, counter("downstream_rq_max_duration_reached"));
+        assertTrue(origin.closed.await(5, TimeUnit.SECONDS), "the proxy closed the server connection");
+    }
+
+    @Test
+    void anHttp2StreamWhoseOriginSendsNoHeadGets408WhileASiblingCompletes() throws Exception {
+        Origin origin = origin();
+        proxy = bootstrap().withReverseProxy("http://" + origin.authority()).withHttp2Cleartext(true)
+                .withMaxStreamDuration(DURATION).start();
+        H2StreamClient client = H2StreamClient.cleartext(proxy.getListenAddress(), origin.authority());
+        closing.add(client);
+        long started = System.nanoTime();
+        H2StreamClient.Stream slow = client.open(client.request("GET", "/stall"), true);
+        H2StreamClient.Stream sibling = client.open(client.request("GET", "/sibling"), true);
+        assertEquals(200, sibling.status());
+        assertEquals("ok", sibling.text());
+
+        assertEquals(408, slow.status());
+        assertExpiredAbout(started, DURATION);
+        assertEquals("downstream duration timeout", slow.text());
+        assertEquals(FlowRecord.Kind.HTTP2, assertDurationRecord(408).kind());
+        assertEquals(1, counter("downstream_rq_max_duration_reached"));
+        assertTrue(origin.closed.await(5, TimeUnit.SECONDS), "the proxy closed the server connection");
+        // The connection goes on.
+        assertEquals(200, client.open(client.request("GET", "/after"), true).status());
+    }
+
+    @Test
+    void anHttp3StreamWhoseOriginSendsNoHeadGets408() throws Exception {
+        Origin origin = origin();
+        SelfSignedSslContextSource tls = new SelfSignedSslContextSource();
+        proxy = bootstrap().withReverseProxy("http://" + origin.authority()).withSslContextSource(tls)
+                .withHttp3(true).withMaxStreamDuration(DURATION).start();
+        H3TestClient client = H3TestClient.connect(
+                new InetSocketAddress(TestSupport.LOOPBACK, proxy.getListenAddress().getPort()), "localhost",
+                tls.getCertificate());
+        closing.add(client);
+        long started = System.nanoTime();
+        H3TestClient.Response timedOut = client.get("/stall");
+        assertEquals(408, timedOut.status());
+        assertExpiredAbout(started, DURATION);
+        assertEquals(FlowRecord.Kind.HTTP3, assertDurationRecord(408).kind());
+        assertEquals(1, counter("downstream_rq_max_duration_reached"));
+        assertEquals(200, client.get("/after").status());
+    }
+
+    @Test
+    void anHttp2OnlyPolicyLeavesHttp1Alone() throws Exception {
+        Origin origin = origin();
+        proxy = bootstrap().withReverseProxy("http://" + origin.authority()).withHttp2Cleartext(true)
+                .onHttp2(p -> p.maxStreamDuration(DURATION)).start();
+        Socket http1 = connect();
+        TestSupport.write(http1.getOutputStream(), "GET /delay/" + 2 * DURATION.toMillis() + " HTTP/1.1\r\nHost: "
+                + origin.authority() + "\r\n\r\n");
+        assertTrue(readResponse(http1.getInputStream()).startsWith("HTTP/1.1 200 "), "HTTP/1 has no limit");
+
+        H2StreamClient client = H2StreamClient.cleartext(proxy.getListenAddress(), origin.authority());
+        closing.add(client);
+        assertEquals(408, client.open(client.request("GET", "/stall"), true).status());
+        assertEquals(1, counter("downstream_rq_max_duration_reached"));
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // After the response started: reset, or the connection closed
+
+    @Test
+    void anHttp2ResponseCutMidBodyIsReset() throws Exception {
+        Origin origin = origin();
+        proxy = bootstrap().withReverseProxy("http://" + origin.authority()).withHttp2Cleartext(true)
+                .withMaxStreamDuration(DURATION).start();
+        H2StreamClient client = H2StreamClient.cleartext(proxy.getListenAddress(), origin.authority());
+        closing.add(client);
+        long started = System.nanoTime();
+        H2StreamClient.Stream streaming = client.open(client.request("GET", "/stream"), true);
+        assertEquals(200, streaming.status());
+        assertEquals("first", new String(streaming.in().readNBytes(5), StandardCharsets.US_ASCII));
+        ErrorCode reset = streaming.awaitEnd();
+        assertNotNull(reset, "the stream was reset, not ended");
+        assertExpiredAbout(started, DURATION);
+        assertEquals(FlowRecord.Kind.HTTP2, assertDurationRecord(200).kind());
+        assertEquals(1, counter("downstream_rq_max_duration_reached"));
+        assertTrue(origin.closed.await(5, TimeUnit.SECONDS), "the proxy closed the server connection");
+        assertEquals(200, client.open(client.request("GET", "/after"), true).status());
+    }
+
+    @Test
+    void anHttp1ResponseCutMidBodyClosesTheConnection() throws Exception {
+        Origin origin = origin();
+        proxy = bootstrap().withMaxStreamDuration(DURATION).start();
+        Socket client = connect();
+        long started = System.nanoTime();
+        TestSupport.write(client.getOutputStream(), get(origin, "/stream"));
+        String response = new String(client.getInputStream().readAllBytes(), StandardCharsets.ISO_8859_1);
+        assertTrue(response.startsWith("HTTP/1.1 200 OK\r\n"), response);
+        assertTrue(response.contains("\r\n\r\n5\r\nfirst"), "the first chunk: " + response);
+        assertFalse(response.endsWith("0\r\n\r\n"), "truncated, without the last chunk: " + response);
+        assertExpiredAbout(started, DURATION);
+        assertDurationRecord(200);
+        assertEquals(1, counter("downstream_rq_max_duration_reached"));
+        assertTrue(origin.closed.await(5, TimeUnit.SECONDS), "the proxy closed the server connection");
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Edges: in time, the filters' own limit, no timer left behind
+
+    @Test
+    void anExchangeEndingAtHalfTheDurationCompletesAndItsTimerNeverFires() throws Exception {
+        Origin origin = origin();
+        Duration limit = Duration.ofMillis(1_000);
+        proxy = bootstrap().withMaxStreamDuration(limit).start();
+        Socket client = connect();
+        long started = System.nanoTime();
+        TestSupport.write(client.getOutputStream(), get(origin, "/delay/" + limit.toMillis() / 2));
+        InputStream in = client.getInputStream();
+        String first = readResponse(in);
+        assertTrue(first.startsWith("HTTP/1.1 200 ") && first.endsWith("ok"), first);
+        assertTrue(millisSince(started) < limit.toMillis(), "answered in time");
+        TestSupport.eventually("the timer cancelled", () -> ExchangeDeadlinesView.scheduled(proxy) == 0);
+        // Past the first exchange's deadline: the kept-alive connection still serves.
+        Thread.sleep(limit.toMillis() - millisSince(started) + 200);
+        TestSupport.write(client.getOutputStream(), get(origin, "/again"));
+        String second = readResponse(in);
+        assertTrue(second.startsWith("HTTP/1.1 200 ") && second.endsWith("ok"), second);
+        assertEquals(0, counter("downstream_rq_max_duration_reached"));
+        assertEquals(0, origin.closedWhileWaiting.get());
+        assertTrue(flows.records.stream().noneMatch(r -> r.responseFlags().contains(ResponseFlag.DURATION_TIMEOUT)));
+    }
+
+    @Test
+    void aLongerLimitFromTheFiltersLetsAnExchangeThroughThatThePolicyWouldEnd() throws Exception {
+        Origin origin = origin();
+        proxy = bootstrap().withMaxStreamDuration(Duration.ofMillis(300)).withFiltersSource(limitFilters(
+                Duration.ofSeconds(3))).start();
+        Socket client = connect();
+        TestSupport.write(client.getOutputStream(), get(origin, "/delay/1000"));
+        String response = readResponse(client.getInputStream());
+        assertTrue(response.startsWith("HTTP/1.1 200 ") && response.endsWith("ok"), response);
+        assertEquals(0, counter("downstream_rq_max_duration_reached"));
+    }
+
+    @Test
+    void aShorterLimitFromTheFiltersFiresWhereThePolicyHasNone() throws Exception {
+        Origin origin = origin();
+        Duration limit = Duration.ofMillis(300);
+        proxy = bootstrap().withFiltersSource(limitFilters(limit)).start();
+        Socket client = connect();
+        long started = System.nanoTime();
+        TestSupport.write(client.getOutputStream(), get(origin, "/stall"));
+        String response = new String(client.getInputStream().readAllBytes(), StandardCharsets.ISO_8859_1);
+        assertTrue(response.startsWith("HTTP/1.1 408 "), response);
+        assertExpiredAbout(started, limit);
+        assertDurationRecord(408);
+        assertEquals(1, counter("downstream_rq_max_duration_reached"));
+    }
+
+    @Test
+    void zeroFromTheFiltersTurnsThePolicysLimitOff() throws Exception {
+        Origin origin = origin();
+        proxy = bootstrap().withMaxStreamDuration(Duration.ofMillis(300)).withFiltersSource(limitFilters(Duration.ZERO))
+                .start();
+        Socket client = connect();
+        TestSupport.write(client.getOutputStream(), get(origin, "/delay/800"));
+        String response = readResponse(client.getInputStream());
+        assertTrue(response.startsWith("HTTP/1.1 200 ") && response.endsWith("ok"), response);
+        assertEquals(0, counter("downstream_rq_max_duration_reached"));
+        assertEquals(0, ExchangeDeadlinesView.scheduled(proxy));
+    }
+
+    @Test
+    void noTimerIsLeftScheduledAfterManyExchanges() throws Exception {
+        Origin origin = origin();
+        proxy = bootstrap().withMaxStreamDuration(Duration.ofSeconds(30)).start();
+        // One exchange in progress holds one timer.
+        Socket slow = connect();
+        TestSupport.write(slow.getOutputStream(), get(origin, "/delay/1500"));
+        TestSupport.eventually("the slow exchange's timer", () -> ExchangeDeadlinesView.scheduled(proxy) == 1);
+
+        Socket client = connect();
+        InputStream in = client.getInputStream();
+        for (int i = 0; i < 200; i++) {
+            TestSupport.write(client.getOutputStream(), get(origin, "/n" + i));
+            String response = readResponse(in);
+            assertTrue(response.startsWith("HTTP/1.1 200 "), i + ": " + response);
+        }
+        assertTrue(readResponse(slow.getInputStream()).startsWith("HTTP/1.1 200 "));
+        TestSupport.eventually("no timer left", () -> ExchangeDeadlinesView.scheduled(proxy) == 0);
+        assertEquals(0, counter("downstream_rq_max_duration_reached"));
+    }
+
+    @Test
+    void withoutTheLimitNoTimerIsEverMade() throws Exception {
+        Origin origin = origin();
+        proxy = bootstrap().start();
+        Socket client = connect();
+        TestSupport.write(client.getOutputStream(), get(origin, "/delay/" + DURATION.toMillis()));
+        assertTrue(readResponse(client.getInputStream()).startsWith("HTTP/1.1 200 "));
+        assertEquals(0, ExchangeDeadlinesView.scheduled(proxy));
+        assertEquals(0, counter("downstream_rq_max_duration_reached"));
+    }
+
+    @Test
+    void aConnectTunnelIsNotUnderTheDuration() throws Exception {
+        TestSupport.RawServer echo = TestSupport.rawServer(s -> s.getInputStream().transferTo(s.getOutputStream()));
+        closing.add(echo);
+        proxy = bootstrap().withHttp2Cleartext(true).withMaxStreamDuration(DURATION).start();
+        H2StreamClient client = H2StreamClient.cleartext(proxy.getListenAddress(), "unused:1");
+        closing.add(client);
+        H2StreamClient.Stream tunnel = client.open(H2StreamClient.connect("127.0.0.1:" + echo.port()), false);
+        long started = System.nanoTime();
+        assertEquals(200, tunnel.status());
+        for (String piece : List.of("a", "b", "c", "d", "e", "f")) {
+            Thread.sleep(DURATION.toMillis() / 2);
+            tunnel.out().write(piece.getBytes(StandardCharsets.US_ASCII));
+            assertEquals(piece, new String(tunnel.in().readNBytes(1), StandardCharsets.US_ASCII));
+        }
+        assertTrue(millisSince(started) > 2 * DURATION.toMillis(), "the tunnel outlasted max_stream_duration");
+        tunnel.end();
+        assertEquals("", tunnel.text());
+        assertEquals(0, counter("downstream_rq_max_duration_reached"));
+        assertFalse(flows.records.stream().anyMatch(r -> r.responseFlags().contains(ResponseFlag.DURATION_TIMEOUT)));
+    }
+}

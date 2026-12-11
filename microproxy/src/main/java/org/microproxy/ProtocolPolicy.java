@@ -467,7 +467,9 @@ public final class ProtocolPolicy {
      * request's filters can choose for it ({@link HttpFilters#maxStreamDuration()}). Counts {@code
      * downstream_rq_max_duration_reached}.
      *
-     * <p>Not enforced yet: epic #93's task T1d enforces it.
+     * <p>An exchange that takes longer is ended: answered {@code 408} (flag {@code DT}, details
+     * {@code max_duration_timeout}) if its response has not started, else reset (an HTTP/1
+     * connection closed). Tunnels ({@code CONNECT}, WebSockets, CONNECT-UDP) are not under it.
      *
      * @return the field's value, or empty when this policy leaves it unset
      */

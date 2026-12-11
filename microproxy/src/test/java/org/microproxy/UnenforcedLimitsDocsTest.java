@@ -21,13 +21,13 @@ class UnenforcedLimitsDocsTest {
     static final String MARKER = "not enforced yet";
 
     /** The flags of the limits not enforced yet. */
-    private static final List<String> FLAGS = List.of("--max-stream-duration");
+    private static final List<String> FLAGS = List.of();
 
     /** Their properties keys; those that are policy fields also have a row in the policy table. */
-    private static final List<String> KEYS = List.of("max_stream_duration");
+    private static final List<String> KEYS = List.of();
 
     /** The stats rows (by a name each row has) that count what these limits will do. */
-    private static final List<String> STATS = List.of("downstream_rq_max_duration_reached");
+    private static final List<String> STATS = List.of();
 
     private static List<String> lines(String page) throws IOException {
         return Files.readAllLines(DocsDriftTest.docsDir().resolve(page), StandardCharsets.UTF_8);

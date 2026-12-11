@@ -37,6 +37,7 @@ as it did; trackers, filters, scripts (`ctx.failure`, `ctx.response_flags`,
 | an exchange, tunnel or CONNECT-UDP flow sat idle for the idle timeout, or an HTTP/2 or HTTP/3 request body for `stream_idle_timeout` (`408` before the response) | `SI` | `stream_idle_timeout` |
 | an exchange, tunnel or flow still in progress when its client connection's `drain_timeout` was up after its `max_connection_duration` or `max_requests_per_connection` ([connection lifetime](../guides/protocol-policies.md#connection-lifetime)) | `DT` | `max_connection_duration_reached`, `max_requests_per_connection_reached` |
 | the whole request did not arrive within `request_timeout` (`408` before the response) | none (`LR` if the response had started) | `request_overall_timeout` |
+| the exchange took longer than `max_stream_duration` (`408` before the response; the stream reset or the HTTP/1 connection closed after) | `DT` | `max_duration_timeout` |
 | the proxy authenticator refused the client (`407`) | `UAEX` | `auth_rejected` |
 | an [external authorization](../guides/external-authorization.md) service refused the request (its answer) / did not answer in time, failed or answered `5xx` (`403`) | `UAEX` (none with failure mode allow) | `ext_authz_denied` / `ext_authz_error` |
 | the [external authorization](../guides/external-authorization.md) check cannot carry the client's request (a control character in a header sent to the service) (`400`) | `DPE` | `ext_authz_invalid_request` |

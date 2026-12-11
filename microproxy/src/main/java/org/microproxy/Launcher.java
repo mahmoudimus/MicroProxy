@@ -115,9 +115,9 @@ public final class Launcher {
               --stream-idle-timeout <millis>  longest an HTTP/2 or HTTP/3 stream's client may
                                            send nothing while its body is read; 408 (SI)
                                            (default: the idle connection timeout; 0 = none)
-              --max-stream-duration <millis>  longest a whole exchange may take (default 0 =
-                                           no limit)
-                                           not enforced yet (#93): accepted, changes nothing
+              --max-stream-duration <millis>  longest a whole exchange may take, response
+                                           included; 408 before the response, reset after
+                                           (default 0 = no limit)
               --max-headers-count <n>      header fields a request may have; 431 over, and 502
                                            for a server's response with more (default 100,
                                            0 = no limit; none with --littleproxy-compat)

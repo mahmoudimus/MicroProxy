@@ -586,7 +586,8 @@ final class ClientConnection implements Runnable {
         MessageBody body;
         final boolean clientKeepAlive;
         HttpFilters filters = NOOP;
-        boolean responseStarted;
+        /** Volatile for the {@code max_stream_duration} timer's thread ({@code durationExpired}). */
+        volatile boolean responseStarted;
         /** The request body will never be read (server answered before 100-continue). */
         boolean bodyAbandoned;
         /** The server side of the connection attempt in progress, once known. */
@@ -732,6 +733,32 @@ final class ClientConnection implements Runnable {
         boolean interimRelayed;
         /** When the attempt in progress runs out of its per-try timeout ({@link System#nanoTime()}); 0 for none. */
         long perTryDeadline;
+        /** When {@code max_stream_duration} counts from ({@link System#nanoTime()}): the request's start. */
+        long durationStart;
+        /** The {@code max_stream_duration} timer ({@link ExchangeDeadlines}) while armed; null otherwise. */
+        java.util.concurrent.ScheduledFuture<?> durationTimer;
+        /** Which arming of the timer is current: one replaced by re-arming no longer acts. Guarded by {@link #durationLock}. */
+        int durationArming;
+        /**
+         * {@code max_stream_duration} expired: the timer aborted what the exchange waited on (the
+         * server connection in use, or, once the response had started, the client's stream), and
+         * the exchange's thread ends it ({@code durationReached}). Set under {@link #durationLock}.
+         */
+        volatile boolean durationExceeded;
+        /** The exchange's thread has ended it for {@link #durationExceeded}: counted, flagged, answered. */
+        boolean durationHandled;
+        /**
+         * The timer may no longer act: the response was written in full, or the exchange ended.
+         * Guarded by {@link #durationLock}.
+         */
+        boolean durationDisarmed;
+        /**
+         * The server connection the exchange sends on, which an expiring timer closes; null when
+         * none, or once the exchange gave it back. Guarded by {@link #durationLock}.
+         */
+        ServerConnection durationUpstream;
+        /** Orders the {@code max_stream_duration} timer's action against the exchange's own steps. */
+        final java.util.concurrent.locks.ReentrantLock durationLock = new java.util.concurrent.locks.ReentrantLock();
 
         Exchange(ClientChannel channel, HttpRequest request, MessageBody body, boolean clientKeepAlive,
                 EffectivePolicy policy) {
@@ -747,6 +774,54 @@ final class ClientConnection implements Runnable {
 
         boolean bodyUnread() {
             return !(request instanceof FullHttpRequest) && body.hasBody() && !body.isDone();
+        }
+
+        /**
+         * The exchange now sends on {@code conn}, which its {@code max_stream_duration} timer
+         * closes if it expires. Returns false if it has expired already: {@code conn} must not be used.
+         */
+        boolean durationUpstream(ServerConnection conn) {
+            durationLock.lock();
+            try {
+                if (durationExceeded) return false;
+                durationUpstream = conn;
+                return true;
+            } finally {
+                durationLock.unlock();
+            }
+        }
+
+        /**
+         * The exchange is done with {@code conn}. Returns false if its {@code max_stream_duration}
+         * timer took (and closed) it meanwhile: it must not be reused.
+         */
+        boolean durationUpstreamDone(ServerConnection conn) {
+            durationLock.lock();
+            try {
+                if (durationUpstream == conn) {
+                    durationUpstream = null;
+                    return true;
+                }
+                return !durationExceeded;
+            } finally {
+                durationLock.unlock();
+            }
+        }
+
+        /** Stops the {@code max_stream_duration} timer for good: the response is complete, or the exchange over. */
+        void disarmDuration() {
+            durationLock.lock();
+            try {
+                durationDisarmed = true;
+                durationUpstream = null;
+            } finally {
+                durationLock.unlock();
+            }
+            java.util.concurrent.ScheduledFuture<?> timer = durationTimer;
+            if (timer != null) {
+                durationTimer = null;
+                timer.cancel(false);
+            }
         }
 
         /** How many of the exchange's streams {@code proxy}, a chained HTTP/2 proxy, left unprocessed. */
@@ -1803,6 +1878,9 @@ final class ClientConnection implements Runnable {
         ex.socks = socksConnect;
         implicitConnect = false;
         socksConnect = 0;
+        long requestStart = ex.flow.startNanos();
+        ex.durationStart = requestStart != 0 ? requestStart : System.nanoTime();
+        armDuration(ex, ex.policy.maxStreamDuration());
         if (ex.kind == FlowRecord.Kind.HTTP1) cxCarries(1);
         if (pathResult != null && pathResult.verdict() != PathNormalizer.Verdict.FORWARD) {
             return answerPathNormalization(ex, pathResult);
@@ -1862,10 +1940,13 @@ final class ClientConnection implements Runnable {
         ex.filters = filters != null ? filters : NOOP;
         java.time.Duration streamIdle = ex.filters.streamIdleTimeout();
         if (streamIdle != null) streamIdleTimeout(channel, streamIdle);
+        java.time.Duration maxDuration = ex.filters.maxStreamDuration();
+        if (maxDuration != null) armDuration(ex, maxDuration);
         requestStarted(ex);
         try {
             return handleFilteredRequest(ex);
         } catch (ClientFailure e) {
+            if (ex.durationExceeded && !ex.durationHandled) return durationReached(ex, null);
             RequestTimeoutException timeout = RequestTimeoutException.in(e);
             if (timeout != null) return requestTimedOut(ex, timeout);
             clientFailed(ex, e);
@@ -1874,6 +1955,7 @@ final class ClientConnection implements Runnable {
             // A body buffered for the filters (aggregateRequest) came too slowly.
             return requestTimedOut(ex, e);
         } catch (SocketTimeoutException e) {
+            if (ex.durationExceeded && !ex.durationHandled) return durationReached(ex, null);
             ex.flow.addResponseFlag(ResponseFlag.STREAM_IDLE_TIMEOUT);
             ex.flow.defaultResponseCodeDetails("stream_idle_timeout");
             throw e;
@@ -1948,6 +2030,94 @@ final class ClientConnection implements Runnable {
     }
 
     /**
+     * (Re)arms {@code ex}'s {@code max_stream_duration} timer for {@code limit}, counted from the
+     * request's start ({@link Exchange#durationStart}), as Envoy refreshes a stream's duration
+     * timer when its route chooses another: the policy's when the exchange starts, then its
+     * filters' ({@link HttpFilters#maxStreamDuration()}) once they are made. Zero turns it off.
+     * Tunnels are not under it: a {@code CONNECT} (WebSockets over HTTP/2 and HTTP/3, CONNECT-UDP)
+     * is never armed, and an HTTP/1 upgrade's timer stops once its {@code 101} is relayed.
+     */
+    private void armDuration(Exchange ex, java.time.Duration limit) {
+        java.util.concurrent.ScheduledFuture<?> previous = ex.durationTimer;
+        if (previous != null) {
+            ex.durationTimer = null;
+            previous.cancel(false);
+        }
+        int arming;
+        ex.durationLock.lock();
+        try {
+            // A timer already running for the previous limit no longer acts.
+            arming = ++ex.durationArming;
+            if (ex.durationExceeded && !ex.durationHandled && ex.durationUpstream == null && !ex.responseStarted) {
+                // The previous limit expired while the filters were being made: the timer found
+                // nothing to abort (no server connection, no response yet), so the new one decides.
+                ex.durationExceeded = false;
+            }
+        } finally {
+            ex.durationLock.unlock();
+        }
+        if (limit == null || limit.isZero() || ProxyUtils.isCONNECT(ex.request) || ex.durationDisarmed) return;
+        ex.durationTimer = server.exchangeDeadlines.arm(ex.durationStart, limit, () -> durationExpired(ex, arming));
+    }
+
+    /**
+     * {@code ex}'s {@code max_stream_duration} expired (on a thread of its own): marks it, and
+     * aborts what its thread waits on, without writing to the client, so that thread ends the
+     * exchange ({@link #durationReached}). Before the response starts, only the server connection
+     * in use is closed, so the client can still get its {@code 408}; with none in use (connecting,
+     * reading a body that filters buffer) the exchange is ended when that step does. Once the
+     * response has started, the client's stream is reset too (an HTTP/1 connection closed),
+     * however its thread is blocked.
+     */
+    private void durationExpired(Exchange ex, int arming) {
+        ServerConnection conn;
+        ex.durationLock.lock();
+        try {
+            if (ex.durationDisarmed || ex.durationExceeded || ex.durationArming != arming) return;
+            ex.durationExceeded = true;
+            conn = ex.durationUpstream;
+            ex.durationUpstream = null;
+            LOG.log(Level.DEBUG, ex.log + "max_stream_duration reached"
+                    + (ex.responseStarted ? " mid-response" : "") + (conn != null ? "; closing " + conn : ""));
+            // Under the lock: the response cannot be completed meanwhile (disarmDuration waits),
+            // so a kept-alive HTTP/1 connection is never closed under its next request.
+            if (ex.responseStarted) ex.channel.close();
+        } finally {
+            ex.durationLock.unlock();
+        }
+        // Taken from the exchange, which therefore never reuses it.
+        if (conn != null) conn.close();
+    }
+
+    /**
+     * Ends {@code ex}, whose {@code max_stream_duration} expired ({@link #durationExpired}), on its
+     * own thread: counted ({@code downstream_rq_max_duration_reached}) and flagged ({@code DT},
+     * details {@code max_duration_timeout}); answered {@code 408} as Envoy does if its response has
+     * not started, else reset (an HTTP/1 connection closed). {@code conn}, the server connection
+     * it was using, if any, is closed unless it was given back.
+     */
+    private boolean durationReached(Exchange ex, ServerConnection conn) {
+        if (conn != null && ex.releasedServer != conn) conn.close();
+        ex.durationHandled = true;
+        server.stats.http.rqMaxDurationReached.inc();
+        ex.flow.addResponseFlag(ResponseFlag.DURATION_TIMEOUT);
+        ex.flow.setResponseCodeDetails("max_duration_timeout");
+        if (ex.responseStarted || ex.completed) {
+            ex.channel.close();
+            return false;
+        }
+        FullHttpResponse response = errorResponse(ex, HttpResponseStatus.REQUEST_TIMEOUT, "downstream duration timeout");
+        HttpUtil.setKeepAlive(response, false);
+        try {
+            respondDirect(ex, response, true, ResponseSource.PROXY);
+        } catch (IOException e) {
+            LOG.log(Level.DEBUG, ex.log + "client left before its 408: " + e);
+            ex.channel.close();
+        }
+        return false;
+    }
+
+    /**
      * The request's filters chose its stream idle timeout ({@link HttpFilters#streamIdleTimeout()}):
      * reads of an HTTP/2 or HTTP/3 stream's body wait that long from now on. HTTP/1 has no stream.
      */
@@ -1996,6 +2166,7 @@ final class ClientConnection implements Runnable {
     private void endExchange(Exchange ex) {
         if (ex.ended) return;
         ex.ended = true;
+        ex.disarmDuration();
         try {
             ex.filters.exchangeEnded(ex.completed);
         } catch (RuntimeException e) {
@@ -2050,6 +2221,7 @@ final class ClientConnection implements Runnable {
         if (ex.recorded) return;
         ex.recorded = true;
         if (ex.counted) server.overload.requestEnded();
+        ex.disarmDuration();
         ClientFlowContext flow = ex.flow;
         if (!ex.completed && !flow.hasResponseFlags() && flow.failureOrNull() == null) {
             // Abandoned without a reason of its own: the client side ended it.
@@ -3067,6 +3239,9 @@ final class ClientConnection implements Runnable {
         try {
             // The transport may close it if the client cancels the exchange (an HTTP/2 reset).
             ex.channel.serverConnectionInUse(conn);
+            if (!ex.durationUpstream(conn)) {
+                throw new ServerFailure("max_stream_duration reached", new SocketTimeoutException("max_stream_duration"));
+            }
             filters.proxyToServerRequestSending();
             stripRequestHeaders(request.headers());
             if (ex.trace != FlowTrace.NONE) ex.trace.upstreamRequest(upstreamTls(ex, conn), upstreamVersion(conn));
@@ -3140,6 +3315,7 @@ final class ClientConnection implements Runnable {
             if (ex.retries != null) retryOnStatus(ex, conn, response);
             return relayResponse(ex, conn, response);
         } catch (ServerTimeout e) {
+            if (ex.durationExceeded) return durationReached(ex, conn);
             if (pump != null && pump.clientFailed()) return clientLeft(ex, conn, pump);
             if (e.getCause() instanceof PerTryTimeout perTry) {
                 cluster.rqPerTryTimeout.inc();
@@ -3163,6 +3339,7 @@ final class ClientConnection implements Runnable {
             }
             return respondFailure(ex, new ProxyFailure.ServerTimeout(conn.hostAndPort, cause), false);
         } catch (ServerFailure e) {
+            if (ex.durationExceeded) return durationReached(ex, conn);
             if (pump != null && pump.clientFailed()) return clientLeft(ex, conn, pump);
             LOG.log(Level.DEBUG, ex.log + "server failure on " + conn, e);
             IOException reason = e.reason();
@@ -3198,6 +3375,7 @@ final class ClientConnection implements Runnable {
             throw e;
         } catch (ClientFailure e) {
             LOG.log(Level.DEBUG, ex.log + "client failure", e);
+            if (ex.durationExceeded) return durationReached(ex, conn);
             RequestTimeoutException timeout = RequestTimeoutException.in(e);
             if (timeout != null) {
                 if (ex.releasedServer != conn) conn.close();
@@ -3609,7 +3787,7 @@ final class ClientConnection implements Runnable {
             ex.channel.serverConnectionDone(conn);
             conn.inExchange = false;
             conn.close();
-        } else if (!serverKeepAlive || ex.forwarding != null || !ex.channel.serverConnectionDone(conn)) {
+        } else if (!serverKeepAlive || ex.forwarding != null || !serverConnectionDone(ex, conn)) {
             // (Or the client cancelled the exchange, and its transport closed the connection. A
             // connection that an intercepted proxy refused a tunnel on is kept by no one.)
             conn.close();
@@ -3633,13 +3811,23 @@ final class ClientConnection implements Runnable {
      */
     private void releaseBeforeEnd(Exchange ex, ServerConnection conn, boolean serverKeepAlive) {
         if (ex.releasedServer == conn || !ex.channel.multiplexed() || conn.multiplexed() || !serverKeepAlive
-                || ex.forwarding != null || !ex.channel.serverConnectionDone(conn)) {
+                || ex.forwarding != null || !serverConnectionDone(ex, conn)) {
             // (A cancelled exchange's connection is closed at the end, where serverConnectionDone
             // answers false again: its transport cancelled it for good.)
             return;
         }
         ex.releasedServer = conn;
         reuse(ex, conn);
+    }
+
+    /**
+     * The exchange is done with {@code conn} ({@link ClientChannel#serverConnectionDone}). Returns
+     * false if the client cancelled the exchange, or its {@code max_stream_duration} timer closed
+     * {@code conn}, meanwhile: it must not be reused.
+     */
+    private static boolean serverConnectionDone(Exchange ex, ServerConnection conn) {
+        boolean kept = ex.durationUpstreamDone(conn);
+        return ex.channel.serverConnectionDone(conn) && kept;
     }
 
     /**
@@ -3666,6 +3854,7 @@ final class ClientConnection implements Runnable {
 
     /** The response to the current request has been written in full. */
     private void completed(Exchange ex, HttpResponse response, ResponseSource source) {
+        ex.disarmDuration();
         ex.completed = true;
         ex.flow.mark(ClientFlowContext.RESPONSE_COMPLETE);
         server.trackers.fire(t -> t.responseCompleted(ex.flow, response));
@@ -7429,6 +7618,8 @@ final class ClientConnection implements Runnable {
      * default. Other answers are framed here like the defaults.
      */
     private boolean respondFailure(Exchange ex, ProxyFailure failure, boolean rewriteHeaders) throws IOException {
+        // The failure is the timer's doing (it closed the server connection), or came after it expired.
+        if (ex.durationExceeded && !ex.durationHandled) return durationReached(ex, null);
         ex.flow.failure(failure);
         HttpResponse response = ex.filters.proxyToServerFailure(failure);
         ResponseSource source = response != null ? ResponseSource.FILTER : ResponseSource.PROXY;

@@ -544,9 +544,8 @@ public interface HttpProxyServerBootstrap {
      * How long a whole exchange may take, from the request's first byte to the response's last,
      * for every client protocol (Envoy's {@code max_stream_duration}). Zero, the default (Envoy's
      * too), for no limit. A protocol policy ({@link ProtocolPolicy.Builder#maxStreamDuration}) and
-     * a request's filters ({@link HttpFilters#maxStreamDuration()}) may override it.
-     *
-     * <p>Not enforced yet: epic #93's task T1d enforces it.
+     * a request's filters ({@link HttpFilters#maxStreamDuration()}) may override it. An exchange
+     * that takes longer is answered {@code 408}, or reset once its response has started.
      *
      * @param duration the longest an exchange may take; zero for no limit
      * @return this bootstrap
