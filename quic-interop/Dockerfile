@@ -13,6 +13,10 @@ COPY quic-interop/pom.xml quic-interop/pom.xml
 COPY http3-codec/src/main http3-codec/src/main
 COPY quic/src/main quic/src/main
 COPY quic-interop/src/main quic-interop/src/main
+# Extra Maven options, such as the retry settings CI passes so that downloads Central refuses (HTTP 429)
+# are retried. Maven 3.9 reads MAVEN_ARGS from the environment, and a build argument is in the environment
+# of every RUN after it.
+ARG MAVEN_ARGS=
 RUN --mount=type=cache,target=/root/.m2 mvn --batch-mode -Pinterop -pl quic-interop -am -Dmaven.test.skip=true package
 
 FROM eclipse-temurin:21-jre-jammy@sha256:9603446cf51296842eab342514857cf7ab55a8891cd564e6c68ec237fae65a16 AS jre

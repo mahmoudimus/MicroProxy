@@ -31,7 +31,7 @@ jobs:
           mvn --batch-mode -Pinterop -pl quic-interop -am verify
       - name: Build the Linux amd64 runner image
         run: |
-          docker build --platform linux/amd64 -f quic-interop/Dockerfile \
+          docker build --platform linux/amd64 -f quic-interop/Dockerfile --build-arg MAVEN_ARGS \
             --build-arg SOURCE_REVISION="$GITHUB_SHA" -t microproxy-interop:ci .
       - name: Check the image's unsupported-case contract
         run: |
