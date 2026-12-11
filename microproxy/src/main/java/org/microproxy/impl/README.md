@@ -372,7 +372,11 @@ only where the client is entitled to, and a filter's absolute URI always may.
   the upstream before any filter runs (its authority survives only as a kept `Host`), so
   `redirected` cannot mistake it for a filter's; HTTP/2's `:authority` is only `Host`; and
   `handleFilteredRequest` refuses `CONNECT` (`400`) unless the proxy made it up (`implicit`, for
-  `tcp://`, whose target is the upstream). Only filters and scripts send requests elsewhere.
+  `tcp://`, whose target is the upstream), the proxy is a relay (its users' `CONNECT`s go down a
+  tunnel, `connectThroughTunnel`, never to the host they name), or the connection is an agent's
+  tunnel (`agentTcp`: the relay's `CONNECT <backend>:<port>` becomes the agent's own host, and
+  `TunnelTcp.allows` answers `403` to any other host or unlisted port). Only filters and scripts
+  send requests elsewhere.
 
 ### The concurrency audit
 
@@ -1128,8 +1132,12 @@ A relay (`withRelay`) serves its users as a reverse proxy does: `DefaultHttpProx
 is `RELAY_ORIGIN` (`http://relay.invalid`, never connected to) and `keepHostHeader` is on, so every
 check of reverse mode applies unchanged to its user requests. They are made origin-form
 (`reverseProxyTarget`), keeping the user's `Host`; `proxyToTunnel` gives one without a `Host` the
-backend's name, so the agent never sees `tunnel:<backend>` as `:authority`. `CONNECT` is refused
-with 400, so MITM never engages: `DefaultHttpProxyServer.mitmManager` is null, and the admin's
+backend's name, so the agent never sees `tunnel:<backend>` as `:authority`. A `CONNECT` goes down
+a tunnel of the backend its host routes to (`connectThroughTunnel`: a bare `CONNECT
+<backend>:<port>` stream, built by `tunnelOverHttp2` with `proxy` null, carrying the relay's trace
+context and none of the user's fields; the agent's answer, `403` for a port it does not allow, reaches
+the user), never to the host it names, so MITM never engages:
+`DefaultHttpProxyServer.mitmManager` is null, and the admin's
 `mitm` feature false. There is no CONNECT-UDP (`connectUdpTemplate` is null; a relay that sets
 `withManInTheMiddle` or `withConnectUdp` logs a warning). HTTP/3 is served in the `REVERSE` role,
 without datagrams, next to the TLS listener only, and TCP responses advertise it in `Alt-Svc`.

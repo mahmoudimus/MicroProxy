@@ -26,6 +26,8 @@ import java.util.function.UnaryOperator;
 import javax.net.ssl.SSLContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.microproxy.http.HttpHeaders;
+import org.microproxy.http.HttpRequest;
 import org.microproxy.RelayOptions.Route;
 import org.microproxy.impl.TunnelProbe;
 import org.microproxy.tcp.TcpContext;
@@ -38,7 +40,8 @@ import org.microproxy.tls.CertificateAuthority;
  * <backend>.relay.test:<port>} to a real relay goes down a tunnel of that backend as a {@code
  * CONNECT} stream, and a real agent opens the port on its own host when it allows it. The agent
  * refuses every other host and port with {@code 403}, which the user gets; a reverse proxy that is
- * not an agent's tunnel still refuses {@code CONNECT} with {@code 400}.
+ * not an agent's tunnel still refuses {@code CONNECT} with {@code 400}. The user's trace context
+ * crosses with it: the relay's {@code CONNECT} stream carries the relay's context to the agent.
  */
 class ReverseTunnelTcpTest {
 
@@ -131,10 +134,16 @@ class ReverseTunnelTcpTest {
 
     /** A user's {@code CONNECT authority} on the relay's listener; the answer's head is read with {@link #status}. */
     private Socket connect(HttpProxyServer relay, String authority) throws IOException {
+        return connect(relay, authority, "");
+    }
+
+    /** As {@link #connect(HttpProxyServer, String)}, with {@code fields} ({@code name: value\r\n} each) in its head. */
+    private Socket connect(HttpProxyServer relay, String authority, String fields) throws IOException {
         Socket s = new Socket(TestSupport.LOOPBACK, relay.getListenAddress().getPort());
         closing.add(s);
         s.setSoTimeout(20_000);
-        TestSupport.write(s.getOutputStream(), "CONNECT " + authority + " HTTP/1.1\r\nHost: " + authority + "\r\n\r\n");
+        TestSupport.write(s.getOutputStream(), "CONNECT " + authority + " HTTP/1.1\r\nHost: " + authority + "\r\n" + fields
+                + "\r\n");
         return s;
     }
 
@@ -275,6 +284,52 @@ class ReverseTunnelTcpTest {
         assertEquals("nb", relayHooks.context.host());
         assertEquals(echo.port(), relayHooks.context.port());
         assertFalse(relayHooks.context.tlsIntercepted());
+    }
+
+    @Test
+    void theUsersTraceContextReachesTheAgentOnTheConnectStream() throws Exception {
+        Server echo = echo();
+        Tracing relayTracing = new Tracing("1111111111111111");
+        Tracing agentTracing = new Tracing("2222222222222222");
+        HttpProxyServer relay = relay(b -> b.withTracer(relayTracing));
+        agent(relay, Set.of(echo.port()), b -> b.withTracer(agentTracing));
+        String user = "00-" + Tracing.TRACE + "-3333333333333333-01";
+        Socket s = connect(relay, "nb.relay.test:" + echo.port(), "traceparent: " + user + "\r\n");
+        assertEquals(200, status(s));
+        TestSupport.write(s.getOutputStream(), "traced");
+        s.shutdownOutput();
+        assertEquals("traced", readToEnd(s.getInputStream()));
+        assertEquals(List.of("CONNECT nb.relay.test:" + echo.port() + " " + user), relayTracing.connects);
+        // The relay's own CONNECT, which names the backend, carries the relay's span as the parent.
+        assertEquals(List.of("CONNECT nb:" + echo.port() + " 00-" + Tracing.TRACE + "-1111111111111111-01"),
+                agentTracing.connects);
+    }
+
+    /**
+     * Records the {@code traceparent} of each {@code CONNECT} it traces, and continues its trace
+     * with {@code spanId} as the parent of what the proxy sends on.
+     */
+    static final class Tracing implements FlowTracer {
+        static final String TRACE = "0af7651916cd43dd8448eb211c80319c";
+        final List<String> connects = new CopyOnWriteArrayList<>();
+        final String spanId;
+
+        Tracing(String spanId) {
+            this.spanId = spanId;
+        }
+
+        @Override
+        public FlowTrace startExchange(FlowContext flow, HttpRequest request) {
+            if ("CONNECT".equals(request.method().name())) {
+                connects.add("CONNECT " + request.uri() + " " + request.headers().get("traceparent"));
+            }
+            return new FlowTrace() {
+                @Override
+                public void injectUpstream(HttpHeaders headers, boolean tracingHeadersStripped) {
+                    headers.set("traceparent", "00-" + TRACE + "-" + spanId + "-01");
+                }
+            };
+        }
     }
 
     /** Records an agent's TCP hooks, and upper-cases the server's bytes. */
