@@ -284,7 +284,8 @@ public final class Launcher {
                                            [,headers]: <tokens> every <interval> (1s, 500ms, m,
                                            1h), per client IP by default; requests over it get
                                            429; runs after scripts, which may set the key header
-              --local-rate-limit-shadow    count requests over --local-rate-limit, refuse none
+              --local-rate-limit-shadow    count requests over --local-rate-limit (or the
+                                           local_rate_limit of --config), refuse none
               --cache-dir <dir>            cache responses on disk (RFC 9111); survives restarts
               --cache-size <MB>            disk cache limit (default 1024)
               --cache-memory <MB>          cache responses in memory instead
@@ -1089,12 +1090,11 @@ public final class Launcher {
             // After the scripts, so a key a script computes (a header it sets) is there to read,
             // and in place of a limiter from the properties file.
             bootstrap.withFiltersSource(withRateLimiterLast(bootstrap.getFiltersSource(),
-                    localRateLimit.shadow(localRateLimitShadow).build()));
-        } else if (localRateLimitShadow) {
-            throw new IllegalArgumentException("--local-rate-limit-shadow needs --local-rate-limit");
+                    localRateLimit.shadow(localRateLimitShadow).build(), false));
         } else {
-            // A limiter from the properties file goes after the scripts too.
-            bootstrap.withFiltersSource(withRateLimiterLast(bootstrap.getFiltersSource(), null));
+            // A limiter from the properties file goes after the scripts too, in shadow mode with
+            // --local-rate-limit-shadow.
+            bootstrap.withFiltersSource(withRateLimiterLast(bootstrap.getFiltersSource(), null, localRateLimitShadow));
         }
         if (!serverReplay.isEmpty()) {
             for (Path recording : serverReplay) replayOptions.load(recording);
@@ -1375,18 +1375,25 @@ public final class Launcher {
 
     /**
      * {@code source} with its local rate limiters moved to the end, or replaced there by {@code
-     * limiter} when it is not null.
+     * limiter} when it is not null; {@code shadow} puts the limiters moved in shadow mode.
      */
-    private static HttpFiltersSource withRateLimiterLast(HttpFiltersSource source, LocalRateLimiter limiter) {
+    private static HttpFiltersSource withRateLimiterLast(HttpFiltersSource source, LocalRateLimiter limiter,
+            boolean shadow) {
         List<HttpFiltersSource> sources = source instanceof HttpFiltersChain chain
                 ? new ArrayList<>(chain.sources()) : new ArrayList<>(List.of(source));
         List<HttpFiltersSource> limiters = new ArrayList<>();
         sources.removeIf(s -> s instanceof LocalRateLimiter && limiters.add(s));
+        if (shadow && limiter == null && limiters.isEmpty()) {
+            throw new IllegalArgumentException("--local-rate-limit-shadow needs --local-rate-limit or local_rate_limit");
+        }
         if (limiter == null && limiters.isEmpty()) return source;
         if (limiter != null) {
             sources.add(limiter);
         } else {
-            sources.addAll(limiters);
+            for (HttpFiltersSource s : limiters) {
+                LocalRateLimiter l = (LocalRateLimiter) s;
+                sources.add(shadow && !l.shadow() ? l.toBuilder().shadow(true).build() : l);
+            }
         }
         return HttpFiltersChain.of(sources.toArray(HttpFiltersSource[]::new));
     }
