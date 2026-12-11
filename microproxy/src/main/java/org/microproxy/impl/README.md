@@ -999,8 +999,8 @@ tunnel with an HTTP/1.1 upgrade, after which the connection carries HTTP/2 with 
 
 ## Reverse tunnels: `TunnelListener` and `TunnelRegistry`
 
-A relay with a tunnel port (`RelayOptions.tunnelPort() >= 0`) gets a `TunnelListener` as its
-`TunnelService`. It binds the port on the listener's address, and runs each connection on a
+A relay with a tunnel port (`RelayOptions.tunnelPort() >= 0`) is to get a `TunnelListener` as
+its `TunnelService` (see "Not started by the bootstrap yet" below). It binds the port on the listener's address, and runs each connection on a
 virtual thread of its own: TLS as the server (`RelayOptions.tls()`, else the listener's
 `SslContextSource`; plaintext only with `allowPlaintextForTests`, otherwise the constructor
 throws), then `TunnelHandshake.readRequest`, then the `TunnelAuthenticator`. It refuses with 401
@@ -1010,11 +1010,25 @@ the one the request names. Then it answers `101` and hands the socket to `Tunnel
 - **Head timeout.** Everything before the `101`, the TLS handshake included, runs under the request
   head timeout. The read timeout is set to it, and a timer closes the socket at the deadline, so an
   agent that sends a byte now and then is cut off too.
-- **Failed upgrades per address.** `Attempts` counts them per `InetAddress` in one-minute windows.
+- **Attempts per address.** `Attempts` keys them by `TunnelListener.key`: the IPv4 address, or
+  the IPv6 address's `/64`. It counts failures in one-minute windows, and upgrades in progress.
   A window starts at the address's first failure. Refusals count, and so do malformed heads,
   timeouts and failed TLS handshakes. A `429`, a `503` (the relay is stopping) and an upgrade
-  that succeeded do not count. Once an address reaches `maxUpgradeAttemptsPerAddress` failures,
-  the listener answers it `429` until the window ends, and does not ask the authenticator.
+  that succeeded do not count.
+  - Before it asks the authenticator, an upgrade takes one of its address's attempts
+    (`Attempt.charge`), which counts as a failure unless a `101` gives it back (`refund`).
+    Concurrent upgrades therefore see each other, and the authenticator is asked at most
+    `maxUpgradeAttemptsPerAddress` times per window for failing credentials.
+  - Once an address reaches the limit, the listener answers it `429` until the window ends.
+  - The accept loop admits at most `maxUpgradeAttemptsPerAddress` upgrades in progress per
+    address (`admit`), and closes any connection beyond that before its TLS handshake, uncounted.
+  - Entries are kept in a `LinkedHashMap` ordered by window start. Each call drops the windows
+    that ended from the front, so no call scans the table. An entry with upgrades in progress gets
+    a fresh window instead. Past `MAX_TRACKED_ADDRESSES` (16,384) the oldest entry is forgotten.
+- **Not started by the bootstrap yet.** `DefaultHttpProxyServer.tunnelService` builds no
+  `TunnelListener`, so `start()` still refuses a relay. Until user requests are routed to the
+  tunnels, its user listener would forward them to any host. Tests start the tunnel port through
+  `DefaultHttpProxyServerBootstrap.tunnelServiceForTests`.
 - **The carrier.** The upgraded socket becomes a `ServerConnection` to `tunnel:<backend>`, counted
   in `server.stats.cluster(null, "tunnel:<backend>")`. Its flow context is the agent's: its
   address, and the `agentId` as the user name.
