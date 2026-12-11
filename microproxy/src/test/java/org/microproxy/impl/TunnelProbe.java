@@ -6,6 +6,7 @@ import java.io.OutputStream;
 import java.time.Duration;
 import java.util.List;
 import java.util.function.IntFunction;
+import org.microproxy.HttpProxyServer;
 import org.microproxy.HttpProxyServerBootstrap;
 
 /**
@@ -64,5 +65,15 @@ public final class TunnelProbe {
         d.tunnelServiceForTests = server -> new TunnelAgent(server, d.agent, d.agent.backoff()::delay,
                 TunnelAgent.HEALTHY_AFTER, keepalive, pingAckTimeout);
         return b;
+    }
+
+    /** {@return the port of {@code relay}'s tunnel listener, where its agents connect} */
+    public static int tunnelPort(HttpProxyServer relay) {
+        return ((TunnelListener) ((DefaultHttpProxyServer) relay).tunnel).address().getPort();
+    }
+
+    /** {@return whether {@code relay} has a tunnel of {@code backend} that takes new streams} */
+    public static boolean hasAgents(HttpProxyServer relay, String backend) {
+        return ((DefaultHttpProxyServer) relay).tunnels.hasAgents(backend);
     }
 }

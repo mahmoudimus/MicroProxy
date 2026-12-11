@@ -63,6 +63,7 @@ public final class ScriptFailure implements Structure {
             case ProxyFailure.NoRoute f -> "no_route";
             case ProxyFailure.NoConnectionAvailable f -> "no_connection_available";
             case ProxyFailure.NoTunnelAgent f -> "no_tunnel_agent";
+            case ProxyFailure.UnknownBackend f -> "unknown_backend";
             case ProxyFailure.BadRequest f -> "bad_request";
             case ProxyFailure.RequestTooLarge f -> "request_too_large";
         };
@@ -78,6 +79,7 @@ public final class ScriptFailure implements Structure {
             case ProxyFailure.NoRoute f -> f.hostAndPort();
             case ProxyFailure.NoConnectionAvailable f -> f.hostAndPort();
             case ProxyFailure.NoTunnelAgent f -> f.backend();
+            case ProxyFailure.UnknownBackend f -> f.backend();
             case ProxyFailure.BadRequest f -> null;
             case ProxyFailure.RequestTooLarge f -> null;
         };
@@ -105,6 +107,7 @@ public final class ScriptFailure implements Structure {
                     ? "the request names no host" : "no route to " + f.hostAndPort();
             case ProxyFailure.NoConnectionAvailable f -> "no server connection available for " + f.hostAndPort();
             case ProxyFailure.NoTunnelAgent f -> "no tunnel agent connected for backend " + f.backend();
+            case ProxyFailure.UnknownBackend f -> "no such backend";
             case ProxyFailure.BadRequest f -> f.reason();
             case ProxyFailure.RequestTooLarge f -> "request body larger than " + f.maxBytes() + " bytes";
         };

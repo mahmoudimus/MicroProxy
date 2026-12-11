@@ -92,6 +92,10 @@ public final class Launcher {
               --tunnel-tokens <file>       with --mode relay, the agents' backend=token entries
               --tunnel-default-backend <name>  with --mode relay, the backend of user requests
                                            routing gives none (default: answer 502)
+              --tunnel-routes <routes>     with --mode relay, the routes that pick a request's
+                                           backend, in order: host-suffix:<.suffix>,
+                                           host:<host>=<backend>, path:<prefix>=<backend>,
+                                           path-strip:<prefix>=<backend>, header[:<name>]
               --tunnel-backend <name>      with --mode agent:, the backend the agent serves
               --tunnel-to <spec>           with --mode agent:, where the agent sends requests:
                                            [scheme://]host[:port] (scheme http, https or h2c)
@@ -634,7 +638,7 @@ public final class Launcher {
                         bootstrap.withRelay(null).withAgent(null);
                     }
                 }
-                case "--tunnel-port", "--tunnel-path", "--tunnel-tokens", "--tunnel-default-backend",
+                case "--tunnel-port", "--tunnel-path", "--tunnel-tokens", "--tunnel-default-backend", "--tunnel-routes",
                         "--tunnel-backend", "--tunnel-to", "--tunnel-connections", "--tunnel-token",
                         "--tunnel-token-file", "--tunnel-token-env" ->
                         tunnel.set(arg.substring(2).replace('-', '_'), value(queue, arg));

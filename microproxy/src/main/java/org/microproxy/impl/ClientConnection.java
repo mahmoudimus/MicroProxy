@@ -2445,13 +2445,27 @@ final class ClientConnection implements Runnable {
      * Sends a relay's user request down a tunnel of its backend, as a reverse proxy sends its
      * requests to its upstream: in origin-form, with the user's {@code Host} (the backend's name
      * when it has none), for the agent to serve as the backend's origin. A streamed body is kept,
-     * up to {@link #TUNNEL_REPLAY_LIMIT} bytes, to go again with the request. The backend is
-     * {@link org.microproxy.RelayOptions#defaultBackend()}; without one, the request is answered
-     * {@code 502} ({@link ProxyFailure.NoRoute}).
+     * up to {@link #TUNNEL_REPLAY_LIMIT} bytes, to go again with the request. The backend is the
+     * one the relay's routes pick ({@link TunnelRouter}), after the request's {@code
+     * clientToProxyRequest} filters: else {@link org.microproxy.RelayOptions#defaultBackend()};
+     * without one, the request is answered {@code 502} ({@link ProxyFailure.NoRoute}), and a
+     * backend the relay does not know {@code 404} ({@link ProxyFailure.UnknownBackend}).
      */
     private boolean proxyToTunnel(Exchange ex) throws IOException {
-        String backend = server.relay.defaultBackend();
-        if (backend == null) return respondFailure(ex, new ProxyFailure.NoRoute(null), false);
+        TunnelRegistry registry = server.tunnels;
+        String backend;
+        switch (server.tunnelRouter.route(ex.request, b -> registry != null && registry.hasAgents(b))) {
+            case TunnelRouter.Backend b -> backend = b.backend();
+            case TunnelRouter.Unknown u -> {
+                return respondFailure(ex, new ProxyFailure.UnknownBackend(u.backend()), false);
+            }
+            case TunnelRouter.NoRoute n -> {
+                return respondFailure(ex, new ProxyFailure.NoRoute(null), false);
+            }
+            case TunnelRouter.Refused r -> {
+                return respondFailure(ex, new ProxyFailure.BadRequest(r.reason()), true);
+            }
+        }
         ex.tunnelBackend = backend;
         String host = ex.request.headers().get(HttpHeaderNames.HOST);
         if (host == null || host.isBlank()) {
@@ -6930,6 +6944,7 @@ final class ClientConnection implements Runnable {
                     errorResponse(ex, f.status(), "Service Unavailable: no server connection available");
             case ProxyFailure.NoTunnelAgent f ->
                     errorResponse(ex, f.status(), "Service Unavailable: no tunnel agent connected");
+            case ProxyFailure.UnknownBackend f -> errorResponse(ex, f.status(), "Not Found: no such backend");
             case ProxyFailure.ServerTimeout f -> errorResponse(ex, f.status(), "Gateway Timeout");
             case ProxyFailure.RequestTooLarge f -> errorResponse(ex, f.status(), "Request Entity Too Large");
             case ProxyFailure.UnresolvedHost f -> badGateway(ex);

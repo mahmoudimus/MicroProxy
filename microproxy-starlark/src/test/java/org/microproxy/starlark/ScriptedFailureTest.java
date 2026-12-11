@@ -223,6 +223,15 @@ class ScriptedFailureTest {
     }
 
     @Test
+    void unknownBackendNamesTheBackendInTheHostOnly() {
+        ScriptFailure view = new ScriptFailure(new ProxyFailure.UnknownBackend("nobody"));
+        assertEquals("unknown_backend", view.getValue("kind"));
+        assertEquals(404, ((StarlarkInt) view.getValue("status")).toIntUnchecked());
+        assertEquals("nobody", view.getValue("host"));
+        assertEquals("no such backend", view.getValue("message"));
+    }
+
+    @Test
     void noTunnelAgentNamesTheBackend() {
         ProxyFailure failure = new ProxyFailure.NoTunnelAgent("notebooks");
         ScriptFailure view = new ScriptFailure(failure);

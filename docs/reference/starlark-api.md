@@ -69,8 +69,9 @@ All are optional.
   Its type is `ClientHello`.
 - `failure`: `kind` (`"unresolved_host"`, `"connect_failed"`, `"tls_failed"`,
   `"server_timeout"`, `"bad_server_response"`, `"no_route"`, `"no_connection_available"`,
-  `"no_tunnel_agent"`, `"bad_request"`, `"request_too_large"`), `status` (of the default answer),
-  `host` (the server's name without the port; the backend's name for `no_tunnel_agent`; `None` for
+  `"no_tunnel_agent"`, `"unknown_backend"`, `"bad_request"`, `"request_too_large"`), `status` (of
+  the default answer), `host` (the server's name without the port; the backend's name for
+  `no_tunnel_agent` and `unknown_backend`; `None` for
   `bad_request`, `request_too_large` and a request that names no host), and `message`: the
   cause's message (`Connection refused`, ...) or the reason, never a stack trace.
 - `frame`: `type` (`"text"`, `"binary"`, `"continuation"`, `"close"`, `"ping"`, `"pong"`),

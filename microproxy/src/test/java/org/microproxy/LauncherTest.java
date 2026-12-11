@@ -157,7 +157,7 @@ class LauncherTest {
                 "--admin-port", "--admin-address",
                 "--admin-token", "--admin-token-file", "--drain-time", "--drain-strategy", "--health-check-path",
                 "--health-check-pass-through", "--tunnel-port", "--tunnel-path", "--tunnel-tokens",
-                "--tunnel-default-backend", "--tunnel-backend", "--tunnel-to", "--tunnel-connections",
+                "--tunnel-default-backend", "--tunnel-routes", "--tunnel-backend", "--tunnel-to", "--tunnel-connections",
                 "--tunnel-token", "--tunnel-token-file", "--tunnel-token-env", "--tunnel-allow-plaintext", "--help")) {
             assertTrue(usage.contains(flag + " "), "usage lacks " + flag);
         }
@@ -1443,6 +1443,27 @@ class LauncherTest {
         assertNull(defaults.defaultBackend());
         assertTrue(BootstrapView.relay(parse("--mode", "relay", "--tunnel-tokens", tokens.toString(),
                 "--tunnel-allow-plaintext").bootstrap()).allowPlaintextForTests());
+    }
+
+    @Test
+    void relayRoutesParseFromTheFlagAndTheProperty(@TempDir Path dir) throws IOException {
+        String tokens = file(dir, "tunnel-tokens", "notebooks=tok1\ngrafana=tok2\n").toString();
+        RelayOptions relay = BootstrapView.relay(parse("--mode", "relay", "--tunnel-tokens", tokens, "--tunnel-routes",
+                "host-suffix:.relay.example.com, path-strip:/g/=grafana header").bootstrap());
+        assertEquals(List.of(RelayOptions.Route.hostSuffix(".relay.example.com"),
+                RelayOptions.Route.pathPrefix("/g", "grafana", true), RelayOptions.Route.header()), relay.routes());
+        assertEquals(List.of(), BootstrapView.relay(parse("--mode", "relay", "--tunnel-tokens", tokens).bootstrap())
+                .routes());
+        java.util.Properties props = new java.util.Properties();
+        props.setProperty("mode", "relay");
+        props.setProperty("tunnel_tokens", tokens);
+        props.setProperty("tunnel_routes", "host:nb.example.com=notebooks");
+        assertEquals(List.of(RelayOptions.Route.host("nb.example.com", "notebooks")),
+                BootstrapView.relay(BootstrapView.fromProperties(props)).routes());
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> parse("--mode", "relay", "--tunnel-tokens",
+                tokens, "--tunnel-routes", "path:/nb")).getMessage().startsWith("--tunnel-routes: "));
+        assertEquals("--tunnel-routes needs --mode relay", assertThrows(IllegalArgumentException.class,
+                () -> parse("--tunnel-routes", "header")).getMessage());
     }
 
     @Test

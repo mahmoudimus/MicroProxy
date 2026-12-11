@@ -1,0 +1,288 @@
+package org.microproxy.impl;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.List;
+import java.util.Set;
+import java.util.function.Predicate;
+import org.junit.jupiter.api.Test;
+import org.microproxy.RelayOptions;
+import org.microproxy.RelayOptions.Route;
+import org.microproxy.TunnelAuthenticator;
+import org.microproxy.TunnelTokens;
+import org.microproxy.http.DefaultHttpRequest;
+import org.microproxy.http.HttpMethod;
+import org.microproxy.http.HttpRequest;
+import org.microproxy.http.HttpVersion;
+
+/** A relay's routes ({@link TunnelRouter}): which backend each user request goes to, and what reaches the agent. */
+class TunnelRouterTest {
+
+    private static final TunnelAuthenticator TOKENS = TunnelTokens.parse("nb=t1,grafana=t2,admin=t3", "test");
+    private static final Predicate<String> NONE_CONNECTED = b -> false;
+
+    private static TunnelRouter router(Route... routes) {
+        return router(RelayOptions.builder().authenticator(TOKENS).routes(List.of(routes)));
+    }
+
+    private static TunnelRouter router(RelayOptions.Builder options) {
+        return new TunnelRouter(options.build());
+    }
+
+    private static HttpRequest request(String uri, String host, String... headers) {
+        HttpRequest r = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, uri);
+        if (host != null) r.headers().set("Host", host);
+        for (int i = 0; i < headers.length; i += 2) r.headers().add(headers[i], headers[i + 1]);
+        return r;
+    }
+
+    private static TunnelRouter.Decision route(TunnelRouter router, HttpRequest request) {
+        return router.route(request, NONE_CONNECTED);
+    }
+
+    private static String backend(TunnelRouter router, HttpRequest request) {
+        TunnelRouter.Decision d = route(router, request);
+        return d instanceof TunnelRouter.Backend b ? b.backend() : d.toString();
+    }
+
+    // ---- order and the default ---------------------------------------------------------------------
+
+    @Test
+    void theFirstRouteThatMatchesDecides() {
+        TunnelRouter r = router(Route.pathPrefix("/grafana", "grafana"), Route.hostSuffix(".relay.test"),
+                Route.host("nb.relay.test", "admin"));
+        assertEquals("grafana", backend(r, request("/grafana/d/1", "nb.relay.test")), "the path route comes first");
+        assertEquals("nb", backend(r, request("/tree", "nb.relay.test")), "then the suffix, before the exact host");
+        TunnelRouter reversed = router(Route.host("nb.relay.test", "admin"), Route.hostSuffix(".relay.test"));
+        assertEquals("admin", backend(reversed, request("/tree", "nb.relay.test")));
+    }
+
+    @Test
+    void withoutAMatchTheDefaultBackendElseNoRoute() {
+        TunnelRouter r = router(Route.hostSuffix(".relay.test"));
+        assertInstanceOf(TunnelRouter.NoRoute.class, route(r, request("/", "example.com")));
+        TunnelRouter withDefault = router(RelayOptions.builder().authenticator(TOKENS)
+                .route(Route.hostSuffix(".relay.test")).defaultBackend("admin"));
+        assertEquals("admin", backend(withDefault, request("/", "example.com")));
+        assertEquals("nb", backend(withDefault, request("/", "nb.relay.test")));
+        assertEquals("admin", backend(router(RelayOptions.builder().authenticator(TOKENS).defaultBackend("admin")),
+                request("/x", null)), "no routes: the default backend, as before routes");
+    }
+
+    // ---- hosts ---------------------------------------------------------------------------------------
+
+    @Test
+    void aHostSuffixGivesTheLabelWithoutPortCaseOrFinalDot() {
+        TunnelRouter r = router(Route.hostSuffix(".Relay.Example.COM"));
+        assertEquals("nb", backend(r, request("/", "nb.relay.example.com")));
+        assertEquals("nb", backend(r, request("/", "NB.Relay.Example.com:8443")));
+        assertEquals("grafana", backend(r, request("/", "grafana.relay.example.com.:443")));
+        assertEquals("grafana", backend(r, request("/", "  grafana.relay.example.com  ")));
+    }
+
+    @Test
+    void aHostSuffixMatchesOneLabelOnly() {
+        TunnelRouter r = router(RelayOptions.builder().authenticator(TOKENS).route(Route.hostSuffix(".relay.example.com"))
+                .defaultBackend("admin"));
+        assertEquals("admin", backend(r, request("/", "a.b.relay.example.com")), "two labels: no match");
+        assertEquals("admin", backend(r, request("/", "nb.b.relay.example.com")));
+        assertEquals("admin", backend(r, request("/", "relay.example.com")), "no label");
+        assertEquals("admin", backend(r, request("/", ".relay.example.com")), "an empty label");
+        assertEquals("admin", backend(r, request("/", "nbrelay.example.com")), "the dot is part of the suffix");
+        assertEquals("admin", backend(r, request("/", "-x.relay.example.com")), "not a backend name");
+        assertEquals("admin", backend(r, request("/", "nb.relay.example.com.evil.test")));
+        assertEquals("admin", backend(r, request("/", "[::1]:80")));
+        assertEquals("admin", backend(r, request("/", null)), "no Host");
+    }
+
+    @Test
+    void aHostRouteComparesTheWholeHost() {
+        TunnelRouter r = router(Route.host("Notebooks.Example.com", "nb"));
+        assertEquals("nb", backend(r, request("/", "notebooks.example.com:443")));
+        assertInstanceOf(TunnelRouter.NoRoute.class, route(r, request("/", "x.notebooks.example.com")));
+        assertInstanceOf(TunnelRouter.NoRoute.class, route(r, request("/", "notebooks.example.co")));
+    }
+
+    @Test
+    void anUnknownBackendIsNotARouteToAnything() {
+        TunnelRouter r = router(Route.hostSuffix(".relay.test"));
+        assertEquals(new TunnelRouter.Unknown("nobody"), route(r, request("/", "nobody.relay.test")));
+        assertEquals(new TunnelRouter.Backend("nobody"), r.route(request("/", "nobody.relay.test"), "nobody"::equals),
+                "a backend with an agent connected is known");
+        TunnelRouter declared = router(RelayOptions.builder().authenticator(TOKENS).route(Route.hostSuffix(".relay.test"))
+                .backends(Set.of("certs")));
+        assertEquals(new TunnelRouter.Backend("certs"), route(declared, request("/", "certs.relay.test")),
+                "a declared backend is known without an agent, so it gets 503 rather than 404");
+    }
+
+    @Test
+    void knownBackendsComeFromTokensRoutesTheDefaultAndDeclarations() {
+        RelayOptions o = RelayOptions.builder()
+                .authenticator(TunnelAuthenticator.anyOf(hello -> null, TunnelTokens.parse("tok=t", "t")))
+                .route(Route.host("a.test", "hosted")).route(Route.pathPrefix("/p", "pathed"))
+                .route(Route.hostSuffix(".relay.test")).route(Route.header())
+                .defaultBackend("fallback").backends(List.of("declared")).build();
+        assertEquals(Set.of("declared", "hosted", "pathed", "fallback", "tok"), o.knownBackends());
+    }
+
+    // ---- paths ---------------------------------------------------------------------------------------
+
+    @Test
+    void aPathPrefixMatchesWholeSegments() {
+        TunnelRouter r = router(Route.pathPrefix("/nb/", "nb"));
+        assertEquals("nb", backend(r, request("/nb", "relay.test")));
+        assertEquals("nb", backend(r, request("/nb/", "relay.test")));
+        assertEquals("nb", backend(r, request("/nb/tree/x?y=1", "relay.test")));
+        assertEquals("nb", backend(r, request("/nb?y=1", "relay.test")));
+        assertInstanceOf(TunnelRouter.NoRoute.class, route(r, request("/nbx", "relay.test")));
+        assertInstanceOf(TunnelRouter.NoRoute.class, route(r, request("/NB/tree", "relay.test")), "paths are case-sensitive");
+        assertInstanceOf(TunnelRouter.NoRoute.class, route(r, request("*", "relay.test")));
+    }
+
+    @Test
+    void dotSegmentsAndEscapesCannotCrossPrefixes() {
+        TunnelRouter r = router(Route.pathPrefix("/nb", "nb"), Route.pathPrefix("/admin", "admin"));
+        for (String uri : List.of("/nb/../admin", "/nb/%2e%2e/admin", "/nb/%2E%2E/admin", "/nb/./../admin",
+                "/nb/x/../../admin", "/nb/.%2e/admin")) {
+            HttpRequest req = request(uri, "relay.test");
+            assertEquals("admin", backend(r, req), uri);
+            assertEquals("/admin", req.uri(), "the agent gets the path routing saw: " + uri);
+        }
+        HttpRequest up = request("/admin/../nb/x?q=1", "relay.test");
+        assertEquals("nb", backend(r, up));
+        assertEquals("/nb/x?q=1", up.uri());
+        HttpRequest decoded = request("/%6Eb/x", "relay.test");
+        assertEquals("nb", backend(r, decoded), "an escaped unreserved character is that character");
+        assertEquals("/nb/x", decoded.uri());
+    }
+
+    @Test
+    void anEscapedSlashIsNotASeparator() {
+        TunnelRouter r = router(RelayOptions.builder().authenticator(TOKENS).route(Route.pathPrefix("/nb", "nb"))
+                .defaultBackend("admin"));
+        for (String uri : List.of("/nb%2f..", "/nb%2F..%2Fadmin", "/nb%5C..")) {
+            HttpRequest req = request(uri, "relay.test");
+            assertEquals("admin", backend(r, req), uri + " is not under /nb, read either way");
+            assertEquals(uri, req.uri(), "a request no path route decided goes on as it came");
+        }
+    }
+
+    @Test
+    void aPathWhoseRouteDependsOnEscapedSlashesIsRefused() {
+        TunnelRouter r = router(RelayOptions.builder().authenticator(TOKENS).route(Route.pathPrefix("/nb", "nb"))
+                .defaultBackend("admin"));
+        for (String uri : List.of("/x%2F..%2Fnb/secret", "/x%5c..%5cnb/secret", "/x\\..\\nb/secret", "/nb%2Fx",
+                "/nb%5Cx")) {
+            assertInstanceOf(TunnelRouter.Refused.class, route(r, request(uri, "relay.test")), uri);
+        }
+        assertEquals("nb", backend(r, request("/nb/a%2Fb", "relay.test")), "below the prefix, either way");
+        assertEquals("admin", backend(router(Route.hostSuffix(".relay.test"), Route.pathPrefix("/nb", "nb")),
+                request("/x%2F..%2Fnb", "admin.relay.test")), "a route before the path decides alone");
+    }
+
+    @Test
+    void aStrippingPrefixLeavesTheRestOfThePath() {
+        TunnelRouter r = router(Route.pathPrefix("/nb/", "nb", true));
+        HttpRequest req = request("/nb/tree/x?y=1", "relay.test");
+        assertEquals("nb", backend(r, req));
+        assertEquals("/tree/x?y=1", req.uri());
+        HttpRequest bare = request("/nb?y=1", "relay.test");
+        backend(r, bare);
+        assertEquals("/?y=1", bare.uri());
+        HttpRequest slash = request("/nb/", "relay.test");
+        backend(r, slash);
+        assertEquals("/", slash.uri());
+        HttpRequest dots = request("/nb/a/../../nb/b", "relay.test");
+        assertEquals("nb", backend(r, dots));
+        assertEquals("/b", dots.uri());
+    }
+
+    // ---- the header hook -----------------------------------------------------------------------------
+
+    @Test
+    void theHeaderIsIgnoredWithoutAHeaderRouteAndRemovedAnyway() {
+        TunnelRouter r = router(RelayOptions.builder().authenticator(TOKENS).route(Route.pathPrefix("/nb", "nb"))
+                .defaultBackend("nb"));
+        HttpRequest req = request("/", "relay.test", "MicroProxy-Backend", "admin");
+        assertEquals("nb", backend(r, req));
+        assertNull(req.headers().get("MicroProxy-Backend"), "the agent never sees it");
+    }
+
+    @Test
+    void theHeaderRouteTakesTheNameAFilterSet() {
+        TunnelRouter r = router(Route.header(), Route.hostSuffix(".relay.test"));
+        HttpRequest req = request("/", "nb.relay.test");
+        // As a clientToProxyRequest filter or a script's on_request would, before routing.
+        req.headers().set("MicroProxy-Backend", "Grafana");
+        assertEquals("grafana", backend(r, req));
+        assertNull(req.headers().get("MicroProxy-Backend"));
+        assertEquals("nb", backend(r, request("/", "nb.relay.test")), "without it, the next route");
+        assertEquals("nb", backend(r, request("/", "nb.relay.test", "MicroProxy-Backend", " ")), "empty is none");
+        assertEquals(new TunnelRouter.Unknown("nobody"), route(r, request("/", "nb.relay.test", "MicroProxy-Backend",
+                "nobody")));
+        assertEquals(new TunnelRouter.Unknown("../x"), route(r, request("/", "nb.relay.test", "MicroProxy-Backend",
+                "../x")));
+        assertInstanceOf(TunnelRouter.Refused.class, route(r, request("/", "x", "MicroProxy-Backend", "nb",
+                "MicroProxy-Backend", "admin")));
+        assertInstanceOf(TunnelRouter.Refused.class, route(r, request("/", "x", "MicroProxy-Backend", "nb, admin")));
+    }
+
+    @Test
+    void aHeaderRouteOfItsOwnNameRemovesItAndTheDefaultHeader() {
+        TunnelRouter r = router(Route.header("X-Backend"));
+        HttpRequest req = request("/", "x", "x-backend", "nb", "MicroProxy-Backend", "admin");
+        assertEquals("nb", backend(r, req));
+        assertFalse(req.headers().contains("X-Backend"));
+        assertFalse(req.headers().contains("MicroProxy-Backend"));
+    }
+
+    // ---- routes as options ----------------------------------------------------------------------------
+
+    @Test
+    void routesParseFromText() {
+        assertEquals(List.of(Route.hostSuffix(".relay.example.com"), Route.host("nb.example.com", "nb"),
+                        Route.pathPrefix("/nb", "nb"), Route.pathPrefix("/g/", "grafana", true), Route.header(),
+                        Route.header("X-Backend")),
+                Route.parseAll("host-suffix:.relay.example.com, host:nb.example.com=nb path:/nb/=nb,"
+                        + "path-strip:/g=grafana header header:X-Backend"));
+        assertEquals(List.of(), Route.parseAll(" "));
+        assertEquals("path-strip:/g=grafana", Route.parse("path-strip:/g/=grafana").toString());
+        for (String bad : List.of("hosts:x=y", "host:x", "path:/nb", "path:/nb=Bad", "host-suffix:relay.test",
+                "header:", "header:Host", "path:/=nb", "path:/a/../b=nb", "path:/a%2Fb=nb", "host:a b=nb")) {
+            assertThrows(IllegalArgumentException.class, () -> Route.parse(bad), bad);
+        }
+    }
+
+    @Test
+    void routesAreCheckedAndNormalized() {
+        assertEquals(".relay.example.com", ((Route.HostSuffix) Route.hostSuffix(".Relay.Example.com.")).suffix());
+        assertEquals("/nb", ((Route.PathPrefix) Route.pathPrefix("/nb/", "nb")).prefix());
+        assertThrows(IllegalArgumentException.class, () -> Route.hostSuffix("."));
+        assertThrows(IllegalArgumentException.class, () -> Route.hostSuffix("..x"));
+        assertThrows(IllegalArgumentException.class, () -> Route.pathPrefix("nb", "nb"));
+        assertThrows(IllegalArgumentException.class, () -> Route.pathPrefix("/%6Eb", "nb"), "not normalized");
+        assertThrows(IllegalArgumentException.class, () -> Route.pathPrefix("/a//b", "nb"));
+        assertThrows(IllegalArgumentException.class, () -> Route.header("Content-Length"));
+        assertThrows(IllegalArgumentException.class, () -> Route.header("Bad Name"));
+        assertThrows(IllegalArgumentException.class, () -> RelayOptions.builder().backends(List.of("Bad")));
+        assertThrows(NullPointerException.class, () -> RelayOptions.builder().route(null));
+        RelayOptions o = RelayOptions.builder().authenticator(TOKENS).route(Route.header()).build();
+        assertEquals(List.of(Route.header()), o.routes());
+        assertEquals(List.of(Route.header()), o.toBuilder().build().routes());
+        assertTrue(o.toString().contains("routes=[header:MicroProxy-Backend]"), o.toString());
+        assertThrows(UnsupportedOperationException.class, () -> o.routes().add(Route.header()));
+    }
+
+    @Test
+    void theHostOfARequest() {
+        assertEquals("nb.relay.test", TunnelRouter.host("NB.relay.test.:8080"));
+        assertEquals("[::1]", TunnelRouter.host("[::1]:8080"));
+        assertNull(TunnelRouter.host(""));
+        assertNull(TunnelRouter.host(null));
+    }
+}

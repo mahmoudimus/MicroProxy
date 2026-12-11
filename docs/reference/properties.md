@@ -45,6 +45,7 @@ replay](../guides/addons.md)), and so are `--mitm` and its CA options.
 | `tunnel_path` | with `mode=relay`, the path agents upgrade at | `/.well-known/microproxy-tunnel` |
 | `tunnel_tokens` | with `mode=relay` (required), a file of the agents' `backend=token` entries | none |
 | `tunnel_default_backend` | with `mode=relay`, the backend of user requests that routing gives none | none: `502` |
+| `tunnel_routes` | with `mode=relay`, the routes that pick each user request's backend, in order, separated by commas or spaces: `host-suffix:<.suffix>`, `host:<host>=<backend>`, `path:<prefix>=<backend>`, `path-strip:<prefix>=<backend>`, `header[:<name>]` (see [Routing](../guides/reverse-tunnels.md#routing)) | none: the default backend |
 | `tunnel_backend` | with `mode=agent:<uri>` (required), the backend the agent serves | none |
 | `tunnel_to` | with `mode=agent:<uri>`, where the agent sends requests: `[scheme://]host[:port]`, `http`, `https` or `h2c` | none |
 | `tunnel_connections` | with `mode=agent:<uri>`, tunnels kept open, 1 to 64 | `2` |

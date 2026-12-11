@@ -192,6 +192,7 @@ When the proxy has to answer a request itself, it sends a short plain-text body 
 | `NoRoute` | the request names no host, or the chained proxy manager offered no route | `502` |
 | `NoConnectionAvailable` | the shared connection pool had no connection to spare | `503` |
 | `NoTunnelAgent` | a relay's backend has no tunnel agent connected (`RelayOptions`) | `503` |
+| `UnknownBackend` | a relay's route named a backend the relay does not know ([Routing](reverse-tunnels.md#routing)) | `404` |
 | `BadRequest` | an origin-form request (unless allowed), a client's `https://` request with TLS origination off, or an invalid `CONNECT` target | `400` |
 | `RequestTooLarge` | the body exceeds what the filters asked to buffer | `413` |
 

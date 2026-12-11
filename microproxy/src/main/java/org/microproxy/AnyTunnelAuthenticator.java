@@ -59,6 +59,19 @@ final class AnyTunnelAuthenticator implements TunnelAuthenticator {
         return authenticator instanceof CertificateTunnelAuthenticator;
     }
 
+    /**
+     * The backends {@code authenticator} has tokens for: a {@link TunnelTokens}' backends, or
+     * those of every {@link TunnelTokens} among the members of an {@link TunnelAuthenticator#anyOf},
+     * at any depth; empty for other authenticators.
+     */
+    static java.util.Set<String> tokenBackends(TunnelAuthenticator authenticator) {
+        if (authenticator instanceof TunnelTokens tokens) return tokens.backends();
+        if (!(authenticator instanceof AnyTunnelAuthenticator any)) return java.util.Set.of();
+        java.util.Set<String> out = new java.util.LinkedHashSet<>();
+        for (TunnelAuthenticator member : any.members) out.addAll(tokenBackends(member));
+        return out;
+    }
+
     @Override
     public String toString() {
         return "anyOf" + members;
