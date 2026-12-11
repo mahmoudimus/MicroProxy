@@ -88,6 +88,11 @@ final class Http2UpstreamStream extends ServerConnection implements StreamSocket
         return connection.carrier;
     }
 
+    /** The HTTP/2 connection the stream is on. */
+    Http2UpstreamConnection connection() {
+        return connection;
+    }
+
     /** The TLS session of the connection the stream is on with the server, or null for a chained proxy's. */
     @Override
     SSLSession serverSslSession() {

@@ -61,6 +61,10 @@ final class ClientFlowContext extends FlowContext {
     private volatile boolean earlyData;
     /** Whether the exchange's request had both Transfer-Encoding and Content-Length (withAllowChunkedLength). */
     private volatile boolean chunkedWithContentLength;
+    /** The reverse-tunnel backend of the current exchange (a relay's or an agent's), or null. */
+    private volatile String tunnelBackend;
+    /** The agent of the current exchange's tunnel (a relay's or an agent's), or null. */
+    private volatile String tunnelAgent;
 
     // The outcome of the current exchange, for access logs; reset by startExchange. Tunnel
     // directions and a connection's reader thread write some of it, hence the atomic updates.
@@ -145,6 +149,8 @@ final class ClientFlowContext extends FlowContext {
         Arrays.fill(marks, 0);
         upstreamStatus = 0;
         chunkedWithContentLength = false;
+        tunnelBackend = null;
+        tunnelAgent = null;
         FLAGS.setVolatile(this, 0L);
         BYTES_RECEIVED.setVolatile(this, 0L);
         BYTES_SENT.setVolatile(this, 0L);
@@ -280,6 +286,26 @@ final class ClientFlowContext extends FlowContext {
     @Override
     public boolean isChunkedWithContentLength() {
         return chunkedWithContentLength;
+    }
+
+    /** Records the reverse-tunnel backend of the current exchange. */
+    void tunnelBackend(String backend) {
+        tunnelBackend = backend;
+    }
+
+    @Override
+    public Optional<String> tunnelBackend() {
+        return Optional.ofNullable(tunnelBackend);
+    }
+
+    /** Records the agent whose tunnel carries the current exchange. */
+    void tunnelAgent(String agent) {
+        tunnelAgent = agent;
+    }
+
+    @Override
+    public Optional<String> tunnelAgent() {
+        return Optional.ofNullable(tunnelAgent);
     }
 
     /** Records that the exchange failed with {@code failure}, and the flag and details it means. */

@@ -93,6 +93,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     static final ReverseProxyMode RELAY_ORIGIN = new ReverseProxyMode("http", "relay.invalid", 80);
     /** The relay's options ({@code withRelay}); null when the proxy is no relay. */
     final RelayOptions relay;
+    /** The agent's options ({@code withAgent}); null when the proxy is no agent. */
+    final AgentOptions agent;
     /** Picks the backend of a relay's user requests ({@link RelayOptions#routes()}); null when the proxy is no relay. */
     final TunnelRouter tunnelRouter;
     /** Whether the listener serves SOCKS clients only / SOCKS clients besides HTTP ones. */
@@ -356,6 +358,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         this.tcpHosts = TcpHosts.of(b.tcpHosts);
         this.quicHosts = TcpHosts.of(b.quicHosts);
         this.relay = b.relay;
+        this.agent = b.agent;
         this.tunnelRouter = b.relay != null ? new TunnelRouter(b.relay) : null;
         // A relay serves its users as an origin: as a reverse proxy, which keeps their Host for
         // the agent (the tunnel's server is no host of its own to name).

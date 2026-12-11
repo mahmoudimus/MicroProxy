@@ -39,7 +39,7 @@ public final class TunnelSettings {
             "tunnel_routes");
     /** The keys only an agent takes. */
     static final List<String> AGENT_KEYS = List.of("tunnel_backend", "tunnel_to", "tunnel_connections", "tunnel_token",
-            "tunnel_token_file", "tunnel_token_env");
+            "tunnel_token_file", "tunnel_token_env", "tunnel_forward_user", "tunnel_strip_authorization");
     /** The keys both take. */
     static final List<String> SHARED_KEYS = List.of("tunnel_allow_plaintext");
     /** The keys that give an agent's token: at most one in each source. */
@@ -286,6 +286,8 @@ public final class TunnelSettings {
             return a.token(() -> token);
         });
         set(s, "tunnel_allow_plaintext", names, v -> a.allowPlaintextForTests(bool(v)));
+        set(s, "tunnel_forward_user", names, v -> a.forwardUser(bool(v)));
+        set(s, "tunnel_strip_authorization", names, v -> a.stripAuthorization(bool(v)));
         if (base == null && !s.containsKey("tunnel_backend")) {
             throw new IllegalArgumentException(names.mode("agent:<uri>") + " needs " + names.keyLikeMode("tunnel_backend")
                     + ", the name of the backend the agent serves");

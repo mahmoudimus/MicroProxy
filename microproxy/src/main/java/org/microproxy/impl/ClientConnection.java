@@ -588,6 +588,10 @@ final class ClientConnection implements Runnable {
         int connectTimeoutMillis = -1;
         /** The backend a relay's user request goes to, down one of its agents' tunnels; null otherwise. */
         String tunnelBackend;
+        /** Whether the authenticator decided this HTTP/2 or HTTP/3 stream's request itself ({@link #authenticateStream}). */
+        boolean streamAuthenticated;
+        /** The user the authenticator accepted the stream's request as, when {@link #streamAuthenticated}; may be null. */
+        String streamUser;
         /** The upstream TLS handshake timeout for this exchange, once asked; null before. */
         java.time.Duration tlsHandshakeTimeout;
         /** Whether TLS connections made for the exchange offer HTTP/2 (ALPN {@code h2}). */
@@ -867,6 +871,8 @@ final class ClientConnection implements Runnable {
     /** For an agent's tunnel ({@link #keepTunnelAlive}): when to PING the relay, and to give up on it; 0 for never. */
     private volatile long tunnelKeepaliveNanos;
     private volatile long tunnelPingAckNanos;
+    /** For an agent's tunnel ({@link #agentTunnel}): its name on the flows of its requests; null otherwise. */
+    private volatile String agentTunnel;
     /** The HTTP/3 connection this client is, for a client of the HTTP/3 listener; else null. */
     private volatile Http3Connection http3;
     /** Whether this client may have HTTP/2 connections to servers of its own ({@link #http2Owner}). */
@@ -1086,6 +1092,15 @@ final class ClientConnection implements Runnable {
     void keepTunnelAlive(java.time.Duration interval, java.time.Duration ackTimeout) {
         tunnelPingAckNanos = ackTimeout.toNanos();
         tunnelKeepaliveNanos = interval.toNanos();
+    }
+
+    /**
+     * Makes this connection, one of an agent's tunnels ({@link TunnelAgent}) that has not started
+     * yet, the relay's: its requests come from the relay ({@link TunnelIdentity}), and their flows
+     * name the agent's backend and {@code name} ({@link org.microproxy.FlowContext#tunnelAgent()}).
+     */
+    void agentTunnel(String name) {
+        agentTunnel = name;
     }
 
     /**
@@ -1663,6 +1678,8 @@ final class ClientConnection implements Runnable {
             // an intercepted session they are the intercepted server's (a CONNECT forwarded there).
             if (mitmHostAndPort == null) request.headers().remove(HttpHeaderNames.PROXY_AUTHORIZATION);
         }
+
+        if ((server.relay != null || server.agent != null) && mitmHostAndPort == null) tunnelRequestArrived(ex);
 
         // With no filters configured, skip the request copy the filters API hands them.
         HttpFilters filters = NOOP;
@@ -2442,6 +2459,23 @@ final class ClientConnection implements Runnable {
     // ---------------------------------------------------------------------------------------
 
     /**
+     * A relay's or an agent's request, before its filters: the identity fields it must not carry
+     * on go ({@link TunnelIdentity#arrived}), and an agent's request from one of its tunnels is
+     * recorded on its flow as the agent's backend's, through that tunnel.
+     */
+    private void tunnelRequestArrived(Exchange ex) {
+        String tunnelName = agentTunnel;
+        if (server.agent != null && tunnelName != null) {
+            ex.flow.tunnelBackend(server.agent.backend());
+            ex.flow.tunnelAgent(tunnelName);
+        }
+        boolean bodyless = ex.channel.tunnelProtocol() != null;
+        MessageBody body = TunnelIdentity.arrived(ex.request, bodyless ? null : ex.body, server.agent,
+                tunnelName != null);
+        if (!bodyless) ex.body = body;
+    }
+
+    /**
      * Sends a relay's user request down a tunnel of its backend, as a reverse proxy sends its
      * requests to its upstream: in origin-form, with the user's {@code Host} (the backend's name
      * when it has none), for the agent to serve as the backend's origin. A streamed body is kept,
@@ -2467,6 +2501,10 @@ final class ClientConnection implements Runnable {
             }
         }
         ex.tunnelBackend = backend;
+        ex.flow.tunnelBackend(backend);
+        // Who the user is, for the agent to pass on (forwardUser): the stream's own on HTTP/2 and
+        // HTTP/3, whose streams may be different users' at once; else the connection's.
+        TunnelIdentity.toTunnel(ex.request, ex.streamAuthenticated ? ex.streamUser : clientDetails.getUserName());
         String host = ex.request.headers().get(HttpHeaderNames.HOST);
         if (host == null || host.isBlank()) {
             // (HTTP/1.0, or HTTP/2 or HTTP/3 without :authority.) The agent gets a valid authority.
@@ -2495,6 +2533,7 @@ final class ClientConnection implements Runnable {
         try {
             ServerConnection stream = tunnels.stream(ex.tunnelBackend, avoid, ex.flow, ex.log,
                     ProxyUtils.isHEAD(ex.request), Math.max(1000, connectTimeoutMillis(ex)));
+            if (stream != null) ex.flow.tunnelAgent(tunnels.agentId(stream));
             if (stream != null && LOG.isLoggable(Level.DEBUG)) {
                 LOG.log(Level.DEBUG, ex.log + "new stream on a tunnel of " + ex.tunnelBackend
                         + (avoid != null ? " (again, after an unprocessed one)" : ""));
@@ -7031,6 +7070,8 @@ final class ClientConnection implements Runnable {
         AuthResult result = server.proxyAuthenticator.authenticate(ex.request, ex.flow);
         if (result instanceof AuthResult.Accepted ok) {
             if (ok.userName() != null) clientDetails.setUserName(ok.userName());
+            ex.streamAuthenticated = true;
+            ex.streamUser = ok.userName();
             return null;
         }
         HttpResponse challenge = result instanceof AuthResult.Rejected rejected ? rejected.challenge() : null;

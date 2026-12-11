@@ -113,6 +113,8 @@ java -jar microproxy.jar --mode agent:https://relay.example.com:8443 --tunnel-ba
 | `--tunnel-token <token>` | with --mode agent:, the bearer token the agent sends; prints a warning, since other users of the machine can read a command line (`ps`); prefer the next two | `tunnel_token` |
 | `--tunnel-token-file <file>` | the same, read from the file's first line for each tunnel the agent opens, so the file can change without a restart | `tunnel_token_file` |
 | `--tunnel-token-env <name>` | the same, read from this environment variable | `tunnel_token_env` |
+| `--tunnel-forward-user` | with --mode agent:, pass `MicroProxy-User`, which the relay sets to the user it authenticated, on to the backend (default: the agent removes it); see [User identity](../guides/reverse-tunnels.md#user-identity) | `tunnel_forward_user` |
+| `--tunnel-strip-authorization` | with --mode agent:, remove `Authorization` from each request before the agent's filters, so the user's credentials never reach the backend | `tunnel_strip_authorization` |
 | `--tunnel-allow-plaintext` | for tests only: let a relay take agents without TLS, and an agent dial `http://` relays, which sends the tokens in the clear | `tunnel_allow_plaintext` |
 
 Only one of `--tunnel-token`, `--tunnel-token-file` and `--tunnel-token-env` may be given. A
