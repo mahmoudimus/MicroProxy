@@ -62,7 +62,7 @@ one (`vn.client.vn-packet`), and v2's packet format and keys (`rfc9369.packet-fo
 | `vn.server.selection` | server | SHOULD | `unsupported` | The server keeps the client's Initial version |
 | `vn.server.version-information` | server | MUST | `unsupported` | The server never sends or validates `version_information` |
 | `vn.v2.version-information` | both | MUST | `partial` | RFC 9369 requires `version_information` from any v2 endpoint; only profiled clients send it |
-| `vn.v2.tickets-and-tokens` | both | MUST | `unsupported` | Tickets and tokens carry no QUIC version, and no code checks the version they were issued under |
+| `vn.v2.tickets-and-tokens` | both | MUST | `partial` | The client caches tickets and tokens per QUIC version; the server's tickets and tokens carry no version, and it does not check the version they were issued under |
 
 ## TLS and packet protection (RFC 9001)
 
@@ -127,13 +127,15 @@ peer allows it. `rfc9221.peer-interop` cites the two aioquic DATAGRAM tests,
 
 ## Stream priority
 
-`Connection.setPriority` on the sans-I/O connection is supported: higher priority first,
-round-robin among equals (`streams.priority.sans-io`).
+Supported: `Connection.setPriority` on the sans-I/O connection, higher priority first and
+round-robin among equals (`streams.priority.sans-io`); the blocking `QuicStream.setPriority(int)`
+and `priority()`, thread-safe under the connection lock (`streams.priority.facade`); and a queued
+stream whose priority changes moves at once, behind the streams already at its new priority
+(`streams.priority.reprioritize-queued`). `StreamPriorityLoopbackTest` observes the order over
+loopback UDP: a stream raised after three writers queued their data finishes first.
 
 | Gap | Role | Level | Status | Detail |
 |---|---|---|---|---|
-| `streams.priority.facade` | both | promised-optional | `unsupported` | The blocking `QuicStream` has no `setPriority(int)` |
-| `streams.priority.reprioritize-queued` | both | promised-optional | `partial` | A queued stream keeps its old priority for one more send; no loopback test observes the order |
 | `streams.priority.rfc9218-scheduling` | server | out-of-baseline | `unsupported` | HTTP/3 priorities and `PRIORITY_UPDATE` are not claimed |
 
 ## Reliable stream reset (draft -11)

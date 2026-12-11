@@ -773,5 +773,69 @@ class CommittedCryptoBufferRowsTest(unittest.TestCase):
         self.assertIn('%s KiB' % default.group(1), committed_rows()['rfc9000.handshake.crypto-buffering']['notes'])
 
 
+FEATURE_MATRIX = ROOT / 'docs' / 'reference' / 'quic-feature-matrix.md'
+QUIC_MAIN = 'quic/src/main/java/io/github/mahmoudimus/quic/'
+QUIC_TEST = 'quic/src/test/java/io/github/mahmoudimus/quic/'
+
+
+def declares(path: str, name: str) -> bool:
+    return name in coverage.java_declarations((ROOT / path).read_text(encoding='utf-8'))
+
+
+class CommittedRowsFollowTheCodeTest(unittest.TestCase):
+    """Rows written before the code that closes them must move with it: a row may not call a
+    feature missing once its code and tests are in the tree, and the feature matrix must show the
+    ledger's role, level and status for each row it lists."""
+
+    rows: dict[str, dict]
+
+    @classmethod
+    def setUpClass(cls):
+        cls.rows = committed_rows()
+
+    def test_feature_matrix_rows_match_the_ledger(self):
+        row = re.compile(r'^\| `([a-z0-9.-]+)` \| (\w+) \| ([\w-]+) \| `(\w+)` \|')
+        listed = 0
+        for line in FEATURE_MATRIX.read_text(encoding='utf-8').splitlines():
+            match = row.match(line)
+            if match is None:
+                continue
+            listed += 1
+            ledger = self.rows.get(match.group(1))
+            with self.subTest(row=match.group(1)):
+                self.assertIsNotNone(ledger, 'the feature matrix lists a row the ledger does not have')
+                self.assertEqual((ledger['role'], ledger['requirement_level'], ledger['status']),
+                                 match.group(2, 3, 4))
+        self.assertGreater(listed, 0)
+
+    def test_blocking_stream_priority_rows_follow_quic_stream(self):
+        stream = QUIC_MAIN + 'QuicStream.java'
+        queue = QUIC_MAIN + 'connection/PendingStreamsQueue.java'
+        loopback = QUIC_TEST + 'StreamPriorityLoopbackTest.java'
+        self.assertTrue(declares(stream, 'setPriority'))
+        self.assertTrue(declares(queue, 'requeue'))
+        facade = self.rows['streams.priority.facade']
+        self.assertEqual('supported', facade['status'], facade['notes'])
+        self.assertIn(stream + '#setPriority', facade['implementation'])
+        self.assertIn(loopback + '#raisedStreamCompletesFirstUnderConcurrentWriters', facade['tests'])
+        queued = self.rows['streams.priority.reprioritize-queued']
+        self.assertEqual('supported', queued['status'], queued['notes'])
+        self.assertIn(queue + '#requeue', queued['implementation'])
+        self.assertIn(loopback + '#raisedStreamCompletesFirstUnderConcurrentWriters', queued['tests'])
+        self.assertNotIn('one more send', queued['notes'])
+
+    def test_version_two_ticket_row_follows_the_version_keyed_cache(self):
+        self.assertTrue(declares(QUIC_MAIN + 'connection/Connection.java', 'cacheKey'))
+        tickets = self.rows['vn.v2.tickets-and-tokens']
+        self.assertIn(QUIC_TEST + 'connection/CompatibleVersionNegotiationTest.java'
+                      '#ticketsAndTokensOfAVersion2ConnectionDoNotStartAVersion1One', tickets['tests'])
+        self.assertNotIn('server name only', tickets['notes'])
+        self.assertNotEqual('unsupported', tickets['status'])
+        # RFC 9369 section 5 also binds the server, whose tickets and tokens carry no version yet.
+        for path in ('tls/ServerTicket.java', 'token/TokenPayload.java'):
+            if 'QuicVersion' not in (ROOT / (QUIC_MAIN + path)).read_text(encoding='utf-8'):
+                self.assertNotEqual('supported', tickets['status'], path)
+
+
 if __name__ == '__main__':
     unittest.main()
