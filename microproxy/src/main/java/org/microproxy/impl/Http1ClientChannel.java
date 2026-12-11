@@ -313,7 +313,10 @@ final class Http1ClientChannel implements ClientChannel {
         try {
             EffectivePolicy policy = server.policy(1);
             in.beginRequestHeadDeadline(socket, policy.requestHeadTimeout(), policy.requestTimeout(), started);
-            return HttpCodec.readRequest(in, server.limits);
+            return HttpCodec.readRequest(in, server.limits(1));
+        } catch (HttpParseException e) {
+            if (HttpCodec.tooManyHeadersDetails(1).equals(e.details())) server.stats.http.rqTooManyHeaders.inc();
+            throw e;
         } finally {
             in.endDeadline();
             requestHeadStartedNanos = 0;
@@ -375,7 +378,7 @@ final class Http1ClientChannel implements ClientChannel {
             flowContext.chunkedWithContentLength();
             server.stats.http.rqChunkedLength.inc();
         }
-        MessageBody body = new HttpCodec.BodyReader(in, framing, server.limits);
+        MessageBody body = new HttpCodec.BodyReader(in, framing, server.limits(1));
         long timeout = ByteReader.nanos(server.policy(1).requestTimeout());
         if (timeout == 0 || !framing.hasBody()) return body;
         requestDeadline = new DeadlineBody(body, requestStartedNanos, timeout);

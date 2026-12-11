@@ -7,6 +7,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.Map;
+import java.util.function.Function;
 import org.microproxy.http.DefaultHttpContent;
 import org.microproxy.http.DefaultHttpRequest;
 import org.microproxy.http.DefaultHttpResponse;
@@ -30,9 +31,43 @@ final class HttpCodec {
 
     private HttpCodec() {}
 
-    /** Size limits applied while parsing. */
+    /**
+     * Limits applied while parsing: the longest start line, the largest header section (its field
+     * lines and their line ends), the largest body piece handed on, and the most header fields a
+     * head may have ({@code max_headers_count}; zero for no limit).
+     */
     // @value-candidate: becomes a value class in the valhalla build profile
-    record Limits(int maxInitialLineLength, int maxHeaderSize, int maxChunkSize) {}
+    record Limits(int maxInitialLineLength, int maxHeaderSize, int maxChunkSize, int maxHeadersCount) {
+
+        /** Limits without a header count limit. */
+        Limits(int maxInitialLineLength, int maxHeaderSize, int maxChunkSize) {
+            this(maxInitialLineLength, maxHeaderSize, maxChunkSize, 0);
+        }
+    }
+
+    /** The access log's details for a request head with too many fields, by HTTP major version. */
+    static String tooManyHeadersDetails(int majorVersion) {
+        return "http" + majorVersion + ".too_many_headers";
+    }
+
+    /** The access log's details for a request head over the size limit, by HTTP major version. */
+    static String headersTooLargeDetails(int majorVersion) {
+        return "http" + majorVersion + ".headers_too_large";
+    }
+
+    /**
+     * Whether an HTTP/2 or HTTP/3 field section has more than {@code max} fields, not counting its
+     * pseudo-header fields ({@code :method}, {@code :status}, ...), so that {@code max_headers_count}
+     * means the same as for HTTP/1; never with {@code max} zero, no limit.
+     */
+    static <F> boolean tooManyFields(Iterable<F> fields, Function<F, String> name, int max) {
+        if (max <= 0) return false;
+        int n = 0;
+        for (F field : fields) {
+            if (!name.apply(field).startsWith(":") && ++n > max) return true;
+        }
+        return false;
+    }
 
     /**
      * Reads a request head.
@@ -82,7 +117,7 @@ final class HttpCodec {
             throw new HttpParseException(HttpResponseStatus.valueOf(505), "unsupported version");
         }
         String uri = line.substring(sp1 + 1, sp2);
-        HttpHeaders headers = readHeaders(in, limits.maxHeaderSize(), false);
+        HttpHeaders headers = readHeaders(in, limits.maxHeaderSize(), limits.maxHeadersCount(), false);
         try {
             return new DefaultHttpRequest(version, method, uri, headers);
         } catch (IllegalArgumentException e) {
@@ -121,27 +156,45 @@ final class HttpCodec {
             throw new HttpParseException(HttpResponseStatus.BAD_GATEWAY, "malformed status line");
         }
         String reason = line.length() > 13 ? line.substring(13) : "";
-        HttpHeaders headers = readHeaders(in, limits.maxHeaderSize(), true);
+        HttpHeaders headers = readHeaders(in, limits.maxHeaderSize(), limits.maxHeadersCount(), true);
         return new DefaultHttpResponse(version, HttpResponseStatus.valueOf(code, reason), headers);
     }
 
-    /** Reads header fields up to and including the empty line. */
+    /** Reads header fields up to and including the empty line, without a limit on their number. */
     static HttpHeaders readHeaders(ByteReader in, int maxSize, boolean lenient) throws IOException {
+        return readHeaders(in, maxSize, 0, lenient);
+    }
+
+    /**
+     * Reads header fields up to and including the empty line: at most {@code maxSize} bytes of
+     * field lines (line ends included) and at most {@code maxCount} fields (zero for no limit). A
+     * request ({@code lenient} false) over either limit fails with {@code 431}, a response with
+     * {@code 502}.
+     */
+    static HttpHeaders readHeaders(ByteReader in, int maxSize, int maxCount, boolean lenient) throws IOException {
         HttpHeaders headers = new HttpHeaders();
         HttpResponseStatus tooLarge =
                 lenient ? HttpResponseStatus.BAD_GATEWAY : HttpResponseStatus.REQUEST_HEADER_FIELDS_TOO_LARGE;
         HttpResponseStatus malformed = lenient ? HttpResponseStatus.BAD_GATEWAY : HttpResponseStatus.BAD_REQUEST;
+        String tooLargeDetails = lenient ? null : headersTooLargeDetails(1);
         int total = 0;
+        int count = 0;
         String pendingName = null;
         String pendingValue = null;
         while (true) {
-            String line = in.readLine(Math.max(0, maxSize - total), tooLarge);
+            String line;
+            try {
+                line = in.readLine(Math.max(0, maxSize - total), tooLarge);
+            } catch (HttpParseException e) {
+                if (tooLargeDetails == null || e.status() != tooLarge) throw e;
+                throw new HttpParseException(tooLarge, e.getMessage(), tooLargeDetails);
+            }
             if (line == null) {
                 throw new EOFException("connection closed in headers");
             }
             total += line.length() + 2;
             if (total > maxSize + 2) {
-                throw new HttpParseException(tooLarge, "headers too large");
+                throw new HttpParseException(tooLarge, "headers too large", tooLargeDetails);
             }
             if (line.isEmpty()) {
                 break;
@@ -157,6 +210,13 @@ final class HttpCodec {
             }
             if (pendingName != null) {
                 addHeader(headers, pendingName, pendingValue, malformed);
+            }
+            if (maxCount > 0 && ++count > maxCount) {
+                // Envoy's max_headers_count: refused before the rest of the head is read.
+                throw lenient
+                        ? new HttpParseException(HttpResponseStatus.BAD_GATEWAY, "more than " + maxCount + " header fields")
+                        : new HttpParseException(HttpResponseStatus.REQUEST_HEADER_FIELDS_TOO_LARGE,
+                                "more than " + maxCount + " header fields", tooManyHeadersDetails(1));
             }
             int colon = line.indexOf(':');
             if (colon <= 0) {

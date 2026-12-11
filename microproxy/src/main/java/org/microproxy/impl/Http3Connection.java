@@ -1,5 +1,6 @@
 package org.microproxy.impl;
 
+import io.github.mahmoudimus.http3.HeaderField;
 import io.github.mahmoudimus.http3.Http3ErrorCode;
 import io.github.mahmoudimus.http3.Http3Exception;
 import io.github.mahmoudimus.http3.Http3Headers;
@@ -406,7 +407,16 @@ final class Http3Connection extends Http3Endpoint {
         if (head.tooLarge()) {
             LOG.log(Level.DEBUG, s.logPrefix() + "431: request field section over " + maxFieldSectionSize + " bytes");
             reader.abort(Http3ErrorCode.H3_NO_ERROR);
-            answer(s, HttpResponseStatus.valueOf(431), "Request Header Fields Too Large");
+            refuse(s, HttpCodec.headersTooLargeDetails(3), false);
+            return null;
+        }
+        int maxHeadersCount = server.limits(3).maxHeadersCount();
+        if (HttpCodec.tooManyFields(head.fields(), HeaderField::name, maxHeadersCount)) {
+            LOG.log(Level.DEBUG, s.logPrefix() + "431: more than " + maxHeadersCount + " header fields");
+            server.stats.http.rqTooManyHeaders.inc();
+            if (!reader.endsHere()) reader.abort(Http3ErrorCode.H3_NO_ERROR);
+            refuse(s, HttpCodec.tooManyHeadersDetails(3),
+                    head.fields().stream().anyMatch(f -> f.name().equals(":method") && f.value().equals("HEAD")));
             return null;
         }
         RequestHeaders request;
@@ -510,9 +520,17 @@ final class Http3Connection extends Http3Endpoint {
         return noBody && (method.equals("GET") || method.equals("HEAD") || method.equals("OPTIONS"));
     }
 
-    private static void answer(Http3StreamChannel s, HttpResponseStatus status, String text) throws IOException {
-        FullHttpResponse response = ProxyUtils.createFullHttpResponse(HttpVersion.HTTP_1_1, status, text);
-        s.writeComplete(response, true);
+    /**
+     * Answers a request head over a header limit {@code 431} (without a body to a {@code HEAD}),
+     * and logs it with {@code details}.
+     */
+    private void refuse(Http3StreamChannel s, String details, boolean headRequest) throws IOException {
+        s.flowContext().addResponseFlag(org.microproxy.ResponseFlag.DOWNSTREAM_PROTOCOL_ERROR);
+        s.flowContext().setResponseCodeDetails(details);
+        FullHttpResponse response = ProxyUtils.createFullHttpResponse(HttpVersion.HTTP_1_1,
+                HttpResponseStatus.REQUEST_HEADER_FIELDS_TOO_LARGE, "Request Header Fields Too Large");
+        s.writeComplete(response, !headRequest);
+        client.recordAnswered(s.flowContext(), org.microproxy.FlowRecord.Kind.HTTP3, null, response);
     }
 
     /**

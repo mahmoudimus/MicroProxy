@@ -110,13 +110,12 @@ public final class Launcher {
               --max-stream-duration <millis>  longest a whole exchange may take (default 0 =
                                            no limit)
                                            not enforced yet (#93): accepted, changes nothing
-              --max-headers-count <n>      header fields a request may have; 431 over (default
-                                           100, 0 = no limit; none with --littleproxy-compat)
-                                           not enforced yet (#93): accepted, changes nothing
+              --max-headers-count <n>      header fields a request may have; 431 over, and 502
+                                           for a server's response with more (default 100,
+                                           0 = no limit; none with --littleproxy-compat)
               --max-request-headers-kb <KiB>  largest request head for every protocol, 1 to
                                            8192; 431 over (default: each protocol's own
                                            header size limit)
-                                           not enforced yet (#93): accepted, changes nothing
               --headers-with-underscores <action>  request headers whose names contain an
                                            underscore: allow (default), drop or reject (400)
                                            not enforced yet (#93): accepted, changes nothing

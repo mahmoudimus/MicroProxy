@@ -216,4 +216,68 @@ class HttpCodecTest {
             assertThrows(HttpParseException.class, () -> chunkedBody(bad), "chunk size '" + bad + "'");
         }
     }
+
+    /** A head with {@code n} header fields (one per line, folded lines not counted as fields). */
+    private static String fields(int n) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < n; i++) sb.append("X-").append(i).append(": v\r\n");
+        return sb.toString();
+    }
+
+    @Test
+    void aRequestHeadMayHaveMaxHeadersCountFieldsAndNoMore() throws IOException {
+        HttpCodec.Limits limits = new HttpCodec.Limits(8192, 16384, 1 << 20, 3);
+        HttpRequest r = HttpCodec.readRequest(reader("GET / HTTP/1.1\r\n" + fields(3) + "\r\n"), limits);
+        assertEquals(3, r.headers().size());
+        HttpParseException tooMany = assertThrows(HttpParseException.class,
+                () -> HttpCodec.readRequest(reader("GET / HTTP/1.1\r\n" + fields(4) + "\r\n"), limits));
+        assertEquals(431, tooMany.status().code());
+        assertEquals("http1.too_many_headers", tooMany.details());
+        // Zero is no limit; repeated names count once each.
+        HttpCodec.Limits none = new HttpCodec.Limits(8192, 16384, 1 << 20, 0);
+        assertEquals(500, HttpCodec.readRequest(reader("GET / HTTP/1.1\r\n" + fields(500) + "\r\n"), none).headers().size());
+        assertThrows(HttpParseException.class, () -> HttpCodec.readRequest(
+                reader("GET / HTTP/1.1\r\nA: 1\r\nA: 2\r\nA: 3\r\nA: 4\r\n\r\n"), limits));
+    }
+
+    @Test
+    void aResponseHeadOverMaxHeadersCountIsABadGateway() throws IOException {
+        HttpCodec.Limits limits = new HttpCodec.Limits(8192, 16384, 1 << 20, 3);
+        // A folded line continues its field: three fields.
+        HttpResponse ok = HttpCodec.readResponse(reader("HTTP/1.1 200 OK\r\nA: 1\r\n 2\r\n" + fields(2) + "\r\n"), limits);
+        assertEquals(3, ok.headers().size());
+        HttpParseException tooMany = assertThrows(HttpParseException.class,
+                () -> HttpCodec.readResponse(reader("HTTP/1.1 200 OK\r\n" + fields(4) + "\r\n"), limits));
+        assertEquals(502, tooMany.status().code());
+        assertNull(tooMany.details());
+        // Trailers are not held to it.
+        ByteReader in = reader("0\r\n" + fields(5) + "\r\n");
+        HttpCodec.BodyReader body = new HttpCodec.BodyReader(in, Framing.CHUNKED, limits);
+        assertInstanceOf(LastHttpContent.class, body.next());
+    }
+
+    @Test
+    void theHeaderSizeLimitIsTheFieldLinesWithTheirLineEnds() throws IOException {
+        // Two field lines of 10 bytes each, CRLF included: exactly 20 bytes passes, 21 does not.
+        HttpCodec.Limits limits = new HttpCodec.Limits(8192, 20, 1 << 20, 0);
+        assertEquals(2, HttpCodec.readRequest(reader("GET / HTTP/1.1\r\nA: 12345\r\nB: 12345\r\n\r\n"), limits)
+                .headers().size());
+        HttpParseException tooLarge = assertThrows(HttpParseException.class, () -> HttpCodec.readRequest(
+                reader("GET / HTTP/1.1\r\nA: 12345\r\nB: 123456\r\n\r\n"), limits));
+        assertEquals(431, tooLarge.status().code());
+        assertEquals("http1.headers_too_large", tooLarge.details());
+        // A single line over the limit is refused as it is read: the same answer and details.
+        HttpParseException longLine = assertThrows(HttpParseException.class, () -> HttpCodec.readRequest(
+                reader("GET / HTTP/1.1\r\nA: " + "x".repeat(40) + "\r\n\r\n"), limits));
+        assertEquals(431, longLine.status().code());
+        assertEquals("http1.headers_too_large", longLine.details());
+    }
+
+    @Test
+    void pseudoHeaderFieldsAreNotCounted() {
+        java.util.List<String> names = java.util.List.of(":method", ":path", ":scheme", ":authority", "a", "b");
+        assertTrue(!HttpCodec.tooManyFields(names, n -> n, 2));
+        assertTrue(HttpCodec.tooManyFields(names, n -> n, 1));
+        assertTrue(!HttpCodec.tooManyFields(names, n -> n, 0), "zero is no limit");
+    }
 }

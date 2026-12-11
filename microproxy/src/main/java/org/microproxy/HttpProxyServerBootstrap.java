@@ -546,9 +546,8 @@ public interface HttpProxyServerBootstrap {
      * max_headers_count}); more are answered {@code 431}, and a server's response with more {@code
      * 502}. The default is 100, as Envoy's (none with {@link #withLittleProxyCompatibility()} for
      * HTTP/1 clients); zero for no limit. A protocol policy may override it ({@link
-     * ProtocolPolicy.Builder#maxHeadersCount}).
-     *
-     * <p>Not enforced yet: epic #93's task T2a enforces it.
+     * ProtocolPolicy.Builder#maxHeadersCount}); HTTP/1's value is the one servers' responses are
+     * held to.
      *
      * @param max the most header fields per request head; zero for no limit
      * @return this bootstrap
@@ -560,11 +559,10 @@ public interface HttpProxyServerBootstrap {
     /**
      * The largest request head, in KiB from 1 to 8192, for every client protocol (Envoy's {@code
      * max_request_headers_kb}, whose default is 60); a larger head is answered {@code 431}. Unset
-     * by default, so that {@link #withMaxHeaderSize} and {@link Http2Options#maxHeaderListSize()}
-     * keep applying. A protocol policy may override it ({@link
-     * ProtocolPolicy.Builder#maxRequestHeadersKb}).
-     *
-     * <p>Not enforced yet: epic #93's task T2a enforces it.
+     * by default, so that {@link #withMaxHeaderSize}, {@link Http2Options#maxHeaderListSize()} and
+     * {@link Http3Options#maxFieldSectionSize()} keep applying; when set, it replaces their
+     * defaults, while those set explicitly still win for their protocol. A protocol policy may
+     * override it ({@link ProtocolPolicy.Builder#maxRequestHeadersKb}).
      *
      * @param kib the largest request head in KiB, from 1 to 8192
      * @return this bootstrap
@@ -1345,7 +1343,10 @@ public interface HttpProxyServerBootstrap {
     HttpProxyServerBootstrap withMaxInitialLineLength(int maxInitialLineLength);
 
     /**
-     * Sets the maximum HTTP header section size in bytes.
+     * Sets the maximum HTTP header section size in bytes: of HTTP/1 request heads (where it wins
+     * over {@link #withMaxRequestHeadersKb}) and of every server's response head. Unless {@link
+     * Http2Options#maxHeaderListSize()} or {@link Http3Options#maxFieldSectionSize()} is set, it
+     * also sizes HTTP/2 and HTTP/3 header lists, with {@link #withMaxInitialLineLength}.
      *
      * @param maxHeaderSize the maximum header section size in bytes
      * @return this bootstrap

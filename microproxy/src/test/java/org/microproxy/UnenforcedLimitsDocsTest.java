@@ -21,15 +21,13 @@ class UnenforcedLimitsDocsTest {
     static final String MARKER = "not enforced yet";
 
     /** The flags of the limits not enforced yet. */
-    private static final List<String> FLAGS = List.of("--max-stream-duration", "--max-headers-count",
-            "--max-request-headers-kb", "--headers-with-underscores");
+    private static final List<String> FLAGS = List.of("--max-stream-duration", "--headers-with-underscores");
 
     /** Their properties keys; those that are policy fields also have a row in the policy table. */
-    private static final List<String> KEYS = List.of("max_stream_duration", "max_headers_count",
-            "max_request_headers_kb", "headers_with_underscores_action");
+    private static final List<String> KEYS = List.of("max_stream_duration", "headers_with_underscores_action");
 
     /** The stats rows (by a name each row has) that count what these limits will do. */
-    private static final List<String> STATS = List.of("downstream_rq_max_duration_reached", "downstream_rq_too_many_headers",
+    private static final List<String> STATS = List.of("downstream_rq_max_duration_reached",
             "downstream_rq_headers_with_underscores_dropped");
 
     private static List<String> lines(String page) throws IOException {
