@@ -123,7 +123,8 @@ Feed's per-iteration step is split into three opaque parts (`FeedHead`, `FeedAcc
 function ran out of resources at 50M. `HashTrace` and `ExpandTrace` are opaque so that callers carry
 the provider axiom without unfolding the canonical encoder: with transparent definitions the slowest
 `NativeMlKem.Decaps` assertion batch took 30.1s against the 30s limit (14.3M RU, base 9.2M); opaque, the
-batch maximum is 7.5M-10.9M RU across two runs, and the summed Decaps RU is within 5% of the base.
+largest Decaps assertion batch measured 7.5M-12.5M RU across three runs (base 9.2M), the summed Decaps RU
+was 4.3% above the base in a same-load run, and every batch stays far below the 50M limit.
 
 ## Replay
 
