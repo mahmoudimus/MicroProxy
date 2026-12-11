@@ -16,9 +16,13 @@ Basic Version Negotiation includes server responses and client version-mismatch
 detection; a client restarts once after a Version Negotiation packet only with
 `ClientConfig.Builder.versionNegotiationRestart` on. The library implements
 RFC 9368 compatible-version following and chosen-version validation on the
-client (`ClientConfig.Builder.compatibleVersions`) and compatible version
-selection on the server (`ServerConfig.Builder.compatibleVersionNegotiation`).
-Complete client/server conformance remains unverified. The adapter's `v2` case
+client (`ClientConfig.Builder.compatibleVersions`), compatible version
+selection and client-version validation on the server
+(`ServerConfig.Builder.compatibleVersionNegotiation`), and per-version session
+tickets and Retry/NEW_TOKEN tokens in both roles (RFC 9369 section 5). RFC 9369
+section 4 remains partial (`vn.v2.version-information`): a default v1 client
+that offers no versions and a server with compatible negotiation off send no
+`version_information`. The adapter's `v2` case
 negotiates from v1 to v2 in both roles; direct v2 alone does not satisfy that test. Reliable stream resets with partial
 delivery (RESET_STREAM_AT) are implemented in the library, off by default; the
 endpoint does not advertise them and the runner has no case for them.
@@ -72,14 +76,21 @@ upstream runner; they are not results from the public testing service.
 
 An earlier bringup run passed multiplexing and port/address rebinding, but failed
 the 0-RTT byte ceiling. The adapter fix and the successful replay are recorded;
-those earlier passes are excluded from the 22-case final-image count. The complete
-loss/corruption/measurement matrix has not been rerun here. Logs, packet captures
+those earlier passes are excluded from the 22-case final-image count. The 2026-10-28
+manifest did not run the loss/corruption/measurement cases. Logs, packet captures
 and test traffic secrets remain outside the repository.
 
 The [2026-12-11 baseline manifest](results/2026-12-11-baseline.json) records all 22
-functional runner cases in both roles against both peers for a later source revision,
-with every failure, its cause, the repetition counts and the cases left unrepeated
-with the reason. An attempt disturbed by another runner on the same host is
+functional runner cases in both roles against aioquic and quic-go for pre-feature
+`main` (`92c49ef2`, before #116 F1-F6 and before the `EndpointFiles` `rw-r--r--`
+download permission fix), with every failure (including unprivileged client `EACCES`,
+server `rebind-port`/`rebind-addr`, and client `amplificationlimit` against quic-go),
+its cause, the repetition counts and the cases left unrepeated with the reason.
+Two post-feature case-scoped manifests record the new adapter cases on unpublished
+local images: [2026-12-11 connectionmigration](results/2026-12-11-connectionmigration.json)
+(`b73a432f`) and [2026-12-11 v2](results/2026-12-11-v2.json) (`90563f0b`). None of the
+2026-12-11 manifests is a published image or F7 release closure; a full post-feature
+functional matrix remains open under #116 F7. An attempt disturbed by another runner on the same host is
 recorded as `invalid` (the runner's own label is kept in `runner_result`) and is
 not counted as a pass, failure or unsupported case. `test_result_manifests.py`
 checks every manifest in `results/` against the 2026-10-28 keys and types, and

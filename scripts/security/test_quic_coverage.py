@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import hashlib
 import io
 import json
 import os
@@ -21,6 +22,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_quic_coverage as coverage  # noqa: E402
+import check_quic_release as release  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = Path(__file__).resolve().parent / 'fixtures' / 'quic-coverage'
@@ -923,6 +925,246 @@ class CommittedRowsFollowTheCodeTest(unittest.TestCase):
             readme = (ROOT / 'quic-interop' / 'README.md').read_text(encoding='utf-8')
             self.assertNotIn('without automatic retry', readme)
 
+    def test_supported_rows_clear_their_gap_issue(self):
+        for row_id, row in self.rows.items():
+            if row['status'] == 'supported':
+                with self.subTest(row=row_id):
+                    self.assertIsNone(row['issue'], '%s is supported but still names issue #%s' % (row_id, row['issue']))
+
+    def test_preferred_address_fallback_follows_adapter_tests(self):
+        adapter_test = 'quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java'
+        methods = (
+            'unreachablePreferredAddressLeavesTheClientOnTheOriginalPath',
+            'validationAfterTheProbeDeadlineIsIgnored',
+            'lateValidationBeforeTheDeadlineStillMoves',
+        )
+        for method in methods:
+            self.assertTrue(declares(adapter_test, method), method)
+        fallback = self.rows['migration.preferred-address.fallback']
+        self.assertEqual('supported', fallback['status'], fallback['notes'])
+        self.assertIsNone(fallback['issue'])
+        for method in methods:
+            self.assertIn('%s#%s' % (adapter_test, method), fallback['tests'])
+        self.assertNotIn('no test covers an unreachable or late-validating preferred address', fallback['notes'])
+        matrix = FEATURE_MATRIX.read_text(encoding='utf-8')
+        self.assertNotIn('| `migration.preferred-address.fallback` |', matrix)
+
+    def test_closeout_docs_and_ledger_match_merged_features(self):
+        for row_id, row in self.rows.items():
+            if row_id.startswith('reset-stream-at.'):
+                with self.subTest(row=row_id):
+                    self.assertEqual('supported', row['status'], row['notes'])
+                    self.assertIsNone(row['issue'])
+                    self.assertTrue(row['tests'])
+        for row_id in ('ecn.socket-marking', 'ecn.socket-reading', 'runner.ecn'):
+            with self.subTest(row=row_id):
+                self.assertEqual('unsupported', self.rows[row_id]['status'])
+                self.assertEqual(116, self.rows[row_id]['issue'])
+        unverified_runner = (
+            'runner.amplificationlimit', 'runner.blackhole', 'runner.handshakecorruption', 'runner.handshakeloss',
+            'runner.longrtt', 'runner.multiplexing', 'runner.rebind-addr', 'runner.rebind-port',
+            'runner.transfercorruption', 'runner.transferloss',
+        )
+        for row_id in unverified_runner:
+            with self.subTest(row=row_id):
+                row = self.rows[row_id]
+                self.assertEqual('unverified', row['status'])
+                self.assertEqual(116, row['issue'])
+                self.assertIn('2026-12-11-baseline.json', row['notes'])
+        matrix = FEATURE_MATRIX.read_text(encoding='utf-8')
+        for manifest in ('2026-10-28.json', '2026-12-11-baseline.json', '2026-12-11-connectionmigration.json',
+                         '2026-12-11-v2.json'):
+            self.assertIn(manifest, matrix)
+        self.assertNotIn('Current main has not been run against the runner since', matrix)
+        quic_readme = (ROOT / 'quic' / 'README.md').read_text(encoding='utf-8')
+        self.assertNotIn('RFC 9368 support is partial', quic_readme)
+        self.assertNotIn("runner's negotiation case remain unverified", quic_readme)
+        self.assertNotIn('With the public configuration that is a client using the Firefox 159 profile', quic_readme)
+        interop_readme = (ROOT / 'quic-interop' / 'README.md').read_text(encoding='utf-8')
+        self.assertNotIn('Complete client/server conformance remains unverified', interop_readme)
+        formal_security = (ROOT / 'docs' / 'formal-security.md').read_text(encoding='utf-8')
+        self.assertNotIn('most of the server-side rules are not implemented yet', formal_security)
+        predelta = re.search(r'\[declared pre-release delta\].*?(?:\n\n|\Z)', formal_security, re.S)
+        self.assertIsNotNone(predelta)
+        self.assertIn('#116', predelta.group(0))
+
+
+    def java_method_body(self, rel_path: str, method_name: str) -> str:
+        source = (ROOT / rel_path).read_text(encoding='utf-8')
+        match = re.search(
+            r'\n    (?:private |public |protected |static |final )*[\w<>\[\], .]+ %s\([^)]*\)'
+            r'(?: throws [\w, .]+)? \{\n' % re.escape(method_name),
+            source,
+        )
+        self.assertIsNotNone(match, '%s#%s not found' % (rel_path, method_name))
+        start = match.end()
+        depth, end = 1, start
+        while depth:
+            depth += {'{': 1, '}': -1}.get(source[end], 0)
+            end += 1
+        return source[start:end]
+
+    def test_client_vn_packet_row_tracks_retry_guard_and_f7_blocker_count(self):
+        retry_body = self.java_method_body(CONNECTION, 'handleRetry')
+        vn_body = self.java_method_body(CONNECTION, 'handleVersionNegotiation')
+        retry_increments_authed = bool(re.search(r'\btotalAuthedPackets\s*(?:\+\+|\+=)', retry_body))
+        vn_checks_retry = bool(re.search(r'\bretryReceived\b', vn_body))
+        vn_row = self.rows['vn.client.vn-packet']
+        matrix = FEATURE_MATRIX.read_text(encoding='utf-8')
+        normalized_matrix = ' '.join(matrix.split())
+        if not retry_increments_authed and not vn_checks_retry:
+            self.assertNotEqual('supported', vn_row['status'],
+                                'vn.client.vn-packet is marked supported while handleVersionNegotiation ignores retryReceived')
+            self.assertEqual(116, vn_row['issue'])
+            self.assertIn('retryReceived', vn_row['notes'])
+            self.assertIn('| `vn.client.vn-packet` | client | MUST | `partial` |', matrix)
+            self.assertNotIn('how the client handles one (`vn.client.vn-packet`)', normalized_matrix)
+        unresolved_owned = sorted(
+            row_id for row_id, row in self.rows.items()
+            if row['status'] != 'supported' and row['requirement_level'] in coverage.OWNED_LEVELS
+        )
+        unresolved_must = sorted(
+            row_id for row_id, row in self.rows.items()
+            if row['status'] != 'supported' and row['requirement_level'] == 'MUST'
+        )
+        f7_clause = re.search(r'F7 closes only once .*?--require-resolved`\.', normalized_matrix)
+        self.assertIsNotNone(f7_clause, 'F7 closure clause missing from feature matrix')
+        self.assertIn('all %d remaining `MUST` and `promised-optional` ledger gaps' % len(unresolved_owned),
+                      f7_clause.group(0))
+        for row_id in unresolved_must:
+            with self.subTest(must_gap=row_id):
+                self.assertIn('`%s`' % row_id, f7_clause.group(0))
+
+    def test_formal_security_predelta_names_every_verified_by_job(self):
+        predelta_path = ROOT / 'formal' / 'source' / 'epochs' / 'keccak-006-predelta' / 'pre-release.json'
+        predelta_doc = json.loads(predelta_path.read_text(encoding='utf-8'))
+        workflow = (ROOT / '.github' / 'workflows' / 'formal-security.yml').read_text(encoding='utf-8')
+        formal_jobs: list[str] = []
+        for entry in predelta_doc['verified_by']:
+            if entry.startswith('formal-security.yml '):
+                names = entry[len('formal-security.yml '):].split(':', 1)[0]
+                for job in names.split(','):
+                    job = job.strip()
+                    if job and job not in formal_jobs:
+                        formal_jobs.append(job)
+        self.assertIn('dafny-native-codec-sampling', formal_jobs)
+        formal_security = (ROOT / 'docs' / 'formal-security.md').read_text(encoding='utf-8')
+        predelta_para = re.search(r'\[declared pre-release delta\].*?(?:\n\n|\Z)', formal_security, re.S)
+        self.assertIsNotNone(predelta_para)
+        for job in formal_jobs:
+            with self.subTest(job=job):
+                self.assertRegex(workflow, r'(?m)^  %s:' % re.escape(job))
+                self.assertIn('`%s`' % job, predelta_para.group(0),
+                              'docs/formal-security.md pre-release delta paragraph omits %s' % job)
+
+    def test_feature_matrix_baseline_amplificationlimit_qualifies_unprivileged_causes(self):
+        baseline = json.loads((ROOT / 'quic-interop' / 'results' / '2026-12-11-baseline.json').read_text(encoding='utf-8'))
+        summary = {
+            (entry['condition'], entry['run'], entry['test']): entry
+            for entry in baseline['repetition_summary']
+        }
+        unpriv = summary[('baseline', 'quic_go_client', 'amplificationlimit')]
+        root_diag = summary[('diagnostic_root_runner', 'quic_go_client', 'amplificationlimit')]
+        self.assertEqual((6, 0, 6), (unpriv['attempts'], unpriv['succeeded'], unpriv['failed']))
+        self.assertEqual({'client_exit_1': 5, 'runner_cannot_read_client_download_eacces': 1}, unpriv['causes'])
+        self.assertEqual((6, 2, 4), (root_diag['attempts'], root_diag['succeeded'], root_diag['failed']))
+        self.assertEqual({'client_exit_1': 4}, root_diag['causes'])
+
+        matrix = FEATURE_MATRIX.read_text(encoding='utf-8')
+        normalized_matrix = ' '.join(matrix.split())
+        self.assertNotIn('`amplificationlimit` against quic-go (5/6 unprivileged', normalized_matrix)
+        amp_clause = re.search(r'`amplificationlimit` against quic-go \([^)]*\)', normalized_matrix)
+        self.assertIsNotNone(amp_clause, 'quic-go amplificationlimit summary missing from feature matrix')
+        self.assertIn('6/6 unprivileged', amp_clause.group(0))
+        self.assertIn('5/6', amp_clause.group(0))
+        self.assertIn('timed out', amp_clause.group(0))
+        self.assertIn('1/6 `EACCES`', amp_clause.group(0))
+        self.assertIn('4/6 root diagnostic', amp_clause.group(0))
+
+        amp_notes = self.rows['runner.amplificationlimit']['notes']
+        self.assertIn('6/6 unprivileged', amp_notes)
+        self.assertIn('1/6 EACCES', amp_notes)
+
+
+    def test_stream_state_errors_row_tracks_stop_sending_reset_gap(self):
+        streams_path = QUIC_MAIN + 'connection/StreamsState.java'
+        stop_body = self.java_method_body(streams_path, 'receivedStopSending')
+        conn_source = (ROOT / CONNECTION).read_text(encoding='utf-8')
+        sends_reset_in_handler = bool(re.search(r'\b(?:resetStream|resetAt|reset)\s*\(|\bresetStream\b', stop_body))
+        conn_only_calls_handler = bool(re.search(
+            r'case Frame\.StopSending\s+\w+\s*->\s*streams\.receivedStopSending\(\w+\);',
+            conn_source,
+        ))
+        if not sends_reset_in_handler and conn_only_calls_handler:
+            row = self.rows['rfc9000.streams.state-errors']
+            self.assertEqual(
+                'partial', row['status'],
+                'rfc9000.streams.state-errors is marked %s while receivedStopSending sends no RESET_STREAM'
+                % row['status'],
+            )
+            self.assertEqual(116, row['issue'])
+            self.assertNotIn('STOP_SENDING solicits RESET_STREAM', row['notes'])
+            self.assertIn('RESET_STREAM', row['notes'])
+            matrix = FEATURE_MATRIX.read_text(encoding='utf-8')
+            self.assertIn('| `rfc9000.streams.state-errors` | both | MUST | `partial` |', matrix)
+
+    def test_retry_row_tracks_unvalidated_retry_packet_version_gap(self):
+        handle_packet_body = self.java_method_body(CONNECTION, 'handlePacket')
+        retry_body = self.java_method_body(CONNECTION, 'handleRetry')
+        retry_case = re.search(r'case RETRY\s*->\s*\{([^}]*)\}', handle_packet_body, re.S)
+        self.assertIsNotNone(retry_case, 'case RETRY not found in Connection.handlePacket')
+        retry_case_checks_version = bool(re.search(r'\bversion\b', retry_case.group(1)))
+        retry_checks_version = bool(re.search(r'\bp\.version\s*\(\)', retry_body))
+        if not retry_case_checks_version and not retry_checks_version:
+            retry_row = self.rows['rfc9000.address-validation.retry']
+            self.assertEqual(
+                'partial', retry_row['status'],
+                'rfc9000.address-validation.retry is marked %s while handleRetry ignores p.version()'
+                % retry_row['status'],
+            )
+            self.assertEqual(116, retry_row['issue'])
+            self.assertIn('p.version()', retry_row['notes'])
+            matrix = FEATURE_MATRIX.read_text(encoding='utf-8')
+            self.assertIn('| `rfc9000.address-validation.retry` | both | MUST | `partial` |', matrix)
+            follow_notes = self.rows['vn.client.compatible-follow']['notes']
+            self.assertNotIn('other long headers of another version are dropped', follow_notes)
+            self.assertIn('rfc9000.address-validation.retry', follow_notes)
+            tag_notes = self.rows['rfc9001.retry.integrity-tag']['notes']
+            self.assertIn('rfc9000.address-validation.retry', tag_notes)
+
+    def test_release_gate_require_resolved_blocks_all_known_must_gaps(self):
+        cov_path = ROOT / coverage.DEFAULT_COVERAGE
+        digest = hashlib.sha256(cov_path.read_bytes()).hexdigest()
+        gate = release.Gate({}, ROOT, require_resolved=True)
+        gate.check_coverage({'path': coverage.DEFAULT_COVERAGE, 'sha256': digest}, [116])
+        expected_unresolved = sorted(
+            "unresolved: coverage row %r (%s) is %s (issue #%s)"
+            % (row['id'], row['requirement_level'], row['status'], row['issue'])
+            for row in self.rows.values()
+            if row['status'] != 'supported' and row['requirement_level'] in coverage.OWNED_LEVELS
+        )
+        self.assertEqual(expected_unresolved, sorted(gate.problems))
+        retry_body = self.java_method_body(CONNECTION, 'handleRetry')
+        vn_body = self.java_method_body(CONNECTION, 'handleVersionNegotiation')
+        handle_packet_body = self.java_method_body(CONNECTION, 'handlePacket')
+        retry_case = re.search(r'case RETRY\s*->\s*\{([^}]*)\}', handle_packet_body, re.S)
+        stop_body = self.java_method_body(QUIC_MAIN + 'connection/StreamsState.java', 'receivedStopSending')
+        conn_source = (ROOT / CONNECTION).read_text(encoding='utf-8')
+        guarded_must_gaps = []
+        if not re.search(r'\btotalAuthedPackets\s*(?:\+\+|\+=)', retry_body) and not re.search(r'\bretryReceived\b', vn_body):
+            guarded_must_gaps.append('vn.client.vn-packet')
+        if retry_case is not None and not re.search(r'\bversion\b', retry_case.group(1)) and not re.search(r'\bp\.version\s*\(\)', retry_body):
+            guarded_must_gaps.append('rfc9000.address-validation.retry')
+        if not re.search(r'\b(?:resetStream|resetAt|reset)\s*\(|\bresetStream\b', stop_body) and re.search(
+            r'case Frame\.StopSending\s+\w+\s*->\s*streams\.receivedStopSending\(\w+\);', conn_source
+        ):
+            guarded_must_gaps.append('rfc9000.streams.state-errors')
+        for must_id in guarded_must_gaps:
+            with self.subTest(must_gap=must_id):
+                self.assertIn(
+                    "unresolved: coverage row %r (MUST) is partial (issue #116)" % must_id,
+                    gate.problems,
+                )
 
 if __name__ == '__main__':
     unittest.main()
