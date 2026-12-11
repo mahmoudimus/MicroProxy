@@ -36,6 +36,13 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `formal/source/ShakeOwnership.dfy` | `3ed874d0…` | `53f0b631…` | binds NativeShake's ghost trace results |
 | `quic/.../quic/tls/TlsConfig.java` | `dc173c40…` | `5e547008…` | secp256r1 last in the default groups |
 | `quic/src/test/.../DefaultGroupOrderTest.java` | absent | `9f5e44b0…` | secp256r1 last in the default groups |
+| `quic/.../quic/QuicStream.java` | `69a570d3…` | `b4415263…` | stream send priorities (#116 F4) |
+| `quic/.../connection/Connection.java` | `4e25d6b8…` | `fb4efc75…` | stream send priorities (#116 F4) |
+| `quic/.../connection/PendingStreamsQueue.java` | `007e7307…` | `60fdc03b…` | stream send priorities (#116 F4) |
+| `quic/.../connection/StreamsState.java` | `590546f6…` | `71d0c9a4…` | stream send priorities (#116 F4) |
+| `quic/src/test/.../StreamPriorityLoopbackTest.java` | absent | `7b58c2b2…` | stream send priorities (#116 F4) |
+| `quic/src/test/.../StreamPriorityTest.java` | absent | `230d0c25…` | stream send priorities (#116 F4) |
+| `quic/src/test/.../StreamsStateTest.java` | `3a4fc7ba…` | `47cf7edd…` | stream send priorities (#116 F4) |
 
 The NativeShake traces are ghost-only: `dafny-shake-source-traces` requires a fresh translation to
 equal the committed `verifiedcrypto` Java byte for byte, so no delivered class changes.
