@@ -467,7 +467,7 @@ Changing the generated input boundary changes bytes that the current keccak-006
 epoch seals at their 0.10.0 release values. Until the next release epoch absorbs
 them, the changed paths are a
 [declared pre-release delta](https://github.com/mahmoudimus/MicroProxy/tree/main/formal/source/epochs/keccak-006-predelta),
-as are the NativeShake trace changes below and the QUIC TLS default group order
+as are the NativeShake and NativeCodec trace changes below and the QUIC TLS default group order
 (`TlsConfig`, which puts secp256r1 last; its new bytes are established by the test suite).
 The `keccak-current-epoch` job restores exactly those paths to their pinned 0.10.0
 bytes in a detached worktree and runs the unchanged keccak-006 gate on it, so any
@@ -575,8 +575,30 @@ the changed callers (`NativeMlKem` composition included) and the generated-Java 
 check, and reports `qualification: false`.
 
 This is a source-level theorem about NativeShake and its Keccak calls. It does not
-cover NativeSampling, NativeCodec or the remaining NativeMlKem methods, Java
-refinement, released-artifact qualification or physical timing.
+cover NativeSampling, the remaining NativeMlKem methods, Java refinement,
+released-artifact qualification or physical timing.
+
+### NativeCodec source traces
+
+Seven executable `NativeCodec` methods (`Compress`, `Decompress`, `Encode`, `IsCanonical`,
+`Decode`, `CompressAndEncode`, `DecodeAndDecompress`) return a ghost trace proved equal to a
+function of public values: the width, the input length and, where declared below, a released index.
+`Wipe` and the 19 pure helpers keep their value-only signatures, because a ghost tuple result changes the
+generated Java text and `NativeSampling` calls them as written; each has a public trace function that the
+coverage checker derives from its own body and binds only to its declared public formals.
+
+Two things are released rather than hidden. `IsCanonical` returns at the first coefficient outside
+`[0, 3329)`, so its trace depends on that index. `Decode` and `DecodeAndDecompress` release their result
+variant and, for width 12 only, that index; the encapsulation-key parse is their only caller that can
+reach the early exit, and its input is public. The checker accepts these released calls only in their one
+approved form and rejects any other mention of a coefficient or byte.
+
+The [two-run harness](https://github.com/mahmoudimus/MicroProxy/tree/main/formal/source/codec) proves the
+traces equal for arbitrary contents; the coverage checker rejects all 53 of its single-mutation controls;
+seven secrecy controls each make the harness fail at its two-run assertion while the mutated method still
+verifies. `dafny-native-codec-source-traces` runs this on the current checkout with the generated-Java
+identity check and reports `qualification: false`. It does not cover the remaining NativeMlKem methods,
+Java refinement, released-artifact qualification or physical timing.
 
 ### Existing bytecode trace evidence
 
