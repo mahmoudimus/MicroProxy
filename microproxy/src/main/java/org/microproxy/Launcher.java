@@ -1016,12 +1016,8 @@ public final class Launcher {
         if (!modifyBody.isEmpty()) bootstrap.plusFiltersSource(ModifyBody.of(modifyBody.toArray(String[]::new)));
         if (!modifyHeaders.isEmpty()) bootstrap.plusFiltersSource(ModifyHeaders.of(modifyHeaders.toArray(String[]::new)));
         if (stickyCookie != null) bootstrap.plusFiltersSource(StickyCookie.of(stickyCookie));
-        if (mirror == null) mirror = findMirror(bootstrap.getFiltersSource());
-        if (mirror != null) {
-            // Last among the filters, so it copies requests as servers get them; --mirror takes
-            // the place of a mirror from the properties file.
-            bootstrap.withFiltersSource(HttpFiltersChain.of(withoutMirrors(bootstrap.getFiltersSource()), mirror));
-        }
+        // After the filters, whichever order they come in; it replaces a mirror from the properties file.
+        if (mirror != null) bootstrap.withRequestMirror(mirror);
         ClientReplayPlan plan = null;
         if (!clientReplay.isEmpty()) {
             plan = new ClientReplayPlan(List.copyOf(clientReplay), clientReplayConcurrency, keepServing);
@@ -1217,25 +1213,6 @@ public final class Launcher {
         if (source instanceof HttpLogger) return null;
         if (source instanceof HttpFiltersChain chain) {
             return HttpFiltersChain.of(chain.sources().stream().filter(s -> !(s instanceof HttpLogger))
-                    .toArray(HttpFiltersSource[]::new));
-        }
-        return source;
-    }
-
-    private static RequestMirror findMirror(HttpFiltersSource source) {
-        if (source instanceof RequestMirror mirror) return mirror;
-        if (source instanceof HttpFiltersChain chain) {
-            for (HttpFiltersSource s : chain.sources()) {
-                if (s instanceof RequestMirror mirror) return mirror;
-            }
-        }
-        return null;
-    }
-
-    private static HttpFiltersSource withoutMirrors(HttpFiltersSource source) {
-        if (source instanceof RequestMirror) return null;
-        if (source instanceof HttpFiltersChain chain) {
-            return HttpFiltersChain.of(chain.sources().stream().filter(s -> !(s instanceof RequestMirror))
                     .toArray(HttpFiltersSource[]::new));
         }
         return source;

@@ -127,6 +127,20 @@ public interface HttpProxyServerBootstrap {
     HttpProxyServerBootstrap withHttpCache(HttpCache cache);
 
     /**
+     * Copies a share of requests to a second server and discards its replies ({@link
+     * org.microproxy.extras.RequestMirror}), as Envoy's {@code request_mirror_policies}. The mirror
+     * runs after the filters sources, whichever order they were configured in, and before the
+     * cache, so it copies requests as they leave the filters for the server. The {@code mirror}
+     * property and {@code --mirror} set it.
+     *
+     * @param mirror the mirror, or null for none
+     * @return this bootstrap
+     */
+    default HttpProxyServerBootstrap withRequestMirror(org.microproxy.extras.RequestMirror mirror) {
+        throw new UnsupportedOperationException(getClass().getName() + " does not support request mirroring");
+    }
+
+    /**
      * Keeps the proxy's metrics in {@code registry}: Envoy's stats ({@code http.<name>.*}, {@code
      * cluster.<name>.*}, {@code listener.<address>.*}, {@code server.*}, ...; see {@link
      * StatsRegistry}), which {@link org.microproxy.stats.StatsFormatter} renders for Prometheus and

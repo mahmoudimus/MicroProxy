@@ -213,6 +213,14 @@ final class AdminConfigDump {
         boot.put("activity_trackers", trackers);
         boot.put("tracer", b.tracer == FlowTracer.NOOP ? null : b.tracer.getClass().getName());
         boot.put("cache", b.httpCache == null ? null : b.httpCache.getClass().getName());
+        if (b.requestMirror != null) {
+            Map<String, Object> mirror = new LinkedHashMap<>();
+            mirror.put("target", b.requestMirror.target());
+            mirror.put("percent", b.requestMirror.percent());
+            boot.put("mirror", mirror);
+        } else {
+            boot.put("mirror", null);
+        }
         boot.put("server_resolver", b.serverResolver.getClass().getName());
         Map<String, Object> hooks = new LinkedHashMap<>();
         hooks.put("frame", className(b.frameInterceptor));

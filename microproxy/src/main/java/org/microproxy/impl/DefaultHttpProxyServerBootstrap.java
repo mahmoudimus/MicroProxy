@@ -74,6 +74,8 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     MitmManager mitmManager;
     HttpFiltersSource filtersSource = new HttpFiltersSourceAdapter();
     HttpCache httpCache;
+    /** The request mirror, run after the filters sources and before the cache; null for none. */
+    org.microproxy.extras.RequestMirror requestMirror;
     /** Where the proxy keeps its metrics; {@link StatsRegistry#NOOP} when they are off. */
     StatsRegistry stats = StatsRegistry.NOOP;
     /** Traces exchanges and flows; {@link FlowTracer#NOOP} when tracing is off. */
@@ -209,6 +211,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         c.mitmManager = mitmManager;
         c.filtersSource = filtersSource;
         c.httpCache = httpCache;
+        c.requestMirror = requestMirror;
         c.stats = stats;
         c.tracer = tracer;
         c.failureResponder = failureResponder;
@@ -668,10 +671,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         if (p.containsKey("stats_paths")) {
             withStatsListenerPaths(org.microproxy.Launcher.statsPaths(p.getProperty("stats_paths")));
         }
-        if (p.containsKey("mirror")) {
-            // After the filters set so far, so it copies requests as servers get them.
-            plusFiltersSource(org.microproxy.extras.RequestMirror.of(p.getProperty("mirror")));
-        }
+        if (p.containsKey("mirror")) withRequestMirror(org.microproxy.extras.RequestMirror.of(p.getProperty("mirror")));
         long read = Long.parseLong(p.getProperty("throttle_read_bytes_per_second", "0").strip());
         long write = Long.parseLong(p.getProperty("throttle_write_bytes_per_second", "0").strip());
         withThrottling(read, write);
@@ -766,6 +766,12 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     @Override
     public HttpProxyServerBootstrap withHttpCache(HttpCache cache) {
         this.httpCache = cache;
+        return this;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withRequestMirror(org.microproxy.extras.RequestMirror mirror) {
+        this.requestMirror = mirror;
         return this;
     }
 

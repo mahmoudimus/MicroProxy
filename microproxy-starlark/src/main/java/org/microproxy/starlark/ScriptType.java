@@ -45,6 +45,7 @@ final class ScriptType extends StarlarkType {
             .put("body", BODY)
             .put("text", TEXT)
             .put("http_version", Types.STR)
+            .put("mirror", Types.union(Types.BOOL, Types.STR, Types.NONE))
             .buildOrThrow(), true);
 
     private static final StarlarkType MILLIS = Types.union(Types.FLOAT, Types.NONE);

@@ -2,6 +2,8 @@ package org.microproxy.starlark;
 
 import com.google.common.collect.ImmutableList;
 import java.util.Locale;
+import org.microproxy.FlowContext;
+import org.microproxy.extras.RequestMirror;
 import org.microproxy.http.HttpHeaderNames;
 import org.microproxy.http.HttpMethod;
 import org.microproxy.http.HttpRequest;
@@ -25,13 +27,18 @@ import org.microproxy.thirdparty.starlark.syntax.TypeConstructor;
  * "HTTP/1.0"}, {@code "HTTP/2"} or {@code "HTTP/3"} (requests reach servers as HTTP/1.1, HTTP/2 or
  * HTTP/3, as each server speaks, whichever the client used). Assigning an absolute {@code uri}
  * in {@code on_request} sends the request to that URI's server, with a {@code Host} header to
- * match, also from inside an intercepted session (over TLS for {@code https://}).
+ * match, also from inside an intercepted session (over TLS for {@code https://}). {@code mirror}
+ * decides whether {@link RequestMirror request mirrors} copy the request: {@code True} copies it
+ * whatever their share says, {@code False} does not, a target ({@code "http://host:port"} or
+ * {@code "host:port"}) copies it there instead, and {@code None} leaves it to the mirrors; it reads
+ * back as it was set ({@code "http://host:port"} for a target).
  */
 @StarlarkBuiltin(name = "request", doc = "An HTTP request.")
 public final class ScriptRequest extends ScriptMessage {
 
     private static final ImmutableList<String> FIELDS = ImmutableList.of(
-            "method", "uri", "url", "scheme", "host", "port", "path", "query", "headers", "body", "text", "http_version");
+            "method", "uri", "url", "scheme", "host", "port", "path", "query", "headers", "body", "text", "http_version",
+            "mirror");
 
     private final HttpRequest request;
     private final boolean secure;
@@ -44,15 +51,25 @@ public final class ScriptRequest extends ScriptMessage {
     private String absoluteScheme;
     /** The version the client used, kept as it was: the proxy forwards HTTP/2 requests as HTTP/1.1. */
     private final String httpVersion;
+    /** The exchange's flow, which {@code mirror} is chosen for; null where it cannot be ({@code None}). */
+    private final FlowContext flow;
 
     /**
      * @param secure whether an origin-form request arrived over TLS (an intercepted HTTPS request)
      */
     ScriptRequest(HttpRequest request, boolean secure, boolean readOnly) {
+        this(request, secure, readOnly, null);
+    }
+
+    /**
+     * @param flow the exchange's flow, for {@code mirror}; null for a request no mirror sees
+     */
+    ScriptRequest(HttpRequest request, boolean secure, boolean readOnly, FlowContext flow) {
         super(request, readOnly);
         this.request = request;
         this.secure = secure;
         this.httpVersion = versionLabel(request.protocolVersion());
+        this.flow = flow;
         noteScheme();
     }
 
@@ -107,6 +124,7 @@ public final class ScriptRequest extends ScriptMessage {
             case "body" -> body();
             case "text" -> text();
             case "http_version" -> httpVersion;
+            case "mirror" -> mirror();
             default -> null;
         };
     }
@@ -137,10 +155,39 @@ public final class ScriptRequest extends ScriptMessage {
             }
             case "body" -> setBody(value);
             case "text" -> setText(value);
+            case "mirror" -> setMirror(value);
             default -> throw Starlark.errorf(FIELDS.contains(field)
                     ? "request." + field + " is read-only; change uri or headers instead"
                     : getErrorMessageForUnknownField(field));
         }
+    }
+
+    /** The exchange's mirror choice ({@link RequestMirror#choice}) as scripts read it. */
+    private Object mirror() {
+        RequestMirror.Choice choice = RequestMirror.choice(flow);
+        if (choice == null) return Starlark.NONE;
+        if (!choice.copies()) return false;
+        return choice.target().<Object>map(t -> "http://" + t).orElse(true);
+    }
+
+    private void setMirror(Object value) throws EvalException {
+        checkWritable("mirror");
+        if (flow == null) throw Starlark.errorf("mirror cannot be chosen here");
+        RequestMirror.Choice choice;
+        if (value == Starlark.NONE) {
+            choice = null;
+        } else if (value instanceof Boolean copy) {
+            choice = copy ? RequestMirror.Choice.COPY : RequestMirror.Choice.SKIP;
+        } else if (value instanceof String target) {
+            try {
+                choice = RequestMirror.Choice.copyTo(target);
+            } catch (IllegalArgumentException e) {
+                throw Starlark.errorf("%s", e.getMessage());
+            }
+        } else {
+            throw Starlark.errorf("mirror must be True, False, None or a target, not %s", Starlark.type(value));
+        }
+        RequestMirror.choose(flow, choice);
     }
 
     @Override
