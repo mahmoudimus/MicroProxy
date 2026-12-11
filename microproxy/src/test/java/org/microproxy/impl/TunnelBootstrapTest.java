@@ -107,8 +107,12 @@ class TunnelBootstrapTest {
     void aRelayTakesCredentialsOnlyInsideTlsUnlessATestAllowsPlaintext() {
         String e = refused(MicroProxy.bootstrap().withPort(0).withRelay(relay().build()));
         assertTrue(e.contains("only inside TLS"), e);
-        // A tunnel port of its own, with TLS of its own, is enough (and such a relay starts).
-        started.add(MicroProxy.bootstrap().withPort(0).withRelay(relay().tunnelPort(0).tls(TLS).build()).start());
+        // A tunnel port of its own, with TLS of its own, is enough. Such a relay does not start
+        // either, until it routes its user requests to the tunnels: started, its user listener
+        // would forward requests to any host.
+        String routed = assertThrows(UnsupportedOperationException.class, () -> MicroProxy.bootstrap().withPort(0)
+                .withRelay(relay().tunnelPort(0).tls(TLS).build()).start()).getMessage();
+        assertTrue(routed.contains("relay (withRelay)"), routed);
         assertThrows(UnsupportedOperationException.class, () -> MicroProxy.bootstrap().withPort(0)
                 .withRelay(relay().allowPlaintextForTests(true).build()).start());
     }

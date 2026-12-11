@@ -91,10 +91,12 @@ JavaScript.
 
 ## Relay
 
-A relay is a MicroProxy started with `withRelay(RelayOptions)`. Today agents connect on a port
-of their own, the tunnel port. The relay does not yet send user requests down the tunnels, and
-agents cannot yet connect on the user TLS listener; until they can, a relay without a tunnel port
-does not start.
+A relay is a MicroProxy started with `withRelay(RelayOptions)`. Agents connect on a port of
+their own, the tunnel port, which is built. The relay does not yet send user requests down the
+tunnels, and agents cannot yet connect on the user TLS listener. Until user requests are routed to
+the tunnels, `start()` refuses every relay with `UnsupportedOperationException`, because its user
+listener would otherwise forward requests to any host. The example below is the configuration
+that will start then.
 
 ```java
 CertificateAuthority ca = CertificateAuthority.generate("relay-ca"); // or your own certificate
@@ -130,11 +132,19 @@ Unauthenticated connections are bounded in two ways:
   timeout, TLS handshake included (`withRequestHeadTimeout`, 30 seconds by default). The relay
   closes a connection that says nothing, or sends its head a byte at a time, when the timeout
   ends.
-- **Failed upgrades per address.** An address may fail `maxUpgradeAttemptsPerAddress` upgrades
-  in a minute (default 10). Refusals, malformed requests, timeouts and failed TLS handshakes all
-  count. After that, the relay answers that address `429` until the minute is over, without
-  asking the authenticator. Upgrades that succeed do not count, so many agents behind one NAT
-  are not blocked.
+- **Attempts per address.** An address may fail `maxUpgradeAttemptsPerAddress` upgrades in a
+  minute (default 10). Refusals, malformed requests, timeouts and failed TLS handshakes all count.
+  An upgrade counts from the moment the relay asks the authenticator, so concurrent attempts
+  cannot ask more often than the limit. After that, the relay answers that address `429` until
+  the minute is over, without asking the authenticator. Upgrades that succeed do not count, so
+  many agents behind one NAT are not blocked by each other's tunnels.
+- **Upgrades in progress per address.** An address may also have at most
+  `maxUpgradeAttemptsPerAddress` upgrades in progress at once. The relay closes a connection
+  beyond that as it accepts it, before the TLS handshake, and does not count it. Agents that
+  dial more tunnels at once from one address retry after their backoff.
+- **IPv6.** An IPv6 address counts for its `/64`, which one host usually has to itself, so a
+  host cannot get a new limit from each of its addresses. The relay tracks up to 16,384 addresses
+  at a time; past that, it forgets the one it has tracked longest.
 
 Each tunnel serves only the backend it was opened for, so an agent never sees another backend's
 requests. A backend may have several agents, and each new stream goes to the tunnel with the

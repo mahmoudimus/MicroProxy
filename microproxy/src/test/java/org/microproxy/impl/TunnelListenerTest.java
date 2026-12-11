@@ -13,6 +13,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.UncheckedIOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
@@ -20,6 +21,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
@@ -80,7 +82,12 @@ class TunnelListenerTest {
     }
 
     private TunnelListener relay(RelayOptions.Builder options, HttpProxyServerBootstrap bootstrap) {
-        HttpProxyServer server = bootstrap.withRelay(options.build()).start();
+        RelayOptions built = options.build();
+        DefaultHttpProxyServerBootstrap b = (DefaultHttpProxyServerBootstrap) bootstrap.withRelay(built);
+        // A relay does not start before it routes its user requests to the tunnels: its tunnel
+        // port is started here as the bootstrap will start it then.
+        b.tunnelServiceForTests = server -> new TunnelListener(server, built);
+        HttpProxyServer server = b.start();
         servers.add(server);
         return (TunnelListener) ((DefaultHttpProxyServer) server).tunnel;
     }
@@ -168,6 +175,15 @@ class TunnelListenerTest {
                 Thread.currentThread().interrupt();
                 throw new AssertionError("interrupted waiting for " + what);
             }
+        }
+    }
+
+    /** Waits up to 20 seconds for {@code latch}, as an authenticator that holds an upgrade does. */
+    private static void awaitQuietly(CountDownLatch latch) {
+        try {
+            latch.await(20, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
     }
 
@@ -435,6 +451,130 @@ class TunnelListenerTest {
         assertFalse(attempts.blocked(a), "a new window counts from 1");
     }
 
+    @Test
+    void concurrentUpgradesOfOneAddressReachTheAuthenticatorNoMoreThanTheLimit() throws Exception {
+        int limit = 3;
+        int connections = 20;
+        AtomicInteger asked = new AtomicInteger();
+        CountDownLatch release = new CountDownLatch(1);
+        TunnelListener relay = relay(options().maxUpgradeAttemptsPerAddress(limit).authenticator(hello -> {
+            asked.incrementAndGet();
+            awaitQuietly(release);
+            return TOKENS.authenticate(hello);
+        }));
+        List<Integer> statuses = new CopyOnWriteArrayList<>();
+        AtomicInteger closed = new AtomicInteger();
+        List<Thread> threads = new ArrayList<>();
+        try {
+            for (int i = 0; i < connections; i++) {
+                threads.add(Thread.ofVirtual().start(() -> {
+                    try {
+                        statuses.add(upgrade(dial(relay, false), "notebooks", "wr0ng-t0ken"));
+                    } catch (IOException e) {
+                        closed.incrementAndGet(); // closed before its TLS handshake
+                    }
+                }));
+            }
+            // Every connection is either closed at once or held by the authenticator.
+            await("each connection refused or authenticating", () -> closed.get() + asked.get() == connections);
+            assertEquals(limit, asked.get(), "authenticating at once: " + asked.get() + ", closed: " + closed.get());
+        } finally {
+            release.countDown();
+        }
+        for (Thread t : threads) assertTrue(t.join(Duration.ofSeconds(20)));
+        assertEquals(List.of(401, 401, 401), statuses);
+        assertEquals(limit, relay.failedUpgrades(TestSupport.LOOPBACK));
+        assertEquals(429, upgrade(dial(relay, false), "notebooks", TOKEN), "the limit is used up");
+        assertEquals(limit, asked.get());
+    }
+
+    @Test
+    void anUpgradeBeingAuthenticatedHoldsOneOfItsAddresssAttempts() throws Exception {
+        CountDownLatch authenticating = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger asked = new AtomicInteger();
+        TunnelListener relay = relay(options().maxUpgradeAttemptsPerAddress(3).authenticator(hello -> {
+            asked.incrementAndGet();
+            if ("sl0w-t0ken".equals(hello.bearerToken())) {
+                authenticating.countDown();
+                awaitQuietly(release);
+            }
+            return TOKENS.authenticate(hello);
+        }));
+        for (int i = 0; i < 2; i++) assertEquals(401, upgrade(dial(relay, false), "notebooks", "wr0ng-t0ken"));
+        int[] slow = {-1};
+        Thread slowAgent = Thread.ofVirtual().start(() -> {
+            try {
+                slow[0] = upgrade(dial(relay, false), "notebooks", "sl0w-t0ken");
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        });
+        assertTrue(authenticating.await(20, TimeUnit.SECONDS));
+        try {
+            // Two failed, and the third attempt is being authenticated: none is left for a fourth.
+            assertEquals(429, upgrade(dial(relay, false), "notebooks", "wr0ng-t0ken"));
+            assertEquals(3, asked.get());
+        } finally {
+            release.countDown();
+        }
+        assertTrue(slowAgent.join(Duration.ofSeconds(20)));
+        assertEquals(401, slow[0]);
+        assertEquals(3, relay.failedUpgrades(TestSupport.LOOPBACK));
+    }
+
+    @Test
+    void anAddressHasNoMoreUpgradesInProgressThanItMayFailAndTheRestAreClosedAtOnce() throws Exception {
+        TunnelListener relay = relay(options().maxUpgradeAttemptsPerAddress(3), MicroProxy.bootstrap().withPort(0)
+                .withRequestHeadTimeout(Duration.ofSeconds(60)));
+        List<Socket> silent = new ArrayList<>();
+        for (int i = 0; i < 3; i++) silent.add(dial(relay, true)); // connected, and saying nothing
+        long start = System.nanoTime();
+        assertEquals("", readToEnd(dial(relay, true)), "a fourth is closed");
+        long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+        assertTrue(elapsed < 10_000, "closed after " + elapsed + " ms, not at the head timeout");
+        assertEquals(0, relay.failedUpgrades(TestSupport.LOOPBACK), "closed before its TLS handshake: not counted");
+        // When one of the three ends (a failed attempt), another upgrade is taken.
+        silent.getFirst().close();
+        await("the silent connection's end counted", () -> relay.failedUpgrades(TestSupport.LOOPBACK) == 1);
+        agent(relay, "agent-1");
+        assertEquals(1, relay.failedUpgrades(TestSupport.LOOPBACK));
+    }
+
+    @Test
+    void anIpv6AddressCountsForItsSlash64() {
+        TunnelListener relay = relay(options().maxUpgradeAttemptsPerAddress(2));
+        TunnelListener.Attempts attempts = relay.new Attempts(() -> 0);
+        attempts.failed(new InetSocketAddress("2001:db8:0:1::1", 1000));
+        attempts.failed(new InetSocketAddress("2001:db8:0:1:ffff:ffff:ffff:ffff", 1000));
+        assertTrue(attempts.blocked(new InetSocketAddress("2001:db8:0:1::abcd", 1000)), "another address of the /64");
+        assertFalse(attempts.blocked(new InetSocketAddress("2001:db8:0:2::1", 1000)), "the next /64");
+        assertFalse(attempts.blocked(new InetSocketAddress("192.0.2.1", 1000)));
+    }
+
+    @Test
+    void windowsThatEndAreDroppedAndTheTrackedAddressesAreBounded() throws Exception {
+        TunnelListener relay = relay(options().maxUpgradeAttemptsPerAddress(2));
+        long[] now = {0};
+        TunnelListener.Attempts attempts = relay.new Attempts(() -> now[0]);
+        for (int i = 0; i < 10; i++) attempts.failed(new InetSocketAddress("192.0.2." + i, 1000));
+        assertEquals(10, attempts.tracked());
+        now[0] = TunnelListener.ATTEMPT_WINDOW_NANOS;
+        attempts.failed(new InetSocketAddress("198.51.100.1", 1000));
+        assertEquals(1, attempts.tracked(), "the windows that ended are dropped");
+        // Within one window, three times as many /64s as are tracked: the oldest are forgotten.
+        int max = TunnelListener.MAX_TRACKED_ADDRESSES;
+        InetSocketAddress last = null;
+        for (int i = 0; i < 3 * max; i++) {
+            last = new InetSocketAddress(java.net.InetAddress.getByAddress(new byte[] {0x20, 0x01, 0x0d, (byte) 0xb8,
+                    0, (byte) (i >>> 16), (byte) (i >>> 8), (byte) i, 0, 0, 0, 0, 0, 0, 0, 1}), 1000);
+            attempts.failed(last);
+            attempts.failed(last);
+        }
+        assertEquals(max, attempts.tracked());
+        assertTrue(attempts.blocked(last), "the latest are kept");
+    }
+
     // ---- the registry --------------------------------------------------------------------------
 
     @Test
@@ -539,8 +679,9 @@ class TunnelListenerTest {
 
     @Test
     void anAgentThatStopsAnsweringPingsIsRemovedAfterThePingAckTimeout() throws Exception {
-        Duration ackTimeout = Duration.ofMillis(400);
-        TunnelListener relay = relay(options().keepaliveInterval(Duration.ofMillis(100)).pingAckTimeout(ackTimeout));
+        Duration keepalive = Duration.ofSeconds(1);
+        Duration ackTimeout = Duration.ofSeconds(1);
+        TunnelListener relay = relay(options().keepaliveInterval(keepalive).pingAckTimeout(ackTimeout));
         TunnelTestAgent agent = agent(relay, "hung");
         await("a PING answered", () -> agent.pings() >= 2);
         assertTrue(relay.registry().hasAgents("notebooks"));
@@ -551,6 +692,12 @@ class TunnelListenerTest {
         long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
         assertTrue(agent.pings() > answered, "a PING went unanswered");
         assertTrue(elapsed >= ackTimeout.toMillis() - 100, "removed " + elapsed + " ms after it stopped answering");
+        // At the latest, the next PING goes a keepalive interval after the last answer, and is given
+        // up on a PING ack timeout later; each on a tick of the timer (a quarter of the shorter).
+        // The rest is slack for a loaded machine: well under another interval or timeout on top.
+        long tick = Math.min(keepalive.toMillis(), ackTimeout.toMillis()) / 4;
+        long latest = keepalive.toMillis() + ackTimeout.toMillis() + 2 * tick + 500;
+        assertTrue(elapsed <= latest, "removed " + elapsed + " ms after it stopped answering, not within " + latest);
         await("the hung agent's connection closed", agent::closed);
         assertNull(relay.registry().stream("notebooks", flow(), "[test] ", false));
         assertEquals(List.of(), relay.registry().snapshot());

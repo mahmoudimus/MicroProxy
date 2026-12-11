@@ -5,13 +5,19 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.lang.System.Logger.Level;
+import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
+import java.net.UnknownHostException;
 import java.time.Duration;
-import java.util.Map;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledFuture;
@@ -35,18 +41,23 @@ import org.microproxy.TunnelPrincipal;
  * them, hand the relay their connection, which it takes over as the HTTP/2 client ({@link
  * TunnelRegistry#adopt}).
  *
- * <p>Each connection, on a virtual thread of its own:
+ * <p>An address ({@link #key}: an IPv6 address's {@code /64}) may have at most {@link
+ * RelayOptions#maxUpgradeAttemptsPerAddress()} upgrades in progress: a connection beyond them is
+ * closed as it is accepted, before its TLS handshake, and is not counted. Each other connection,
+ * on a virtual thread of its own:
  *
  * <ol>
  *   <li>runs the TLS handshake as the server, with {@link RelayOptions#tls()} or else the proxy
  *       listener's {@link SslContextSource} (plaintext only with {@link
  *       RelayOptions#allowPlaintextForTests()}: without either, the relay does not start);
  *   <li>reads the upgrade request, one byte at a time so that nothing after its head is consumed;
- *   <li>refuses with {@code 429}, without asking the authenticator, an address that has failed
- *       {@link RelayOptions#maxUpgradeAttemptsPerAddress()} upgrades within a minute; otherwise
- *       asks the authenticator, and refuses with {@code 401} when it returns null or throws, and
- *       with {@code 403} when the agent it vouches for serves another backend than the request
- *       names;
+ *   <li>refuses with {@code 429}, without asking the authenticator, an address that has used up
+ *       its {@link RelayOptions#maxUpgradeAttemptsPerAddress()} attempts for the minute: its
+ *       failed upgrades, and those being authenticated, each of which takes an attempt before
+ *       the authenticator is asked (and gives it back if it succeeds), so that concurrent
+ *       upgrades cannot ask more often than that; otherwise asks the authenticator, and refuses
+ *       with {@code 401} when it returns null or throws, and with {@code 403} when the agent it
+ *       vouches for serves another backend than the request names;
  *   <li>answers {@code 101}, and hands the connection to the registry.
  * </ol>
  *
@@ -56,6 +67,11 @@ import org.microproxy.TunnelPrincipal;
  * nothing for longer. Every upgrade that fails, but for a {@code 429} or a relay that is stopping
  * ({@code 503}), counts as a failed attempt of its address: refused, malformed, too slow, or a
  * failed TLS handshake.
+ *
+ * <p>The bootstrap does not build one yet ({@code DefaultHttpProxyServer.tunnelService}), so a
+ * relay does not start: until its user requests are routed to the tunnels, its user listener would
+ * forward them to any host. Tests build it through {@code
+ * DefaultHttpProxyServerBootstrap.tunnelServiceForTests}.
  */
 final class TunnelListener implements TunnelService {
 
@@ -64,8 +80,11 @@ final class TunnelListener implements TunnelService {
     /** How long the failed upgrades of an address are counted against its limit. */
     static final long ATTEMPT_WINDOW_NANOS = TimeUnit.MINUTES.toNanos(1);
 
-    /** Addresses with failed upgrades above which expired ones are dropped when another fails. */
-    private static final int MAX_TRACKED_ADDRESSES = 4096;
+    /**
+     * The addresses whose attempts are tracked at most: one more forgets the one tracked longest.
+     * At about 100 bytes each, a few MB.
+     */
+    static final int MAX_TRACKED_ADDRESSES = 16_384;
 
     private static final AtomicLong IDS = new AtomicLong();
 
@@ -110,6 +129,22 @@ final class TunnelListener implements TunnelService {
     /** {@return the failed upgrades counted against {@code address} in its current window (for tests)} */
     int failedUpgrades(InetAddress address) {
         return attempts.failures(address);
+    }
+
+    /**
+     * The address that upgrade attempts from {@code address} count against: an IPv4 address
+     * itself, an IPv6 address's {@code /64}, which one host or site usually has to itself, so
+     * that it cannot take a fresh limit with each address of its own.
+     */
+    static InetAddress key(InetAddress address) {
+        if (!(address instanceof Inet6Address)) return address;
+        byte[] bytes = address.getAddress();
+        Arrays.fill(bytes, 8, 16, (byte) 0);
+        try {
+            return InetAddress.getByAddress(bytes);
+        } catch (UnknownHostException e) {
+            throw new AssertionError(e); // 16 bytes are an address
+        }
     }
 
     /** {@return the address of the tunnel port, once started; null before} */
@@ -200,14 +235,28 @@ final class TunnelListener implements TunnelService {
                 if (accepting.get()) LOG.log(Level.WARNING, server.name + " tunnel port stopped accepting: " + e);
                 return;
             }
+            InetSocketAddress remote = s.getRemoteSocketAddress() instanceof InetSocketAddress a ? a : null;
+            Attempts.Attempt attempt = attempts.admit(remote);
+            if (attempt == null) {
+                // As many of its address's upgrades in progress as it may fail: not even a handshake.
+                LOG.log(Level.DEBUG, "[tunnel {0}] closed: {1} upgrades of its address in progress already", remote,
+                        options.maxUpgradeAttemptsPerAddress());
+                Tls.closeQuietly(s);
+                continue;
+            }
             long id = IDS.incrementAndGet();
-            Thread.ofVirtual().name(server.name + "-tunnel-" + id).start(() -> upgrade(s, id));
+            try {
+                Thread.ofVirtual().name(server.name + "-tunnel-" + id).start(() -> upgrade(s, id, remote, attempt));
+            } catch (RuntimeException | Error e) {
+                attempt.done();
+                Tls.closeQuietly(s);
+                throw e;
+            }
         }
     }
 
     /** Takes one agent's connection through the upgrade; closes it unless the registry took it. */
-    private void upgrade(Socket plain, long id) {
-        InetSocketAddress remote = plain.getRemoteSocketAddress() instanceof InetSocketAddress a ? a : null;
+    private void upgrade(Socket plain, long id, InetSocketAddress remote, Attempts.Attempt attempt) {
         String logPrefix = "[tunnel " + id + " " + remote + "] ";
         handshaking.add(plain);
         if (!accepting.get()) handshaking.remove(plain); // stopping already: not tracked, closed below
@@ -224,6 +273,9 @@ final class TunnelListener implements TunnelService {
         // Whether the upgrade was answered: a refusal is counted (or not) as it is sent, and a 101
         // is an upgrade that succeeded, which never counts.
         boolean answered = false;
+        // Whether the upgrade holds one of its address's attempts (from before the authenticator
+        // is asked): counted already, unless given back.
+        boolean charged = false;
         try {
             if (!accepting.get()) return;
             server.socketBuffers.client(plain);
@@ -243,32 +295,38 @@ final class TunnelListener implements TunnelService {
             try {
                 head = TunnelHandshake.readRequest(in, options.tunnelPath(), TunnelHandshake.MAX_HEAD_BYTES);
             } catch (HttpParseException e) {
-                int status = attempts.blocked(remote) ? 429 : e.status().code();
+                // A 429 is the relay's limit, not counted; any other refusal is a failed attempt.
+                int status = attempt.blocked() ? 429 : e.status().code();
                 LOG.log(Level.DEBUG, logPrefix + "upgrade refused (" + status + "): " + e.getMessage());
+                if (status != 429) attempt.failed();
                 answered = true;
-                refuse(out, remote, status);
-                return;
-            }
-            if (attempts.blocked(remote)) {
-                answered = true;
-                refuse(out, remote, 429);
+                TunnelHandshake.writeRefusal(out, status);
                 return;
             }
             if (!accepting.get()) {
+                // A relay that stops is no agent's failure.
                 answered = true;
-                refuse(out, remote, 503);
+                TunnelHandshake.writeRefusal(out, 503);
                 return;
             }
+            if (!attempt.charge()) {
+                answered = true;
+                TunnelHandshake.writeRefusal(out, 429);
+                return;
+            }
+            charged = true;
             TunnelPrincipal principal = authenticate(head, remote, session, logPrefix);
             int refusal = principal == null ? 401 : principal.backend().equals(head.backend()) ? 0 : 403;
             if (refusal != 0) {
                 LOG.log(Level.DEBUG, logPrefix + "upgrade for backend " + head.backend() + " refused (" + refusal + ")"
                         + (refusal == 403 ? ": the agent " + principal.agentId() + " serves " + principal.backend() : ""));
                 answered = true;
-                refuse(out, remote, refusal);
+                TunnelHandshake.writeRefusal(out, refusal); // counted: it keeps its attempt
                 return;
             }
             answered = true;
+            attempt.refund(); // an upgrade that succeeds does not count
+            charged = false;
             TunnelHandshake.writeAccept(out);
             if (deadline != null && !deadline.cancel(false)) return; // closed by the deadline meanwhile
             socket.setSoTimeout(0);
@@ -286,8 +344,13 @@ final class TunnelListener implements TunnelService {
             boolean slow = timedOut.get() || e instanceof SocketTimeoutException;
             LOG.log(Level.DEBUG, logPrefix + "upgrade failed" + (slow ? " (request head timeout)" : "") + ": " + e);
             // A relay that stops is no agent's failure; anything else before an answer is.
-            if (accepting.get() && !adopted && !answered) attempts.failed(remote);
+            if (!accepting.get()) {
+                if (charged && !answered) attempt.refund();
+            } else if (!adopted && !answered && !charged) {
+                attempt.failed();
+            }
         } finally {
+            attempt.done();
             handshaking.remove(plain);
             if (deadline != null) deadline.cancel(false);
             if (!adopted) {
@@ -295,15 +358,6 @@ final class TunnelListener implements TunnelService {
                 Tls.closeQuietly(plain);
             }
         }
-    }
-
-    /**
-     * Answers {@code status} and counts it against the address, but for {@code 429} and {@code
-     * 503}, which are the relay's limits, not the agent's failures.
-     */
-    private void refuse(OutputStream out, InetSocketAddress remote, int status) throws IOException {
-        if (status != 429 && status != 503) attempts.failed(remote);
-        TunnelHandshake.writeRefusal(out, status);
     }
 
     /** Asks the authenticator; null if it refuses or fails (logged, never with the credential). */
@@ -344,20 +398,118 @@ final class TunnelListener implements TunnelService {
     }
 
     // ---------------------------------------------------------------------------------------
-    // The limit on failed upgrades per address
+    // The limit on upgrade attempts per address
     // ---------------------------------------------------------------------------------------
 
-    /** Failed upgrades per address, counted in windows of {@link #ATTEMPT_WINDOW_NANOS} from the first. */
+    /**
+     * Upgrade attempts per address ({@link #key}): those in progress, and the failed ones, counted
+     * in windows of {@link #ATTEMPT_WINDOW_NANOS} from the first. An address may have at most
+     * {@code maxUpgradeAttemptsPerAddress} of each. An attempt counts as failed from when it takes
+     * one of its address's attempts ({@link Attempt#charge}, before the authenticator is asked)
+     * unless it gives it back ({@link Attempt#refund}): concurrent upgrades see each other's.
+     *
+     * <p>Each call takes the lock, and costs time in proportion to the windows that ended since
+     * the last (they are kept oldest first, and dropped from the front), so no call scans the
+     * table. Past {@link #MAX_TRACKED_ADDRESSES} addresses the one tracked longest is forgotten:
+     * an address that comes back then starts afresh. That takes that many addresses (IPv4
+     * addresses, or IPv6 {@code /64}s) failing within a minute.
+     */
     final class Attempts {
         private final LongSupplier clock;
-        private final Map<InetAddress, Window> windows = new ConcurrentHashMap<>();
+        /** Oldest window first (a new window is moved to the end); guarded by this. */
+        private final LinkedHashMap<InetAddress, Entry> entries = new LinkedHashMap<>();
 
-        private static final class Window {
-            final long start;
+        /** One address's attempts; guarded by the {@link Attempts}. */
+        private static final class Entry {
+            final InetAddress key;
+            /** When the window started: at the first failure, or when tracking started. */
+            long start;
+            /** Failed or charged attempts in the window. */
             int failures;
+            /** Upgrades in progress. */
+            int inProgress;
 
-            Window(long start) {
+            Entry(InetAddress key, long start) {
+                this.key = key;
                 this.start = start;
+            }
+        }
+
+        /**
+         * One upgrade's view of its address's attempts, from {@link #admit} to {@link #done}. Its
+         * entry may be forgotten meanwhile, past {@link #MAX_TRACKED_ADDRESSES}: it then counts
+         * for nobody else.
+         */
+        final class Attempt {
+            private final Entry entry;
+            /** The window {@link #charge} counted in, to give back to that one only. */
+            private long chargedIn;
+            private boolean charged;
+            private boolean done;
+
+            private Attempt(Entry entry) {
+                this.entry = entry;
+            }
+
+            /** Whether its address has used up its attempts for the window. */
+            boolean blocked() {
+                if (entry == null) return false;
+                synchronized (Attempts.this) {
+                    prune(clock.getAsLong());
+                    return entry.failures >= options.maxUpgradeAttemptsPerAddress();
+                }
+            }
+
+            /**
+             * Takes one of its address's attempts, which counts as failed unless {@link #refund
+             * given back}.
+             *
+             * @return false, taking nothing, if the address has used them up for the window
+             */
+            boolean charge() {
+                if (entry == null) return true;
+                synchronized (Attempts.this) {
+                    long now = clock.getAsLong();
+                    prune(now);
+                    if (entry.failures >= options.maxUpgradeAttemptsPerAddress()) return false;
+                    count(entry, now);
+                    chargedIn = entry.start;
+                    charged = true;
+                    return true;
+                }
+            }
+
+            /** Gives back the attempt {@link #charge} took: the upgrade succeeded, or the relay stopped. */
+            void refund() {
+                if (entry == null) return;
+                synchronized (Attempts.this) {
+                    if (!charged) return;
+                    charged = false;
+                    if (entry.start == chargedIn && entry.failures > 0) entry.failures--;
+                }
+            }
+
+            /** Counts a failure that took no attempt before: a malformed head, a timeout, a failed handshake. */
+            void failed() {
+                if (entry == null) return;
+                synchronized (Attempts.this) {
+                    long now = clock.getAsLong();
+                    prune(now);
+                    count(entry, now);
+                }
+            }
+
+            /** Ends the upgrade's time in progress; once only. */
+            void done() {
+                if (entry == null) return;
+                synchronized (Attempts.this) {
+                    if (done) return;
+                    done = true;
+                    entry.inProgress--;
+                    if (entry.inProgress == 0 && entry.failures == 0 && entries.get(entry.key) == entry) {
+                        entries.remove(entry.key);
+                    }
+                }
             }
         }
 
@@ -365,40 +517,109 @@ final class TunnelListener implements TunnelService {
             this.clock = clock;
         }
 
-        /** Whether {@code remote}'s address has used up its failed upgrades for the current window. */
+        /**
+         * Starts an upgrade of {@code remote}'s address.
+         *
+         * @return the upgrade's attempt, or null if its address has {@code
+         *     maxUpgradeAttemptsPerAddress} upgrades in progress already
+         */
+        Attempt admit(InetSocketAddress remote) {
+            if (remote == null) return new Attempt(null);
+            synchronized (this) {
+                long now = clock.getAsLong();
+                prune(now);
+                Entry e = entry(key(remote.getAddress()), now);
+                if (e.inProgress >= options.maxUpgradeAttemptsPerAddress()) return null;
+                e.inProgress++;
+                return new Attempt(e);
+            }
+        }
+
+        /** Whether {@code remote}'s address has used up its attempts for the current window. */
         boolean blocked(InetSocketAddress remote) {
             if (remote == null) return false;
-            Window w = windows.get(remote.getAddress());
-            if (w == null) return false;
-            synchronized (w) {
-                return clock.getAsLong() - w.start < ATTEMPT_WINDOW_NANOS
-                        && w.failures >= options.maxUpgradeAttemptsPerAddress();
+            synchronized (this) {
+                prune(clock.getAsLong());
+                Entry e = entries.get(key(remote.getAddress()));
+                return e != null && e.failures >= options.maxUpgradeAttemptsPerAddress();
             }
         }
 
         /** {@return the failed upgrades of {@code address} in its current window} */
         int failures(InetAddress address) {
-            Window w = windows.get(address);
-            if (w == null) return 0;
-            synchronized (w) {
-                return clock.getAsLong() - w.start < ATTEMPT_WINDOW_NANOS ? w.failures : 0;
+            synchronized (this) {
+                prune(clock.getAsLong());
+                Entry e = entries.get(key(address));
+                return e == null ? 0 : e.failures;
             }
         }
 
-        /** Counts a failed upgrade of {@code remote}'s address. */
+        /** Counts a failed upgrade of {@code remote}'s address, not in progress (for tests). */
         void failed(InetSocketAddress remote) {
             if (remote == null) return;
-            long now = clock.getAsLong();
-            if (windows.size() >= MAX_TRACKED_ADDRESSES) {
-                windows.values().removeIf(w -> now - w.start >= ATTEMPT_WINDOW_NANOS);
+            synchronized (this) {
+                long now = clock.getAsLong();
+                prune(now);
+                count(entry(key(remote.getAddress()), now), now);
             }
-            windows.compute(remote.getAddress(), (address, w) -> {
-                Window counted = w == null || now - w.start >= ATTEMPT_WINDOW_NANOS ? new Window(now) : w;
-                synchronized (counted) {
-                    counted.failures++;
+        }
+
+        /** {@return how many addresses are tracked (for tests)} */
+        synchronized int tracked() {
+            return entries.size();
+        }
+
+        /** The entry of {@code key}, tracked from {@code now} if it was not; may forget the oldest. */
+        private Entry entry(InetAddress key, long now) {
+            Entry e = entries.get(key);
+            if (e != null) return e;
+            if (entries.size() >= MAX_TRACKED_ADDRESSES) {
+                Iterator<Entry> oldest = entries.values().iterator();
+                oldest.next();
+                oldest.remove();
+            }
+            e = new Entry(key, now);
+            entries.put(key, e);
+            return e;
+        }
+
+        /** Counts a failure of {@code e}'s address, which starts its window if it has none. */
+        private void count(Entry e, long now) {
+            if (e.failures == 0) restart(e, now);
+            e.failures++;
+        }
+
+        /** Starts {@code e}'s window afresh, at {@code now}: last in the order of windows. */
+        private void restart(Entry e, long now) {
+            e.start = now;
+            e.failures = 0;
+            if (entries.get(e.key) == e) {
+                entries.remove(e.key);
+                entries.put(e.key, e);
+            }
+        }
+
+        /**
+         * Ends the windows that are over, oldest first, up to the first that is not: an address with
+         * upgrades in progress gets a fresh window, any other is forgotten.
+         */
+        private void prune(long now) {
+            List<Entry> going = null;
+            for (Iterator<Entry> it = entries.values().iterator(); it.hasNext(); ) {
+                Entry e = it.next();
+                if (now - e.start < ATTEMPT_WINDOW_NANOS) break;
+                it.remove();
+                if (e.inProgress > 0) {
+                    if (going == null) going = new ArrayList<>();
+                    going.add(e);
                 }
-                return counted;
-            });
+            }
+            if (going == null) return;
+            for (Entry e : going) {
+                e.start = now;
+                e.failures = 0;
+                entries.put(e.key, e);
+            }
         }
     }
 }
