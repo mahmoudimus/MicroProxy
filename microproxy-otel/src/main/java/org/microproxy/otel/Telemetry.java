@@ -714,7 +714,10 @@ public final class Telemetry implements FlowTracer {
     }
 
     /** The trace of an exchange when only request ids are on. */
-    private record RequestIdOnly(String requestId) implements FlowTrace {}
+    private record RequestIdOnly(String requestId) implements FlowTrace {
+        @Override
+        public void tunnelAttemptStarted(String backend, String agent, boolean tls) {}
+    }
 
     /** Exports access-log records as OTLP log records: an {@link ActivityTracker}, as an access logger is. */
     private final class AccessLogExporter implements ActivityTracker {

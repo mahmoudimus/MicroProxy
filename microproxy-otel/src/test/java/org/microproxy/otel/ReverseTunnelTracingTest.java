@@ -7,6 +7,9 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.sun.net.httpserver.HttpServer;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -25,6 +28,8 @@ import org.microproxy.HttpProxyServer;
 import org.microproxy.MicroProxy;
 import org.microproxy.ReverseTunnelHarness;
 import org.microproxy.TestSupport;
+import org.microproxy.WebSocketTestSupport;
+import org.microproxy.http.WebSocketFrame;
 
 /**
  * OpenTelemetry tracing across a reverse tunnel (#94): with {@link Telemetry} on both the relay
@@ -152,6 +157,11 @@ class ReverseTunnelTracingTest {
         assertEquals("HTTP/2", relayServer.attr("microproxy.upstream_protocol"));
         assertEquals("tunnel:" + ReverseTunnelHarness.BACKEND, relayClient.attr("upstream_cluster"));
         assertEquals("2", relayClient.attr("network.protocol.version"));
+        assertNull(relayClient.attr("url.full"), "relay CLIENT span must not emit synthetic tunnel:<backend> URL");
+        assertNull(relayClient.attr("server.address"), "relay CLIENT span must not parse tunnel:<backend> as host");
+        assertNull(relayClient.attr("server.port"), "relay CLIENT span must not parse tunnel:<backend> as port");
+        assertEquals(ReverseTunnelHarness.BACKEND, relayClient.attr("microproxy.tunnel.backend"));
+        assertEquals("harness#1", relayClient.attr("microproxy.tunnel.agent"));
 
         assertEquals(ReverseTunnelHarness.BACKEND, agentServer.attr("microproxy.tunnel.backend"));
         assertEquals("tunnel-0@" + tunnel.agentRelay(), agentServer.attr("microproxy.tunnel.agent"));
@@ -377,5 +387,112 @@ class ReverseTunnelTracingTest {
                 l -> plainServer.spanId().equals(l.spanId()));
         assertNull(plainLog.attributes().get("microproxy.tunnel.backend"));
         assertNull(plainLog.attributes().get("microproxy.tunnel.agent"));
+    }
+
+    @Test
+    void numericBackendRelayClientSpanOmitsSyntheticHostPortWhileRealTunnelHostIsPreserved() throws Exception {
+        // Backend "8080" is valid (TunnelPrincipal.isValidBackend): the relay CLIENT span must not
+        // parse "tunnel:8080" as host "tunnel" + port 8080, while an agent targeting an actual
+        // origin literally named "tunnel:8080" must still record url.full/server.address/server.port.
+        int originPort = origin.getAddress().getPort();
+        tunnel = ReverseTunnelHarness.builder("http://tunnel:8080")
+                .backend("8080")
+                .relay(telemetry("relay").build()::install)
+                .agent(b -> {
+                    telemetry("agent").build().install(b);
+                    b.withServerResolver((host, port) -> "tunnel".equals(host) && port == 8080
+                            ? new InetSocketAddress(TestSupport.LOOPBACK, originPort)
+                            : new InetSocketAddress(host, port));
+                })
+                .start();
+
+        HttpResponse<String> response = get(tunnel.userAddress().getPort(), "/items?id=7",
+                "traceparent", "00-" + TRACE + "-" + PARENT + "-01");
+        assertEquals(200, response.statusCode());
+
+        TestCollector.Span relayServer = awaitSpan("relay", 2, "/items");
+        TestCollector.Span relayClient = collector.awaitSpan("relay client span",
+                s -> s.kind() == 3 && "relay".equals(s.resource().get("service.name"))
+                        && relayServer.spanId().equals(s.parentSpanId()));
+        TestCollector.Span agentServer = awaitSpan("agent", 2, "/items");
+        TestCollector.Span agentClient = collector.awaitSpan("agent client span",
+                s -> s.kind() == 3 && "agent".equals(s.resource().get("service.name"))
+                        && agentServer.spanId().equals(s.parentSpanId()));
+
+        assertEquals("tunnel:8080", relayClient.attr("upstream_cluster"));
+        assertEquals("2", relayClient.attr("network.protocol.version"));
+        assertNull(relayClient.attr("server.port"), "relay CLIENT span must not fabricate server.port=8080");
+        assertNull(relayClient.attr("server.address"), "relay CLIENT span must not emit bogus server.address=tunnel");
+        assertNull(relayClient.attr("url.full"), "relay CLIENT span must not emit synthetic https://tunnel:8080/...");
+        assertEquals("8080", relayClient.attr("microproxy.tunnel.backend"));
+        assertEquals("harness#1", relayClient.attr("microproxy.tunnel.agent"));
+
+        assertEquals("http://tunnel:8080/items?id=7", agentClient.attr("url.full"));
+        URI parsed = URI.create((String) agentClient.attr("url.full")).parseServerAuthority();
+        assertEquals("tunnel", parsed.getHost());
+        assertEquals(8080, parsed.getPort());
+        assertEquals("tunnel", agentClient.attr("server.address"));
+        assertEquals(8080L, agentClient.attr("server.port"));
+        assertEquals("tunnel:8080", agentClient.attr("upstream_cluster"));
+        assertNull(agentClient.attr("microproxy.tunnel.backend"));
+        assertNull(agentClient.attr("microproxy.tunnel.agent"));
+    }
+
+    @Test
+    void webSocketAcrossTunnelSharesOneTraceWithoutSyntheticRelayHostAttributes() throws Exception {
+        String key = "dGhlIHNhbXBsZSBub25jZQ==";
+        try (WebSocketTestSupport.EchoServer wsOrigin = new WebSocketTestSupport.EchoServer()) {
+            tunnel = ReverseTunnelHarness.builder("http://127.0.0.1:" + wsOrigin.raw().port())
+                    .relay(telemetry("relay").build()::install)
+                    .agent(telemetry("agent").build()::install)
+                    .start();
+
+            try (Socket s = new Socket(TestSupport.LOOPBACK, tunnel.userAddress().getPort())) {
+                s.setSoTimeout(30_000);
+                InputStream in = s.getInputStream();
+                OutputStream out = s.getOutputStream();
+                TestSupport.write(out, "GET /chat?room=1 HTTP/1.1\r\n"
+                        + "Host: notebooks.relay.test\r\n"
+                        + "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                        + "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: " + key + "\r\n"
+                        + "traceparent: 00-" + TRACE + "-" + PARENT + "-01\r\n\r\n");
+                String head = TestSupport.readUntil(in, "\r\n\r\n");
+                assertTrue(head.startsWith("HTTP/1.1 101"), head);
+                WebSocketTestSupport.sendFromClient(out, WebSocketFrame.text("ping"));
+                assertEquals("echo:ping", WebSocketTestSupport.readFrame(in).payloadAsText());
+                WebSocketTestSupport.sendFromClient(out, WebSocketFrame.close(1000, "bye"));
+                assertTrue(WebSocketTestSupport.readFrame(in).isClose());
+            }
+
+            TestCollector.Span relayWs = collector.awaitSpan("relay websocket span",
+                    sp -> sp.kind() == 1 && "relay".equals(sp.resource().get("service.name")));
+            TestCollector.Span relayClient = collector.awaitSpan("relay websocket client span",
+                    sp -> sp.kind() == 3 && "relay".equals(sp.resource().get("service.name"))
+                            && relayWs.spanId().equals(sp.parentSpanId()));
+            TestCollector.Span agentWs = collector.awaitSpan("agent websocket span",
+                    sp -> sp.kind() == 1 && "agent".equals(sp.resource().get("service.name")));
+            TestCollector.Span agentClient = collector.awaitSpan("agent websocket client span",
+                    sp -> sp.kind() == 3 && "agent".equals(sp.resource().get("service.name"))
+                            && agentWs.spanId().equals(sp.parentSpanId()));
+
+            assertEquals(TRACE, relayWs.traceId());
+            assertEquals(PARENT, relayWs.parentSpanId());
+            assertEquals(TRACE, relayClient.traceId());
+            assertEquals(TRACE, agentWs.traceId());
+            assertEquals(relayClient.spanId(), agentWs.parentSpanId());
+            assertEquals(TRACE, agentClient.traceId());
+
+            assertEquals("tunnel:" + ReverseTunnelHarness.BACKEND, relayClient.attr("upstream_cluster"));
+            assertEquals("2", relayClient.attr("network.protocol.version"));
+            assertNull(relayClient.attr("server.address"), "relay WebSocket CLIENT span must not emit server.address=tunnel");
+            assertNull(relayClient.attr("url.full"), "relay WebSocket CLIENT span must not emit synthetic URL");
+            assertNull(relayClient.attr("server.port"), "relay WebSocket CLIENT span must not emit server.port");
+            assertEquals(ReverseTunnelHarness.BACKEND, relayClient.attr("microproxy.tunnel.backend"));
+            assertEquals("harness#1", relayClient.attr("microproxy.tunnel.agent"));
+
+            assertEquals("http://127.0.0.1:" + wsOrigin.raw().port() + "/chat?room=1", agentClient.attr("url.full"));
+            assertEquals("127.0.0.1", agentClient.attr("server.address"));
+            assertEquals((long) wsOrigin.raw().port(), agentClient.attr("server.port"));
+        }
     }
 }

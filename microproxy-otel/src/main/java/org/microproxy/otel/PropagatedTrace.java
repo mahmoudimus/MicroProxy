@@ -52,6 +52,9 @@ class PropagatedTrace implements FlowTrace {
     }
 
     @Override
+    public void tunnelAttemptStarted(String backend, String agent, boolean tls) {}
+
+    @Override
     public void injectUpstream(HttpHeaders headers, boolean tracingHeadersStripped) {
         inject(headers, tracingHeadersStripped, spanId);
     }

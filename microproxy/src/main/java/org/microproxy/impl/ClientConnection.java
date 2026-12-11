@@ -3752,7 +3752,13 @@ final class ClientConnection implements Runnable {
     private boolean exchange(Exchange ex, ServerConnection conn, boolean retryAllowed) throws IOException {
         FlowTrace trace = ex.trace;
         if (trace == FlowTrace.NONE) return send(ex, conn, retryAllowed);
-        if (!ex.attemptTraced) trace.attemptStarted(conn.hostAndPort, conn.chainedProxy, upstreamTls(ex, conn));
+        if (!ex.attemptTraced) {
+            if (ex.tunnelBackend != null) {
+                trace.tunnelAttemptStarted(ex.tunnelBackend, ex.flow.tunnelAgent().orElse(null), upstreamTls(ex, conn));
+            } else {
+                trace.attemptStarted(conn.hostAndPort, conn.chainedProxy, upstreamTls(ex, conn));
+            }
+        }
         ex.attemptTraced = false;
         String error = null;
         try {
