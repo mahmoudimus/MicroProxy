@@ -48,7 +48,8 @@ import java.util.regex.Pattern;
  * up to 64 KiB of a body for that, and answers {@code 502} when more had been sent, or when an
  * HTTP/2 or HTTP/3 user is still sending it. A request in flight on a
  * tunnel that drops is answered {@code 502}. Agents connect on a {@linkplain Builder#tunnelPort
- * tunnel port} of their own: a relay without one does not start yet.
+ * tunnel port} of their own, on the proxy's user listener at the tunnel path ({@link
+ * Builder#sameListener}), or both: a relay with neither does not start.
  *
  * <pre>{@code
  * MicroProxy.bootstrap()
@@ -85,6 +86,7 @@ public final class RelayOptions {
     private static final Pattern PATH = Pattern.compile("(?:/(?:[A-Za-z0-9\\-._~!$&'()*+,;=:@]|%[0-9A-F]{2})+)+");
 
     private final int tunnelPort;
+    private final boolean sameListener;
     private final String tunnelPath;
     private final SslContextSource tls;
     private final TunnelAuthenticator authenticator;
@@ -100,6 +102,7 @@ public final class RelayOptions {
 
     private RelayOptions(Builder b) {
         tunnelPort = b.tunnelPort;
+        sameListener = b.sameListener;
         tunnelPath = b.tunnelPath;
         tls = b.tls;
         authenticator = b.authenticator;
@@ -142,6 +145,7 @@ public final class RelayOptions {
     public Builder toBuilder() {
         Builder b = new Builder();
         b.tunnelPort = tunnelPort;
+        b.sameListener = sameListener;
         b.tunnelPath = tunnelPath;
         b.tls = tls;
         b.authenticator = authenticator;
@@ -157,13 +161,23 @@ public final class RelayOptions {
     }
 
     /**
-     * The port agents connect to, or -1 (the default) when they connect on the proxy's own
-     * listener, where the tunnel path is never routed to a backend. 0 is any free port.
+     * The port agents connect to, or -1 (the default) for none: agents then connect only on the
+     * proxy's own listener, which takes them with {@link #sameListener()}. 0 is any free port.
      *
-     * @return the tunnel port, 0 for any free one, or -1 for the proxy's listener
+     * @return the tunnel port, 0 for any free one, or -1 for none
      */
     public int tunnelPort() {
         return tunnelPort;
+    }
+
+    /**
+     * Whether agents may also upgrade on the proxy's user listener, at the {@linkplain
+     * #tunnelPath() tunnel path} (off by default). See {@link Builder#sameListener}.
+     *
+     * @return whether the user listener takes agents
+     */
+    public boolean sameListener() {
+        return sameListener;
     }
 
     /** {@return the path agents ask to upgrade at ({@link #DEFAULT_TUNNEL_PATH} by default)} */
@@ -324,7 +338,8 @@ public final class RelayOptions {
 
     @Override
     public String toString() {
-        return "RelayOptions[tunnelPort=" + tunnelPort + ", tunnelPath=" + tunnelPath
+        return "RelayOptions[tunnelPort=" + tunnelPort + (sameListener ? ", sameListener=true" : "")
+                + ", tunnelPath=" + tunnelPath
                 + ", tls=" + (tls == null ? "listener" : tls.getClass().getName())
                 + ", authenticator=" + authenticator + ", allowPlaintextForTests=" + allowPlaintextForTests
                 + ", keepaliveInterval=" + keepaliveInterval + ", pingAckTimeout=" + pingAckTimeout
@@ -638,6 +653,7 @@ public final class RelayOptions {
     /** Builds {@link RelayOptions}. */
     public static final class Builder {
         private int tunnelPort = -1;
+        private boolean sameListener;
         private String tunnelPath = DEFAULT_TUNNEL_PATH;
         private SslContextSource tls;
         private TunnelAuthenticator authenticator;
@@ -653,9 +669,10 @@ public final class RelayOptions {
         private Builder() {}
 
         /**
-         * Agents connect on a port of their own instead of the proxy's listener (the default, -1).
+         * Agents connect on a port of their own (-1, the default, for none: agents then connect
+         * only on the proxy's listener, with {@link #sameListener}).
          *
-         * @param port the port, 0 for any free one, or -1 for the proxy's listener
+         * @param port the port, 0 for any free one, or -1 for none
          * @return this builder
          * @throws IllegalArgumentException if the port is below -1 or above 65535
          */
@@ -666,14 +683,47 @@ public final class RelayOptions {
         }
 
         /**
+         * Lets agents upgrade on the proxy's user listener too (off by default), at the
+         * {@linkplain #tunnelPath tunnel path}, beside the {@linkplain #tunnelPort tunnel port}
+         * if there is one. The listener's HTTP/1.1 parser reads each request head; a {@code GET}
+         * for exactly the tunnel path that upgrades to {@code microproxy-tunnel/1} goes to the
+         * tunnel's {@linkplain #authenticator authenticator} before the request is traced,
+         * authenticated as a user's, filtered or routed, and is answered as on the tunnel port:
+         * {@code 101}, or a refusal after which the relay closes the connection. It is refused
+         * with {@code 400} when a byte follows its head, which the agent must not send before
+         * the {@code 101}. Such upgrades count towards the {@link #maxUpgradeAttemptsPerAddress
+         * limit on attempts per address}, as on the tunnel port.
+         *
+         * <p>Any other request whose path is the tunnel path (after normalization, with any
+         * method, over HTTP/1.1, HTTP/2 or HTTP/3) is answered {@code 404}, before the
+         * authenticator, the filters and routing: it never reaches a backend. HTTP/2 and HTTP/3
+         * users, a TLS client that negotiated {@code h2} among them, cannot upgrade, so agents
+         * offer ALPN {@code http/1.1} only.
+         *
+         * <p>Agents send their credentials inside the listener's TLS ({@link
+         * HttpProxyServerBootstrap#withSslContextSource}): starting fails without it unless {@link
+         * #allowPlaintextForTests} is set, and with an h2c-only listener ({@link
+         * HttpProxyServerBootstrap#withHttp2CleartextOnly}). The user listener asks for no client
+         * certificate ({@link #agentTrust} applies to the tunnel port only), so its agents
+         * authenticate with what their upgrade request carries, such as a bearer token.
+         *
+         * @param enabled whether the user listener takes agents
+         * @return this builder
+         */
+        public Builder sameListener(boolean enabled) {
+            sameListener = enabled;
+            return this;
+        }
+
+        /**
          * The path agents ask to upgrade at (default {@link #DEFAULT_TUNNEL_PATH}): one or more
          * non-empty {@code /segment}s of URI path characters, without a query, and already in the
          * normal form path normalization gives (RFC 3986 section 6.2.2), so that it matches the
          * path agents send whether or not the relay normalizes paths: no {@code .} or {@code ..}
          * segments, and percent-encodings only as {@code %} and two upper-case hex digits, never
          * of an unreserved character (letters, digits and {@code -._~}, such as {@code %2E}) or of
-         * a slash or backslash ({@code %2F}, {@code %5C}). Requests for it are never routed to a
-         * backend.
+         * a slash or backslash ({@code %2F}, {@code %5C}). With {@link #sameListener}, users'
+         * requests for it are answered {@code 404}, never routed to a backend.
          *
          * @param path the path, such as {@code /.well-known/microproxy-tunnel}
          * @return this builder

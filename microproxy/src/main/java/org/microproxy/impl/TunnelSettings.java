@@ -36,7 +36,7 @@ public final class TunnelSettings {
 
     /** The keys only a relay takes. */
     static final List<String> RELAY_KEYS = List.of("tunnel_port", "tunnel_path", "tunnel_tokens", "tunnel_default_backend",
-            "tunnel_routes");
+            "tunnel_routes", "tunnel_same_listener");
     /** The keys only an agent takes. */
     static final List<String> AGENT_KEYS = List.of("tunnel_backend", "tunnel_to", "tunnel_connections", "tunnel_token",
             "tunnel_token_file", "tunnel_token_env");
@@ -241,6 +241,7 @@ public final class TunnelSettings {
         });
         set(s, "tunnel_default_backend", names, v -> r.defaultBackend(backend(v)));
         set(s, "tunnel_routes", names, v -> r.routes(RelayOptions.Route.parseAll(v)));
+        set(s, "tunnel_same_listener", names, v -> r.sameListener(bool(v)));
         set(s, "tunnel_allow_plaintext", names, v -> r.allowPlaintextForTests(bool(v)));
         if (base == null && !s.containsKey("tunnel_tokens")) {
             throw new IllegalArgumentException(names.mode("relay") + " needs " + names.keyLikeMode("tunnel_tokens")

@@ -493,9 +493,15 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                 throw new IllegalStateException("RelayOptions.tls is the TLS of a separate tunnel port"
                         + " (RelayOptions.Builder.tunnelPort); agents on the listener use its TLS (withSslContextSource)");
             }
-            if (relay.tunnelPort() < 0 && b.http2CleartextOnly) {
+            if ((relay.tunnelPort() < 0 || relay.sameListener()) && b.http2CleartextOnly) {
                 throw new IllegalStateException("agents upgrade with HTTP/1.1, which an h2c-only listener"
                         + " (withHttp2CleartextOnly) does not serve; give them a tunnel port (RelayOptions.Builder.tunnelPort)");
+            }
+            if (relay.sameListener() && b.sslContextSource == null && !relay.allowPlaintextForTests()) {
+                // A tunnel port's own TLS (RelayOptions.tls) does not cover the user listener.
+                throw new IllegalStateException("agents on the user listener (RelayOptions.Builder.sameListener,"
+                        + " --tunnel-same-listener) send their credentials inside its TLS: give the listener TLS"
+                        + " (withSslContextSource, --listener-keystore)");
             }
             SslContextSource agentTls = relay.tls() != null ? relay.tls() : b.sslContextSource;
             if (agentTls == null && !relay.allowPlaintextForTests()) {
@@ -545,13 +551,15 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     }
 
     /**
-     * The relay's or agent's tunnels, or null when the proxy is neither (or its side is not built
-     * yet: a relay whose agents connect on the user listener).
+     * The relay's or agent's tunnels, or null when the proxy is neither (or a relay with no place
+     * for its agents: neither a tunnel port nor the user listener).
      */
     private TunnelService tunnelService(DefaultHttpProxyServerBootstrap b) {
         if (b.tunnelServiceForTests != null) return b.tunnelServiceForTests.apply(this);
         if (b.agent != null) return new TunnelAgent(this, b.agent);
-        if (b.relay != null && b.relay.tunnelPort() >= 0) return new TunnelListener(this, b.relay);
+        if (b.relay != null && (b.relay.tunnelPort() >= 0 || b.relay.sameListener())) {
+            return new TunnelListener(this, b.relay);
+        }
         return null;
     }
 
@@ -661,8 +669,9 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             state.set(ServerState.STOPPED);
             throw new UnsupportedOperationException(config.relay != null
                     ? "the relay (withRelay) takes its agents on a tunnel port of its own (RelayOptions.Builder.tunnelPort,"
-                            + " --tunnel-port, tunnel_port) in this version: agents on the proxy's listener are not"
-                            + " available yet"
+                            + " --tunnel-port, tunnel_port), or on the proxy's listener when asked to"
+                            + " (RelayOptions.Builder.sameListener, --tunnel-same-listener, tunnel_same_listener): give it"
+                            + " one or both"
                     : "the agent (withAgent) is not available yet: reverse tunnels are not implemented in this version");
         }
         state.set(ServerState.INITIALIZING);

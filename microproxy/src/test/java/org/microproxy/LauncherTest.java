@@ -158,7 +158,8 @@ class LauncherTest {
                 "--admin-token", "--admin-token-file", "--drain-time", "--drain-strategy", "--health-check-path",
                 "--health-check-pass-through", "--tunnel-port", "--tunnel-path", "--tunnel-tokens",
                 "--tunnel-default-backend", "--tunnel-routes", "--tunnel-backend", "--tunnel-to", "--tunnel-connections",
-                "--tunnel-token", "--tunnel-token-file", "--tunnel-token-env", "--tunnel-allow-plaintext", "--help")) {
+                "--tunnel-token", "--tunnel-token-file", "--tunnel-token-env", "--tunnel-allow-plaintext",
+                "--tunnel-same-listener", "--help")) {
             assertTrue(usage.contains(flag + " "), "usage lacks " + flag);
         }
         console.reset();
@@ -1464,6 +1465,32 @@ class LauncherTest {
                 tokens, "--tunnel-routes", "path:/nb")).getMessage().startsWith("--tunnel-routes: "));
         assertEquals("--tunnel-routes needs --mode relay", assertThrows(IllegalArgumentException.class,
                 () -> parse("--tunnel-routes", "header")).getMessage());
+    }
+
+    @Test
+    void relaySameListenerParsesFromTheFlagAndTheProperty(@TempDir Path dir) throws IOException {
+        String tokens = file(dir, "tunnel-tokens", "notebooks=tok1").toString();
+        assertFalse(BootstrapView.relay(parse("--mode", "relay", "--tunnel-tokens", tokens).bootstrap()).sameListener(),
+                "agents are taken on the user listener only when asked");
+        RelayOptions relay = BootstrapView.relay(parse("--mode", "relay", "--tunnel-tokens", tokens,
+                "--tunnel-same-listener").bootstrap());
+        assertTrue(relay.sameListener());
+        assertEquals(-1, relay.tunnelPort(), "no tunnel port needed with it");
+        assertTrue(BootstrapView.relay(parse("--mode", "relay", "--tunnel-tokens", tokens, "--tunnel-port", "0",
+                "--tunnel-same-listener").bootstrap()).sameListener(), "both a tunnel port and the listener");
+        java.util.Properties props = new java.util.Properties();
+        props.setProperty("mode", "relay");
+        props.setProperty("tunnel_tokens", tokens);
+        props.setProperty("tunnel_same_listener", "true");
+        assertTrue(BootstrapView.relay(BootstrapView.fromProperties(props)).sameListener());
+        props.setProperty("tunnel_same_listener", "false");
+        assertFalse(BootstrapView.relay(BootstrapView.fromProperties(props)).sameListener());
+        assertEquals("--tunnel-same-listener needs --mode relay", assertThrows(IllegalArgumentException.class,
+                () -> parse("--tunnel-same-listener")).getMessage());
+        assertEquals("--tunnel-same-listener is a relay's setting (--mode relay), not an agent's",
+                assertThrows(IllegalArgumentException.class, () -> parse("--mode", "agent:https://relay.test",
+                        "--tunnel-backend", "notebooks", "--tunnel-same-listener"))
+                        .getMessage());
     }
 
     @Test

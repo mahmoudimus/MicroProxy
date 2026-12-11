@@ -1025,8 +1025,20 @@ the one the request names. Then it answers `101` and hands the socket to `Tunnel
   - Entries are kept in a `LinkedHashMap` ordered by window start. Each call drops the windows
     that ended from the front, so no call scans the table. An entry with upgrades in progress gets
     a fresh window instead. Past `MAX_TRACKED_ADDRESSES` (16,384) the oldest entry is forgotten.
-- **Agents on the user listener.** A relay with `tunnelPort` -1 gets no `TunnelListener`, so
-  `start()` refuses it (`UnsupportedOperationException`) until agents are taken there.
+- **Agents on the user listener.** With `RelayOptions.sameListener()`, the relay gets a
+  `TunnelListener` even without a tunnel port (then `start()` binds nothing; a relay with neither
+  gets none, and `start()` refuses it with `UnsupportedOperationException`). `ClientConnection`'s
+  HTTP/1 loop (`serveRequests`) checks each request head before `handleRequest`: a `GET` for
+  exactly the tunnel path that upgrades to `microproxy-tunnel/1` (`TunnelHandshake.isUpgrade`)
+  goes to `TunnelListener.acceptUpgraded` with the listener's socket (TLS already done) and TLS
+  session, so no tracer, tracker, authenticator, filter or route sees it. Bytes the parser read
+  past the head would be lost to the tunnel's HTTP/2, so they are refused `400`. From there it
+  is the tunnel port's path in `upgrade` (`TunnelHandshake.check` in place of `readRequest`, the
+  same attempts, a head-timeout timer that bounds the authenticator), and the connection is set
+  `handedOff` so that `ClientConnection.close` leaves the adopted socket open. Any other request
+  whose normalized path is the tunnel path, on HTTP/1, HTTP/2 or HTTP/3, is answered `404`
+  (`NR`, details `tunnel_path`) in `handleRequest`, right after the health check, before
+  authentication and the filters.
 - **The carrier.** The upgraded socket becomes a `ServerConnection` to `tunnel:<backend>`, counted
   in `server.stats.cluster(null, "tunnel:<backend>")`. Its flow context is the agent's: its
   address, and the `agentId` as the user name.

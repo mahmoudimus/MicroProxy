@@ -167,7 +167,7 @@ class TunnelBootstrapTest {
         started.add(server);
         assertTrue(server.tunnel instanceof TunnelListener, String.valueOf(server.tunnel));
         assertSame(((TunnelListener) server.tunnel).registry(), server.tunnels);
-        // Agents on the user listener are not taken yet: such a relay does not start.
+        // A relay with neither a tunnel port nor agents on the user listener (sameListener) does not start.
         String listener = assertThrows(UnsupportedOperationException.class, () -> MicroProxy.bootstrap().withPort(0)
                 .withRelay(relay().allowPlaintextForTests(true).build()).start()).getMessage();
         assertTrue(listener.contains("relay (withRelay)") && listener.contains("tunnelPort"), listener);

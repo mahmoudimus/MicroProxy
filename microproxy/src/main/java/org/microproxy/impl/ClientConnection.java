@@ -878,6 +878,8 @@ final class ClientConnection implements Runnable {
     private volatile ProxyProtocol.Header proxyHeader;
     private volatile boolean idle = true;
     private volatile boolean closed;
+    /** The connection went to a relay's tunnels ({@link #tunnelUpgrade}): closing leaves its socket open. */
+    private volatile boolean handedOff;
     /** Set once the connection has been told to go away because the proxy drains. */
     private final java.util.concurrent.atomic.AtomicBoolean drained = new java.util.concurrent.atomic.AtomicBoolean();
 
@@ -1113,8 +1115,10 @@ final class ClientConnection implements Runnable {
         if (h3 != null) h3.closed();
         QuicSession streams = quicSession;
         if (streams != null) streams.close();
-        http1.closeSocket();
-        Tls.closeQuietly(rawSocket);
+        if (!handedOff) {
+            http1.closeSocket();
+            Tls.closeQuietly(rawSocket);
+        }
         releaseServerConnections();
     }
 
@@ -1564,10 +1568,43 @@ final class ClientConnection implements Runnable {
                 return;
             }
             idle = false;
+            if (tunnelUpgrade(request)) {
+                return;
+            }
             if (!handleRequest(http1, request)) {
                 return;
             }
         }
+    }
+
+    /**
+     * Hands an agent's upgrade to the relay's tunnels, for a relay that takes agents on its user
+     * listener ({@link org.microproxy.RelayOptions#sameListener()}): a {@code GET} at the tunnel
+     * path that upgrades to {@code microproxy-tunnel/1} ({@link TunnelHandshake#isUpgrade}). It goes
+     * to {@link TunnelListener#acceptUpgraded} before the request is traced, tracked,
+     * authenticated, filtered or routed, so that only the tunnel's authenticator sees the agent's
+     * credentials. Any other request goes on as usual (one at the tunnel path is answered {@code
+     * 404} by {@link #handleRequest}).
+     *
+     * @return whether it was an upgrade: the connection then belongs to the tunnels, or was
+     *     refused and closes; either way this connection serves no more requests
+     */
+    private boolean tunnelUpgrade(HttpRequest request) {
+        org.microproxy.RelayOptions relay = server.relay;
+        if (relay == null || !relay.sameListener() || owner != this || via != null || mitmHostAndPort != null
+                || !(server.tunnel instanceof TunnelListener tunnels)
+                || !TunnelHandshake.isUpgrade(request.method().name(), request.uri(), request.headers(),
+                        relay.tunnelPath())) {
+            return false;
+        }
+        // The agent sends nothing before the 101: bytes the parser read past the head would be lost
+        // to the tunnel's HTTP/2, so they are refused.
+        boolean pipelined = http1.input().buffered() > 0;
+        if (!pipelined) http1.input().release();
+        if (tunnels.acceptUpgraded(http1.socket(), request, pipelined, clientDetails.getClientAddress(), sslSession)) {
+            handedOff = true;
+        }
+        return true;
     }
 
     // ---------------------------------------------------------------------------------------
@@ -1636,6 +1673,19 @@ final class ClientConnection implements Runnable {
         }
         if (server.reverseProxy != null && !ex.implicit && !ProxyUtils.isCONNECT(request)) {
             reverseProxyTarget(request);
+        }
+        if (server.relay != null && server.relay.sameListener() && !ex.implicit && ex.socks == 0
+                && mitmHostAndPort == null && isTunnelPath(request)) {
+            // Where agents upgrade (tunnelUpgrade): nothing else there is a user's, or reaches a backend.
+            ex.flow.addResponseFlag(ResponseFlag.NO_ROUTE_FOUND);
+            ex.flow.setResponseCodeDetails("tunnel_path");
+            requestStarted(ex);
+            try {
+                return respondDirect(ex, errorResponse(ex, HttpResponseStatus.NOT_FOUND, "Not Found"), false,
+                        ResponseSource.PROXY);
+            } finally {
+                recordExchange(ex);
+            }
         }
 
         if (server.proxyAuthenticator != null) {
@@ -2081,6 +2131,19 @@ final class ClientConnection implements Runnable {
         int query = uri.indexOf('?');
         String path = server.healthCheckPath;
         return query < 0 ? uri.equals(path) : query == path.length() && uri.startsWith(path);
+    }
+
+    /**
+     * Whether {@code request}, in origin-form (a relay's absolute-form requests were made so), is
+     * for the relay's tunnel path, its path normalized as routing normalizes it ({@link
+     * org.microproxy.extras.FlowFilter#normalizedPath}), without the query.
+     */
+    private boolean isTunnelPath(HttpRequest request) {
+        String uri = request.uri();
+        if (!uri.startsWith("/")) return false;
+        int query = uri.indexOf('?');
+        String path = query < 0 ? uri : uri.substring(0, query);
+        return org.microproxy.extras.FlowFilter.normalizedPath(path).equals(server.relay.tunnelPath());
     }
 
     /** Whether {@code uri} is an absolute {@code https://} (or {@code wss://}) URI. */

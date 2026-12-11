@@ -92,9 +92,10 @@ JavaScript.
 ## Relay
 
 A relay is a MicroProxy started with `withRelay(RelayOptions)`. Agents connect on a port of
-their own, the tunnel port, and the relay sends its users' requests down their tunnels (see
-[User requests](#user-requests)). Agents cannot yet connect on the user TLS listener: `start()`
-refuses a relay without a tunnel port with `UnsupportedOperationException`.
+their own, the tunnel port, on the user TLS listener (see [Agents on the user
+listener](#agents-on-the-user-listener)), or both, and the relay sends its users' requests down
+their tunnels (see [User requests](#user-requests)). `start()` refuses a relay with neither a
+tunnel port nor `sameListener` with `UnsupportedOperationException`.
 
 ```java
 CertificateAuthority ca = CertificateAuthority.generate("relay-ca"); // or your own certificate
@@ -159,6 +160,46 @@ agents. A MicroProxy agent counts `PING`s against its HTTP/2 flood limit (`Http2
 When the proxy drains, or the admin's `/drain_listeners` stops its listeners, the tunnel port
 closes and new agents are refused. When the proxy stops, open tunnels are closed once the drain
 time is over.
+
+### Agents on the user listener
+
+With `RelayOptions.Builder.sameListener(true)` (`--tunnel-same-listener`, `tunnel_same_listener`),
+agents may also upgrade on the proxy's user listener, at the tunnel path; the tunnel port is then
+optional. Agents dial the users' port, such as `agent:https://relay.example.com`.
+
+```java
+MicroProxy.bootstrap()
+        .withPort(443)
+        .withSslContextSource(new KeyStoreSslContextSource(Path.of("relay.p12"), password))
+        .withRelay(RelayOptions.builder()
+                .sameListener(true)                     // no tunnel port needed
+                .authenticator(TunnelTokens.fromFile(Path.of("tunnel-tokens")))
+                .defaultBackend("notebooks")
+                .build())
+        .start();
+```
+
+- **How an upgrade is told apart.** The listener's HTTP/1.1 parser reads each request head. A
+  `GET` for exactly the tunnel path, with `Upgrade: microproxy-tunnel/1` and `Connection:
+  Upgrade`, goes straight to the `TunnelAuthenticator`, before tracing, activity trackers, the
+  proxy authenticator, filters, scripts and routing, so none of them sees the agent's token. It is
+  answered as on the tunnel port (see [Protocol](#protocol)), with `400` when a byte follows its
+  head.
+- **Same limits.** These upgrades count towards `maxUpgradeAttemptsPerAddress` as the tunnel
+  port's do, in the same table. The request head timeout of the listener bounds the head, and the
+  same timeout again bounds the authenticator.
+- **The path is no user's.** Any other request whose path, normalized as routing normalizes it,
+  is the tunnel path, with any method, a query, or over HTTP/2 or HTTP/3, is answered `404`
+  (flag `NR`, details `tunnel_path`) before the proxy authenticator and the filters. It never
+  reaches a backend. Paths below it (`/.well-known/microproxy-tunnel/x`) are users' paths as any
+  other.
+- **TLS.** Agents send their tokens inside the listener's TLS (`withSslContextSource`). Starting
+  fails without it, even with a tunnel port of its own TLS (`RelayOptions.tls`), unless
+  `allowPlaintextForTests` is set; it also fails with an h2c-only listener. The user listener asks
+  for no client certificate, so `agentTrust` works on the tunnel port only, and agents on the user
+  listener authenticate with a token or whatever else the authenticator accepts.
+- **HTTP/1.1 only.** A TLS client that negotiates ALPN `h2` cannot upgrade, so agents offer
+  `http/1.1` only. An HTTP/2 upgrade, with RFC 8441 extended `CONNECT`, is an open question.
 
 ### User requests
 
