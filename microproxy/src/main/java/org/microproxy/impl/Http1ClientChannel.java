@@ -312,7 +312,8 @@ final class Http1ClientChannel implements ClientChannel {
         requestDeadline = null;
         try {
             EffectivePolicy policy = server.policy(1);
-            in.beginRequestHeadDeadline(socket, policy.requestHeadTimeout(), policy.requestTimeout(), started);
+            // The head's deadline as reduce_timeouts makes it now.
+            in.beginRequestHeadDeadline(socket, server.requestHeadTimeout(), policy.requestTimeout(), started);
             return HttpCodec.readRequest(in, server.limits);
         } finally {
             in.endDeadline();

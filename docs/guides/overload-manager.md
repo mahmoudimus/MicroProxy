@@ -89,10 +89,61 @@ its scale is 1.
 | `stop_accepting_connections` | `envoy.overload_actions.stop_accepting_connections` | stop accepting client connections; they wait in the listener's backlog |
 | `reject_incoming_connections` | `envoy.overload_actions.reject_incoming_connections` | accept client connections and close them at once |
 
-**Status:** the overload manager measures the pressures, works out each action's scale, and
-reports both in the stats and on `/overload`; with `failReadinessOnStopAcceptingRequests` it also
-fails `/ready`. The actions' effects on timeouts, keep-alive, requests and connections, as the
-table describes them, are not applied by the proxy yet.
+## Actions in the data path
+
+What each action does once its scale is above 0. "Saturated" means a scale of 1; the connection
+actions act only then. Every action takes effect at the latest refresh (at most one refresh
+interval, or one garbage collection, after the pressure changes).
+
+| action | effect | counted in |
+|---|---|---|
+| `stop_accepting_requests` | a new request is answered `503` with the `OM` [response flag](../reference/response-flags.md) and the details `overload`, before the health check, authentication and the filters (which are never made for it), on HTTP/1, HTTP/2 and HTTP/3; the connection stays open | `http.<name>.downstream_rq_overload_close` |
+| `disable_http_keepalive` | a request that arrives while it acts is the connection's last: its HTTP/1 response says `Connection: close` and the connection closes after it; an HTTP/2 connection is sent GOAWAY naming that stream the last (later streams get `REFUSED_STREAM`), an HTTP/3 one GOAWAY naming the next stream (later ones get `H3_REQUEST_REJECTED`), and it closes once its streams are done. No `drain_timeout` cuts them off | `http.<name>.downstream_cx_overload_disable_keepalive`, once per connection |
+| `reduce_timeouts` | the timeouts below are scaled down towards their minimums | |
+| `stop_accepting_connections` | the TCP and HTTP/3 listeners stop accepting: the connection accepted last waits, unread, and the rest wait in the kernel's backlog (TCP) or the QUIC listener's queue of handshaken connections, until the action clears; then they are served in order | |
+| `reject_incoming_connections` | new TCP connections are accepted and closed at once, before any read; new QUIC connections are closed with `H3_EXCESSIVE_LOAD` before any stream is read. Before the client connection limits are checked | `listener.<address>.downstream_cx_overload_reject` |
+
+`stop_accepting_requests` and `disable_http_keepalive` with a scaled trigger act on a share of
+the requests equal to the scale, as Envoy's do: at a scale of 0.25, one request in four is refused
+or closes its connection.
+
+### Timeouts that `reduce_timeouts` scales
+
+At scale `s`, a timeout configured as `t` whose minimum is `m` becomes `t - s × (t - m)`: `t` at
+0, `m` when saturated, and halfway at 0.5. A timeout at or below its minimum already, and one
+turned off (`0`), stays as it is.
+
+| timer | what it is | Envoy's timer |
+|---|---|---|
+| `idle_connection` | the idle connection timeout of client connections: a new connection's wait for its first bytes, an HTTP/1 connection's wait for its next request (and the reads of that request, which share the socket's read timeout), an HTTP/2 connection's time with no stream open | `HTTP_DOWNSTREAM_CONNECTION_IDLE` |
+| `request_head` | HTTP/1's `request_head_timeout`, the deadline for a whole request head: the slowloris deadline, 30 seconds by default | none |
+| `stream_idle` | an HTTP/2 or HTTP/3 stream's `stream_idle_timeout` (the idle connection timeout when it is unset, and a filter's choice when it makes one) while the request body is read | `HTTP_DOWNSTREAM_STREAM_IDLE` |
+
+Each minimum is 2 seconds unless given: a fixed time (`TimerMinimum.of(Duration)`,
+`request_head=500`, Envoy's `min_timeout`) or a share of the configured timeout
+(`TimerMinimum.ofShare(0.1)`, `stream_idle=10%`, Envoy's `min_scale`). Envoy has no default
+minimum: a timer it is given none for is not scaled.
+
+```java
+OverloadManager.builder()
+        .heapMonitorFraction(0.9)
+        .action(OverloadAction.REDUCE_TIMEOUTS, Trigger.scaled(0.8, 0.95))
+        .timerMinimum(Timer.REQUEST_HEAD, Duration.ofSeconds(1))
+        .timerMinimum(Timer.STREAM_IDLE, TimerMinimum.ofShare(0.1))
+        .build();
+```
+
+or `--overload-timer-minimum request_head=1000 --overload-timer-minimum stream_idle=10%`, or
+`overload.timer_minimum.request_head=1000` in a properties file.
+
+A timeout is read when a wait starts, so a scale that rises shortens the waits that start after
+it; one in progress keeps the timeout it started with. An HTTP/1 connection reads the idle timeout
+before each wait for a request, an HTTP/2 connection at each check of its idle timer (at least
+once a second), and a stream at each wait for body data. Not scaled: an HTTP/3 connection's idle
+timeout, which QUIC fixes when the listener starts (`max_idle_timeout`); the idle timeout of
+waits for servers; and tunnels (`CONNECT`, WebSockets), which keep the idle connection timeout.
+The session inside an intercepted `CONNECT` on an HTTP/2 or HTTP/3 stream keeps its idle timeout
+as well; its request heads' `request_head_timeout` is scaled.
 
 ## Readiness
 
@@ -156,11 +207,12 @@ The connections monitor adds `current` and `limit`, and the active requests moni
 | `action(OverloadAction, Trigger)` | `--overload-action <action>=<threshold>[:<saturation>][@<monitor>]` (repeatable) | `overload.action.<action>` |
 | `refreshInterval(Duration)` | `--overload-refresh-interval <millis>` | `overload.refresh_interval` |
 | `failReadinessOnStopAcceptingRequests(true)` | `--overload-fail-readiness` | `overload.fail_readiness=true` |
+| `timerMinimum(Timer, TimerMinimum)`, `timerMinimum(Timer, Duration)` | `--overload-timer-minimum <timer>=<millis\|percent%>` (repeatable) | `overload.timer_minimum.<timer>` |
 
 Flags add to the overload manager a properties file (`--config`) sets up. A flag's trigger joins
 the file's triggers for that action, or replaces the file's trigger on the same action and monitor
 (`--overload-action stop_accepting_requests=0.9@heap` over
 `overload.action.stop_accepting_requests=0.95@heap`). Two flags on the same action and monitor are
-refused. A flag's refresh interval replaces the file's. A server and its clones each run
+refused. A flag's timer minimum replaces the file's for that timer. A flag's refresh interval replaces the file's. A server and its clones each run
 their own monitors on the same configuration; a clone's connections monitor weighs the
 connections they share (see [Client connection limits](../security.md#client-connection-limits)).

@@ -142,6 +142,7 @@ replay](../guides/addons.md)), and so are `--mitm` and its CA options.
 | `overload.action.reduce_timeouts`, `overload.action.disable_http_keepalive`, `overload.action.stop_accepting_requests`, `overload.action.stop_accepting_connections`, `overload.action.reject_incoming_connections` | the action's trigger: `<threshold>` or `<scaling>:<saturation>`, each 0 to 1, optionally `@heap`, `@connections` or `@active_requests` to watch that monitor only | off |
 | `overload.refresh_interval` | milliseconds between the overload manager's measurements | `1000` |
 | `overload.fail_readiness` | `true`: `/ready` answers `503 OVERLOADED` while `stop_accepting_requests` is saturated; needs `overload.action.stop_accepting_requests` in the same file | `false` |
+| `overload.timer_minimum.idle_connection`, `overload.timer_minimum.request_head`, `overload.timer_minimum.stream_idle` | how short `reduce_timeouts` makes the timer at full scale: milliseconds (`2000`) or a percentage of the configured timeout (`10%`) | `2000` |
 | `log_http` | log whole requests and responses: `basic`, `headers` or `body` (see [Request/response logging](../observability/request-logging.md)) | off |
 | `log_http_format` | `text` or `json` (one object per line) for `log_http` | `text` |
 | `log_http_view` | render bodies logged by `log_http` through [content views](../guides/content-views.md#content-views): `auto` or a view's name | off |

@@ -207,6 +207,7 @@ See [Access logs](../observability/access-logs.md), [Request/response logging](.
 | `--overload-action <action>=<threshold>[:<saturation>][@<monitor>]` | an overload action (reduce_timeouts, disable_http_keepalive, stop_accepting_requests, stop_accepting_connections, reject_incoming_connections) and its threshold trigger, or scaled trigger with a saturation threshold, on every monitor or on heap, connections or active_requests; repeatable, and replaces a `--config` file's trigger on the same action and monitor | `overload.action.<action>` |
 | `--overload-refresh-interval <millis>` | how often the overload manager measures the pressures (default 1000) | `overload.refresh_interval` |
 | `--overload-fail-readiness` | /ready answers 503 OVERLOADED while stop_accepting_requests is saturated; needs a trigger for stop_accepting_requests | `overload.fail_readiness=true` |
+| `--overload-timer-minimum <timer>=<millis\|percent%>` | how short reduce_timeouts makes a timer (`idle_connection`, `request_head`, `stream_idle`) at full scale: milliseconds, or a percentage of the configured timeout (default 2000; Envoy has none); repeatable, and replaces a `--config` file's minimum for that timer | `overload.timer_minimum.<timer>` |
 
 ## Cache and recording
 

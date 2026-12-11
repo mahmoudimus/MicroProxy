@@ -1115,7 +1115,13 @@ final class ClientConnection implements Runnable {
         /** It carried {@code max_requests_per_connection} requests: {@code downstream_cx_max_requests_reached}. */
         MAX_REQUESTS("max_requests_per_connection_reached"),
         /** It lived {@code max_connection_duration}: {@code downstream_cx_max_duration_reached}. */
-        MAX_DURATION("max_connection_duration_reached");
+        MAX_DURATION("max_connection_duration_reached"),
+        /**
+         * The overload manager's {@code disable_http_keepalive}: {@code
+         * downstream_cx_overload_disable_keepalive}. No {@code drain_timeout} follows: what the
+         * connection has in progress finishes, as Envoy lets it.
+         */
+        OVERLOAD("overload");
 
         /** The response code details of what {@code drain_timeout} cut off after this retired the connection. */
         final String details;
@@ -1142,12 +1148,22 @@ final class ClientConnection implements Runnable {
         if (closed) return;
         if (drained.compareAndSet(false, true)) {
             ProxyStats.HttpStats http = server.stats.http;
-            (reason == Retirement.MAX_REQUESTS ? http.cxMaxRequestsReached : http.cxMaxDurationReached).inc();
+            (switch (reason) {
+                case MAX_REQUESTS -> http.cxMaxRequestsReached;
+                case MAX_DURATION -> http.cxMaxDurationReached;
+                case OVERLOAD -> http.cxOverloadDisableKeepalive;
+            }).inc();
             if (LOG.isLoggable(Level.DEBUG)) LOG.log(Level.DEBUG, logPrefix + "retiring the connection: " + reason);
         }
-        if (drainTimerArmed.compareAndSet(false, true)) {
+        if (reason != Retirement.OVERLOAD && drainTimerArmed.compareAndSet(false, true)) {
             int version = http2 != null ? 2 : http3 != null ? 3 : 1;
             drainTimer = scheduleLifetime(() -> drainTimedOut(reason), server.policy(version).drainTimeout());
+        }
+        if (reason == Retirement.OVERLOAD && http2 != null) {
+            // Http2Connection.onHeaders wrote GOAWAY already, and the connection closes a grace period
+            // after its last stream ends: a stream the client sent meanwhile is refused, not met by a
+            // connection the graceful stop closed the moment its streams were done.
+            return;
         }
         stopGracefully();
     }
@@ -1328,7 +1344,7 @@ final class ClientConnection implements Runnable {
         try {
             rawSocket.setTcpNoDelay(true);
             server.socketBuffers.client(rawSocket);
-            rawSocket.setSoTimeout(server.idleTimeoutMillis());
+            rawSocket.setSoTimeout(server.clientIdleTimeoutMillis());
             clientDetails.setClientAddress((InetSocketAddress) rawSocket.getRemoteSocketAddress());
             if (rawSocket.getLocalSocketAddress() instanceof InetSocketAddress local) flowContext.localAddress(local);
             if (cxStart != 0) http1.countBytes(server.stats.http.cxRxBytes, server.stats.http.cxTxBytes);
@@ -1652,6 +1668,10 @@ final class ClientConnection implements Runnable {
             }
             HttpRequest request;
             try {
+                if (server.overload.reducesTimeouts() && hasLifetimeLimits()) {
+                    // reduce_timeouts: the idle timeout as it is now, for this wait and this request's reads.
+                    http1.socket().setSoTimeout(server.clientIdleTimeoutMillis());
+                }
                 // Wait for the next request without holding a buffer: idle connections are cheap.
                 if (http1.awaitRequest()) {
                     flowContext.startExchange();
@@ -1731,6 +1751,12 @@ final class ClientConnection implements Runnable {
             retire(Retirement.MAX_REQUESTS);
         }
         if (keepAlive && !implicitConnect && socksConnect == 0 && channel instanceof Http1ClientChannel
+                && !ProxyUtils.isCONNECT(request) && !drained.get()
+                && server.overload.acts(org.microproxy.OverloadAction.DISABLE_HTTP_KEEPALIVE)) {
+            // disable_http_keepalive: this is the last request; its response says Connection: close (below).
+            retire(Retirement.OVERLOAD);
+        }
+        if (keepAlive && !implicitConnect && socksConnect == 0 && channel instanceof Http1ClientChannel
                 && !ProxyUtils.isCONNECT(request) && (drained.get() || server.drainClose())) {
             // Draining: the response says Connection: close. (HTTP/2 and HTTP/3 connections are sent GOAWAY.)
             keepAlive = false;
@@ -1746,6 +1772,10 @@ final class ClientConnection implements Runnable {
         implicitConnect = false;
         socksConnect = 0;
         if (ex.kind == FlowRecord.Kind.HTTP1) cxCarries(1);
+        if (server.overload.acts(org.microproxy.OverloadAction.STOP_ACCEPTING_REQUESTS)) {
+            // Before the health check, authentication and the filters, as Envoy refuses it.
+            return overloaded(ex);
+        }
         if (server.healthCheckPath != null && !ex.implicit && ex.socks == 0 && mitmHostAndPort == null
                 && isHealthCheck(request)) {
             HttpResponse answer = server.healthCheckResponse();
@@ -1889,6 +1919,24 @@ final class ClientConnection implements Runnable {
             ex.channel.close();
         }
         return false;
+    }
+
+    /**
+     * The overload manager's {@code stop_accepting_requests} refuses {@code ex}: {@code 503} with the
+     * {@code OM} response flag and the details {@code overload}, counted in {@code
+     * downstream_rq_overload_close}. Its filters are never made.
+     */
+    private boolean overloaded(Exchange ex) throws IOException {
+        server.stats.http.rqOverloadClose.inc();
+        ex.flow.addResponseFlag(ResponseFlag.OVERLOAD_MANAGER);
+        ex.flow.setResponseCodeDetails("overload");
+        requestStarted(ex);
+        try {
+            return respondDirect(ex, errorResponse(ex, HttpResponseStatus.SERVICE_UNAVAILABLE, "Overloaded"), false,
+                    ResponseSource.PROXY);
+        } finally {
+            recordExchange(ex);
+        }
     }
 
     /** Tells the filters, once, that {@code ex} is over (see {@link HttpFilters#exchangeEnded}). */

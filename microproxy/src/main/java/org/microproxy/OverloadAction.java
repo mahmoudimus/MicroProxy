@@ -12,20 +12,37 @@ import java.util.Locale;
 public enum OverloadAction {
     /**
      * Shortens the idle connection timeout, the request head timeout and {@code stream_idle_timeout}
-     * towards their minimums as the scale rises: at full scale, a client that sends its request
-     * slowly is dropped in seconds rather than half a minute.
+     * towards their minimums as the scale rises ({@link OverloadManager.Timer}, {@link
+     * OverloadManager.Builder#timerMinimum(OverloadManager.Timer, OverloadManager.TimerMinimum)}):
+     * at full scale, a client that sends its request slowly is dropped in seconds rather than half a
+     * minute. Each timeout is read when a wait starts, so the waits that start after the scale
+     * rises are the shorter ones.
      */
     REDUCE_TIMEOUTS("reduce_timeouts"),
     /**
-     * Closes client connections after their response: an HTTP/1 response carries {@code
-     * Connection: close}, an HTTP/2 or HTTP/3 connection is sent GOAWAY.
+     * Closes client connections after a request that arrives while it acts (every one while
+     * saturated and, as in Envoy, a share equal to the scale while a scaled trigger is between its
+     * thresholds): its HTTP/1 response carries {@code Connection: close}; an HTTP/2 or HTTP/3
+     * connection is sent GOAWAY, which names that stream the last, and closes once its streams have
+     * finished. Counted once per connection in {@code downstream_cx_overload_disable_keepalive}.
      */
     DISABLE_HTTP_KEEPALIVE("disable_http_keepalive"),
-    /** Answers new requests {@code 503} with the {@code OM} response flag. */
+    /**
+     * Answers new requests {@code 503} with the {@code OM} response flag and the details {@code
+     * overload}, before authentication and the filters: all of them while saturated and, as in
+     * Envoy, a share of them equal to the scale while a scaled trigger is between its thresholds.
+     * Counted in {@code downstream_rq_overload_close}.
+     */
     STOP_ACCEPTING_REQUESTS("stop_accepting_requests"),
-    /** Stops accepting new client connections; they wait in the listener's backlog. */
+    /**
+     * While saturated, stops accepting new client connections, TCP and HTTP/3: they wait in the
+     * listener's backlog (the QUIC listener's queue of handshaken connections) until it clears.
+     */
     STOP_ACCEPTING_CONNECTIONS("stop_accepting_connections"),
-    /** Accepts new client connections and closes them at once, before reading from them. */
+    /**
+     * While saturated, accepts new client connections, TCP and HTTP/3, and closes them at once,
+     * before reading from them. Counted in {@code downstream_cx_overload_reject}.
+     */
     REJECT_INCOMING_CONNECTIONS("reject_incoming_connections");
 
     /** The prefix of Envoy's action names, {@code envoy.overload_actions.}. */

@@ -235,6 +235,9 @@ public final class Launcher {
               --overload-fail-readiness    /ready answers 503 OVERLOADED while
                                            stop_accepting_requests is saturated (needs a trigger
                                            for stop_accepting_requests)
+              --overload-timer-minimum <timer>=<millis|percent%>  how short reduce_timeouts makes
+                                           a timer (idle_connection, request_head, stream_idle)
+                                           at full scale (default 2000); repeatable
               --log-http <level>           log whole requests and responses: basic, headers or
                                            body (to the System.Logger org.microproxy.http)
               --log-http-json              write --log-http as JSON lines (headers if no level)
@@ -732,6 +735,8 @@ public final class Launcher {
                         overload = overloadOptions(overload, bootstrap).refreshInterval(Duration.ofMillis(longValue(queue, arg)));
                 case "--overload-fail-readiness" ->
                         overload = overloadOptions(overload, bootstrap).failReadinessOnStopAcceptingRequests(true);
+                case "--overload-timer-minimum" ->
+                        overload = overloadOptions(overload, bootstrap).timerMinimum(value(queue, arg));
                 case "--log-http" -> logHttp = logHttpLevel(value(queue, arg));
                 case "--log-http-json" -> logHttpJson = true;
                 case "--log-http-view" -> logHttpView = value(queue, arg);

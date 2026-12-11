@@ -9,6 +9,7 @@ import java.lang.management.MemoryMXBean;
 import java.lang.management.MemoryPoolMXBean;
 import java.lang.management.MemoryType;
 import java.lang.management.MemoryUsage;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -17,9 +18,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.LongAdder;
+import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import javax.management.ListenerNotFoundException;
@@ -84,6 +88,9 @@ final class Overload implements NotificationListener {
     /** The requests in progress, counted only with the active requests monitor. */
     private final LongAdder activeRequests;
     private final ReentrantLock lock = new ReentrantLock();
+    /** What acceptors held by {@code stop_accepting_connections} wait on. */
+    private final ReentrantLock acceptLock = new ReentrantLock();
+    private final Condition acceptCleared = acceptLock.newCondition();
     private volatile State state;
     private volatile Counter[] failedUpdates;
     private final CountDownLatch stopped = new CountDownLatch(1);
@@ -233,6 +240,91 @@ final class Overload implements NotificationListener {
                 && saturated(OverloadAction.STOP_ACCEPTING_REQUESTS);
     }
 
+    /**
+     * Whether {@code action} acts on the request (or connection) at hand: always at full scale,
+     * never at 0, and in between by a chance equal to the scale, as Envoy's {@code bernoulli} has
+     * it for {@code stop_accepting_requests} and {@code disable_http_keepalive}.
+     */
+    boolean acts(OverloadAction action) {
+        double s = scale(action);
+        return s >= 1 || (s > 0 && ThreadLocalRandom.current().nextDouble() < s);
+    }
+
+    /** {@return whether {@code reduce_timeouts} has a trigger, so the timeouts may be scaled} */
+    boolean reducesTimeouts() {
+        return watches[OverloadAction.REDUCE_TIMEOUTS.ordinal()] != null;
+    }
+
+    /**
+     * {@code timer}'s timeout as {@code reduce_timeouts} makes it now: {@code nanos} less the scale's
+     * share of the way down to the timer's minimum. {@code nanos} itself when the action is at 0,
+     * when it is 0 or less (none), or when it is at its minimum already.
+     *
+     * @param timer the timer
+     * @param nanos the timeout as configured, in nanoseconds
+     * @return the timeout to wait, in nanoseconds
+     */
+    long reduceNanos(OverloadManager.Timer timer, long nanos) {
+        if (nanos <= 0 || config == null) return nanos;
+        double s = scale(OverloadAction.REDUCE_TIMEOUTS);
+        if (!(s > 0)) return nanos;
+        long min = config.timerMinimum(timer).minimumNanos(nanos);
+        if (min >= nanos) return nanos;
+        double reduced = nanos - Math.min(1, s) * (double) (nanos - min);
+        return Math.max(min, Math.min(nanos, (long) Math.ceil(reduced)));
+    }
+
+    /** {@link #reduceNanos} in milliseconds, 0 or less for none; at least 1 for a timeout. */
+    int reduceMillis(OverloadManager.Timer timer, int millis) {
+        if (millis <= 0 || config == null) return millis;
+        long nanos = reduceNanos(timer, TimeUnit.MILLISECONDS.toNanos(millis));
+        return (int) Math.max(1, Math.min(millis, (nanos + 999_999) / 1_000_000));
+    }
+
+    /** {@link #reduceNanos} for a {@link Duration}; null, zero and negative (none) stay as they are. */
+    Duration reduce(OverloadManager.Timer timer, Duration timeout) {
+        if (timeout == null || timeout.isZero() || timeout.isNegative() || config == null) return timeout;
+        long nanos;
+        try {
+            nanos = timeout.toNanos();
+        } catch (ArithmeticException tooLong) {
+            nanos = Long.MAX_VALUE;
+        }
+        long reduced = reduceNanos(timer, nanos);
+        return reduced == nanos ? timeout : Duration.ofNanos(reduced);
+    }
+
+    /**
+     * Waits while {@code stop_accepting_connections} is saturated: an acceptor holds the connection it
+     * accepted last, and the listener's backlog the rest, until it clears or {@code giveUp} says to
+     * stop waiting (the listener closes), which is checked at least every 100 ms.
+     *
+     * @return whether the action cleared: false if {@code giveUp} ended the wait
+     */
+    boolean awaitAcceptingConnections(BooleanSupplier giveUp) throws InterruptedException {
+        if (!saturated(OverloadAction.STOP_ACCEPTING_CONNECTIONS)) return true;
+        acceptLock.lock();
+        try {
+            while (saturated(OverloadAction.STOP_ACCEPTING_CONNECTIONS)) {
+                if (giveUp.getAsBoolean()) return false;
+                acceptCleared.await(100, TimeUnit.MILLISECONDS);
+            }
+            return true;
+        } finally {
+            acceptLock.unlock();
+        }
+    }
+
+    /** Wakes the acceptors {@link #awaitAcceptingConnections} holds. */
+    private void wakeAcceptors() {
+        acceptLock.lock();
+        try {
+            acceptCleared.signalAll();
+        } finally {
+            acceptLock.unlock();
+        }
+    }
+
     /** Counts a request starting, for the active requests monitor. */
     void requestStarted() {
         LongAdder a = activeRequests;
@@ -348,6 +440,8 @@ final class Overload implements NotificationListener {
                 scales[a] = scale;
             }
             state = new State(pressures, List.copyOf(details), scales);
+            int stopAccepting = OverloadAction.STOP_ACCEPTING_CONNECTIONS.ordinal();
+            if (old.scales[stopAccepting] >= 1 && scales[stopAccepting] < 1) wakeAcceptors();
             for (int a = 0; a < ACTIONS.length; a++) {
                 boolean was = old.scales[a] >= 1;
                 boolean is = scales[a] >= 1;
@@ -442,6 +536,7 @@ final class Overload implements NotificationListener {
             }
         }
         emitters.clear();
+        wakeAcceptors();
         // Waits out a refresh a notification started before the count down.
         lock.lock();
         lock.unlock();
@@ -514,6 +609,11 @@ final class Overload implements NotificationListener {
                 actions.put(action.shortName(), triggers.stream().map(Trigger::toString).toList()));
         m.put("actions", actions);
         m.put("fail_readiness_on_stop_accepting_requests", config.failsReadinessOnStopAcceptingRequests());
+        if (config.actions().containsKey(OverloadAction.REDUCE_TIMEOUTS)) {
+            Map<String, Object> minimums = new LinkedHashMap<>();
+            config.timerMinimums().forEach((timer, min) -> minimums.put(timer.shortName(), min.toString()));
+            m.put("timer_minimums", minimums);
+        }
         return m;
     }
 
