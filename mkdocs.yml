@@ -84,6 +84,7 @@ nav:
       - Chained proxies: guides/chained-proxies.md
       - Transparent mode: guides/transparent-mode.md
       - Reverse proxy: guides/reverse-proxy.md
+      - Reverse tunnels: guides/reverse-tunnels.md
       - SOCKS: guides/socks.md
       - HTTP/2: guides/http2.md
       - HTTP/3 and QUIC: guides/http3.md
