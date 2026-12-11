@@ -263,6 +263,17 @@ final class TunnelRegistry {
         return false;
     }
 
+    /**
+     * {@return whether {@code backend} has a tunnel connected that has not gone away, paused or
+     * not} Unlike {@link #hasAgents}, a tunnel whose agent allows no streams now
+     * (SETTINGS_MAX_CONCURRENT_STREAMS 0, its backend unhealthy) counts: routing ({@link
+     * TunnelRouter}) knows its backend by it, whose requests then get {@code 503} ({@code UH}),
+     * not {@code 404}.
+     */
+    boolean connected(String backend) {
+        return !origins.connections(key(backend)).isEmpty();
+    }
+
     /** {@return the tunnels of {@code backend} that take new streams, full or not} */
     List<Http2UpstreamConnection> tunnels(String backend) {
         return origins.connections(key(backend));

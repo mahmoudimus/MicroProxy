@@ -3323,7 +3323,7 @@ final class ClientConnection implements Runnable {
     private boolean proxyToTunnel(Exchange ex) throws IOException {
         TunnelRegistry registry = server.tunnels;
         String backend;
-        switch (server.tunnelRouter.route(ex.request, b -> registry != null && registry.hasAgents(b))) {
+        switch (server.tunnelRouter.route(ex.request, b -> registry != null && registry.connected(b))) {
             case TunnelRouter.Backend b -> backend = b.backend();
             case TunnelRouter.Unknown u -> {
                 return respondFailure(ex, new ProxyFailure.UnknownBackend(u.backend()), false);
@@ -3403,7 +3403,8 @@ final class ClientConnection implements Runnable {
      * CONNECT} is answered 200 and the stream carries the tunnel's bytes, half-closes included.
      * The agent's refusal ({@code 403} for a port it does not allow, {@code 502} for one its host
      * refused) reaches the user with its status; a stream the agent left unprocessed goes again
-     * once, on another tunnel when there is one.
+     * once, on another tunnel when there is one. The backend's circuit breakers ({@code
+     * tunnel:<backend>}) count the tunnel as a request in progress for as long as it is open.
      */
     private boolean connectThroughTunnel(Exchange ex) throws IOException {
         ex.kind = FlowRecord.Kind.TUNNEL;
@@ -3415,7 +3416,7 @@ final class ClientConnection implements Runnable {
         }
         TunnelRegistry registry = server.tunnels;
         String backend;
-        switch (server.tunnelRouter.route(ex.request, b -> registry != null && registry.hasAgents(b))) {
+        switch (server.tunnelRouter.route(ex.request, b -> registry != null && registry.connected(b))) {
             case TunnelRouter.Backend b -> backend = b.backend();
             case TunnelRouter.Unknown u -> {
                 return respondFailure(ex, new ProxyFailure.UnknownBackend(u.backend()), false);
@@ -3438,9 +3439,17 @@ final class ClientConnection implements Runnable {
         }
         ServerConnection conn = null;
         ServerConnection unprocessed = null;
+        String upstream = TunnelRegistry.hostAndPort(backend);
         for (int attempt = 0; conn == null; attempt++) {
+            // The backend's circuit breakers count it as a relay's request (proxyRequest):
+            // max_pending_requests while it waits for a stream, max_requests while the tunnel is
+            // open (503 UO); the caller gives the slots back once the tunnel has closed.
+            if (chargeUpstream(ex, null, upstream, true, true) != null) {
+                return respondFailure(ex, new ProxyFailure.NoConnectionAvailable(upstream), false);
+            }
             ServerConnection stream = tunnelStream(ex, unprocessed);
-            if (stream == null) return respondFailure(ex, noTunnelStream(ex, TunnelRegistry.hostAndPort(backend)), false);
+            if (stream == null) return respondFailure(ex, noTunnelStream(ex, upstream), false);
+            releasePending(ex);
             ex.attempt = stream.flowContext;
             try {
                 conn = tunnelOverHttp2((Http2UpstreamStream) stream, hostAndPort, ex, null, Mode.TUNNEL);

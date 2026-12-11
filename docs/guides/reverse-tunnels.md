@@ -205,6 +205,13 @@ MicroProxy.bootstrap()
   session without a peer certificate, and a `CertificateTunnelAuthenticator` refuses (`401`)
   every agent there. Agents on the user listener authenticate with a token or whatever else in
   their request the authenticator accepts.
+- **Connection limits.** Until its head is read, an agent's connection is a user's: the
+  listener admits it under the [client connection limits](../security.md#client-connection-limits) and the
+  [overload manager](overload-manager.md)'s connection actions, as any connection, and may refuse
+  it. Once upgraded, the tunnel is the relay's, as on a tunnel port: it gives back its slot under
+  `global_downstream_max_connections` and `max_connections_per_client`, and the lifetime limits
+  and overload actions for users' connections no longer apply to it. Give agents a tunnel port of
+  their own when the user listener runs near its limits.
 - **Draining.** While the relay drains, or once `/drain_listeners` stopped its listeners, an
   upgrade on the user listener (on a connection still open) is refused `503`.
 - **HTTP/1.1 only.** A TLS client that negotiates ALPN `h2` cannot upgrade, so agents offer
@@ -257,9 +264,10 @@ Each backend is an upstream of its own, named `tunnel:<backend>`, for the
 
 - **Circuit breakers.** A request waiting for a stream counts against the backend's
   `max_pending_requests`, and a request in progress against its `max_requests`. Over either, the
-  request is answered `503`, flag `UO`, at once. Every backend takes the `default` thresholds: a
-  `circuit_breakers` entry names a `host:port`, which a backend is not. `max_connections` does not
-  apply, since the relay makes no connections to a backend.
+  request is answered `503`, flag `UO`, at once. A [`CONNECT` through the tunnel](#tcp) counts
+  the same way, and holds its `max_requests` slot for as long as its tunnel is open. Every backend
+  takes the `default` thresholds: a `circuit_breakers` entry names a `host:port`, which a backend
+  is not. `max_connections` does not apply, since the relay makes no connections to a backend.
 - **Retry policy.** A request the policy retries goes again on a new stream, on whichever agent
   has the fewest open streams then, after the policy's backoff. These retries are apart from the
   one resend of a stream an agent left unprocessed.
@@ -484,7 +492,8 @@ its requests were routed, and a user cannot pass a routing header on to a backen
 - that a host or path route, or `defaultBackend`, names;
 - that the token file has tokens for (`TunnelTokens`, also inside `TunnelAuthenticator.anyOf`);
 - that `RelayOptions.Builder.backends(...)` declares, for agents that present client certificates;
-- or that has an agent connected now.
+- or that has an agent connected now, even one that has paused its tunnel while its target is
+  unhealthy (see [Several agents and draining](#several-agents-and-draining)).
 
 A host suffix or header that names any other backend is answered `404` (`NR`,
 `proxy_failure:unknown_backend`), and the answer does not echo the name. A backend the relay knows
@@ -796,8 +805,8 @@ part is their kind.
 | stat | on | meaning |
 |---|---|---|
 | `cx_active`, `cx_total` | relay, agent | tunnels open now, and opened |
-| `rq_active`, `rq_total` | relay | streams open now on the backend's tunnels, and user requests sent down them; a request sent again on another agent counts again |
-| `no_agent` | relay | user requests answered `503` with the `UH` flag because the backend had no agent |
+| `rq_active`, `rq_total` | relay | streams open now on the backend's tunnels, and user requests (and `CONNECT`s) sent down them; a request sent again, on another agent or by the retry policy, counts again |
+| `no_agent` | relay | user requests answered `503` with the `UH` flag because the backend had no agent, or only paused ones |
 | `reconnects` | agent | tunnels opened again after an earlier one closed or failed |
 
 Backends are bounded as clusters are: at most `--stats-max-clusters` (100 by default) have stats of
@@ -817,10 +826,16 @@ notebooks::tunnel-tokens#2::198.51.100.4:40112::age_seconds=12.031::active_strea
 ```
 
 `/listeners` shows the tunnel port as `<name>_tunnel`, and `/config_dump` shows the relay's
-settings (`relay`: tunnel port and address, path, authenticator by class, agents' CAs, default
-backend, keepalive) or the agent's (`agent`: relays, backend, target, connections, backoff,
-outbound proxy), with tokens, the agent's client key and proxy credentials `[redacted]`. See [Admin
-endpoints](../reference/admin-api.md).
+settings (`relay`: tunnel port and address, whether agents may use the user listener, path,
+authenticator by class, agents' CAs, default backend, routes, declared backends, keepalive) or the
+agent's (`agent`: relays, backend, target, connections, backoff, outbound proxy, health check, user
+forwarding, `Authorization` stripping, TCP ports and host), with tokens, the agent's client key and
+proxy credentials `[redacted]`. See [Admin endpoints](../reference/admin-api.md).
+
+The relay's [upstream resilience](upstream-resilience.md) stats for a backend are those of the
+cluster `tunnel:<backend>` (for example `upstream_rq_pending_overflow` when its circuit breaker
+refuses a request, `upstream_rq_retry` for its retries and resends), apart from
+`reverse_tunnel.<backend>.*`.
 
 ## Configuration
 

@@ -189,6 +189,30 @@ class ReverseTunnelSameListenerTest {
     // ---- tests ----------------------------------------------------------------------------------
 
     @Test
+    void anUpgradedAgentHoldsNoSlotUnderTheDownstreamConnectionLimits() throws Exception {
+        // The listener admits an agent's connection as any other, under #93's downstream
+        // connection limits (it is no agent's until its head is read); once upgraded, the tunnel
+        // is the relay's, as on a tunnel port, and its slot is given back.
+        HttpServer origin = origin();
+        HttpProxyServer relay = MicroProxy.bootstrap().withPort(0).withRelay(options().build())
+                .withSslContextSource(() -> RELAY_TLS).withGlobalDownstreamMaxConnections(1).start();
+        closing.add(relay::abort);
+        agent(relay, origin, true);
+        TestSupport.eventually("a user admitted next to the agent's tunnel", () -> {
+            try {
+                Socket s = tls(relay);
+                TestSupport.write(s.getOutputStream(), get("/next-to-the-agent"));
+                return new String(s.getInputStream().readAllBytes(), StandardCharsets.UTF_8)
+                        .endsWith("origin /next-to-the-agent");
+            } catch (IOException e) {
+                return false; // refused while the agent's connection still held the one slot
+            }
+        });
+        assertEquals(1, TunnelProbe.agents(relay, "nb"), "the tunnel still serves");
+        assertEquals(List.of("/next-to-the-agent"), seen.stream().distinct().toList());
+    }
+
+    @Test
     void anAgentUpgradesOnTheUserPortAndServesTraffic() throws Exception {
         HttpServer origin = origin();
         HttpProxyServer relay = relay(options(), true);

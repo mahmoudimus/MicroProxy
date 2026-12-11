@@ -536,6 +536,60 @@ class ReverseTunnelStatsTest {
         assertNull(boot.get("relay"));
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    void configDumpShowsTheRelaysRoutesBackendsAndSameListener() throws Exception {
+        DefaultHttpProxyServer relay = relay(StatsRegistry.create(), b -> b
+                .withRelay(options().sameListener(true).route(RelayOptions.Route.hostSuffix(".relay.test"))
+                        .route(RelayOptions.Route.pathPrefix("/grafana/", "grafana", true))
+                        .route(RelayOptions.Route.header())
+                        .backends(List.of("zeta", "db")).build())
+                .withSslContextSource(() -> TUNNEL_TLS)
+                .withAdmin(new InetSocketAddress(TestSupport.LOOPBACK, 0)));
+        Map<String, Object> doc = (Map<String, Object>) JsonForTests.parse(admin(relay, "/config_dump").body());
+        Map<String, Object> r = (Map<String, Object>) ((Map<String, Object>) ((Map<String, Object>) ((List<Object>) doc
+                .get("configs")).getFirst()).get("bootstrap")).get("relay");
+        assertEquals(true, r.get("same_listener"));
+        assertEquals(List.of("host-suffix:.relay.test", "path-strip:/grafana=grafana", "header:MicroProxy-Backend"),
+                r.get("routes"));
+        assertEquals(List.of("db", "zeta"), r.get("backends"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void configDumpShowsTheAgentsHealthCheckUserForwardingAndTcpPorts() {
+        DefaultHttpProxyServerBootstrap b = (DefaultHttpProxyServerBootstrap) MicroProxy.bootstrap().withPort(0)
+                .withAgent(AgentOptions.builder()
+                        .relay(URI.create("https://relay.example.com"))
+                        .backend("notebooks")
+                        .target(ReverseProxyMode.parse("http://localhost:8080"))
+                        .token(() -> TOKEN)
+                        .healthCheck("/healthz", Duration.ofSeconds(5), Duration.ofSeconds(1), 3, 2)
+                        .forwardUser(true)
+                        .stripAuthorization(true)
+                        .tcpPorts(Set.of(5432, 22))
+                        .tcpHost("10.0.0.5")
+                        .build());
+        b.tunnelServiceForTests = server -> new Idle();
+        DefaultHttpProxyServer server = (DefaultHttpProxyServer) b.start();
+        servers.add(server);
+        String body = AdminJson.write(AdminConfigDump.dump(server, null));
+        Map<String, Object> doc = (Map<String, Object>) JsonForTests.parse(body);
+        Map<String, Object> a = (Map<String, Object>) ((Map<String, Object>) ((Map<String, Object>) ((List<Object>) doc
+                .get("configs")).getFirst()).get("bootstrap")).get("agent");
+        Map<String, Object> health = (Map<String, Object>) a.get("health_check");
+        assertEquals("/healthz", health.get("path"));
+        assertEquals("PT5S", health.get("interval"));
+        assertEquals("PT1S", health.get("timeout"));
+        assertEquals(3L, ((Number) health.get("unhealthy_threshold")).longValue());
+        assertEquals(2L, ((Number) health.get("healthy_threshold")).longValue());
+        assertEquals(true, a.get("forward_user"));
+        assertEquals(true, a.get("strip_authorization"));
+        assertEquals(List.of(22L, 5432L), ((List<Object>) a.get("tcp_ports")).stream()
+                .map(p -> ((Number) p).longValue()).toList());
+        assertEquals("10.0.0.5", a.get("tcp_host"));
+    }
+
     /** A tunnel service that does nothing: an agent that dials nowhere. */
     private static final class Idle implements TunnelService {
         @Override

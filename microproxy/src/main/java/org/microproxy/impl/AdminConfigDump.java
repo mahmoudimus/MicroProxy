@@ -353,6 +353,7 @@ final class AdminConfigDump {
         if (r == null) return null;
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("tunnel_port", r.tunnelPort());
+        m.put("same_listener", r.sameListener());
         InetSocketAddress bound = server.tunnel instanceof TunnelListener t ? t.address() : null;
         m.put("tunnel_address", AdminServer.hostPort(bound));
         m.put("tunnel_path", r.tunnelPath());
@@ -362,6 +363,8 @@ final class AdminConfigDump {
         m.put("agent_trust", r.agentTrust().stream().map(c -> c.getSubjectX500Principal().getName()).toList());
         m.put("agent_certificate_required", r.agentCertificateRequired());
         m.put("default_backend", r.defaultBackend());
+        m.put("routes", r.routes().stream().map(Object::toString).toList());
+        m.put("backends", r.backends().stream().sorted().toList());
         m.put("keepalive_interval", duration(r.keepaliveInterval()));
         m.put("ping_ack_timeout", duration(r.pingAckTimeout()));
         m.put("max_upgrade_attempts_per_address", r.maxUpgradeAttemptsPerAddress());
@@ -389,7 +392,24 @@ final class AdminConfigDump {
         m.put("backoff", a.backoff().toString());
         m.put("via", a.via() == null ? null : redactUrls(a.via().toString()));
         m.put("no_proxy", a.noProxy().isEmpty() ? null : "set");
+        m.put("health_check", healthCheck(a.healthCheck()));
+        m.put("forward_user", a.forwardUser());
+        m.put("strip_authorization", a.stripAuthorization());
+        m.put("tcp_ports", List.copyOf(a.tcpPorts()));
+        m.put("tcp_host", a.tcpHost());
         m.put("allow_plaintext_for_tests", a.allowPlaintextForTests());
+        return m;
+    }
+
+    /** An agent's health checks of its target, or null for none. */
+    private static Map<String, Object> healthCheck(org.microproxy.AgentOptions.HealthCheck h) {
+        if (h == null) return null;
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("path", h.path());
+        m.put("interval", duration(h.interval()));
+        m.put("timeout", duration(h.timeout()));
+        m.put("unhealthy_threshold", h.unhealthyThreshold());
+        m.put("healthy_threshold", h.healthyThreshold());
         return m;
     }
 

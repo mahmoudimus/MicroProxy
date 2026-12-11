@@ -37,6 +37,10 @@ import org.microproxy.MicroProxy;
 import org.microproxy.OutlierDetection;
 import org.microproxy.OverloadAction;
 import org.microproxy.OverloadManager;
+import org.microproxy.AuthResult;
+import org.microproxy.ProxyAuthenticator;
+import org.microproxy.TunnelAuthenticator;
+import org.microproxy.TunnelPrincipal;
 import org.microproxy.RecordedFlows;
 import org.microproxy.RelayOptions;
 import org.microproxy.ResponseFlag;
@@ -100,8 +104,17 @@ class TunnelRelayTest {
     /** A fake agent of the default backend, connected and serving: its tunnel is up once this returns. */
     private TunnelTestAgent agent(DefaultHttpProxyServer relay, String name, long maxStreams, Consumer<TunnelTestAgent> setup)
             throws IOException {
+        return agent(relay, "notebooks", TOKEN, name, maxStreams, setup);
+    }
+
+    /**
+     * A fake agent of {@code backend}, connected with {@code token} and serving: its tunnel is up
+     * once this returns.
+     */
+    private TunnelTestAgent agent(DefaultHttpProxyServer relay, String backend, String token, String name,
+            long maxStreams, Consumer<TunnelTestAgent> setup) throws IOException {
         TunnelRegistry registry = relay.tunnels;
-        int before = registry.tunnels("notebooks").size();
+        int before = registry.tunnels(backend).size();
         Socket plain = new Socket(TestSupport.LOOPBACK, listener(relay).address().getPort());
         closing.add(plain);
         SSLSocket s = (SSLSocket) AGENT_TLS.getSocketFactory().createSocket(plain, "localhost", plain.getPort(), true);
@@ -109,14 +122,14 @@ class TunnelRelayTest {
         s.setUseClientMode(true);
         s.startHandshake();
         s.setSoTimeout(20_000);
-        TunnelHandshake.writeRequest(s.getOutputStream(), "localhost", TunnelHandshake.PATH, "notebooks", TOKEN);
+        TunnelHandshake.writeRequest(s.getOutputStream(), "localhost", TunnelHandshake.PATH, backend, token);
         TunnelHandshake.readResponse(s.getInputStream());
         s.setSoTimeout(0);
         TunnelTestAgent agent = new TunnelTestAgent(name, maxStreams);
         closing.add(agent);
         setup.accept(agent);
         agent.serve(s);
-        TestSupport.eventually("the tunnel of " + name, () -> registry.tunnels("notebooks").size() == before + 1);
+        TestSupport.eventually("the tunnel of " + name, () -> registry.tunnels(backend).size() == before + 1);
         return agent;
     }
 
@@ -626,6 +639,97 @@ class TunnelRelayTest {
         OverloadProbe.refresh(relay);
         assertEquals(200, get(relay, "/after").status());
         assertEquals(1, agent.streams());
+    }
+
+    // ---- integration of #94's tasks with each other and with #93 -------------------------------
+
+    @Test
+    void aBackendWhoseAgentsHaveAllPausedIs503NotAnUnknown404() throws Exception {
+        // An authenticator that takes agents of any backend: "paused" is known to the relay only
+        // by its agent, which has paused its tunnel (SETTINGS_MAX_CONCURRENT_STREAMS 0, its target
+        // unhealthy). Routing still knows the backend; its requests and CONNECTs are 503 UH.
+        TunnelAuthenticator any = hello -> new TunnelPrincipal(hello.backend(), "any-" + hello.backend());
+        DefaultHttpProxyServer relay = relay(
+                options().authenticator(any).route(RelayOptions.Route.hostSuffix(".relay.test")), b -> {});
+        TunnelTestAgent paused = agent(relay, "paused", "any-token", "p", 0, a -> {});
+        TestSupport.eventually("the relay read the paused agent's SETTINGS", () -> !relay.tunnels.hasAgents("paused"));
+        assertTrue(relay.tunnels.connected("paused"));
+        Response r = http1(relay, "GET /p HTTP/1.1\r\nHost: paused.relay.test\r\n\r\n");
+        assertEquals(503, r.status(), r.body());
+        FlowRecord record = record("/p");
+        assertEquals(Set.of(ResponseFlag.NO_HEALTHY_UPSTREAM), record.responseFlags());
+        assertEquals("proxy_failure:no_tunnel_agent", record.responseCodeDetails());
+        Response connect = http1(relay,
+                "CONNECT paused.relay.test:5432 HTTP/1.1\r\nHost: paused.relay.test:5432\r\n\r\n");
+        assertEquals(503, connect.status(), connect.body());
+        assertEquals(0, paused.streams());
+        // A backend with no agent at all, and unknown otherwise, is still 404.
+        assertEquals(404, http1(relay, "GET /u HTTP/1.1\r\nHost: nobody.relay.test\r\n\r\n").status());
+        assertEquals(404, http1(relay, "CONNECT nobody.relay.test:5432 HTTP/1.1\r\nHost: nobody.relay.test:5432\r\n\r\n")
+                .status());
+    }
+
+    @Test
+    void aConnectHoldsItsBackendsRequestSlotWhileItsTunnelIsOpen() throws Exception {
+        CircuitBreakers breakers = CircuitBreakers.of(new CircuitBreakers.Thresholds(
+                CircuitBreakers.UNLIMITED, CircuitBreakers.UNLIMITED, 1, CircuitBreakers.UNLIMITED));
+        DefaultHttpProxyServer relay = relay(options(), b -> b.withCircuitBreakers(breakers).withConnectTimeout(20_000));
+        TunnelTestAgent agent = agent(relay, "a", -1, TunnelTestAgent::acceptConnects);
+        String backend = TunnelRegistry.hostAndPort("notebooks");
+        Socket user = new Socket(TestSupport.LOOPBACK, relay.getListenAddress().getPort());
+        closing.add(user);
+        user.setSoTimeout(20_000);
+        TestSupport.write(user.getOutputStream(), "CONNECT db.relay.test:5432 HTTP/1.1\r\nHost: db.relay.test:5432\r\n\r\n");
+        assertEquals(200, read(user.getInputStream()).status());
+        TestSupport.eventually("the tunnel held at the agent", () -> agent.held() == 1);
+        assertEquals(1, relay.circuitBreakers.inUse(UpstreamCircuitBreakers.Resource.REQUESTS, null, backend));
+        assertEquals(0, relay.circuitBreakers.inUse(UpstreamCircuitBreakers.Resource.PENDING_REQUESTS, null, backend));
+        // The backend's one request slot is the open tunnel's: another CONNECT, and a request, are 503 UO.
+        Response second = http1(relay, "CONNECT db.relay.test:5433 HTTP/1.1\r\nHost: db.relay.test:5433\r\n\r\n");
+        assertEquals(503, second.status(), second.body());
+        Response request = get(relay, "/while-open");
+        assertEquals(503, request.status(), request.body());
+        assertEquals(Set.of(ResponseFlag.UPSTREAM_OVERFLOW), record("/while-open").responseFlags());
+        assertEquals(1, agent.streams(), "neither reached the agent");
+        // The tunnel ends: its slot is given back.
+        user.shutdownOutput();
+        agent.release();
+        assertEquals(-1, user.getInputStream().read(), "the agent ended the tunnel");
+        TestSupport.eventually("the tunnel's slot given back",
+                () -> relay.circuitBreakers.inUse(UpstreamCircuitBreakers.Resource.REQUESTS, null, backend) == 0);
+        assertEquals(200, get(relay, "/after").status());
+    }
+
+    @Test
+    void aRequestTheRetryPolicySendsAgainCarriesTheRelaysUserEachTime() throws Exception {
+        // #93's retry sends the request again after proxyToServerRequest: MicroProxy-User is still
+        // the user the relay authenticated, never the one the user sent.
+        ProxyAuthenticator bearer = new ProxyAuthenticator() {
+            @Override
+            public boolean authenticate(String userName, String password) {
+                return false;
+            }
+
+            @Override
+            public AuthResult authenticate(org.microproxy.http.HttpRequest request, org.microproxy.FlowContext flow) {
+                String value = request.headers().get("Authorization");
+                return value == null || !value.startsWith("Bearer ") ? AuthResult.reject()
+                        : AuthResult.accept(value.substring("Bearer ".length()));
+            }
+
+            @Override
+            public boolean authenticateEveryRequest() {
+                return true;
+            }
+        };
+        RetryPolicy policy = RetryPolicy.builder().retryOn(RetryPolicy.RetryOn.FIVE_XX).numRetries(2).build();
+        DefaultHttpProxyServer relay = relay(options(), b -> b.withRetryPolicy(policy).withProxyAuthenticator(bearer));
+        TunnelTestAgent agent = agent(relay, "a", -1, a -> a.failStreams(2, 503));
+        Response r = http1(relay, "GET /retried-user HTTP/1.1\r\nHost: notebooks.relay.test\r\nAuthorization: Bearer ann\r\n"
+                + "MicroProxy-User: mallory\r\n\r\n");
+        assertEquals(200, r.status(), r.body());
+        assertEquals(3, agent.streams());
+        assertEquals(List.of("ann", "ann", "ann"), agent.users());
     }
 
     private interface IoSupplier<T> {

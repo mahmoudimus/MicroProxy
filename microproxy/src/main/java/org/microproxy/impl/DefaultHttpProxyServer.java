@@ -569,7 +569,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                 // As a reverse proxy, it intercepts no CONNECT (it sends them down its agents' tunnels) and
                 // serves no CONNECT-UDP: nothing to intercept or relay.
                 LOG.log(Level.WARNING, "a relay (withRelay) serves its users as an origin: it intercepts no CONNECT"
-                        + " (it sends them to its agents' TCP ports), so {0} off", b.mitmManager != null && b.connectUdp ? "MITM and CONNECT-UDP are"
+                        + " (it sends them to the TCP ports its agents allow), so {0} off",
+                        b.mitmManager != null && b.connectUdp ? "MITM and CONNECT-UDP are"
                         : b.mitmManager != null ? "MITM (withManInTheMiddle) is" : "CONNECT-UDP (withConnectUdp) is");
             }
         } else {
