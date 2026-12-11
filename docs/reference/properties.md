@@ -79,6 +79,9 @@ replay](../guides/addons.md)), and so are `--mitm` and its CA options.
 | `max_connections_per_host` / `max_total_connections` | pool limits | `10` / `200` |
 | `global_downstream_max_connections` | Envoy's limit on client connections held at once, the TCP and HTTP/3 listeners' together; more are closed as accepted, before any read (see [Client connection limits](../security.md#client-connection-limits)); `0` = no limit | `0` |
 | `max_connections_per_client` | the most connections one client address may hold at once (the TCP or UDP peer, before any PROXY header); `0` = no limit | `0` |
+| `circuit_breakers` | Envoy's [circuit breakers](../guides/upstream-resilience.md#circuit-breakers) for every upstream: `max_connections=N,max_pending_requests=N,max_requests=N,max_retries=N` (one left out keeps its default; a value or the whole setting may be `unlimited`); over a threshold, `503` at once with `UO` | `max_connections=1024,max_pending_requests=1024,max_requests=1024,max_retries=3` |
+| `circuit_breakers.<host>_<port>` | the thresholds of one destination server, as `circuit_breakers` (the port after the last underscore, or `host\:port` with the colon escaped) | `circuit_breakers` |
+| `circuit_breakers_proxy.<host>_<port>` | the thresholds of one chained proxy, by its address | `circuit_breakers` |
 | `max_concurrent_per_client` | exchanges each client IP may run at once; more get `429` (see [Concurrency limiting](../guides/concurrency-limiting.md)) | off |
 | `pool_idle_timeout` | seconds before idle pooled connections close | none |
 | `upstream_max_requests_per_connection` | **not enforced yet** ([#93](https://github.com/mahmoudimus/MicroProxy/issues/93)): requests a connection to a server or chained proxy may carry before it is retired (`0` = no limit; see [connection, stream and header limits](../guides/protocol-policies.md#connection-stream-and-header-limits)) | `0` |

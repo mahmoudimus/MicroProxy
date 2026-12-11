@@ -47,6 +47,10 @@ cardinality](../observability/metrics.md#clusters-and-cardinality)).
 | `cluster.<cluster>.upstream_cx_destroy`, `_destroy_local`, `_destroy_remote`, `upstream_cx_length_ms` | counter, histogram | connections closed, by whom, and how long they were open |
 | `cluster.<cluster>.upstream_cx_pool_overflow` | counter | requests refused for want of a pooled connection (`UO`) |
 | `cluster.<cluster>.upstream_cx_max_requests`, `upstream_cx_max_duration_reached` | counter | **not enforced yet** ([#93](https://github.com/mahmoudimus/MicroProxy/issues/93)), so `0` until it is: connections retired after `upstream_max_requests_per_connection` requests / after `upstream_max_connection_duration` |
+| `cluster.<cluster>.upstream_cx_overflow` | counter | connections refused by an upstream's `max_connections` [circuit breaker](../guides/upstream-resilience.md#circuit-breakers) (`UO`) |
+| `cluster.<cluster>.upstream_rq_pending_overflow` | counter | requests refused by an upstream's `max_pending_requests` or `max_requests` circuit breaker (`UO`) |
+| `cluster.<cluster>.upstream_rq_retry_overflow` | counter | retries refused by an upstream's `max_retries` circuit breaker |
+| `cluster.<cluster>.circuit_breakers.default.cx_open`, `rq_pending_open`, `rq_open`, `rq_retry_open` | gauge | 1 while an upstream of the cluster is at its `max_connections`, `max_pending_requests`, `max_requests` or `max_retries` threshold, else 0 |
 | `cluster.<cluster>.upstream_rq_total`, `_active` | counter, gauge | requests sent to the cluster (each attempt) |
 | `cluster.<cluster>.upstream_rq_1xx` ... `_5xx`, `upstream_rq_time` | counter, histogram | the server's responses by class, and request time |
 | `cluster.<cluster>.upstream_rq_retry`, `_timeout`, `_rx_reset` | counter | requests sent again after a stale keep-alive connection (or a `421` on a coalesced HTTP/2 connection); that timed out (`UT`); that the server reset or cut off (`UR`, `UC`) |

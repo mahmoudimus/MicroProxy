@@ -57,6 +57,8 @@ final class ProxyStats {
     /** {@code listener_manager.listener_stopped}: listeners closed. */
     final Counter listenerStopped;
     private final ClusterTable clusters;
+    /** Which upstreams' circuit breakers are open, per cluster: what the clusters' {@code circuit_breakers.*} gauges read. */
+    final UpstreamCircuitBreakers.OpenCounts breakersOpen = new UpstreamCircuitBreakers.OpenCounts();
     /** {@code http2.downstream.*} and {@code http2.upstream.*}. */
     final ProtocolStats.Http2Stats http2Downstream;
     final ProtocolStats.Http2Stats http2Upstream;
@@ -83,11 +85,11 @@ final class ProxyStats {
         this.listener = new ListenerStats(StatsRegistry.NOOP, "-");
         this.tlsInspector = new TlsInspectorStats(registry);
         this.proxyProtocol = new ProxyProtocolStats(registry);
-        this.direct = new ClusterStats(registry, "direct");
+        this.direct = new ClusterStats(registry, "direct", breakersOpen);
         this.cache = new ClusterStats(registry, "cache");
         this.replay = new ClusterStats(registry, "replay");
         this.listenerStopped = registry.counter("listener_manager.listener_stopped", "Listeners closed");
-        this.clusters = new ClusterTable(registry);
+        this.clusters = new ClusterTable(registry, breakersOpen);
         this.http2Downstream = new ProtocolStats.Http2Stats(registry, "downstream");
         this.http2Upstream = new ProtocolStats.Http2Stats(registry, "upstream");
         this.http3Downstream = new ProtocolStats.Http3Stats(registry, "downstream");
@@ -560,6 +562,12 @@ final class ProxyStats {
         // Epic #93's upstream connection limits; counted by the task that enforces them.
         final Counter cxMaxRequests;
         final Counter cxMaxDurationReached;
+        /** Connections refused by the upstream's {@code max_connections} circuit breaker. */
+        final Counter cxOverflow;
+        /** Requests refused by the upstream's {@code max_pending_requests} or {@code max_requests} breaker. */
+        final Counter rqPendingOverflow;
+        /** Retries refused by the upstream's {@code max_retries} breaker. */
+        final Counter rqRetryOverflow;
         final Counter rqTotal;
         final Gauge rqActive;
         private final Counter[] rqClass = new Counter[6];
@@ -583,6 +591,14 @@ final class ProxyStats {
         private final StatsRegistry registry;
 
         ClusterStats(StatsRegistry registry, String name) {
+            this(registry, name, null);
+        }
+
+        /**
+         * With {@code breakersOpen}, the cluster has the {@code circuit_breakers.default.*_open}
+         * gauges, 1 while any of its upstreams has that breaker open.
+         */
+        ClusterStats(StatsRegistry registry, String name, UpstreamCircuitBreakers.OpenCounts breakersOpen) {
             this.registry = registry;
             this.name = name;
             this.enabled = registry.enabled();
@@ -604,6 +620,18 @@ final class ProxyStats {
                     "Connections retired after the upstream max_requests_per_connection requests");
             cxMaxDurationReached = counter(p + "upstream_cx_max_duration_reached",
                     "Connections retired after the upstream max_connection_duration");
+            cxOverflow = counter(p + "upstream_cx_overflow", "Connections refused by the max_connections circuit breaker");
+            rqPendingOverflow = counter(p + "upstream_rq_pending_overflow",
+                    "Requests refused by the max_pending_requests or max_requests circuit breaker");
+            rqRetryOverflow = counter(p + "upstream_rq_retry_overflow", "Retries refused by the max_retries circuit breaker");
+            if (breakersOpen != null && registry.enabled()) {
+                for (UpstreamCircuitBreakers.Resource r : UpstreamCircuitBreakers.Resource.values()) {
+                    names.add(p + "circuit_breakers.default." + r.gauge);
+                    registry.gauge(p + "circuit_breakers.default." + r.gauge,
+                            "1 while an upstream of the cluster has its " + r.threshold + " circuit breaker open",
+                            () -> breakersOpen.open(name, r) > 0 ? 1 : 0);
+                }
+            }
             rqTotal = counter(p + "upstream_rq_total", "Requests sent to the cluster");
             rqActive = gauge(p + "upstream_rq_active", "Requests to the cluster in progress");
             rqClass[0] = StatsRegistry.NOOP.counter("none");
@@ -698,12 +726,14 @@ final class ProxyStats {
      */
     static final class ClusterTable {
         private final StatsRegistry registry;
+        private final UpstreamCircuitBreakers.OpenCounts breakersOpen;
         private final Map<String, ClusterStats> clusters = new ConcurrentHashMap<>();
         private final ReentrantLock lock = new ReentrantLock();
         private volatile ClusterStats other;
 
-        ClusterTable(StatsRegistry registry) {
+        ClusterTable(StatsRegistry registry, UpstreamCircuitBreakers.OpenCounts breakersOpen) {
             this.registry = registry;
+            this.breakersOpen = breakersOpen;
         }
 
         ClusterStats get(String name, String kind) {
@@ -720,7 +750,7 @@ final class ProxyStats {
                     if (registry.clusterOverflow() == StatsRegistry.Overflow.OTHER) return other();
                     evictLeastRecentlyUsed();
                 }
-                c = new ClusterStats(registry, name);
+                c = new ClusterStats(registry, name, breakersOpen);
                 c.kind = kind;
                 clusters.put(name, c);
                 return c;
@@ -732,7 +762,7 @@ final class ProxyStats {
         private ClusterStats other() {
             ClusterStats o = other;
             if (o == null) {
-                o = new ClusterStats(registry, StatsRegistry.OTHER_CLUSTER);
+                o = new ClusterStats(registry, StatsRegistry.OTHER_CLUSTER, breakersOpen);
                 other = o;
             }
             return o;

@@ -40,6 +40,7 @@ import org.microproxy.stats.Histogram;
 import org.microproxy.stats.Metric;
 import org.microproxy.stats.StatsFormatter;
 import org.microproxy.stats.StatsRegistry;
+import org.microproxy.stats.TagExtractor;
 
 /**
  * The admin listener: Envoy's admin API, reimplemented on the JDK's {@code com.sun.net.httpserver}
@@ -652,10 +653,48 @@ final class AdminServer {
                     m.put("connection_pool", p);
                 }
             }
+            org.microproxy.CircuitBreakers.Thresholds thresholds = breakerThresholds(c);
+            if (thresholds != null) {
+                Map<String, Object> t = new LinkedHashMap<>();
+                t.put("priority", "DEFAULT");
+                t.put("max_connections", thresholds.maxConnections());
+                t.put("max_pending_requests", thresholds.maxPendingRequests());
+                t.put("max_requests", thresholds.maxRequests());
+                t.put("max_retries", thresholds.maxRetries());
+                m.put("circuit_breakers", Map.of("thresholds", List.of(t)));
+            }
             m.put("stats", stats);
             list.add(m);
         }
         return list;
+    }
+
+    /**
+     * The circuit breaker thresholds of {@code c}'s upstreams: a server's or a chained proxy's own
+     * when it has some, else the default; null for the cache and replays, which have no upstream.
+     */
+    private org.microproxy.CircuitBreakers.Thresholds breakerThresholds(ProxyStats.Cluster c) {
+        org.microproxy.CircuitBreakers breakers = server.circuitBreakers.config();
+        Map<String, org.microproxy.CircuitBreakers.Thresholds> own = switch (c.kind()) {
+            case ProxyStats.CACHE, ProxyStats.REPLAY -> null;
+            case ProxyStats.HOST -> breakers.hosts();
+            case ProxyStats.CHAINED_PROXY -> breakers.chainedProxies();
+            default -> Map.of();
+        };
+        if (own == null) return null;
+        for (Map.Entry<String, org.microproxy.CircuitBreakers.Thresholds> e : own.entrySet()) {
+            // (The cluster's name is its host and port, an IPv6 literal without brackets, sanitized.)
+            String key = e.getKey();
+            int colon = key.lastIndexOf(':');
+            String host = key.substring(0, colon);
+            if (host.startsWith("[")) host = host.substring(1, host.length() - 1);
+            String port = key.substring(colon + 1);
+            String name = c.kind().equals(ProxyStats.HOST) ? TagExtractor.sanitize(
+                    (host.indexOf(':') >= 0 ? "[" + host + "]" : host) + ":" + port)
+                    : TagExtractor.sanitize(host + "_" + port);
+            if (name.equals(c.name())) return e.getValue();
+        }
+        return breakers.thresholds();
     }
 
     private static Map<String, Object> histogram(Histogram.Snapshot s) {
@@ -676,6 +715,16 @@ final class AdminServer {
             String name = (String) c.get("name");
             sb.append(name).append("::type::").append(c.get("type")).append('\n');
             sb.append(name).append("::health_flags::").append(c.get("health_flags")).append('\n');
+            if (c.get("circuit_breakers") instanceof Map<?, ?> breakers
+                    && breakers.get("thresholds") instanceof List<?> thresholds) {
+                for (Object t : thresholds) {
+                    ((Map<?, ?>) t).forEach((k, v) -> {
+                        if (!"priority".equals(k)) {
+                            sb.append(name).append("::default_priority::").append(k).append("::").append(v).append('\n');
+                        }
+                    });
+                }
+            }
             if (c.get("connection_pool") instanceof Map<?, ?> pool) {
                 pool.forEach((k, v) -> sb.append(name).append("::connection_pool::").append(k).append("::").append(v)
                         .append('\n'));

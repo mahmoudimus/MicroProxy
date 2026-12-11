@@ -1548,6 +1548,36 @@ public interface HttpProxyServerBootstrap {
     HttpProxyServerBootstrap withMaxConnections(int maxConnections);
 
     /**
+     * Sets Envoy's circuit breakers for the upstreams: how many connections, requests waiting for
+     * a connection, requests in progress and retries the proxy may have with each destination
+     * {@code host:port} (when it goes straight to the server) or each chained proxy (when it goes
+     * through one) at once. Over a threshold the request, or the {@code CONNECT}, is answered
+     * {@code 503} at once with the {@code UO} response flag, and {@code
+     * cluster.<cluster>.upstream_cx_overflow} or {@code upstream_rq_pending_overflow} counts it.
+     *
+     * <p>The default is {@link CircuitBreakers#defaults()}, Envoy's thresholds (1024 connections,
+     * 1024 pending requests, 1024 requests and 3 retries per upstream); {@link
+     * CircuitBreakers#unlimited()} turns them off. Unlike the shared pool's limits ({@link
+     * #withMaxConnectionsPerHost}), they apply whether or not the pool is on, and refuse rather than
+     * wait.
+     *
+     * @param circuitBreakers the thresholds, by default and per upstream
+     * @return this bootstrap
+     */
+    default HttpProxyServerBootstrap withCircuitBreakers(CircuitBreakers circuitBreakers) {
+        throw new UnsupportedOperationException(getClass().getName() + " does not support circuit breakers");
+    }
+
+    /**
+     * The circuit breakers set so far ({@link #withCircuitBreakers}).
+     *
+     * @return the circuit breakers, {@link CircuitBreakers#defaults()} unless set
+     */
+    default CircuitBreakers getCircuitBreakers() {
+        return CircuitBreakers.defaults();
+    }
+
+    /**
      * Closes pooled connections idle for longer than this; {@code null} keeps them.
      *
      * @param idleTimeout the maximum idle time before a pooled connection is closed
