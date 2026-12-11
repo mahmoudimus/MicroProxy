@@ -3,6 +3,7 @@ package org.microproxy.impl;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -16,22 +17,28 @@ import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
+import java.security.KeyStore;
 import java.security.Principal;
 import java.security.PrivateKey;
 import java.security.cert.X509Certificate;
 import java.security.spec.ECGenParameterSpec;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import javax.net.ssl.KeyManager;
+import javax.net.ssl.SNIHostName;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLEngine;
+import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.TrustManager;
+import javax.net.ssl.TrustManagerFactory;
 import javax.net.ssl.X509ExtendedKeyManager;
 import javax.net.ssl.X509TrustManager;
 import org.junit.jupiter.api.AfterEach;
@@ -133,9 +140,32 @@ class TunnelClientCertTest {
     }
 
     private static KeyMaterial relayKey() {
+        return relayKey("localhost");
+    }
+
+    private static KeyMaterial relayKey(String name) {
         KeyPair key = p384();
-        X509Certificate leaf = RELAY_CA.issue(key.getPublic(), List.of("localhost"));
+        X509Certificate leaf = RELAY_CA.issue(key.getPublic(), List.of(name));
         return new KeyMaterial(List.of(leaf, RELAY_CA.getCertificate()), key.getPrivate());
+    }
+
+    /**
+     * The relay's TLS giving {@code keys}' key material for each SNI name (null without one), and
+     * recording the names it is asked for.
+     */
+    private static SslContextSource source(Function<String, KeyMaterial> keys, List<String> asked) {
+        return new SslContextSource() {
+            @Override
+            public SSLContext getSslContext() {
+                return RELAY_TLS.getSslContext();
+            }
+
+            @Override
+            public KeyMaterial getKeyMaterial(String serverName) {
+                asked.add(String.valueOf(serverName));
+                return keys.apply(serverName);
+            }
+        };
     }
 
     /** A client certificate of {@code ca} with the common name {@code cn} and what {@code names} adds. */
@@ -185,11 +215,24 @@ class TunnelClientCertTest {
     }
 
     private Socket dial(int port, SSLContext context) throws IOException {
+        return dial(port, context, null);
+    }
+
+    /**
+     * TLS to {@code port} with {@code context}, sending {@code sni} as the server name: the JDK
+     * sends none for {@code localhost}, which {@link #dial(int, SSLContext)} names.
+     */
+    private SSLSocket dial(int port, SSLContext context, String sni) throws IOException {
         Socket plain = new Socket(TestSupport.LOOPBACK, port);
         closing.add(plain);
         SSLSocket tls = (SSLSocket) context.getSocketFactory().createSocket(plain, "localhost", port, true);
         closing.add(tls);
         tls.setUseClientMode(true);
+        if (sni != null) {
+            SSLParameters parameters = tls.getSSLParameters();
+            parameters.setServerNames(List.of(new SNIHostName(sni)));
+            tls.setSSLParameters(parameters);
+        }
         tls.setSoTimeout(20_000);
         tls.startHandshake();
         return tls;
@@ -405,6 +448,109 @@ class TunnelClientCertTest {
         Recording keys = new Recording();
         dial(relay.address().getPort(), recordingContext(keys)).close();
         assertEquals(0, keys.asked.get());
+    }
+
+    @Test
+    void anExpiredOrNotYetValidCertificateFailsTheTlsHandshake() {
+        AtomicInteger asked = new AtomicInteger();
+        TunnelListener relay = relay(options(TunnelAuthenticator.anyOf(counting(TOKENS, asked), CERTS)));
+        Instant now = Instant.now();
+        KeyMaterial expired = agentKey(AGENT_CA, "agent-notebooks", b -> b
+                .addSubjectAltNameUri("urn:microproxy:backend:notebooks")
+                .validity(now.minus(Duration.ofDays(30)), now.minus(Duration.ofDays(1))));
+        KeyMaterial early = agentKey(AGENT_CA, "agent-notebooks", b -> b
+                .addSubjectAltNameUri("urn:microproxy:backend:notebooks")
+                .validity(now.plus(Duration.ofDays(1)), now.plus(Duration.ofDays(30))));
+        assertEquals(-1, upgrade(relay, expired, "notebooks", TOKEN), "expired, even with a good token");
+        assertEquals(-1, upgrade(relay, early, "notebooks", TOKEN), "not yet valid, even with a good token");
+        assertEquals(0, asked.get());
+        await("the failed handshakes counted", () -> relay.failedUpgrades(TestSupport.LOOPBACK) == 2);
+        TunnelListener certsOnly = relay(options(CERTS));
+        assertEquals(-1, upgrade(certsOnly, expired, "notebooks", null));
+        assertFalse(certsOnly.registry().hasAgents("notebooks"));
+        assertEquals(101, upgrade(certsOnly, agentKey("notebooks"), "notebooks", null), "a valid one is let in");
+    }
+
+    @Test
+    void aCertificateForServersOnlyFailsTheTlsHandshake() {
+        AtomicInteger asked = new AtomicInteger();
+        TunnelListener relay = relay(options(TunnelAuthenticator.anyOf(counting(TOKENS, asked), CERTS)));
+        KeyMaterial serverOnly = agentKey(AGENT_CA, "agent-notebooks", b -> b
+                .addSubjectAltNameUri("urn:microproxy:backend:notebooks").extendedKeyUsage(true, false));
+        assertEquals(-1, upgrade(relay, serverOnly, "notebooks", TOKEN), "serverAuth only, even with a good token");
+        assertEquals(0, asked.get());
+        TunnelListener certsOnly = relay(options(CERTS));
+        assertEquals(-1, upgrade(certsOnly, serverOnly, "notebooks", null));
+        assertFalse(certsOnly.registry().hasAgents("notebooks"));
+        KeyMaterial both = agentKey(AGENT_CA, "agent-notebooks", b -> b
+                .addSubjectAltNameUri("urn:microproxy:backend:notebooks").extendedKeyUsage(true, true));
+        assertEquals(101, upgrade(certsOnly, both, "notebooks", null), "serverAuth and clientAuth is let in");
+    }
+
+    @Test
+    void anSniNameTheRelaysTlsHasNoCertificateForGetsItsDefaultOne() throws Exception {
+        List<String> asked = new CopyOnWriteArrayList<>();
+        // As SslContextSource.getKeyMaterial allows: key material without SNI, none for other names.
+        SslContextSource defaultOnly = source(name -> name == null ? RELAY_KEY : null, asked);
+        TunnelListener relay = relay(options(TunnelAuthenticator.anyOf(TOKENS, CERTS)).tls(defaultOnly));
+        SSLSocket s = dial(relay.address().getPort(), TunnelTls.agentContext(agentKey("notebooks"), RELAY_TRUST),
+                "relay.example.com");
+        assertTrue(asked.contains("relay.example.com"), "the relay was asked for the name: " + asked);
+        assertEquals(RELAY_KEY.chain().getFirst(), s.getSession().getPeerCertificates()[0]);
+        TunnelHandshake.writeRequest(s.getOutputStream(), "relay.example.com", TunnelHandshake.PATH, "notebooks", null);
+        TunnelHandshake.readResponse(s.getInputStream());
+        // A token without a certificate, too.
+        SSLSocket t = dial(relay.address().getPort(), RELAY_CA.clientContext(), "relay.example.com");
+        TunnelHandshake.writeRequest(t.getOutputStream(), "relay.example.com", TunnelHandshake.PATH, "notebooks", TOKEN);
+        TunnelHandshake.readResponse(t.getInputStream());
+    }
+
+    @Test
+    void anSniNameTheRelaysTlsHasACertificateForGetsThatOne() throws Exception {
+        List<String> asked = new CopyOnWriteArrayList<>();
+        KeyMaterial named = relayKey("relay.example.com");
+        SslContextSource byName = source(name -> "relay.example.com".equals(name) ? named : RELAY_KEY, asked);
+        TunnelListener relay = relay(options(CERTS).tls(byName));
+        KeyMaterial key = agentKey("notebooks");
+        // A context for each connection, so none resumes the session of another name.
+        SSLSocket s = dial(relay.address().getPort(), TunnelTls.agentContext(key, RELAY_TRUST), "relay.example.com");
+        assertEquals(named.chain().getFirst(), s.getSession().getPeerCertificates()[0]);
+        TunnelHandshake.writeRequest(s.getOutputStream(), "relay.example.com", TunnelHandshake.PATH, "notebooks", null);
+        TunnelHandshake.readResponse(s.getInputStream());
+        SSLSocket other = dial(relay.address().getPort(), TunnelTls.agentContext(key, RELAY_TRUST), "other.example.com");
+        assertEquals(RELAY_KEY.chain().getFirst(), other.getSession().getPeerCertificates()[0], "another name");
+        SSLSocket none = (SSLSocket) dial(relay.address().getPort(), TunnelTls.agentContext(key, RELAY_TRUST));
+        assertEquals(RELAY_KEY.chain().getFirst(), none.getSession().getPeerCertificates()[0], "no name");
+        assertTrue(asked.containsAll(List.of("relay.example.com", "other.example.com", "null")), asked.toString());
+    }
+
+    @Test
+    void aJvmDefaultContextTheApplicationSetIsNotTakenForTheSystemTrust() throws Exception {
+        AgentOptions options = AgentOptions.builder().relay(URI.create("https://localhost:1")).backend("notebooks")
+                .clientKeyMaterial(agentKey("notebooks")).build();
+        assertNotNull(new TunnelDialer(options), "the JDK's own default context: its trust store");
+        // A default of the application's, made outside SslContexts, that trusts only the relay's CA.
+        KeyStore anchors = KeyStore.getInstance(KeyStore.getDefaultType());
+        anchors.load(null, null);
+        anchors.setCertificateEntry("relay", RELAY_CA.getCertificate());
+        TrustManagerFactory factory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+        factory.init(anchors);
+        SSLContext custom = SSLContext.getInstance("TLS");
+        custom.init(null, factory.getTrustManagers(), null);
+        SSLContext jdk = SSLContext.getDefault();
+        SSLContext.setDefault(custom);
+        try {
+            assertNull(SslContexts.trustManagerOf(custom), "its trust cannot be read");
+            IllegalStateException e = assertThrows(IllegalStateException.class, () -> new TunnelDialer(options));
+            assertTrue(e.getMessage().contains("SSLContext.setDefault"), e.getMessage());
+            // One SslContexts made can be read, and is used.
+            SSLContext known = SslContexts.trusting(RELAY_CA.getCertificate());
+            SSLContext.setDefault(known);
+            assertNotNull(new TunnelDialer(options));
+        } finally {
+            SSLContext.setDefault(jdk);
+        }
+        assertNotNull(SslContexts.trustManagerOf(SSLContext.getDefault()), "the JDK's own again");
     }
 
     // ---- a client that records being asked for a certificate --------------------------------------------

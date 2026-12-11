@@ -327,10 +327,12 @@ public final class AgentOptions {
          * a certificate, whichever CAs the relay says it trusts, provided its key type is one the
          * handshake allows; the key manager of the {@link #trust} context, if any, is then not
          * used. The relay's certificate is still checked with {@link #trust}'s trust:
-         * the JVM's default, or that of a context made by {@link SslContexts} or {@link
+         * the JDK's default trust store, or that of a context made by {@link SslContexts} or {@link
          * org.microproxy.tls.CertificateAuthority#clientContext()}, whose trust can be read; a
          * context of another kind cannot be combined with this (put the key in its key manager
-         * instead).
+         * instead). Without {@link #trust}, a JVM default context the application set ({@link
+         * SSLContext#setDefault}) counts as such a context: unless {@link SslContexts} made it,
+         * the agent refuses to start rather than check relays with the trust store instead.
          *
          * @param keyMaterial the certificate chain, the agent's certificate first, and its
          *     private key; or null for none
