@@ -68,8 +68,8 @@ mvn test -Dtest=DnssecLiveTest -Dmicroproxy.dns.live=true [-Dmicroproxy.dns.reco
 [Reverse tunnels](../guides/reverse-tunnels.md) are tested end to end in one JVM. The test jar's
 `ReverseTunnelHarness` starts an origin, a relay whose tunnel port has a self-signed certificate,
 and an agent that dials it. It returns once the relay lists the agent's tunnels: it polls the
-relay's registry (`RelayProbe`) and does not sleep. Built with `restartable()`, it can restart the
-relay while the agent stays up. The `ReverseTunnel*Test` classes send requests from HTTP/1.1,
+relay's registry (`RelayProbe`) and does not sleep. It can restart the relay on the same tunnel
+port while the agent stays up, so the agent's own redial of that address is tested. The `ReverseTunnel*Test` classes send requests from HTTP/1.1,
 HTTP/2 and HTTP/3 users through a relay and an agent. They check bodies streamed both ways, a
 256 MiB upload under flow control, trailers, gRPC (grpcio), WebSockets as extended `CONNECT`,
 reconnects, the agent's filters, cache, WARC recording and access log, and the relay's

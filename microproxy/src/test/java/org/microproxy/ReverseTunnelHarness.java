@@ -1,18 +1,14 @@
 package org.microproxy;
 
-import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.net.BindException;
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
-import java.net.Socket;
 import java.net.URI;
 import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import javax.net.ssl.SSLContext;
@@ -27,10 +23,9 @@ import org.microproxy.tls.SslContexts;
  * the origin. {@link Builder#start()} returns once the relay's registry lists the agent's tunnels,
  * so a test's first request already has an agent; nothing waits by sleeping.
  *
- * <p>A harness built {@linkplain Builder#restartable() restartable} can {@linkplain #restartRelay()
- * restart its relay}: its agent then dials a port the harness holds for the whole test, which
- * forwards each connection to the relay's tunnel port of the moment, so the new relay need not take
- * back the old one's port, which the system may have handed to another socket meanwhile.
+ * <p>The agent dials the relay's tunnel port itself ({@link #agentRelay()}), with nothing of the
+ * harness in between, so {@linkplain #restartRelay() restarting the relay} tests the agent's own
+ * redial of the same address: the new relay takes back the old one's tunnel port.
  *
  * <p>Users reach the relay on {@link #userAddress()}. Each side's bootstrap can be configured
  * further ({@link Builder#relay}, {@link Builder#agent}), and so can its options ({@link
@@ -54,8 +49,7 @@ public final class ReverseTunnelHarness implements AutoCloseable {
     private volatile HttpProxyServer relay;
     private volatile HttpProxyServer agent;
     private volatile int tunnelPort;
-    /** The port the agent dials when the harness is restartable; null otherwise. */
-    private Front front;
+    private volatile URI agentRelay;
 
     private ReverseTunnelHarness(Builder spec) {
         this.spec = spec;
@@ -72,7 +66,6 @@ public final class ReverseTunnelHarness implements AutoCloseable {
         private final String target;
         private String backend = BACKEND;
         private int connections = 1;
-        private boolean restartable;
         private Consumer<HttpProxyServerBootstrap> relay = b -> {};
         private Consumer<HttpProxyServerBootstrap> agent = b -> {};
         private Consumer<RelayOptions.Builder> relayOptions = o -> {};
@@ -92,15 +85,6 @@ public final class ReverseTunnelHarness implements AutoCloseable {
         /** The tunnels the agent keeps open (default 1); {@link #start()} waits for all of them. */
         public Builder connections(int connections) {
             this.connections = connections;
-            return this;
-        }
-
-        /**
-         * Lets the test {@linkplain ReverseTunnelHarness#restartRelay() restart the relay}: the
-         * agent dials a port the harness holds, which forwards to the relay's tunnel port.
-         */
-        public Builder restartable() {
-            this.restartable = true;
             return this;
         }
 
@@ -141,8 +125,7 @@ public final class ReverseTunnelHarness implements AutoCloseable {
         public ReverseTunnelHarness start() {
             ReverseTunnelHarness h = new ReverseTunnelHarness(this);
             try {
-                if (restartable) h.front = new Front();
-                h.startRelay();
+                h.startRelay(0);
                 h.startAgent();
                 h.awaitAgents(connections);
                 return h;
@@ -153,20 +136,37 @@ public final class ReverseTunnelHarness implements AutoCloseable {
         }
     }
 
-    private void startRelay() {
-        RelayOptions.Builder options = RelayOptions.builder().tunnelPort(0).tls(tunnelTls)
+    /** Starts a relay whose tunnel port is {@code port}, or any free one for 0. */
+    private void startRelay(int port) {
+        RelayOptions.Builder options = RelayOptions.builder().tunnelPort(port).tls(tunnelTls)
                 .authenticator(TunnelTokens.parse(spec.backend + "=" + TOKEN, "harness")).defaultBackend(spec.backend);
         spec.relayOptions.accept(options);
+        if (port != 0) options.tunnelPort(port); // a restart: where the agent redials
         HttpProxyServerBootstrap b = MicroProxy.bootstrap().withName("relay").withPort(0).withRelay(options.build());
         spec.relay.accept(b);
         relay = b.start();
         tunnelPort = RelayProbe.tunnelAddress(relay).getPort();
-        if (front != null) front.target = tunnelPort;
+    }
+
+    /**
+     * Starts a relay on tunnel port {@code port}; false when the port is taken. Between the old
+     * relay's stop and this bind the port is free, and any socket of the system may take it for a
+     * while (the old relay's sockets do not: the tunnel port is bound with SO_REUSEADDR).
+     */
+    private boolean tryStartRelay(int port) {
+        try {
+            startRelay(port);
+            return true;
+        } catch (UncheckedIOException e) {
+            if (e.getCause() instanceof BindException) return false;
+            throw e;
+        }
     }
 
     private void startAgent() {
+        agentRelay = URI.create("https://localhost:" + tunnelPort);
         AgentOptions.Builder options = AgentOptions.builder()
-                .relay(URI.create("https://localhost:" + (front != null ? front.port() : tunnelPort)))
+                .relay(agentRelay)
                 .backend(spec.backend)
                 .target(ReverseProxyMode.parse(spec.target))
                 .token(() -> TOKEN)
@@ -199,9 +199,14 @@ public final class ReverseTunnelHarness implements AutoCloseable {
         return new InetSocketAddress(TestSupport.LOOPBACK, relay.getListenAddress().getPort());
     }
 
-    /** {@return the relay's tunnel port (which a restartable harness's agent reaches through a port of the harness)} */
+    /** {@return the relay's tunnel port, the same after a {@linkplain #restartRelay() restart}} */
     public int tunnelPort() {
         return tunnelPort;
+    }
+
+    /** {@return the relay address the agent was given and dials: the relay's tunnel port, over TLS} */
+    public URI agentRelay() {
+        return agentRelay;
     }
 
     /** {@return the certificate of the relay's tunnel port, which the agent trusts} */
@@ -231,16 +236,14 @@ public final class ReverseTunnelHarness implements AutoCloseable {
 
     /**
      * Stops the relay at once ({@link HttpProxyServer#abort()}), which drops the agent's tunnels,
-     * starts a new one, and waits until the agent has dialed it again and the new relay lists all
-     * its tunnels. Users reach the new relay on a new {@link #userAddress()}.
-     *
-     * @throws IllegalStateException unless the harness was built {@linkplain Builder#restartable() restartable}
+     * starts a new one on the same tunnel port, and waits until the agent has redialed that address
+     * and the new relay lists all its tunnels. Users reach the new relay on a new {@link
+     * #userAddress()}. Fails if the port stays taken by another socket for 30 seconds.
      */
     public void restartRelay() {
-        if (front == null) throw new IllegalStateException("build the harness restartable() to restart its relay");
+        int port = tunnelPort;
         relay.abort();
-        front.dropConnections(); // as a relay host going away would
-        startRelay();
+        await("the relay's tunnel port " + port + " to be free again", () -> tryStartRelay(port));
         awaitAgents(spec.connections);
     }
 
@@ -265,100 +268,12 @@ public final class ReverseTunnelHarness implements AutoCloseable {
         HttpProxyServer r = relay;
         if (a != null) a.abort();
         if (r != null) r.abort();
-        if (front != null) front.close();
         for (AutoCloseable c : closing) {
             try {
                 c.close();
             } catch (Exception e) {
                 // the next one
             }
-        }
-    }
-
-    /**
-     * A loopback port held for the whole test that forwards each connection, both ways, to the
-     * relay's tunnel port of the moment ({@link #target}); a connection ends on both sides when
-     * either side ends it.
-     */
-    private static final class Front implements AutoCloseable {
-        private final ServerSocket socket;
-        private final Set<Socket> open = ConcurrentHashMap.newKeySet();
-        volatile int target;
-
-        Front() {
-            try {
-                socket = new ServerSocket(0, 50, TestSupport.LOOPBACK);
-            } catch (IOException e) {
-                throw new UncheckedIOException(e);
-            }
-            Thread.ofVirtual().name("tunnel-harness-front").start(this::acceptLoop);
-        }
-
-        int port() {
-            return socket.getLocalPort();
-        }
-
-        private void acceptLoop() {
-            while (!socket.isClosed()) {
-                Socket agent;
-                try {
-                    agent = socket.accept();
-                } catch (IOException e) {
-                    return;
-                }
-                Thread.ofVirtual().start(() -> forward(agent));
-            }
-        }
-
-        private void forward(Socket agent) {
-            open.add(agent);
-            Socket relay = null;
-            try {
-                relay = new Socket(TestSupport.LOOPBACK, target);
-                open.add(relay);
-                Socket to = relay;
-                Thread.ofVirtual().start(() -> pipe(agent, to));
-                pipe(relay, agent);
-            } catch (IOException e) {
-                close(agent);
-                close(relay);
-            }
-        }
-
-        /** Copies {@code from} to {@code to} until either ends, then closes both. */
-        private void pipe(Socket from, Socket to) {
-            try {
-                from.getInputStream().transferTo(to.getOutputStream());
-            } catch (IOException e) {
-                // the other side, or the test, ended it
-            } finally {
-                close(from);
-                close(to);
-            }
-        }
-
-        private void close(Socket s) {
-            if (s == null) return;
-            open.remove(s);
-            try {
-                s.close();
-            } catch (IOException e) {
-                // closed
-            }
-        }
-
-        void dropConnections() {
-            open.forEach(this::close);
-        }
-
-        @Override
-        public void close() {
-            try {
-                socket.close();
-            } catch (IOException e) {
-                // closed
-            }
-            dropConnections();
         }
     }
 }
