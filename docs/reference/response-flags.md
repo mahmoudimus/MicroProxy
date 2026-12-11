@@ -28,6 +28,7 @@ as it did; trackers, filters, scripts (`ctx.failure`, `ctx.response_flags`,
 | a `ConcurrencyLimiter` refused it | `RL` | `concurrency_limited` |
 | every chained proxy (with backoff between them) failed | `URX`, with the last one's flag | as the last failure |
 | an exchange, tunnel or CONNECT-UDP flow sat idle for the idle timeout | `SI` | `stream_idle_timeout` |
+| an exchange, tunnel or flow still in progress when its client connection's `drain_timeout` was up after its `max_connection_duration` ([connection lifetime](../guides/protocol-policies.md#connection-lifetime)) | `DT` | `max_connection_duration_reached` |
 | the proxy authenticator refused the client (`407`) | `UAEX` | `auth_rejected` |
 | a filter aborted the exchange (returned `null`) | `LR` | `filter_aborted` |
 | `425 Too Early` for a request in 0-RTT data | none | `too_early` |

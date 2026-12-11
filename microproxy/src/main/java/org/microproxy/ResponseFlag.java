@@ -61,7 +61,10 @@ public enum ResponseFlag {
     RESPONSE_FROM_CACHE_FILTER("RFCF", "ResponseFromCacheFilter"),
     /** {@code NFCF}: no filter configuration was found. Not set by the proxy. */
     NO_FILTER_CONFIG_FOUND("NFCF", "NoFilterConfigFound"),
-    /** {@code DT}: the request exceeded its maximum duration. Not set by the proxy. */
+    /**
+     * {@code DT}: the request exceeded its maximum duration: its client connection's {@code
+     * max_connection_duration} and then {@code drain_timeout} were up while it was in progress.
+     */
     DURATION_TIMEOUT("DT", "DurationTimeout"),
     /** {@code UPE}: the server's response was malformed. */
     UPSTREAM_PROTOCOL_ERROR("UPE", "UpstreamProtocolError"),

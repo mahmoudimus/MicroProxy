@@ -32,7 +32,7 @@ cardinality](../observability/metrics.md#clusters-and-cardinality)).
 | `http.<name>.downstream_cx_http1_total`, `_http2_total`, `_http3_total` | counter | connections by the protocols they carried (once each) |
 | `http.<name>.downstream_cx_ssl_total` | counter | connections that completed a TLS handshake (TLS listener or interception) |
 | `http.<name>.downstream_cx_destroy`, `_destroy_remote`, `_destroy_local` | counter | connections closed: by the client, or by the proxy (timeouts, `Connection: close`, stopping) |
-| `http.<name>.downstream_cx_max_requests_reached`, `_max_duration_reached` | counter | **not enforced yet** ([#93](https://github.com/mahmoudimus/MicroProxy/issues/93)), so `0` until it is: client connections closed (`Connection: close`, GOAWAY) after `max_requests_per_connection` requests / after `max_connection_duration` ([limits](../guides/protocol-policies.md#connection-stream-and-header-limits)) |
+| `http.<name>.downstream_cx_max_requests_reached`, `_max_duration_reached` | counter | client connections closed (`Connection: close`, GOAWAY) after `max_requests_per_connection` requests / after `max_connection_duration`; a connection counts once, under what first told it to go away (this, or `downstream_cx_drain_close`) ([connection lifetime](../guides/protocol-policies.md#connection-lifetime)) |
 | `http.<name>.downstream_cx_length_ms` | histogram | how long connections were open |
 | `http.<name>.downstream_cx_rx_bytes_total`, `_tx_bytes_total` | counter | bytes read from / written to clients (decrypted, over TLS; HTTP/1 and HTTP/2) |
 | `listener.<address>.downstream_cx_total`, `_active`, `_destroy` | counter, gauge | the TCP listener's connections |
