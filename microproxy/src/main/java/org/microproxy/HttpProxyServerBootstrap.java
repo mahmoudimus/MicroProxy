@@ -1534,6 +1534,30 @@ public interface HttpProxyServerBootstrap {
     }
 
     /**
+     * Envoy's overload manager ({@link OverloadManager}): resource monitors (the heap, the client
+     * connections, the requests in progress) and the actions that shed load as their pressure
+     * rises. Its pressures and actions are the admin's {@code /overload} and the gauges {@code
+     * overload.*}; with {@link OverloadManager.Builder#failReadinessOnStopAcceptingRequests},
+     * {@code /ready} answers {@code 503 OVERLOADED} while requests are refused. The server refuses
+     * to start if a monitor cannot work: the connections monitor without {@link
+     * #withGlobalDownstreamMaxConnections}, the heap monitor without a maximum heap. Null (the
+     * default) means none. A clone runs its own, on the same configuration.
+     *
+     * @param manager the overload manager, or null for none
+     * @return this bootstrap
+     */
+    default HttpProxyServerBootstrap withOverloadManager(OverloadManager manager) {
+        throw new UnsupportedOperationException(getClass().getName() + " does not support an overload manager");
+    }
+
+    /**
+     * {@return the overload manager set with {@link #withOverloadManager}, or null for none}
+     */
+    default OverloadManager getOverloadManager() {
+        return null;
+    }
+
+    /**
      * The command line the proxy was started with, which the admin's {@code /server_info} shows
      * (secret values redacted) as Envoy shows its own; the launcher passes its arguments.
      *

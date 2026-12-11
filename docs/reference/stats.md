@@ -60,6 +60,8 @@ cardinality](../observability/metrics.md#clusters-and-cardinality)).
 | `server.state` | gauge | Envoy's numbers: 0 live, 1 draining, 2 pre-initializing, 3 initializing (4 stopped) |
 | `http.<name>.downstream_cx_drain_close` | counter | client connections told to go away while draining or with a failed health check (`Connection: close`, GOAWAY) |
 | `listener_manager.total_listeners_active`, `total_listeners_draining` / `listener_stopped` | gauge / counter | listeners accepting, those accepting while the proxy drains / listeners closed |
+| `overload.<monitor>.pressure` / `failed_updates` | gauge / counter | the [overload manager](../guides/overload-manager.md)'s monitors (`envoy.resource_monitors.fixed_heap`, `envoy.resource_monitors.global_downstream_max_connections`, `microproxy.resource_monitors.active_requests`, your own): pressure as a rounded percentage (100 = the monitor's maximum, more past it) / measurements that threw |
+| `overload.<action>.active`, `scale_percent` | gauge | each configured overload action (`envoy.overload_actions.reduce_timeouts`, ...): 1 while saturated, else 0; its scale as a percentage, 0 to 99 while scaling, 100 saturated |
 
 ## HTTP/2 and HTTP/3 codecs
 

@@ -1726,6 +1726,7 @@ final class ClientConnection implements Runnable {
         if (ex.counted) return;
         ex.counted = true;
         server.stats.http.requestStarted(ex.kind);
+        server.overload.requestStarted();
     }
 
     /**
@@ -1735,6 +1736,7 @@ final class ClientConnection implements Runnable {
     private void recordExchange(Exchange ex) {
         if (ex.recorded) return;
         ex.recorded = true;
+        if (ex.counted) server.overload.requestEnded();
         ClientFlowContext flow = ex.flow;
         if (!ex.completed && !flow.hasResponseFlags() && flow.failureOrNull() == null) {
             // Abandoned without a reason of its own: the client side ended it.

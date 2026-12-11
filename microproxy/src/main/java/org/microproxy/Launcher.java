@@ -188,6 +188,20 @@ public final class Launcher {
               --health-check-path <path>   answer health checks on the proxy's listener: 200, or
                                            503 when failed (admin /healthcheck/fail) or draining
               --health-check-pass-through  forward a healthy health check to the server instead
+              --overload-heap-max <size>   overload manager: monitor the heap against this maximum,
+                                           bytes (1g, 1024m) or a share of the JVM's (90%)
+              --overload-connections       overload manager: monitor client connections against
+                                           --global-downstream-max-connections
+              --overload-max-active-requests <n>  overload manager: monitor the requests in
+                                           progress against n
+              --overload-action <action>=<threshold>[:<saturation>][@<monitor>]  an overload
+                                           action (reduce_timeouts, disable_http_keepalive,
+                                           stop_accepting_requests, stop_accepting_connections,
+                                           reject_incoming_connections) and its trigger; repeatable
+              --overload-refresh-interval <millis>  how often the pressures are measured
+                                           (default 1000)
+              --overload-fail-readiness    /ready answers 503 OVERLOADED while
+                                           stop_accepting_requests is saturated
               --log-http <level>           log whole requests and responses: basic, headers or
                                            body (to the System.Logger org.microproxy.http)
               --log-http-json              write --log-http as JSON lines (headers if no level)
@@ -473,6 +487,7 @@ public final class Launcher {
         String statsd = null;
         boolean dogStatsd = false;
         StatsRegistry.Builder statsOptions = null;
+        OverloadManager.Builder overload = null;
         String accessLogJson = null;
         List<String> accessLogFilters = new ArrayList<>();
         HttpLogger.Level logHttp = null;
@@ -655,6 +670,15 @@ public final class Launcher {
                 case "--drain-strategy" -> bootstrap.withDrainStrategy(DrainStrategy.parse(value(queue, arg)));
                 case "--health-check-path" -> healthCheckPath = value(queue, arg);
                 case "--health-check-pass-through" -> healthCheckPassThrough = true;
+                case "--overload-heap-max" -> overload = overloadOptions(overload, bootstrap).heapMonitor(value(queue, arg));
+                case "--overload-connections" -> overload = overloadOptions(overload, bootstrap).connectionsMonitor();
+                case "--overload-max-active-requests" ->
+                        overload = overloadOptions(overload, bootstrap).activeRequestsMonitor(longValue(queue, arg));
+                case "--overload-action" -> overload = overloadOptions(overload, bootstrap).action(value(queue, arg));
+                case "--overload-refresh-interval" ->
+                        overload = overloadOptions(overload, bootstrap).refreshInterval(Duration.ofMillis(longValue(queue, arg)));
+                case "--overload-fail-readiness" ->
+                        overload = overloadOptions(overload, bootstrap).failReadinessOnStopAcceptingRequests(true);
                 case "--log-http" -> logHttp = logHttpLevel(value(queue, arg));
                 case "--log-http-json" -> logHttpJson = true;
                 case "--log-http-view" -> logHttpView = value(queue, arg);
@@ -779,6 +803,13 @@ public final class Launcher {
                         throw new IllegalArgumentException("unknown option: " + arg + "\n\n" + usage);
                     }
                 }
+            }
+        }
+        if (overload != null) {
+            try {
+                bootstrap.withOverloadManager(overload.build());
+            } catch (IllegalStateException e) {
+                throw new IllegalArgumentException(e.getMessage(), e);
             }
         }
         if (healthCheckPath != null) {
@@ -1163,6 +1194,13 @@ public final class Launcher {
     /** {@code options}, or a new builder of stats options if it is null. */
     private static StatsRegistry.Builder statsOptions(StatsRegistry.Builder options) {
         return options != null ? options : StatsRegistry.builder();
+    }
+
+    /** The overload manager the flags build: {@code options}, or the one from {@code --config} to add to, or a new one. */
+    private static OverloadManager.Builder overloadOptions(OverloadManager.Builder options, HttpProxyServerBootstrap bootstrap) {
+        if (options != null) return options;
+        OverloadManager fromConfig = bootstrap.getOverloadManager();
+        return fromConfig != null ? fromConfig.toBuilder() : OverloadManager.builder();
     }
 
     /** {@code source} with {@code limiter} replacing its concurrency limiters, or first if it has none. */

@@ -100,6 +100,7 @@ nav:
       - Scripting with Starlark: guides/scripting.md
       - DNSSEC: guides/dnssec.md
       - Performance options: guides/performance.md
+      - Overload manager: guides/overload-manager.md
   - Observability:
       - Access logs: observability/access-logs.md
       - Metrics, Prometheus and statsd: observability/metrics.md

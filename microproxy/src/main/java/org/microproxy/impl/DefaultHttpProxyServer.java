@@ -224,6 +224,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
      * by; one for a server and its clones, as Envoy's limit counts all of a process's listeners.
      */
     final DownstreamConnectionLimits downstreamLimits;
+    /** The overload manager's monitors and actions' scales; one with none when not configured. */
+    final Overload overload;
     private ServerSocket serverSocket;
     private ExecutorService executor;
     private Thread acceptor;
@@ -360,6 +362,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         this.socketBuffers = b.socketBuffers;
         this.downstreamLimits = b.sharedDownstreamLimits != null ? b.sharedDownstreamLimits
                 : new DownstreamConnectionLimits(b.globalDownstreamMaxConnections, b.maxConnectionsPerClient);
+        this.overload = Overload.of(b.overloadManager, b.name, downstreamLimits);
         this.tlsHandshakeTimeout = b.tlsHandshakeTimeout;
         this.policies = new EffectivePolicy[] {null, EffectivePolicy.of(b.effectivePolicy(1)),
                 EffectivePolicy.of(b.effectivePolicy(2)), EffectivePolicy.of(b.effectivePolicy(3))};
@@ -547,6 +550,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         }
         stats.bound(boundAddress);
         stats.registerServer(this, config.httpCache, filtersSource);
+        overload.registerStats(stats.registry);
         if (http3) {
             if (http3Options.altSvc() && reverseProxy != null) {
                 // (A forward proxy's responses are its servers': their Alt-Svc is theirs to give.)
@@ -575,6 +579,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         }
         // A platform, non-daemon acceptor keeps the JVM alive while the proxy runs, like Netty's
         // event loops did; all per-connection work happens on (daemon) virtual threads.
+        overload.start();
         acceptor = Thread.ofPlatform().name(name + "-acceptor").daemon(false).start(this::acceptLoop);
         state.compareAndSet(ServerState.INITIALIZING, ServerState.LIVE);
         LOG.log(Level.INFO, "{0} listening on {1}", name, boundAddress);
@@ -1007,6 +1012,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
+        overload.stop();
         AutoCloseable resource;
         while ((resource = closeOnStop.poll()) != null) {
             try {

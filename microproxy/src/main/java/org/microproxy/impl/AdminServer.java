@@ -119,7 +119,8 @@ final class AdminServer {
                 new Endpoint("/stats/prometheus", "the stats in Prometheus's text format 0.0.4; ?filter=, ?usedonly",
                         GET, (p, m) -> prometheus(p)),
                 new Endpoint("/ready", "200 LIVE when ready for traffic, else 503 and the state "
-                        + "(DRAINING, INITIALIZING, HEALTH_CHECK_FAILED, NOT_READY); needs no token", GET, (p, m) -> ready()),
+                        + "(DRAINING, INITIALIZING, HEALTH_CHECK_FAILED, OVERLOADED, NOT_READY); needs no token", GET,
+                        (p, m) -> ready()),
                 new Endpoint("/live", "200 ALIVE unless the proxy has stopped or its listener no longer accepts "
                         + "(503 and STOPPED or NOT_ACCEPTING), for a liveness probe", GET, (p, m) -> live()),
                 new Endpoint("/server_info", "version, state, uptime, listeners, features, JVM and command line (JSON)",
@@ -138,7 +139,9 @@ final class AdminServer {
                 new Endpoint("/drain_listeners", "POST: stop accepting connections; ?graceful drains for the drain "
                         + "time first; ?inboundonly is accepted (every proxy listener is inbound)", POST,
                         (p, m) -> drainListeners(p)),
-                new Endpoint("/quitquitquit", "POST: stop the proxy gracefully", POST, (p, m) -> quit()));
+                new Endpoint("/quitquitquit", "POST: stop the proxy gracefully", POST, (p, m) -> quit()),
+                new Endpoint("/overload", "the overload manager's resource pressures and actions (JSON)", GET,
+                        (p, m) -> Reply.json(server.overload.describe())));
         this.endpoints = !statsOnly ? all : all.stream()
                 .filter(e -> e.path.equals("/") || STATS_PATHS.contains(e.path)).toList();
     }
@@ -393,6 +396,7 @@ final class AdminServer {
         ServerState state = server.state();
         if (state != ServerState.LIVE) return Reply.text(503, state.name() + "\n");
         if (server.isHealthCheckFailed()) return Reply.text(503, "HEALTH_CHECK_FAILED\n");
+        if (server.overload.failsReadiness()) return Reply.text(503, "OVERLOADED\n");
         if (!server.readinessCheckPasses()) return Reply.text(503, "NOT_READY\n");
         return Reply.text(200, "LIVE\n");
     }
@@ -530,6 +534,7 @@ final class AdminServer {
         f.put("metrics", registry().enabled());
         f.put("tracing", server.tracer != FlowTracer.NOOP);
         f.put("health_check_path", server.healthCheckPath != null);
+        f.put("overload_manager", server.overload.enabled());
         return f;
     }
 
