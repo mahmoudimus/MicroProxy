@@ -3171,7 +3171,8 @@ final class ClientConnection implements Runnable {
      * makes); a larger one (declared, or found to be as it is read) is streamed as it would have
      * been, the pieces read so far first ({@link Retries#readAhead}), and is never retried.
      * Returns false when the body could not be read: the client left, or sent a malformed body
-     * (answered {@code 400}), as {@link #send} would have found out.
+     * (answered {@code 400}), as {@link #send} would have found out. A read that passed one of the
+     * request's deadlines throws, a {@link ClientFailure}, for {@link #handleRequest} to answer.
      */
     private boolean readForReplay(Exchange ex, int maxBytes) throws IOException {
         if (ex.body.declaredLength() > maxBytes) return true;
@@ -3188,6 +3189,10 @@ final class ClientConnection implements Runnable {
             try {
                 content = ex.body.next();
             } catch (IOException e) {
+                // A deadline (request_timeout, stream_idle_timeout, max_stream_duration) is not the
+                // client leaving: handleRequest answers it 408 and counts it, as it does when the
+                // filters buffer the body.
+                if (ex.durationExceeded || RequestTimeoutException.in(e) != null) throw new ClientFailure(e);
                 return clientBodyFailed(ex, new ClientFailure(e));
             }
             if (content == null) break;

@@ -118,6 +118,25 @@ class StreamIdleTimeoutTest {
     }
 
     @Test
+    void anHttp2BodyReadForARetryPolicyThatStallsGets408WithSi() throws Exception {
+        // With a retry policy, the body of an idempotent request is read before it goes on, to be
+        // sent again if need be: that read ends at the stream idle timeout as any other does.
+        String upstream = upstream();
+        proxy = h2c(upstream).withStreamIdleTimeout(IDLE)
+                .withRetryPolicy(RetryPolicy.builder().retryOn(RetryPolicy.RetryOn.CONNECT_FAILURE).build()).start();
+        H2StreamClient client = h2Client(upstream);
+        long started = System.nanoTime();
+        H2StreamClient.Stream stalled = client.open(client.request("PUT", "/stalled", "content-length", "10"), false);
+        stalled.out().write("ab".getBytes(StandardCharsets.US_ASCII));
+        assertEquals(408, stalled.status());
+        long elapsed = millisSince(started);
+        assertTrue(elapsed >= IDLE.toMillis() - 50 && elapsed < 10_000, "408 after " + elapsed + " ms");
+        assertIdleTimedOut(FlowRecord.Kind.HTTP2);
+        // The connection goes on.
+        assertEquals(200, client.open(client.request("GET", "/after"), true).status());
+    }
+
+    @Test
     void anHttp2BodySendingAByteEveryThirdOfTheTimeoutSurvives() throws Exception {
         String upstream = upstream();
         proxy = h2c(upstream).withStreamIdleTimeout(IDLE).start();

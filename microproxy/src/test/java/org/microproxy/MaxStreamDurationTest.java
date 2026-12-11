@@ -504,6 +504,25 @@ class MaxStreamDurationTest {
     }
 
     @Test
+    void anHttp1BodyReadForARetryPolicyThatStallsIsAnswered408AtTheDuration() throws Exception {
+        Origin origin = origin();
+        // With a retry policy, the body of an idempotent request is read before it goes on, to be
+        // sent again if need be: that read ends at the duration as any other does.
+        proxy = bootstrap().withIdleConnectionTimeout(Duration.ZERO).withMaxStreamDuration(DURATION)
+                .withRetryPolicy(RetryPolicy.builder().retryOn(RetryPolicy.RetryOn.CONNECT_FAILURE).build()).start();
+        Socket client = connect();
+        long started = System.nanoTime();
+        TestSupport.write(client.getOutputStream(), upload(origin, 100).replaceFirst("POST", "PUT") + "0123456789");
+        String response = new String(client.getInputStream().readAllBytes(), StandardCharsets.ISO_8859_1);
+        assertTrue(response.startsWith("HTTP/1.1 408 Request Timeout\r\n"), response);
+        assertExpiredAbout(started, DURATION);
+        assertDurationRecord(408);
+        assertEquals(1, counter("downstream_rq_max_duration_reached"));
+        assertEquals(0, counter("downstream_rq_timeout"), "not counted as a request_timeout");
+        assertEquals(0, origin.connections.get(), "a body read for the retry policy never reached the origin");
+    }
+
+    @Test
     void anHttp2StreamWhoseBodyStallsGets408AtTheDurationWhileTheConnectionGoesOn() throws Exception {
         Origin origin = origin();
         proxy = bootstrap().withReverseProxy("http://" + origin.authority()).withHttp2Cleartext(true)

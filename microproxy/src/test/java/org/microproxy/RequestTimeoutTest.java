@@ -107,6 +107,26 @@ class RequestTimeoutTest {
     }
 
     @Test
+    void anHttp1BodyReadForARetryPolicyThatStallsIsStillAnswered408() throws Exception {
+        // With a retry policy, the body of an idempotent request is read before it goes on, to be
+        // sent again if need be: that read ends at the request_timeout as any other does.
+        HttpServer origin = echoOrigin();
+        proxy = bootstrap().withRequestTimeout(TIMEOUT)
+                .withRetryPolicy(RetryPolicy.builder().retryOn(RetryPolicy.RetryOn.CONNECT_FAILURE).build()).start();
+        Socket client = connect();
+        long started = System.nanoTime();
+        TestSupport.write(client.getOutputStream(), post(origin, 10).replaceFirst("POST", "PUT") + "ab");
+        assertEquals("HTTP/1.1 408 Request Timeout", statusLine(client));
+        long elapsed = millisSince(started);
+        assertTrue(elapsed >= TIMEOUT.toMillis() - 50 && elapsed < 10_000, "408 after " + elapsed + " ms");
+        FlowRecord r = awaitStatus(408);
+        assertEquals("request_overall_timeout", r.responseCodeDetails());
+        assertTrue(r.responseFlags().isEmpty(), r.responseFlags().toString());
+        assertEquals(1, counter("downstream_rq_timeout"));
+        assertEquals(0, counter("downstream_rq_idle_timeout"));
+    }
+
+    @Test
     void anHttp1HeadSlowerThanTheRequestTimeoutGets408BeforeItsOwnLongerDeadline() throws Exception {
         proxy = bootstrap().withRequestTimeout(TIMEOUT).withRequestHeadTimeout(Duration.ofSeconds(30)).start();
         Socket client = connect();
