@@ -36,6 +36,7 @@ import javax.net.ssl.SNIHostName;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLParameters;
+import javax.net.ssl.SSLPeerUnverifiedException;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.TrustManagerFactory;
@@ -79,6 +80,8 @@ class TunnelClientCertTest {
     private static final CertificateAuthority AGENT_CA = ca("agents CA");
     /** A CA the relay does not trust. */
     private static final CertificateAuthority ROGUE_CA = ca("rogue CA");
+    /** Issues users' certificates: the relay's user listener trusts it, its agentTrust does not. */
+    private static final CertificateAuthority USERS_CA = ca("users CA");
     private static final KeyMaterial RELAY_KEY = relayKey();
     /** The relay's TLS, which gives its key material. */
     private static final SslContextSource RELAY_TLS = new SslContextSource() {
@@ -637,5 +640,49 @@ class TunnelClientCertTest {
         public PrivateKey getPrivateKey(String alias) {
             return null;
         }
+    }
+
+    @Test
+    void aUsersCertificateOnTheUserListenerAuthenticatesNoAgent() throws Exception {
+        // The user listener asks its clients for certificates of the users' CA; agentTrust is
+        // another CA, for the tunnel port. The authenticator takes tokens or certificates.
+        List<String> peers = new CopyOnWriteArrayList<>();
+        TunnelAuthenticator tokens = hello -> {
+            try {
+                peers.add(((X509Certificate) hello.sslSession().getPeerCertificates()[0]).getSubjectX500Principal()
+                        .getName());
+            } catch (SSLPeerUnverifiedException e) {
+                peers.add("none");
+            }
+            return TOKENS.authenticate(hello);
+        };
+        SSLContext usersListener = SslContexts.withKey(RELAY_KEY.privateKey(),
+                RELAY_KEY.chain().toArray(X509Certificate[]::new),
+                new TrustManager[] {SslContexts.trustManagerOf(SslContexts.trusting(USERS_CA.getCertificate()))});
+        TunnelListener relay = relay(options(TunnelAuthenticator.anyOf(tokens, CERTS)).sameListener(true),
+                MicroProxy.bootstrap().withPort(0).withSslContextSource(() -> usersListener)
+                        .withAuthenticateSslClients(true));
+        int userPort = relayServer.getListenAddress().getPort();
+        // A user's certificate that names the backend, which the listener verifies and takes.
+        SSLContext user = TunnelTls.agentContext(agentKey(USERS_CA, "user-notebooks",
+                b -> b.addSubjectAltNameUri("urn:microproxy:backend:notebooks")), RELAY_TRUST);
+
+        Socket s = dial(userPort, user);
+        TunnelHandshake.writeRequest(s.getOutputStream(), "localhost", TunnelHandshake.PATH, "notebooks", null);
+        TunnelHandshake.RefusedException refused = assertThrows(TunnelHandshake.RefusedException.class,
+                () -> TunnelHandshake.readResponse(s.getInputStream()));
+        assertEquals(401, refused.status(), "the user's certificate is no agent's credential");
+        assertEquals(List.of("none"), peers, "the authenticator saw no peer certificate on the user listener");
+        assertTrue(relay.registry().tunnels("notebooks").isEmpty());
+        assertEquals(1, relay.failedUpgrades(TestSupport.LOOPBACK));
+
+        // The same client with the backend's token is an agent there.
+        Socket withToken = dial(userPort, user);
+        TunnelHandshake.writeRequest(withToken.getOutputStream(), "localhost", TunnelHandshake.PATH, "notebooks",
+                TOKEN);
+        TunnelHandshake.readResponse(withToken.getInputStream());
+        // And on the tunnel port an agents' CA certificate is one: its peer is the agent's.
+        assertEquals(101, upgrade(relay, agentKey("notebooks"), "notebooks", null));
+        assertEquals(List.of("none", "none", "CN=agent-notebooks,O=MicroProxy test"), peers);
     }
 }

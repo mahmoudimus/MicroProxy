@@ -61,6 +61,12 @@ final class ClientFlowContext extends FlowContext {
     private volatile boolean earlyData;
     /** Whether the exchange's request had both Transfer-Encoding and Content-Length (withAllowChunkedLength). */
     private volatile boolean chunkedWithContentLength;
+    /** The reverse-tunnel backend of the current exchange (a relay's or an agent's), or null. */
+    private volatile String tunnelBackend;
+    /** The agent of the current exchange's tunnel (a relay's or an agent's), or null. */
+    private volatile String tunnelAgent;
+    /** A relay's current exchange's own client details ({@link #exchangeUser}), or null for the connection's. */
+    private volatile ClientDetails exchangeDetails;
 
     // The outcome of the current exchange, for access logs; reset by startExchange. Tunnel
     // directions and a connection's reader thread write some of it, hence the atomic updates.
@@ -145,6 +151,9 @@ final class ClientFlowContext extends FlowContext {
         Arrays.fill(marks, 0);
         upstreamStatus = 0;
         chunkedWithContentLength = false;
+        tunnelBackend = null;
+        tunnelAgent = null;
+        exchangeDetails = null;
         FLAGS.setVolatile(this, 0L);
         BYTES_RECEIVED.setVolatile(this, 0L);
         BYTES_SENT.setVolatile(this, 0L);
@@ -282,6 +291,48 @@ final class ClientFlowContext extends FlowContext {
         return chunkedWithContentLength;
     }
 
+    /** Records the reverse-tunnel backend of the current exchange. */
+    void tunnelBackend(String backend) {
+        tunnelBackend = backend;
+    }
+
+    @Override
+    public Optional<String> tunnelBackend() {
+        return Optional.ofNullable(tunnelBackend);
+    }
+
+    /** Records the agent whose tunnel carries the current exchange. */
+    void tunnelAgent(String agent) {
+        tunnelAgent = agent;
+    }
+
+    /**
+     * Gives the current exchange (a relay's user request) client details of its own, with the
+     * connection's client address and {@code user}, until the next exchange starts: the user its
+     * filters and scripts set ({@link ClientDetails#setUserName}) stays the exchange's, not a later
+     * one's on the connection, nor another stream's, which share the connection's details.
+     *
+     * @param user the user the authenticator accepted for the exchange, or null
+     */
+    void exchangeUser(String user) {
+        ClientDetails own = new ClientDetails();
+        own.setClientAddress(super.getClientDetails().getClientAddress());
+        own.setUserName(user);
+        exchangeDetails = own;
+    }
+
+    /** The current exchange's own client details ({@link #exchangeUser}), else the connection's. */
+    @Override
+    public ClientDetails getClientDetails() {
+        ClientDetails own = exchangeDetails;
+        return own != null ? own : super.getClientDetails();
+    }
+
+    @Override
+    public Optional<String> tunnelAgent() {
+        return Optional.ofNullable(tunnelAgent);
+    }
+
     /** Records that the exchange failed with {@code failure}, and the flag and details it means. */
     void failure(ProxyFailure failure) {
         this.failure = failure;
@@ -304,6 +355,7 @@ final class ClientFlowContext extends FlowContext {
             case ProxyFailure.NoConnectionAvailable f -> addResponseFlag(ResponseFlag.UPSTREAM_OVERFLOW);
             case ProxyFailure.NoTunnelAgent f -> addResponseFlag(ResponseFlag.NO_HEALTHY_UPSTREAM);
             case ProxyFailure.NoHealthyUpstream f -> addResponseFlag(ResponseFlag.NO_HEALTHY_UPSTREAM);
+            case ProxyFailure.UnknownBackend f -> addResponseFlag(ResponseFlag.NO_ROUTE_FOUND);
             case ProxyFailure.BadRequest f -> addResponseFlag(ResponseFlag.DOWNSTREAM_PROTOCOL_ERROR);
             case ProxyFailure.RequestTooLarge f -> addResponseFlag(ResponseFlag.DOWNSTREAM_PROTOCOL_ERROR);
         }
@@ -321,6 +373,7 @@ final class ClientFlowContext extends FlowContext {
             case ProxyFailure.NoConnectionAvailable f -> "no_connection_available";
             case ProxyFailure.NoTunnelAgent f -> "no_tunnel_agent";
             case ProxyFailure.NoHealthyUpstream f -> "no_healthy_upstream";
+            case ProxyFailure.UnknownBackend f -> "unknown_backend";
             case ProxyFailure.BadRequest f -> "bad_request";
             case ProxyFailure.RequestTooLarge f -> "request_too_large";
         };

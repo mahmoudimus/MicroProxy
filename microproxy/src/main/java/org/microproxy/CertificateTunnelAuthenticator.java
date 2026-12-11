@@ -36,7 +36,9 @@ import javax.security.auth.x500.X500Principal;
  * <p>The certificate must have been verified by the relay's TLS: the relay asks agents for a
  * certificate, and checks it against the CAs it trusts, only with {@link
  * RelayOptions.Builder#agentTrust}, which a relay whose authenticator is (or includes) this class
- * must have. This class reads the names of the verified certificate; it checks no chain itself.
+ * must have, on its tunnel port. This class reads the names of the verified certificate; it checks
+ * no chain itself. Agents on the relay's user listener ({@link RelayOptions.Builder#sameListener})
+ * show it none, so it refuses them ({@code 401}).
  *
  * <p>An agent whose certificate names its backend is accepted, with the certificate's subject
  * ({@link X500Principal#RFC2253}) as its {@link TunnelPrincipal#agentId()}. A certificate that

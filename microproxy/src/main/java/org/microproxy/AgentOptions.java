@@ -3,11 +3,14 @@ package org.microproxy;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.function.Supplier;
 import javax.net.ssl.SSLContext;
 import org.microproxy.tls.SslContexts;
@@ -22,6 +25,14 @@ import org.microproxy.tls.SslContexts;
  * <p>The agent keeps {@link #connections()} tunnels open, spread over its {@link #relays()}, and
  * opens a new one after each that closes or fails, waiting as its {@link #backoff()} says. It
  * dials them directly, or through an outbound proxy with {@code CONNECT} ({@link #via()}).
+ *
+ * <p>With a {@link #healthCheck()}, the agent probes its target, and while the target is
+ * unhealthy every tunnel advertises {@code SETTINGS_MAX_CONCURRENT_STREAMS} 0: the relay sends
+ * those tunnels no new requests (it routes them to the backend's other agents) while the streams
+ * in flight finish, and the tunnels stay connected for when the target is healthy again.
+ *
+ * <p>The relay can also send TCP down the tunnels: a {@code CONNECT} stream reaches one of the
+ * {@link #tcpPorts()} of the {@link #tcpHost()}, and nothing else. None are allowed by default.
  *
  * <pre>{@code
  * MicroProxy.bootstrap()
@@ -43,6 +54,14 @@ import org.microproxy.tls.SslContexts;
  */
 public final class AgentOptions {
 
+    /**
+     * The request field a relay sets to the user it authenticated ({@link
+     * ClientDetails#getUserName()}) on each request it sends down a tunnel, after removing any
+     * the user sent; the agent passes it to the backend only with {@link #forwardUser()}. A name
+     * outside ASCII goes as its UTF-8 bytes.
+     */
+    public static final String USER_HEADER = "MicroProxy-User";
+
     private final List<URI> relays;
     private final String backend;
     private final ReverseProxyMode target;
@@ -55,6 +74,62 @@ public final class AgentOptions {
     private final URI via;
     private final NoProxyRules noProxy;
     private final SSLContext viaTrust;
+    private final HealthCheck healthCheck;
+
+    /**
+     * How an agent checks its target ({@link Builder#healthCheck}): every {@code interval} it
+     * sends {@code GET path} to the target, by the route its tunnels' requests take (the chained
+     * proxy manager's, else directly with the proxy's server resolver), HTTP/2 with prior
+     * knowledge to an {@code h2c} target, HTTP/2 to an {@code https} one that chooses ALPN {@code
+     * h2} (offered when HTTP/2 to servers is on), and HTTP/1.1 otherwise; a {@code 2xx} answer
+     * within {@code timeout} passes. The probe does not go through the proxy's filters. A target starts healthy; {@code
+     * unhealthyThreshold} failures in a row (an error, another status, or no answer in time) make
+     * it unhealthy, and {@code healthyThreshold} passes in a row healthy again.
+     *
+     * @param path the path probed: starts with {@code /}, may have a query; no whitespace or
+     *     control characters
+     * @param interval how long from the start of one probe to the start of the next, positive
+     * @param timeout how long a probe may take, positive
+     * @param unhealthyThreshold failures in a row that make a healthy target unhealthy, at least 1
+     * @param healthyThreshold passes in a row that make an unhealthy target healthy, at least 1
+     */
+    public record HealthCheck(String path, Duration interval, Duration timeout, int unhealthyThreshold,
+            int healthyThreshold) {
+
+        /**
+         * Checks the values.
+         *
+         * @throws IllegalArgumentException if a value is out of range
+         * @throws NullPointerException if {@code path}, {@code interval} or {@code timeout} is null
+         */
+        public HealthCheck {
+            Objects.requireNonNull(path, "path");
+            Objects.requireNonNull(interval, "interval");
+            Objects.requireNonNull(timeout, "timeout");
+            if (!path.startsWith("/")) throw new IllegalArgumentException("a health check path starts with '/': " + path);
+            for (int i = 0; i < path.length(); i++) {
+                char c = path.charAt(i);
+                if (c <= ' ' || c >= 0x7f) {
+                    throw new IllegalArgumentException("a health check path has no whitespace, control or non-ASCII"
+                            + " characters (percent-encode them)");
+                }
+            }
+            if (!interval.isPositive()) throw new IllegalArgumentException("health check interval must be positive: "
+                    + interval);
+            if (!timeout.isPositive()) throw new IllegalArgumentException("health check timeout must be positive: "
+                    + timeout);
+            if (unhealthyThreshold < 1) {
+                throw new IllegalArgumentException("unhealthyThreshold must be at least 1: " + unhealthyThreshold);
+            }
+            if (healthyThreshold < 1) {
+                throw new IllegalArgumentException("healthyThreshold must be at least 1: " + healthyThreshold);
+            }
+        }
+    }
+    private final boolean forwardUser;
+    private final boolean stripAuthorization;
+    private final Set<Integer> tcpPorts;
+    private final String tcpHost;
 
     private AgentOptions(Builder b) {
         relays = b.relays;
@@ -69,6 +144,11 @@ public final class AgentOptions {
         via = b.via;
         noProxy = b.noProxy;
         viaTrust = b.viaTrust;
+        healthCheck = b.healthCheck;
+        forwardUser = b.forwardUser;
+        stripAuthorization = b.stripAuthorization;
+        tcpPorts = b.tcpPorts;
+        tcpHost = b.tcpHost;
     }
 
     /**
@@ -100,6 +180,11 @@ public final class AgentOptions {
         b.via = via;
         b.noProxy = noProxy;
         b.viaTrust = viaTrust;
+        b.healthCheck = healthCheck;
+        b.forwardUser = forwardUser;
+        b.stripAuthorization = stripAuthorization;
+        b.tcpPorts = tcpPorts;
+        b.tcpHost = tcpHost;
         return b;
     }
 
@@ -211,6 +296,63 @@ public final class AgentOptions {
         return viaTrust;
     }
 
+    /**
+     * How the agent checks its target; null (the default) for no checks, when the tunnels always
+     * take requests.
+     *
+     * @return the health check, or null
+     */
+    public HealthCheck healthCheck() {
+        return healthCheck;
+    }
+
+    /**
+     * Whether the agent passes {@value #USER_HEADER}, which its relay sets to the user it
+     * authenticated, on to the backend (off by default: the agent removes it). Only the field of a
+     * request that came down a tunnel is passed on; one a client of the agent's own listener sent
+     * is removed either way, as is the field in request trailers. Like inverting-proxy's {@code
+     * --forward-user-id}.
+     *
+     * @return whether the backend gets {@value #USER_HEADER}
+     */
+    public boolean forwardUser() {
+        return forwardUser;
+    }
+
+    /**
+     * Whether the agent removes {@code Authorization} from each request before its filters see it
+     * (off by default), so the credentials a user gave the relay never reach the backend; a filter
+     * or script of the agent's may still set one of its own. Like inverting-proxy's agent option
+     * of the same purpose.
+     *
+     * @return whether {@code Authorization} is removed
+     */
+    public boolean stripAuthorization() {
+        return stripAuthorization;
+    }
+
+    /**
+     * The ports of the {@link #tcpHost()} the relay may open TCP connections to through the
+     * agent's tunnels, with a {@code CONNECT} stream; empty (the default) for none, so every such
+     * stream is answered {@code 403}.
+     *
+     * @return the ports, in ascending order; never null
+     */
+    public Set<Integer> tcpPorts() {
+        return tcpPorts;
+    }
+
+    /**
+     * The host the agent opens the {@link #tcpPorts()} on, or null (the default) for the host of
+     * the {@link #target()} (or of {@link HttpProxyServerBootstrap#withReverseProxy}). An IPv6
+     * literal is kept without brackets.
+     *
+     * @return the host, or null for the target's
+     */
+    public String tcpHost() {
+        return tcpHost;
+    }
+
     @Override
     public String toString() {
         return "AgentOptions[relays=" + relays + ", backend=" + backend + ", target=" + target
@@ -220,7 +362,11 @@ public final class AgentOptions {
                 + (clientKeyMaterial == null ? "" : ", clientCertificate="
                         + clientKeyMaterial.chain().get(0).getSubjectX500Principal().getName())
                 + ", via=" + (via == null ? "direct" : redacted(via))
-                + ", noProxy=" + (noProxy.isEmpty() ? "none" : "set") + "]";
+                + ", noProxy=" + (noProxy.isEmpty() ? "none" : "set")
+                + (healthCheck == null ? "" : ", healthCheck=" + healthCheck)
+                + (forwardUser ? ", forwardUser=true" : "") + (stripAuthorization ? ", stripAuthorization=true" : "")
+                + (tcpPorts.isEmpty() ? "" : ", tcpPorts=" + tcpPorts + ", tcpHost=" + (tcpHost == null ? "target" : tcpHost))
+                + "]";
     }
 
     /** {@code uri} with its user information, if any, replaced by {@code ***}. */
@@ -256,6 +402,11 @@ public final class AgentOptions {
         private URI via;
         private NoProxyRules noProxy = NoProxyRules.none();
         private SSLContext viaTrust;
+        private HealthCheck healthCheck;
+        private boolean forwardUser;
+        private boolean stripAuthorization;
+        private Set<Integer> tcpPorts = Set.of();
+        private String tcpHost;
 
         private Builder() {}
 
@@ -467,6 +618,67 @@ public final class AgentOptions {
         }
 
         /**
+         * The ports the relay may open TCP connections to through the agent's tunnels, replacing
+         * earlier ones (none by default). The relay sends a user's {@code CONNECT} down a tunnel as
+         * {@code CONNECT <backend>:<port>}; the agent connects to that port of the {@link #tcpHost}
+         * when it is one of these, and answers {@code 403} otherwise. The agent's filters and TCP
+         * hooks ({@link HttpProxyServerBootstrap#withTcpInterceptor}) see the connection as any
+         * {@code CONNECT} tunnel's.
+         *
+         * @param ports the ports, each 1 to 65535; null or empty for none
+         * @return this builder
+         * @throws IllegalArgumentException if a port is out of range
+         * @throws NullPointerException if the set holds null
+         */
+        public Builder tcpPorts(Set<Integer> ports) {
+            if (ports == null || ports.isEmpty()) {
+                tcpPorts = Set.of();
+                return this;
+            }
+            TreeSet<Integer> sorted = new TreeSet<>();
+            for (Integer port : ports) {
+                Objects.requireNonNull(port, "port");
+                if (port < 1 || port > 65535) throw new IllegalArgumentException("a TCP port must be 1 to 65535: " + port);
+                sorted.add(port);
+            }
+            tcpPorts = java.util.Collections.unmodifiableSortedSet(sorted);
+            return this;
+        }
+
+        /**
+         * The host the agent opens its {@link #tcpPorts} on; null (the default) for the host of
+         * its target. A {@code CONNECT} that names another host is answered {@code 403}: the
+         * agent compares names as text, ignoring case, so {@code 127.0.0.1} is not {@code
+         * localhost}, nor {@code localhost.}, and an IPv6 literal matches only as written here.
+         *
+         * @param host a host name or IP literal, without a port (an IPv6 literal with or without
+         *     brackets); or null
+         * @return this builder
+         * @throws IllegalArgumentException if {@code host} is empty or not a host
+         */
+        public Builder tcpHost(String host) {
+            this.tcpHost = host == null ? null : checkTcpHost(host);
+            return this;
+        }
+
+        private static String checkTcpHost(String host) {
+            String h = host.strip();
+            if (h.startsWith("[") && h.endsWith("]")) h = h.substring(1, h.length() - 1);
+            if (h.isEmpty()) throw new IllegalArgumentException("the agent's TCP host is empty");
+            for (int i = 0; i < h.length(); i++) {
+                char c = h.charAt(i);
+                if (c <= ' ' || c >= 0x7f || "/@?#[]%\\".indexOf(c) >= 0) {
+                    throw new IllegalArgumentException("the agent's TCP host is not a host name or IP literal: " + host);
+                }
+            }
+            int colon = h.indexOf(':');
+            if (colon >= 0 && colon == h.lastIndexOf(':')) {
+                throw new IllegalArgumentException("the agent's TCP host takes no port (see tcpPorts): " + host);
+            }
+            return h;
+        }
+
+        /**
          * Takes {@link #via} and {@link #noProxy} from the process's environment: {@link
          * #viaEnvironment(Map) viaEnvironment(System.getenv())}. Without this call the agent
          * ignores {@code HTTPS_PROXY} and {@code NO_PROXY}.
@@ -511,12 +723,71 @@ public final class AgentOptions {
             return this;
         }
 
+        /**
+         * Checks the target's health: {@code healthCheck(new HealthCheck(path, interval, timeout,
+         * unhealthyThreshold, healthyThreshold))}.
+         *
+         * @param path the path probed, such as {@code /healthz}
+         * @param interval how long from the start of one probe to the start of the next
+         * @param timeout how long a probe may take
+         * @param unhealthyThreshold failures in a row that make a healthy target unhealthy
+         * @param healthyThreshold passes in a row that make an unhealthy target healthy
+         * @return this builder
+         * @throws IllegalArgumentException if a value is out of range (see {@link HealthCheck})
+         */
+        public Builder healthCheck(String path, Duration interval, Duration timeout, int unhealthyThreshold,
+                int healthyThreshold) {
+            return healthCheck(new HealthCheck(path, interval, timeout, unhealthyThreshold, healthyThreshold));
+        }
+
+        /**
+         * How the agent checks its target's health; null (the default) for no checks. While the
+         * target is unhealthy, the agent's tunnels stay connected but advertise {@code
+         * SETTINGS_MAX_CONCURRENT_STREAMS} 0, so the relay opens no new streams on them (a request
+         * that crossed that SETTINGS is refused with {@code REFUSED_STREAM}, which the relay sends
+         * again on another agent) while the streams in flight finish; when it is healthy again they
+         * advertise the {@linkplain Http2Options#maxConcurrentStreams() configured limit} again. A
+         * relay whose agents for a backend have all paused answers that backend's requests with
+         * {@code 503} and the {@code UH} flag.
+         *
+         * @param check the health check, or null
+         * @return this builder
+         */
+        public Builder healthCheck(HealthCheck check) {
+            this.healthCheck = check;
+            return this;
+        }
+
         private static String firstSet(Map<String, String> env, String... names) {
             for (String name : names) {
                 String v = env.get(name);
                 if (v != null && !v.isBlank()) return v.strip();
             }
             return null;
+        }
+
+        /**
+         * Passes {@value AgentOptions#USER_HEADER}, the user the relay authenticated, on to the
+         * backend (off by default: the agent removes it). See {@link AgentOptions#forwardUser()}.
+         *
+         * @param forward whether the backend gets the field
+         * @return this builder
+         */
+        public Builder forwardUser(boolean forward) {
+            this.forwardUser = forward;
+            return this;
+        }
+
+        /**
+         * Removes {@code Authorization} from each request before the agent's filters see it (off
+         * by default). See {@link AgentOptions#stripAuthorization()}.
+         *
+         * @param strip whether to remove it
+         * @return this builder
+         */
+        public Builder stripAuthorization(boolean strip) {
+            this.stripAuthorization = strip;
+            return this;
         }
 
         /**

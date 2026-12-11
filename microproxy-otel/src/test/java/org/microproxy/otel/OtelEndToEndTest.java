@@ -19,18 +19,26 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import javax.net.ssl.SSLContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.microproxy.AgentOptions;
 import org.microproxy.ChainedProxy;
 import org.microproxy.ChainedProxyAdapter;
 import org.microproxy.H3TestClient;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.HttpProxyServerBootstrap;
 import org.microproxy.MicroProxy;
+import org.microproxy.RelayOptions;
+import org.microproxy.RetryBackoff;
+import org.microproxy.ReverseProxyMode;
 import org.microproxy.TestSupport;
+import org.microproxy.TunnelTokens;
+import org.microproxy.impl.TunnelProbe;
 import org.microproxy.tls.CertificateAuthority;
 import org.microproxy.tls.CertificateAuthorityMitmManager;
 
@@ -38,7 +46,8 @@ import org.microproxy.tls.CertificateAuthorityMitmManager;
  * Tracing through the proxy, end to end, into a test OTLP collector: a SERVER span per exchange
  * over HTTP/1.1, HTTP/2 and HTTP/3, a CLIENT span per attempt to reach the server, parented as the
  * W3C context says, the context the origin gets, failures with their status and flags, and the
- * other propagators.
+ * other propagators; and a trace through a reverse tunnel, from the user through the relay and the
+ * agent to the server.
  */
 @Timeout(value = 120, unit = TimeUnit.SECONDS)
 class OtelEndToEndTest {
@@ -385,6 +394,55 @@ class OtelEndToEndTest {
             assertEquals(tunnel.spanId(), connection.parentSpanId());
             assertEquals("CONNECT", connection.name());
             assertEquals(tunnel.end(), connection.end());
+        }
+    }
+
+    @Test
+    void aTcpTunnelThroughARelayAndItsAgentIsOneTrace() throws Exception {
+        CertificateAuthority ca = CertificateAuthority.generate("Otel Reverse Tunnel CA");
+        SSLContext tunnelTls = ca.serverContext("localhost");
+        try (TestSupport.RawServer echo = TestSupport.rawServer(s -> {
+            byte[] b = s.getInputStream().readNBytes(5);
+            s.getOutputStream().write(b);
+            s.getOutputStream().flush();
+        })) {
+            int port = echo.port();
+            start(telemetry().serviceName("relay").build(), MicroProxy.bootstrap().withRelay(RelayOptions.builder()
+                    .authenticator(TunnelTokens.parse("nb=nb-t0ken", "test")).tunnelPort(0).tls(() -> tunnelTls)
+                    .route(RelayOptions.Route.hostSuffix(".relay.test")).build()));
+            HttpProxyServer agent = telemetry().serviceName("agent").build().install(MicroProxy.bootstrap().withPort(0)
+                    .withAgent(AgentOptions.builder().relay(URI.create("https://localhost:" + TunnelProbe.tunnelPort(proxy)))
+                            .backend("nb").target(ReverseProxyMode.parse("http://127.0.0.1:9")).token(() -> "nb-t0ken")
+                            .trust(ca.clientContext()).connections(1).backoff(RetryBackoff.fixed(Duration.ofMillis(50)))
+                            .tcpPorts(Set.of(port)).build())).start();
+            try (Socket s = new Socket(TestSupport.LOOPBACK, proxy.getListenAddress().getPort())) {
+                TestSupport.eventually("the tunnel of nb", () -> TunnelProbe.hasAgents(proxy, "nb"));
+                s.setSoTimeout(20_000);
+                TestSupport.write(s.getOutputStream(), "CONNECT nb.relay.test:" + port + " HTTP/1.1\r\nHost: nb.relay.test:"
+                        + port + "\r\ntraceparent: 00-" + TRACE + "-" + PARENT + "-01\r\n\r\n");
+                assertTrue(TestSupport.readUntil(s.getInputStream(), "\r\n\r\n").startsWith("HTTP/1.1 200"));
+                TestSupport.write(s.getOutputStream(), "hello");
+                assertEquals("hello", new String(s.getInputStream().readNBytes(5), java.nio.charset.StandardCharsets.US_ASCII));
+                s.shutdownOutput();
+                s.getInputStream().readAllBytes();
+                TestCollector.Span relayTunnel = collector.awaitSpan("the relay's tunnel",
+                        sp -> sp.kind() == 1 && "relay".equals(sp.resource().get("service.name")));
+                TestCollector.Span agentTunnel = collector.awaitSpan("the agent's tunnel",
+                        sp -> sp.kind() == 1 && "agent".equals(sp.resource().get("service.name")));
+                TestCollector.Span agentConnection = collector.awaitSpan("the agent's connection to the server",
+                        sp -> sp.kind() == 3 && "agent".equals(sp.resource().get("service.name")));
+                assertEquals("tunnel nb.relay.test:" + port, relayTunnel.name());
+                assertEquals(TRACE, relayTunnel.traceId());
+                assertEquals(PARENT, relayTunnel.parentSpanId(), "the user's span");
+                assertEquals(TRACE, agentTunnel.traceId());
+                assertEquals(relayTunnel.spanId(), agentTunnel.parentSpanId(), "the relay's, from its CONNECT stream");
+                assertEquals(TRACE, agentConnection.traceId());
+                assertEquals(agentTunnel.spanId(), agentConnection.parentSpanId());
+                assertEquals("127.0.0.1", agentConnection.attr("server.address"));
+                assertEquals((long) port, agentConnection.attr("server.port"));
+            } finally {
+                agent.stop();
+            }
         }
     }
 

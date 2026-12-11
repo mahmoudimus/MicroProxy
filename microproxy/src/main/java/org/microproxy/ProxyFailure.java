@@ -385,6 +385,22 @@ public sealed interface ProxyFailure {
     }
 
     /**
+     * A {@linkplain HttpProxyServerBootstrap#withRelay relay}'s route named a backend that the
+     * relay does not know and that has no agent connected ({@link RelayOptions#knownBackends()}):
+     * a {@code <backend>.relay.example.com} host or a {@code MicroProxy-Backend} header for no
+     * such backend. Default {@code 404}, response flag {@code NR}; the default answer does not
+     * name the backend.
+     *
+     * @param backend the backend the route named, as the request gave it
+     */
+    record UnknownBackend(String backend) implements ProxyFailure {
+        @Override
+        public HttpResponseStatus status() {
+            return HttpResponseStatus.NOT_FOUND;
+        }
+    }
+
+    /**
      * The proxy refuses the request: an origin-form request without {@link
      * HttpProxyServerBootstrap#withAllowRequestToOriginServer}, an {@code https://} request without
      * {@link HttpProxyServerBootstrap#withTlsOrigination}, or a {@code CONNECT} target that is not

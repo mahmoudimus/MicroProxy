@@ -47,7 +47,22 @@ import org.microproxy.AgentOptions;
  * tunnel and dials again, whatever the idle timeout and whether streams are open ({@link
  * Http2Connection#keepalive}).
  *
+ * <p>With a {@linkplain AgentOptions#healthCheck() health check}, the agent subscribes to its
+ * target's {@link BackendHealth}: while the target is unhealthy every tunnel, open or opened
+ * meanwhile, advertises SETTINGS_MAX_CONCURRENT_STREAMS 0 ({@link ClientConnection#limitTunnelStreams}),
+ * so the relay sends it no new streams and routes them to the backend's other agents, while those
+ * in flight finish; once healthy, the tunnels advertise the configured limit again. A tunnel stays
+ * connected throughout: GOAWAY would end it for good.
+ *
+ * <p>A plain {@code CONNECT} stream from the relay ({@code CONNECT <backend>:<port>}) opens a TCP
+ * connection to that port of the agent's TCP host, when {@link AgentOptions#tcpPorts()} lists it
+ * ({@link TunnelTcp}); any other {@code CONNECT} is answered {@code 403}.
+ *
  * <p>Stopping sends GOAWAY on every tunnel, whose streams in flight finish, and dials no more.
+ *
+ * <p>It counts the agent's {@code reverse_tunnel.<backend>.*} stats ({@link
+ * ProtocolStats.ReverseTunnelStats}): {@code cx_active} (the tunnels it serves now), {@code
+ * cx_total} and {@code reconnects}.
  */
 final class TunnelAgent implements TunnelService {
 
@@ -78,6 +93,8 @@ final class TunnelAgent implements TunnelService {
     private final long healthyAfterNanos;
     private final Duration keepalive;
     private final Duration pingAckTimeout;
+    /** The TCP the relay's {@code CONNECT} streams may reach. */
+    private final TunnelTcp tcp;
 
     private final ReentrantLock lock = new ReentrantLock();
     /** Signalled when the loops must stop waiting: dialing has stopped. */
@@ -97,6 +114,17 @@ final class TunnelAgent implements TunnelService {
     private final Set<Socket> dialingSockets = ConcurrentHashMap.newKeySet();
     /** The tunnels being served. */
     private final Set<ClientConnection> tunnels = ConcurrentHashMap.newKeySet();
+    /** The agent's {@code reverse_tunnel.<backend>.*} stats. */
+    private final ProtocolStats.ReverseTunnelStats stats;
+    /** The target's health checks, or null without {@link AgentOptions#healthCheck()}. */
+    private final BackendHealth health;
+    /**
+     * Orders a new tunnel's stream limit with the health's changes: a tunnel is added and given
+     * the limit of the moment under it, and a change is made and the tunnels listed under it.
+     */
+    private final ReentrantLock healthLock = new ReentrantLock();
+    /** Under {@link #healthLock}: whether the target is healthy as the health checks last said. */
+    private boolean targetHealthy = true;
 
     TunnelAgent(DefaultHttpProxyServer server, AgentOptions options) {
         this(server, options, options.backoff()::delay, HEALTHY_AFTER, KEEPALIVE, PING_ACK_TIMEOUT);
@@ -118,6 +146,67 @@ final class TunnelAgent implements TunnelService {
         this.pingAckTimeout = Objects.requireNonNull(pingAckTimeout, "pingAckTimeout");
         this.dialer = new TunnelDialer(options);
         this.relays = options.relays().stream().map(TunnelDialer.Relay::of).toList();
+        // One backend: every tunnel it serves counts in that backend's stats.
+        server.stats.reverseTunnels.agent(new ProtocolStats.ReverseTunnels.Live() {
+            @Override
+            public long tunnels(ProtocolStats.ReverseTunnelStats counted) {
+                return tunnels.size();
+            }
+
+            @Override
+            public long streams(ProtocolStats.ReverseTunnelStats counted) {
+                return 0; // not counted by the agent
+            }
+        });
+        this.stats = server.stats.reverseTunnels.backend(options.backend());
+        this.tcp = TunnelTcp.of(options, server.reverseProxy);
+        AgentOptions.HealthCheck check = options.healthCheck();
+        org.microproxy.ReverseProxyMode target = options.target() != null ? options.target() : server.reverseProxy;
+        this.health = check == null || target == null ? null
+                : new BackendHealth(check, BackendHealth.http(server, target, check.path()), this::healthChanged,
+                        server.name);
+    }
+
+    /**
+     * The target turned healthy or unhealthy ({@link BackendHealth}, on its thread, one change at
+     * a time): every tunnel advertises the stream limit that goes with it.
+     */
+    void healthChanged(boolean healthy) {
+        List<ClientConnection> open;
+        healthLock.lock();
+        try {
+            targetHealthy = healthy;
+            open = List.copyOf(tunnels);
+        } finally {
+            healthLock.unlock();
+        }
+        int limit = streamLimit(healthy);
+        LOG.log(healthy ? Level.INFO : Level.WARNING, "{0} {1} {2} tunnel(s) of backend {3}: the target is {4}",
+                server.name, healthy ? "resumes" : "pauses", open.size(), options.backend(),
+                healthy ? "healthy again" : "unhealthy");
+        for (ClientConnection c : open) c.limitTunnelStreams(limit);
+    }
+
+    /** The stream limit a tunnel advertises while the target is {@code healthy} or not. */
+    private int streamLimit(boolean healthy) {
+        return healthy ? server.http2Options.maxConcurrentStreams() : 0;
+    }
+
+    /** Adds {@code connection}, not started yet, to the tunnels, with the stream limit the target's health says. */
+    private void addTunnel(ClientConnection connection) {
+        healthLock.lock();
+        try {
+            tunnels.add(connection);
+            // (Before the tunnel starts nothing is sent: its preface carries the limit.)
+            if (health != null && !targetHealthy) connection.limitTunnelStreams(streamLimit(false));
+        } finally {
+            healthLock.unlock();
+        }
+    }
+
+    /** {@return the target's health checks, or null (for tests)} */
+    BackendHealth health() {
+        return health;
     }
 
     @Override
@@ -130,9 +219,11 @@ final class TunnelAgent implements TunnelService {
         } finally {
             lock.unlock();
         }
+        if (health != null) health.start();
         for (int i = 0; i < options.connections(); i++) {
             int home = i % relays.size();
-            Thread.ofVirtual().name(server.name + "-tunnel-" + i).start(() -> dialLoop(home));
+            int index = i;
+            Thread.ofVirtual().name(server.name + "-tunnel-" + i).start(() -> dialLoop(index, home));
         }
         LOG.log(Level.INFO, "{0} agent for backend {1} keeps {2} tunnel(s) open to {3}", server.name,
                 options.backend(), options.connections(), relays);
@@ -174,6 +265,7 @@ final class TunnelAgent implements TunnelService {
         } finally {
             lock.unlock();
         }
+        if (health != null) health.stop();
         dialingSockets.forEach(Tls::closeQuietly);
         if (closeNow) {
             tunnels.forEach(ClientConnection::close);
@@ -215,17 +307,22 @@ final class TunnelAgent implements TunnelService {
     /**
      * One tunnel's loop: dial, upgrade, serve until it closes, wait, again; until dialing stops.
      * It dials relay {@code home} first, and after each failed dial the next relay in turn.
+     * {@code index} numbers the loop among the agent's, for the flows of its tunnels' requests.
      */
-    private void dialLoop(int home) {
+    private void dialLoop(int index, int home) {
         int failures = 0;
         int next = home;
+        // Whether the loop has opened a tunnel: each one it opens after that is a reconnect.
+        boolean opened = false;
         while (dialing()) {
             TunnelDialer.Relay relay = relays.get(next);
             long openedNanos = 0;
             try {
                 Socket socket = open(relay);
                 openedNanos = System.nanoTime();
-                serve(relay, socket, home);
+                if (opened) stats.reconnects.inc();
+                opened = true;
+                serve(relay, socket, index, home);
             } catch (TunnelHandshake.RefusedException e) {
                 LOG.log(Level.WARNING, "{0} relay {1} refused the tunnel for backend {2} with status {3}{4}",
                         server.name, relay, options.backend(), e.status(),
@@ -338,10 +435,12 @@ final class TunnelAgent implements TunnelService {
      * {@code home} is served until the home relay answers again ({@link #returnHome}); then this
      * one gets GOAWAY and finishes on its own, and the new one is served instead.
      */
-    private void serve(TunnelDialer.Relay relay, Socket socket, int home) {
+    private void serve(TunnelDialer.Relay relay, Socket socket, int index, int home) {
         ClientConnection connection = new ClientConnection(server, socket);
         connection.keepTunnelAlive(keepalive, pingAckTimeout);
-        tunnels.add(connection);
+        connection.agentTunnelName(tunnelName(index, relay));
+        connection.agentTcp(tcp);
+        addTunnel(connection);
         boolean handedOver = false;
         try {
             lock.lock();
@@ -353,6 +452,7 @@ final class TunnelAgent implements TunnelService {
             }
             Future<?> run = server.serveTunnel(connection);
             if (run == null) return;
+            stats.cxTotal.inc();
             LOG.log(Level.INFO, "{0} tunnel to relay {1} open for backend {2}", server.name, relay, options.backend());
             TunnelDialer.Relay homeRelay = relays.get(home);
             Socket back = relay == homeRelay ? null : returnHome(run, homeRelay);
@@ -374,7 +474,7 @@ final class TunnelAgent implements TunnelService {
                     Tls.closeQuietly(socket);
                 }
             });
-            serve(homeRelay, back, home);
+            serve(homeRelay, back, index, home);
         } finally {
             if (!handedOver) {
                 tunnels.remove(connection);
@@ -413,6 +513,14 @@ final class TunnelAgent implements TunnelService {
                 LOG.log(Level.DEBUG, "{0} relay {1} still has no tunnel: {2}", server.name, home, e.toString());
             }
         }
+    }
+
+    /**
+     * The name of loop {@code index}'s tunnel to {@code relay} on the flows of its requests
+     * ({@link org.microproxy.FlowContext#tunnelAgent()}): {@code tunnel-<index>@<relay URI>}.
+     */
+    static String tunnelName(int index, TunnelDialer.Relay relay) {
+        return "tunnel-" + index + "@" + relay;
     }
 
     private static void awaitQuietly(Future<?> run) {

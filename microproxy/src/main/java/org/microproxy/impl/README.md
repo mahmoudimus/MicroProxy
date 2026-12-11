@@ -372,7 +372,11 @@ only where the client is entitled to, and a filter's absolute URI always may.
   the upstream before any filter runs (its authority survives only as a kept `Host`), so
   `redirected` cannot mistake it for a filter's; HTTP/2's `:authority` is only `Host`; and
   `handleFilteredRequest` refuses `CONNECT` (`400`) unless the proxy made it up (`implicit`, for
-  `tcp://`, whose target is the upstream). Only filters and scripts send requests elsewhere.
+  `tcp://`, whose target is the upstream), the proxy is a relay (its users' `CONNECT`s go down a
+  tunnel, `connectThroughTunnel`, never to the host they name), or the connection is an agent's
+  tunnel (`agentTcp`: the relay's `CONNECT <backend>:<port>` becomes the agent's own host, and
+  `TunnelTcp.allows` answers `403` to any other host or unlisted port). Only filters and scripts
+  send requests elsewhere.
 
 ### The concurrency audit
 
@@ -1025,8 +1029,26 @@ the one the request names. Then it answers `101` and hands the socket to `Tunnel
   - Entries are kept in a `LinkedHashMap` ordered by window start. Each call drops the windows
     that ended from the front, so no call scans the table. An entry with upgrades in progress gets
     a fresh window instead. Past `MAX_TRACKED_ADDRESSES` (16,384) the oldest entry is forgotten.
-- **Agents on the user listener.** A relay with `tunnelPort` -1 gets no `TunnelListener`, so
-  `start()` refuses it (`UnsupportedOperationException`) until agents are taken there.
+- **Agents on the user listener.** With `RelayOptions.sameListener()`, the relay gets a
+  `TunnelListener` even without a tunnel port (then `start()` binds nothing; a relay with neither
+  gets none, and `start()` refuses it with `UnsupportedOperationException`). `ClientConnection`'s
+  HTTP/1 loop (`serveRequests`) checks each request head before `handleRequest`: any request
+  that upgrades to `microproxy-tunnel/1` (`TunnelHandshake.isUpgrade`), at any path and with any
+  method, goes to `TunnelListener.acceptUpgraded` with the listener's socket (TLS already done)
+  and TLS session, so no tracer, tracker, authenticator, filter or route sees it, and an agent
+  that asks at another path gets `404` from `TunnelHandshake.check` (405 for another method), as
+  on the tunnel port, its token never forwarded. The authenticator gets the session as a
+  `PeerlessSession`, whose peer certificates throw `SSLPeerUnverifiedException`: a client
+  certificate the listener asked for (`withAuthenticateSslClients`) was verified against the
+  users' trust, never `agentTrust`, so `CertificateTunnelAuthenticator` (which checks no chain)
+  must not accept it. Bytes the parser read
+  past the head would be lost to the tunnel's HTTP/2, so they are refused `400`. From there it
+  is the tunnel port's path in `upgrade` (`TunnelHandshake.check` in place of `readRequest`, the
+  same attempts, a head-timeout timer that bounds the authenticator), and the connection is set
+  `handedOff` so that `ClientConnection.close` leaves the adopted socket open. Any other request
+  whose normalized path is the tunnel path, on HTTP/1, HTTP/2 or HTTP/3, is answered `404`
+  (`NR`, details `tunnel_path`) in `handleRequest`, right after the health check, before
+  authentication and the filters.
 - **The carrier.** The upgraded socket becomes a `ServerConnection` to `tunnel:<backend>`, counted
   in `server.stats.cluster(null, "tunnel:<backend>")`. Its flow context is the agent's: its
   address, and the `agentId` as the user name.
@@ -1045,7 +1067,10 @@ the one the request names. Then it answers `101` and hands the socket to `Tunnel
   isolation, `Key` keeps the authority exactly as given. Normalized as a `host:port`,
   `tunnel:0443` would become `tunnel:443`, which is another backend's key.
 - **Adopting.** `adoptTunnel` starts `Http2UpstreamConnection` (preface and SETTINGS) on the
-  carrier. No exchange claimed the making of that connection.
+  carrier. No exchange claimed the making of that connection. Its `adopted` callback runs under
+  the origins' lock just before the connection is indexed: `TunnelRegistry.adopt` lists the
+  tunnel there and counts `cx_total`, so no stream is handed out on a tunnel that the listing and
+  the agent's `requests` do not know yet.
 - **Streams.** `reserve` tries the tunnels with the fewest `streamCount()` first. It takes the
   counts once before sorting, and keeps list order among equal counts. Other `Http2Origins`
   instances keep their first-with-room order.
@@ -1061,7 +1086,17 @@ the one the request names. Then it answers `101` and hands the socket to `Tunnel
   ends. It stops at once when the backend has no agent left. `waiting()` counts the requests in
   that loop, for tests.
 - **`snapshot()`.** Lists the open tunnels for the admin: backend, agent id, remote address, when
-  it connected, streams, and whether it is going away.
+  it connected, streams, whether it is going away, and the streams handed out on it (`requests`).
+  The admin's `/tunnels` shows it, and `/listeners` the tunnel port as `<name>_tunnel`.
+- **Stats.** `reverse_tunnel.<backend>.*` (`ProtocolStats.ReverseTunnelStats`, bounded by
+  `ProtocolStats.ReverseTunnels` as clusters are). The `microproxy_tunnel_backend` tag rule runs
+  right after `envoy_cluster_name`, before the rules that read the end of a name
+  (`replies.<reply>`, ...), so a backend called `replies` keeps its tag. `adopt` counts
+  `cx_total`; `stream` counts
+  `rq_total` for each stream it hands out and `no_agent` when it hands out none and the backend
+  has no agent, which is when `ClientConnection.noTunnelStream` answers 503 `UH`, so
+  `ClientConnection` counts nothing itself. `cx_active` and `rq_active` are gauges read from the
+  open tunnels. `TunnelAgent` counts `cx_total` and `reconnects` on the agent.
 
 `Http2UpstreamConnection.tunnel` is set for connections of `Http2Origins.forTunnels` alone:
 
@@ -1122,22 +1157,74 @@ relay that stayed up after another restarted.
   after `TunnelAgent.KEEPALIVE` (30 s) with no frame from the relay, the tick sends one PING
   (`Http2Endpoint.ping`), and after `PING_ACK_TIMEOUT` (10 s) more it closes the connection.
 
+### Agent health: `BackendHealth`
+
+With `AgentOptions.healthCheck()`, `TunnelAgent` builds a `BackendHealth` and only subscribes to
+it. `BackendHealth` runs one virtual thread that probes the target every interval, each probe on
+a thread of its own that is interrupted past the timeout. It counts passes and failures in a row
+and calls the listener on its own thread, one change at a time, so changes reach the tunnels in
+order.
+
+- The probe (`BackendHealth.http`) reaches the target as `ClientConnection.connectVia` does, without
+  an `Exchange`, filters, stats or trackers: the chained proxy manager's route for a `GET path` to
+  the target (tried in order, a failed connection falling over to the next), else direct through
+  `server.serverResolver` and `server.localAddress`; an HTTP proxy gets a plain target's request
+  in absolute form and a `CONNECT` otherwise (`TunnelDialer.readConnectResponse` reads its answer),
+  a SOCKS one `Socks.connect4`/`connect5`; the PROXY header where `connectVia` writes one. Then
+  `h2c`: HTTP/2 with prior knowledge through the codec's `FrameWriter`/`FrameReader`; `https`: TLS
+  with the MITM manager's `serverSslContext(host, port)` or the JVM default, ALPN `h2, http/1.1`
+  when `server.http2Origins` is set (as `upstreamAlpn` offers) and none otherwise, and HTTP/2 when
+  the target chose `h2`; else HTTP/1.1 written with `HttpCodec.HttpWriter`. Not mirrored: HTTP/2
+  chained proxies (`ChainedProxy.http2()`) are spoken to over HTTP/1.1, and the MITM manager's
+  `configureServerSocket` is not called.
+- Pausing is a stream limit, not GOAWAY, which HTTP/2 makes final. `TunnelAgent.healthChanged`
+  sets `ClientConnection.limitTunnelStreams` on every tunnel: 0 when unhealthy, the
+  `Http2Options.maxConcurrentStreams()` when healthy. `addTunnel` gives a new tunnel the current
+  limit under the same `healthLock`, before it starts, so its preface carries it.
+- `ClientConnection.applyTunnelStreamLimit` hands the limit to `Http2Connection.limitStreams`
+  under a lock of its own and reads the latest value inside it, so a limit set while the
+  `Http2Connection` is being made is not lost.
+- `Http2Connection.limitStreams` sets `streamLimit`, which the HEADERS check enforces (a stream
+  over it is `REFUSED_STREAM`), and sends SETTINGS with the new value under `settingsLock`, the
+  lock the preface is written under, so SETTINGS reach the relay in the order the limits were set.
+  A refusal is not counted as a rapid reset while the SETTINGS that lowered the limit are not yet
+  acknowledged (`settingsAcked` against `limitLoweredBy`): the relay may have sent the stream
+  before it read them. Other connections never call it, so their limit and counting stay as they
+  were.
+- On the relay, `Http2UpstreamConnection.refusesStreams()` is true for a tunnel whose agent sent
+  0, and `TunnelRegistry.hasAgents` leaves such tunnels out: a backend whose agents have all
+  paused gets 503 `UH` at once instead of waiting for room and getting `UO`.
+
 ## A relay's user requests
 
 A relay (`withRelay`) serves its users as a reverse proxy does: `DefaultHttpProxyServer.reverseProxy`
 is `RELAY_ORIGIN` (`http://relay.invalid`, never connected to) and `keepHostHeader` is on, so every
 check of reverse mode applies unchanged to its user requests. They are made origin-form
 (`reverseProxyTarget`), keeping the user's `Host`; `proxyToTunnel` gives one without a `Host` the
-backend's name, so the agent never sees `tunnel:<backend>` as `:authority`. `CONNECT` is refused
-with 400, so MITM never engages: `DefaultHttpProxyServer.mitmManager` is null, and the admin's
+backend's name, so the agent never sees `tunnel:<backend>` as `:authority`. A `CONNECT` goes down
+a tunnel of the backend its host routes to (`connectThroughTunnel`: a bare `CONNECT
+<backend>:<port>` stream, built by `tunnelOverHttp2` with `proxy` null, carrying the relay's trace
+context and none of the user's fields; the agent's answer, `403` for a port it does not allow, reaches
+the user), never to the host it names, so MITM never engages:
+`DefaultHttpProxyServer.mitmManager` is null, and the admin's
 `mitm` feature false. There is no CONNECT-UDP (`connectUdpTemplate` is null; a relay that sets
 `withManInTheMiddle` or `withConnectUdp` logs a warning). HTTP/3 is served in the `REVERSE` role,
 without datagrams, next to the TLS listener only, and TCP responses advertise it in `Alt-Svc`.
 The admin's `reverse_proxy` feature stays false.
 
-`handleFilteredRequest` sends them to `proxyToTunnel` instead of the upstream. It sets
-`Exchange.tunnelBackend` to `RelayOptions.defaultBackend()`, or answers 502 (`NoRoute`) when that
-is null. `proxyRequest` then differs only in how it gets its connection:
+`handleFilteredRequest` sends them to `proxyToTunnel` instead of the upstream, after the
+`clientToProxyRequest` filters. It asks `DefaultHttpProxyServer.tunnelRouter` (`TunnelRouter`,
+built from `RelayOptions.routes()`) for the backend: the first route that matches, else
+`RelayOptions.defaultBackend()`. The router removes the routing headers (`MicroProxy-Backend` and
+those header routes read) and, when a path prefix decided, sets the URI to the normalized path
+(`FlowFilter.normalizedPath`, prefix stripped if asked) and query. `proxyToTunnel` sets
+`Exchange.tunnelBackend`, or answers 502 (`NoRoute`) when nothing matched and there is no default,
+404 (`UnknownBackend`) for a host-suffix or header name that is not in
+`RelayOptions.knownBackends()` and has no agent (`TunnelRegistry.hasAgents`), and 400
+(`BadRequest`) for a path whose route depends on escaped slashes or for two backends in a routing
+header. The HTTP cache answers before routing, from entries keyed on the URL, so
+`checkTunnels` refuses a header route together with a cache (`withHttpCache` or an `HttpCache`
+among the filters). `proxyRequest` then differs only in how it gets its connection:
 
 - No HTTP/3, pooled, per-client or HTTP/2-origin connection, and no chained-proxy route: the next
   hop is the agent, as an origin.
@@ -1159,6 +1246,22 @@ is null. `proxyRequest` then differs only in how it gets its connection:
   the request is answered 502.
 - A WebSocket for an agent without `SETTINGS_ENABLE_CONNECT_PROTOCOL` is answered 502 rather than
   tried on another connection, since the tunnel is the only way to the backend.
+
+User identity (`TunnelIdentity`): on a relay or an agent, `tunnelRequestArrived` runs after
+authentication and before the filters are made. It removes `MicroProxy-User` (any case, and the
+`_` spelling) and, on an agent with `stripAuthorization`, `Authorization`, and wraps the body so
+its trailers lose them too (`StrippedTrailers`). An agent keeps `MicroProxy-User` only with
+`forwardUser` on a request from one of its tunnels (`ClientConnection.agentTunnel`, set by
+`TunnelAgent.serve`). On a relay, `tunnelRequestArrived` gives the exchange's flow its own
+`ClientDetails` (`ClientFlowContext.exchangeUser`, cleared by `startExchange`), starting as
+`Exchange.streamUser`, which `authenticateStream` records for an HTTP/2 or HTTP/3 stream, else the
+connection's authenticated user, else none: a name a filter sets stays that exchange's, never a
+later one's on the connection nor a concurrent stream's. `proxyToTunnel` sets the field to that
+user, and `proxyRequest` sets it again after the `proxyToServerRequest` hook; a name outside
+ASCII goes as its UTF-8 bytes (`TunnelIdentity.fieldValue`). The flow records the
+backend (`ClientFlowContext.tunnelBackend`, in `proxyToTunnel`) and the agent
+(`TunnelRegistry.agentId` of the stream's connection, in `tunnelStream`); an agent's tunnel
+records its backend and `tunnel-<n>@<relay>`.
 
 ## Notes for later
 

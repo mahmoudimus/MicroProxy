@@ -41,6 +41,10 @@ import java.util.regex.Pattern;
  *   <li>{@code microproxy_socks_reply}: the reply at the end of {@code replies.<reply>}
  *   <li>{@code microproxy_reject_reason}: the reason at the end of {@code flow_rejected.<reason>}
  *   <li>{@code microproxy_tunnel_kind}: the kind in {@code tunnel.<kind>.}
+ *   <li>{@code microproxy_tunnel_backend}: the backend in {@code reverse_tunnel.<backend>.}; this
+ *       rule runs right after {@code envoy_cluster_name}, before the rules that read the end of a
+ *       name, so that a backend called {@code replies} (or {@code close_codes}, ...) stays the
+ *       backend
  *   <li>{@code microproxy_close_code}: the code at the end of {@code close_codes.<code>}
  *   <li>{@code microproxy_budget}: the budget at the end of {@code budget_exceeded.<kind>}
  *       ({@code steps}, {@code memory}, {@code time})
@@ -100,6 +104,8 @@ public final class TagExtractor {
     private static final TagExtractor DEFAULTS = new TagExtractor(List.of(
             rule("envoy_http_conn_manager_prefix", "^http\\.(([^.]+)\\.)"),
             rule("envoy_cluster_name", "^cluster\\.(([^.]+)\\.)"),
+            // Before the rules that read the end of a name: a backend may be called "replies".
+            rule("microproxy_tunnel_backend", "^reverse_tunnel\\.(([^.]+)\\.)"),
             rule("envoy_listener_address", "^listener\\.(([0-9._]+_[0-9]+|\\[[0-9a-fA-F_]*\\]_[0-9]+|[^.]+)\\.)"),
             rule("envoy_response_code_class", "_rq_(([1-5]))xx$"),
             rule("microproxy_response_flag", "\\.downstream_rq_response_flag(\\.([A-Za-z]+))$"),

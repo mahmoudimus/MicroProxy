@@ -1,6 +1,11 @@
 package org.microproxy.impl;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReferenceArray;
+import java.util.concurrent.locks.ReentrantLock;
 import org.microproxy.stats.Counter;
 import org.microproxy.stats.Gauge;
 import org.microproxy.stats.Histogram;
@@ -9,8 +14,9 @@ import org.microproxy.stats.StatsRegistry;
 /**
  * The proxy's per-protocol and per-hook metrics, which {@link ProxyStats} holds: HTTP/2 and HTTP/3
  * codec stats by direction, QUIC connections by scope, transparent QUIC flows, SOCKS, MASQUE,
- * tunnels, WebSockets and the hooks. Like the rest of the proxy's metrics they are resolved once,
- * when the proxy starts, and kept in fields; with metrics off every one is a no-op.
+ * tunnels, reverse tunnels, WebSockets and the hooks. Like the rest of the proxy's metrics they
+ * are resolved once, when the proxy starts (a reverse tunnel's backend's when first met), and kept
+ * in fields; with metrics off every one is a no-op.
  *
  * <p>Nothing here needs the optional codec or QUIC modules; the QUIC connections' stats are
  * {@link QuicStats}', which only HTTP/3 code loads.
@@ -272,6 +278,190 @@ final class ProtocolStats {
             rxBytes = registry.counter("tunnel.rx_bytes_total", "Bytes relayed from clients, counted when tunnels close");
             txBytes = registry.counter("tunnel.tx_bytes_total", "Bytes relayed to clients, counted when tunnels close");
             durationMs = registry.histogram("tunnel.duration_ms", "Milliseconds tunnels were open");
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // reverse_tunnel.<backend>.*
+    // ---------------------------------------------------------------------------------------
+
+    /**
+     * {@code reverse_tunnel.<backend>.*}: one backend's reverse tunnels, as a relay ({@code
+     * withRelay}) or an agent ({@code withAgent}) sees them. Not {@code tunnel.<backend>.*}:
+     * {@code tunnel.*} are the byte tunnels ({@link TunnelStats}), whose second part is a kind
+     * ({@code microproxy_tunnel_kind}).
+     *
+     * <p>A relay counts {@code cx_active}, {@code cx_total}, {@code rq_active}, {@code rq_total}
+     * and {@code no_agent}; an agent {@code cx_active}, {@code cx_total} and {@code reconnects}.
+     * The others are no-ops. The gauges are read from the tunnels when the stats are shown ({@link
+     * ReverseTunnels.Live}), so they cannot drift from what the tunnels hold.
+     */
+    static final class ReverseTunnelStats {
+        /** Counts nothing: a proxy without metrics. */
+        static final ReverseTunnelStats NOOP = new ReverseTunnelStats();
+
+        /** The backend in the stats' names ({@link org.microproxy.stats.TagExtractor#sanitize}), or {@code other}. */
+        final String name;
+        /** Tunnels opened: taken over by the relay, or served by the agent. */
+        final Counter cxTotal;
+        /** An agent's tunnels opened again after an earlier one of the same loop closed or failed. */
+        final Counter reconnects;
+        /** User requests the relay sent down the backend's tunnels: streams opened, retries included. */
+        final Counter rqTotal;
+        /** User requests the relay answered {@code 503} ({@code UH}) because the backend had no agent. */
+        final Counter noAgent;
+        /** When it was last handed out, for {@link StatsRegistry.Overflow#LRU}. */
+        volatile long lastUsed = System.nanoTime();
+        private final StatsRegistry registry;
+        private final List<String> names = new ArrayList<>();
+
+        private ReverseTunnelStats() {
+            this.registry = StatsRegistry.NOOP;
+            this.name = "-";
+            this.cxTotal = registry.counter("none");
+            this.reconnects = cxTotal;
+            this.rqTotal = cxTotal;
+            this.noAgent = cxTotal;
+        }
+
+        ReverseTunnelStats(StatsRegistry registry, String name, boolean relay, ReverseTunnels.Live live) {
+            this.registry = registry;
+            this.name = name;
+            String p = "reverse_tunnel." + name + ".";
+            gauge(p + "cx_active", "Reverse tunnels open", () -> live.tunnels(this));
+            cxTotal = counter(p + "cx_total", "Reverse tunnels opened");
+            Counter none = StatsRegistry.NOOP.counter("none");
+            if (relay) {
+                gauge(p + "rq_active", "Streams open on the backend's reverse tunnels", () -> live.streams(this));
+                rqTotal = counter(p + "rq_total", "User requests sent down the backend's reverse tunnels (streams opened)");
+                noAgent = counter(p + "no_agent", "User requests answered 503 because the backend had no agent connected");
+                reconnects = none;
+            } else {
+                reconnects = counter(p + "reconnects", "Reverse tunnels the agent opened again after one closed or failed");
+                rqTotal = none;
+                noAgent = none;
+            }
+        }
+
+        private Counter counter(String name, String help) {
+            names.add(name);
+            return registry.counter(name, help);
+        }
+
+        private void gauge(String name, String help, java.util.function.LongSupplier value) {
+            names.add(name);
+            registry.gauge(name, help, value);
+        }
+
+        /** Forgets these stats (evicted under {@link StatsRegistry.Overflow#LRU}). */
+        void unregister() {
+            for (String n : names) registry.remove(n);
+        }
+    }
+
+    /**
+     * The {@link ReverseTunnelStats} of each backend, bounded as clusters are: at most {@link
+     * StatsRegistry#maxClusters()} backends have stats of their own, and past that a new one counts
+     * in {@code reverse_tunnel.other.*} or, with {@link StatsRegistry.Overflow#LRU}, takes the place
+     * of the backend used least recently, whose stats are forgotten. Nothing is made until a relay
+     * ({@link #relay}) or an agent ({@link #agent}) says which it is.
+     */
+    static final class ReverseTunnels {
+
+        /** What the gauges read: the tunnels open, and their streams, of the backends a {@link ReverseTunnelStats} counts. */
+        interface Live {
+            /** {@return the tunnels open now of the backends counted in {@code stats}} */
+            long tunnels(ReverseTunnelStats stats);
+
+            /** {@return the streams reserved or open now on those tunnels} */
+            long streams(ReverseTunnelStats stats);
+        }
+
+        private final StatsRegistry registry;
+        private final Map<String, ReverseTunnelStats> backends = new ConcurrentHashMap<>();
+        private final ReentrantLock lock = new ReentrantLock();
+        private volatile ReverseTunnelStats other;
+        private volatile Live live;
+        private volatile boolean relay;
+
+        ReverseTunnels(StatsRegistry registry) {
+            this.registry = registry;
+        }
+
+        /** The proxy is a relay, whose tunnels {@code live} reads. */
+        void relay(Live live) {
+            this.relay = true;
+            this.live = live;
+        }
+
+        /** The proxy is an agent, whose tunnels {@code live} reads. */
+        void agent(Live live) {
+            this.relay = false;
+            this.live = live;
+        }
+
+        /**
+         * The stats {@code backend} counts in, made the first time: its own, or {@code other} past
+         * the limit; {@link ReverseTunnelStats#NOOP} without metrics, or before {@link #relay} or
+         * {@link #agent}.
+         */
+        ReverseTunnelStats backend(String backend) {
+            Live l = live;
+            if (!registry.enabled() || l == null) return ReverseTunnelStats.NOOP;
+            String name = org.microproxy.stats.TagExtractor.sanitize(backend);
+            ReverseTunnelStats s = backends.get(name);
+            if (s != null) {
+                s.lastUsed = System.nanoTime();
+                return s;
+            }
+            lock.lock();
+            try {
+                s = backends.get(name);
+                if (s != null) return s;
+                if (backends.size() >= registry.maxClusters()) {
+                    if (registry.clusterOverflow() == StatsRegistry.Overflow.OTHER) return other(l);
+                    evictLeastRecentlyUsed();
+                }
+                s = new ReverseTunnelStats(registry, name, relay, l);
+                backends.put(name, s);
+                return s;
+            } finally {
+                lock.unlock();
+            }
+        }
+
+        /**
+         * The stats {@code backend} counts in now, without making any: its own, {@code other} once
+         * backends overflow into it, or null (none yet, or forgotten under LRU).
+         */
+        ReverseTunnelStats counted(String backend) {
+            ReverseTunnelStats s = backends.get(org.microproxy.stats.TagExtractor.sanitize(backend));
+            if (s != null) return s;
+            return registry.clusterOverflow() == StatsRegistry.Overflow.OTHER ? other : null;
+        }
+
+        /** {@return the backends with stats of their own now, sorted (for tests)} */
+        List<String> names() {
+            List<String> all = new ArrayList<>(backends.keySet());
+            all.sort(null);
+            return all;
+        }
+
+        private ReverseTunnelStats other(Live l) {
+            ReverseTunnelStats o = other;
+            if (o == null) {
+                o = new ReverseTunnelStats(registry, StatsRegistry.OTHER_CLUSTER, relay, l);
+                other = o;
+            }
+            return o;
+        }
+
+        private void evictLeastRecentlyUsed() {
+            ReverseTunnelStats oldest = null;
+            for (ReverseTunnelStats s : backends.values()) {
+                if (oldest == null || s.lastUsed - oldest.lastUsed < 0) oldest = s;
+            }
+            if (oldest != null && backends.remove(oldest.name, oldest)) oldest.unregister();
         }
     }
 

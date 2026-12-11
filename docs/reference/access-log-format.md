@@ -61,6 +61,8 @@ Nested objects, numbers and booleans in the dictionary are written as they are.
 | `%MP_TIMING(phase)%` | `dns`, `connect`, `tls`, `client_tls`, `ttfb` or `total`, in milliseconds with three decimals |
 | `%MP_SCRIPT_CALLS%`, `%MP_SCRIPT_TIME%` | the exchange's calls into [scripts](starlark-api.md#script-budgets), and the milliseconds they took together, with three decimals |
 | `%MP_SCRIPT_STEPS%`, `%MP_SCRIPT_ALLOC%` | the interpreter steps those calls ran, and about how many bytes of values they created (an estimate) |
+| `%MP_TUNNEL_BACKEND%` | on a [relay](../guides/reverse-tunnels.md), the backend routing picked for the request (also when no agent took it); on an agent, its backend, for requests from its tunnels (`FlowContext.tunnelBackend()`) |
+| `%MP_TUNNEL_AGENT%` | on a relay, the agent whose tunnel took the request, as its authenticator named it (`tunnel-tokens#2`, a certificate's subject); on an agent, the tunnel that carried it, `tunnel-<n>@<relay URI>` (`FlowContext.tunnelAgent()`) |
 
 ## Filters
 

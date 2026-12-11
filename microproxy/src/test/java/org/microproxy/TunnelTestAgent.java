@@ -21,7 +21,10 @@ import java.util.concurrent.atomic.AtomicInteger;
  * #refuseStreams}, or {@link #refuseStreamsAfterBody} once their body is read) or answer one with
  * {@code GOAWAY} ({@link #goAwayOnStreams}), as an agent that leaves them unprocessed, or drop its
  * connections ({@link #kill()}), or answer streams with an error status ({@link #failStreams}). The
- * request bodies it answered are kept ({@link #bodies()}).
+ * request bodies it answered are kept ({@link #bodies()}), and the {@code microproxy-user} field
+ * of every stream ({@link #users()}). A plain {@code CONNECT} stream (TCP through the tunnel) is
+ * answered {@code 403} at once, as by an agent that allows no TCP port, or, after {@link
+ * #acceptConnects()}, {@code 200} and held open until {@link #release()}.
  */
 public final class TunnelTestAgent implements AutoCloseable {
 
@@ -38,6 +41,8 @@ public final class TunnelTestAgent implements AutoCloseable {
     private volatile int failStatus = 503;
     private final List<String> requests = new CopyOnWriteArrayList<>();
     private final List<String> bodies = new CopyOnWriteArrayList<>();
+    private final List<String> users = new CopyOnWriteArrayList<>();
+    private volatile boolean acceptConnects;
 
     /**
      * @param name what the agent's answers start with
@@ -55,6 +60,23 @@ public final class TunnelTestAgent implements AutoCloseable {
         String path = stream.header(":path");
         String authority = stream.header(":authority");
         requests.add(stream.header(":method") + " " + authority + " " + path);
+        users.add(String.valueOf(stream.header("microproxy-user")));
+        if ("CONNECT".equals(stream.header(":method")) && stream.header(":protocol") == null) {
+            if (!acceptConnects) {
+                stream.respond(403, true);
+                return;
+            }
+            // An open TCP tunnel, as long as release() has not been called.
+            stream.respond(200, false);
+            held.incrementAndGet();
+            try {
+                release.await(20, TimeUnit.SECONDS);
+            } finally {
+                held.decrementAndGet();
+            }
+            stream.data(new byte[0], true);
+            return;
+        }
         if (refuse.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
             stream.reset(ErrorCode.REFUSED_STREAM);
             return;
@@ -120,6 +142,19 @@ public final class TunnelTestAgent implements AutoCloseable {
         return bodies;
     }
 
+    /** {@return the {@code microproxy-user} field of each stream received, in order; {@code "null"} for none} */
+    public List<String> users() {
+        return users;
+    }
+
+    /**
+     * Answers plain {@code CONNECT} streams {@code 200} and holds them open until {@link
+     * #release()}, instead of {@code 403}.
+     */
+    public void acceptConnects() {
+        acceptConnects = true;
+    }
+
     /** {@return the most streams it had open at once on one connection} */
     public int maxOpenStreams() {
         return origin.maxOpenStreams.get();
@@ -167,12 +202,12 @@ public final class TunnelTestAgent implements AutoCloseable {
         origin.close();
     }
 
-    /** {@return the {@code /hold} streams waiting for {@link #release()}} */
+    /** {@return the {@code /hold} streams, and the accepted {@code CONNECT} ones, waiting for {@link #release()}} */
     public int held() {
         return held.get();
     }
 
-    /** Lets every {@code /hold} stream, now and later, answer. */
+    /** Lets every {@code /hold} stream, now and later, answer, and every accepted {@code CONNECT} stream end. */
     public void release() {
         release.countDown();
     }

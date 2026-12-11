@@ -50,5 +50,8 @@ The cache always runs after the other filters (`withFiltersSource`, `plusFilters
 So filters and scripts see a request before the cache can answer it, and the cache stores
 responses after they have been rewritten.
 
+A [relay](reverse-tunnels.md#routing) with a header route takes no cache: the header picks a backend
+that the cache's key, the URL, does not name.
+
 Not implemented: `stale-while-revalidate`, `Range` requests (they bypass the cache) and caching
 `POST` responses.

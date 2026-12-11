@@ -14,6 +14,8 @@ import java.net.InetSocketAddress;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
@@ -130,6 +132,8 @@ final class AdminServer {
                         (p, m) -> listeners(p)),
                 new Endpoint("/clusters", "the upstream clusters, their stats, pool and health; ?format=json", GET,
                         (p, m) -> clusters(p)),
+                new Endpoint("/tunnels", "a relay's connected agents by backend: each agent's id, address, age, "
+                        + "active streams and requests; ?format=json", GET, (p, m) -> tunnels(p)),
                 new Endpoint("/config_dump", "the configuration in effect, secrets redacted (JSON)", GET,
                         (p, m) -> Reply.json(AdminConfigDump.dump(server, address()))),
                 new Endpoint("/logging", "the loggers and their levels; POST ?level=<level> sets them all, "
@@ -584,6 +588,13 @@ final class AdminServer {
             list.add(listener(server.name + "_transparent_quic", "udp", addresses[2], List.of("quic", "h3", "relay"),
                     accepting));
         }
+        if (server.tunnel instanceof TunnelListener tunnels && tunnels.address() != null) {
+            // A relay's tunnel port: agents upgrade there, with HTTP/1.1, to the tunnel protocol.
+            List<String> protocols = new ArrayList<>();
+            if (tunnels.tls()) protocols.add("tls");
+            protocols.addAll(List.of("http/1.1", TunnelHandshake.UPGRADE_TOKEN));
+            list.add(listener(server.name + "_tunnel", "tcp", tunnels.address(), protocols, tunnels.accepting()));
+        }
         return list;
     }
 
@@ -739,6 +750,57 @@ final class AdminServer {
                 stats.forEach((k, v) -> {
                     if (v instanceof Long) sb.append(name).append("::").append(k).append("::").append(v).append('\n');
                 });
+            }
+        }
+        return Reply.text(200, sb.toString());
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // /tunnels
+    // ---------------------------------------------------------------------------------------
+
+    /**
+     * A relay's connected agents, by backend (sorted), each backend's oldest first; none on a
+     * proxy that is no relay. An agent's age is in seconds, to the millisecond.
+     */
+    private List<Map<String, Object>> tunnelList() {
+        List<Map<String, Object>> backends = new ArrayList<>();
+        TunnelRegistry registry = server.tunnels;
+        if (registry == null) return backends;
+        Instant now = Instant.now();
+        Map<String, List<Map<String, Object>>> byBackend = new TreeMap<>();
+        for (TunnelRegistry.Agent a : registry.snapshot()) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("agent_id", a.agentId());
+            m.put("remote_address", hostPort(a.remoteAddress()));
+            m.put("connected_at", a.connectedAt().toString());
+            m.put("age_seconds", Math.max(0, Duration.between(a.connectedAt(), now).toMillis()) / 1000.0);
+            m.put("active_streams", a.activeStreams());
+            m.put("requests", a.requests());
+            m.put("going_away", a.goingAway());
+            byBackend.computeIfAbsent(a.backend(), k -> new ArrayList<>()).add(m);
+        }
+        byBackend.forEach((backend, agents) -> {
+            Map<String, Object> b = new LinkedHashMap<>();
+            b.put("name", backend);
+            b.put("agents", agents);
+            backends.add(b);
+        });
+        return backends;
+    }
+
+    private Reply tunnels(Map<String, String> params) {
+        List<Map<String, Object>> list = tunnelList();
+        if ("json".equals(params.get("format"))) return Reply.json(Map.of("backends", list));
+        StringBuilder sb = new StringBuilder();
+        for (Map<String, Object> b : list) {
+            for (Object o : (List<?>) b.get("agents")) {
+                Map<?, ?> a = (Map<?, ?>) o;
+                sb.append(b.get("name")).append("::").append(a.get("agent_id")).append("::").append(a.get("remote_address"))
+                        .append("::age_seconds=").append(a.get("age_seconds"))
+                        .append("::active_streams=").append(a.get("active_streams"))
+                        .append("::requests=").append(a.get("requests"))
+                        .append((Boolean) a.get("going_away") ? "::going_away" : "").append('\n');
             }
         }
         return Reply.text(200, sb.toString());

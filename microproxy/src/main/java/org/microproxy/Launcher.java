@@ -99,13 +99,20 @@ public final class Launcher {
               --path-with-escaped-slashes <action>  for paths with %2F or %5C: keep (default),
                                            reject (400), redirect (307 to the unescaped path) or
                                            unescape (and forward)
-              --tunnel-port <port>         with --mode relay (required in this version), the port
-                                           agents connect on (0 = any free port)
+              --tunnel-port <port>         with --mode relay (required unless
+                                           --tunnel-same-listener), the port agents connect on
+                                           (0 = any free port)
               --tunnel-path <path>         with --mode relay, the path agents upgrade at (default
                                            /.well-known/microproxy-tunnel)
               --tunnel-tokens <file>       with --mode relay, the agents' backend=token entries
               --tunnel-default-backend <name>  with --mode relay, the backend of user requests
                                            routing gives none (default: answer 502)
+              --tunnel-routes <routes>     with --mode relay, the routes that pick a request's
+                                           backend, in order: host-suffix:<.suffix>,
+                                           host:<host>=<backend>, path:<prefix>=<backend>,
+                                           path-strip:<prefix>=<backend>, header[:<name>]
+              --tunnel-same-listener       with --mode relay, agents may also upgrade on the TLS
+                                           listener at --tunnel-path, which users then get 404 at
               --tunnel-backend <name>      with --mode agent:, the backend the agent serves
               --tunnel-to <spec>           with --mode agent:, where the agent sends requests:
                                            [scheme://]host[:port] (scheme http, https or h2c)
@@ -114,6 +121,13 @@ public final class Launcher {
                                            to other local users; prefer the next two)
               --tunnel-token-file <file>   the same, read from the file's first line for each tunnel
               --tunnel-token-env <name>    the same, read from this environment variable
+              --tunnel-forward-user        with --mode agent:, pass MicroProxy-User, the user the
+                                           relay authenticated, on to the backend (default: removed)
+              --tunnel-strip-authorization  with --mode agent:, remove Authorization from requests
+                                           before the agent's filters
+              --tunnel-tcp-ports <ports>   with --mode agent:, the TCP ports of the target's host the
+                                           relay may open with CONNECT, comma-separated (default
+                                           none: every CONNECT is answered 403)
               --tunnel-allow-plaintext     for tests only: let a relay take agents without TLS, and
                                            an agent dial http:// relays, sending tokens in the clear
               --idle-timeout <seconds>     idle connection timeout (default 70, 0 = none)
@@ -732,11 +746,14 @@ public final class Launcher {
                         bootstrap.withRelay(null).withAgent(null);
                     }
                 }
-                case "--tunnel-port", "--tunnel-path", "--tunnel-tokens", "--tunnel-default-backend",
+                case "--tunnel-port", "--tunnel-path", "--tunnel-tokens", "--tunnel-default-backend", "--tunnel-routes",
                         "--tunnel-backend", "--tunnel-to", "--tunnel-connections", "--tunnel-token",
-                        "--tunnel-token-file", "--tunnel-token-env" ->
+                        "--tunnel-token-file", "--tunnel-token-env", "--tunnel-tcp-ports" ->
                         tunnel.set(arg.substring(2).replace('-', '_'), value(queue, arg));
                 case "--tunnel-allow-plaintext" -> tunnel.set("tunnel_allow_plaintext", "true");
+                case "--tunnel-forward-user" -> tunnel.set("tunnel_forward_user", "true");
+                case "--tunnel-strip-authorization" -> tunnel.set("tunnel_strip_authorization", "true");
+                case "--tunnel-same-listener" -> tunnel.set("tunnel_same_listener", "true");
                 case "--socks" -> bootstrap.withSocksDetection(true);
                 case "--reverse" -> {
                     bootstrap.withReverseProxy(ReverseProxyMode.parse(value(queue, arg)));

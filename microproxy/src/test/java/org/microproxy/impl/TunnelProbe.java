@@ -6,6 +6,7 @@ import java.io.OutputStream;
 import java.time.Duration;
 import java.util.List;
 import java.util.function.IntFunction;
+import org.microproxy.HttpProxyServer;
 import org.microproxy.HttpProxyServerBootstrap;
 
 /**
@@ -64,5 +65,30 @@ public final class TunnelProbe {
         d.tunnelServiceForTests = server -> new TunnelAgent(server, d.agent, d.agent.backoff()::delay,
                 TunnelAgent.HEALTHY_AFTER, keepalive, pingAckTimeout);
         return b;
+    }
+
+    /** {@return the port of {@code relay}'s tunnel listener, where its agents connect} */
+    public static int tunnelPort(HttpProxyServer relay) {
+        return ((TunnelListener) ((DefaultHttpProxyServer) relay).tunnel).address().getPort();
+    }
+
+    /** {@return the failed upgrades {@code relay} counts against {@code address} in its current window} */
+    public static int failedUpgrades(HttpProxyServer relay, java.net.InetAddress address) {
+        return ((TunnelListener) ((DefaultHttpProxyServer) relay).tunnel).failedUpgrades(address);
+    }
+
+    /** {@return the tunnels of {@code backend} that {@code relay}'s registry lists} */
+    public static int agents(HttpProxyServer relay, String backend) {
+        return ((TunnelListener) ((DefaultHttpProxyServer) relay).tunnel).registry().tunnels(backend).size();
+    }
+
+    /** {@return whether {@code relay}'s tunnels take new agents: false once it drains or its listeners stop} */
+    public static boolean accepting(HttpProxyServer relay) {
+        return ((TunnelListener) ((DefaultHttpProxyServer) relay).tunnel).accepting();
+    }
+
+    /** {@return whether {@code relay} has a tunnel of {@code backend} that takes new streams} */
+    public static boolean hasAgents(HttpProxyServer relay, String backend) {
+        return ((DefaultHttpProxyServer) relay).tunnels.hasAgents(backend);
     }
 }

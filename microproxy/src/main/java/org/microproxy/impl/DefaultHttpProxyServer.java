@@ -95,6 +95,10 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     static final ReverseProxyMode RELAY_ORIGIN = new ReverseProxyMode("http", "relay.invalid", 80);
     /** The relay's options ({@code withRelay}); null when the proxy is no relay. */
     final RelayOptions relay;
+    /** The agent's options ({@code withAgent}); null when the proxy is no agent. */
+    final AgentOptions agent;
+    /** Picks the backend of a relay's user requests ({@link RelayOptions#routes()}); null when the proxy is no relay. */
+    final TunnelRouter tunnelRouter;
     /** Whether the listener serves SOCKS clients only / SOCKS clients besides HTTP ones. */
     final boolean socksServer;
     final boolean socksDetection;
@@ -384,6 +388,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         this.tcpHosts = TcpHosts.of(b.tcpHosts);
         this.quicHosts = TcpHosts.of(b.quicHosts);
         this.relay = b.relay;
+        this.agent = b.agent;
+        this.tunnelRouter = b.relay != null ? new TunnelRouter(b.relay) : null;
         // A relay serves its users as an origin: as a reverse proxy, which keeps their Host for
         // the agent (the tunnel's server is no host of its own to name).
         this.reverseProxy = b.relay != null ? RELAY_ORIGIN : b.reverseProxy;
@@ -398,7 +404,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         this.authenticateSslClients = b.authenticateSslClients;
         this.proxyAuthenticator = b.proxyAuthenticator;
         this.chainProxyManager = b.chainProxyManager;
-        // A relay refuses CONNECT: it intercepts nothing (checkTunnels warns of a MITM manager set).
+        // A relay intercepts nothing: its CONNECTs go down the tunnels (checkTunnels warns of a MITM manager set).
         this.mitmManager = b.relay != null ? null : b.mitmManager;
         // The cache runs last, so other filters see requests before it answers them; the mirror
         // just before it, so it copies requests as they leave the other filters.
@@ -499,6 +505,13 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
      * What a relay or an agent needs (withRelay, withAgent), checked before anything starts: one
      * role, the http2-codec module that carries the tunnels, and no listener mode that conflicts.
      */
+    /** Whether {@code b} caches responses: {@code withHttpCache}, or an HTTP cache among its filters. */
+    private static boolean caches(DefaultHttpProxyServerBootstrap b) {
+        if (b.httpCache != null || b.filtersSource instanceof org.microproxy.cache.HttpCache) return true;
+        return b.filtersSource instanceof HttpFiltersChain chain
+                && chain.sources().stream().anyMatch(org.microproxy.cache.HttpCache.class::isInstance);
+    }
+
     private static void checkTunnels(DefaultHttpProxyServerBootstrap b) {
         if (b.relay == null && b.agent == null) return;
         if (b.relay != null && b.agent != null) {
@@ -520,13 +533,27 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                 throw new IllegalStateException("a relay (withRelay) sends requests down its agents' tunnels, not to a"
                         + " reverse proxy upstream (withReverseProxy " + b.reverseProxy + ")");
             }
+            if (relay.routes().stream().anyMatch(RelayOptions.Route.Header.class::isInstance) && caches(b)) {
+                // The cache keys its entries on the request's URL (Host and path), which host and path
+                // routes route by; a header route picks a backend the key does not name.
+                throw new IllegalStateException("a relay's header route (RelayOptions.Route.header, --tunnel-routes"
+                        + " header) picks a backend that the HTTP cache (withHttpCache, --cache-dir, --cache-memory)"
+                        + " does not key its entries on, so it would answer requests routed to one backend with"
+                        + " another's responses; drop the cache or the header route");
+            }
             if (relay.tunnelPort() < 0 && relay.tls() != null) {
                 throw new IllegalStateException("RelayOptions.tls is the TLS of a separate tunnel port"
                         + " (RelayOptions.Builder.tunnelPort); agents on the listener use its TLS (withSslContextSource)");
             }
-            if (relay.tunnelPort() < 0 && b.http2CleartextOnly) {
+            if ((relay.tunnelPort() < 0 || relay.sameListener()) && b.http2CleartextOnly) {
                 throw new IllegalStateException("agents upgrade with HTTP/1.1, which an h2c-only listener"
                         + " (withHttp2CleartextOnly) does not serve; give them a tunnel port (RelayOptions.Builder.tunnelPort)");
+            }
+            if (relay.sameListener() && b.sslContextSource == null && !relay.allowPlaintextForTests()) {
+                // A tunnel port's own TLS (RelayOptions.tls) does not cover the user listener.
+                throw new IllegalStateException("agents on the user listener (RelayOptions.Builder.sameListener,"
+                        + " --tunnel-same-listener) send their credentials inside its TLS: give the listener TLS"
+                        + " (withSslContextSource, --listener-keystore)");
             }
             SslContextSource agentTls = relay.tls() != null ? relay.tls() : b.sslContextSource;
             if (agentTls == null && !relay.allowPlaintextForTests()) {
@@ -539,9 +566,11 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                         + " to its TLS listener (withSslContextSource, --listener-keystore)");
             }
             if (b.mitmManager != null || b.connectUdp) {
-                // As a reverse proxy, it refuses CONNECT and serves no CONNECT-UDP: nothing to intercept or relay.
-                LOG.log(Level.WARNING, "a relay (withRelay) serves its users as an origin: it refuses CONNECT, so"
-                        + " {0} off", b.mitmManager != null && b.connectUdp ? "MITM and CONNECT-UDP are"
+                // As a reverse proxy, it intercepts no CONNECT (it sends them down its agents' tunnels) and
+                // serves no CONNECT-UDP: nothing to intercept or relay.
+                LOG.log(Level.WARNING, "a relay (withRelay) serves its users as an origin: it intercepts no CONNECT"
+                        + " (it sends them to the TCP ports its agents allow), so {0} off",
+                        b.mitmManager != null && b.connectUdp ? "MITM and CONNECT-UDP are"
                         : b.mitmManager != null ? "MITM (withManInTheMiddle) is" : "CONNECT-UDP (withConnectUdp) is");
             }
         } else {
@@ -576,13 +605,15 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     }
 
     /**
-     * The relay's or agent's tunnels, or null when the proxy is neither (or its side is not built
-     * yet: a relay whose agents connect on the user listener).
+     * The relay's or agent's tunnels, or null when the proxy is neither (or a relay with no place
+     * for its agents: neither a tunnel port nor the user listener).
      */
     private TunnelService tunnelService(DefaultHttpProxyServerBootstrap b) {
         if (b.tunnelServiceForTests != null) return b.tunnelServiceForTests.apply(this);
         if (b.agent != null) return new TunnelAgent(this, b.agent);
-        if (b.relay != null && b.relay.tunnelPort() >= 0) return new TunnelListener(this, b.relay);
+        if (b.relay != null && (b.relay.tunnelPort() >= 0 || b.relay.sameListener())) {
+            return new TunnelListener(this, b.relay);
+        }
         return null;
     }
 
@@ -692,8 +723,9 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             state.set(ServerState.STOPPED);
             throw new UnsupportedOperationException(config.relay != null
                     ? "the relay (withRelay) takes its agents on a tunnel port of its own (RelayOptions.Builder.tunnelPort,"
-                            + " --tunnel-port, tunnel_port) in this version: agents on the proxy's listener are not"
-                            + " available yet"
+                            + " --tunnel-port, tunnel_port), or on the proxy's listener when asked to"
+                            + " (RelayOptions.Builder.sameListener, --tunnel-same-listener, tunnel_same_listener): give it"
+                            + " one or both"
                     : "the agent (withAgent) is not available yet: reverse tunnels are not implemented in this version");
         }
         state.set(ServerState.INITIALIZING);

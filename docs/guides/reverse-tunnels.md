@@ -58,9 +58,9 @@ An agent opens a tunnel on one connection that it dials, in four steps:
     | `400` | The request is malformed; on a user listener, also when a byte follows its head. |
     | `401` | The credential is missing or wrong. |
     | `403` | The credential belongs to another backend. |
-    | `404` | On the tunnel port, the request names another path. On a user listener, the request is at the tunnel path but is not a `GET` upgrading to `microproxy-tunnel/1`; such a request is never routed to a backend. |
-    | `405` | On the tunnel port, the method is not `GET`. |
-    | `426` | On the tunnel port, the request does not carry `Upgrade: microproxy-tunnel/1` and `Connection: Upgrade`. |
+    | `404` | The request names another path. On a user listener, also a request at the tunnel path that does not upgrade to `microproxy-tunnel/1`; neither is ever routed to a backend. |
+    | `405` | The method is not `GET`. |
+    | `426` | On the tunnel port, the request does not carry `Upgrade: microproxy-tunnel/1` and `Connection: Upgrade`; on a user listener, it carries the `Upgrade` without `Connection: Upgrade`. |
     | `429` | The address has made too many upgrade attempts. |
     | `431` | The request head is longer than the relay accepts. |
     | `503` | The relay cannot take a tunnel at the moment. |
@@ -92,9 +92,10 @@ JavaScript.
 ## Relay
 
 A relay is a MicroProxy started with `withRelay(RelayOptions)`. Agents connect on a port of
-their own, the tunnel port, and the relay sends its users' requests down their tunnels (see
-[User requests](#user-requests)). Agents cannot yet connect on the user TLS listener: `start()`
-refuses a relay without a tunnel port with `UnsupportedOperationException`.
+their own, the tunnel port, on the user TLS listener (see [Agents on the user
+listener](#agents-on-the-user-listener)), or both, and the relay sends its users' requests down
+their tunnels (see [User requests](#user-requests)). `start()` refuses a relay with neither a
+tunnel port nor `sameListener` with `UnsupportedOperationException`.
 
 ```java
 CertificateAuthority ca = CertificateAuthority.generate("relay-ca"); // or your own certificate
@@ -160,21 +161,78 @@ When the proxy drains, or the admin's `/drain_listeners` stops its listeners, th
 closes and new agents are refused. When the proxy stops, open tunnels are closed once the drain
 time is over.
 
+### Agents on the user listener
+
+With `RelayOptions.Builder.sameListener(true)` (`--tunnel-same-listener`, `tunnel_same_listener`),
+agents may also upgrade on the proxy's user listener, at the tunnel path; the tunnel port is then
+optional. Agents dial the users' port, such as `agent:https://relay.example.com`.
+
+```java
+MicroProxy.bootstrap()
+        .withPort(443)
+        .withSslContextSource(new KeyStoreSslContextSource(Path.of("relay.p12"), password))
+        .withRelay(RelayOptions.builder()
+                .sameListener(true)                     // no tunnel port needed
+                .authenticator(TunnelTokens.fromFile(Path.of("tunnel-tokens")))
+                .defaultBackend("notebooks")
+                .build())
+        .start();
+```
+
+- **How an upgrade is told apart.** The listener's HTTP/1.1 parser reads each request head. A
+  request with `Upgrade: microproxy-tunnel/1`, at any path and with any method, is an agent's: it
+  goes straight to the tunnels, before tracing, activity trackers, the proxy authenticator,
+  filters, scripts and routing, so none of them sees the agent's token. It is answered as on the
+  tunnel port (see [Protocol](#protocol)): a `GET` for exactly the tunnel path with `Connection:
+  Upgrade` goes to the `TunnelAuthenticator`; one at another path, such as an agent configured
+  without the relay's custom `--tunnel-path`, is refused `404` and never forwarded with its token.
+  A byte after its head gets `400`.
+- **Same limits.** These upgrades count towards `maxUpgradeAttemptsPerAddress` as the tunnel
+  port's do, in the same table. The request head timeout of the listener bounds the head, and the
+  same timeout again bounds the authenticator.
+- **The path is no user's.** Any other request (no `Upgrade: microproxy-tunnel/1`) whose path,
+  normalized as routing normalizes it, is the tunnel path, with any method, a query, or over HTTP/2 or HTTP/3, is answered `404`
+  (flag `NR`, details `tunnel_path`) before the proxy authenticator and the filters. It never
+  reaches a backend. Paths below it (`/.well-known/microproxy-tunnel/x`) are users' paths as any
+  other.
+- **TLS.** Agents send their tokens inside the listener's TLS (`withSslContextSource`). Starting
+  fails without it, even with a tunnel port of its own TLS (`RelayOptions.tls`), unless
+  `allowPlaintextForTests` is set; it also fails with an h2c-only listener, even with a tunnel
+  port.
+- **No client certificates.** `agentTrust` applies to the tunnel port only. A client certificate
+  the user listener asks for (`withAuthenticateSslClients`) is verified against the users' trust,
+  not `agentTrust`, so it is never an agent's credential: the authenticator sees the listener's TLS
+  session without a peer certificate, and a `CertificateTunnelAuthenticator` refuses (`401`)
+  every agent there. Agents on the user listener authenticate with a token or whatever else in
+  their request the authenticator accepts.
+- **Connection limits.** Until its head is read, an agent's connection is a user's: the
+  listener admits it under the [client connection limits](../security.md#client-connection-limits) and the
+  [overload manager](overload-manager.md)'s connection actions, as any connection, and may refuse
+  it. Once upgraded, the tunnel is the relay's, as on a tunnel port: it gives back its slot under
+  `global_downstream_max_connections` and `max_connections_per_client`, and the lifetime limits
+  and overload actions for users' connections no longer apply to it. Give agents a tunnel port of
+  their own when the user listener runs near its limits.
+- **Draining.** While the relay drains, or once `/drain_listeners` stopped its listeners, an
+  upgrade on the user listener (on a connection still open) is refused `503`.
+- **HTTP/1.1 only.** A TLS client that negotiates ALPN `h2` cannot upgrade, so agents offer
+  `http/1.1` only. An HTTP/2 upgrade, with RFC 8441 extended `CONNECT`, is an open question.
+
 ### User requests
 
 Users reach the relay on its listeners as configured: HTTP/1.1, HTTP/2, TLS, and HTTP/3 next to a
 TLS listener (`withSslContextSource`, `withHttp3`). The relay serves them as a
 [reverse proxy](reverse-proxy.md) serves its clients, with the agent in place of the upstream:
 
-- **One backend.** Every request goes to `RelayOptions.defaultBackend`. Without one, requests are
-  answered `502` (`NR`). Routing by host, path or hook is [planned](#routing).
+- **Routing.** Each request goes to the backend its host, path prefix or a header picks, or to
+  `RelayOptions.defaultBackend`; without one, a request no route matches is answered `502` (`NR`).
+  See [Routing](#routing).
 - **Origin-form, `Host` kept.** A request reaches the agent in origin-form with the user's `Host`
   (the HTTP/2 `:authority`). A request without one (HTTP/1.0, or HTTP/2 or HTTP/3 without
   `:authority`) gets the backend's name, such as `notebooks`. An absolute-form request (`GET http://other.example/ HTTP/1.1`) goes
   down the tunnel too; the relay never connects to the host it names.
-- **No proxy features.** `CONNECT` is answered `400`, so the relay intercepts nothing, and it serves
-  no CONNECT-UDP: `withManInTheMiddle` and `withConnectUdp` have no effect on a relay, which logs a
-  warning when they are set. Filters, scripts, authentication and the other user-side limits apply
+- **No proxy features.** The relay intercepts nothing: a `CONNECT` goes down a tunnel to a TCP
+  port its agent allows (see [TCP](#tcp)), and it serves no CONNECT-UDP. `withManInTheMiddle`
+  and `withConnectUdp` have no effect on a relay, which logs a warning when they are set. Filters, scripts, authentication and the other user-side limits apply
   as on a reverse proxy.
 - **Balancing.** Each request takes a stream on the backend's agent with the fewest open streams
   that has room under its `SETTINGS_MAX_CONCURRENT_STREAMS`.
@@ -183,6 +241,8 @@ When a request cannot be sent:
 
 | Case | Answer |
 |---|---|
+| A route named a backend the relay does not know (see [Routing](#routing)). | `404`, flag `NR`, details `proxy_failure:unknown_backend`. |
+| The path's route depends on an escaped slash or backslash. | `400`, flag `DPE`. |
 | The backend has no agent connected. | `503`, flag `UH`, details `proxy_failure:no_tunnel_agent`. |
 | Every agent is at its `SETTINGS_MAX_CONCURRENT_STREAMS`. | The request waits for a stream up to the connect timeout (`withConnectTimeout`, at least one second). It is then answered `503`, flag `UO`, if none came. |
 | An agent refuses the stream (`REFUSED_STREAM`), or sends `GOAWAY` below it. | The agent did not process it, so the relay sends it again once, on another agent when there is one. A request body goes again too: the relay keeps up to 64 KiB of it. A request whose body is past 64 KiB by then is answered `502`, as is one from an HTTP/2 or HTTP/3 user still sending its body, which the relay does not wait for. |
@@ -204,9 +264,10 @@ Each backend is an upstream of its own, named `tunnel:<backend>`, for the
 
 - **Circuit breakers.** A request waiting for a stream counts against the backend's
   `max_pending_requests`, and a request in progress against its `max_requests`. Over either, the
-  request is answered `503`, flag `UO`, at once. Every backend takes the `default` thresholds: a
-  `circuit_breakers` entry names a `host:port`, which a backend is not. `max_connections` does not
-  apply, since the relay makes no connections to a backend.
+  request is answered `503`, flag `UO`, at once. A [`CONNECT` through the tunnel](#tcp) counts
+  the same way, and holds its `max_requests` slot for as long as its tunnel is open. Every backend
+  takes the `default` thresholds: a `circuit_breakers` entry names a `host:port`, which a backend
+  is not. `max_connections` does not apply, since the relay makes no connections to a backend.
 - **Retry policy.** A request the policy retries goes again on a new stream, on whichever agent
   has the fewest open streams then, after the policy's backoff. These retries are apart from the
   one resend of a stream an agent left unprocessed.
@@ -276,7 +337,8 @@ the relay starts each tunnel with HTTP/2, not with a PROXY header.
 **Serving.** On each tunnel the agent is the HTTP/2 server, and every stream the relay opens is
 served as a reverse-mode request to the target and nowhere else: `:authority` is replaced by the
 target's host as in [Reverse proxy mode](reverse-proxy.md#reverse-proxy-mode), a stream with an
-absolute `:path` is reset, and `CONNECT` gets `400`. The agent's filters, scripts, HTTP cache,
+absolute `:path` is reset, and a `CONNECT` reaches only the TCP ports the agent allows, else it
+gets `403` (see [TCP](#tcp)). The agent's filters, scripts, HTTP cache,
 WARC recording and access logs apply as on any reverse proxy. The client address they see is the
 relay's. The agent offers HTTP/2 to an `https://` target unless `withHttp2Upstream(false)` turns
 it off, so gRPC crosses. An `h2c://` target (HTTP/2 with prior knowledge, such as a cleartext
@@ -353,11 +415,150 @@ AgentOptions.builder()
 
 ## Routing
 
-Planned.
+A relay picks the backend of each user request with its routes (`RelayOptions.Builder.route`), tried
+in order; the first that matches decides. A request no route matches goes to
+`RelayOptions.defaultBackend`, or is answered `502` (`NR`) when there is none. Without routes, every
+request goes to the default backend.
+
+```java
+MicroProxy.bootstrap()
+        .withPort(8080)
+        .withRelay(RelayOptions.builder()
+                .tunnelPort(8443)
+                .tls(() -> ca.serverContext("relay.example.com"))
+                .authenticator(TunnelTokens.fromFile(Path.of("tunnel-tokens")))
+                .route(RelayOptions.Route.header())                             // MicroProxy-Backend
+                .route(RelayOptions.Route.hostSuffix(".relay.example.com"))     // <backend>.relay.example.com
+                .route(RelayOptions.Route.host("grafana.example.com", "grafana"))
+                .route(RelayOptions.Route.pathPrefix("/nb/", "notebooks", true)) // /nb/tree -> /tree
+                .defaultBackend("notebooks")
+                .build())
+        .start();
+```
+
+On the command line, `--tunnel-routes` (property `tunnel_routes`) gives the same routes as text,
+separated by commas or spaces: `header,host-suffix:.relay.example.com,host:grafana.example.com=grafana,path-strip:/nb/=notebooks`.
+
+| Route | Text | Matches |
+|---|---|---|
+| `Route.hostSuffix(".relay.example.com")` | `host-suffix:.relay.example.com` | A host of one label before the suffix, which is the backend: `notebooks.relay.example.com` goes to `notebooks`. `a.b.relay.example.com`, or a label that is not a backend name, does not match. |
+| `Route.host(host, backend)` | `host:<host>=<backend>` | That host only. |
+| `Route.pathPrefix(prefix, backend)` | `path:<prefix>=<backend>` | The prefix and the paths below it, by whole segments: `/nb/` (the same as `/nb`) matches `/nb`, `/nb/` and `/nb/tree`, not `/nbx`. |
+| `Route.pathPrefix(prefix, backend, true)` | `path-strip:<prefix>=<backend>` | The same, and the agent gets the path without the prefix: `/nb/tree?x=1` becomes `/tree?x=1`, `/nb` becomes `/`. |
+| `Route.header()` | `header` | A request with a `MicroProxy-Backend` header: the backend it names, in lower case. |
+| `Route.header(name)` | `header:<name>` | The same, with another header. |
+
+**Hosts.** The host is the request's `Host` (`:authority` over HTTP/2 and HTTP/3), compared without
+its port or a final dot and in lower case.
+
+**Paths are normalized before matching**, as [URL rules](addons.md#filter-expressions) normalize them: escapes of
+unreserved characters are decoded and dot segments removed. So `/nb/../admin` and `/nb/%2e%2e/admin`
+are `/admin`, never under `/nb`. A request that a path prefix decided reaches the agent with that
+normalized path and its query, so the backend gets the path routing saw. Escaped slashes and
+backslashes (`%2F`, `%5C`) stay escaped, so `/nb%2F..` is under no prefix. A request whose route
+would change if those, or a raw backslash, were slashes, such as `/x%2F..%2Fnb/secret`, is answered
+`400`: its backend might read them as separators. This normalization moves to the shared path
+normalization of [issue #93](https://github.com/mahmoudimus/MicroProxy/issues/93) (item 10) once
+that lands.
+
+**The header is the routing hook.** Routes run after the request's `clientToProxyRequest` filters
+and scripts' `on_request`, so a filter or script that sets `MicroProxy-Backend` picks the backend:
+
+```python
+def on_request(req, ctx):
+    req.headers.remove("MicroProxy-Backend")   # the script alone decides
+    if req.path.startswith("/ops/"):
+        req.headers["MicroProxy-Backend"] = "grafana"
+    return None
+```
+
+With a header route, a user's own header counts too, unless a filter removes it first, as above. A
+request without the header, or with an empty one, goes on to the next route; one with two backends
+in it is answered `400`. Without a header route, the header picks nothing.
+
+**Header routes and the HTTP cache.** The [HTTP cache](caching.md) keys its entries on the
+request's URL, its `Host` and path. Host and path routes route by those, so a cached response only
+answers requests for the backend that sent it. A header picks a backend the key does not name, so a
+relay with a header route does not start with a cache (`withHttpCache`, `--cache-dir`,
+`--cache-memory`, or an `HttpCache` among its filters). A cached response is served before routing:
+while a backend's agents are away, its fresh entries still answer.
+
+**What the agent sees.** The relay removes `MicroProxy-Backend`, with or without a header route, and
+every header a header route reads, before the request goes down a tunnel. An agent never learns how
+its requests were routed, and a user cannot pass a routing header on to a backend.
+
+**Which backends users reach.** A route can only send a request to a backend:
+
+- that a host or path route, or `defaultBackend`, names;
+- that the token file has tokens for (`TunnelTokens`, also inside `TunnelAuthenticator.anyOf`);
+- that `RelayOptions.Builder.backends(...)` declares, for agents that present client certificates;
+- or that has an agent connected now, even one that has paused its tunnel while its target is
+  unhealthy (see [Several agents and draining](#several-agents-and-draining)).
+
+A host suffix or header that names any other backend is answered `404` (`NR`,
+`proxy_failure:unknown_backend`), and the answer does not echo the name. A backend the relay knows
+whose agents are all away is answered `503` (`UH`). Each tunnel serves the one backend its agent
+authenticated for, so no route can send one backend's requests to another's agent.
 
 ## Several agents and draining
 
-Planned.
+A backend may have several agents, each with its own tunnels, on one relay or several. The relay
+sends each user request to the backend's tunnel with the fewest open streams that has room (see
+[User requests](#user-requests)). What happens when an agent leaves:
+
+- **It stops** (`stop()`, `drain(...)`, the admin's `/drain_listeners?graceful`). It sends GOAWAY
+  on its tunnels. The relay takes them out of the backend's tunnels at once, so new requests go to
+  the other agents, while the streams in flight on them finish, bodies and all.
+- **It drops** (the process dies, the network fails). Requests in flight on its tunnels are
+  answered `502`, or the user's connection is reset if the response had begun. They are not sent
+  again, since the agent may have processed them. New requests go to the other agents.
+- **No agent is left.** Requests get `503` with the `UH` flag.
+
+**Health checks.** An agent can check its target with `AgentOptions.Builder.healthCheck(path,
+interval, timeout, unhealthyThreshold, healthyThreshold)`. Every `interval` it sends `GET path` to
+the target the way the agent's own requests go there. It takes the route the chained proxy manager
+gives that request, if the agent has one: an HTTP chained proxy gets an `http://` target's request
+in absolute form and a `CONNECT` for the others, a SOCKS one a tunnel, and a route that fails falls
+over to the next. Otherwise it connects directly, resolving the target with the agent's server
+resolver (`withServerResolver`, DNSSEC) and binding its local address. A PROXY protocol header goes
+first where the agent's requests send one (`withSendProxyProtocol`). An `h2c://` target gets
+HTTP/2 with prior knowledge. TLS to an `https://` target uses the MITM manager's
+`serverSslContext(host, port)` when the agent has one, and the JVM's default otherwise; it offers
+ALPN `h2` and `http/1.1` when HTTP/2 to servers is on (`withHttp2Upstream`, on for agents) and
+nothing otherwise, and speaks HTTP/2 if the target chooses `h2`, so an HTTP/2-only target such as a
+gRPC server is checked over HTTP/2. Anything else gets HTTP/1.1. The probe does not pass through
+the agent's filters, and it does not count in its stats or access log. A `2xx` answer within
+`timeout` passes. Anything else fails: another status, an error, or no answer in time. A target
+starts healthy. After `unhealthyThreshold` failures in a row it is unhealthy, and after
+`healthyThreshold` passes in a row healthy again. The changes are logged at `WARNING` and `INFO`.
+
+```java
+AgentOptions.builder()
+        .relay(URI.create("https://relay.example.com"))
+        .backend("notebooks")
+        .target(ReverseProxyMode.parse("http://localhost:8080"))
+        .healthCheck("/healthz", Duration.ofSeconds(5), Duration.ofSeconds(2), 3, 2)
+        .build();
+```
+
+While its target is unhealthy, the agent keeps its tunnels connected but **pauses** them: each
+sends `SETTINGS_MAX_CONCURRENT_STREAMS` 0, and so does the preface of each tunnel it opens
+meanwhile. The relay then opens no new streams on them, and routes the backend's requests to its
+other agents, while the streams in flight finish. When every agent of a backend has paused, the
+relay answers `503` with the `UH` flag at once, as with no agent: a paused agent is not one to
+wait for. A request the relay sent before it read the new setting is refused by the agent
+(`REFUSED_STREAM`), unprocessed, and the relay sends it again on another agent. Such refusals do
+not count towards the agent's rapid-reset limit until the relay has acknowledged the setting.
+When the target is healthy again, the tunnels send the configured limit
+([`maxConcurrentStreams`](http2.md#limits)) and take requests again, on the same connections.
+
+The issue asks for GOAWAY while the backend is unhealthy. HTTP/2's GOAWAY is final: a connection
+that sent it can never take new streams again, so the tunnel would have to close and be dialed
+again once the backend recovers. A stream limit of 0 has the same effect on routing and keeps the
+tunnel. An agent without a health check never changes its limit.
+
+Health checks are an API option in this version. There is no command-line flag or property for
+them yet.
 
 ## Authentication
 
@@ -402,8 +603,10 @@ MicroProxy.bootstrap()
   `CertificateTunnelAuthenticator`, alone or in an `anyOf` of only those), an agent without a
   certificate fails the handshake. With `anyOf(tokens, certificates)` the relay only asks for one,
   and an agent without a certificate goes on to show its token.
-- **The user listener is unchanged.** It asks its clients for no certificate, even when the tunnel
-  port uses the listener's TLS. `agentTrust` without a tunnel port does not build.
+- **The user listener is unchanged.** `agentTrust` does not make it ask its clients for a
+  certificate, even when the tunnel port uses the listener's TLS, and a certificate it takes is
+  never an agent's (see [Agents on the user listener](#agents-on-the-user-listener)). `agentTrust`
+  without a tunnel port does not build.
 - **The relay's own certificate.** With `agentTrust`, the relay builds the tunnel port's TLS from
   the certificate and key its `SslContextSource` gives (`getKeyMaterial`), as
   `KeyStoreSslContextSource` and `SelfSignedSslContextSource` do. A source that gives only an
@@ -466,15 +669,173 @@ In Java, `org.microproxy.tls.CertificateBuilder` has `addSubjectAltNameUri` and
 
 ## User identity
 
-Planned.
+The relay tells the agent who the user is in `MicroProxy-User`, as inverting-proxy's
+`--forward-user-id` does, and the agent passes it to the backend only when told to:
+
+- **The user's own is removed.** As a user request arrives, after authentication and before the
+  relay's filters, scripts and cache see it, the relay removes every `MicroProxy-User` field the
+  user sent: in any case (`microproxy-user` from HTTP/2 or HTTP/3), every copy of it, and the
+  `MicroProxy_User` spelling, which CGI-style servers read as the same variable
+  (`HTTP_MICROPROXY_USER`). The field is removed from request trailers too.
+- **The relay sets it.** As the request goes down a tunnel, after the filters, the relay sets
+  `MicroProxy-User` to the user it authenticated: `ClientDetails.getUserName()` of the request's
+  flow. Each request starts with the name the `ProxyAuthenticator` accepted for it (on HTTP/2 and
+  HTTP/3, for the stream itself), or with none without an authenticator, and a filter or script
+  may set another for that request alone. A name set for one request never goes with a later
+  request on the same connection, nor with another stream, so a filter that authenticates
+  requests one by one (from a cookie, say) sets the name on each. Without a user the field is not
+  sent. A filter cannot set the field directly, in `proxyToServerRequest` either: the relay
+  replaces whatever it holds after the filters' last request hook.
+- **Names outside ASCII.** A name with characters outside ASCII (`Łukasz`, `José`) goes as its
+  UTF-8 bytes, as inverting-proxy's does; the backend should decode the field as UTF-8. A name
+  with control characters, or with leading or trailing whitespace, is not sent.
+- **The agent passes it on only when configured.** The agent removes `MicroProxy-User` from each
+  request before its filters, unless `AgentOptions.Builder.forwardUser(true)` (`--tunnel-forward-user`)
+  is set. Even then it keeps the field only on requests that came down a tunnel, never on one from a
+  client of the agent's own listener, and never in trailers.
+- **Authorization.** `AgentOptions.Builder.stripAuthorization(true)` (`--tunnel-strip-authorization`)
+  removes `Authorization` (and `Authorization` in trailers) before the agent's filters, so the
+  credentials a user gave the relay never reach the backend. A filter or script on the agent may
+  still set one of its own for the backend.
+
+```java
+MicroProxy.bootstrap()
+        .withAgent(AgentOptions.builder()
+                .relay(URI.create("https://relay.example.com:8443"))
+                .backend("notebooks")
+                .target(ReverseProxyMode.parse("http://localhost:8080"))
+                .token(() -> System.getenv("MICROPROXY_TUNNEL_TOKEN"))
+                .forwardUser(true)
+                .stripAuthorization(true)
+                .build())
+        .start();
+```
+
+The backend should take `MicroProxy-User` only from the agent: it is a plain request field, and
+anyone else who can reach the backend can send one.
+
+A relay's cache never sees the field on a request, so `Vary: MicroProxy-User` from the backend
+never matches a cached response to another user's request. A response that depends on the user
+should still say `Cache-Control: private` (or `no-store`), as for any shared cache.
+
+Access logs show the backend and the agent of each request with `%MP_TUNNEL_BACKEND%` and
+`%MP_TUNNEL_AGENT%`; filters and trackers read them as `FlowContext.tunnelBackend()` and
+`FlowContext.tunnelAgent()` (see [Access-log format](../reference/access-log-format.md)):
+
+- On the relay, the backend is the one routing picked, recorded even when no agent then takes the
+  request (`503`, `UH`). The agent is the identity its authenticator gave it (`tunnel-tokens#2`,
+  or a client certificate's subject), recorded once a stream is opened on its tunnel.
+- On the agent, the backend is its own, and the agent is the tunnel that carried the request, as
+  `tunnel-<n>@<relay URI>`: the agent does not know the name its relay gave it.
 
 ## TCP
 
-Planned.
+A relay also carries TCP to the agents, for a database, SSH or any other TCP service next to the
+backend. A user sends `CONNECT <backend>.relay.example.com:<port>` to the relay, and the agent
+opens that port on its own host. Only the ports listed on the agent can be opened; an agent
+allows none unless configured.
+
+On the agent, list the ports with `AgentOptions.Builder.tcpPorts`, or `--tunnel-tcp-ports`
+(property `tunnel_tcp_ports`) on the command line:
+
+```java
+AgentOptions.builder()
+        .relay(URI.create("https://relay.example.com"))
+        .backend("db")
+        .target(ReverseProxyMode.parse("http://localhost:8080"))
+        .tcpPorts(Set.of(5432, 22))
+        .build();
+```
+
+```sh
+java -jar microproxy.jar --mode agent:https://relay.example.com --tunnel-backend db \
+    --tunnel-to http://localhost:8080 --tunnel-tcp-ports 5432,22 --tunnel-token-file db.token
+```
+
+The ports are opened on the target's host (`localhost` here). `tcpHost(String)` names another
+host, such as `10.0.0.5`, from the Java API; there is no flag for it yet.
+
+A user reaches the port with any client that can tunnel through an HTTP proxy with `CONNECT`
+(through an HTTPS proxy, for the relay's TLS listener), naming `db.relay.example.com:5432`.
+
+**How it crosses.** The relay routes the `CONNECT` like any request (see [Routing](#routing)),
+but by the host the `CONNECT` names, not its `Host` field. A host route or a host-suffix label
+picks the backend, as does a header route, a filter or script that sets the header, or the
+default backend; no path prefix matches a `CONNECT`. The relay then opens a stream on one of the
+backend's tunnels with `CONNECT <backend>:<port>`, since it does not know the agent's host. The
+agent changes that to `<host>:<port>` before its authentication, filters and scripts see the
+request. It connects when the port is listed and the host is its own, and answers `403`
+otherwise. Once the agent answers `200`, the relay answers the user's `CONNECT` with `200` and
+relays bytes both ways. HTTP/2 flow control applies, and one side's end of stream (a TCP
+half-close) crosses to the other while the other direction stays open.
+
+**What the agent allows.** A `CONNECT` stream may name only the agent's host, which the agent
+compares as text, ignoring case, without resolving it. On an agent whose host is `localhost`,
+`127.0.0.1`, `localhost.`, `[::1]` and every other host get `403`. An IPv6 host matches only as
+written in `tcpHost` (`[::1]` is not `[0:0:0:0:0:0:0:1]`). The port must be given and listed. A
+plain reverse proxy, and the agent's own listener, still refuse every `CONNECT` with `400`: only
+the tunnels from the relay take one.
+
+**Hooks and logs.** On the agent the connection is a `CONNECT` tunnel like any other: its
+filters see the request, and its [TCP hooks](tcp-hooks.md) (`withTcpInterceptor`) see the bytes
+with the agent's host and port as the server. On the relay,
+the user's `CONNECT` passes the relay's authentication, filters and limits; the relay's own TCP
+hooks see it with the server `<backend>:<port>`. With [tracing](../observability/opentelemetry.md)
+on, the relay's `CONNECT` stream carries the relay's `traceparent`: the agent's tunnel span is a
+child of the relay's, which is a child of the user's, so one trace runs from the user through the
+relay and the agent to the server. The relay's `CONNECT` stream carries none of the user's other
+fields.
+
+When a `CONNECT` cannot cross:
+
+| Case | Answer |
+|---|---|
+| The port is not listed on the agent, or the stream names another host. | `403` from the agent, passed on to the user. Details `tunnel_tcp_refused` on the agent. |
+| The agent's host refuses the connection or cannot be reached. | `502` from the agent, passed on to the user. |
+| The backend is unknown, has no agent connected, or no route matches. | As for any user request: `404`, `503` (`UH`), `502` (`NR`). |
+| The agent leaves the stream unprocessed (`REFUSED_STREAM`, or `GOAWAY` below it). | The relay tries once more, on another agent when there is one, then answers `502`. |
 
 ## Observability
 
-Planned.
+A relay and an agent keep stats per backend under `reverse_tunnel.<backend>.*`, tagged
+`microproxy_tunnel_backend` (see [Stats and metrics names](../reference/stats.md#socks-tunnels-and-websockets)).
+They are not `tunnel.<backend>.*`: `tunnel.*` counts CONNECT and other byte tunnels, and its second
+part is their kind.
+
+| stat | on | meaning |
+|---|---|---|
+| `cx_active`, `cx_total` | relay, agent | tunnels open now, and opened |
+| `rq_active`, `rq_total` | relay | streams open now on the backend's tunnels, and user requests (and `CONNECT`s) sent down them; a request sent again, on another agent or by the retry policy, counts again |
+| `no_agent` | relay | user requests answered `503` with the `UH` flag because the backend had no agent, or only paused ones |
+| `reconnects` | agent | tunnels opened again after an earlier one closed or failed |
+
+Backends are bounded as clusters are: at most `--stats-max-clusters` (100 by default) have stats of
+their own, and past that a new backend counts in `reverse_tunnel.other.*`, or with
+`--stats-cluster-lru` takes the stats of the backend used least recently. The gauges are read
+from the tunnels when the stats are shown.
+
+The relay's admin listener lists the connected agents with `/tunnels` (`?format=json` for JSON),
+by backend, oldest first: each agent's identity (for a token, its source and entry number, such
+as `tunnel-tokens#1`; for a certificate, its subject), the address it connected from,
+when it connected and its age in seconds, the streams open on its tunnel, the requests sent down
+it, and whether it is going away (it sent GOAWAY, or is closing):
+
+```
+notebooks::tunnel-tokens#1::203.0.113.7:51234::age_seconds=3612.5::active_streams=2::requests=1840
+notebooks::tunnel-tokens#2::198.51.100.4:40112::age_seconds=12.031::active_streams=0::requests=3::going_away
+```
+
+`/listeners` shows the tunnel port as `<name>_tunnel`, and `/config_dump` shows the relay's
+settings (`relay`: tunnel port and address, whether agents may use the user listener, path,
+authenticator by class, agents' CAs, default backend, routes, declared backends, keepalive) or the
+agent's (`agent`: relays, backend, target, connections, backoff, outbound proxy, health check, user
+forwarding, `Authorization` stripping, TCP ports and host), with tokens, the agent's client key and
+proxy credentials `[redacted]`. See [Admin endpoints](../reference/admin-api.md).
+
+The relay's [upstream resilience](upstream-resilience.md) stats for a backend are those of the
+cluster `tunnel:<backend>` (for example `upstream_rq_pending_overflow` when its circuit breaker
+refuses a request, `upstream_rq_retry` for its retries and resends), apart from
+`reverse_tunnel.<backend>.*`.
 
 ## Configuration
 
@@ -507,7 +868,7 @@ Planned. The design commits to these properties:
 - **Phase 3, authentication:** planned. TLS client certificates, user identity forwarding,
   per-backend access rules, external authorization.
 
-- **Phase 4, TCP:** planned. TCP through the tunnel to allow-listed ports.
+- **Phase 4, TCP:** built. TCP through the tunnel to allow-listed ports (see [TCP](#tcp)).
 
 - **Phase 5, QUIC transport:** planned. A tunnel ALPN in which the relay opens bidirectional
   streams carrying HTTP/3 framing, since HTTP/3 forbids server-initiated request streams.

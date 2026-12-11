@@ -159,8 +159,9 @@ class LauncherTest {
                 "--admin-port", "--admin-address",
                 "--admin-token", "--admin-token-file", "--drain-time", "--drain-strategy", "--health-check-path",
                 "--health-check-pass-through", "--tunnel-port", "--tunnel-path", "--tunnel-tokens",
-                "--tunnel-default-backend", "--tunnel-backend", "--tunnel-to", "--tunnel-connections",
-                "--tunnel-token", "--tunnel-token-file", "--tunnel-token-env", "--tunnel-allow-plaintext", "--help")) {
+                "--tunnel-default-backend", "--tunnel-routes", "--tunnel-backend", "--tunnel-to", "--tunnel-connections",
+                "--tunnel-token", "--tunnel-token-file", "--tunnel-token-env", "--tunnel-allow-plaintext",
+                "--tunnel-same-listener", "--tunnel-tcp-ports", "--help")) {
             assertTrue(usage.contains(flag + " "), "usage lacks " + flag);
         }
         console.reset();
@@ -1537,6 +1538,53 @@ class LauncherTest {
     }
 
     @Test
+    void relayRoutesParseFromTheFlagAndTheProperty(@TempDir Path dir) throws IOException {
+        String tokens = file(dir, "tunnel-tokens", "notebooks=tok1\ngrafana=tok2\n").toString();
+        RelayOptions relay = BootstrapView.relay(parse("--mode", "relay", "--tunnel-tokens", tokens, "--tunnel-routes",
+                "host-suffix:.relay.example.com, path-strip:/g/=grafana header").bootstrap());
+        assertEquals(List.of(RelayOptions.Route.hostSuffix(".relay.example.com"),
+                RelayOptions.Route.pathPrefix("/g", "grafana", true), RelayOptions.Route.header()), relay.routes());
+        assertEquals(List.of(), BootstrapView.relay(parse("--mode", "relay", "--tunnel-tokens", tokens).bootstrap())
+                .routes());
+        java.util.Properties props = new java.util.Properties();
+        props.setProperty("mode", "relay");
+        props.setProperty("tunnel_tokens", tokens);
+        props.setProperty("tunnel_routes", "host:nb.example.com=notebooks");
+        assertEquals(List.of(RelayOptions.Route.host("nb.example.com", "notebooks")),
+                BootstrapView.relay(BootstrapView.fromProperties(props)).routes());
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> parse("--mode", "relay", "--tunnel-tokens",
+                tokens, "--tunnel-routes", "path:/nb")).getMessage().startsWith("--tunnel-routes: "));
+        assertEquals("--tunnel-routes needs --mode relay", assertThrows(IllegalArgumentException.class,
+                () -> parse("--tunnel-routes", "header")).getMessage());
+    }
+
+    @Test
+    void relaySameListenerParsesFromTheFlagAndTheProperty(@TempDir Path dir) throws IOException {
+        String tokens = file(dir, "tunnel-tokens", "notebooks=tok1").toString();
+        assertFalse(BootstrapView.relay(parse("--mode", "relay", "--tunnel-tokens", tokens).bootstrap()).sameListener(),
+                "agents are taken on the user listener only when asked");
+        RelayOptions relay = BootstrapView.relay(parse("--mode", "relay", "--tunnel-tokens", tokens,
+                "--tunnel-same-listener").bootstrap());
+        assertTrue(relay.sameListener());
+        assertEquals(-1, relay.tunnelPort(), "no tunnel port needed with it");
+        assertTrue(BootstrapView.relay(parse("--mode", "relay", "--tunnel-tokens", tokens, "--tunnel-port", "0",
+                "--tunnel-same-listener").bootstrap()).sameListener(), "both a tunnel port and the listener");
+        java.util.Properties props = new java.util.Properties();
+        props.setProperty("mode", "relay");
+        props.setProperty("tunnel_tokens", tokens);
+        props.setProperty("tunnel_same_listener", "true");
+        assertTrue(BootstrapView.relay(BootstrapView.fromProperties(props)).sameListener());
+        props.setProperty("tunnel_same_listener", "false");
+        assertFalse(BootstrapView.relay(BootstrapView.fromProperties(props)).sameListener());
+        assertEquals("--tunnel-same-listener needs --mode relay", assertThrows(IllegalArgumentException.class,
+                () -> parse("--tunnel-same-listener")).getMessage());
+        assertEquals("--tunnel-same-listener is a relay's setting (--mode relay), not an agent's",
+                assertThrows(IllegalArgumentException.class, () -> parse("--mode", "agent:https://relay.test",
+                        "--tunnel-backend", "notebooks", "--tunnel-same-listener"))
+                        .getMessage());
+    }
+
+    @Test
     void relayModeErrorsNameTheFlag(@TempDir Path dir) throws IOException {
         String tokens = file(dir, "tunnel-tokens", "notebooks=tok1").toString();
         assertEquals("--mode relay needs --tunnel-tokens, a file of the agents' backend=token entries",
@@ -1609,6 +1657,43 @@ class LauncherTest {
         assertNull(BootstrapView.agent(parse("--mode", "agent:https://r.example", "--mode", "regular").bootstrap()));
         assertNotNull(BootstrapView.agent(parse("--mode", "regular", "--mode", "agent:https://r.example",
                 "--tunnel-backend", "b").bootstrap()));
+    }
+
+    @Test
+    void agentTcpPortsParseFromTheFlagAndTheProperty() throws IOException {
+        AgentOptions agent = BootstrapView.agent(parse("--mode", "agent:https://relay.example.com", "--tunnel-backend",
+                "db", "--tunnel-to", "http://localhost:8080", "--tunnel-tcp-ports", "5432, 22 6379,").bootstrap());
+        assertEquals(List.of(22, 5432, 6379), List.copyOf(agent.tcpPorts()));
+        assertNull(agent.tcpHost(), "the target's host");
+        assertEquals(java.util.Set.of(), BootstrapView.agent(parse("--mode", "agent:https://relay.example.com",
+                "--tunnel-backend", "db").bootstrap()).tcpPorts(), "none by default");
+        java.util.Properties props = new java.util.Properties();
+        props.setProperty("mode", "agent:https://relay.example.com");
+        props.setProperty("tunnel_backend", "db");
+        props.setProperty("tunnel_tcp_ports", "5432");
+        assertEquals(java.util.Set.of(5432), BootstrapView.agent(BootstrapView.fromProperties(props)).tcpPorts());
+        props.setProperty("tunnel_tcp_ports", "");
+        assertEquals(java.util.Set.of(), BootstrapView.agent(BootstrapView.fromProperties(props)).tcpPorts());
+
+        String relay = "agent:https://relay.example.com";
+        assertEquals("--tunnel-tcp-ports: a TCP port must be 1 to 65535: 0", assertThrows(IllegalArgumentException.class,
+                () -> parse("--mode", relay, "--tunnel-backend", "db", "--tunnel-tcp-ports", "22,0")).getMessage());
+        assertEquals("--tunnel-tcp-ports: a TCP port must be 1 to 65535: 70000", assertThrows(
+                IllegalArgumentException.class, () -> parse("--mode", relay, "--tunnel-backend", "db",
+                        "--tunnel-tcp-ports", "70000")).getMessage());
+        assertEquals("--tunnel-tcp-ports: not a number: ssh", assertThrows(IllegalArgumentException.class,
+                () -> parse("--mode", relay, "--tunnel-backend", "db", "--tunnel-tcp-ports", "ssh")).getMessage());
+        assertEquals("--tunnel-tcp-ports needs --mode agent:<uri>", assertThrows(IllegalArgumentException.class,
+                () -> parse("--tunnel-tcp-ports", "22")).getMessage());
+        java.nio.file.Path tokens = java.nio.file.Files.createTempFile("tokens", ".txt");
+        try {
+            java.nio.file.Files.writeString(tokens, "db=tok1\n");
+            assertEquals("--tunnel-tcp-ports is an agent's setting (--mode agent:<uri>), not a relay's", assertThrows(
+                    IllegalArgumentException.class, () -> parse("--mode", "relay", "--tunnel-tokens", tokens.toString(),
+                            "--tunnel-tcp-ports", "22")).getMessage());
+        } finally {
+            java.nio.file.Files.delete(tokens);
+        }
     }
 
     @Test

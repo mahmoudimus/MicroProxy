@@ -370,10 +370,10 @@ class TunnelAgentTest {
         assertNotNull(r.reset(), "the stream was reset: " + r.headers());
         assertEquals(1, served.get());
 
-        // And CONNECT, which a reverse proxy refuses.
+        // And CONNECT to another host (or to any port the agent does not list: none here).
         h2.headers(5, List.of(new HeaderField(":method", "CONNECT"), new HeaderField(":authority", "evil.test:443")),
                 false);
-        assertEquals(400, h2.response(5).status());
+        assertEquals(403, h2.response(5).status());
     }
 
     @Test
