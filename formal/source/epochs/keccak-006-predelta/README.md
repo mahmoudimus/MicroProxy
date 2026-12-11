@@ -39,7 +39,7 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `formal/crypto/NativeCodec.dfy` | `b25e91ee…` | `0a013302…` | NativeCodec ghost source traces |
 | `formal/crypto/native_codec_domain.dfy` | `64ed991f…` | `17dc6c88…` | binds NativeCodec's ghost trace results |
 | `quic/.../quic/QuicStream.java` | `69a570d3…` | `b4415263…` | stream send priorities (#116 F4) |
-| `quic/.../connection/Connection.java` | `4e25d6b8…` | `71b1ea02…` | stream send priorities (#116 F4); RESET_STREAM_AT (#116 F5); #116 F1 |
+| `quic/.../connection/Connection.java` | `4e25d6b8…` | `63b74c9b…` | stream send priorities (#116 F4); RESET_STREAM_AT (#116 F5); compatible version negotiation (#116 F1) |
 | `quic/.../connection/PendingStreamsQueue.java` | `007e7307…` | `60fdc03b…` | stream send priorities (#116 F4) |
 | `quic/.../connection/StreamsState.java` | `590546f6…` | `ae971361…` | stream send priorities (#116 F4); RESET_STREAM_AT (#116 F5) |
 | `quic/src/test/.../StreamPriorityLoopbackTest.java` | absent | `7b58c2b2…` | stream send priorities (#116 F4) |
@@ -56,14 +56,15 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `quic/src/test/.../ResetStreamAtFrameTest.java` | absent | `f6d87ce8…` | RESET_STREAM_AT (#116 F5) |
 | `quic/src/test/.../ResetStreamAtParameterTest.java` | absent | `81ed47d0…` | RESET_STREAM_AT (#116 F5) |
 | `quic/src/test/.../TestTickets.java` | absent | `90bd8b17…` | RESET_STREAM_AT (#116 F5) |
-| `quic/.../quic/EndpointDriver.java` | `744e2fbb…` | `f8be7624…` | #116 F1 |
-| `quic/.../quic/QuicClient.java` | `5185846f…` | `e87a4d2a…` | #116 F1 |
-| `quic/.../connection/ClientConfig.java` | `7f0d08b3…` | `8fb8cb2d…` | #116 F1 |
-| `quic/.../connection/Endpoint.java` | `15012012…` | `00e8b845…` | #116 F1 |
-| `quic/src/test/.../AioquicInteropTest.java` | `73bae20d…` | `e355865b…` | #116 F1 |
-| `quic/src/test/.../VersionNegotiationRestartLoopbackTest.java` | absent | `8fefe516…` | #116 F1 |
-| `quic/src/test/.../CompatibleVersionNegotiationTest.java` | absent | `5fa24342…` | #116 F1 |
-| `quic/src/test/resources/interop/echo_server.py` | `03471def…` | `d3cfcb6f…` | #116 F1 |
+| `quic/.../quic/EndpointDriver.java` | `744e2fbb…` | `f8be7624…` | compatible version negotiation (#116 F1) |
+| `quic/.../quic/QuicClient.java` | `5185846f…` | `e87a4d2a…` | compatible version negotiation (#116 F1) |
+| `quic/.../connection/ClientConfig.java` | `7f0d08b3…` | `f626aa4d…` | compatible version negotiation (#116 F1) |
+| `quic/.../connection/Endpoint.java` | `15012012…` | `00e8b845…` | compatible version negotiation (#116 F1) |
+| `quic/src/test/.../AioquicInteropTest.java` | `73bae20d…` | `e355865b…` | compatible version negotiation (#116 F1) |
+| `quic/src/test/.../VersionNegotiationRestartLoopbackTest.java` | absent | `8fefe516…` | compatible version negotiation (#116 F1) |
+| `quic/src/test/.../CompatibleVersionNegotiationTest.java` | absent | `2d613cdf…` | compatible version negotiation (#116 F1) |
+| `quic/src/test/resources/interop/echo_server.py` | `03471def…` | `d3cfcb6f…` | compatible version negotiation (#116 F1) |
+| `quic/.../connection/SessionCache.java` | `621e31e1…` | `56230e38…` | compatible version negotiation (#116 F1) |
 
 The NativeShake traces are ghost-only: `dafny-shake-source-traces` requires a fresh translation to
 equal the committed `verifiedcrypto` Java byte for byte, so no delivered class changes.
