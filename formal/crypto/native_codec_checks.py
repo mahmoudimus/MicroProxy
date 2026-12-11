@@ -235,7 +235,9 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
     out = Path(tempfile.mkdtemp(prefix='native-codec-', dir=args.output))
     solver = args.dafny.parent / 'z3/bin/z3-4.12.1'
-    flags = ['--verification-time-limit', '30', '--resource-limit', '50000000',
+    # The 50M resource limit bounds every proof; the 600 s wall clock is only a hang guard (a
+    # time-out is a failure). At 30 s NativeField timed out on a host with load average 75.
+    flags = ['--verification-time-limit', '600', '--resource-limit', '50000000',
              '--cores', '2', '--solver-path', str(solver), '--solver-option', 'O:smt.case_split=0']
     receipt = {'commands': [], 'proofs': {}, 'controls': {}, 'java': [], 'inputs': {}}
     refs = [HERE/'reference'/name for name in ('Shake.java','MlKem768.java')]
@@ -260,7 +262,7 @@ def main():
     def call(label, command):
         command = list(map(str, command))
         print(label, flush=True)
-        result = subprocess.run(command, cwd=ROOT, text=True, capture_output=True, timeout=600)
+        result = subprocess.run(command, cwd=ROOT, text=True, capture_output=True, timeout=7200)
         output = result.stdout + result.stderr
         (out / (label+'.log')).write_text(output)
         receipt['commands'].append({'label': label, 'command': command, 'exit': result.returncode})

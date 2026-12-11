@@ -140,7 +140,7 @@ def main():
     def call(label,command):
         command = list(map(str,command))
         print(label,flush=True)
-        r = subprocess.run(command,cwd=ROOT,text=True,capture_output=True,timeout=1800)
+        r = subprocess.run(command,cwd=ROOT,text=True,capture_output=True,timeout=7200)
         output = r.stdout+r.stderr
         (out/(label+'.log')).write_text(output)
         receipt['commands'].append({'label':label,'command':command,'exit':r.returncode})
