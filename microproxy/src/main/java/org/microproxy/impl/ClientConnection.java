@@ -952,6 +952,13 @@ final class ClientConnection implements Runnable {
      * proxy. Null for the usual routes. Written before the client's first bytes are read.
      */
     private volatile Hop via;
+    /**
+     * The slot this connection holds under the client connection limits ({@link
+     * DownstreamConnectionLimits}), when a listener admitted it; null for the connections made up
+     * inside another (an intercepted stream, a CONNECT-UDP flow) and transparent QUIC flows, which
+     * do not count. Given back once, however many of the paths that end a connection run.
+     */
+    private volatile DownstreamConnectionLimits.Permit admission;
 
     ClientConnection(DefaultHttpProxyServer server, Socket socket) {
         this.server = server;
@@ -1030,6 +1037,17 @@ final class ClientConnection implements Runnable {
         flowContext.directClientAddress(parent.flowContext.directClientAddressOrNull());
         flowContext.localAddress(parent.flowContext.localAddress());
         flowContext.proxyProtocolDestination(parent.flowContext.getProxyProtocolDestinationAddress());
+    }
+
+    /** This connection, accepted by a listener, holds {@code permit}'s slot until it ends ({@link #releaseAdmission}). */
+    void admitted(DownstreamConnectionLimits.Permit permit) {
+        admission = permit;
+    }
+
+    /** Gives back the connection's slot under the client connection limits, if it holds one; once. */
+    void releaseAdmission() {
+        DownstreamConnectionLimits.Permit permit = admission;
+        if (permit != null) permit.release();
     }
 
     /** The connection's own flow context (not one of its streams'). */

@@ -131,7 +131,8 @@ class LauncherTest {
         assertNull(Launcher.start(new String[] {"--help"}, out()));
         String usage = console.toString(StandardCharsets.UTF_8);
         for (String flag : List.of("--config", "--port", "--address", "--server", "--name", "--transparent",
-                "--idle-timeout", "--connect-timeout", "--request-head-timeout", "--tls-handshake-timeout", "--tls-protocols", "--littleproxy-compat", "--proxy-alias",
+                "--idle-timeout", "--connect-timeout", "--request-head-timeout", "--global-downstream-max-connections",
+                "--max-connections-per-client", "--tls-handshake-timeout", "--tls-protocols", "--littleproxy-compat", "--proxy-alias",
                 "--throttle", "--chained-proxy-backoff", "--chained-proxy-backoff-deterministic",
                 "--accept-proxy-protocol",
                 "--send-proxy-protocol", "--upstream-proxy", "--upstream-https-proxy", "--no-proxy", "--env-proxy",
@@ -622,6 +623,41 @@ class LauncherTest {
                 "--socket-client-receive-buffer", "16384", "--socket-client-send-buffer", "8192").bootstrap()));
         assertEquals(List.of(0, 0, 0, 4096),
                 BootstrapView.socketBuffers(parse("--socket-client-send-buffer", "4096").bootstrap()));
+    }
+
+    @Test
+    void connectionLimitsAreOffByDefaultAndSetByFlags() throws IOException {
+        assertEquals(List.of(0, 0), BootstrapView.downstreamConnectionLimits(parse().bootstrap()));
+        assertEquals(List.of(1000, 20), BootstrapView.downstreamConnectionLimits(parse(
+                "--global-downstream-max-connections", "1000", "--max-connections-per-client", "20").bootstrap()));
+        assertEquals(List.of(0, 5), BootstrapView.downstreamConnectionLimits(parse(
+                "--max-connections-per-client", "5").bootstrap()));
+    }
+
+    @Test
+    void connectionLimitsMustBeNonNegativeNumbers() {
+        for (String flag : List.of("--global-downstream-max-connections", "--max-connections-per-client")) {
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> parse(flag, "-1"), flag);
+            assertTrue(e.getMessage().contains(flag), e.getMessage());
+            assertThrows(IllegalArgumentException.class, () -> parse(flag, "many"), flag + " many");
+            assertThrows(IllegalArgumentException.class, () -> parse(flag), flag + " without a value");
+        }
+    }
+
+    @Test
+    void connectionLimitsCanComeFromProperties(@TempDir Path dir) throws IOException {
+        Path props = dir.resolve("limits.properties");
+        Files.writeString(props, """
+                global_downstream_max_connections=500
+                max_connections_per_client=8
+                """);
+        assertEquals(List.of(500, 8), BootstrapView.downstreamConnectionLimits(parse("--config", props.toString()).bootstrap()));
+        assertEquals(List.of(0, 8), BootstrapView.downstreamConnectionLimits(parse("--config", props.toString(),
+                "--global-downstream-max-connections", "0").bootstrap()), "flags override the file");
+        Files.writeString(props, "max_connections_per_client=-3\n");
+        assertThrows(IllegalArgumentException.class, () -> parse("--config", props.toString()));
+        Files.writeString(props, "global_downstream_max_connections=lots\n");
+        assertThrows(IllegalArgumentException.class, () -> parse("--config", props.toString()));
     }
 
     @Test

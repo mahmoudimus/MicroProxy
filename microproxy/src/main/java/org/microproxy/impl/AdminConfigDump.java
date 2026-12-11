@@ -95,6 +95,8 @@ final class AdminConfigDump {
         limits.put("max_chunk_size", b.maxChunkSize);
         limits.put("max_websocket_frame_buffer_size", b.maxWebSocketFrameBufferSize);
         limits.put("max_websocket_message_size", b.maxWebSocketMessageSize);
+        limits.put("global_downstream_max_connections", b.globalDownstreamMaxConnections);
+        limits.put("max_connections_per_client", b.maxConnectionsPerClient);
         boot.put("limits", limits);
         boot.put("network_interface", AdminServer.hostPort(b.localAddress));
         boot.put("proxy_alias", server.proxyAlias);

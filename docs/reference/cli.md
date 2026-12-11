@@ -35,6 +35,8 @@ See [Quick start](../getting-started/quick-start.md), [configuration properties]
 | `--socket-client-send-buffer <bytes>` | `SO_SNDBUF` of accepted client connections (default unset) | `socket_client_send_buffer` |
 | `--socket-client-receive-buffer <bytes>` | `SO_RCVBUF` of accepted client connections, set on the listening socket before it binds (default unset) | `socket_client_receive_buffer` |
 | `--request-head-timeout <millis>` | longest HTTP/1 request head (default 30000, 0 = none); expired heads receive 408 and the connection closes | `request_head_timeout` |
+| `--global-downstream-max-connections <n>` | most client connections at once, the TCP and HTTP/3 listeners' together (default 0 = no limit); more are closed as accepted, before any read, and counted in `downstream_cx_overflow` (see [Client connection limits](../security.md#client-connection-limits)) | `global_downstream_max_connections` |
+| `--max-connections-per-client <n>` | most connections at once from one client address (default 0 = no limit); more are closed as accepted and counted in `downstream_cx_overflow_per_client` | `max_connections_per_client` |
 | `--tls-handshake-timeout <millis>` | longest TLS handshake (default 10000, 0 = none) | `tls_handshake_timeout` |
 | `--tls-protocols <list>` | TLS versions allowed on every TLS connection (default TLSv1.3,TLSv1.2; "" = JDK defaults) | `tls_protocols` |
 | `--tls-retry-without-sni` | retry TLS with a server once without SNI when it rejects the name (unrecognized_name alert), for every client protocol; default for HTTP/1 clients with --littleproxy-compat | `tls_retry_without_sni=true` |

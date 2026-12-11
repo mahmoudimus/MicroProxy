@@ -376,6 +376,10 @@ final class ProxyStats {
         final Counter cxDestroy;
         final Counter sslHandshake;
         final Counter sslConnectionError;
+        /** Connections closed as accepted, over {@code global_downstream_max_connections}. */
+        final Counter cxOverflow;
+        /** Connections closed as accepted, over {@code max_connections_per_client}. */
+        final Counter cxOverflowPerClient;
 
         ListenerStats(StatsRegistry registry, String address) {
             String p = "listener." + address + ".";
@@ -386,6 +390,10 @@ final class ProxyStats {
             cxDestroy = registry.counter(p + "downstream_cx_destroy", "Connections closed");
             sslHandshake = registry.counter(p + "ssl.handshake", "TLS handshakes with clients that succeeded");
             sslConnectionError = registry.counter(p + "ssl.connection_error", "TLS handshakes with clients that failed");
+            cxOverflow = registry.counter(p + "downstream_cx_overflow",
+                    "Connections closed as accepted: the proxy held global_downstream_max_connections already");
+            cxOverflowPerClient = registry.counter(p + "downstream_cx_overflow_per_client",
+                    "Connections closed as accepted: their client held max_connections_per_client already");
         }
     }
 

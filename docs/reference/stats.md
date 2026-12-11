@@ -32,6 +32,8 @@ cardinality](../observability/metrics.md#clusters-and-cardinality)).
 | `listener.<address>.downstream_cx_total`, `_active`, `_destroy` | counter, gauge | the TCP listener's connections |
 | `listener.<address>.downstream_pre_cx_active` | gauge | connections not yet past the PROXY header, the TLS listener's handshake or protocol detection |
 | `listener.<address>.ssl.handshake`, `ssl.connection_error` | counter | TLS handshakes with clients that succeeded / failed (the TLS listener and intercepted sessions) |
+| `listener.<address>.downstream_cx_overflow` | counter | connections closed as accepted, before any read, because the proxy held `global_downstream_max_connections` already (TCP, and QUIC connections of the HTTP/3 listener); not in `downstream_cx_total` |
+| `listener.<address>.downstream_cx_overflow_per_client` | counter | MicroProxy's: connections closed as accepted because their client address held `max_connections_per_client` already |
 | `cluster.<cluster>.upstream_cx_total`, `_active` | counter, gauge | connections to servers or chained proxies |
 | `cluster.<cluster>.upstream_cx_connect_fail`, `_connect_timeout` | counter | connection attempts that failed (TCP, TLS, a chained proxy's refusal) / timed out |
 | `cluster.<cluster>.upstream_cx_connect_ms` | histogram | TCP connect time (QUIC: the handshake) |

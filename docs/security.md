@@ -87,6 +87,35 @@ Every input has a bound, and a peer that exceeds it loses its stream or connecti
 | QUIC message framing | messages over `--quic-max-message-size` reset their stream | [QUIC message framing](guides/quic-hooks.md#quic-message-framing) |
 | Scripts | each hook call is bounded in steps, time and allocation, and sandboxed (no files, network or processes) | [Budgets and measurements](reference/starlark-api.md#script-budgets) |
 | Idle connections | `--idle-timeout` (70 s) closes idle client and server connections and tunnels | [Command-line flags](reference/cli.md) |
+| Client connections | off by default: `--global-downstream-max-connections` caps the connections held at once, `--max-connections-per-client` those of one client address; more are closed as accepted | [Client connection limits](#client-connection-limits) |
+
+### Client connection limits
+
+By default nothing limits how many client connections the proxy holds open, so a flood of
+connections can exhaust its file descriptors or memory. Envoy has no default for its
+`global_downstream_max_connections` either, and warns at startup when none is set; MicroProxy
+leaves both limits off so that existing deployments keep working, and documents the risk here.
+
+| Limit | Bootstrap | Flag / property | Over it |
+|---|---|---|---|
+| Connections at once, the TCP and HTTP/3 listeners' together | `withGlobalDownstreamMaxConnections(int)` | `--global-downstream-max-connections` / `global_downstream_max_connections` | counted in `listener.<address>.downstream_cx_overflow` |
+| Connections at once from one client address | `withMaxConnectionsPerClient(int)` | `--max-connections-per-client` / `max_connections_per_client` | counted in `listener.<address>.downstream_cx_overflow_per_client` (Envoy has no such limit) |
+
+`0` sets no limit, and is the default for both.
+
+- A connection over a limit is accepted and closed at once, before anything is read from it: a TCP
+  client sees the connection close, or a reset if it had sent bytes already; an HTTP/3 client's
+  QUIC connection is closed with `H3_EXCESSIVE_LOAD`. Nothing reaches filters, trackers, the access
+  log or a server, and `downstream_cx_total` does not count it.
+- A connection holds its slot until it has closed, however long it lives: a `CONNECT` tunnel, an
+  intercepted session with all its requests, an HTTP/2 or HTTP/3 connection with all its streams.
+- Only the listeners' connections count. The tunnels an HTTP/2 client opens as `CONNECT` streams,
+  QUIC inside a CONNECT-UDP flow and the flows of the transparent QUIC listener do not.
+- The client address is the TCP or UDP peer's, as accepted. Behind a load balancer that sends a
+  PROXY header, the per-client limit counts the load balancer, since the header has not been read
+  yet; use the load balancer's own limits there.
+- The limits are per proxy server: a server's clone (`HttpProxyServer.clone()`) gets the same
+  limits and counts its own connections against them.
 
 ## Which servers clients can reach (SSRF)
 
