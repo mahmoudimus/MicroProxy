@@ -111,6 +111,13 @@ import org.microproxy.http.LastHttpContent;
  * {@code CONNECT} tunnels and plain-HTTP proxy requests of exchanges with any server, and it is
  * never coalesced. A tunnel stream's bytes are counted by the connection layered on it ({@link
  * StreamState#countedAbove}), not here.
+ *
+ * <p>The peer may also be a relay's agent ({@link #tunnel}): the connection is one the agent
+ * dialed and upgraded, which the relay took over as the HTTP/2 client ({@link
+ * Http2Origins#adoptTunnel}). Nothing makes another one when it closes, so it is never closed for
+ * being idle; instead it is kept alive with a PING every {@link Http2Origins#keepaliveNanos}, and
+ * closed when one goes unanswered for {@link Http2Origins#pingAckTimeoutNanos}: an agent that
+ * died, or a network path that dropped the connection, takes no more streams.
  */
 final class Http2UpstreamConnection extends Http2Endpoint {
 
@@ -163,6 +170,11 @@ final class Http2UpstreamConnection extends Http2Endpoint {
     final Http2Coalescing.Peer coalescing;
     /** The peer is a chained proxy ({@link Http2Origins#forChainedProxies}), not an origin server. */
     final boolean toProxy;
+    /**
+     * The peer is a relay's agent ({@link Http2Origins#forTunnels}): never closed for being idle,
+     * kept alive and checked with PINGs.
+     */
+    final boolean tunnel;
     private final Http2Origins origins;
     private final int maxHeaderListSize;
     private final AtomicBoolean closing = new AtomicBoolean();
@@ -211,6 +223,14 @@ final class Http2UpstreamConnection extends Http2Endpoint {
     private volatile ScheduledFuture<?> lifetime;
     /** Ends the streams of a connection retired for its age at the drain timeout; null until then. */
     private volatile ScheduledFuture<?> drain;
+
+    // A tunnel's keepalive: the timer sends PINGs, the reading thread takes their answers.
+    /** When the last PING was answered, or the tunnel started ({@link Http2Endpoint#nanoTime()}). */
+    private volatile long lastPingAnsweredNanos = nanoTime();
+    /** When the unanswered PING was sent, or 0 when none is. */
+    private volatile long pingSentNanos;
+    /** The unanswered PING's opaque data. */
+    private volatile long pingData;
 
     /** One stream's state, shared by the exchange's thread and the reading thread. */
     final class StreamState extends Http2Endpoint.Stream {
@@ -324,7 +344,8 @@ final class Http2UpstreamConnection extends Http2Endpoint {
         this.key = key;
         this.owner = owner;
         this.toProxy = origins.chainedProxies;
-        this.coalescing = !toProxy && server.http2Options.coalesceConnections()
+        this.tunnel = origins.tunnels;
+        this.coalescing = !toProxy && !tunnel && server.http2Options.coalesceConnections()
                 ? Http2Coalescing.Peer.of(carrier, key.authority()) : null;
         // (A tunnel on another HTTP/2 connection's stream is no connection of the cluster's: that one is.)
         if (!carrier.overHttp2Stream()) carrier.cluster.cxHttp2.inc();
@@ -334,7 +355,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
 
     @Override
     String peer() {
-        return toProxy ? "chained proxy" : "server";
+        return toProxy ? "chained proxy" : tunnel ? "agent" : "server";
     }
 
     @Override
@@ -482,12 +503,15 @@ final class Http2UpstreamConnection extends Http2Endpoint {
         long tick = tickMillis();
         watchdog = TIMERS.scheduleWithFixedDelay(this::tick, tick, tick, TimeUnit.MILLISECONDS);
         UpstreamConnectionLimits limits = server.upstreamLimits;
-        if (limits.maxDurationNanos() > 0) {
+        // (An agent's tunnel is the relay's only way to it: the upstream connection limits, for
+        // connections the proxy makes and can make again, do not retire it.)
+        if (!tunnel && limits.maxDurationNanos() > 0) {
             lifetime = UpstreamConnectionLimits.schedule(() -> retire(UpstreamConnectionLimits.Reason.MAX_DURATION),
                     limits.untilExpiry(carrier.openedAt, System.nanoTime()));
             if (closed) lifetime.cancel(false);
         }
-        Thread.ofVirtual().name(server.name + (toProxy ? "-h2-proxy-" : "-h2-upstream-") + carrier.hostAndPort)
+        Thread.ofVirtual().name(server.name + (toProxy ? "-h2-proxy-" : tunnel ? "-h2-tunnel-" : "-h2-upstream-")
+                        + carrier.hostAndPort)
                 .start(this::run);
     }
 
@@ -574,7 +598,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
             case Frame.Settings s -> {
                 if (!s.ack()) applySettings(s);
             }
-            case Frame.Ping p -> answerPing(p);
+            case Frame.Ping p -> onPing(p);
             case Frame.WindowUpdate w -> onWindowUpdate(w);
             case Frame.RstStream r -> onRstStream(r);
             case Frame.GoAway g -> onGoAway(g);
@@ -623,7 +647,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
             case Frame.GoAway g -> onGoAway((Frame.GoAway) Http2Frames.toCodec(received(Http2Frames.toPublic(g)).getFirst()));
             case Frame.Ping p -> {
                 received(Http2Frames.toPublic(p));
-                answerPing(p);
+                onPing(p);
             }
             case Frame.WindowUpdate w -> {
                 received(Http2Frames.toPublic(w));
@@ -647,6 +671,16 @@ final class Http2UpstreamConnection extends Http2Endpoint {
     // ---------------------------------------------------------------------------------------
     // Frames from the server
     // ---------------------------------------------------------------------------------------
+
+    /** Answers a PING; on a {@link #tunnel}, takes the answer to its own keepalive PING. */
+    private void onPing(Frame.Ping p) throws IOException {
+        if (!p.ack()) {
+            answerPing(p);
+        } else if (tunnel && pingSentNanos != 0 && p.opaqueData() == pingData) {
+            lastPingAnsweredNanos = nanoTime();
+            pingSentNanos = 0;
+        }
+    }
 
     private void onHeaders(Frame.Headers h) throws IOException {
         int id = h.streamId();
@@ -981,6 +1015,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
      * if there is none, or the connection takes no new streams. The stream that reaches the
      * upstream max_requests_per_connection is the connection's last: it is retired as that stream
      * is reserved. One past the upstream max_connection_duration is retired instead of reserving.
+     * An agent's {@link #tunnel} is retired by neither limit.
      */
     StreamState reserve(boolean headRequest, String logPrefix, FullFlowContext flowContext) {
         UpstreamConnectionLimits limits = server.upstreamLimits;
@@ -989,13 +1024,15 @@ final class Http2UpstreamConnection extends Http2Endpoint {
         stateLock.lock();
         try {
             if (goingAway || closed || retired != null) return null;
-            if (limits.expired(carrier.openedAt, System.nanoTime())) {
+            if (!tunnel && limits.expired(carrier.openedAt, System.nanoTime())) {
                 retiring = retired = UpstreamConnectionLimits.Reason.MAX_DURATION;
             } else if (reserved < peerSettings.maxConcurrentStreams()) {
                 reserved++;
                 lastActiveNanos = System.nanoTime();
                 s = new StreamState(headRequest, logPrefix, flowContext);
-                if (limits.exhausted(++streamsTaken)) retiring = retired = UpstreamConnectionLimits.Reason.MAX_REQUESTS;
+                if (limits.exhausted(++streamsTaken) && !tunnel) {
+                    retiring = retired = UpstreamConnectionLimits.Reason.MAX_REQUESTS;
+                }
             }
         } finally {
             stateLock.unlock();
@@ -1507,12 +1544,19 @@ final class Http2UpstreamConnection extends Http2Endpoint {
 
     private long tickMillis() {
         int idle = server.idleTimeoutMillis();
-        return idle > 0 ? Math.max(25, Math.min(1000, idle / 4)) : 1000;
+        long tick = idle > 0 ? Math.max(25, Math.min(1000, idle / 4)) : 1000;
+        if (tunnel) {
+            // Often enough to ping on time, and to notice a missing answer soon after its timeout.
+            long keepalive = TimeUnit.NANOSECONDS.toMillis(Math.min(origins.keepaliveNanos, origins.pingAckTimeoutNanos));
+            tick = Math.min(tick, Math.max(10, keepalive / 4));
+        }
+        return tick;
     }
 
     /** Runs on the shared timer: must not block, so anything that writes gets a thread of its own. */
     private void tick() {
         if (closed) return;
+        if (tunnel && !keepalive(nanoTime())) return;
         int idle = server.idleTimeoutMillis();
         if (idle <= 0) return;
         long now = System.nanoTime();
@@ -1527,7 +1571,8 @@ final class Http2UpstreamConnection extends Http2Endpoint {
         boolean idleNow;
         stateLock.lock();
         try {
-            idleNow = reserved == 0 && now - lastActiveNanos > idleNanos;
+            // A tunnel is the agent's to close: nothing would make another.
+            idleNow = !tunnel && reserved == 0 && now - lastActiveNanos > idleNanos;
         } finally {
             stateLock.unlock();
         }
@@ -1535,6 +1580,42 @@ final class Http2UpstreamConnection extends Http2Endpoint {
             LOG.log(Level.DEBUG, logPrefix + "closing the idle HTTP/2 connection to the server");
             origins.remove(this);
             Thread.ofVirtual().start(() -> shutdown("idle"));
+        }
+    }
+
+    /**
+     * A tunnel's keepalive, on the timer: sends a PING once {@link Http2Origins#keepaliveNanos}
+     * have passed since the last one was answered, and closes the tunnel when one has gone
+     * unanswered for {@link Http2Origins#pingAckTimeoutNanos}.
+     *
+     * @return false if the tunnel is being closed
+     */
+    private boolean keepalive(long now) {
+        long sent = pingSentNanos;
+        if (sent != 0) {
+            if (now - sent <= origins.pingAckTimeoutNanos) return true;
+            long millis = TimeUnit.NANOSECONDS.toMillis(origins.pingAckTimeoutNanos);
+            LOG.log(Level.DEBUG, logPrefix + "closing the tunnel: no answer to a PING for " + millis + " ms");
+            origins.remove(this);
+            Thread.ofVirtual().start(() -> close(new SocketTimeoutException("the agent did not answer a PING within "
+                    + millis + " ms")));
+            return false;
+        }
+        if (now - lastPingAnsweredNanos < origins.keepaliveNanos) return true;
+        long data = java.util.concurrent.ThreadLocalRandom.current().nextLong();
+        pingData = data;
+        pingSentNanos = now;
+        Thread.ofVirtual().start(() -> sendPing(data));
+        return true;
+    }
+
+    /** Sends a keepalive PING; a failed write closes the connection ({@link #writeFailed}). */
+    private void sendPing(long data) {
+        if (frames != null) sent(null, new Http2Frame.Ping(false, data));
+        try {
+            write(null, () -> writer.writePing(false, data), true);
+        } catch (IOException e) {
+            // writeFailed closed the connection, or it was closed already
         }
     }
 
