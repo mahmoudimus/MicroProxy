@@ -5,7 +5,9 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.ReentrantLock;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSession;
 import javax.net.ssl.SSLSocket;
@@ -117,6 +119,15 @@ class ServerConnection {
     volatile int requests;
     /** The upstream limits retired the connection: it is closed, never reused ({@link #retireIfDue}). */
     private final AtomicBoolean retired = new AtomicBoolean();
+    /**
+     * Guards {@link #idle}: an exchange taking the connection ({@link #take}) and its expiry timer
+     * ({@link #expire}) never both have it.
+     */
+    private final ReentrantLock idleLock = new ReentrantLock();
+    /** Kept between exchanges ({@link #kept}) and not taken since. Guarded by {@link #idleLock}. */
+    private boolean idle;
+    /** Retires the connection, if it is idle then, at the upstream max_connection_duration; or null. */
+    private volatile ScheduledFuture<?> expiry;
 
     private final AtomicBoolean closed = new AtomicBoolean();
     private final Trackers trackers;
@@ -348,6 +359,53 @@ class ServerConnection {
     }
 
     /**
+     * The connection is kept between exchanges, by its client or the pool: it is idle until it is
+     * {@linkplain #take taken} again. With a duration limit it gets a timer the first time, which
+     * closes it at its age if it is idle then, as Envoy closes an idle upstream connection at its
+     * {@code max_connection_duration}; one in use then is retired as its exchange ends.
+     */
+    void kept(UpstreamConnectionLimits limits) {
+        idleLock.lock();
+        try {
+            idle = true;
+        } finally {
+            idleLock.unlock();
+        }
+        if (expiry != null || limits.maxDurationNanos() == 0 || multiplexed() || http2) return;
+        expiry = UpstreamConnectionLimits.schedule(() -> expire(limits),
+                limits.untilExpiry(openedAt, System.nanoTime()));
+        if (closed.get()) expiry.cancel(false);
+    }
+
+    /**
+     * Takes the connection for an exchange: false if the upstream limits retire it instead ({@link
+     * #retireIfDue}), when the caller must close it. Once taken, it is not idle: its expiry timer
+     * leaves it to the exchange.
+     */
+    boolean take(UpstreamConnectionLimits limits) {
+        idleLock.lock();
+        try {
+            if (retireIfDue(limits)) return false;
+            idle = false;
+            return true;
+        } finally {
+            idleLock.unlock();
+        }
+    }
+
+    /** The connection's age is reached: it is retired and closed if it is idle. */
+    private void expire(UpstreamConnectionLimits limits) {
+        boolean retire;
+        idleLock.lock();
+        try {
+            retire = idle && isOpen() && retireIfDue(limits);
+        } finally {
+            idleLock.unlock();
+        }
+        if (retire) close();
+    }
+
+    /**
      * Whether the upstream limits retire this connection now, for the requests it has carried or
      * its age: then it must be closed rather than reused or pooled. The first time, it counts in its
      * cluster's {@code upstream_cx_max_requests} or {@code upstream_cx_max_duration_reached}. A
@@ -384,6 +442,8 @@ class ServerConnection {
 
     void close() {
         if (closed.compareAndSet(false, true)) {
+            ScheduledFuture<?> timer = expiry;
+            if (timer != null) timer.cancel(false);
             if (countedAt != 0) cluster.closed(ClientFlowContext.now() - countedAt, closedByServer);
             Tls.closeQuietly(socket);
             Runnable detach = onDetach;

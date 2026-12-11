@@ -93,7 +93,9 @@ import org.microproxy.http.LastHttpContent;
  * <p>The upstream limits ({@link UpstreamConnectionLimits}) retire the connection as its last
  * allowed stream is reserved, or at its maximum age: it is no longer offered to exchanges, which
  * get a new connection, while its streams in progress finish; it sends GOAWAY and closes once they
- * are done, or at the drain timeout with them.
+ * are done. Only one retired for its age has a drain timeout, which fails the streams still in
+ * progress then, all but those that carry a tunnel ({@link StreamState#tunnel}): a tunnel is not
+ * cut for the connection's age, so the connection closes when the last of them ends.
  *
  * <p>With a frame interceptor, every frame read is shown to it (header blocks decoded first) and
  * what it returns is acted on in its place, DATA counting against the windows at its size on the
@@ -169,6 +171,11 @@ final class Http2UpstreamConnection extends Http2Endpoint {
      * drain timeout. Unlike {@link #goingAway}, the streams already reserved may still be opened.
      */
     private UpstreamConnectionLimits.Reason retired;
+    /**
+     * The drain timeout passed with tunnels still open ({@link #drainTimedOut}): the other streams
+     * were failed, and the streams reserved but not yet opened are refused ({@link Unprocessed}).
+     */
+    private boolean drained;
     /** Streams reserved over the connection's life, against the upstream max_requests_per_connection. */
     private int streamsTaken;
     /** Received bytes not yet credited back to the connection's receive window. */
@@ -178,7 +185,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
     private ScheduledFuture<?> watchdog;
     /** Retires the connection at the upstream max_connection_duration; null without one. */
     private volatile ScheduledFuture<?> lifetime;
-    /** Closes the retired connection at the upstream drain timeout; null until it is retired. */
+    /** Ends the streams of a connection retired for its age at the drain timeout; null until then. */
     private volatile ScheduledFuture<?> drain;
 
     /** One stream's state, shared by the exchange's thread and the reading thread. */
@@ -921,7 +928,9 @@ final class Http2UpstreamConnection extends Http2Endpoint {
 
     /**
      * The connection was just retired for {@code reason}: counted, no longer offered to exchanges,
-     * and closed now if it has no streams, else at the drain timeout unless they end first.
+     * and closed now if it has no streams, else once they end. Retired for its age, it has the drain
+     * timeout too ({@link #drainTimedOut}); retired for its requests, it has none, as in Envoy: its
+     * last stream is one the limit allowed, which the timeout would fail.
      */
     private void retired(UpstreamConnectionLimits.Reason reason) {
         reason.count(carrier.cluster);
@@ -940,12 +949,49 @@ final class Http2UpstreamConnection extends Http2Endpoint {
             return;
         }
         long drainNanos = server.upstreamLimits.drainNanos();
-        if (drainNanos > 0) {
-            drain = UpstreamConnectionLimits.schedule(() -> {
-                if (!closed) shutdown("drain timeout after it was retired (" + reason + ")");
-            }, drainNanos);
+        if (reason == UpstreamConnectionLimits.Reason.MAX_DURATION && drainNanos > 0) {
+            drain = UpstreamConnectionLimits.schedule(() -> drainTimedOut(reason), drainNanos);
             if (closed) drain.cancel(false);
         }
+    }
+
+    /**
+     * The drain timeout of a connection retired for {@code reason} has passed: its streams in
+     * progress fail, and it closes. A stream that carries a tunnel (a {@code CONNECT} to a chained
+     * proxy, or a WebSocket) is not cut, though: the others are reset, and the connection closes
+     * once the last tunnel ends.
+     */
+    private void drainTimedOut(UpstreamConnectionLimits.Reason reason) {
+        String why = "drain timeout after it was retired (" + reason + ")";
+        List<StreamState> cut = new ArrayList<>();
+        boolean tunnels = false;
+        stateLock.lock();
+        try {
+            if (closed) return;
+            for (StreamState s : streams.values()) {
+                if (s.reset) continue;
+                if (s.tunnel) {
+                    tunnels = true;
+                } else {
+                    cut.add(s);
+                }
+            }
+            if (tunnels) {
+                drained = true;
+                IOException cause = new IOException("the HTTP/2 connection to the server closed: " + why);
+                for (StreamState s : cut) s.markReset(cause);
+                windowOpened.signalAll();
+            }
+        } finally {
+            stateLock.unlock();
+        }
+        if (!tunnels) {
+            shutdown(why);
+            return;
+        }
+        LOG.log(Level.DEBUG, logPrefix + why + ": " + cut.size() + " streams cut, waiting for its tunnels");
+        // (Each exchange gives its stream up as it fails, which closes the connection after the last.)
+        for (StreamState s : cut) writeReset(s, s.id, ErrorCode.CANCEL);
     }
 
     /**
@@ -961,6 +1007,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
             stateLock.lock();
             try {
                 if (s.reset) throw s.failure();
+                if (drained) throw new Unprocessed("the HTTP/2 connection to the server is closing");
                 if (goingAway || closed || nextStreamId < 0) {
                     goingAway = true;
                     throw new Unprocessed("the HTTP/2 connection to the server takes no new streams");

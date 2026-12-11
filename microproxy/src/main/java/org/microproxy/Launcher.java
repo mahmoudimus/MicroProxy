@@ -232,8 +232,9 @@ public final class Launcher {
                                            may carry before it is retired (default 0 = no limit)
               --upstream-max-connection-duration <millis>  longest a connection to a server
                                            lives before it is retired (default 0 = no limit)
-              --upstream-drain-timeout <millis>  how long a retired connection to a server keeps
-                                           its requests in progress (default 5000; 0 = no limit)
+              --upstream-drain-timeout <millis>  how long a connection to a server retired for its
+                                           age keeps its requests in progress (default 5000;
+                                           0 = no limit)
               --max-concurrent-per-client <n>  exchanges each client IP may run at once; more
                                            get 429 (CONNECT tunnels count while open)
               --cache-dir <dir>            cache responses on disk (RFC 9111); survives restarts

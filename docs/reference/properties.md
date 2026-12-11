@@ -81,7 +81,7 @@ replay](../guides/addons.md)), and so are `--mitm` and its CA options.
 | `pool_idle_timeout` | seconds before idle pooled connections close | none |
 | `upstream_max_requests_per_connection` | requests a connection to a server or chained proxy may carry before it is retired (`0` = no limit; see [upstream connection limits](../guides/forward-proxy.md#upstream-connection-limits)) | `0` |
 | `upstream_max_connection_duration` | milliseconds a connection to a server or chained proxy lives before it is retired (`0` = no limit) | `0` |
-| `upstream_drain_timeout` | milliseconds a retired HTTP/2 or HTTP/3 upstream connection keeps its requests in progress (`0` = until they are done) | `5000` |
+| `upstream_drain_timeout` | milliseconds an HTTP/2 or HTTP/3 upstream connection retired for its age keeps its requests in progress (`0` = until they are done) | `5000` |
 | `pool_shared_mitm_connections` / `pool_per_request_in_mitm` | pool intercepted TLS connections, per session / per request | `false` |
 | `upstream_proxy` / `upstream_https_proxy` | chain to `http(s)://[user:pw@]host:port`, `h2://...` or `h2c://...` ([HTTP/2 to the proxy](../guides/chained-proxies.md#http2-to-chained-proxies)) or `socks4/5://...` (HTTPS / CONNECT may use a different upstream) | none |
 | `no_proxy` | hosts reached directly, curl `NO_PROXY` syntax | none |

@@ -2167,7 +2167,7 @@ final class ClientConnection implements Runnable {
         if (conn != null && !conn.isOpen()) {
             serverConnections.remove(key, conn);
             conn = null;
-        } else if (conn != null && conn.retireIfDue(server.upstreamLimits)) {
+        } else if (conn != null && !conn.take(server.upstreamLimits)) {
             // Past the upstream max_connection_duration while it waited for this request.
             serverConnections.remove(key, conn);
             conn.close();
@@ -2999,7 +2999,8 @@ final class ClientConnection implements Runnable {
 
     /**
      * The exchange is done with {@code conn}, which is reusable: back to whoever keeps it, unless
-     * the upstream limits retire it (its requests, or its age), when it is closed instead.
+     * the upstream limits retire it (its requests, or its age), when it is closed instead. Kept, it
+     * is closed at its age if it is still idle then ({@link ServerConnection#kept}).
      */
     private void reuse(Exchange ex, ServerConnection conn) {
         conn.exchangeDone();
@@ -3009,6 +3010,7 @@ final class ClientConnection implements Runnable {
             conn.close();
             return;
         }
+        conn.kept(server.upstreamLimits);
         if (conn.perRequestLease) {
             serverConnections.remove(conn.key, conn);
             conn.pool.release(conn);
@@ -4540,7 +4542,7 @@ final class ClientConnection implements Runnable {
                     : serverConnections.remove(key);
             // (Not one that hands an HTTP chained proxy its requests: the CONNECT is the proxy's.)
             if (idle != null && idle.isOpen() && !idle.inExchange && idle.nextHopIsOrigin()
-                    && !idle.retireIfDue(server.upstreamLimits)) {
+                    && idle.take(server.upstreamLimits)) {
                 idle.flowContext = new FullFlowContext(ex.flow, hop.proxy, idle.chainedProxy, idle.remoteAddress,
                         idle::serverSslSession);
                 // It has waited, and may have been closed meanwhile: the CONNECT may be sent again.

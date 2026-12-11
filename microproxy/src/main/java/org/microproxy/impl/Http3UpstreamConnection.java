@@ -29,8 +29,9 @@ import org.microproxy.frames.FrameDirection;
  * it has been idle for the QUIC idle timeout, or when the proxy stops.
  *
  * <p>The upstream limits ({@link UpstreamConnectionLimits}) retire it after its last allowed
- * stream, or at its maximum age: it opens no new streams, and closes once those it has are done, or
- * at the drain timeout.
+ * stream, or at its maximum age: it opens no new streams, and closes once those it has are done.
+ * Only one retired for its age has a drain timeout, which fails the streams still in progress then,
+ * all but those that carry a WebSocket ({@link Http3UpstreamStream#tunnel}).
  *
  * <p>A connection made for a request that is safe to replay may still be handshaking, sending
  * 0-RTT data ({@link Http3Origins}): only such requests take a stream before the handshake
@@ -74,7 +75,7 @@ final class Http3UpstreamConnection extends Http3Endpoint {
 
     /** Retires the connection at the upstream max_connection_duration; null without one. */
     private volatile ScheduledFuture<?> lifetime;
-    /** Closes the retired connection at the upstream drain timeout; null until it is retired. */
+    /** Ends the streams of a connection retired for its age at the drain timeout; null until then. */
     private volatile ScheduledFuture<?> drain;
     /** The retired connection is being closed, by one of the ways it may be. */
     private final AtomicBoolean retiredClosing = new AtomicBoolean();
@@ -159,7 +160,12 @@ final class Http3UpstreamConnection extends Http3Endpoint {
         retired(reason);
     }
 
-    /** The connection was just retired: counted, no longer offered, closed now if it has no streams, else in time. */
+    /**
+     * The connection was just retired: counted, no longer offered, closed now if it has no streams,
+     * else once they end. Retired for its age, it has the drain timeout too ({@link
+     * #drainTimedOut}); retired for its requests, it has none, as in Envoy: its last stream is one
+     * the limit allowed, which the timeout would fail.
+     */
     private void retired(UpstreamConnectionLimits.Reason reason) {
         reason.count(cluster);
         origins.remove(this);
@@ -178,14 +184,41 @@ final class Http3UpstreamConnection extends Http3Endpoint {
             return;
         }
         long drainNanos = server.upstreamLimits.drainNanos();
-        if (drainNanos > 0) {
-            drain = UpstreamConnectionLimits.schedule(() -> {
-                if (!closed && retiredClosing.compareAndSet(false, true)) {
-                    shutdown("drain timeout after it was retired (" + reason + ")");
-                }
-            }, drainNanos);
+        if (reason == UpstreamConnectionLimits.Reason.MAX_DURATION && drainNanos > 0) {
+            drain = UpstreamConnectionLimits.schedule(() -> drainTimedOut(reason), drainNanos);
             if (closed) drain.cancel(false);
         }
+    }
+
+    /**
+     * The drain timeout of a connection retired for {@code reason} has passed: its streams in
+     * progress fail, and it closes. A stream that carries a WebSocket is not cut, though: the
+     * others are, and the connection closes once the last WebSocket ends ({@link #streamDone}).
+     */
+    private void drainTimedOut(UpstreamConnectionLimits.Reason reason) {
+        String why = "drain timeout after it was retired (" + reason + ")";
+        List<Http3UpstreamStream> cut = new ArrayList<>();
+        boolean tunnels = false;
+        stateLock.lock();
+        try {
+            if (closed) return;
+            for (Http3UpstreamStream s : streams.values()) {
+                if (s.tunnel()) {
+                    tunnels = true;
+                } else {
+                    cut.add(s);
+                }
+            }
+        } finally {
+            stateLock.unlock();
+        }
+        if (!tunnels) {
+            if (retiredClosing.compareAndSet(false, true)) shutdown(why);
+            return;
+        }
+        LOG.log(Level.DEBUG, logPrefix + why + ": " + cut.size() + " streams cut, waiting for its WebSockets");
+        IOException cause = new IOException("the HTTP/3 connection to " + hostAndPort + " closed: " + why);
+        for (Http3UpstreamStream s : cut) s.cut(cause);
     }
 
     /** Closes a retired connection whose streams are all done; holds no lock. */
