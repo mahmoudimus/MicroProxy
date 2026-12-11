@@ -62,6 +62,12 @@ public final class TransportConfig {
     final int maxUdpPayloadSize;
     final KeyLog keyLog;
     final QlogSink qlog;
+    /**
+     * Whether to advertise {@code reset_stream_at} and so accept RESET_STREAM_AT frames
+     * (draft-ietf-quic-reliable-stream-reset-11). Off by default and settable only from this
+     * package, for tests, until the partial-reset receive path exists.
+     */
+    final boolean resetStreamAt;
 
     private TransportConfig(Builder b) {
         this.maxConcurrentBidiStreams = b.maxConcurrentBidiStreams;
@@ -91,6 +97,7 @@ public final class TransportConfig {
         this.maxUdpPayloadSize = b.maxUdpPayloadSize;
         this.keyLog = b.keyLog;
         this.qlog = b.qlog;
+        this.resetStreamAt = b.resetStreamAt;
     }
 
     /**
@@ -145,6 +152,7 @@ public final class TransportConfig {
         b.maxUdpPayloadSize = maxUdpPayloadSize;
         b.keyLog = keyLog;
         b.qlog = qlog;
+        b.resetStreamAt = resetStreamAt;
         return b;
     }
 
@@ -266,6 +274,7 @@ public final class TransportConfig {
         private int maxUdpPayloadSize = 1472;
         private KeyLog keyLog;
         private QlogSink qlog;
+        private boolean resetStreamAt;
 
         private Builder() {}
 
@@ -611,6 +620,20 @@ public final class TransportConfig {
          */
         public Builder qlog(QlogSink sink) {
             this.qlog = sink;
+            return this;
+        }
+
+        /**
+         * Whether to advertise {@code reset_stream_at} (draft-ietf-quic-reliable-stream-reset-11
+         * section 3). Package-private and off by default: an endpoint that advertises it must
+         * deliver each RESET_STREAM_AT's reliable prefix, which only a Reliable Size of 0 gets so
+         * far, so tests alone turn it on.
+         *
+         * @param advertise whether to advertise it and accept RESET_STREAM_AT
+         * @return this builder
+         */
+        Builder resetStreamAt(boolean advertise) {
+            this.resetStreamAt = advertise;
             return this;
         }
 
