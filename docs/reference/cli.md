@@ -244,6 +244,7 @@ See [Addons, HAR and replay](../guides/addons.md).
 | `--client-replay <path>` | send the requests recorded in HAR or WARC files through the proxy once it runs, then exit |  |
 | `--client-replay-concurrency <n>` | requests replayed at once (default 1) |  |
 | `--keepserving` | keep running after --client-replay |  |
+| `--mirror <url>[,<percent>]` | copy a share of requests (default 100%) to a second server, `http://host:port`; its replies are discarded and its `Host` gets `-shadow` (see [Request mirroring](../guides/mirroring.md)) | `mirror` |
 
 ## Scripting (microproxy-starlark)
 

@@ -94,6 +94,7 @@ nav:
       - Raw TCP and TLS hooks: guides/tcp-hooks.md
       - Rewriting bodies: guides/rewriting-bodies.md
       - Addons, HAR and replay: guides/addons.md
+      - Request mirroring: guides/mirroring.md
       - HTTP cache: guides/caching.md
       - WARC recording: guides/warc.md
       - Content views, gRPC and protobuf: guides/content-views.md

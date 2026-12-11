@@ -36,6 +36,7 @@ import org.microproxy.extras.MapRemote;
 import org.microproxy.extras.ModifyBody;
 import org.microproxy.extras.ModifyHeaders;
 import org.microproxy.extras.RecordedExchange;
+import org.microproxy.extras.RequestMirror;
 import org.microproxy.extras.ServerReplay;
 import org.microproxy.extras.StickyCookie;
 import org.microproxy.simd.Simd;
@@ -369,6 +370,9 @@ public final class Launcher {
                                            through the proxy once it runs, then exit
               --client-replay-concurrency <n>  requests replayed at once (default 1)
               --keepserving                keep running after --client-replay
+              --mirror <url>[,<percent>]   copy a share of requests (default 100%) to a second
+                                           server, http://host:port; its replies are discarded and
+                                           its Host gets -shadow
 
               --help                       show this help
             """;
@@ -557,6 +561,7 @@ public final class Launcher {
         List<String> blockList = new ArrayList<>();
         boolean anticache = false;
         String stickyCookie = null;
+        RequestMirror mirror = null;
         List<Path> serverReplay = new ArrayList<>();
         ServerReplay.Builder replayOptions = ServerReplay.builder();
         String replayOption = null;
@@ -782,6 +787,7 @@ public final class Launcher {
                     if (clientReplayConcurrency <= 0) throw new IllegalArgumentException(arg + " needs a positive number");
                 }
                 case "--keepserving" -> keepServing = true;
+                case "--mirror" -> mirror = RequestMirror.of(value(queue, arg));
                 case "--mitm" -> mitm = true;
                 case "--mitm-ca" -> caPath = Path.of(value(queue, arg));
                 case "--mitm-ca-password" -> caPassword = value(queue, arg);
@@ -1010,6 +1016,12 @@ public final class Launcher {
         if (!modifyBody.isEmpty()) bootstrap.plusFiltersSource(ModifyBody.of(modifyBody.toArray(String[]::new)));
         if (!modifyHeaders.isEmpty()) bootstrap.plusFiltersSource(ModifyHeaders.of(modifyHeaders.toArray(String[]::new)));
         if (stickyCookie != null) bootstrap.plusFiltersSource(StickyCookie.of(stickyCookie));
+        if (mirror == null) mirror = findMirror(bootstrap.getFiltersSource());
+        if (mirror != null) {
+            // Last among the filters, so it copies requests as servers get them; --mirror takes
+            // the place of a mirror from the properties file.
+            bootstrap.withFiltersSource(HttpFiltersChain.of(withoutMirrors(bootstrap.getFiltersSource()), mirror));
+        }
         ClientReplayPlan plan = null;
         if (!clientReplay.isEmpty()) {
             plan = new ClientReplayPlan(List.copyOf(clientReplay), clientReplayConcurrency, keepServing);
@@ -1205,6 +1217,25 @@ public final class Launcher {
         if (source instanceof HttpLogger) return null;
         if (source instanceof HttpFiltersChain chain) {
             return HttpFiltersChain.of(chain.sources().stream().filter(s -> !(s instanceof HttpLogger))
+                    .toArray(HttpFiltersSource[]::new));
+        }
+        return source;
+    }
+
+    private static RequestMirror findMirror(HttpFiltersSource source) {
+        if (source instanceof RequestMirror mirror) return mirror;
+        if (source instanceof HttpFiltersChain chain) {
+            for (HttpFiltersSource s : chain.sources()) {
+                if (s instanceof RequestMirror mirror) return mirror;
+            }
+        }
+        return null;
+    }
+
+    private static HttpFiltersSource withoutMirrors(HttpFiltersSource source) {
+        if (source instanceof RequestMirror) return null;
+        if (source instanceof HttpFiltersChain chain) {
+            return HttpFiltersChain.of(chain.sources().stream().filter(s -> !(s instanceof RequestMirror))
                     .toArray(HttpFiltersSource[]::new));
         }
         return source;
