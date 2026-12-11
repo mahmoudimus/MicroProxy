@@ -322,6 +322,12 @@ public interface HttpProxyServerBootstrap {
      * default) is no agent. Starting fails as {@link AgentOptions} describes, and with {@link
      * #withRelay}.
      *
+     * <p>The agent's server is a reverse proxy to the agent's target: every stream a relay sends
+     * down a tunnel goes to that target, whatever host it names. Its listener stays, serving HTTP/2
+     * with prior knowledge alone ({@link #withHttp2CleartextOnly}) and without TLS of its own, on
+     * {@code 127.0.0.1} on any free port unless {@link #withPort} or {@link #withAddress} gives
+     * another; HTTP/2 to TLS targets ({@link #withHttp2Upstream}) is on unless turned off.
+     *
      * @param options the agent's options, or {@code null}
      * @return this bootstrap
      */

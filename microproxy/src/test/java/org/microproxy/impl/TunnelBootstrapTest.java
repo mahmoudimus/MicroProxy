@@ -61,6 +61,13 @@ class TunnelBootstrapTest {
         return assertThrows(IllegalStateException.class, b::start).getMessage();
     }
 
+    /** Starts {@code b}, an agent's bootstrap, which goes LIVE (it is stopped after the test). */
+    private void startsAsAgent(HttpProxyServerBootstrap b) {
+        HttpProxyServer agent = b.start();
+        started.add(agent);
+        assertEquals(ServerState.LIVE, agent.state());
+    }
+
     // ---- what a relay and an agent are checked for --------------------------------------------
 
     @Test
@@ -68,9 +75,9 @@ class TunnelBootstrapTest {
         String relay = assertThrows(UnsupportedOperationException.class,
                 () -> tlsProxy().withRelay(relay().build()).start()).getMessage();
         assertTrue(relay.contains("relay (withRelay)"), relay);
-        String agent = assertThrows(UnsupportedOperationException.class, () -> MicroProxy.bootstrap().withPort(0)
-                .withAgent(agent().target(ReverseProxyMode.parse("http://localhost:8080")).build()).start()).getMessage();
-        assertTrue(agent.contains("agent (withAgent)"), agent);
+        // An agent is (T05): it starts, and dials its relay meanwhile.
+        startsAsAgent(MicroProxy.bootstrap().withPort(0)
+                .withAgent(agent().target(ReverseProxyMode.parse("http://localhost:8080")).build()));
     }
 
     @Test
@@ -147,11 +154,11 @@ class TunnelBootstrapTest {
         String e = refused(MicroProxy.bootstrap().withPort(0).withAgent(agent().build()));
         assertTrue(e.contains("needs a target"), e);
         // The reverse proxy's upstream will do, and so will the same one twice.
-        assertThrows(UnsupportedOperationException.class, () -> MicroProxy.bootstrap().withPort(0)
-                .withReverseProxy("http://localhost:8080").withAgent(agent().build()).start());
-        assertThrows(UnsupportedOperationException.class, () -> MicroProxy.bootstrap().withPort(0)
+        startsAsAgent(MicroProxy.bootstrap().withPort(0)
+                .withReverseProxy("http://localhost:8080").withAgent(agent().build()));
+        startsAsAgent(MicroProxy.bootstrap().withPort(0)
                 .withReverseProxy("http://localhost:8080")
-                .withAgent(agent().target(ReverseProxyMode.parse("http://localhost:8080")).build()).start());
+                .withAgent(agent().target(ReverseProxyMode.parse("http://localhost:8080")).build()));
     }
 
     @Test

@@ -997,6 +997,31 @@ tunnel with an HTTP/1.1 upgrade, after which the connection carries HTTP/2 with 
   section 15.2) and count toward `maxHeadBytes`; another final status is a `RefusedException`
   carrying it, and a `101` must upgrade to exactly `microproxy-tunnel/1`.
 
+### The agent: `TunnelAgent` and `TunnelDialer`
+
+`TunnelAgent` is the agent's `TunnelService`. `start()` runs `AgentOptions.connections()` loops,
+each on a virtual thread: take the next relay in turn, dial it, upgrade, serve, wait, again.
+
+- `TunnelDialer` is the only place an agent makes a socket: TCP with the server's connect timeout,
+  then `Tls.clientHandshake` with the agent's `SSLContext` (the JVM default without one), the relay
+  host as SNI, ALPN `http/1.1` and HTTPS endpoint identification. Client certificates and dialing
+  through an outbound proxy belong here, not in the loop.
+- After the `101` the socket is a `ClientConnection` like an accepted one: `DefaultHttpProxyServer.serveTunnel`
+  adds it to `connections` and runs it on the connection executor, so drains and graceful stops
+  reach it and wait for its streams. The agent's server is in reverse mode with an h2c-only
+  listener (`DefaultHttpProxyServerBootstrap.agentDefaults`), so `run()` reads the relay's HTTP/2
+  preface and `Http2Connection` serves the tunnel; `reverseProxyTarget` sends every stream to the
+  target. The client address of these connections is the relay's.
+- Waits: after a failure (a refused upgrade included) or a tunnel that closed, the loop waits
+  `backoff.delay(failures)`. A tunnel open longer than `HEALTHY_AFTER` (10 s) resets the count to 1;
+  a shorter one counts up, so a relay that accepts and closes is not dialed in a busy loop.
+- `stop(drain)` stops the loops, closes sockets still dialing, sends GOAWAY on every tunnel
+  (`ClientConnection.stopGracefully`) and closes what is left at the earliest deadline any call
+  set. `stopAccepting()` stops the loops and leaves the tunnels open.
+- The tunnel's idleness is `Http2Connection`'s: its idle timer counts any frame, PINGs included,
+  so a relay's keepalive keeps a tunnel open, and a relay that goes silent gets GOAWAY after the
+  idle timeout and the tunnel is dialed again.
+
 ## Notes for later
 
 - CONNECT-UDP to an upstream MASQUE proxy (HTTP/3 chained proxies).
