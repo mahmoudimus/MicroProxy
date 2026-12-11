@@ -29,13 +29,18 @@ import javax.net.ssl.SSLSocket;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.microproxy.FlowRecord;
+import org.microproxy.CircuitBreakers;
 import org.microproxy.H3TestClient;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.HttpProxyServerBootstrap;
 import org.microproxy.MicroProxy;
+import org.microproxy.OutlierDetection;
+import org.microproxy.OverloadAction;
+import org.microproxy.OverloadManager;
 import org.microproxy.RecordedFlows;
 import org.microproxy.RelayOptions;
 import org.microproxy.ResponseFlag;
+import org.microproxy.RetryPolicy;
 import org.microproxy.SslContextSource;
 import org.microproxy.TestSupport;
 import org.microproxy.TunnelTestAgent;
@@ -532,6 +537,94 @@ class TunnelRelayTest {
                 "http://127.0.0.1:" + relay.getAdminAddress().getPort() + "/server_info");
         assertTrue(info.body().contains("\"mitm\": false") || info.body().contains("\"mitm\":false"), info.body());
         assertNull(relay.mitmManager, "no connection asks a MITM manager for its own");
+    }
+
+    // ---- #93's upstream features on a relay's user requests ------------------------------------
+
+    @Test
+    void aBackendsCircuitBreakerRefusesARequestPastMaxRequestsWith503UpstreamOverflow() throws Exception {
+        CircuitBreakers breakers = CircuitBreakers.of(new CircuitBreakers.Thresholds(
+                CircuitBreakers.UNLIMITED, CircuitBreakers.UNLIMITED, 1, CircuitBreakers.UNLIMITED));
+        DefaultHttpProxyServer relay = relay(options(), b -> b.withCircuitBreakers(breakers).withConnectTimeout(20_000));
+        // The agent has room for both: the backend's breaker, not the agent, refuses the second.
+        TunnelTestAgent agent = agent(relay, "a");
+        CompletableFuture<Response> first = CompletableFuture.supplyAsync(() -> unchecked(() -> get(relay, "/hold/1")));
+        TestSupport.eventually("the first request held at the agent", () -> agent.held() == 1);
+        long start = System.nanoTime();
+        Response r = get(relay, "/breaker-open");
+        long waited = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+        assertEquals(503, r.status());
+        assertTrue(waited < 10_000, "answered at once, not after waiting: " + waited + " ms");
+        FlowRecord record = record("/breaker-open");
+        assertEquals(Set.of(ResponseFlag.UPSTREAM_OVERFLOW), record.responseFlags());
+        assertEquals("proxy_failure:no_connection_available", record.responseCodeDetails());
+        assertEquals(1, agent.streams(), "the refused request never reached the agent");
+        String backend = TunnelRegistry.hostAndPort("notebooks");
+        assertEquals(1, relay.circuitBreakers.inUse(UpstreamCircuitBreakers.Resource.REQUESTS, null, backend));
+        agent.release();
+        assertEquals(200, first.get(20, TimeUnit.SECONDS).status());
+        TestSupport.eventually("the first request's slot given back",
+                () -> relay.circuitBreakers.inUse(UpstreamCircuitBreakers.Resource.REQUESTS, null, backend) == 0);
+        assertEquals(200, get(relay, "/after").status(), "the breaker closes once the first request is done");
+        assertEquals(0, relay.circuitBreakers.inUse(UpstreamCircuitBreakers.Resource.PENDING_REQUESTS, null, backend));
+    }
+
+    @Test
+    void theUpstreamConnectionLimitsNeverRetireAnAgentsTunnel() throws Exception {
+        DefaultHttpProxyServer relay = relay(options(), b -> b.withUpstreamMaxRequestsPerConnection(1)
+                .withUpstreamMaxConnectionDuration(java.time.Duration.ofMillis(1)));
+        TunnelTestAgent agent = agent(relay, "a");
+        for (int i = 0; i < 3; i++) {
+            Response r = get(relay, "/limits/" + i);
+            assertEquals(200, r.status(), "request " + i + ": " + r.body());
+            assertEquals("a GET /limits/" + i, r.body());
+        }
+        assertEquals(1, relay.tunnels.tunnels("notebooks").size(), "the one tunnel serves them all");
+        assertFalse(agent.closed());
+    }
+
+    @Test
+    void theRetryPolicySendsARelaysRequestAgainDownATunnel() throws Exception {
+        RetryPolicy policy = RetryPolicy.builder().retryOn(RetryPolicy.RetryOn.FIVE_XX).numRetries(1).build();
+        DefaultHttpProxyServer relay = relay(options(), b -> b.withRetryPolicy(policy));
+        TunnelTestAgent agent = agent(relay, "a", -1, a -> a.failStreams(1, 503));
+        Response r = get(relay, "/retried");
+        assertEquals(200, r.status());
+        assertEquals("a GET /retried", r.body());
+        assertEquals(2, agent.streams());
+        assertEquals(Set.of(), record("/retried").responseFlags());
+    }
+
+    @Test
+    void outlierDetectionNeverEjectsARelaysBackend() throws Exception {
+        OutlierDetection outliers = OutlierDetection.builder().consecutive5xx(1).maxEjectionPercent(100).build();
+        DefaultHttpProxyServer relay = relay(options(), b -> b.withOutlierDetection(outliers));
+        TunnelTestAgent agent = agent(relay, "a", -1, a -> a.failStreams(2, 503));
+        assertEquals(503, get(relay, "/failed/1").status());
+        assertEquals(503, get(relay, "/failed/2").status());
+        assertFalse(relay.outlierDetector.ejected(null, TunnelRegistry.hostAndPort("notebooks")),
+                "the agents' tunnels are the only way to the backend");
+        Response r = get(relay, "/after");
+        assertEquals(200, r.status());
+        assertEquals(Set.of(), record("/after").responseFlags());
+        assertEquals(3, agent.streams());
+    }
+
+    @Test
+    void theOverloadManagerRejectsAUsersConnectionToARelay() throws Exception {
+        java.util.concurrent.atomic.AtomicReference<Double> pressure = new java.util.concurrent.atomic.AtomicReference<>(0.0);
+        OverloadManager overload = OverloadManager.builder().monitor("test.fake", pressure::get)
+                .action(OverloadAction.REJECT_INCOMING_CONNECTIONS, OverloadManager.Trigger.threshold(0.9)).build();
+        DefaultHttpProxyServer relay = relay(options(), b -> b.withOverloadManager(overload));
+        TunnelTestAgent agent = agent(relay, "a");
+        pressure.set(1.0);
+        OverloadProbe.refresh(relay);
+        assertThrows(IOException.class, () -> get(relay, "/rejected"), "closed as accepted, before its request is read");
+        assertEquals(0, agent.streams());
+        pressure.set(0.0);
+        OverloadProbe.refresh(relay);
+        assertEquals(200, get(relay, "/after").status());
+        assertEquals(1, agent.streams());
     }
 
     private interface IoSupplier<T> {
