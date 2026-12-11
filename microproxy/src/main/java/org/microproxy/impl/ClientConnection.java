@@ -692,6 +692,13 @@ final class ClientConnection implements Runnable {
         FlowTrace trace = FlowTrace.NONE;
         /** The trace has been told of an attempt to reach the server that has not ended yet. */
         boolean attemptTraced;
+        /**
+         * The circuit breaker slots the exchange holds while it waits for a connection, and while
+         * its request is in progress; released as it goes, and in any case when it ends ({@link
+         * #releaseUpstreamSlots}).
+         */
+        UpstreamCircuitBreakers.Slot pendingSlot;
+        UpstreamCircuitBreakers.Slot requestSlot;
 
         Exchange(ClientChannel channel, HttpRequest request, MessageBody body, boolean clientKeepAlive,
                 EffectivePolicy policy) {
@@ -1969,7 +1976,11 @@ final class ClientConnection implements Runnable {
                         "Not Implemented: CONNECT on this transport");
                 return respondDirect(ex, notImplemented, true, ResponseSource.PROXY);
             }
-            return handleConnect(ex);
+            try {
+                return handleConnect(ex);
+            } finally {
+                releaseUpstreamSlots(ex);
+            }
         }
 
         if (server.reverseProxy != null && mitmHostAndPort == null && !redirected(ex)) {
@@ -2118,13 +2129,23 @@ final class ClientConnection implements Runnable {
     }
 
     /**
-     * Proxies a request (not a {@code CONNECT}) to {@code hostAndPort}.
+     * Proxies a request (not a {@code CONNECT}) to {@code hostAndPort}, and gives back the circuit
+     * breaker slots it took, however it ends.
      *
      * @param tls whether the server connection uses TLS: inside an intercepted TLS session (not a
      *     plain HTTP one), to a reverse proxy's {@code https://} upstream, or for an absolute {@code
      *     https://} URI
      */
     private boolean proxyRequest(Exchange ex, String hostAndPort, boolean tls) throws IOException {
+        try {
+            return proxyRequestHoldingSlots(ex, hostAndPort, tls);
+        } finally {
+            releaseUpstreamSlots(ex);
+        }
+    }
+
+    /** Proxies a request as {@link #proxyRequest} says, taking the circuit breaker slots it needs on {@code ex}. */
+    private boolean proxyRequestHoldingSlots(Exchange ex, String hostAndPort, boolean tls) throws IOException {
         // (A reverse proxy's upstream says whether it is reached over TLS, whatever the client's scheme.)
         Mode mode = tls || ex.channel.secureWebSocket() && server.reverseProxy == null ? Mode.TLS : Mode.PLAIN;
         if (mode == Mode.TLS && mitmHostAndPort == null && server.mitmManager != null) {
@@ -2228,6 +2249,15 @@ final class ClientConnection implements Runnable {
             return respondFailure(ex, unreached.failure(), false);
         }
 
+        if (!admitRequest(ex, conn != null ? conn.chainedProxy : route.getFirst(), hostAndPort)) {
+            // (Not the connection at hand: a stream ends, a client's idle one goes back to it.)
+            if (conn != null && conn.multiplexed()) {
+                conn.close();
+            } else if (conn != null && multiplexed) {
+                streamConnections.release(conn);
+            }
+            return respondFailure(ex, new ProxyFailure.NoConnectionAvailable(hostAndPort), false);
+        }
         boolean replayable = ex.request instanceof FullHttpRequest || !ex.body.hasBody();
         // A request a coalesced HTTP/2 connection answered 421 goes again on one of its own.
         boolean coalesce = true;
@@ -2239,6 +2269,9 @@ final class ClientConnection implements Runnable {
                     if (route == null) {
                         return respondFailure(ex, new ProxyFailure.NoRoute(hostAndPort), false);
                     }
+                }
+                if (!admitPending(ex, route.getFirst(), hostAndPort)) {
+                    return respondFailure(ex, new ProxyFailure.NoConnectionAvailable(hostAndPort), false);
                 }
                 if (http3 && route.getFirst() == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION) {
                     // A stream on the HTTP/3 connection to the server, if it speaks HTTP/3.
@@ -2317,6 +2350,7 @@ final class ClientConnection implements Runnable {
                     adjustUriForNextHop(ex.request, hostAndPort, nextHopOrigin);
                 }
             }
+            releasePending(ex);
             if (webSocket && conn.multiplexed() && !conn.supportsWebSockets()) {
                 // Keep the HTTP/2 (or HTTP/3) connection for ordinary requests. This WebSocket
                 // needs a separate HTTP/1.1 connection when the origin does not advertise
@@ -3198,6 +3232,9 @@ final class ClientConnection implements Runnable {
         boolean reported = http2Key == null || serverSession != null;
         try {
             if (serverSession == null) {
+                if (!admitPending(ex, route.getFirst(), hostAndPort)) {
+                    return respondFailure(ex, new ProxyFailure.NoConnectionAvailable(hostAndPort), false);
+                }
                 try {
                     try {
                         conn = usesPool(mode) ? lease(hostAndPort, ex, route, mode) : connect(hostAndPort, ex, route, mode);
@@ -3222,11 +3259,13 @@ final class ClientConnection implements Runnable {
                     return false;
                 } catch (IOException e) {
                     LOG.log(Level.DEBUG, ex.log + "CONNECT to " + hostAndPort + " failed: " + unwrap(e));
-                    if (!mitm || !ex.filters.proxyToServerAllowOfflineMitm()) {
+                    // (An open circuit breaker is an answer of its own: no interception without the server.)
+                    if (!mitm || !ex.filters.proxyToServerAllowOfflineMitm() || e instanceof UpstreamCircuitBreakers.Overflow) {
                         return respondFailure(ex, connectFailure(hostAndPort, e), false);
                     }
                     LOG.log(Level.DEBUG, ex.log + "intercepting " + hostAndPort + " without a server connection");
                 }
+                releasePending(ex);
                 serverSession = conn != null && conn.socket instanceof SSLSocket tls ? tls.getSession() : null;
                 // A reused pooled connection: what it was offered is unknown, so only h2 tells anything.
                 serverAlpn = conn != null && conn.socket instanceof SSLSocket tls
@@ -5492,6 +5531,13 @@ final class ClientConnection implements Runnable {
         ProxyStats.ClusterStats failedCluster = null;
         for (ChainedProxy candidate : route) {
             ChainedProxy proxy = candidate == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION ? null : candidate;
+            // An upstream whose max_connections breaker is open is passed over, as no failure of its own.
+            UpstreamCircuitBreakers.Slot connectionSlot =
+                    server.circuitBreakers.tryAcquire(UpstreamCircuitBreakers.Resource.CONNECTIONS, proxy, hostAndPort);
+            if (connectionSlot == null) {
+                last = connectionOverflow(ex, proxy, hostAndPort);
+                continue;
+            }
             // The last attempt failed and this one takes over from it.
             if (failedCluster != null) failedCluster.failover.inc();
             if (failures > 0 && ex.backoff == null) {
@@ -5506,6 +5552,7 @@ final class ClientConnection implements Runnable {
                 ex.trace.attemptStarted(hostAndPort, proxy, mode == Mode.TLS);
                 ex.attemptTraced = true;
             }
+            boolean slotHeld = false;
             try {
                 ServerConnection conn;
                 try {
@@ -5514,6 +5561,8 @@ final class ClientConnection implements Runnable {
                     // The route works, the server just rejects its name: the same route again, without SNI.
                     conn = retryWithoutSni(ex, hostAndPort, rejected, () -> connectVia(hostAndPort, ex, proxy, mode));
                 }
+                conn.holdCircuitBreakerSlot(connectionSlot);
+                slotHeld = true;
                 if (proxy != null) {
                     proxy.connectionSucceeded();
                 }
@@ -5543,6 +5592,8 @@ final class ClientConnection implements Runnable {
                         : new FullFlowContext(ex.flow, hostAndPort, proxy, proxy == null ? null : proxy.getChainedProxyAddress());
                 reportServerFailure(failed, cause);
                 traceAttemptEnded(ex, ClientFlowContext.failureKind(connectFailure(hostAndPort, e)));
+            } finally {
+                if (!slotHeld) connectionSlot.release();
             }
         }
         if (connecting && !ex.redialing) {
@@ -5553,6 +5604,79 @@ final class ClientConnection implements Runnable {
             ex.flow.addResponseFlag(ResponseFlag.UPSTREAM_RETRY_LIMIT_EXCEEDED);
         }
         throw last != null ? last : new ConnectException("no route to " + hostAndPort);
+    }
+
+    /**
+     * Takes a {@code max_pending_requests} slot of the upstream {@code proxy} (or the server
+     * {@code hostAndPort}, without one) for {@code ex} while it waits for a connection, giving back
+     * any it held; false, counted, when the breaker is open.
+     */
+    private boolean admitPending(Exchange ex, ChainedProxy proxy, String hostAndPort) {
+        releasePending(ex);
+        UpstreamCircuitBreakers.Slot slot =
+                server.circuitBreakers.tryAcquire(UpstreamCircuitBreakers.Resource.PENDING_REQUESTS, proxy, hostAndPort);
+        if (slot == null) {
+            requestOverflow(ex, proxy, hostAndPort, UpstreamCircuitBreakers.Resource.PENDING_REQUESTS);
+            return false;
+        }
+        ex.pendingSlot = slot;
+        return true;
+    }
+
+    /**
+     * Takes a {@code max_requests} slot of the upstream {@code proxy} (or the server {@code
+     * hostAndPort}, without one) for {@code ex}'s request; false, counted, when the breaker is open.
+     */
+    private boolean admitRequest(Exchange ex, ChainedProxy proxy, String hostAndPort) {
+        UpstreamCircuitBreakers.Slot held = ex.requestSlot;
+        ex.requestSlot = null;
+        if (held != null) held.release();
+        UpstreamCircuitBreakers.Slot slot =
+                server.circuitBreakers.tryAcquire(UpstreamCircuitBreakers.Resource.REQUESTS, proxy, hostAndPort);
+        if (slot == null) {
+            requestOverflow(ex, proxy, hostAndPort, UpstreamCircuitBreakers.Resource.REQUESTS);
+            return false;
+        }
+        ex.requestSlot = slot;
+        return true;
+    }
+
+    private void requestOverflow(Exchange ex, ChainedProxy proxy, String hostAndPort, UpstreamCircuitBreakers.Resource r) {
+        LOG.log(Level.DEBUG, ex.log + "circuit breaker open: " + r.threshold + " reached for "
+                + upstreamName(proxy, hostAndPort));
+        server.stats.cluster(proxy, hostAndPort).rqPendingOverflow.inc();
+    }
+
+    /** Counts a connection the upstream's {@code max_connections} breaker refused; returns what to throw. */
+    private UpstreamCircuitBreakers.Overflow connectionOverflow(Exchange ex, ChainedProxy proxy, String hostAndPort) {
+        UpstreamCircuitBreakers.Overflow overflow =
+                new UpstreamCircuitBreakers.Overflow(UpstreamCircuitBreakers.Resource.CONNECTIONS, upstreamName(proxy, hostAndPort));
+        LOG.log(Level.DEBUG, ex.log + overflow.getMessage());
+        server.stats.cluster(proxy, hostAndPort).cxOverflow.inc();
+        return overflow;
+    }
+
+    private static String upstreamName(ChainedProxy proxy, String hostAndPort) {
+        return proxy == null || proxy == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION ? hostAndPort
+                : "chained proxy " + UpstreamCircuitBreakers.proxyAddress(proxy);
+    }
+
+    private static void releasePending(Exchange ex) {
+        UpstreamCircuitBreakers.Slot slot = ex.pendingSlot;
+        if (slot != null) {
+            ex.pendingSlot = null;
+            slot.release();
+        }
+    }
+
+    /** Gives back every circuit breaker slot {@code ex} still holds. */
+    private static void releaseUpstreamSlots(Exchange ex) {
+        releasePending(ex);
+        UpstreamCircuitBreakers.Slot request = ex.requestSlot;
+        if (request != null) {
+            ex.requestSlot = null;
+            request.release();
+        }
     }
 
     /**
@@ -6701,6 +6825,9 @@ final class ClientConnection implements Runnable {
 
     /** Classifies a failed connection attempt, as thrown by {@link #connect} or {@link #lease}. */
     private static ProxyFailure connectFailure(String hostAndPort, IOException e) {
+        if (e instanceof UpstreamCircuitBreakers.Overflow) {
+            return new ProxyFailure.NoConnectionAvailable(hostAndPort);
+        }
         if (e instanceof TlsHandshakeFailed) {
             return new ProxyFailure.TlsFailed(hostAndPort, unwrap(e));
         }

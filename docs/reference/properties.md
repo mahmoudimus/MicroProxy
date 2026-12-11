@@ -68,6 +68,9 @@ replay](../guides/addons.md)), and so are `--mitm` and its CA options.
 | `use_shared_server_connection_pool` | share server connections between clients | `false` |
 | `server_connection_pool_type` | pool implementation (`CONCURRENT_MAP`) | `CONCURRENT_MAP` |
 | `max_connections_per_host` / `max_total_connections` | pool limits | `10` / `200` |
+| `circuit_breakers` | Envoy's [circuit breakers](../guides/upstream-resilience.md#circuit-breakers) for every upstream: `max_connections=N,max_pending_requests=N,max_requests=N,max_retries=N` (one left out keeps its default; a value or the whole setting may be `unlimited`); over a threshold, `503` at once with `UO` | `max_connections=1024,max_pending_requests=1024,max_requests=1024,max_retries=3` |
+| `circuit_breakers.<host>_<port>` | the thresholds of one destination server, as `circuit_breakers` (the port after the last underscore, or `host\:port` with the colon escaped) | `circuit_breakers` |
+| `circuit_breakers_proxy.<host>_<port>` | the thresholds of one chained proxy, by its address | `circuit_breakers` |
 | `max_concurrent_per_client` | exchanges each client IP may run at once; more get `429` (see [Concurrency limiting](../guides/concurrency-limiting.md)) | off |
 | `pool_idle_timeout` | seconds before idle pooled connections close | none |
 | `pool_shared_mitm_connections` / `pool_per_request_in_mitm` | pool intercepted TLS connections, per session / per request | `false` |

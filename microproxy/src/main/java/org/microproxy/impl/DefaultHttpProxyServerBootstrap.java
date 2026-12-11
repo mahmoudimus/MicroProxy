@@ -16,6 +16,7 @@ import java.util.Properties;
 import java.util.function.Consumer;
 import org.microproxy.ActivityTracker;
 import org.microproxy.ChainedProxyManager;
+import org.microproxy.CircuitBreakers;
 import org.microproxy.DefaultHostResolver;
 import org.microproxy.DrainStrategy;
 import org.microproxy.FailureResponder;
@@ -124,6 +125,8 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     ServerConnectionPoolType serverConnectionPoolType = ServerConnectionPoolType.CONCURRENT_MAP;
     int maxConnectionsPerHost = 10;
     int maxConnections = 200;
+    /** Envoy's circuit breakers per upstream ({@link #withCircuitBreakers}). */
+    CircuitBreakers circuitBreakers = CircuitBreakers.defaults();
     Duration poolIdleTimeout;
     boolean poolSharedMitmConnections;
     boolean poolPerRequestInMitm;
@@ -244,6 +247,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         c.serverConnectionPoolType = serverConnectionPoolType;
         c.maxConnectionsPerHost = maxConnectionsPerHost;
         c.maxConnections = maxConnections;
+        c.circuitBreakers = circuitBreakers;
         c.poolIdleTimeout = poolIdleTimeout;
         c.poolSharedMitmConnections = poolSharedMitmConnections;
         c.poolPerRequestInMitm = poolPerRequestInMitm;
@@ -424,6 +428,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         if (p.containsKey("max_total_connections")) {
             withMaxConnections(Integer.parseInt(p.getProperty("max_total_connections").strip()));
         }
+        applyCircuitBreakerProperties(p);
         if (p.containsKey("pool_idle_timeout")) {
             withPoolIdleTimeout(Duration.ofSeconds(Long.parseLong(p.getProperty("pool_idle_timeout").strip())));
         }
@@ -1381,6 +1386,53 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     public HttpProxyServerBootstrap withMaxConnections(int maxConnections) {
         this.maxConnections = positive(maxConnections);
         return this;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withCircuitBreakers(CircuitBreakers circuitBreakers) {
+        this.circuitBreakers = Objects.requireNonNull(circuitBreakers, "circuitBreakers");
+        return this;
+    }
+
+    @Override
+    public CircuitBreakers getCircuitBreakers() {
+        return circuitBreakers;
+    }
+
+    /**
+     * {@code circuit_breakers} (the default thresholds), {@code circuit_breakers.<host>_<port>} (a
+     * destination's) and {@code circuit_breakers_proxy.<host>_<port>} (a chained proxy's), each
+     * {@code max_connections=N,max_pending_requests=N,max_requests=N,max_retries=N} or {@code
+     * unlimited} ({@link CircuitBreakers.Thresholds#parse}).
+     */
+    private void applyCircuitBreakerProperties(Properties p) {
+        CircuitBreakers breakers = circuitBreakers;
+        if (p.containsKey("circuit_breakers")) {
+            breakers = breakers.withDefaults(CircuitBreakers.Thresholds.parse(p.getProperty("circuit_breakers")));
+        }
+        for (String key : new java.util.TreeSet<>(p.stringPropertyNames())) {
+            if (key.startsWith("circuit_breakers.")) {
+                breakers = breakers.forHost(propertyHostAndPort(key, "circuit_breakers."),
+                        CircuitBreakers.Thresholds.parse(p.getProperty(key)));
+            } else if (key.startsWith("circuit_breakers_proxy.")) {
+                breakers = breakers.forChainedProxy(propertyHostAndPort(key, "circuit_breakers_proxy."),
+                        CircuitBreakers.Thresholds.parse(p.getProperty(key)));
+            }
+        }
+        if (breakers != circuitBreakers) withCircuitBreakers(breakers);
+    }
+
+    /**
+     * The {@code host:port} a property key names after {@code prefix}: {@code host_port} (the
+     * port after the last underscore, since a key cannot hold a plain colon), or {@code host:port}
+     * written with escaped colons ({@code \:}).
+     */
+    static String propertyHostAndPort(String key, String prefix) {
+        String rest = key.substring(prefix.length());
+        if (rest.matches(".*:[0-9]+")) return rest;
+        int underscore = rest.lastIndexOf('_');
+        if (underscore <= 0) throw new IllegalArgumentException(key + " must end with <host>_<port>");
+        return rest.substring(0, underscore) + ":" + rest.substring(underscore + 1);
     }
 
     @Override

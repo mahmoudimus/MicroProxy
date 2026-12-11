@@ -21,7 +21,7 @@ as it did; trackers, filters, scripts (`ctx.failure`, `ctx.response_flags`,
 | the server closed before its response head was complete | `UC` | `proxy_failure:bad_server_response` |
 | the server reset or closed mid-response | `UR` | `upstream_reset_after_response_started` |
 | nowhere to send it (`NoRoute`) | `NR` | `proxy_failure:no_route` |
-| the shared pool was exhausted (`NoConnectionAvailable`) | `UO` | `proxy_failure:no_connection_available` |
+| the shared pool was exhausted, or an upstream's [circuit breaker](../guides/upstream-resilience.md#circuit-breakers) was open (`NoConnectionAvailable`) | `UO` | `proxy_failure:no_connection_available` |
 | a refused or malformed request (`BadRequest`), or one too large (`RequestTooLarge`) | `DPE` | `proxy_failure:bad_request`, `proxy_failure:request_too_large`, `downstream_protocol_error` |
 | the client left before the response was complete | `DC` | `downstream_remote_disconnect` |
 | the client reset its HTTP/2 or HTTP/3 stream | `DR` | `downstream_remote_reset` |
@@ -36,7 +36,7 @@ as it did; trackers, filters, scripts (`ctx.failure`, `ctx.response_flags`,
 | a transparent QUIC flow | none (`UAEX` when the authenticator refused it) | `quic_relayed`, `quic_dropped`, `quic_streams` |
 
 The `ConcurrencyLimiter` answers `429` by default, as a rate limit does, so it sets `RL` rather
-than `UO` (Envoy's circuit-breaker overflow, which this proxy keeps for its exhausted pool). A
-`425 Too Early` has no flag: Envoy has none for it, and a custom one would be meaningless to its
-tools; `too_early` in the details tells it apart. A response from the cache gets no `RFCF` either,
+than `UO` (Envoy's circuit-breaker overflow, which this proxy keeps for its circuit breakers and its
+exhausted pool). A `425 Too Early` has no flag: Envoy has none for it, and a custom one would be
+meaningless to its tools; `too_early` in the details tells it apart. A response from the cache gets no `RFCF` either,
 since the cache is no filter of Envoy's: `cache` in the details and `%MP_RESPONSE_SOURCE%` say it.

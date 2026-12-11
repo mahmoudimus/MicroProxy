@@ -1,0 +1,231 @@
+package org.microproxy.impl;
+
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicIntegerArray;
+import java.util.function.BiFunction;
+import org.microproxy.ChainedProxy;
+import org.microproxy.ChainedProxyAdapter;
+import org.microproxy.CircuitBreakers;
+
+/**
+ * The proxy's {@link CircuitBreakers} at work: what each upstream has in use now, by resource,
+ * against its thresholds. An upstream is a destination {@code host:port} for what goes straight to
+ * the server, and a chained proxy (by its address) for what goes through one, whatever cluster
+ * its stats are counted in.
+ *
+ * <p>Every {@link #tryAcquire} that returns a slot must have the slot {@link Slot#release()
+ * released} exactly once, on every path (releasing again does nothing). An upstream with nothing
+ * in use is forgotten, so a forward proxy keeps state only for the upstreams it is using now.
+ *
+ * <p>A breaker is open while its resource is at its limit. Which upstreams' breakers are open is
+ * summed per cluster stats name ({@link OpenCounts}), for the {@code circuit_breakers.default.*_open}
+ * gauges, which are as bounded as the clusters are.
+ */
+final class UpstreamCircuitBreakers {
+
+    /** A resource a breaker limits, with the threshold's name and its gauge's. */
+    enum Resource {
+        CONNECTIONS("max_connections", "cx_open"),
+        PENDING_REQUESTS("max_pending_requests", "rq_pending_open"),
+        REQUESTS("max_requests", "rq_open"),
+        RETRIES("max_retries", "rq_retry_open");
+
+        final String threshold;
+        final String gauge;
+
+        Resource(String threshold, String gauge) {
+            this.threshold = threshold;
+            this.gauge = gauge;
+        }
+
+        int max(CircuitBreakers.Thresholds t) {
+            return switch (this) {
+                case CONNECTIONS -> t.maxConnections();
+                case PENDING_REQUESTS -> t.maxPendingRequests();
+                case REQUESTS -> t.maxRequests();
+                case RETRIES -> t.maxRetries();
+            };
+        }
+    }
+
+    /** A connection refused because the upstream's {@code max_connections} breaker is open. */
+    static final class Overflow extends IOException {
+        final Resource resource;
+
+        Overflow(Resource resource, String upstream) {
+            super("circuit breaker open: " + resource.threshold + " reached for " + upstream);
+            this.resource = resource;
+        }
+    }
+
+    /**
+     * How many upstreams have each breaker open, per cluster stats name: what the cluster's {@code
+     * circuit_breakers.default.*_open} gauges read (1 while any is open).
+     */
+    static final class OpenCounts {
+        private final Map<String, AtomicIntegerArray> byCluster = new ConcurrentHashMap<>();
+
+        /** How many upstreams counted in {@code cluster} have {@code resource}'s breaker open. */
+        int open(String cluster, Resource resource) {
+            AtomicIntegerArray counts = byCluster.get(cluster);
+            return counts == null ? 0 : counts.get(resource.ordinal());
+        }
+
+        void add(String cluster, Resource resource, int delta) {
+            byCluster.computeIfAbsent(cluster, k -> new AtomicIntegerArray(Resource.values().length))
+                    .addAndGet(resource.ordinal(), delta);
+        }
+    }
+
+    /** A slot that releases nothing: the breakers are off. */
+    static final Slot NONE = new Slot(null, null, null);
+
+    private final CircuitBreakers config;
+    /** No upstream has a limit: nothing is counted. */
+    private final boolean off;
+    private final OpenCounts open;
+    /** The cluster stats name of an upstream, for {@link #open}. */
+    private final BiFunction<ChainedProxy, String, String> clusterName;
+    private final Map<String, Upstream> upstreams = new ConcurrentHashMap<>();
+
+    /**
+     * @param config the thresholds
+     * @param open where open breakers are summed per cluster
+     * @param clusterName the cluster stats name of the upstream through a chained proxy (null for a
+     *     direct one) to {@code host:port}
+     */
+    UpstreamCircuitBreakers(CircuitBreakers config, OpenCounts open, BiFunction<ChainedProxy, String, String> clusterName) {
+        this.config = config;
+        this.off = config.isUnlimited();
+        this.open = open;
+        this.clusterName = clusterName;
+    }
+
+    CircuitBreakers config() {
+        return config;
+    }
+
+    /**
+     * Takes one of {@code resource} of the upstream that {@code proxy} (null or {@link
+     * ChainedProxyAdapter#FALLBACK_TO_DIRECT_CONNECTION} for none) leads to on the way to {@code
+     * hostAndPort}.
+     *
+     * @return the slot to release once the resource is no longer used, or null when the
+     *     upstream's breaker for it is open
+     */
+    Slot tryAcquire(Resource resource, ChainedProxy proxy, String hostAndPort) {
+        if (off) return NONE;
+        ChainedProxy via = proxy == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION ? null : proxy;
+        String key = key(via, hostAndPort);
+        boolean[] admitted = new boolean[1];
+        upstreams.compute(key, (k, u) -> {
+            if (u == null) u = new Upstream(thresholds(via, hostAndPort), clusterName.apply(via, hostAndPort));
+            int i = resource.ordinal();
+            int max = resource.max(u.thresholds);
+            if (u.inUse[i] >= max) return u.idle() ? null : u;
+            if (++u.inUse[i] == max) open.add(u.cluster, resource, 1);
+            admitted[0] = true;
+            return u;
+        });
+        return admitted[0] ? new Slot(this, key, resource) : null;
+    }
+
+    private void release(String key, Resource resource) {
+        upstreams.computeIfPresent(key, (k, u) -> {
+            int i = resource.ordinal();
+            if (u.inUse[i] == resource.max(u.thresholds)) open.add(u.cluster, resource, -1);
+            u.inUse[i]--;
+            return u.idle() ? null : u;
+        });
+    }
+
+    /** The thresholds of the upstream through {@code proxy} (null for none) to {@code hostAndPort}. */
+    CircuitBreakers.Thresholds thresholds(ChainedProxy proxy, String hostAndPort) {
+        if (proxy == null || proxy == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION) {
+            return config.thresholdsForHost(hostAndPort);
+        }
+        String address = proxyAddress(proxy);
+        return address == null ? config.thresholds() : config.thresholdsForChainedProxy(address);
+    }
+
+    /** How much of {@code resource} the upstream through {@code proxy} (null for none) to {@code hostAndPort} uses now. */
+    int inUse(Resource resource, ChainedProxy proxy, String hostAndPort) {
+        ChainedProxy via = proxy == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION ? null : proxy;
+        int[] n = new int[1];
+        // (Read under the entry's lock, as it is written.)
+        upstreams.computeIfPresent(key(via, hostAndPort), (k, u) -> {
+            n[0] = u.inUse[resource.ordinal()];
+            return u;
+        });
+        return n[0];
+    }
+
+    /** How many upstreams use something now. */
+    int upstreams() {
+        return upstreams.size();
+    }
+
+    private static String key(ChainedProxy proxy, String hostAndPort) {
+        if (proxy == null) return "host|" + hostAndPort.toLowerCase(Locale.ROOT);
+        String address = proxyAddress(proxy);
+        return "proxy|" + (address == null ? "?" : address);
+    }
+
+    /** A chained proxy's address as {@code host:port} in lower case ({@code [v6]:port}), or null without one. */
+    static String proxyAddress(ChainedProxy proxy) {
+        InetSocketAddress address = proxy.getChainedProxyAddress();
+        if (address == null) return null;
+        String host = address.getHostString().toLowerCase(Locale.ROOT);
+        int scope = host.indexOf('%');
+        if (scope >= 0) host = host.substring(0, scope);
+        return (host.indexOf(':') >= 0 ? "[" + host + "]" : host) + ":" + address.getPort();
+    }
+
+    /** What one upstream uses now; guarded by its map entry ({@link ConcurrentHashMap#compute}). */
+    private static final class Upstream {
+        final CircuitBreakers.Thresholds thresholds;
+        final String cluster;
+        final int[] inUse = new int[Resource.values().length];
+
+        Upstream(CircuitBreakers.Thresholds thresholds, String cluster) {
+            this.thresholds = thresholds;
+            this.cluster = cluster;
+        }
+
+        boolean idle() {
+            for (int n : inUse) {
+                if (n != 0) return false;
+            }
+            return true;
+        }
+    }
+
+    /** One resource of one upstream, held until {@link #release()}. */
+    static final class Slot {
+        private final UpstreamCircuitBreakers breakers;
+        private final String key;
+        private final Resource resource;
+        private final AtomicBoolean released = new AtomicBoolean();
+
+        private Slot(UpstreamCircuitBreakers breakers, String key, Resource resource) {
+            this.breakers = breakers;
+            this.key = key;
+            this.resource = resource;
+        }
+
+        /** Gives the resource back; only the first call does anything. */
+        void release() {
+            if (breakers != null && released.compareAndSet(false, true)) breakers.release(key, resource);
+        }
+
+        @Override
+        public String toString() {
+            return "Slot[" + key + " " + resource + (released.get() ? ", released" : "") + "]";
+        }
+    }
+}

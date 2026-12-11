@@ -103,6 +103,12 @@ class ServerConnection {
     long countedAt;
     /** The server ended the connection: it counts as closed remotely. */
     volatile boolean closedByServer;
+    /**
+     * The upstream's {@code max_connections} circuit breaker slot this connection holds, released
+     * when it closes ({@link #holdCircuitBreakerSlot}); null when it holds none.
+     */
+    private final java.util.concurrent.atomic.AtomicReference<UpstreamCircuitBreakers.Slot> breakerSlot =
+            new java.util.concurrent.atomic.AtomicReference<>();
 
     private final AtomicBoolean closed = new AtomicBoolean();
     private final Trackers trackers;
@@ -338,8 +344,23 @@ class ServerConnection {
         return known.address();
     }
 
+    /**
+     * Makes {@code slot}, the upstream's connection slot taken for this connection, released when
+     * it closes: at once if it has closed already.
+     */
+    void holdCircuitBreakerSlot(UpstreamCircuitBreakers.Slot slot) {
+        breakerSlot.set(slot);
+        if (closed.get()) releaseCircuitBreakerSlot();
+    }
+
+    private void releaseCircuitBreakerSlot() {
+        UpstreamCircuitBreakers.Slot slot = breakerSlot.getAndSet(null);
+        if (slot != null) slot.release();
+    }
+
     void close() {
         if (closed.compareAndSet(false, true)) {
+            releaseCircuitBreakerSlot();
             if (countedAt != 0) cluster.closed(ClientFlowContext.now() - countedAt, closedByServer);
             Tls.closeQuietly(socket);
             Runnable detach = onDetach;

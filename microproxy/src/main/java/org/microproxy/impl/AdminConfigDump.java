@@ -33,6 +33,20 @@ final class AdminConfigDump {
 
     private AdminConfigDump() {}
 
+    /** Circuit breaker thresholds as Envoy's config dump names them, {@code "unlimited"} for no limit. */
+    private static Map<String, Object> thresholds(org.microproxy.CircuitBreakers.Thresholds t) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("max_connections", limit(t.maxConnections()));
+        m.put("max_pending_requests", limit(t.maxPendingRequests()));
+        m.put("max_requests", limit(t.maxRequests()));
+        m.put("max_retries", limit(t.maxRetries()));
+        return m;
+    }
+
+    private static Object limit(int value) {
+        return value == org.microproxy.CircuitBreakers.UNLIMITED ? "unlimited" : value;
+    }
+
     /** {@code s} without the user information of the URLs in it. */
     static String redactUrls(String s) {
         return s == null ? null : USER_INFO.matcher(s).replaceAll("//" + REDACTED + "@");
@@ -119,6 +133,15 @@ final class AdminConfigDump {
         pool.put("shared_mitm_connections", b.poolSharedMitmConnections);
         pool.put("per_request_in_mitm", b.poolPerRequestInMitm);
         boot.put("connection_pool", pool);
+        Map<String, Object> breakers = new LinkedHashMap<>();
+        breakers.put("default", thresholds(b.circuitBreakers.thresholds()));
+        Map<String, Object> hostBreakers = new LinkedHashMap<>();
+        b.circuitBreakers.hosts().forEach((k, v) -> hostBreakers.put(k, thresholds(v)));
+        breakers.put("hosts", hostBreakers);
+        Map<String, Object> proxyBreakers = new LinkedHashMap<>();
+        b.circuitBreakers.chainedProxies().forEach((k, v) -> proxyBreakers.put(k, thresholds(v)));
+        breakers.put("chained_proxies", proxyBreakers);
+        boot.put("circuit_breakers", breakers);
         Map<String, Object> chained = null;
         if (b.chainProxyManager != null) {
             chained = new LinkedHashMap<>();

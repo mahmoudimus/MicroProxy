@@ -115,6 +115,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     final SharedConnectionPool pool;
     final boolean poolSharedMitmConnections;
     final boolean poolPerRequestInMitm;
+    /** Envoy's circuit breakers: what each upstream has in use, against its thresholds. */
+    final UpstreamCircuitBreakers circuitBreakers;
     /** Numbers the MITM managers chosen per connection, for pool keys; weak, so they can be collected. */
     private final Map<MitmManager, Long> mitmManagerIds = new WeakHashMap<>();
     private final ReentrantLock mitmManagerIdsLock = new ReentrantLock();
@@ -349,6 +351,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                 ? new SharedConnectionPool(b.maxConnectionsPerHost, b.maxConnections, b.poolIdleTimeout)
                 : null;
         this.poolSharedMitmConnections = b.poolSharedMitmConnections;
+        this.circuitBreakers = new UpstreamCircuitBreakers(b.circuitBreakers, stats.breakersOpen,
+                (proxy, hostAndPort) -> stats.cluster(proxy, hostAndPort).name);
         this.poolPerRequestInMitm = b.poolSharedMitmConnections && b.poolPerRequestInMitm;
         this.idleConnectionTimeout = b.idleConnectionTimeout;
         this.connectTimeoutMs = b.connectTimeoutMs;

@@ -193,6 +193,12 @@ public final class Launcher {
                                            --descriptor_set_out) for field names in the protobuf
                                            and gRPC views (implies --log-http-view auto)
               --shared-pool                share server connections between clients
+              --circuit-breakers <spec>    Envoy's circuit breakers per upstream (server or chained
+                                           proxy): max_connections=N,max_pending_requests=N,
+                                           max_requests=N,max_retries=N (default 1024,1024,1024,3),
+                                           or unlimited; over one, 503 at once (UO)
+              --circuit-breakers-for <host:port>=<spec>  thresholds of one destination server
+              --circuit-breakers-for-proxy <host:port>=<spec>  thresholds of one chained proxy
               --max-concurrent-per-client <n>  exchanges each client IP may run at once; more
                                            get 429 (CONNECT tunnels count while open)
               --cache-dir <dir>            cache responses on disk (RFC 9111); survives restarts
@@ -652,6 +658,10 @@ public final class Launcher {
                 case "--log-http-view" -> logHttpView = value(queue, arg);
                 case "--proto-descriptors" -> protoDescriptors = Path.of(value(queue, arg));
                 case "--shared-pool" -> bootstrap.withSharedServerConnectionPool(true);
+                case "--circuit-breakers" -> bootstrap.withCircuitBreakers(
+                        bootstrap.getCircuitBreakers().withDefaults(CircuitBreakers.Thresholds.parse(value(queue, arg))));
+                case "--circuit-breakers-for" -> circuitBreakersFor(bootstrap, value(queue, arg), arg, false);
+                case "--circuit-breakers-for-proxy" -> circuitBreakersFor(bootstrap, value(queue, arg), arg, true);
                 case "--max-concurrent-per-client" -> {
                     maxConcurrentPerClient = intValue(queue, arg);
                     if (maxConcurrentPerClient <= 0) {
@@ -1079,6 +1089,17 @@ public final class Launcher {
      * --chained-proxy-backoff-deterministic} (without): the maximum defaults to 8 x the initial
      * wait, as {@code chained_proxy_backoff_max_ms} does, and 0 turns waiting off.
      */
+    /** {@code --circuit-breakers-for} and {@code --circuit-breakers-for-proxy}: {@code host:port=<thresholds>}. */
+    private static void circuitBreakersFor(HttpProxyServerBootstrap bootstrap, String v, String option, boolean proxy) {
+        int eq = v.indexOf('=');
+        if (eq <= 0) throw new IllegalArgumentException(option + " needs <host:port>=<thresholds>, got: " + v);
+        String hostAndPort = v.substring(0, eq).strip();
+        CircuitBreakers.Thresholds thresholds = CircuitBreakers.Thresholds.parse(v.substring(eq + 1));
+        CircuitBreakers breakers = bootstrap.getCircuitBreakers();
+        bootstrap.withCircuitBreakers(proxy ? breakers.forChainedProxy(hostAndPort, thresholds)
+                : breakers.forHost(hostAndPort, thresholds));
+    }
+
     private static void chainedProxyBackoff(HttpProxyServerBootstrap bootstrap, String v, String option, boolean jitter) {
         int colon = v.indexOf(':');
         long initial = millis(colon < 0 ? v : v.substring(0, colon), v, option);
