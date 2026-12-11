@@ -7,6 +7,7 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.function.Supplier;
 import javax.net.ssl.SSLContext;
+import org.microproxy.tls.SslContexts;
 
 /**
  * Makes the proxy an agent for reverse tunnels ({@link HttpProxyServerBootstrap#withAgent}): it
@@ -45,6 +46,7 @@ public final class AgentOptions {
     private final SSLContext trust;
     private final RetryBackoff backoff;
     private final boolean allowPlaintextForTests;
+    private final KeyMaterial clientKeyMaterial;
 
     private AgentOptions(Builder b) {
         relays = b.relays;
@@ -55,6 +57,7 @@ public final class AgentOptions {
         trust = b.trust;
         backoff = b.backoff;
         allowPlaintextForTests = b.allowPlaintextForTests;
+        clientKeyMaterial = b.clientKeyMaterial;
     }
 
     /**
@@ -82,6 +85,7 @@ public final class AgentOptions {
         b.trust = trust;
         b.backoff = backoff;
         b.allowPlaintextForTests = allowPlaintextForTests;
+        b.clientKeyMaterial = clientKeyMaterial;
         return b;
     }
 
@@ -150,12 +154,24 @@ public final class AgentOptions {
         return allowPlaintextForTests;
     }
 
+    /**
+     * The client certificate the agent presents to its relays, or null (the default) when it
+     * presents none beyond what its {@link #trust()} context's own key manager may present.
+     *
+     * @return the certificate chain and private key, or null
+     */
+    public KeyMaterial clientKeyMaterial() {
+        return clientKeyMaterial;
+    }
+
     @Override
     public String toString() {
         return "AgentOptions[relays=" + relays + ", backend=" + backend + ", target=" + target
                 + ", connections=" + connections + ", token=" + (token == null ? "none" : "set")
                 + ", trust=" + (trust == null ? "default" : trust.getProtocol()) + ", backoff=" + backoff
-                + ", allowPlaintextForTests=" + allowPlaintextForTests + "]";
+                + ", allowPlaintextForTests=" + allowPlaintextForTests
+                + (clientKeyMaterial == null ? "" : ", clientCertificate="
+                        + clientKeyMaterial.chain().get(0).getSubjectX500Principal().getName()) + "]";
     }
 
     /** Builds {@link AgentOptions}. */
@@ -169,6 +185,7 @@ public final class AgentOptions {
         private RetryBackoff backoff = RetryBackoff.exponentialWithJitter(
                 java.time.Duration.ofSeconds(1), java.time.Duration.ofSeconds(30));
         private boolean allowPlaintextForTests;
+        private KeyMaterial clientKeyMaterial;
 
         private Builder() {}
 
@@ -304,11 +321,33 @@ public final class AgentOptions {
         }
 
         /**
+         * The client certificate the agent presents to its relays (none by default), for a relay
+         * that authenticates agents by certificate ({@link RelayOptions.Builder#agentTrust},
+         * {@link CertificateTunnelAuthenticator}). The agent presents it whenever a relay asks for
+         * a certificate, whichever CAs the relay says it trusts, provided its key type is one the
+         * handshake allows; the key manager of the {@link #trust} context, if any, is then not
+         * used. The relay's certificate is still checked with {@link #trust}'s trust:
+         * the JVM's default, or that of a context made by {@link SslContexts} or {@link
+         * org.microproxy.tls.CertificateAuthority#clientContext()}, whose trust can be read; a
+         * context of another kind cannot be combined with this (put the key in its key manager
+         * instead).
+         *
+         * @param keyMaterial the certificate chain, the agent's certificate first, and its
+         *     private key; or null for none
+         * @return this builder
+         */
+        public Builder clientKeyMaterial(KeyMaterial keyMaterial) {
+            this.clientKeyMaterial = keyMaterial;
+            return this;
+        }
+
+        /**
          * Builds the options.
          *
          * @return the options
-         * @throws IllegalStateException if no relay or backend was given, or a relay is {@code
-         *     http://} without {@link #allowPlaintextForTests}
+         * @throws IllegalStateException if no relay or backend was given, a relay is {@code
+         *     http://} without {@link #allowPlaintextForTests}, or a {@link #clientKeyMaterial}
+         *     comes with a {@link #trust} context whose trust cannot be read
          */
         public AgentOptions build() {
             if (relays.isEmpty()) throw new IllegalStateException("an agent needs a relay (AgentOptions.Builder.relays)");
@@ -320,6 +359,11 @@ public final class AgentOptions {
                                 + " agent's token in the clear; use https:// (allowPlaintextForTests is for tests)");
                     }
                 }
+            }
+            if (clientKeyMaterial != null && trust != null && SslContexts.trustManagerOf(trust) == null) {
+                throw new IllegalStateException("a client certificate (AgentOptions.Builder.clientKeyMaterial) is combined"
+                        + " with the trust of the agent's TLS context (AgentOptions.Builder.trust), which can be read only from"
+                        + " contexts SslContexts makes; use one of those, or put the key in the context's own key manager");
             }
             return new AgentOptions(this);
         }
