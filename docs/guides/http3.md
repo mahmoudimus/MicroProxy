@@ -85,6 +85,8 @@ window of 10 seconds (`rateWindow`).
 | Unidirectional streams of unknown and reserved types | 100 per window (each abandoned with `STOP_SENDING`) | `H3_EXCESSIVE_LOAD` | `maxUnknownStreams` |
 | Requests reset by the client before their response completed (Rapid Reset) | 100 per window | `H3_EXCESSIVE_LOAD` | `maxRapidResets` |
 | A connection with nothing to do | `idle_connection_timeout` (70 s) | QUIC's idle timeout closes it | `withIdleConnectionTimeout` |
+| A request stream waiting for request data | `stream_idle_timeout`, unset: `idle_connection_timeout` | `408` (`SI`) before the response, else the stream is reset | `withStreamIdleTimeout`, [`stream_idle_timeout`](protocol-policies.md#request-and-stream-timeouts) |
+| A whole request (head and body), from the stream's opening | `request_timeout`, off by default | `408` before the response, else the stream is reset | `withRequestTimeout`, [`request_timeout`](protocol-policies.md#request-and-stream-timeouts) |
 | Client address validation (QUIC Retry) | off | | `retry` |
 
 <a id="http3-congestion-control"></a>

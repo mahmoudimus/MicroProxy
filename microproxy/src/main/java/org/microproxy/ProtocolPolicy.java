@@ -428,10 +428,13 @@ public final class ProtocolPolicy {
     /**
      * How long a client may take to send a whole request, head and body, from its first byte;
      * zero, the default (Envoy's too), for no limit (Envoy's {@code request_timeout}). A request
-     * still incomplete then is answered {@code 408}, counting {@code downstream_rq_timeout}.
-     * Unlike {@link #requestHeadTimeout()}, it applies to every protocol.
-     *
-     * <p>Not enforced yet: epic #93's task T1c enforces it.
+     * still incomplete then is answered {@code 408}, counting {@code downstream_rq_timeout}, with
+     * the details {@code request_overall_timeout}. Unlike {@link #requestHeadTimeout()}, it
+     * applies to every protocol: for HTTP/1 it counts from the head's first byte, and the head's
+     * own deadline is the sooner of the two; for HTTP/2 and HTTP/3 it counts from the stream's
+     * request head. It bounds the waits for what the client still has to send (a request whose
+     * whole body has arrived never times out), and, as in Envoy, it ends once the response
+     * starts. Tunnels ({@code CONNECT}, WebSockets) are not under it.
      *
      * @return the field's value, or empty when this policy leaves it unset
      */
@@ -440,14 +443,17 @@ public final class ProtocolPolicy {
     }
 
     /**
-     * How long an HTTP/2 or HTTP/3 stream may go without a frame either way before it is reset,
-     * separately from its connection (Envoy's {@code stream_idle_timeout}); zero for no limit. Left
-     * unset by the presets, so that streams keep the connection's idle timeout ({@link
+     * How long the client of an HTTP/2 or HTTP/3 stream may leave it without sending data while
+     * the proxy waits for more of its request body, separately from its connection (Envoy's
+     * {@code stream_idle_timeout}); zero for no limit. Tunnels ({@code CONNECT}, WebSockets, and
+     * the session inside an intercepted {@code CONNECT}) are not under it: they keep the
+     * connection's idle timeout. Left unset by the presets, so that streams keep the
+     * connection's idle timeout ({@link
      * HttpProxyServerBootstrap#withIdleConnectionTimeout(Duration)}), as before; Envoy's default
      * is 5 minutes. A request's filters can choose for it ({@link HttpFilters#streamIdleTimeout()}).
-     * Counts {@code downstream_rq_idle_timeout}, with the response flag {@code SI}.
-     *
-     * <p>Not enforced yet: epic #93's task T1c enforces it.
+     * A request body that stalls is answered {@code 408} if its response has not started, and
+     * its stream reset otherwise; either counts {@code downstream_rq_idle_timeout}, with the
+     * response flag {@code SI} and the details {@code stream_idle_timeout}. HTTP/1 ignores it.
      *
      * @return the field's value, or empty when this policy leaves it unset
      */
