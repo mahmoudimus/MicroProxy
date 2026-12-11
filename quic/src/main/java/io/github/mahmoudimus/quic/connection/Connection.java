@@ -7,7 +7,8 @@
  * migration in process_payload, send_path_challenge, PATH_CHALLENGE and PATH_RESPONSE, prev_path,
  * update_rem_cid and the PathValidation timer), src/connection/paths.rs (PathResponses),
  * src/connection/packet_builder.rs and src/connection/packet_crypto.rs (Apache-2.0). The client's
- * probing of a new path and the preferred address follow RFC 9000 sections 9.1, 9.5 and 9.6.
+ * probing of a new path and the preferred address (the client's move there and the server's
+ * validation of the path from there) follow RFC 9000 sections 9.1, 9.5 and 9.6.
  */
 package io.github.mahmoudimus.quic.connection;
 
@@ -92,7 +93,15 @@ import java.util.random.RandomGenerator;
  * connection ID of the client's, and goes back to the previous path if validation times out. A
  * replayed or reordered packet, whose number is not the largest, moves nothing. A client probes a
  * new path before it moves there ({@link #probePath}, and the server's preferred address), with a
- * connection ID of the server's not used before, and switches when the PATH_RESPONSE arrives.
+ * connection ID of the server's not used before, and switches when the PATH_RESPONSE arrives. A
+ * server whose client comes to its preferred address keeps sending from its original address while
+ * it probes the path from the preferred one with a connection ID of the client's not used before,
+ * sends there no more than three times what it received there until the client answers, and moves
+ * once the client answered and its newest non-probing packet came there (RFC 9000 section 9.6.2).
+ * If that does not happen within three PTOs, the probe ends and the server stays where it was. A
+ * newest packet at the local address of the previous path, which the server validated, takes it
+ * back there at once (section 9.3.3). A connection ID a probe used that did not become the path's
+ * is used nowhere else (section 9.5).
  * Datagrams may then go to or come from addresses other than the current path's: see {@link
  * Transmit} and {@link #handleDatagram(long, InetSocketAddress, InetSocketAddress, int, ByteBuffer)}.
  *
@@ -147,19 +156,37 @@ public final class Connection {
     private static final int CRYPTO_SIZE_BOUND = 1 + 8 + 2;
 
     /**
-     * A client's probe of a new path (RFC 9000 section 9.1): where to, from where, with which of
-     * the server's connection IDs, and the PATH_CHALLENGE data the server must echo.
+     * A probe of a new path: a client's (RFC 9000 section 9.1), or a server's of the path from its
+     * preferred address to the client (section 9.6.2). Where to, from where, with which of the
+     * peer's connection IDs, and the PATH_CHALLENGE data the peer must echo.
      */
     private static final class Probe {
         final InetSocketAddress remote;
         final InetSocketAddress local;
-        final ConnectionId cid;
+        /** The peer's connection ID for the path, not used on another; on a server, null until the client gives one. */
+        ConnectionId cid;
         final long challenge;
         final long deadline;
         /** Whether a PATH_CHALLENGE must be sent. */
         boolean pending = true;
         /** The wait before the PATH_CHALLENGE is sent again. */
         long backoff;
+        /**
+         * A server's: bytes of the datagrams received on the path, and sent there. Until the
+         * client answers, the server sends there at most three times what it received there (RFC
+         * 9000 section 8).
+         */
+        long received;
+        long sent;
+        /** Whether a datagram went out with {@link #cid}. */
+        boolean cidUsed;
+        /** A server's: whether the client answered the PATH_CHALLENGE. */
+        boolean validated;
+        /**
+         * A server's: whether the client's non-probing packet with the largest number so far came
+         * on the path, which the server moves to only then (RFC 9000 section 9.6.2).
+         */
+        boolean active;
 
         Probe(InetSocketAddress remote, InetSocketAddress local, ConnectionId cid, long challenge, long deadline) {
             this.remote = remote;
@@ -226,8 +253,23 @@ public final class Connection {
     /** The peer's connection ID in use on the previous path, for its PATH_CHALLENGE. */
     private ConnectionId prevPathCid;
     private final PathResponses pathResponses = new PathResponses();
-    /** A client's probe of a new path; null when none is under way. */
+    /**
+     * A client's probe of a new path, or a server's of the path from its preferred address; null
+     * when none is under way.
+     */
     private Probe probe;
+    /**
+     * A client's: the server's address of the handshake once the client moved to its preferred
+     * address, from which the server sends until it has validated the new path (RFC 9000 section
+     * 9.6.2); null before.
+     */
+    private InetSocketAddress serverOriginalAddress;
+    /**
+     * Connection IDs of the peer's that a probe sent with and that did not become the path's
+     * (RFC 9000 section 9.5: "An endpoint MUST NOT reuse a connection ID when sending from more
+     * than one local address" or "to more than one destination address"): skipped and retired.
+     */
+    private final Set<ConnectionId> spentCids = new HashSet<>();
     /** The sender, local address and size of the datagram being handled. */
     private InetSocketAddress rxFrom;
     private InetSocketAddress rxLocal;
@@ -272,7 +314,10 @@ public final class Connection {
     private long migrations;
     /** Of {@link #migrations}, a server's that followed its client to a new port of the same address. */
     private long natRebindings;
-    /** Path validations that got no PATH_RESPONSE in time: a server's of its client's new path, a client's probe. */
+    /**
+     * Path validations that got no PATH_RESPONSE in time: a server's of its client's new path or of
+     * the path from its preferred address, a client's probe.
+     */
     private long pathValidationFailures;
     /** Whether 0-RTT was attempted and not accepted: a client's rejected by the server, or a server's refused. */
     private boolean zeroRttRefused;
@@ -524,8 +569,9 @@ public final class Connection {
      *
      * <p>A datagram from an address other than the current path's is dropped, except on a server
      * that allows migration once its handshake is done (the client may be probing a new path, or
-     * moving to it), and on a client from the address it probes. A server whose client moves to
-     * its preferred address learns it from {@code local}.
+     * moving to it), and on a client from the address it probes or, once it moved to the server's
+     * preferred address, from the server's original address. A server whose client moves to its
+     * preferred address learns it from {@code local}.
      *
      * @param now the current time
      * @param local the local address it arrived at, or null for the endpoint's default
@@ -542,7 +588,7 @@ public final class Connection {
             // Only a server that allows migration follows its peer, and only after the handshake;
             // a client takes packets only from the server's address and the one it probes
             boolean allowed = side.isServer() ? remoteMayMigrate && state != State.HANDSHAKE
-                    : probe != null && from.equals(probe.remote);
+                    : probe != null && from.equals(probe.remote) || from.equals(serverOriginalAddress);
             if (!allowed) {
                 strayDatagrams++;
                 return;
@@ -579,6 +625,10 @@ public final class Connection {
         }
         rxFrom = null;
         rxLocal = null;
+        Probe pr = probe;
+        if (pr != null && side.isServer() && from.equals(pr.remote) && Objects.equals(local, pr.local)) {
+            pr.received += length; // for the limit on what the server sends there
+        }
         // The bytes count for the anti-amplification limit of the path they came on: the current
         // one, possibly new since this datagram moved the connection there (quinn counts them on
         // the current path whatever their sender)
@@ -947,7 +997,7 @@ public final class Connection {
     }
 
     private void startProbe(long now, InetSocketAddress to, InetSocketAddress local) {
-        ConnectionId cid = remoteCids.peekNext();
+        ConnectionId cid = unusedRemoteCid();
         long pto = recovery.pto(SpaceId.DATA);
         // RFC 9000 section 8.2.4: three times the larger of the current PTO and the new path's,
         // which starts from the initial RTT
@@ -978,7 +1028,7 @@ public final class Connection {
     public void probePath(long now, InetSocketAddress local) {
         Objects.requireNonNull(local, "local");
         checkMayMigrate();
-        if (remoteCids.peekNext() == null) {
+        if (unusedRemoteCid() == null) {
             throw new IllegalStateException("no unused connection ID of the server's");
         }
         startProbe(now, recovery.path().remote(), local);
@@ -1043,9 +1093,10 @@ public final class Connection {
     }
 
     /**
-     * Whether a client is probing a new path.
+     * Whether a client is probing a new path, or a server the path from its preferred address.
      *
-     * @return true from {@link #probePath} (or the probe of a preferred address) until it ends
+     * @return true from {@link #probePath} (or the probe of a preferred address) until it ends; on
+     *     a server, from the first packet at its preferred address until it moved there or gave up
      */
     public boolean isProbingPath() {
         return probe != null;
@@ -1103,6 +1154,7 @@ public final class Connection {
         // A packet of only these frames is a probing packet (RFC 9000 section 9.1), which does
         // not move the connection to the address it came from
         boolean probing = true;
+        boolean challenged = false;
         for (Frame frame : frames) {
             probing &= frame instanceof Frame.Padding || frame instanceof Frame.PathChallenge
                     || frame instanceof Frame.PathResponse || frame instanceof Frame.NewConnectionId;
@@ -1125,6 +1177,7 @@ public final class Connection {
                         c.errorCode(), 0, c.reasonPhrase());
                 case Frame.PathChallenge c -> {
                     pathChallenges++;
+                    challenged = true;
                     if (rxFrom == null) {
                         break; // a 1-RTT packet held during the handshake: answered on the path
                     }
@@ -1215,33 +1268,123 @@ public final class Connection {
             closePending = true; // one CONNECTION_CLOSE in answer, as RFC 9000 section 10.2.2 allows
             return;
         }
-        PathData path = recovery.path();
-        if (side.isServer() && !probing && rxFrom != null && number == data.rxPacket()
-                && (!rxFrom.equals(path.remote()) || !Objects.equals(rxLocal, path.local()))) {
-            // The client moved: a non-probing packet newer than any other from a new address
-            migrate(now, rxFrom, rxLocal);
+        if (side.isServer() && rxFrom != null && state == State.ESTABLISHED) {
+            PathData path = recovery.path();
+            boolean newest = !probing && number == data.rxPacket();
+            PathData prev = recovery.prevPath();
+            if (!Objects.equals(rxLocal, path.local())) {
+                if (newest && prev != null && prev.validated && rxFrom.equals(prev.remote())
+                        && Objects.equals(rxLocal, prev.local())) {
+                    returnToPreviousPath(now); // the server's original address, after a move it should not have made
+                } else {
+                    // At the server's preferred address (RFC 9000 section 9.6.2)
+                    probePreferredPath(now, newest, challenged);
+                }
+            } else if (newest) {
+                if (probe != null) {
+                    probe.active = false; // the client's newest packet came on the current path
+                }
+                if (!rxFrom.equals(path.remote())) {
+                    // The client moved: a non-probing packet newer than any other from a new address
+                    migrate(now, rxFrom, rxLocal);
+                }
+            }
+            Probe pr = probe;
+            if (pr != null && pr.validated && pr.active) {
+                switchToProbe(now);
+            }
         }
     }
 
     /**
-     * Follows the client to a new path (quinn's {@code migrate}, RFC 9000 section 9.3): new
-     * congestion and RTT state unless only the ports changed, validation of the new path with the
-     * previous one kept for going back, and an unused connection ID of the client's.
+     * Server: a packet arrived at a local address other than the current path's, so the client
+     * probes or moves to the server's preferred address (RFC 9000 section 9.6.2). The server "MUST
+     * probe on the path toward the client from its preferred address", and "MUST send non-probing
+     * packets from its original address until it receives a non-probing packet from the client at
+     * its preferred address and until the server has validated the new path": a packet that is
+     * the newest, or that carries the client's own PATH_CHALLENGE, starts a probe of that path
+     * (another source address than the client's of the handshake gets the same, as section 9.6.3
+     * asks, the probe's anti-amplification limit protecting it as section 9.3.1 does); a delayed
+     * one starts nothing. It notes whether this packet makes it the client's path.
+     */
+    private void probePreferredPath(long now, boolean newest, boolean challenged) {
+        Probe pr = probe;
+        if (pr == null || !pr.remote.equals(rxFrom) || !Objects.equals(pr.local, rxLocal)) {
+            if (!newest && !challenged) {
+                return;
+            }
+            // A probe of another path, if any, is abandoned (RFC 9000 section 8.2.4)
+            abandonProbe();
+            startProbe(now, rxFrom, rxLocal);
+            pr = probe;
+        }
+        if (newest) {
+            pr.active = true;
+        }
+    }
+
+    /**
+     * Server: the client's newest non-probing packet came to the local address of the previous
+     * path, which the server validated, so it goes back there at once, as it would to an address
+     * after a spurious migration (RFC 9000 section 9.3: an endpoint "MAY skip validation of a peer
+     * address if that address has been seen recently"; section 9.3.3: the newest packet decides),
+     * with a connection ID of the client's not used before. A move to the preferred address that
+     * an off-path attacker forged (copies of the client's packets there, and of the server's
+     * PATH_CHALLENGE to the client) so lasts until the client's next packet. RFC 9000 section 9.6.2
+     * lets a server that moved to its preferred address drop such packets ("SHOULD"); this one does
+     * not, or a forged move would strand it where the client does not send.
+     */
+    private void returnToPreviousPath(long now) throws QuicException {
+        abandonProbe();
+        timers.stop(Timer.PATH_VALIDATION);
+        PathData prev = recovery.prevPath();
+        prev.hasChallenge = false;
+        prev.challengePending = false;
+        recovery.setPath(prev, true);
+        updateRemoteCid();
+        pathChanged(now, prev);
+        migrations++;
+        spin = false;
+        recovery.setLossDetectionTimer(now);
+    }
+
+    /** Ends the probe under way, if any, without a move; the connection ID it used is spent. */
+    private void abandonProbe() {
+        Probe pr = probe;
+        if (pr != null) {
+            probe = null;
+            timers.stop(Timer.PATH_PROBE);
+            spend(pr);
+        }
+    }
+
+    /**
+     * A probe ended without becoming the path: the connection ID it sent with goes nowhere else
+     * (RFC 9000 section 9.5).
+     */
+    private void spend(Probe pr) {
+        if (pr.cidUsed && pr.cid != null && !pr.cid.equals(remoteCids.active())) {
+            spentCids.add(pr.cid);
+        }
+    }
+
+    /**
+     * Follows the client to a new address on the current local address (quinn's {@code migrate},
+     * RFC 9000 section 9.3): new congestion and RTT state unless only the ports changed,
+     * validation of the new path with the previous one kept for going back, and an unused
+     * connection ID of the client's. A move to the server's preferred address goes through {@link
+     * #probePreferredPath} instead.
      */
     private void migrate(long now, InetSocketAddress to, InetSocketAddress local) throws QuicException {
+        // "After changing the address to which it sends non-probing packets, an endpoint can abandon
+        // any path validation for other addresses" (RFC 9000 section 9.3): the probe of the path
+        // from the preferred address
+        abandonProbe();
         PathData cur = recovery.path();
         pathCounter++;
         PathData next = cur.sameHosts(to, local) ? PathData.fromPrevious(to, local, cur, pathCounter, now)
                 : PathData.create(recoveryConfig, to, local, peerMaxUdpPayloadSize(), pathCounter, now);
         migrations++;
-        if (to.equals(cur.remote())) {
-            // Only the local address changed: the client moved to our preferred address, from an
-            // address already validated
-            next.validated = cur.validated;
-            recovery.setPath(next, true);
-            pathChanged(now, next);
-            return;
-        }
         if (cur.sameHosts(to, local)) {
             natRebindings++; // the same address and local address, another port
         }
@@ -1289,11 +1432,13 @@ public final class Connection {
     }
 
     /**
-     * A PATH_RESPONSE: the end of the current path's validation, or of a client's probe. It is
-     * matched by its data alone, whatever path it came on: "A PATH_RESPONSE frame received on any
-     * network path validates the path on which the PATH_CHALLENGE was sent" (RFC 9000 section
-     * 8.2.2). quinn also requires it to come from the new path; a peer may answer on its active
-     * path instead.
+     * A PATH_RESPONSE: the end of the current path's validation, or of a probe: a client's, which
+     * switches to the probed path at once, or a server's of the path from its preferred address,
+     * which it moves to once the client's newest non-probing packet came there too (see {@link
+     * #processPayload}). It is matched by its data alone, whatever path it came on: "A
+     * PATH_RESPONSE frame received on any network path validates the path on which the
+     * PATH_CHALLENGE was sent" (RFC 9000 section 8.2.2). quinn also requires it to come from the
+     * new path; a peer may answer on its active path instead.
      */
     private void onPathResponse(long now, long token) throws QuicException {
         PathData path = recovery.path();
@@ -1307,21 +1452,44 @@ public final class Connection {
                 prev.hasChallenge = false;
                 prev.challengePending = false;
             }
-            qlog(now, "connectivity:path_validated", "{\"remote\":\"" + path.remote() + "\"}");
+            qlogPathValidated(now, path.remote(), path.local());
             return;
         }
-        if (probe != null && token == probe.challenge) {
-            switchToProbe(now);
+        Probe pr = probe;
+        if (pr != null && token == pr.challenge && !pr.validated) {
+            qlogPathValidated(now, pr.remote, pr.local);
+            if (side.isClient()) {
+                switchToProbe(now);
+            } else {
+                // The probe's timer keeps running: unless the client's newest packet comes there
+                // before its deadline, it ends without a move
+                pr.validated = true;
+                pr.pending = false;
+            }
         }
         // else a response to an older challenge, or a forged one: ignored
     }
 
-    /** A client's probe succeeded: the new path becomes the current one, with a fresh connection ID. */
+    private void qlogPathValidated(long now, InetSocketAddress remote, InetSocketAddress local) {
+        qlog(now, "connectivity:path_validated", "{\"remote\":\"" + remote + "\",\"local\":\"" + local + "\"}");
+    }
+
+    /**
+     * A probe succeeded: the new path becomes the current one, validated, with a fresh connection
+     * ID. A client that so moves to another server address (the preferred one) still takes the
+     * server's packets from its original address, which the server sends from until it has
+     * validated the new path (RFC 9000 section 9.6.2).
+     */
     private void switchToProbe(long now) throws QuicException {
         Probe pr = probe;
         probe = null;
         timers.stop(Timer.PATH_PROBE);
+        // A validation of the current path, if one was under way, no longer matters (RFC 9000 section 9.3)
+        timers.stop(Timer.PATH_VALIDATION);
         PathData cur = recovery.path();
+        if (side.isClient() && !pr.remote.equals(cur.remote()) && serverOriginalAddress == null) {
+            serverOriginalAddress = cur.remote();
+        }
         pathCounter++;
         PathData next = cur.sameHosts(pr.remote, pr.local)
                 ? PathData.fromPrevious(pr.remote, pr.local, cur, pathCounter, now)
@@ -1329,7 +1497,12 @@ public final class Connection {
         next.validated = true;
         recovery.setPath(next, true);
         if (!remoteCids.active().equals(pr.cid)) {
-            updateRemoteCid(); // to the ID the probe used, unused on the old path
+            // to the ID the probe used, unused on the old path, or another unused one if it is gone
+            if (remoteCids.unused().contains(pr.cid)) {
+                switchRemoteCid(pr.cid);
+            } else {
+                updateRemoteCid();
+            }
         } else {
             setResetToken(peerResetToken); // the same token, from the new address
         }
@@ -1729,13 +1902,42 @@ public final class Connection {
         }
     }
 
+    /**
+     * Switches to the peer's next connection ID that no probe used ({@link #spentCids}), retiring
+     * those before it; keeps the current one if there is none.
+     */
     private void updateRemoteCid() throws QuicException {
-        RemoteCidQueue.Retired retired = remoteCids.next();
-        if (retired == null) {
-            return;
+        ConnectionId next = unusedRemoteCid();
+        if (next != null) {
+            switchRemoteCid(next);
         }
-        recovery.space(SpaceId.DATA).pending().retireCids(retired.start(), retired.end());
-        setResetToken(retired.resetToken());
+    }
+
+    /** Switches to one of the peer's unused connection IDs, retiring it and those before it. */
+    private void switchRemoteCid(ConnectionId target) throws QuicException {
+        while (!remoteCids.active().equals(target)) {
+            RemoteCidQueue.Retired retired = remoteCids.next();
+            if (retired == null) {
+                break;
+            }
+            recovery.space(SpaceId.DATA).pending().retireCids(retired.start(), retired.end());
+            setResetToken(retired.resetToken());
+        }
+        spentCids.retainAll(remoteCids.unused());
+    }
+
+    /**
+     * The peer's first connection ID after the one in use that no probe used.
+     *
+     * @return the ID, or null if there is none
+     */
+    private ConnectionId unusedRemoteCid() {
+        for (ConnectionId cid : remoteCids.unused()) {
+            if (!spentCids.contains(cid)) {
+                return cid;
+            }
+        }
+        return null;
     }
 
     private void onPathValidated() {
@@ -1813,10 +2015,20 @@ public final class Connection {
                         break;
                     }
                     if (now - pr.deadline >= 0) {
+                        // A server's probe of the path from its preferred address fails as a
+                        // client's does: the connection stays where it is (RFC 9000 section 8.2.4).
+                        // One the client answered but did not move to ends too, not as a failure.
                         probe = null;
-                        pathValidationFailures++;
-                        events.add(new ConnectionEvent.PathProbeFailed(pr.remote, pr.local));
-                        qlog(now, "connectivity:path_probe_failed", "{\"remote\":\"" + pr.remote + "\"}");
+                        spend(pr);
+                        if (!pr.validated) {
+                            pathValidationFailures++;
+                            if (side.isClient()) {
+                                events.add(new ConnectionEvent.PathProbeFailed(pr.remote, pr.local));
+                            }
+                            qlog(now, "connectivity:path_probe_failed", "{\"remote\":\"" + pr.remote + "\"}");
+                        }
+                    } else if (pr.validated) {
+                        timers.set(Timer.PATH_PROBE, pr.deadline);
                     } else {
                         pr.pending = true; // send the PATH_CHALLENGE again
                         pr.backoff = Math.min(pr.backoff * 2, pr.deadline - now);
@@ -1940,8 +2152,13 @@ public final class Connection {
                     prev.remote(), prev.local()));
         }
         Probe pr = probe;
-        if (pr != null && pr.pending && out.size() < maxDatagrams) {
+        if (pr != null && side.isServer()) {
+            if (out.size() < maxDatagrams) {
+                pollServerProbe(pr, out);
+            }
+        } else if (pr != null && pr.pending && out.size() < maxDatagrams) {
             pr.pending = false;
+            pr.cidUsed = true;
             out.add(pathTransmit(buildPathPacket(pr.cid, MIN_INITIAL_SIZE, f -> new Frame.PathChallenge(pr.challenge).encode(f)),
                     pr.remote, pr.local));
         }
@@ -1951,6 +2168,9 @@ public final class Connection {
             if (r == null) {
                 break;
             }
+            if (pr != null && side.isServer() && r.on(pr.remote, pr.local)) {
+                continue; // the probed path's, left by pollServerProbe: no unused connection ID of the client's for it
+            }
             // RFC 9000 section 8.2.2: padded to 1200 bytes, unless that would amplify
             int size = (int) Math.min(MIN_INITIAL_SIZE, 3L * r.received());
             if (size < min1rttDatagram()) {
@@ -1959,6 +2179,44 @@ public final class Connection {
             out.add(pathTransmit(buildPathPacket(remoteCids.active(), size, f -> new Frame.PathResponse(r.token()).encode(f)),
                     r.remote(), r.local()));
         }
+    }
+
+    /**
+     * Server: a datagram on the path it probes from its preferred address (RFC 9000 section
+     * 9.6.2), with a connection ID of the client's not used on another path (section 9.5): its
+     * PATH_CHALLENGE, in a datagram of 1200 bytes (section 8.2.1), with the PATH_RESPONSE that a
+     * challenge of the client's there asked for, if any; or that PATH_RESPONSE alone. Until the
+     * client answers, all of it stays within three times what arrived on the path (sections 8 and
+     * 9.3.1), and the PATH_CHALLENGE waits until a full-size datagram fits.
+     */
+    private void pollServerProbe(Probe pr, List<Transmit> out) {
+        if (pr.cid == null || pr.cid.equals(remoteCids.active())) {
+            // One the current path does not use either, which a NEW_CONNECTION_ID may have moved it to
+            pr.cid = unusedRemoteCid();
+            pr.cidUsed = false;
+            if (pr.cid == null) {
+                return; // nothing can go there until the client gives a connection ID (RFC 9000 section 9.5)
+            }
+        }
+        long budget = pr.validated ? MIN_INITIAL_SIZE : Math.max(0, 3 * pr.received - pr.sent);
+        boolean challenge = pr.pending && budget >= MIN_INITIAL_SIZE;
+        PathResponses.PathResponse r = pathResponses.popOnPath(pr.remote, pr.local);
+        int size = (int) Math.min(MIN_INITIAL_SIZE, budget);
+        if (!challenge && (r == null || size < min1rttDatagram())) {
+            return;
+        }
+        pr.pending &= !challenge;
+        ByteBuffer d = buildPathPacket(pr.cid, size, f -> {
+            if (r != null) {
+                new Frame.PathResponse(r.token()).encode(f);
+            }
+            if (challenge) {
+                new Frame.PathChallenge(pr.challenge).encode(f);
+            }
+        });
+        pr.sent += d.remaining();
+        pr.cidUsed = true;
+        out.add(pathTransmit(d, pr.remote, pr.local));
     }
 
     /** A datagram of {@link #pollPathTransmits}, counted in the bytes sent. */
@@ -2955,7 +3213,8 @@ public final class Connection {
     /**
      * Datagrams that came from an address the connection does not take packets from, and were
      * dropped: on a server, from a new address during the handshake or when migration is disabled;
-     * on a client, from anywhere but the server's address and the path it probes.
+     * on a client, from anywhere but the server's address, the path it probes, and the server's
+     * original address once the client moved to its preferred one.
      *
      * @return the count
      */
@@ -2987,8 +3246,9 @@ public final class Connection {
 
     /**
      * Path validations that failed: on a server, a client's new path that sent no PATH_RESPONSE
-     * in time (the server went back to the previous path, when it had one); on a client, a probe
-     * of a path that got no answer ({@link ConnectionEvent.PathProbeFailed}).
+     * in time (the server went back to the previous path, when it had one), or the path from its
+     * preferred address (the server stayed at its original address); on a client, a probe of a
+     * path that got no answer ({@link ConnectionEvent.PathProbeFailed}).
      *
      * @return the count
      */

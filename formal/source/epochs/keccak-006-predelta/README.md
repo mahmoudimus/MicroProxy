@@ -38,6 +38,12 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `quic/src/test/.../DefaultGroupOrderTest.java` | absent | `9f5e44b0…` | secp256r1 last in the default groups |
 | `formal/crypto/NativeCodec.dfy` | `b25e91ee…` | `0a013302…` | NativeCodec ghost source traces |
 | `formal/crypto/native_codec_domain.dfy` | `64ed991f…` | `17dc6c88…` | binds NativeCodec's ghost trace results |
+| `quic/.../quic/QuicConnection.java` | `4c4bf8a9…` | `9f49c8cc…` | server validates the path from its preferred address (stats Javadoc) |
+| `quic/.../quic/connection/Connection.java` | `4e25d6b8…` | `df22946d…` | server validates the path from its preferred address |
+| `quic/src/test/.../MigrationLoopbackTest.java` | `a3403530…` | `92b39a7a…` | server validates the path from its preferred address |
+| `quic/src/test/.../connection/MigrationTest.java` | `f3ba6f26…` | `711d13bf…` | server validates the path from its preferred address |
+| `quic/src/test/.../connection/Pair.java` | `530179f1…` | `71971b75…` | server validates the path from its preferred address (bytes and datagrams per endpoint address) |
+| `quic/.../quic/connection/RemoteCidQueue.java` | `61fe0df2…` | `35aea7ee…` | server validates the path from its preferred address (unused IDs, for spent probe IDs) |
 
 The NativeShake traces are ghost-only: `dafny-shake-source-traces` requires a fresh translation to
 equal the committed `verifiedcrypto` Java byte for byte, so no delivered class changes.

@@ -646,12 +646,13 @@ public final class QuicConnection implements AutoCloseable {
      *     a client's switches to a path it probed or rebound to
      * @param natRebindings of the migrations, a server's to a new port of the client's address
      * @param strayDatagrams datagrams from an address the connection takes no packets from (a
-     *     server's before its handshake ends or with migration disabled, a client's from anywhere
-     *     but its server and the path it probes), which were dropped
+     *     server's before its handshake ends or with migration disabled; a client's from anywhere
+     *     but its server's original and preferred addresses and the path it probes), which were
+     *     dropped
      * @param pathValidations PATH_CHALLENGE frames from the peer, each answered
      * @param pathValidationFailures validations of a new path that got no PATH_RESPONSE in time: a
-     *     server's of its client's new address (it went back to the previous path), a client's
-     *     probes
+     *     server's of its client's new address (it went back to the previous path) or of the path
+     *     from its preferred address (it stayed), a client's probes
      * @param zeroRttAccepted whether the server accepted 0-RTT data
      * @param zeroRttRejected whether 0-RTT was attempted and not accepted
      * @param congestionController the congestion controller: {@code cubic}, {@code new_reno},

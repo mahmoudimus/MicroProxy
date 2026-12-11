@@ -8,6 +8,8 @@ import io.github.mahmoudimus.quic.ConnectionId;
 import io.github.mahmoudimus.quic.QuicException;
 import io.github.mahmoudimus.quic.StatelessResetToken;
 import io.github.mahmoudimus.quic.frame.Frame;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
 
 /**
@@ -173,6 +175,23 @@ public final class RemoteCidQueue {
     public ConnectionId peekNext() {
         int step = firstPresent(1);
         return step < 0 ? null : cids[(cursor + step) % len()];
+    }
+
+    /**
+     * The known IDs after the one in use, in sequence order: those {@link #next()} switches to in
+     * turn.
+     *
+     * @return the IDs, possibly none
+     */
+    public List<ConnectionId> unused() {
+        List<ConnectionId> out = new ArrayList<>();
+        for (int step = 1; step < len(); step++) {
+            ConnectionId cid = cids[(cursor + step) % len()];
+            if (cid != null) {
+                out.add(cid);
+            }
+        }
+        return out;
     }
 
     /**

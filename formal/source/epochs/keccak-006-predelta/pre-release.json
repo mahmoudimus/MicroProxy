@@ -8,14 +8,15 @@
     "commit": "b80932f387b69b50276fd6a4d87bd65a6156955b",
     "tree": "8231287a8a3b1c1ccb13a20c5bdfc4cd26169909"
   },
-  "reason": "Declared changes to keccak-006-pinned paths made after the 0.10.0 release. keccak-006 still seals the 0.10.0 bytes of these paths; the next release epoch absorbs them. (1) HKDF array entry points snapshot caller arrays in verified Dafny (CopyInput/ExtractArrays/ExpandArrays/LabelInfoArray) and the bridge calls the generated array entries instead of cloning in handwritten Java. (2) NativeShake methods return ghost source traces (SourceTrace events) proved equal to functions of public values; the callers in NativeMlKem, native_shake_domain and ShakeOwnership bind the new ghost results. The traces are ghost-only: the delivered verifiedcrypto Java is byte-identical. (3) The QUIC TLS default key-exchange groups put secp256r1 last (X25519, secp384r1, secp256r1); DefaultGroupOrderTest is new. (4) NativeCodec methods return ghost source traces proved equal to functions of public values (Wipe and the pure helpers keep their value-only signatures and carry public trace functions the coverage checker derives from their bodies); IsCanonical gains a nonnegativity precondition proved at its only caller; the callers in NativeMlKem and native_codec_domain bind the new ghost results. The traces are ghost-only: the delivered verifiedcrypto Java is byte-identical.",
+  "reason": "Declared changes to keccak-006-pinned paths made after the 0.10.0 release. keccak-006 still seals the 0.10.0 bytes of these paths; the next release epoch absorbs them. (1) HKDF array entry points snapshot caller arrays in verified Dafny (CopyInput/ExtractArrays/ExpandArrays/LabelInfoArray) and the bridge calls the generated array entries instead of cloning in handwritten Java. (2) NativeShake methods return ghost source traces (SourceTrace events) proved equal to functions of public values; the callers in NativeMlKem, native_shake_domain and ShakeOwnership bind the new ghost results. The traces are ghost-only: the delivered verifiedcrypto Java is byte-identical. (3) The QUIC TLS default key-exchange groups put secp256r1 last (X25519, secp384r1, secp256r1); DefaultGroupOrderTest is new. (4) NativeCodec methods return ghost source traces proved equal to functions of public values (Wipe and the pure helpers keep their value-only signatures and carry public trace functions the coverage checker derives from their bodies); IsCanonical gains a nonnegativity precondition proved at its only caller; the callers in NativeMlKem and native_codec_domain bind the new ghost results. The traces are ghost-only: the delivered verifiedcrypto Java is byte-identical. (5) A QUIC server whose client moves to its preferred address validates the path from there before it sends from there (RFC 9000 section 9.6.2): PATH_CHALLENGE from the preferred address within three times the bytes received there, non-probing packets from the original address until the client answered and sent its newest non-probing packet there, no move if validation times out, and newer packets at the original address dropped once moved; a client that moved there keeps taking the server's packets from the original address, and a client's successful probe is logged as connectivity:path_validated. MigrationTest and MigrationLoopbackTest gain the tests; Pair counts bytes per endpoint address. After review: a newer client packet at the original address takes a moved server back to that validated path instead of being dropped, so an off-path attacker's forged move does not strand it; a validated probe the client never moves to ends at its deadline; and a connection ID a probe used that did not become the path's is skipped and retired (RemoteCidQueue.unused is new), so no connection ID goes on two paths (RFC 9000 section 9.5).",
   "verified_by": [
     "formal-security.yml dafny-hkdf-source-traces: verifies the current Hkdf.dfy units and controls, checks the committed generated VerifiedHkdf/__default.java, and runs the JDK 21/25 HKDF runtime suites",
     "ci.yml test: runs HkdfArrayInputTest with the full quic test suite",
     "formal-security.yml dafny-shake-source-traces: verifies NativeShake, its two-run trace harness and every changed caller (NativeMlKem composition included), requires a fresh translation to equal the committed verifiedcrypto Java byte for byte, runs secrecy controls, and runs the resolved-AST coverage checker with its single-mutation controls",
     "formal-security.yml dafny-shake-api, dafny-kem-composition, dafny-native-codec-sampling: unchanged current-source checks of the same files",
     "ci.yml test: runs DefaultGroupOrderTest and the full quic and microproxy suites on JDK 21 and 25 against the reordered TlsConfig",
-    "formal-security.yml dafny-native-codec-source-traces: verifies NativeCodec, its two-run trace harness, NativeSampling and every changed caller (NativeMlKem composition included), requires a fresh translation to equal the committed verifiedcrypto Java byte for byte, runs secrecy controls, and runs the resolved-AST coverage checker with its single-mutation controls"
+    "formal-security.yml dafny-native-codec-source-traces: verifies NativeCodec, its two-run trace harness, NativeSampling and every changed caller (NativeMlKem composition included), requires a fresh translation to equal the committed verifiedcrypto Java byte for byte, runs secrecy controls, and runs the resolved-AST coverage checker with its single-mutation controls",
+    "ci.yml test: runs MigrationTest (serverValidatesItsPreferredPathBeforeSendingFromIt, spuriousMoveToThePreferredAddressIsNotFollowed, serverThatMovedToItsPreferredAddressFollowsANewerPacketBack, offPathCopiesDoNotStrandTheServerAtItsPreferredAddress, validationAloneDoesNotMoveTheServer, validatedProbeTheClientNeverMovesToExpires, serverUsesConnectionIdsOfTheirOwnOnItsPreferredPath, connectionIdOfAnAbandonedProbeIsNotReused, connectionIdOfAProbeThatTimedOutIsNotReused, clientQlogsThePathItValidated) and MigrationLoopbackTest.clientMovesToThePreferredAddress with the full quic suite on JDK 21 and 25 against the changed Connection and RemoteCidQueue"
   ],
   "paths": {
     "formal/crypto/NativeCodec.dfy": {
@@ -46,6 +47,18 @@
       "release": "3ed874d01c9479e6bfc99c9e3f3001e16ad4987007484e5c197594745f840e4a",
       "current": "53f0b631a1c579f2a2a27830c0070de0d54d7c9fda0b82fcdc1302b48e67da26"
     },
+    "quic/src/main/java/io/github/mahmoudimus/quic/QuicConnection.java": {
+      "release": "4c4bf8a9042723986601acdf1a193eb83646146f755536656dd96b61d81a9641",
+      "current": "9f49c8ccb24f31074a73d22f644fc1b64db0cb7111c888dcbf9d79cd3469481b"
+    },
+    "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java": {
+      "release": "4e25d6b802b83a92cb87135757ba489f26735d6783b3760b1e333841df79d175",
+      "current": "df22946d2a1297421bca31694f5aee94b04de87e1dfbb80d41f078c582e732fc"
+    },
+    "quic/src/main/java/io/github/mahmoudimus/quic/connection/RemoteCidQueue.java": {
+      "release": "61fe0df22129217a1a16d4c36fb36d26f523503f5297f61f8dcd96d54e6648f5",
+      "current": "35aea7ee177a7c46943b721eec7748e3cfb3280d0a8d4dd301c63c8e2190722f"
+    },
     "quic/src/main/java/io/github/mahmoudimus/quic/internal/verifiedhkdf/HkdfBridge.java": {
       "release": "ddd8d59fa08271e66d69e3826190ad3acad98fcda5a7d8c795f2d87e05b1b160",
       "current": "1c2af7421f63cbff3c742adb4b7f0583d9a1fcd7d995ccf982f900ee26e71105"
@@ -61,6 +74,18 @@
     "quic/src/test/java/io/github/mahmoudimus/quic/HkdfArrayInputTest.java": {
       "release": null,
       "current": "36da90751e388ac643689edece6b3e9c1efa54150ee9bfdbc452c8ea1e608da3"
+    },
+    "quic/src/test/java/io/github/mahmoudimus/quic/MigrationLoopbackTest.java": {
+      "release": "a3403530663d6ba5f8aba2b171a0710839740a2c74a10a43636f0d53f7e4e829",
+      "current": "92b39a7a70252a72afc3cf12e15a9386a280cc4d9484078433c0ae3220e33ba5"
+    },
+    "quic/src/test/java/io/github/mahmoudimus/quic/connection/MigrationTest.java": {
+      "release": "f3ba6f2646677c2f7b29721426b17ccfe39e675f9449767649234e32b18ec42e",
+      "current": "711d13bf77c879cf2e5be1ad3db063870ac05dc0ecf17854395bddb5b9d8fd5d"
+    },
+    "quic/src/test/java/io/github/mahmoudimus/quic/connection/Pair.java": {
+      "release": "530179f1313434b57522edd78dc39d9b9172effe4ad8fd3111a911f354e99676",
+      "current": "71971b750f5b8c699bb4e36de1f2b06be94fa300f95c4bc54629cc31f5ede0b8"
     },
     "quic/src/test/java/io/github/mahmoudimus/quic/tls/DefaultGroupOrderTest.java": {
       "release": null,
