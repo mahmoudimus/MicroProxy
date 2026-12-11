@@ -20,6 +20,10 @@ ambiguous across the whole call graph:
   JCM011 extracted map differs from the frozen map (drift)
   JCM012 frozen map bytes do not match the pinned SHA-256
   JCM013 local label outside [1, 100)
+  JCM014 a Call observation is written without an approved marker: a Call constructor (`O.Call`,
+         also inside `O.Encode`) or an int sequence display whose first element is the Call tag
+  JCM015 a label inside a summary trace function also names a different root in the enclosing
+         component's own scope, so the label would mean two callees depending on the scope
 
 Nothing here is a theorem: it is trusted reviewed tooling over a trusted extractor.
 """
@@ -66,6 +70,12 @@ def validate_registry(reg):
         else:
             bases[base] = comp
     units = {u.get('entry') for u in reg.get('units', [])}
+    for u in reg.get('units', []):
+        tag = u.get('call_tag')
+        if not isinstance(tag, int) or isinstance(tag, bool) or tag < 1:
+            errors.append(('JCM001', f'unit {u.get("entry")!r} has no positive integer call_tag'))
+        if not isinstance(u.get('call_constructors', []), list):
+            errors.append(('JCM001', f'unit {u.get("entry")!r} call_constructors is not a list'))
     seen_modules, seen_components = {}, set()
     for c in reg.get('components', []):
         comp, mod = c.get('component'), c.get('module')
@@ -109,6 +119,12 @@ def build_map(reg, extracts):
         for u in doc['untraced_executables']:
             if u['module'] in comp_of_module:
                 untraced[comp_of_module[u['module']]].append(u['name'])
+    for doc in extracts:
+        for rc in doc.get('raw_calls', []):
+            errors.append(('JCM014', f"Call observation without an approved marker ({rc['kind']}: {rc['detail']}) "
+                                     f"in {rc['enclosing']} at {rc['location']}"))
+        if 'raw_calls' not in doc:
+            errors.append(('JCM014', 'extract for ' + ','.join(doc['modules']) + ' does not report raw_calls'))
     for mod, comp in comp_of_module.items():
         if extracted[mod] != 1:
             errors.append(('JCM001', f'module {mod} ({comp}) extracted {extracted[mod]} times, expected once'))
@@ -199,15 +215,34 @@ def build_map(reg, extracts):
         gid_arity[gid].add(o['arity'])
 
     # Pass B/C: id-only occurrences resolve through the label scope of their enclosing component, or,
-    # inside a summary trace function, through the scope of the root that summary stands for.
+    # inside a summary trace function, through the scope of the root that summary stands for. A label
+    # inside a summary function is resolved only after every Call that the summary follows has been
+    # resolved, so the summarised root (and hence the scope) is fixed before any inner label is read;
+    # it never falls back to the enclosing component's own scope.
     summary_of = defaultdict(set)
     pending = [o for o in occurrences if o.get('binding_kind') in ID_ONLY]
+    summary_refs = defaultdict(list)
+    for o in pending:
+        if o.get('binding_kind') == 'summary':
+            summary_refs[o['binding_detail']].append(o)
+    ambiguous = set()
     for _ in range(len(pending) + 1):
         progress = False
         for o in pending:
-            if id(o) in resolved:
+            if id(o) in resolved or id(o) in ambiguous:
                 continue
-            gid = lookup(o, comp_of_module, summary_of, roots, gid_roots, scope, part)
+            enclosing = o['enclosing']
+            if enclosing in summary_refs:
+                if any(id(r) not in resolved for r in summary_refs[enclosing]):
+                    continue
+                gid, clash = lookup_inner(o, comp_of_module, summary_of, gid_roots, scope)
+                if clash is not None:
+                    errors.append(('JCM015', clash + ': ' + where(o)))
+                    ambiguous.add(id(o))
+                    progress = True
+                    continue
+            else:
+                gid = lookup(o, comp_of_module, gid_roots, scope)
             if gid is None:
                 continue
             resolved[id(o)] = gid
@@ -221,7 +256,7 @@ def build_map(reg, extracts):
         if not progress:
             break
     for o in pending:
-        if id(o) not in resolved:
+        if id(o) not in resolved and id(o) not in ambiguous:
             errors.append(('JCM007', 'no root is bound to this label in its scope: ' + where(o)))
 
     for gid, rs in sorted(gid_roots.items()):
@@ -299,23 +334,38 @@ def build_map(reg, extracts):
     }
 
 
-def lookup(o, comp_of_module, summary_of, roots, gid_roots, scope, part):
+def lookup(o, comp_of_module, gid_roots, scope):
+    """Resolve an id-only label outside summary functions: namespaced ids directly, local labels in
+    the enclosing component's own scope."""
     raw = o['target']
     if raw >= 1000:
         return raw if raw in gid_roots else None
-    comps = [comp_of_module[o['module']]]
-    rs = summary_of.get(o['enclosing'])
-    if rs and len(rs) == 1:
-        (r,) = rs
-        target_module = module_of(r)
-        target_comp = comp_of_module.get(target_module)
-        if target_comp is not None:
-            comps = [target_comp]
-    for comp in comps:
-        gids = scope.get(comp, {}).get(raw, set())
-        if len(gids) == 1:
-            return next(iter(gids))
-    return None
+    gids = scope.get(comp_of_module[o['module']], {}).get(raw, set())
+    return next(iter(gids)) if len(gids) == 1 else None
+
+
+def lookup_inner(o, comp_of_module, summary_of, gid_roots, scope):
+    """Resolve a label inside a summary function in the scope of the one root it summarises.
+
+    Returns (global id or None, clash message or None). A local label that also names a different
+    root in the enclosing component's own scope is a clash (JCM015), whichever scope would win."""
+    raw = o['target']
+    rs = summary_of.get(o['enclosing'], set())
+    if len(rs) != 1:
+        return None, None
+    (root,) = rs
+    target_comp = comp_of_module.get(module_of(root))
+    if target_comp is None:
+        return None, None
+    if raw >= 1000:
+        return (raw if raw in gid_roots else None), None
+    inner = scope.get(target_comp, {}).get(raw, set())
+    own_comp = comp_of_module[o['module']]
+    own = scope.get(own_comp, {}).get(raw, set()) if own_comp != target_comp else set()
+    if own and own != inner:
+        return None, (f'label {raw} in summary {o["enclosing"]} resolves to {sorted(inner)} in the {target_comp} '
+                      f'scope of {root} but to {sorted(own)} in the {own_comp} scope')
+    return (next(iter(inner)) if len(inner) == 1 else None), None
 
 
 def compare_frozen(fresh, frozen_text, expected_sha256):

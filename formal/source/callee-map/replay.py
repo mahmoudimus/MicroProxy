@@ -75,6 +75,8 @@ def extract(dafny, dll, registry, source_root, work):
             'CALLEE_MAP_MARKERS': ','.join(unit['markers']),
             'CALLEE_MAP_EVENTS': ','.join(unit['events']),
             'CALLEE_MAP_ROOTS': ';'.join(c['module'] + ':' + '|'.join(c['roots']) for c in comps if c.get('roots')),
+            'CALLEE_MAP_CALL_TAG': str(unit['call_tag']),
+            'CALLEE_MAP_CALL_CTORS': ','.join(unit.get('call_constructors', [])),
             'CALLEE_MAP_OUT': str(out),
         })
         code, text = run([dafny, 'resolve', unit['entry'], '--plugin', dll], work / f'resolve-{name}.log',

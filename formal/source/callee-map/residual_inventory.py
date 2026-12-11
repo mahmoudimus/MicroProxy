@@ -16,8 +16,11 @@ For every label the source-trace status is derived, not declared:
 
 With --classes/--javap, the owned handwritten adapter classes are disassembled with the trusted
 formal/timing/bytecode_trace.py parser and every method is listed with its exception-handler and athrow
-counts and its bytecode trace status. Without them, the committed adapter section is kept but its source
-hashes are still rechecked.
+counts. Those bytecode facts are recorded with the sha256 of each adapter source they were taken from.
+Without --classes the committed facts are reused only while every adapter source still has that hash;
+otherwise both --write and --check refuse, because the facts would be stale. Each method's status
+(certified, open root, assumed by callers, or no trace obligation) is always recomputed from the current
+formal/timing policy and evidence, never copied from the committed file.
 
 --check fails if the committed residual-inventory.json differs from the recomputation; --write updates it.
 The bytecode residual sets themselves are not changed by this script: they belong to formal/timing.
@@ -31,15 +34,20 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
-OUT = HERE / 'residual-inventory.json'
+OUT_REL = 'formal/source/callee-map/residual-inventory.json'
+FACT_KEYS = ('method', 'handlers', 'exception_table', 'athrow')
 
 
-def load(rel):
-    return json.loads((ROOT / rel).read_text())
+class Stale(SystemExit):
+    pass
 
 
-def sha(rel):
-    return hashlib.sha256((ROOT / rel).read_bytes()).hexdigest()
+def load(root, rel):
+    return json.loads((root / rel).read_text())
+
+
+def sha(root, rel):
+    return hashlib.sha256((root / rel).read_bytes()).hexdigest()
 
 
 def open_root_label(o):
@@ -83,31 +91,34 @@ def classify(refs, traced, leaves, modules, untraced_execs):
     return status, dict(zip(refs, st))
 
 
-def adapters_from_classes(plan, policy, assumed, classes, javap):
-    sys.path.insert(0, str(ROOT / 'formal/timing'))
+def adapters_from_classes(root, plan, classes, javap):
+    """Bytecode facts (no statuses) for every method of the adapter classes."""
+    sys.path.insert(0, str(root / 'formal/timing'))
     import bytecode_trace as bt
-    certified = {f"{r['class']}.{r['name']}:{r['descriptor']}"
-                 for key in ('roots', 'helper_roots', 'callee_roots', 'composed_roots') for r in policy.get(key, [])}
-    open_ = {o['class'] + '.' + o['method'] for o in policy['open_roots']}
-    assumed_dot = {a.split(':', 1)[0].replace('/', '.') + ':' + a.split(':', 1)[1] for a in assumed}
     rows = []
     for cls in sorted(plan['adapters']['classes']):
         for key, m in sorted(bt.disassemble(Path(javap), Path(classes), cls).items()):
             name, desc = key.split(':', 1)
-            full = cls + '.' + ('<init>' if name == cls else name) + ':' + desc
-            status = ('bytecode-certified' if full in certified else 'bytecode-open-root' if full in open_
-                      else 'assumed-by-callers' if full in assumed_dot else 'no-trace-obligation')
-            rows.append({'method': full, 'handlers': len(m.handlers), 'exception_table': m.exception_table,
-                         'athrow': sum(1 for i in m.insns if getattr(i, 'op', None) == 'athrow'),
-                         'status': status})
+            rows.append({'method': cls + '.' + ('<init>' if name == cls else name) + ':' + desc,
+                         'handlers': len(m.handlers), 'exception_table': m.exception_table,
+                         'athrow': sum(1 for i in m.insns if getattr(i, 'op', None) == 'athrow')})
     return rows
 
 
-def build(args, previous):
-    policy = load('formal/timing/policy.json')
-    evidence = load('formal/timing/PRODUCTION-EVIDENCE.json')
-    cmap = load('formal/source/callee-map/callee-map.json')
-    plan = load('formal/source/callee-map/residual-plan.json')
+def adapter_status(method, policy, assumed):
+    certified = {f"{r['class']}.{r['name']}:{r['descriptor']}"
+                 for key in ('roots', 'helper_roots', 'callee_roots', 'composed_roots') for r in policy.get(key, [])}
+    open_ = {o['class'] + '.' + o['method'] for o in policy['open_roots']}
+    assumed_dot = {a.split(':', 1)[0].replace('/', '.') + ':' + a.split(':', 1)[1] for a in assumed}
+    return ('bytecode-certified' if method in certified else 'bytecode-open-root' if method in open_
+            else 'assumed-by-callers' if method in assumed_dot else 'no-trace-obligation')
+
+
+def build(root, previous, classes=None, javap=None):
+    policy = load(root, 'formal/timing/policy.json')
+    evidence = load(root, 'formal/timing/PRODUCTION-EVIDENCE.json')
+    cmap = load(root, 'formal/source/callee-map/callee-map.json')
+    plan = load(root, 'formal/source/callee-map/residual-plan.json')
 
     open_roots = [open_root_label(o) for o in policy['open_roots']]
     unchecked = list(policy['unchecked_owned_callees'])
@@ -148,32 +159,52 @@ def build(args, previous):
             out[s] = sum(1 for r in members if r['source_trace'] == s)
         return out
 
-    adapter_sources = {cls: {'path': path, 'sha256': sha(path)} for cls, path in sorted(plan['adapters']['classes'].items())}
-    if args.classes:
-        methods = adapters_from_classes(plan, policy, assumed, args.classes, args.javap)
+    sources = {cls: {'path': path, 'sha256': sha(root, path)} for cls, path in sorted(plan['adapters']['classes'].items())}
+    if classes:
+        facts = adapters_from_classes(root, plan, classes, javap)
     else:
-        methods = (previous or {}).get('adapters', {}).get('methods')
-        if methods is None:
-            raise SystemExit('no committed adapter methods: pass --classes and --javap once')
+        prev = (previous or {}).get('adapters', {})
+        if prev.get('bytecode_sources') != sources:
+            raise Stale('adapter bytecode facts are stale or absent (adapter class list or source sha256 changed '
+                        'since they were taken); rerun with --classes and --javap')
+        facts = [{k: m[k] for k in FACT_KEYS} for m in prev['methods']]
+    methods = [dict(f, status=adapter_status(f['method'], policy, assumed)) for f in facts]
     lacking = [m['method'] for m in methods if m['status'] == 'no-trace-obligation']
     exception_paths = [m['method'] for m in methods if m['handlers'] or m['exception_table'] or m['athrow']]
     return {
         'schema': 'microproxy.residual-inventory/1',
         'qualification': False,
-        'inputs': {rel: sha(rel) for rel in ('formal/timing/policy.json', 'formal/timing/PRODUCTION-EVIDENCE.json',
-                                              'formal/source/callee-map/callee-map.json',
-                                              'formal/source/callee-map/residual-plan.json')},
+        'inputs': {rel: sha(root, rel) for rel in ('formal/timing/policy.json', 'formal/timing/PRODUCTION-EVIDENCE.json',
+                                                    'formal/source/callee-map/callee-map.json',
+                                                    'formal/source/callee-map/residual-plan.json')},
         'bytecode_inventory': {'open_roots': len(open_roots), 'assumed_owned_callees': len(assumed),
                                'unchecked_owned_callees': len(unchecked), 'distinct_labels': len(rows),
                                'note': 'formal/timing sets, unchanged; the 19 are recomputed from the five caller certificates'},
         'source_trace_cross_reference': {s: counts(s) for s in ('open_roots', 'assumed_owned_callees', 'unchecked_owned_callees')},
         'labels': rows,
-        'adapters': {'sources': adapter_sources, 'methods': methods,
+        'adapters': {'bytecode_sources': sources, 'methods': methods,
                      'methods_without_trace_obligation': len(lacking),
                      'methods_with_exception_paths': len(exception_paths),
                      'exception_paths': exception_paths,
                      'plan': plan['adapters']['plan']},
     }
+
+
+def render(inventory):
+    return json.dumps(inventory, indent=1, sort_keys=True) + '\n'
+
+
+def run(root, write, classes=None, javap=None):
+    """--write or --check against `root`; returns the fresh inventory or raises SystemExit."""
+    out = root / OUT_REL
+    previous = json.loads(out.read_text()) if out.exists() else None
+    fresh = build(root, previous, classes, javap)
+    text = render(fresh)
+    if write:
+        out.write_text(text)
+    elif previous is None or out.read_text() != text:
+        raise Stale('residual-inventory.json is stale; rerun with --write and review the diff')
+    return fresh
 
 
 def main():
@@ -186,13 +217,7 @@ def main():
     args = parser.parse_args()
     if bool(args.classes) != bool(args.javap):
         parser.error('--classes and --javap go together')
-    previous = json.loads(OUT.read_text()) if OUT.exists() else None
-    fresh = build(args, previous)
-    text = json.dumps(fresh, indent=1, sort_keys=True) + '\n'
-    if args.write:
-        OUT.write_text(text)
-    elif not OUT.exists() or OUT.read_text() != text:
-        raise SystemExit('residual-inventory.json is stale; rerun with --write and review the diff')
+    fresh = run(ROOT, args.write, args.classes, args.javap)
     x = fresh['source_trace_cross_reference']
     print('RESIDUAL-INVENTORY OK: ' + ' '.join(
         f"{k}={v['total']}(traced={v['source-traced']},partial={v['partial']},none={v['none']})" for k, v in x.items())

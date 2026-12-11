@@ -1,7 +1,7 @@
 """Controls for the joint callee map.
 
-Each source control applies one exact text edit (the `old` text must occur exactly once) to a copy of
-the Dafny inputs and must be rejected with its stated JCM code; registry and frozen-map controls
+Each source control applies one or more exact text edits (each `old` text must occur exactly once, or
+exactly its stated count) to a copy of the Dafny inputs and must be rejected with its stated JCM code; registry and frozen-map controls
 mutate those inputs instead. `unchanged-copy` must pass, so a control cannot succeed merely because
 the copied tree is incomplete.
 """
@@ -22,7 +22,10 @@ CODEC = 'formal/crypto/NativeCodec.dfy'
 POLY = 'formal/crypto/NativePolynomial.dfy'
 HKDF = 'formal/dafny/hkdf/Hkdf.dfy'
 
-# (name, expected code, file, old, new)
+CHI = '+ ST.Call(2,13,2) + ChiTrace() + ST.Call(3,11,2) + IotaTrace() }'
+
+# (name, expected code, file, old, new) or (name, expected code, [(file, old, new, count), ...]); `old` must
+# occur exactly once, or exactly `count` times when a count is given, and every occurrence is replaced.
 SOURCE = [
     ('duplicate-id', 'JCM005', KECCAK,
      '+ ST.Call(3,22,1) + ConstantTrace(i as T.I)', '+ ST.Call(3,23,1) + ConstantTrace(i as T.I)'),
@@ -49,9 +52,18 @@ SOURCE = [
     ('hkdf-duplicate-id', 'JCM005', HKDF,
      '    EvCall(1,3,3) + LabelInfoTrace(labelUnits,contextLen,length)',
      '    EvCall(1,4,3) + LabelInfoTrace(labelUnits,contextLen,length)'),
-    ('stale-frozen-map-source-drift', 'JCM011', KECCAK,
-     '+ ST.Call(2,13,2) + ChiTrace() + ST.Call(3,11,2) + IotaTrace() }',
-     '+ ST.Call(2,13,2) + ChiTrace() + ST.Call(3,11,2) + IotaTrace() + ST.Call(4,11,2) + IotaTrace() }'),
+    ('stale-frozen-map-source-drift', 'JCM011', KECCAK, CHI, CHI[:-2] + ' + ST.Call(4,11,2) + IotaTrace() }'),
+    ('raw-call-literal', 'JCM014', KECCAK, CHI, CHI[:-2] + ' + [1,9,1999,7] }'),
+    ('raw-call-encode', 'JCM014', KECCAK, CHI, CHI[:-2] + ' + ST.O.Encode(ST.O.Call(9,1999,7)) }'),
+    ('raw-call-literal-via-helper', 'JCM014', KECCAK, CHI,
+     CHI[:-2] + ' + RawCallHelper() }\n  ghost function RawCallHelper(): seq<int> { var t := [0+1,9,1999,7]; t }'),
+    ('raw-call-hkdf-literal', 'JCM014', HKDF,
+     '    EvCall(2,6,3) + ExtractTrace(hashLen,saltLen,ikmLen)',
+     '    EvCall(2,6,3) + ExtractTrace(hashLen,saltLen,ikmLen) + [13,9,1899,3]'),
+    # Relabels both Copy call sites (every occurrence: function, method body and invariant) from 13 to 1,
+    # so Polynomial's own label 1 names Copy while FieldAddCallee's inner label 1 means Field.ReduceOnce.
+    ('summary-inner-label-shadowed', 'JCM015', [(POLY, 'ST.Call(408,13,1)', 'ST.Call(408,1,1)', 3),
+                                                (POLY, 'ST.Call(412,13,1)', 'ST.Call(412,1,1)', 3)]),
 ]
 
 
@@ -112,15 +124,22 @@ def run_all(check, root, work, frozen_text, expected_sha):
     _, errors = check(base, base / 'work', frozen_text=frozen_text, expected_sha=expected_sha)
     record('unchanged-copy', None, errors)
 
-    for name, code, rel, old, new in SOURCE:
+    for name, code, *spec in SOURCE:
+        edits = spec[0] if len(spec) == 1 else [tuple(spec) + (1,)]
         tree = work / name
         copy_inputs(root, tree)
-        path = tree / rel
-        text = path.read_text()
-        if text.count(old) != 1:
-            record(name, code, [('CONTROL', f'edit text occurs {text.count(old)} times in {rel}')])
+        bad = None
+        for rel, old, new, count in edits:
+            path = tree / rel
+            text = path.read_text()
+            if text.count(old) != count:
+                bad = f'edit text occurs {text.count(old)} times in {rel}, expected {count}'
+                break
+            path.write_text(text.replace(old, new))
+        if bad:
+            record(name, code, [('CONTROL', bad)])
+            shutil.rmtree(tree)
             continue
-        path.write_text(text.replace(old, new))
         try:
             _, errors = check(tree, tree / 'work', frozen_text=frozen_text, expected_sha=expected_sha)
         except RuntimeError as exc:

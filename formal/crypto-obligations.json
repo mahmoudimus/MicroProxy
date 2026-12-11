@@ -420,7 +420,7 @@
         },
         {
           "path": "formal/reference/aws-hkdf/README.md",
-          "sha256": "ca95557d257115f2cf28667e979e8586b003c49e668e0625f7d79087e71bdf20",
+          "sha256": "332bceb22086db656a732768c958ec8cb345c3cb395b5f69532f569a2dff2cf9",
           "kind": "documentation",
           "role": "AWS reference target/closure baseline and limitations"
         },

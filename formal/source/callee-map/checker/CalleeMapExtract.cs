@@ -32,7 +32,18 @@ using Microsoft.Dafny.Plugins;
 //   CALLEE_MAP_MARKERS   comma-separated full names of Call marker functions
 //   CALLEE_MAP_EVENTS    comma-separated full-name prefixes of event functions
 //   CALLEE_MAP_ROOTS     optional `Module:Name|Name;Module2:...` root filters
+//   CALLEE_MAP_CALL_TAG  integer tag that opens an encoded Call event (1, HKDF 13)
+//   CALLEE_MAP_CALL_CTORS comma-separated full names of datatype constructors that
+//                        denote a Call observation (may be empty)
 //   CALLEE_MAP_OUT       output JSON path
+//
+// Besides marker occurrences it reports every Call observation written without
+// a marker (`raw_calls`): a construction of a configured Call constructor (for
+// example `O.Call(..)`, also inside `O.Encode(..)`) anywhere, or a sequence
+// display of ints whose first element folds to the Call tag (`[1, s, t, a]`)
+// in a trace position (see TracePos).  It scans every non-lemma member of every
+// resolved module except the markers and the vocabulary module that declares the
+// constructors.  Policy rejects them all.
 public sealed class CalleeMapExtractConfiguration : PluginConfiguration {
   public override Rewriter[] GetRewriters(ErrorReporter reporter) =>
     new Rewriter[] { new CalleeMapExtractRewriter(reporter) };
@@ -98,6 +109,157 @@ public sealed class CalleeMapExtractRewriter : Rewriter {
     value = 0; return false;
   }
 
+  static bool TryConst(Expression e, out BigInteger value) {
+    if (TryInt(e, out value)) return true;
+    e = Strip(e);
+    if (e is BinaryExpr b && TryConst(b.E0, out var l) && TryConst(b.E1, out var r)) {
+      switch (b.ResolvedOp) {
+        case BinaryExpr.ResolvedOpcode.Add: value = l + r; return true;
+        case BinaryExpr.ResolvedOpcode.Sub: value = l - r; return true;
+        case BinaryExpr.ResolvedOpcode.Mul: value = l * r; return true;
+      }
+    }
+    if (e is ITEExpr ite && TryConst(ite.Thn, out var t) && TryConst(ite.Els, out var f) && t == f) { value = t; return true; }
+    value = 0; return false;
+  }
+
+  // `Datatype.Ctor` (Dafny's own DatatypeCtor.FullName carries a '#' prefix).
+  static string CtorName(DatatypeCtor c) => c.EnclosingDatatype.FullName + "." + c.Name;
+
+  static IEnumerable<Expression> AllExpressions(Expression root, HashSet<Expression> seen) {
+    var stack = new Stack<Expression>();
+    if (root != null) stack.Push(root);
+    while (stack.Count > 0) {
+      var e = stack.Pop();
+      if (e == null || !seen.Add(e)) continue;
+      yield return e;
+      if (e is ConcreteSyntaxExpression cse && cse.ResolvedExpression != null) stack.Push(cse.ResolvedExpression);
+      foreach (var sub in e.SubExpressions) stack.Push(sub);
+    }
+  }
+
+  // ------------------------------------------------------------ raw Call spellings
+  //
+  // Constructor rule: a construction of a configured Call constructor anywhere in a
+  // scanned member.  Literal rule: an int sequence display whose first element
+  // folds to the Call tag in a trace position.  Trace positions are the leaves of
+  // every concatenation chain that contains a marker or event call, the right-hand
+  // side of every assignment to a ghost seq<int> variable or field, and, closing
+  // over them, the result positions of every function called in a trace position
+  // (`.1` of ghost-trace tuple functions included) through ITE, match, let, slices,
+  // statement expressions and the expression definitions of method locals.
+
+  readonly HashSet<(Function, bool)> rawQueued = new();
+  readonly Queue<(Function fn, bool component1)> rawQueue = new();
+  HashSet<ModuleDefinition> vocabularyModules;
+
+  bool InVocabulary(Function f) =>
+    f.EnclosingClass?.EnclosingModuleDefinition is ModuleDefinition md && vocabularyModules.Contains(md);
+
+  void RawEnqueue(Function f, bool component1) {
+    if (f == null || f.Body == null || markerNames.Contains(f.FullName) || InVocabulary(f)) return;
+    if (rawQueued.Add((f, component1))) rawQueue.Enqueue((f, component1));
+  }
+
+  void RecordRaw(Expression e, string kind, string detail, string module, string enclosing) {
+    var loc = Loc(e.Tok);
+    if (!seenRaw.Add(loc + "|" + kind)) return;
+    rawCalls.Add(new Dictionary<string, object> {
+      ["module"] = module, ["enclosing"] = enclosing, ["kind"] = kind, ["detail"] = detail, ["location"] = loc });
+  }
+
+  void TracePos(Expression e, bool component1, Context ctx, Dictionary<IVariable, Expression> lets,
+                HashSet<Expression> seen, string module, string enclosing) {
+    e = Strip(e);
+    if (e == null || !seen.Add(e)) return;
+    void Go(Expression x, bool c1) => TracePos(x, c1, ctx, lets, seen, module, enclosing);
+    if (!component1 && IsConcat(e)) { foreach (var l in ConcatLeaves(e)) Go(l, false); return; }
+    switch (e) {
+      case SeqDisplayExpr sd:
+        if (!component1 && sd.Elements.Count > 0 && TryConst(sd.Elements[0], out var first) && first == callTag)
+          RecordRaw(e, "literal", "[" + callTag + ", ..] of length " + sd.Elements.Count, module, enclosing);
+        return;
+      case DatatypeValue dv when component1:
+        if (dv.Ctor?.EnclosingDatatype is TupleTypeDecl && dv.Arguments.Count == 2) Go(dv.Arguments[1], false);
+        return;
+      case ITEExpr ite: Go(ite.Thn, component1); Go(ite.Els, component1); return;
+      case MatchExpr me: foreach (var c in me.Cases) Go(c.Body, component1); return;
+      case NestedMatchExpr nme: foreach (var c in nme.Cases) Go(c.Body, component1); return;
+      case LetExpr le: {
+        var inner = new Dictionary<IVariable, Expression>(lets, ReferenceEqualityComparer.Instance);
+        if (le.Exact)
+          for (int i = 0; i < le.LHSs.Count && i < le.RHSs.Count; i++)
+            if (le.LHSs[i].Var != null) inner[le.LHSs[i].Var] = le.RHSs[i];
+        TracePos(le.Body, component1, ctx, inner, seen, module, enclosing);
+        return;
+      }
+      case StmtExpr se: Go(se.E, component1); return;
+      case SeqSelectExpr ss when !ss.SelectOne && !component1: Go(ss.Seq, false); return;
+      case SeqUpdateExpr su when !component1: Go(su.Seq, false); return;
+      case MemberSelectExpr ms when !component1 && ms.MemberName == "1": Go(ms.Obj, true); return;
+      case FunctionCallExpr fc: RawEnqueue(fc.Function, component1); return;
+    }
+    var v = AsVar(e);
+    if (v == null) return;
+    if (lets.TryGetValue(v, out var rhs)) Go(rhs, component1);
+    if (ctx != null && ctx.ExprDefs.TryGetValue(v, out var defs)) foreach (var d in defs) Go(d, component1);
+  }
+
+  bool IsTraceChain(Expression e) => IsConcat(e) && ConcatLeaves(e).Any(l => IsCallMarker(l) || IsEvent(l));
+
+  void ScanRaw(MemberDecl member, string module) {
+    var exprs = new List<Expression>();
+    Context ctx = null;
+    var ghostAssigned = new List<Expression>();
+    if (member is Method m) {
+      exprs.AddRange(m.Req.Select(x => x.E)); exprs.AddRange(m.Ens.Select(x => x.E));
+      if (m.Body != null) {
+        ctx = new Context { Module = module, Enclosing = m.FullName };
+        CollectDefs(m.Body, ctx);
+        foreach (var st in Walk(m.Body)) {
+          exprs.AddRange(st.SubExpressions);
+          if (st is NestedMatchStmt nm) exprs.Add(nm.Source);
+          List<Expression> lhss = null; List<AssignmentRhs> rhss = null;
+          if (st is AssignStatement a) { lhss = a.Lhss; rhss = a.Rhss; }
+          else if (st is SingleAssignStmt sa) { lhss = new() { sa.Lhs }; rhss = new() { sa.Rhs }; }
+          if (lhss == null) continue;
+          for (int i = 0; i < lhss.Count && i < rhss.Count; i++) {
+            var l = Strip(lhss[i]);
+            bool ghostTrace = (AsVar(l) is IVariable lv && lv.IsGhost && IsTraceSeq(lv.Type))
+              || (l is MemberSelectExpr lms && lms.Member is Field lf && lf.IsGhost && IsTraceSeq(lf.Type));
+            if (ghostTrace && rhss[i] is ExprRhs er) ghostAssigned.Add(er.Expr);
+          }
+        }
+      }
+    } else if (member is Function f) {
+      exprs.AddRange(f.Req.Select(x => x.E)); exprs.AddRange(f.Ens.Select(x => x.E));
+      if (f.Body != null) exprs.Add(f.Body);
+      if (rootsByTraceFn.ContainsKey(f.FullName)) RawEnqueue(f, false);
+      if (!f.IsGhost && IsGhostTraceTuple(f)) RawEnqueue(f, true);
+    } else return;
+    var seen = new HashSet<Expression>(ReferenceEqualityComparer.Instance);
+    var chains = new List<Expression>();
+    foreach (var root in exprs)
+      foreach (var e in AllExpressions(root, seen)) {
+        if (e is DatatypeValue dv && dv.Ctor != null && callCtorNames.Contains(CtorName(dv.Ctor)))
+          RecordRaw(e, "constructor", CtorName(dv.Ctor), module, member.FullName);
+        if (IsTraceChain(e)) chains.Add(e);
+      }
+    if (member is Function ff && ff.Body != null && chains.Count > 0 && IsTraceSeq(ff.ResultType)) RawEnqueue(ff, false);
+    var posSeen = new HashSet<Expression>(ReferenceEqualityComparer.Instance);
+    var none = new Dictionary<IVariable, Expression>(ReferenceEqualityComparer.Instance);
+    foreach (var c in chains.Concat(ghostAssigned)) TracePos(c, false, ctx, none, posSeen, module, member.FullName);
+  }
+
+  void DrainRaw() {
+    while (rawQueue.Count > 0) {
+      var (f, c1) = rawQueue.Dequeue();
+      var md = f.EnclosingClass?.EnclosingModuleDefinition;
+      TracePos(f.Body, c1, null, new Dictionary<IVariable, Expression>(ReferenceEqualityComparer.Instance),
+               new HashSet<Expression>(ReferenceEqualityComparer.Instance), md?.Name ?? "", f.FullName);
+    }
+  }
+
   bool IsCallMarker(Expression e) {
     var fc = DirectCall(e);
     return fc != null && fc.Function != null && markerNames.Contains(fc.Function.FullName);
@@ -129,6 +291,10 @@ public sealed class CalleeMapExtractRewriter : Rewriter {
   readonly List<Dictionary<string, object>> untracedExecutables = new();
   readonly List<Dictionary<string, object>> occurrences = new();
   readonly HashSet<string> seenMarkers = new();
+  readonly List<Dictionary<string, object>> rawCalls = new();
+  readonly HashSet<string> seenRaw = new();
+  HashSet<string> callCtorNames;
+  BigInteger callTag;
 
   static bool IsTraceSeq(Microsoft.Dafny.Type t) {
     t = t.NormalizeExpand();
@@ -428,7 +594,19 @@ public sealed class CalleeMapExtractRewriter : Rewriter {
     markerNames = new HashSet<string>(EnvList("CALLEE_MAP_MARKERS"));
     eventPrefixes = EnvList("CALLEE_MAP_EVENTS");
     var outPath = Environment.GetEnvironmentVariable("CALLEE_MAP_OUT");
+    callCtorNames = new HashSet<string>(EnvList("CALLEE_MAP_CALL_CTORS"));
     var tok = program.GetStartOfFirstFileToken();
+    if (!BigInteger.TryParse(Environment.GetEnvironmentVariable("CALLEE_MAP_CALL_TAG") ?? "", out callTag) || callTag < 1) {
+      Err(tok, "missing or invalid CALLEE_MAP_CALL_TAG"); return;
+    }
+    var allCtors = program.Modules().SelectMany(m => m.TopLevelDecls.OfType<DatatypeDecl>()).SelectMany(d => d.Ctors).ToList();
+    foreach (var ctorName in callCtorNames) {
+      if (!allCtors.Any(c => CtorName(c) == ctorName)) {
+        Err(tok, "Call constructor " + ctorName + " is not a resolved datatype constructor; candidates: "
+          + string.Join(", ", allCtors.Where(c => c.Name == ctorName.Split('.').Last()).Select(CtorName)));
+        return;
+      }
+    }
     if (modules.Count == 0 || markerNames.Count == 0 || eventPrefixes.Count == 0 || string.IsNullOrEmpty(outPath)) {
       Err(tok, "missing CALLEE_MAP_MODULES, CALLEE_MAP_MARKERS, CALLEE_MAP_EVENTS or CALLEE_MAP_OUT"); return;
     }
@@ -453,6 +631,23 @@ public sealed class CalleeMapExtractRewriter : Rewriter {
     foreach (var k in filters.Keys) if (!modules.Contains(k)) { Err(tok, "root filter for unextracted module " + k); return; }
     foreach (var (module, name) in filters.SelectMany(kv => kv.Value.Select(n => (kv.Key, n))))
       if (!roots.Any(r => r.Module == module && r.Decl.Name == name)) { Err(tok, "filtered root " + module + "." + name + " not found"); return; }
+
+    // Call observations written without a marker: every non-lemma member of every
+    // resolved module except the markers themselves and the module that declares
+    // the Call constructors (the vocabulary, whose Encode spells the tag).
+    vocabularyModules = new HashSet<ModuleDefinition>(program.Modules()
+      .Where(m => m.TopLevelDecls.OfType<DatatypeDecl>().SelectMany(d => d.Ctors).Any(c => callCtorNames.Contains(CtorName(c)))),
+      ReferenceEqualityComparer.Instance);
+    foreach (var module in program.Modules()) {
+      if (vocabularyModules.Contains(module)) continue;
+      foreach (var td in module.TopLevelDecls.OfType<TopLevelDeclWithMembers>())
+        foreach (var member in td.Members) {
+          if (markerNames.Contains(member.FullName)) continue;
+          if (member is Method lm && lm.IsLemmaLike) continue;
+          ScanRaw(member, module.Name);
+        }
+    }
+    DrainRaw();
 
     foreach (var module in defs) {
       foreach (var td in module.TopLevelDecls.OfType<TopLevelDeclWithMembers>()) {
@@ -483,8 +678,11 @@ public sealed class CalleeMapExtractRewriter : Rewriter {
         ["trace_function"] = r.TraceFunction, ["trace_binding"] = r.TraceBinding }).ToList(),
       ["untraced_executables"] = untracedExecutables,
       ["occurrences"] = occurrences,
+      ["call_tag"] = (long)callTag,
+      ["call_constructors"] = callCtorNames.OrderBy(x => x, StringComparer.Ordinal).ToList(),
+      ["raw_calls"] = rawCalls,
     };
     File.WriteAllText(outPath, JsonSerializer.Serialize(doc, new JsonSerializerOptions { WriteIndented = true }) + "\n");
-    Console.WriteLine("CALLEE-MAP-EXTRACT OK: modules=" + modules.Count + " roots=" + roots.Count + " occurrences=" + occurrences.Count);
+    Console.WriteLine("CALLEE-MAP-EXTRACT OK: modules=" + modules.Count + " roots=" + roots.Count + " occurrences=" + occurrences.Count + " raw_calls=" + rawCalls.Count);
   }
 }

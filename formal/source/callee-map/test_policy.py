@@ -11,7 +11,8 @@ import policy  # noqa: E402
 
 REGISTRY = {
     'partition': {'A': 1000, 'B': 1100, 'C': 1200},
-    'units': [{'entry': 'u.dfy', 'markers': ['ST._default.Call'], 'events': ['ST._default.']}],
+    'units': [{'entry': 'u.dfy', 'markers': ['ST._default.Call'], 'events': ['ST._default.'], 'call_tag': 1,
+               'call_constructors': ['O.Event.Call']}],
     'components': [
         {'component': 'A', 'module': 'ModA', 'unit': 'u.dfy'},
         {'component': 'B', 'module': 'ModB', 'unit': 'u.dfy'},
@@ -48,7 +49,8 @@ def doc():
                 occ('ModC', 'ModC._default.UserTrace', 2, 'summary', detail='ModC._default.MidCopy', site=2),
                 occ('ModC', 'ModC._default.MidCopy', 1, 'inline', detail='Ops', site=3),
                 occ('ModB', 'ModB._default.TopTrace', 1002, 'inline', detail='Ops', site=4),
-            ]}
+            ],
+            'raw_calls': []}
 
 
 def codes(reg, d):
@@ -153,6 +155,45 @@ class PolicyTest(unittest.TestCase):
         d = doc()
         d['occurrences'][2]['target'] = 1000
         self.assertEqual(codes(REGISTRY, d), ['JCM013'])
+
+    def test_summary_inner_label_resolves_after_its_summary(self):
+        # Inner label listed before the summary occurrence: it must still resolve in A's scope.
+        d = doc()
+        inner = d['occurrences'].pop(5)
+        d['occurrences'].insert(0, inner)
+        m = policy.build_map(REGISTRY, [d])
+        self.assertIn('ModC._default.MidCopy', next(e for e in m['ids'] if e['id'] == 1001)['callers'])
+
+    def test_summary_inner_label_clash_with_own_scope(self):
+        # C gets its own label 1 (ModC.Own); the inner label 1 of MidCopy must not silently bind to it,
+        # whichever order the occurrences come in.
+        for inner_first in (True, False):
+            d = doc()
+            d['roots'].append(root('ModC._default.Own'))
+            d['occurrences'].append(occ('ModC', 'ModC._default.User', 1, 'call-output', ['ModC._default.Own'], site=7))
+            if inner_first:
+                d['occurrences'].insert(0, d['occurrences'].pop(5))
+            self.assertEqual(codes(REGISTRY, d), ['JCM015'], inner_first)
+
+    def test_summary_inner_label_never_falls_back_to_own_scope(self):
+        d = doc()
+        d['roots'].append(root('ModC._default.Own'))
+        d['occurrences'].append(occ('ModC', 'ModC._default.User', 9, 'call-output', ['ModC._default.Own'], site=7))
+        d['occurrences'][5]['target'] = 9
+        self.assertEqual(codes(REGISTRY, d), ['JCM015'])
+
+    def test_raw_calls(self):
+        for kind, detail in (('constructor', 'O.Event.Call'), ('literal', '[1, ..] of length 4')):
+            d = doc()
+            d['raw_calls'] = [{'module': 'ModA', 'enclosing': 'ModA._default.MidTrace', 'kind': kind,
+                               'detail': detail, 'location': 'a.dfy:1:1'}]
+            self.assertEqual(codes(REGISTRY, d), ['JCM014'])
+        d = doc()
+        del d['raw_calls']
+        self.assertEqual(codes(REGISTRY, d), ['JCM014'])
+        reg = copy.deepcopy(REGISTRY)
+        del reg['units'][0]['call_tag']
+        self.assertEqual(codes(reg, doc()), ['JCM001'])
 
     def test_frozen(self):
         m = policy.build_map(REGISTRY, [doc()])

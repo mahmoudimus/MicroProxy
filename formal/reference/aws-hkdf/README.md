@@ -86,9 +86,10 @@ in [`linux-2026-12-11/`](linux-2026-12-11/):
 
 The closure failure has the same classes as the macOS receipt: a determinism
 error at `libraries/src/JSON/Utils/Views.Writers.dfy(117,12)`, 9 out-of-resource
-obligations (UInt, Base64, Base64Lemmas, Sequence, JSON), 2 timeouts at the
+obligations (UInt, Base64, Base64Lemmas, `Seq.dfy`, JSON), 2 timeouts at the
 100-second limit (`MulInternals.LemmaMulCommutes`, `LemmaMulDistributes`), failed
-NonlinearArithmetic and `Sequence.dfy` obligations, then "Boogie program had 8
+NonlinearArithmetic obligations, a failed precondition at
+`libraries/src/Collections/Sequences/Seq.dfy(630,55)`, then "Boogie program had 8
 resolution errors" and an unhandled `System.ArgumentException`. Raising the
 upstream limits or editing upstream bodies was not attempted, because the result
 would no longer be the upstream graph.

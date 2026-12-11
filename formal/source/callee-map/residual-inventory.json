@@ -1,5 +1,39 @@
 {
  "adapters": {
+  "bytecode_sources": {
+   "io.github.mahmoudimus.quic.Hkdf": {
+    "path": "quic/src/main/java/io/github/mahmoudimus/quic/Hkdf.java",
+    "sha256": "a2e267ce32820b3f37b475418636bdf37f0bde69c7efc20643cba57a5d67590f"
+   },
+   "io.github.mahmoudimus.quic.crypto.PacketKey": {
+    "path": "quic/src/main/java/io/github/mahmoudimus/quic/crypto/PacketKey.java",
+    "sha256": "120f456959c3bdd2edd5916d8e9a76e9ed63dbb0ca84f886f31e8ea0814e2c2e"
+   },
+   "io.github.mahmoudimus.quic.internal.verifiedhkdf.HkdfBridge": {
+    "path": "quic/src/main/java/io/github/mahmoudimus/quic/internal/verifiedhkdf/HkdfBridge.java",
+    "sha256": "1c2af7421f63cbff3c742adb4b7f0583d9a1fcd7d995ccf982f900ee26e71105"
+   },
+   "io.github.mahmoudimus.quic.tls.MlKem768": {
+    "path": "quic/src/main/java/io/github/mahmoudimus/quic/tls/MlKem768.java",
+    "sha256": "135928e6645c82c249cca276909ae12ffbea07271c338fc1b701c331132391f3"
+   },
+   "io.github.mahmoudimus.quic.tls.Shake": {
+    "path": "quic/src/main/java/io/github/mahmoudimus/quic/tls/Shake.java",
+    "sha256": "51fc5ae044b73232a702745c94ec1eb725f2bd3558e9d39110e2e7f0c9e6dea1"
+   },
+   "io.github.mahmoudimus.verifiedcrypto.JdkHmac": {
+    "path": "quic/src/main/java/io/github/mahmoudimus/verifiedcrypto/JdkHmac.java",
+    "sha256": "965fedec2266f18f1f3c4c1eef8726159d4eded8123c89fc86cbb8ec3f5e9059"
+   },
+   "io.github.mahmoudimus.verifiedcrypto.kem_hash": {
+    "path": "quic/src/main/java/io/github/mahmoudimus/verifiedcrypto/kem_hash.java",
+    "sha256": "252a5094b4e224408f2a4cbdc97c803d83521d0ff66d6e80f4becaa92afe04a2"
+   },
+   "io.github.mahmoudimus.verifiedcrypto.native_kem_hash": {
+    "path": "quic/src/main/java/io/github/mahmoudimus/verifiedcrypto/native_kem_hash.java",
+    "sha256": "5e16490e4620a17c593ee3a81358184c65c7293d309ca80d5d374210af99e4be"
+   }
+  },
   "exception_paths": [
    "io.github.mahmoudimus.quic.Hkdf.expand:([B[BI)[B",
    "io.github.mahmoudimus.quic.crypto.PacketKey.<init>:(Lio/github/mahmoudimus/quic/CipherSuite;[B[B)V",
@@ -391,40 +425,6 @@
    "exception paths": "The bytecode extractor rejects every method with an exception table, so each method with handlers below has no trace certificate. Source traces cover the Dafny failure variants (BytesResult.Failure, Decode result variants) but not Java exception paths.",
    "facades (Hkdf, MlKem768, Shake, PacketKey)": "Public API facades with argument-validation throws on public lengths and, for MlKem768/PacketKey, exception handlers around provider calls. No trace obligation exists for them. Add them as bytecode roots whose throws and handlers are admitted only on public conditions, or record them in the ledger as reviewed-java-facades with that restriction stated.",
    "kem_hash/native_kem_hash": "JDK SHA3 provider shims for NativeJdkHash. They carry the jdk-primitives assumption, but their own bodies (a MessageDigest lookup with a public-condition catch) have no trace obligation anywhere. Add bytecode leaf certificates that admit the handler for a public condition only, or document them as part of the jdk-primitives provider boundary in the ledger."
-  },
-  "sources": {
-   "io.github.mahmoudimus.quic.Hkdf": {
-    "path": "quic/src/main/java/io/github/mahmoudimus/quic/Hkdf.java",
-    "sha256": "a2e267ce32820b3f37b475418636bdf37f0bde69c7efc20643cba57a5d67590f"
-   },
-   "io.github.mahmoudimus.quic.crypto.PacketKey": {
-    "path": "quic/src/main/java/io/github/mahmoudimus/quic/crypto/PacketKey.java",
-    "sha256": "120f456959c3bdd2edd5916d8e9a76e9ed63dbb0ca84f886f31e8ea0814e2c2e"
-   },
-   "io.github.mahmoudimus.quic.internal.verifiedhkdf.HkdfBridge": {
-    "path": "quic/src/main/java/io/github/mahmoudimus/quic/internal/verifiedhkdf/HkdfBridge.java",
-    "sha256": "1c2af7421f63cbff3c742adb4b7f0583d9a1fcd7d995ccf982f900ee26e71105"
-   },
-   "io.github.mahmoudimus.quic.tls.MlKem768": {
-    "path": "quic/src/main/java/io/github/mahmoudimus/quic/tls/MlKem768.java",
-    "sha256": "135928e6645c82c249cca276909ae12ffbea07271c338fc1b701c331132391f3"
-   },
-   "io.github.mahmoudimus.quic.tls.Shake": {
-    "path": "quic/src/main/java/io/github/mahmoudimus/quic/tls/Shake.java",
-    "sha256": "51fc5ae044b73232a702745c94ec1eb725f2bd3558e9d39110e2e7f0c9e6dea1"
-   },
-   "io.github.mahmoudimus.verifiedcrypto.JdkHmac": {
-    "path": "quic/src/main/java/io/github/mahmoudimus/verifiedcrypto/JdkHmac.java",
-    "sha256": "965fedec2266f18f1f3c4c1eef8726159d4eded8123c89fc86cbb8ec3f5e9059"
-   },
-   "io.github.mahmoudimus.verifiedcrypto.kem_hash": {
-    "path": "quic/src/main/java/io/github/mahmoudimus/verifiedcrypto/kem_hash.java",
-    "sha256": "252a5094b4e224408f2a4cbdc97c803d83521d0ff66d6e80f4becaa92afe04a2"
-   },
-   "io.github.mahmoudimus.verifiedcrypto.native_kem_hash": {
-    "path": "quic/src/main/java/io/github/mahmoudimus/verifiedcrypto/native_kem_hash.java",
-    "sha256": "5e16490e4620a17c593ee3a81358184c65c7293d309ca80d5d374210af99e4be"
-   }
   }
  },
  "bytecode_inventory": {
