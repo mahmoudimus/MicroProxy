@@ -15,8 +15,8 @@ SHA256 = re.compile(r"[0-9a-f]{64}")
 # A manifest that records only some runner cases (its "case_scope") need not carry the full-matrix fields of the
 # reference (Maven run, 0-RTT sizes, aioquic image identity, bring-up history); it must still carry these, pin every
 # peer image by digest and record results only for the cases in its scope.
-CASE_SCOPED_KEYS = ("schema", "date", "scope", "source_commit", "image", "jar_sha256", "runner_commit", "runs",
-                    "passed_test_role_pairs")
+CASE_SCOPED_KEYS = ("schema", "date", "scope", "source_commit", "image", "image_digest", "jar_sha256", "runner_commit",
+                    "runs", "passed_test_role_pairs")
 
 
 def load(path):

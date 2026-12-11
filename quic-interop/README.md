@@ -187,7 +187,7 @@ is an object with exactly these keys (`description` is optional):
 | `tools` | `runner_commit` (the runner the gate's functional case list comes from, `a1004d4b60a6894ea33736a555f294c663e54b22`) and `simulator` (image pinned by digest) |
 | `peers` | Peer name to image pinned by digest, for every peer the matrix names |
 | `coverage` | `{"path", "sha256"}` of the coverage ledger; the path must be `quic-interop/coverage.json` |
-| `results` | `{"path", "sha256"}` of each result file, in the format of [`results/`](results/); a case named in a file's `unsupported_endpoint_cases` counts as unsupported in every role against every peer of that file's runs |
+| `results` | `{"path", "sha256"}` of each result file, in the format of [`results/`](results/); an `invalid` attempt (one that did not measure the pair) is no result; a case named in a file's `unsupported_endpoint_cases` (`"<case>"`, or `"<case> as client"` or `"<case> as server"` for one role, optionally followed by ` (<reason>)`) counts as unsupported in its roles against every peer of that file's runs where no run records the case; a recorded failure stays a failure, and a recorded success contradicts the declaration |
 | `matrix` | Required results: `case`, `role` (`client` or `server`, the endpoint's role), `peer` and `expect` (`succeeded` or `unsupported`); an `unsupported` entry also has `exit_code` 127, the owning `issue` and a `reason`. It lists each of the runner's 22 functional cases (`TESTCASES_QUIC`, not the measurements) in both roles against every peer of `peers`, and no other case |
 | `unresolved_issues` | Exactly the issues that own a non-`supported` coverage row |
 
