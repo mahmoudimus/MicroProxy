@@ -959,7 +959,8 @@ class CommittedRowsFollowTheCodeTest(unittest.TestCase):
         for row_id in ('ecn.socket-marking', 'ecn.socket-reading', 'runner.ecn'):
             with self.subTest(row=row_id):
                 self.assertEqual('unsupported', self.rows[row_id]['status'])
-                self.assertEqual(116, self.rows[row_id]['issue'])
+                self.assertEqual(257, self.rows[row_id]['issue'])
+        self.assertEqual(257, self.rows['ecn.sans-io']['issue'])
         unverified_runner = (
             'runner.amplificationlimit', 'runner.blackhole', 'runner.handshakecorruption', 'runner.handshakeloss',
             'runner.longrtt', 'runner.multiplexing', 'runner.rebind-addr', 'runner.rebind-port',
@@ -969,7 +970,7 @@ class CommittedRowsFollowTheCodeTest(unittest.TestCase):
             with self.subTest(row=row_id):
                 row = self.rows[row_id]
                 self.assertEqual('unverified', row['status'])
-                self.assertEqual(116, row['issue'])
+                self.assertEqual(258, row['issue'])
                 self.assertIn('2026-12-11-baseline.json', row['notes'])
         matrix = FEATURE_MATRIX.read_text(encoding='utf-8')
         for manifest in ('2026-10-28.json', '2026-12-11-baseline.json', '2026-12-11-connectionmigration.json',
@@ -1259,11 +1260,11 @@ class CommittedRowsFollowTheCodeTest(unittest.TestCase):
         cov_path = ROOT / coverage.DEFAULT_COVERAGE
         digest = hashlib.sha256(cov_path.read_bytes()).hexdigest()
         gate = release.Gate({}, ROOT, require_resolved=True)
-        gate.check_coverage({'path': coverage.DEFAULT_COVERAGE, 'sha256': digest}, [116])
+        gate.check_coverage({'path': coverage.DEFAULT_COVERAGE, 'sha256': digest}, [257, 258])
         expected_unresolved = sorted([
-            "unresolved: coverage row 'vn.v2.version-information' (MUST) is partial (issue #116)",
+            "unresolved: coverage row 'vn.v2.version-information' (MUST) is partial (issue #258)",
             *(
-                "unresolved: coverage row %r (promised-optional) is unverified (issue #116)" % row_id
+                "unresolved: coverage row %r (promised-optional) is unverified (issue #258)" % row_id
                 for row_id in (
                     'runner.amplificationlimit',
                     'runner.blackhole',
@@ -1281,7 +1282,7 @@ class CommittedRowsFollowTheCodeTest(unittest.TestCase):
         self.assertEqual(11, len(expected_unresolved))
         self.assertEqual(expected_unresolved, sorted(gate.problems))
         self.assertEqual('partial', self.rows['vn.v2.version-information']['status'])
-        self.assertEqual(116, self.rows['vn.v2.version-information']['issue'])
+        self.assertEqual(258, self.rows['vn.v2.version-information']['issue'])
         self.assertEqual('unverified', self.rows['rfc9000.packets.spin-bit']['status'])
         self.assertIsNone(self.rows['rfc9000.packets.spin-bit']['issue'])
         self.assertEqual('unsupported', self.rows['streams.priority.rfc9218-scheduling']['status'])

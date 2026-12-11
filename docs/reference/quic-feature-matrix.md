@@ -26,8 +26,9 @@ Its `status` is one of:
 | `unsupported` | Not implemented |
 | `unverified` | Implemented, but no test or measured run shows it |
 
-A `MUST` or `promised-optional` row that is not `supported` names the issue that owns the gap.
-Until per-gap issues are opened, that issue is #116. Current ledger totals (125 rows): 108
+A `MUST` or `promised-optional` row that is not `supported` names the issue that owns the gap:
+#258 (F7 release assurance, split from #116) for the 11 remaining release-blocking rows, and #257
+(optional ECN socket support, split from #116) for the 4 ECN rows. Current ledger totals (125 rows): 108
 `supported`, 2 `partial`, 4 `unsupported`, 11 `unverified`.
 `python3 scripts/security/check_quic_coverage.py` checks that every cited class, method and test
 exists. It does not run the tests or judge whether they prove the requirement.
@@ -112,9 +113,8 @@ They never run over UDP. Both socket directions are `unsupported`:
 
 Decision: socket ECN stays outside this baseline. Reading needs a native or FFM socket
 transport, which needs its own reviewed issue; it is not an implied new dependency of this work.
-Send-side marking through `IP_TOS` needs no new dependency and is a separate optional issue.
-Until those issues exist, both rows point at #116. The runner's `ecn` case stays `unsupported`
-(`runner.ecn`).
+Send-side marking through `IP_TOS` needs no new dependency and is tracked alongside socket reading
+and the unsupported runner `ecn` case (`runner.ecn`) in #257 (split from #116).
 
 ## Migration and preferred address
 
@@ -162,7 +162,7 @@ reliableSize)`. `TransportConfig.Builder.resetStreamAt(true)` advertises the par
 Firefox 159 client profile always sends it. Rows: `reset-stream-at.api`, `.frame`,
 `.reliable-delivery`, `.transport-parameter`, `.zero-rtt-memory`, all `promised-optional`. The
 evidence is the module's own tests, in memory and over loopback UDP; no independent peer has run
-against it yet (#116 F7).
+against it yet (#258, split from #116 F7).
 
 ## Interop runner cases
 
@@ -199,7 +199,7 @@ diagnostic, all `QuicConnectionException: timed out`) and intermittently failed 
 against quic-go (1/6 root diagnostic).
 
 Because that baseline predates F1 to F6 and records those failures, it does not close F7.
-`unsupported`: `ecn`. `unverified` (owned by #116 F7, awaiting a clean post-feature full matrix):
+`unsupported`: `ecn` (#257). `unverified` (owned by #258, split from #116 F7, awaiting a clean post-feature full matrix):
 multiplexing, longrtt, amplificationlimit, blackhole, handshakeloss, transferloss,
 handshakecorruption, transfercorruption, rebind-port and rebind-addr. F7 closes only once a
 post-feature full functional matrix passes and all 11 remaining `MUST` and `promised-optional`
