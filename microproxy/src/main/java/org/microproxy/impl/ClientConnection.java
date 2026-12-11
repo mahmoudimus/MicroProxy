@@ -58,6 +58,7 @@ import org.microproxy.FlowTracer;
 import org.microproxy.FullFlowContext;
 import org.microproxy.GeneratedResponses;
 import org.microproxy.Http3Options;
+import org.microproxy.HeadersWithUnderscoresAction;
 import org.microproxy.HttpFilters;
 import org.microproxy.HttpFiltersAdapter;
 import org.microproxy.HttpFiltersBuilder;
@@ -1555,9 +1556,10 @@ final class ClientConnection implements Runnable {
         // Header names first, for every protocol: what the trackers, authentication and filters see
         // has no dropped field, and a refused request reaches none of them. (A made-up CONNECT has
         // only the proxy's own fields.)
-        if (!implicitConnect && socksConnect == 0 && !HeaderNameRules.admit(
-                server.policy(channel.flowContext().getHttpVersion().majorVersion()).headersWithUnderscoresAction(),
-                request.headers(), server.stats.http)) {
+        HeadersWithUnderscoresAction underscores = implicitConnect || socksConnect != 0
+                ? HeadersWithUnderscoresAction.ALLOW
+                : server.policy(channel.flowContext().getHttpVersion().majorVersion()).headersWithUnderscoresAction();
+        if (!HeaderNameRules.admit(underscores, request.headers(), server.stats.http)) {
             channel.flowContext().addResponseFlag(ResponseFlag.DOWNSTREAM_PROTOCOL_ERROR);
             channel.flowContext().setResponseCodeDetails(HeaderNameRules.UNEXPECTED_UNDERSCORE);
             channel.reject(HttpResponseStatus.BAD_REQUEST);
@@ -1589,6 +1591,8 @@ final class ClientConnection implements Runnable {
             return false;
         }
         if (snapshot != null) body = new CountedBody(body, channel.flowContext());
+        // Its trailers too, once read, before they go on (outermost, for HeaderNameRules.refused).
+        body = HeaderNameRules.checkTrailers(underscores, body, channel.flowContext(), server.stats.http);
         boolean keepAlive = channel.clientKeepAlive(request);
         if (keepAlive && !implicitConnect && socksConnect == 0 && channel instanceof Http1ClientChannel
                 && !ProxyUtils.isCONNECT(request) && (drained.get() || server.drainClose())) {
@@ -1699,6 +1703,8 @@ final class ClientConnection implements Runnable {
      */
     private static void clientFailed(Exchange ex, IOException e) {
         if (ex.completed || ex.flow.hasResponseFlag(ResponseFlag.DOWNSTREAM_REMOTE_RESET)) return;
+        // Refused trailers are not a disconnect: the flow already says why (DPE).
+        if (HeaderNameRules.refused(ex.body)) return;
         boolean timedOut = false;
         for (Throwable t = e; t != null && !timedOut; t = t.getCause() == t ? null : t.getCause()) {
             timedOut = t instanceof SocketTimeoutException;
@@ -2595,6 +2601,7 @@ final class ClientConnection implements Runnable {
             LOG.log(Level.DEBUG, ex.log + "client failure", e);
             clientFailed(ex, e);
             if (ex.releasedServer != conn) conn.close();
+            if (HeaderNameRules.refused(ex.body)) return refuseTrailers(ex);
             if (e.getCause() instanceof HttpParseException bad && !ex.responseStarted) {
                 // A malformed request body (bad chunk framing): tell the client before closing.
                 ex.channel.reject(bad.status());
@@ -2622,11 +2629,28 @@ final class ClientConnection implements Runnable {
     }
 
     /** The client went away while its request body was being relayed: the exchange ends. */
-    private static boolean clientLeft(Exchange ex, ServerConnection conn, RequestPump pump) {
+    private boolean clientLeft(Exchange ex, ServerConnection conn, RequestPump pump) {
         LOG.log(Level.DEBUG, ex.log + "client failure while relaying the request body", pump.failure);
         clientFailed(ex, pump.failure);
         conn.close();
+        if (HeaderNameRules.refused(ex.body)) return refuseTrailers(ex);
         ex.channel.close();
+        return false;
+    }
+
+    /**
+     * Ends an exchange whose request trailers {@link HeaderNameRules} refused (the flow has its
+     * flag and details, and the trailers never went on): {@code 400} if the response has not
+     * begun, as Envoy's codecs answer, else the stream or connection is reset. The client
+     * connection does not stay open.
+     */
+    private boolean refuseTrailers(Exchange ex) {
+        if (ex.responseStarted) {
+            ex.channel.close();
+            return false;
+        }
+        sent(ex, new DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.BAD_REQUEST), ResponseSource.PROXY);
+        ex.channel.reject(HttpResponseStatus.BAD_REQUEST);
         return false;
     }
 
@@ -6483,7 +6507,15 @@ final class ClientConnection implements Runnable {
         ByteArrayOutputStream buffer = new ByteArrayOutputStream();
         HttpHeaders trailers = null;
         HttpContent content;
-        while ((content = ex.body.next()) != null) {
+        while (true) {
+            try {
+                content = ex.body.next();
+            } catch (HttpParseException e) {
+                if (!HeaderNameRules.refused(ex.body)) throw e;
+                refuseTrailers(ex);
+                return null;
+            }
+            if (content == null) break;
             if (buffer.size() + content.contentLength() > maxBytes) {
                 respondFailure(ex, new ProxyFailure.RequestTooLarge(maxBytes), false);
                 return null;

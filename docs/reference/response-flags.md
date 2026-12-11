@@ -23,7 +23,7 @@ as it did; trackers, filters, scripts (`ctx.failure`, `ctx.response_flags`,
 | nowhere to send it (`NoRoute`) | `NR` | `proxy_failure:no_route` |
 | the shared pool was exhausted (`NoConnectionAvailable`) | `UO` | `proxy_failure:no_connection_available` |
 | a refused or malformed request (`BadRequest`), or one too large (`RequestTooLarge`) | `DPE` | `proxy_failure:bad_request`, `proxy_failure:request_too_large`, `downstream_protocol_error` |
-| a request header name with an underscore, refused (`400`) by `headers_with_underscores_action` `reject_request` | `DPE` | `unexpected_underscore` |
+| a request header (or trailer) name with an underscore, refused (`400`) by `headers_with_underscores_action` `reject_request` | `DPE` | `unexpected_underscore` |
 | the client left before the response was complete | `DC` | `downstream_remote_disconnect` |
 | the client reset its HTTP/2 or HTTP/3 stream | `DR` | `downstream_remote_reset` |
 | a `ConcurrencyLimiter` refused it | `RL` | `concurrency_limited` |

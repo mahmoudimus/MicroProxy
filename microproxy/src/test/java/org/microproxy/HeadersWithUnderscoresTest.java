@@ -2,6 +2,7 @@ package org.microproxy;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.microproxy.MetricsAssertions.awaitValue;
 import static org.microproxy.MetricsAssertions.value;
@@ -10,22 +11,28 @@ import static org.microproxy.TestSupport.echoedHeader;
 import com.sun.net.httpserver.HttpServer;
 import com.sun.net.httpserver.HttpsServer;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.microproxy.http.HttpObject;
 import org.microproxy.http.HttpRequest;
+import org.microproxy.http.LastHttpContent;
 import org.microproxy.stats.StatsRegistry;
 import org.microproxy.tls.CertificateAuthority;
 import org.microproxy.tls.CertificateAuthorityMitmManager;
@@ -337,5 +344,274 @@ class HeadersWithUnderscoresTest {
         assertEquals(0, value(proxy.getStats(), REJECTED));
         assertEquals(0, value(proxy.getStats(), DROPPED));
         assertFalse(flows.records.stream().anyMatch(r -> r.responseCode() == 400), flows.records.toString());
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Request trailers: checked as Envoy's codecs check every header block
+    // ---------------------------------------------------------------------------------------
+
+    /**
+     * A raw HTTP/1.1 origin: each request it reads (head, chunks and trailer lines, as they came,
+     * up to the end of the trailers or to where the proxy closed the connection) goes into {@code
+     * saw}; complete ones are answered {@code 200}.
+     */
+    private static TestSupport.RawServer recordingOrigin(BlockingQueue<String> saw, AtomicInteger accepts) {
+        return TestSupport.rawServer(s -> {
+            accepts.incrementAndGet();
+            s.setSoTimeout(20_000);
+            InputStream in = s.getInputStream();
+            while (true) {
+                StringBuilder seen = new StringBuilder();
+                boolean complete = readRequest(in, seen);
+                if (!seen.isEmpty()) saw.add(seen.toString());
+                if (!complete) return;
+                TestSupport.write(s.getOutputStream(), "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+            }
+        });
+    }
+
+    /** Reads one request into {@code seen}; false if the connection ended first. */
+    private static boolean readRequest(InputStream in, StringBuilder seen) throws IOException {
+        boolean chunked = false;
+        while (true) {
+            String line = TestSupport.readUntil(in, "\r\n");
+            seen.append(line);
+            if (!line.endsWith("\r\n")) return false;
+            if (line.equals("\r\n")) break;
+            String lower = line.toLowerCase(Locale.ROOT);
+            chunked |= lower.startsWith("transfer-encoding:") && lower.contains("chunked");
+        }
+        if (!chunked) return true;
+        while (true) {
+            String size = TestSupport.readUntil(in, "\r\n");
+            seen.append(size);
+            if (!size.endsWith("\r\n")) return false;
+            int n = Integer.parseInt(size.strip(), 16);
+            if (n == 0) break;
+            byte[] data = in.readNBytes(n + 2);
+            seen.append(new String(data, StandardCharsets.ISO_8859_1));
+            if (data.length < n + 2) return false;
+        }
+        while (true) {
+            String trailer = TestSupport.readUntil(in, "\r\n");
+            seen.append(trailer);
+            if (!trailer.endsWith("\r\n")) return false;
+            if (trailer.equals("\r\n")) return true;
+        }
+    }
+
+    /** A chunked HTTP/1.1 proxy request to {@code origin} whose body {@code abc} ends with {@code trailerLines}. */
+    private static String chunkedPost(TestSupport.RawServer origin, String trailerLines) {
+        String authority = "127.0.0.1:" + origin.port();
+        return "POST http://" + authority + "/t HTTP/1.1\r\nHost: " + authority + "\r\nConnection: close\r\n"
+                + "Transfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n" + trailerLines + "\r\n";
+    }
+
+    private static io.github.mahmoudimus.http2.HeaderField h2Field(String name, String value) {
+        return new io.github.mahmoudimus.http2.HeaderField(name, value);
+    }
+
+    /** POSTs {@code abc} on {@code streamId}, ending it with trailers {@code x_forwarded_for} and {@code x-keep}. */
+    private static void postWithTrailers(H2TestClient c, int streamId) throws IOException {
+        c.headers(streamId, c.request("POST", "/t", "content-type", "text/plain"), false);
+        c.data(streamId, "abc".getBytes(StandardCharsets.US_ASCII), false);
+        c.headers(streamId, List.of(h2Field("x_forwarded_for", "1.2.3.4"), h2Field("x-keep", "yes")), true);
+    }
+
+    private static void assertNoUnderscoredField(String seen) {
+        String lower = seen.toLowerCase(Locale.ROOT);
+        assertFalse(lower.contains("x_forwarded_for") || lower.contains("x_b:"), seen);
+    }
+
+    @Test
+    void dropRemovesUnderscoredRequestTrailersOverHttp1() throws Exception {
+        BlockingQueue<String> saw = new LinkedBlockingQueue<>();
+        try (TestSupport.RawServer raw = recordingOrigin(saw, new AtomicInteger())) {
+            start(HeadersWithUnderscoresAction.DROP_HEADER);
+            String response = TestSupport.rawExchange(proxy.getListenAddress(),
+                    chunkedPost(raw, "X_Forwarded_For: 1.2.3.4\r\nx_b: 1\r\nX-Keep: yes\r\n"));
+            assertTrue(response.startsWith("HTTP/1.1 200"), response);
+            String seen = saw.poll(20, TimeUnit.SECONDS);
+            assertNotNull(seen, "the origin got the request");
+            assertTrue(seen.contains("3\r\nabc\r\n0\r\nX-Keep: yes\r\n\r\n"), seen);
+            assertNoUnderscoredField(seen);
+        }
+        assertEquals(200, flows.await(FlowRecord.Kind.HTTP1).responseCode());
+        // One per trailer field removed: X_Forwarded_For and x_b.
+        assertEquals(2, value(proxy.getStats(), DROPPED));
+        assertEquals(0, value(proxy.getStats(), REJECTED));
+    }
+
+    @Test
+    void rejectRefusesARequestWhoseTrailersHaveOneOverHttp1() throws Exception {
+        BlockingQueue<String> saw = new LinkedBlockingQueue<>();
+        try (TestSupport.RawServer raw = recordingOrigin(saw, new AtomicInteger())) {
+            start(HeadersWithUnderscoresAction.REJECT_REQUEST);
+            String response = TestSupport.rawExchange(proxy.getListenAddress(),
+                    chunkedPost(raw, "X_Forwarded_For: 1.2.3.4\r\nX-Keep: yes\r\n"));
+            assertTrue(response.startsWith("HTTP/1.1 400"), response);
+            assertTrue(response.toLowerCase(Locale.ROOT).contains("\r\nconnection: close\r\n"), response);
+            // The head and body had gone on; the request was cut off before its trailers.
+            String seen = saw.poll(20, TimeUnit.SECONDS);
+            assertNotNull(seen, "the origin got the request head");
+            assertNoUnderscoredField(seen);
+            assertFalse(seen.contains("\r\n0\r\n"), "the request never ended: " + seen);
+        }
+        FlowRecord record = rejectedRecord(FlowRecord.Kind.HTTP1);
+        assertEquals("unexpected_underscore", record.responseCodeDetails(), record.toString());
+        assertTrue(record.responseFlags().contains(ResponseFlag.DOWNSTREAM_PROTOCOL_ERROR), record.toString());
+        assertFalse(record.responseFlags().contains(ResponseFlag.DOWNSTREAM_CONNECTION_TERMINATION), record.toString());
+        assertEquals(ResponseSource.PROXY, record.source());
+        assertEquals(1, value(proxy.getStats(), REJECTED));
+        assertEquals(0, value(proxy.getStats(), DROPPED));
+        assertEquals(1, value(proxy.getStats(), "http.us.downstream_rq_4xx"));
+    }
+
+    @Test
+    void requestTrailersOverHttp2() throws Exception {
+        BlockingQueue<String> saw = new LinkedBlockingQueue<>();
+        AtomicInteger accepts = new AtomicInteger();
+        try (TestSupport.RawServer raw = recordingOrigin(saw, accepts)) {
+            String authority = "127.0.0.1:" + raw.port();
+            start(HeadersWithUnderscoresAction.DROP_HEADER);
+            try (H2TestClient c = H2TestClient.cleartext(proxy.getListenAddress(), authority).handshake()) {
+                postWithTrailers(c, 1);
+                assertEquals(200, c.response(1).status());
+            }
+            String seen = saw.poll(20, TimeUnit.SECONDS);
+            assertNotNull(seen, "the origin got the request");
+            assertTrue(seen.toLowerCase(Locale.ROOT).contains("\r\n0\r\nx-keep: yes\r\n\r\n"), seen);
+            assertNoUnderscoredField(seen);
+            assertEquals(1, value(proxy.getStats(), DROPPED));
+            proxy.abort();
+
+            start(HeadersWithUnderscoresAction.REJECT_REQUEST);
+            try (H2TestClient c = H2TestClient.cleartext(proxy.getListenAddress(), authority).handshake()) {
+                postWithTrailers(c, 1);
+                assertEquals(400, c.response(1).status());
+                // The connection carries on.
+                c.get(3, "/served");
+                assertEquals(200, c.response(3).status());
+            }
+            for (String request = saw.poll(20, TimeUnit.SECONDS); request != null && !request.startsWith("GET");
+                    request = saw.poll(20, TimeUnit.SECONDS)) {
+                assertNoUnderscoredField(request);
+                assertFalse(request.contains("\r\n0\r\n"), "the refused request never ended: " + request);
+            }
+        }
+        FlowRecord record = flows.await("a 400 HTTP/2 record",
+                r -> r.kind() == FlowRecord.Kind.HTTP2 && r.responseCode() == 400);
+        assertEquals("unexpected_underscore", record.responseCodeDetails(), record.toString());
+        assertTrue(record.responseFlags().contains(ResponseFlag.DOWNSTREAM_PROTOCOL_ERROR), record.toString());
+        assertEquals(1, value(proxy.getStats(), REJECTED));
+    }
+
+    @Test
+    void requestTrailersOnAFullDuplexHttp2Exchange() throws Exception {
+        // HTTP/2 at both ends: the request body is relayed on a thread of its own while the
+        // response comes back.
+        BlockingQueue<String> originTrailers = new LinkedBlockingQueue<>();
+        List<String> origin = new ArrayList<>();
+        try (H2TestOrigin h2Origin = new H2TestOrigin(Http2UpstreamTest.originContext(), s -> {
+            s.readBody();
+            List<String> names = new ArrayList<>();
+            s.trailers.forEach(f -> names.add(f.name()));
+            // (A stream the proxy reset ends as if complete, without trailers.)
+            originTrailers.add(s.reset ? "reset" : String.join(",", names));
+            s.respond(200, true, "content-type", "text/plain");
+        })) {
+            String target = "localhost:" + h2Origin.port();
+            for (HeadersWithUnderscoresAction action : List.of(HeadersWithUnderscoresAction.DROP_HEADER,
+                    HeadersWithUnderscoresAction.REJECT_REQUEST)) {
+                if (proxy != null) proxy.abort();
+                proxy = Http2UpstreamTest.mitm().withHttp2(true).withName("us").withMetrics(true)
+                        .plusActivityTracker(flows).withHeadersWithUnderscoresAction(action).start();
+                try (H2TestClient c = H2TestClient.connect(proxy.getListenAddress(), target,
+                        Http2UpstreamTest.proxyCa.clientContext()).handshake()) {
+                    postWithTrailers(c, 1);
+                    assertEquals(action == HeadersWithUnderscoresAction.DROP_HEADER ? 200 : 400, c.response(1).status());
+                }
+                // What the origin's stream ended with (the client may have its answer first).
+                origin.add(originTrailers.poll(20, TimeUnit.SECONDS));
+            }
+        }
+        // The first request reached the origin with x-keep alone; the second was reset before its
+        // trailers went on.
+        assertEquals(List.of("x-keep", "reset"), origin);
+        FlowRecord record = flows.await("a 400 HTTP/2 record",
+                r -> r.kind() == FlowRecord.Kind.HTTP2 && r.responseCode() == 400);
+        assertEquals("unexpected_underscore", record.responseCodeDetails(), record.toString());
+        assertTrue(record.responseFlags().contains(ResponseFlag.DOWNSTREAM_PROTOCOL_ERROR), record.toString());
+        assertEquals(1, value(proxy.getStats(), REJECTED));
+    }
+
+    @Test
+    void requestTrailersOfABufferedRequestAndOfOneWhoseBodyFiltersSee() throws Exception {
+        BlockingQueue<String> saw = new LinkedBlockingQueue<>();
+        AtomicInteger accepts = new AtomicInteger();
+        List<String> filterTrailers = new CopyOnWriteArrayList<>();
+        try (TestSupport.RawServer raw = recordingOrigin(saw, accepts)) {
+            // A filter source that buffers each request: refused once its trailers are read, before
+            // the server is ever contacted.
+            proxy = bootstrap().withHeadersWithUnderscoresAction(HeadersWithUnderscoresAction.REJECT_REQUEST)
+                    .withFiltersSource(new HttpFiltersSourceAdapter() {
+                        @Override
+                        public int getMaximumRequestBufferSizeInBytes() {
+                            return 1 << 20;
+                        }
+                    }).start();
+            String response = TestSupport.rawExchange(proxy.getListenAddress(),
+                    chunkedPost(raw, "X_Forwarded_For: 1.2.3.4\r\n"));
+            assertTrue(response.startsWith("HTTP/1.1 400"), response);
+            assertEquals(0, accepts.get(), "the server was never contacted");
+            assertEquals(1, value(proxy.getStats(), REJECTED));
+            FlowRecord record = rejectedRecord(FlowRecord.Kind.HTTP1);
+            assertEquals("unexpected_underscore", record.responseCodeDetails(), record.toString());
+            proxy.abort();
+
+            // A filter that sees the body's pieces sees the trailers with the field removed.
+            proxy = bootstrap().withHeadersWithUnderscoresAction(HeadersWithUnderscoresAction.DROP_HEADER)
+                    .withFiltersSource(new HttpFiltersSourceAdapter() {
+                        @Override
+                        public HttpFilters filterRequest(HttpRequest originalRequest, FlowContext ctx) {
+                            return new HttpFiltersAdapter(originalRequest, ctx) {
+                                @Override
+                                public org.microproxy.http.HttpResponse clientToProxyRequest(HttpObject httpObject) {
+                                    if (httpObject instanceof LastHttpContent last) {
+                                        List<String> names = new ArrayList<>();
+                                        last.trailingHeaders().forEach(e -> names.add(e.getKey()));
+                                        filterTrailers.add(String.join(",", names));
+                                    }
+                                    return null;
+                                }
+                            };
+                        }
+                    }).start();
+            response = TestSupport.rawExchange(proxy.getListenAddress(),
+                    chunkedPost(raw, "X_Forwarded_For: 1.2.3.4\r\nX-Keep: yes\r\n"));
+            assertTrue(response.startsWith("HTTP/1.1 200"), response);
+            String seen = saw.poll(20, TimeUnit.SECONDS);
+            assertNotNull(seen, "the origin got the request");
+            assertTrue(seen.contains("\r\n0\r\nX-Keep: yes\r\n\r\n"), seen);
+            assertNoUnderscoredField(seen);
+            assertEquals(List.of("X-Keep"), filterTrailers);
+            assertEquals(1, value(proxy.getStats(), DROPPED));
+        }
+    }
+
+    @Test
+    void allowForwardsUnderscoredRequestTrailers() throws Exception {
+        BlockingQueue<String> saw = new LinkedBlockingQueue<>();
+        try (TestSupport.RawServer raw = recordingOrigin(saw, new AtomicInteger())) {
+            start(HeadersWithUnderscoresAction.ALLOW);
+            String response = TestSupport.rawExchange(proxy.getListenAddress(),
+                    chunkedPost(raw, "X_Forwarded_For: 1.2.3.4\r\n"));
+            assertTrue(response.startsWith("HTTP/1.1 200"), response);
+            String seen = saw.poll(20, TimeUnit.SECONDS);
+            assertNotNull(seen, "the origin got the request");
+            assertTrue(seen.contains("\r\n0\r\nX_Forwarded_For: 1.2.3.4\r\n\r\n"), seen);
+        }
+        assertEquals(0, value(proxy.getStats(), DROPPED));
+        assertEquals(0, value(proxy.getStats(), REJECTED));
     }
 }
