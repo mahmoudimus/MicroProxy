@@ -14,6 +14,7 @@ import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import javax.net.ssl.SSLSession;
 import javax.net.ssl.SSLSocket;
@@ -419,11 +420,15 @@ final class Http2Origins {
      * #forTunnels}): starts HTTP/2 on it as the client, which reads the agent's SETTINGS, and keeps
      * it under {@code key} for exchanges.
      *
+     * @param adopted told of the connection just before it is kept, under the lock no stream is
+     *     handed out without, so whatever it records is there before the connection takes its
+     *     first stream; not told when the relay is stopping. It must be quick and take no lock
      * @return the connection
      * @throws IOException if HTTP/2 could not be started, or the relay is stopping (the carrier is
      *     closed)
      */
-    Http2UpstreamConnection adoptTunnel(ServerConnection carrier, Key key) throws IOException {
+    Http2UpstreamConnection adoptTunnel(ServerConnection carrier, Key key, Consumer<Http2UpstreamConnection> adopted)
+            throws IOException {
         if (!tunnels) throw new IllegalStateException("not a relay's tunnels");
         Http2UpstreamConnection c = new Http2UpstreamConnection(server, this, carrier, key, null);
         // (start closes the carrier when it fails.)
@@ -432,7 +437,10 @@ final class Http2Origins {
         lock.lock();
         try {
             late = closed;
-            if (!late) index(c, key.authority());
+            if (!late) {
+                adopted.accept(c);
+                index(c, key.authority());
+            }
             changed.signalAll();
         } finally {
             lock.unlock();
