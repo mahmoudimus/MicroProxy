@@ -3429,6 +3429,7 @@ final class ClientConnection implements Runnable {
             }
         }
         ex.tunnelBackend = backend;
+        ex.flow.tunnelBackend(backend);
         // What the agent is asked for: its backend's port, which it maps to its own host.
         HostAndPort agentTarget = new HostAndPort(backend, target.port());
         String hostAndPort = agentTarget.toString();

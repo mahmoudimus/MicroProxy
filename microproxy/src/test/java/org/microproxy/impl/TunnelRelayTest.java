@@ -17,6 +17,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
@@ -730,6 +731,28 @@ class TunnelRelayTest {
         assertEquals(200, r.status(), r.body());
         assertEquals(3, agent.streams());
         assertEquals(List.of("ann", "ann", "ann"), agent.users());
+    }
+
+    @Test
+    void aConnectsRecordNamesItsBackendAsARequestsDoes() throws Exception {
+        // %MP_TUNNEL_BACKEND% (FlowContext.tunnelBackend()) is the backend routing picked, for a
+        // CONNECT as for a request: next to the agent that took it, and also when none did.
+        DefaultHttpProxyServer relay = relay();
+        Response none = http1(relay, "CONNECT nobody.example:443 HTTP/1.1\r\nHost: nobody.example:443\r\n\r\n");
+        assertEquals(503, none.status(), none.body());
+        FlowRecord unserved = record("nobody.example:443");
+        assertEquals(Set.of(ResponseFlag.NO_HEALTHY_UPSTREAM), unserved.responseFlags());
+        assertEquals(Optional.of("notebooks"), unserved.context().tunnelBackend(), "no agent took it");
+        assertEquals(Optional.empty(), unserved.context().tunnelAgent());
+        agent(relay, "a");
+        assertEquals(403, http1(relay, "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n").status());
+        FlowRecord connect = record("example.com:443");
+        assertEquals(Optional.of("notebooks"), connect.context().tunnelBackend());
+        assertTrue(connect.context().tunnelAgent().isPresent(), "the agent that took it");
+        assertEquals(200, get(relay, "/plain").status());
+        FlowRecord plain = record("/plain");
+        assertEquals(plain.context().tunnelBackend(), connect.context().tunnelBackend());
+        assertEquals(plain.context().tunnelAgent(), connect.context().tunnelAgent());
     }
 
     private interface IoSupplier<T> {
