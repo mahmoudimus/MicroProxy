@@ -557,6 +557,48 @@ class AioquicInteropTest {
     }
 
     @Test
+    void javaClientWithCompatibleVersion2FollowsAnAioquicServerToIt() throws Exception {
+        // No profile: the client's own version_information offers version 2 first, and aioquic's
+        // server moves the connection there (RFC 9368 compatible version negotiation)
+        ClientConfig config = ClientConfig.builder(javaClient(null, null, QuicVersion.V1).tls())
+                .transport(transport()).compatibleVersions(QuicVersion.V2).build();
+        try (PythonServer py = new PythonServer();
+                QuicClient client = QuicClient.create(config)) {
+            QuicConnection c = client.connect(py.address(), "localhost", Duration.ofSeconds(20));
+            assertEquals(QuicVersion.V2, c.version());
+            byte[] d = LoopbackTest.data(7, 50_000);
+            assertArrayEquals(EchoServer.sha256().digest(d), LoopbackTest.echo(c, d));
+            c.close();
+        }
+    }
+
+    @Test
+    void javaClientRestartsAfterAioquicsVersionNegotiation() throws Exception {
+        // A version 2 client and a server of version 1 only: the Version Negotiation packet leads
+        // to one new attempt in version 1, whose version_information aioquic authenticates
+        ClientConfig config = ClientConfig.builder(javaClient(null, null, QuicVersion.V2).tls())
+                .transport(transport()).version(QuicVersion.V2).versionNegotiationRestart(true).build();
+        try (PythonServer py = new PythonServer("--version", "1");
+                QuicClient client = QuicClient.create(config)) {
+            QuicConnection c = client.connect(py.address(), "localhost", Duration.ofSeconds(20));
+            assertEquals(QuicVersion.V1, c.version());
+            byte[] d = LoopbackTest.data(8, 50_000);
+            assertArrayEquals(EchoServer.sha256().digest(d), LoopbackTest.echo(c, d));
+            c.close();
+        }
+    }
+
+    @Test
+    void javaClientWithoutRestartFailsOnAioquicsVersionNegotiation() throws Exception {
+        try (PythonServer py = new PythonServer("--version", "1");
+                QuicClient client = QuicClient.create(javaClient(null, null, QuicVersion.V2))) {
+            QuicConnectionException e = org.junit.jupiter.api.Assertions.assertThrows(QuicConnectionException.class,
+                    () -> client.connect(py.address(), "localhost", Duration.ofSeconds(20)));
+            assertEquals(ConnectionError.Kind.VERSION_MISMATCH, e.error().kind());
+        }
+    }
+
+    @Test
     void javaClientSpeaksQuicVersion2() throws Exception {
         try (PythonServer py = new PythonServer();
                 QuicClient client = QuicClient.create(javaClient(null, null, QuicVersion.V2))) {

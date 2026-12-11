@@ -12,7 +12,9 @@ Raw QUIC streams with the ALPN "microproxy-test":
 It prints "LISTENING <port>" once bound, then one line per event the tests check:
 "CONNECTED <cipher suite>", "RESUMED <session resumed> <early data accepted>" and
 "TERMINATED <error code> <reason>". With --tickets it issues session tickets, keeps them in
-memory and accepts 0-RTT data with them. It runs until stdin closes.
+memory and accepts 0-RTT data with them. Each --version (1 or 2) limits the QUIC versions it
+supports to those listed, in order; clients of other versions get Version Negotiation. It runs
+until stdin closes.
 """
 
 import argparse
@@ -23,6 +25,7 @@ import sys
 from aioquic.asyncio import serve
 from aioquic.asyncio.protocol import QuicConnectionProtocol
 from aioquic.quic.configuration import QuicConfiguration
+from aioquic.quic.packet import QuicProtocolVersion
 from aioquic.quic.events import (
     ConnectionTerminated,
     DatagramFrameReceived,
@@ -33,6 +36,7 @@ from aioquic.quic.events import (
 from aioquic.tls import CipherSuite
 
 ALPN = "microproxy-test"
+VERSIONS = {"1": QuicProtocolVersion.VERSION_1, "2": QuicProtocolVersion.VERSION_2}
 
 
 def emit(line):
@@ -106,6 +110,8 @@ async def main(args):
     )
     if args.cipher_suite:
         configuration.cipher_suites = [CipherSuite[name] for name in args.cipher_suite]
+    if args.version:
+        configuration.supported_versions = [VERSIONS[v] for v in args.version]
     configuration.load_cert_chain(args.certificate, args.private_key)
     if args.secrets_log:
         configuration.secrets_log_file = open(args.secrets_log, "a")
@@ -140,6 +146,7 @@ if __name__ == "__main__":
     parser.add_argument("--cipher-suite", action="append", help="e.g. AES_128_GCM_SHA256")
     parser.add_argument("--retry", action="store_true")
     parser.add_argument("--tickets", action="store_true", help="issue session tickets and accept 0-RTT")
+    parser.add_argument("--version", action="append", choices=sorted(VERSIONS), help="a QUIC version to support")
     parser.add_argument("--secrets-log")
     parser.add_argument("--qlog", help="a directory for qlog files, one per connection, written as it closes")
     asyncio.run(main(parser.parse_args()))
