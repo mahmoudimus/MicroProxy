@@ -2220,12 +2220,19 @@
       "requirement_level": "promised-optional",
       "implementation": [
         "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#setPriority",
-        "quic/src/main/java/io/github/mahmoudimus/quic/QuicStream.java#QuicStream"
+        "quic/src/main/java/io/github/mahmoudimus/quic/QuicStream.java#setPriority",
+        "quic/src/main/java/io/github/mahmoudimus/quic/QuicStream.java#priority"
       ],
-      "tests": [],
-      "status": "unsupported",
-      "issue": 116,
-      "notes": "Priorities exist only on the sans-I/O Connection; the blocking QuicStream has no thread-safe setPriority(int). Issue #116 F4."
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/StreamPriorityLoopbackTest.java#raisedStreamCompletesFirstUnderConcurrentWriters",
+        "quic/src/test/java/io/github/mahmoudimus/quic/StreamPriorityLoopbackTest.java#setterRacingLocalCloseFailsWithoutHanging",
+        "quic/src/test/java/io/github/mahmoudimus/quic/StreamPriorityLoopbackTest.java#setterRacingPeerCloseFailsWithoutHanging",
+        "quic/src/test/java/io/github/mahmoudimus/quic/StreamPriorityLoopbackTest.java#receiveOnlyStreamRejectsPriority",
+        "quic/src/test/java/io/github/mahmoudimus/quic/StreamPriorityLoopbackTest.java#resetStreamRejectsPriorityAndKeepsTheOldOne"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "QuicStream.setPriority(int) and priority() set and read a stream's send priority under the connection lock and wake the driver; a receive-only stream is rejected, and a reset stream or a closed connection fails with an IOException and keeps the old priority. It orders this side's sending only; nothing is signalled to the peer (no RFC 9218)."
     },
     {
       "id": "streams.priority.reprioritize-queued",
@@ -2235,15 +2242,21 @@
       "requirement_level": "promised-optional",
       "implementation": [
         "quic/src/main/java/io/github/mahmoudimus/quic/connection/StreamsState.java#setPriority",
-        "quic/src/main/java/io/github/mahmoudimus/quic/connection/PendingStreamsQueue.java#pushPending",
-        "quic/src/main/java/io/github/mahmoudimus/quic/connection/PendingStreamsQueue.java#reinsertPending"
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/PendingStreamsQueue.java#requeue",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/PendingStreamsQueue.java#pushPending"
       ],
       "tests": [
-        "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamsStateTest.java#requeueStreamPriority"
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamsStateTest.java#requeueStreamPriority",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamsStateTest.java#loweredAfterEnqueueSendsLast",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamsStateTest.java#reprioritizedToEqualPrioritiesRoundRobinInTheOrderMoved",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamsStateTest.java#settingTheSamePriorityKeepsTheStreamsPlace",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/StreamsStateTest.java#reprioritizingThePartlyWrittenStreamEndsItsTurnWithoutFairness",
+        "quic/src/test/java/io/github/mahmoudimus/quic/StreamPriorityLoopbackTest.java#raisedStreamCompletesFirstUnderConcurrentWriters",
+        "quic/src/test/java/io/github/mahmoudimus/quic/StreamPriorityLoopbackTest.java#equalPrioritiesShareTheLink"
       ],
-      "status": "partial",
-      "issue": 116,
-      "notes": "A queued entry keeps the priority it was queued with for one more send, then requeues with the new one; no loopback test observes the transmitted order. Issue #116 F4."
+      "status": "supported",
+      "issue": null,
+      "notes": "A queued stream whose priority changes moves at once (PendingStreamsQueue.requeue), behind the streams already queued at its new priority; setting the priority it has keeps its place. Over loopback UDP, a stream raised after three writers queued their data finishes first, and the equal-priority control shares the link."
     },
     {
       "id": "streams.priority.rfc9218-scheduling",
@@ -2403,10 +2416,12 @@
         "quic/src/main/java/io/github/mahmoudimus/quic/token/TokenPayload.java#TokenPayload",
         "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#cacheKey"
       ],
-      "tests": [],
-      "status": "unsupported",
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/CompatibleVersionNegotiationTest.java#ticketsAndTokensOfAVersion2ConnectionDoNotStartAVersion1One"
+      ],
+      "status": "partial",
       "issue": 116,
-      "notes": "Session tickets and NEW_TOKEN tokens carry no QUIC version, the client cache is keyed by server name only, and the server does not check the originating version. Found by F0; needs an owned issue (#116 until created)."
+      "notes": "Client: tickets and NEW_TOKEN tokens are cached per QUIC version (Connection.cacheKey: the bare key for version 1, the key and the version number otherwise), stored under the version the connection ends in and taken only for the version an attempt starts in. Server: session tickets and tokens carry no QUIC version, and the server does not check the version they were issued under. Found by F0; needs an owned issue (#116 until created)."
     },
     {
       "id": "vn.v2.version-information",

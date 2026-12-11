@@ -9,8 +9,8 @@ participate in proxy routing or change browser profiles.
 
 The library implements QUIC v1 and direct v2, TLS 1.3, bidirectional/unidirectional
 streams, Retry, AES-128-GCM/AES-256-GCM/ChaCha20-Poly1305, key updates, ticket
-resumption, 0-RTT, DATAGRAM, and client/server migration machinery. Stream priority
-scheduling is exposed through the sans-I/O `Connection` API, not the blocking facade.
+resumption, 0-RTT, DATAGRAM, and client/server migration machinery. Stream send
+priorities are exposed on the sans-I/O `Connection` and on the blocking `QuicStream`.
 
 Basic Version Negotiation includes server responses and client version-mismatch
 detection, without automatic retry. The library also has partial client-side
