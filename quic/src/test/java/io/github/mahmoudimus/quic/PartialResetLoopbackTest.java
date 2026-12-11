@@ -188,6 +188,26 @@ class PartialResetLoopbackTest {
     }
 
     @Test
+    void rejectedResetLeavesTheStreamWorking() throws Exception {
+        QuicConnection c = connect(true, 1 << 20);
+        byte[] data = LoopbackTest.data(6, 30_000);
+        QuicStream s = c.openBidirectionalStream();
+        CountDownLatch go = new CountDownLatch(1);
+        go.countDown();
+        CompletableFuture<Received> reader = reader(go);
+        OutputStream out = s.getOutputStream();
+        out.write(data, 0, 10_000);
+        assertThrows(IllegalArgumentException.class, () -> s.reset(-1), "not a varint");
+        assertThrows(IllegalArgumentException.class, () -> s.reset(1L << 62), "not a varint");
+        out.write(data, 10_000, 20_000);
+        out.close();
+        Received r = reader.get(60, TimeUnit.SECONDS);
+        assertNull(r.failure(), "the stream ended normally");
+        assertArrayEquals(data, r.data());
+        c.close();
+    }
+
+    @Test
     void aServerThatDidNotAdvertiseItGetsAPlainReset() throws Exception {
         QuicConnection c = connect(false, 1 << 20);
         byte[] data = LoopbackTest.data(4, 20_000);

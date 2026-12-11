@@ -136,6 +136,8 @@ public final class QuicStream implements Closeable {
      * <p>After {@link #resetAt(long, long)} it lowers that reset's Reliable Size to 0, and the
      * error code must be the same.
      *
+     * <p>Rejected arguments leave the stream as it was.
+     *
      * @param errorCode the application error code
      * @throws IOException if the connection is gone or the stream was already reset or finished
      *     and acknowledged
@@ -149,8 +151,8 @@ public final class QuicStream implements Closeable {
         driver.lock.lock();
         try {
             connection.checkOpen();
-            output.closed = true;
             conn.resetStream(id, errorCode);
+            output.closed = true;
         } catch (StreamException e) {
             throw new IOException("cannot reset " + id + ": " + e.getMessage());
         } finally {
