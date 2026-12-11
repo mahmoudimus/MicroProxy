@@ -721,7 +721,7 @@ class CommittedRunnerRowsTest(unittest.TestCase):
                                      '%s: the %s receives TESTCASE=%s and the wrapper exits %d, but the row is %s'
                                      % (row['id'], role, testcase, rc, row['status']))
         self.assertIn(('client', 'transfer'), exits)
-        self.assertEqual(127, exits[('server', 'connectionmigration')])
+        self.assertEqual(0, exits[('server', 'connectionmigration')])
 
     def test_runner_rows_follow_the_case_scoped_results(self):
         # A result file with a case_scope was run to measure those cases; each runner row for a case and

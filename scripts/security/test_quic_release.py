@@ -640,7 +640,10 @@ class ResultFileTest(unittest.TestCase):
         parsed, problems = release.parse_results(release.loads(path.read_bytes()), 'cm')
         self.assertEqual([], problems)
         self.assertEqual({('connectionmigration', 'client', 'picoquic', 'succeeded'),
-                          ('connectionmigration', 'server', 'ngtcp2', 'unsupported')},
+                          ('connectionmigration', 'client', 'ngtcp2', 'failed'),
+                          ('connectionmigration', 'server', 'ngtcp2', 'succeeded'),
+                          ('connectionmigration', 'server', 'picoquic', 'succeeded'),
+                          ('connectionmigration', 'server', 'quic-go', 'failed')},
                          {(o.case, o.role, o.peer, o.result) for o in parsed.outcomes})
         self.assertRegex(parsed.image_digest, release.DIGEST)
 

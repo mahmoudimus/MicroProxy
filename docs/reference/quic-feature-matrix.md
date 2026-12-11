@@ -110,13 +110,17 @@ Until those issues exist, both rows point at #116. The runner's `ecn` case stays
 
 Supported in the library: a server follows its client and validates the new path, a client
 probes or rebinds, `disable_active_migration` works both ways, and the preferred address works on
-client and server (`migration.preferred-address.client`, `migration.preferred-address.server`).
-These are tested on the in-memory pair, on loopback, and against aioquic where it takes part.
+client and server (`migration.preferred-address.client`, `migration.preferred-address.server`); a
+server validates the path from its preferred address before it sends from there (RFC 9000 section
+9.6.2). These are tested on the in-memory pair, on loopback, and against aioquic where it takes
+part. The runner's server `connectionmigration` case exercises the server's preferred address
+(`migration.preferred-address.runner`, `supported`): it passed against the ngtcp2 and picoquic
+clients in the
+[2026-12-11 connectionmigration run](https://github.com/mahmoudimus/MicroProxy/blob/main/quic-interop/results/2026-12-11-connectionmigration.json).
 
 | Gap | Role | Level | Status | Detail |
 |---|---|---|---|---|
 | `migration.preferred-address.fallback` | client | MUST | `unverified` | No test of an unreachable or late-validating preferred address |
-| `migration.preferred-address.runner` | server | promised-optional | `unsupported` | The runner sends `connectionmigration` only to the server, and the adapter exits 127: with the case enabled, the server's first packet on the new path carried no PATH_CHALLENGE (RFC 9000 section 9.6.3) |
 
 ## DATAGRAM (RFC 9221)
 
@@ -159,12 +163,14 @@ passed in both roles in the
 [2026-10-28 local run](https://github.com/mahmoudimus/MicroProxy/blob/main/quic-interop/results/2026-10-28.json):
 handshake, transfer, chacha20, retry, resumption, zerortt, keyupdate, http3 and ipv6 against
 aioquic, and handshake and transfer against quic-go. http3 and ipv6 are outside the baseline.
-The client role of `connectionmigration` is `supported` from the
+Both roles of `connectionmigration` are `supported` from the
 [2026-12-11 connectionmigration run](https://github.com/mahmoudimus/MicroProxy/blob/main/quic-interop/results/2026-12-11-connectionmigration.json):
-it passed against picoquic, and the runner traced the path and connection ID change.
+the server passed against the ngtcp2 and picoquic clients and the client against picoquic, and the
+runner traced the path and connection ID change. The server failed against the quic-go client,
+which did not move to the preferred address, and the client failed against the ngtcp2 server,
+whose first packet from its preferred address carries no PATH_CHALLENGE.
 
-`unsupported`: `v2` (the adapter exits 127 in both roles), the server role of
-`connectionmigration` (the adapter exits 127) and `ecn`. `unverified`, because the 2026-10-28
+`unsupported`: `v2` (the adapter exits 127 in both roles) and `ecn`. `unverified`, because the 2026-10-28
 image never ran them: multiplexing, longrtt, amplificationlimit, blackhole,
 handshakeloss, transferloss, handshakecorruption, transfercorruption, rebind-port and rebind-addr.
 The complete functional matrix is #116's F7. These are local runs of the upstream runner, not

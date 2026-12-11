@@ -2,13 +2,15 @@
   "schema": 1,
   "date": "2026-12-11",
   "scope": "Local upstream-runner execution of connectionmigration only, Linux amd64 containers on a Linux host. Not a public-service result or security proof.",
-  "case_scope": ["connectionmigration"],
-  "source_commit": "6fe56b67e6016c069ab964822c8cd1756f755f62",
-  "image": "mahmoudimus/microproxy-quic-interop:6fe56b67e601",
-  "image_id": "sha256:471e0a8a6cbff4d50dc985b7f96d3a20862f035f9f4063bb3a75495da6d7b9ba",
-  "image_digest": "sha256:471e0a8a6cbff4d50dc985b7f96d3a20862f035f9f4063bb3a75495da6d7b9ba",
+  "case_scope": [
+    "connectionmigration"
+  ],
+  "source_commit": "b73a432f86ab8009e38ad8ab334a15e001484373",
+  "image": "mahmoudimus/microproxy-quic-interop:b73a432f86ab",
+  "image_id": "sha256:16b1c22b23d6ffb2e9efb1e6a9afa77dd79120ddc6707cd4466996c5e80c5ddd",
+  "image_digest": "sha256:16b1c22b23d6ffb2e9efb1e6a9afa77dd79120ddc6707cd4466996c5e80c5ddd",
   "image_digest_kind": "Local containerd OCI image index digest of an unpublished build, the same value as image_id: the run host uses the containerd snapshotter, where an image's ID is its index digest (as for the baseline image_id below, which equals the image_digest of 2026-12-11-baseline.json). Not pushed; a registry push may produce a different index digest.",
-  "jar_sha256": "2489dcb7a4db00f43bde53cdf83ef6839cebabe46af2fba666b4d98fbdb2a637",
+  "jar_sha256": "56f232f12536c258cff3b7197fb9fde4dc8716290676e426629a5d39727aebe9",
   "runner_commit": "a1004d4b60a6894ea33736a555f294c663e54b22",
   "peer_images": {
     "ngtcp2": "ghcr.io/ngtcp2/ngtcp2-interop@sha256:187fcbddae6c199b387fded62f4b4fb040142376a89b510ad690247017837a9e",
@@ -19,34 +21,11 @@
   "runner_mapping": "The runner sends TESTCASE=connectionmigration to the server and TESTCASE=transfer to the client.",
   "endpoint_support": {
     "client": "supported",
-    "server": "unsupported (exit 127) until the library defect is fixed"
+    "server": "supported"
   },
   "port_only_migration": "The runner's path key is (address, port) for both ends, so a preferred address on the same IP with another port counts as a new path: the picoquic server's 4433 on 193.167.100.100 passed.",
-  "passed_test_role_pairs": 1,
+  "passed_test_role_pairs": 3,
   "runs": [
-    {
-      "name": "cli-picoquic",
-      "microproxy_role": "client",
-      "runner_uid": 1000,
-      "servers": [
-        "picoquic"
-      ],
-      "clients": [
-        "microproxy"
-      ],
-      "quic_version": "0x1",
-      "start_time": 1796984713.292636,
-      "end_time": 1796984845.655215,
-      "results": [
-        {
-          "abbr": "CM",
-          "name": "connectionmigration",
-          "result": "succeeded"
-        }
-      ],
-      "runner_check_line": "DCID changed to 1d:26:11:91:e1:f4:17:d3 during active migration to (('193.167.0.100', 38865), ('193.167.100.100', 4433))",
-      "raw_result_sha256": "f10e764854e24d562478d2fd1dc6057d828a904cb266218909f01bd3fa41dbf5"
-    },
     {
       "name": "srv-ngtcp2",
       "microproxy_role": "server",
@@ -58,20 +37,170 @@
         "ngtcp2"
       ],
       "quic_version": "0x1",
-      "start_time": 1796984846.157043,
-      "end_time": 1796984877.297311,
+      "start_time": 1797002304.379368,
+      "end_time": 1797002367.314908,
       "results": [
         {
           "abbr": "CM",
           "name": "connectionmigration",
-          "result": "unsupported"
+          "result": "succeeded"
         }
       ],
-      "runner_check_line": "Test: connectionmigration took 21.179658s, status: TestResult.UNSUPPORTED",
-      "raw_result_sha256": "c81394d121f3b9672a101be47144532bba3e21cb0cd8644fdb9b73778d4a2de6",
-      "cause": "The server exits 127 for connectionmigration until the library defect below is fixed."
+      "runner_check_line": "DCID changed to 96:85:28:4c:ae:81:44:dc during active migration to (('fd00:cafe:cafe::100', 46258), ('fd00:cafe:cafe:100::100', 45625))",
+      "raw_result_sha256": "fc09ac1a92941690e48b0605895b278b69d26f91e3853bc8b03104a1b7f1c1b4"
+    },
+    {
+      "name": "srv-picoquic",
+      "microproxy_role": "server",
+      "runner_uid": 1000,
+      "servers": [
+        "microproxy"
+      ],
+      "clients": [
+        "picoquic"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1797002367.546491,
+      "end_time": 1797002437.419294,
+      "results": [
+        {
+          "abbr": "CM",
+          "name": "connectionmigration",
+          "result": "succeeded"
+        }
+      ],
+      "runner_check_line": "DCID changed to 27:bb:71:35:70:8a:94:f9 during active migration to (('fd00:cafe:cafe::100', 41940), ('fd00:cafe:cafe:100::100', 37595))",
+      "raw_result_sha256": "8bbe9b9f646ec48c3ded05da1d3d260b5e01c731c4c2d095164715a715848c95"
+    },
+    {
+      "name": "srv-quic-go",
+      "microproxy_role": "server",
+      "runner_uid": 1000,
+      "servers": [
+        "microproxy"
+      ],
+      "clients": [
+        "quic-go"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1797002437.951209,
+      "end_time": 1797002508.420324,
+      "results": [
+        {
+          "abbr": "CM",
+          "name": "connectionmigration",
+          "result": "failed"
+        }
+      ],
+      "runner_check_line": "Server saw only a single path in use; test broken?",
+      "raw_result_sha256": "0113f4402e3b6f04a7ce02f7c0ba4ce6a5ae8f47217ced8e47bb1e73c5777633",
+      "cause": "Peer: the quic-go client did not move to the advertised preferred address."
+    },
+    {
+      "name": "cli-picoquic",
+      "microproxy_role": "client",
+      "runner_uid": 1000,
+      "servers": [
+        "picoquic"
+      ],
+      "clients": [
+        "microproxy"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1797002508.769402,
+      "end_time": 1797002601.818804,
+      "results": [
+        {
+          "abbr": "CM",
+          "name": "connectionmigration",
+          "result": "succeeded"
+        }
+      ],
+      "runner_check_line": "DCID changed to d0:4f:3c:21:44:0d:b8:8d during active migration to (('193.167.0.100', 60007), ('193.167.100.100', 4433))",
+      "raw_result_sha256": "1c31fe6b71d657decd9963f45784cbf8ec4a678df5cf327c832e66d9d99e6369"
+    },
+    {
+      "name": "cli-ngtcp2",
+      "microproxy_role": "client",
+      "runner_uid": 1000,
+      "servers": [
+        "ngtcp2"
+      ],
+      "clients": [
+        "microproxy"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1797002602.859545,
+      "end_time": 1797002677.381459,
+      "results": [
+        {
+          "abbr": "CM",
+          "name": "connectionmigration",
+          "result": "failed"
+        }
+      ],
+      "runner_check_line": "First server packet on new path (('193.167.100.100', 4433), ('193.167.0.100', 36484)) did not contain a PATH_CHALLENGE frame",
+      "raw_result_sha256": "d429affb5f7212f2eb5d0c0fb216118a22d6ecba4db1624df1d27697cdd11382",
+      "cause": "Peer: the ngtcp2 server's first packet from its preferred address carries PATH_RESPONSE without PATH_CHALLENGE; it challenges later and the MicroProxy client answers."
     }
   ],
+  "client_only_image": {
+    "note": "The image of T5's final runs, from before #203: the server exited 127 for connectionmigration.",
+    "image": "mahmoudimus/microproxy-quic-interop:6fe56b67e601",
+    "image_id": "sha256:471e0a8a6cbff4d50dc985b7f96d3a20862f035f9f4063bb3a75495da6d7b9ba",
+    "image_digest": "sha256:471e0a8a6cbff4d50dc985b7f96d3a20862f035f9f4063bb3a75495da6d7b9ba",
+    "source_commit": "6fe56b67e6016c069ab964822c8cd1756f755f62",
+    "jar_sha256": "2489dcb7a4db00f43bde53cdf83ef6839cebabe46af2fba666b4d98fbdb2a637",
+    "runs": [
+      {
+        "name": "cli-picoquic",
+        "microproxy_role": "client",
+        "runner_uid": 1000,
+        "servers": [
+          "picoquic"
+        ],
+        "clients": [
+          "microproxy"
+        ],
+        "quic_version": "0x1",
+        "start_time": 1796984713.292636,
+        "end_time": 1796984845.655215,
+        "results": [
+          {
+            "abbr": "CM",
+            "name": "connectionmigration",
+            "result": "succeeded"
+          }
+        ],
+        "runner_check_line": "DCID changed to 1d:26:11:91:e1:f4:17:d3 during active migration to (('193.167.0.100', 38865), ('193.167.100.100', 4433))",
+        "raw_result_sha256": "f10e764854e24d562478d2fd1dc6057d828a904cb266218909f01bd3fa41dbf5"
+      },
+      {
+        "name": "srv-ngtcp2",
+        "microproxy_role": "server",
+        "runner_uid": 1000,
+        "servers": [
+          "microproxy"
+        ],
+        "clients": [
+          "ngtcp2"
+        ],
+        "quic_version": "0x1",
+        "start_time": 1796984846.157043,
+        "end_time": 1796984877.297311,
+        "results": [
+          {
+            "abbr": "CM",
+            "name": "connectionmigration",
+            "result": "unsupported"
+          }
+        ],
+        "runner_check_line": "Test: connectionmigration took 21.179658s, status: TestResult.UNSUPPORTED",
+        "raw_result_sha256": "c81394d121f3b9672a101be47144532bba3e21cb0cd8644fdb9b73778d4a2de6",
+        "cause": "The server exits 127 for connectionmigration until the library defect below is fixed."
+      }
+    ]
+  },
   "library_defect": {
     "summary": "When a client moves to the server's preferred address, the server switches to that path without sending PATH_CHALLENGE; RFC 9000 section 9.6.3 requires it to validate the new path, and the runner fails a server whose first packet on a new path has no PATH_CHALLENGE.",
     "evidence_image": "mahmoudimus/microproxy-quic-interop:544ae5ada4e0",
@@ -198,7 +327,8 @@
         "runner_check_line": "DCID changed to c3:8d:b0:39:26:f3:34:b2 during active migration to (('193.167.0.100', 60188), ('193.167.100.100', 4433))",
         "raw_result_sha256": "4cbdb5764af8b09091e263e258dbd1752044fbdf3406e01bef6354a9ecf2f649"
       }
-    ]
+    ],
+    "fixed_by": "8d7c2361 (#203): the server validates the path from its preferred address before it sends from there (RFC 9000 section 9.6.2); runs srv-ngtcp2 and srv-picoquic above passed the runner's check that the first server packet on the new path carries a PATH_CHALLENGE."
   },
   "baseline": {
     "image": "mahmoudimus/microproxy-quic-interop:92c49ef2c8c1",
