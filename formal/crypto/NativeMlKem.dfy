@@ -55,10 +55,16 @@ include "../source/SourceTrace.dfy"
 //     encapsulation key and stop at the first non-canonical coefficient
 //     (NativeCodec.DecodeFirstInvalid of each 384-byte part, KeyRelease).
 //   * ExpandMatrix (and through it KeyGen, Parse, Encaps, DecapsFromSeed)
-//     expands the matrix from the PUBLIC seed rho; its rejection-sampling
-//     schedule is released: per entry the number of kept coefficients
-//     (MatrixRelease) and NativeSampling.Feed's own released acceptance
-//     pattern (MatrixPatterns). Both are functions of rho only.
+//     expands the matrix from the seed rho; its rejection-sampling schedule
+//     is released: per entry the number of kept coefficients (MatrixRelease)
+//     and NativeSampling.Feed's own released acceptance pattern
+//     (MatrixPatterns). Both are functions of rho only. In Parse and Encaps
+//     rho is read from the public encapsulation key. In KeyGen (and so in
+//     DecapsFromSeed) rho = G(d || 3)[..32]: a successful KeyGen publishes it
+//     in the encapsulation key, but on the RejectionLimit path (some entry f
+//     keeps fewer than 256 coefficients from its 840 XOF bytes) KeyGen
+//     publishes no key, and its trace still releases the kept counts and
+//     Feed patterns of entries 0..f of that UNPUBLISHED rho.
 //   * Noise sampling from sigma/coins, decryption, re-encryption and the
 //     implicit-rejection selection in Decaps release nothing: their traces
 //     are constants of the public lengths. In particular the Decaps match bit
@@ -671,12 +677,13 @@ module NativeMlKem {
     reveal SamplePrefixTrace();
     r := S.Failure(S.RejectionLimit); return;
   }
-  // Released: the rejection-sampling schedule of the public seed rho.
+  // Released: the rejection-sampling schedule of the seed rho (public except
+  // on KeyGen's RejectionLimit path; see KeyGenRelease).
   ghost function SampleRelease(rho: seq<bv8>, i: int, j: int): int
     requires |rho| == 32 && 0 <= i < 3 && 0 <= j < 3
     ensures 0 <= SampleRelease(rho,i,j) <= 256
   { SampleKept(SX.Xof(168,rho+[j as bv8,i as bv8],840)) }
-  // Released: Feed's acceptance pattern on the same 840 bytes of public rho.
+  // Released: Feed's acceptance pattern on the same 840 bytes of rho.
   ghost function SamplePatternRelease(rho: seq<bv8>, i: int, j: int): seq<bool>
     requires |rho| == 32 && 0 <= i < 3 && 0 <= j < 3
     ensures |SamplePatternRelease(rho,i,j)| == 560
@@ -718,12 +725,12 @@ module NativeMlKem {
     assert ZeroBytes(first) && ZeroBytes(input) && ZeroBytes(bytes);
     reveal SampleTrace();
   }
-  // Released: the schedule of all nine matrix entries (public rho).
+  // Released: the schedule of all nine matrix entries of rho.
   ghost function MatrixRelease(rho: seq<bv8>): seq<int>
     requires |rho| == 32
     ensures |MatrixRelease(rho)| == 9 && forall k | 0 <= k < 9 :: 0 <= MatrixRelease(rho)[k] <= 256
   { seq(9,k requires 0 <= k < 9 => SampleRelease(rho,k/3,k%3)) }
-  // Released: the nine acceptance patterns (public rho).
+  // Released: the nine acceptance patterns of rho.
   ghost function MatrixPatterns(rho: seq<bv8>): seq<seq<bool>>
     requires |rho| == 32
     ensures ValidPatterns(MatrixPatterns(rho))
@@ -1381,8 +1388,11 @@ module NativeMlKem {
     allocatedObjects := created;
     reveal BuildKeyTrace();
   }
-  // Released: the matrix schedule of rho = G(d || 3)[..32], the public seed
-  // that the generated encapsulation key publishes.
+  // Released: the matrix schedule of rho = G(d || 3)[..32]. A successful
+  // KeyGen publishes rho in the encapsulation key. On the RejectionLimit path
+  // no key is published, yet the trace releases the kept counts and Feed
+  // patterns of matrix entries 0..f (f the first short entry) of this
+  // UNPUBLISHED rho; DecapsFromSeed inherits this through KeyGen.
   ghost function KeyGenRelease(seed: seq<bv8>): seq<int>
     ensures ValidRelease(KeyGenRelease(seed))
   { if |seed| == 64 then MatrixRelease(J.G(seed[..32]+[3 as bv8])[..32]) else Shape(9) }

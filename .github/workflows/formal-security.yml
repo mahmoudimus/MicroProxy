@@ -23,7 +23,7 @@ permissions:
 env:
   # SHA-256 of formal/source/epochs/keccak-006-predelta/pre-release.json, the reviewed pre-release delta. Both the
   # keccak-004 historical preparation and the keccak-006 current-epoch gate run on the view it materializes.
-  KECCAK_PREDELTA_SHA256: 85ce93648af00216018f61324ed57d92885f73d66bcce492090bea58407e1b8b
+  KECCAK_PREDELTA_SHA256: 271e899609f1758b2b63cc8e02b94e53e808b1f93f3fb560e7bcb9fcdc9b7c5d
 
 jobs:
   keccak-current-epoch:
@@ -448,7 +448,7 @@ jobs:
         with:
           dotnet-version: '10.0.400'
       - name: Install Dafny's Linux globalization dependency
-        run: sudo apt-get update && sudo apt-get install --yes libicu74
+        run: python -I -B "$GITHUB_WORKSPACE/scripts/ci/workflow.py" apt-install libicu74
       - name: Install the pinned Dafny
         run: python -I -B "$GITHUB_WORKSPACE/scripts/ci/workflow.py" install-dafny --cache "$HOME/.cache/microproxy-formal" --github-env MLKEM_DAFNY
       - name: Verify the composition and harness; check generated Java identity; run secrecy and coverage controls

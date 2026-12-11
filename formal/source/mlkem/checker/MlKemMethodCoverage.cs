@@ -172,6 +172,7 @@ public sealed class MlKemMethodCoverageRewriter : Rewriter {
   readonly Dictionary<IVariable, List<Definition>> definitions = new(ReferenceEqualityComparer.Instance);
   readonly List<(string name, string elem)> allocations = new();
   readonly List<string> constructed = new();
+  readonly HashSet<IVariable> loopIndices = new(ReferenceEqualityComparer.Instance);
 
   sealed class Definition { public IVariable Var; public Statement Stmt; }
   sealed class TracePacket {
@@ -548,6 +549,48 @@ public sealed class MlKemMethodCoverageRewriter : Rewriter {
 
   static string Formal(IVariable v) => (v.IsGhost ? "ghost " : "") + v.Name + ":" + TypeSig(v.Type);
 
+  // The release (declassification) functions the approved forms name. ApprovedReleased checks only
+  // the name and argument shape of a release call, so what each release computes is pinned here: the
+  // exact resolved body as Dafny prints it. A NativeMlKem function a pinned body calls must itself be
+  // pinned. Functions of other modules they call (KemSpec, SpongeSpec, JdkHash, NativeSampling,
+  // NativeCodec specifications) are trusted inputs.
+  static readonly Dictionary<string, string> ReleaseBodies = new() {
+    ["Lengths"] = "seq(a.Length, (i: int) requires 0 <= i < a.Length reads a => a[i].Length)",
+    ["Shape"] = "seq(n, (i: int) => 256)",
+    ["ShapePatterns"] = "seq(9, (k: int) => seq(560, (h: int) => false))",
+    ["SampleKept"] = "ghost var r: FeedResult := S.S.Feed([], bytes); if r.Full? then 256 else if r.NeedMore? && |r.coeffs| < 256 then |r.coeffs| else 0",
+    ["SamplePattern"] = "NS.AcceptPattern(bytes)",
+    ["SampleRelease"] = "SampleKept(SX.Xof(168, rho + [j as bv8, i as bv8], 840))",
+    ["SamplePatternRelease"] = "SamplePattern(SX.Xof(168, rho + [j as bv8, i as bv8], 840))",
+    ["MatrixRelease"] = "seq(9, (k: int) requires 0 <= k < 9 => SampleRelease(rho, k / 3, k % 3))",
+    ["MatrixPatterns"] = "seq(9, (k: int) requires 0 <= k < 9 => SamplePatternRelease(rho, k / 3, k % 3))",
+    ["KeyGenRelease"] = "if |seed| == 64 then MatrixRelease(J.G(seed[..32] + [3 as bv8])[..32]) else Shape(9)",
+    ["KeyGenPatterns"] = "if |seed| == 64 then MatrixPatterns(J.G(seed[..32] + [3 as bv8])[..32]) else ShapePatterns()",
+    ["KeyPartRelease"] = "NC.DecodeFirstInvalid(bytes[384 * i .. 384 * (i + 1)], 12)",
+    ["KeyRelease"] = "if |bytes| == 1184 then [KeyPartRelease(bytes, 0), KeyPartRelease(bytes, 1), KeyPartRelease(bytes, 2)] else [256, 256, 256]",
+    ["ParseMatrixRelease"] = "if |bytes| == 1184 then MatrixRelease(bytes[1152..]) else Shape(9)",
+    ["ParseMatrixPatterns"] = "if |bytes| == 1184 then MatrixPatterns(bytes[1152..]) else ShapePatterns()",
+  };
+
+  void CheckReleaseBodies(DefaultClassDecl def) {
+    foreach (var kv in ReleaseBodies) {
+      var fn = GhostFn(def, kv.Key);
+      if (fn == null || fn.Body == null || !fn.IsGhost) { Err("CMC017", def.Tok, "missing pinned ghost release function NativeMlKem." + kv.Key); continue; }
+      var text = Printer.ExprToString(reporter.Options, fn.Body);
+      if (text != kv.Value) Err("CMC017", fn.Tok, "release function body differs from its pinned form: " + kv.Key + " := " + text);
+      foreach (var callee in CalledFunctions(fn.Body))
+        if (callee.EnclosingClass is DefaultClassDecl dc && dc.EnclosingModuleDefinition.FullName == KemModule && !ReleaseBodies.ContainsKey(callee.Name))
+          Err("CMC017", fn.Tok, "pinned release function " + kv.Key + " calls the unpinned NativeMlKem function " + callee.Name);
+    }
+  }
+
+  static IEnumerable<Function> CalledFunctions(Expression e) {
+    if (e == null) yield break;
+    if (e is FunctionCallExpr fc && fc.Function != null) yield return fc.Function;
+    foreach (var sub in e.SubExpressions)
+      foreach (var f in CalledFunctions(sub)) yield return f;
+  }
+
   Function GhostFn(TopLevelDeclWithMembers decl, string name) {
     var matches = decl.Members.OfType<Function>().Where(f => f.Name == name).ToList();
     return matches.Count == 1 && matches[0].IsGhost ? matches[0] : null;
@@ -648,6 +691,8 @@ public sealed class MlKemMethodCoverageRewriter : Rewriter {
       }
     }
     foreach (var r in Roots) if (r.M == null) Err("CMC001", def.Tok, "missing reviewed root NativeMlKem." + r.Name);
+    if (reporter.HasErrors) return;
+    CheckReleaseBodies(def);
     if (reporter.HasErrors) return;
 
 
@@ -1290,6 +1335,7 @@ public sealed class MlKemMethodCoverageRewriter : Rewriter {
       Err("CMC011", fl.Tok, "loop iterator must be a non-ghost NativeTypes.I bound variable");
       return;
     }
+    loopIndices.Add(fl.LoopIndex);
     var start = fl.Start;
     var end = fl.End;
     if (end == null || fl.Body == null) { Err("CMC011", fl.Tok, "unbounded/bodyless for loop is unsupported"); return; }
@@ -1456,6 +1502,19 @@ public sealed class MlKemMethodCoverageRewriter : Rewriter {
     return DatatypeLeaves.Any(d => sig == d || sig.StartsWith(d + "<"));
   }
 
+  // A public scalar: a literal, a non-ghost for-loop index, a declared-public input formal of the
+  // current root, or an array length, through numeric conversions.
+  bool IsPublicScalar(Expression e) {
+    e = Strip(e);
+    if (e is ConversionExpr c && IsNumericType(c.Type) && IsNumericType(c.E.Type)) return IsPublicScalar(c.E);
+    if (e is LiteralExpr) return true;
+    if (e is MemberSelectExpr ms && ms.MemberName == "Length" && IsArrayType(ms.Obj.Type)) return true;
+    var v = AsVar(e);
+    if (v == null || v.IsGhost) return false;
+    if (loopIndices.Contains(v)) return true;
+    return v is Formal f && current?.M != null && current.M.Ins.Contains(f) && current.Public.Contains(f.Name);
+  }
+
   void EvalExpr(Expression e, List<Expected> events) {
     if (e == null) return;
     e = Strip(e);
@@ -1489,6 +1548,23 @@ public sealed class MlKemMethodCoverageRewriter : Rewriter {
       }
       if (!IsArithmetic(b.ResolvedOp)) { Err("CMC008", b.Tok, "unsupported runtime binary operation " + b.ResolvedOp); return; }
       if (!IsNumericType(b.E0.Type) || !IsNumericType(b.E1.Type) || !IsNumericType(b.Type)) { Err("CMC008", b.Tok, "non-numeric runtime operation operand"); return; }
+      // The generated Java's runtime helpers for these operations are not payload-free in general:
+      // bv8/bv16/bv32 shifts (dafny.Helpers.bvNShift*) branch on the payload sign, and Euclidean
+      // division/modulus branch on operand signs. Admit only bv64 shifts by a literal distance and
+      // division/modulus of public scalars (the forms NativeMlKem.Select and ExpandMatrix use).
+      // Executable function calls are rejected outright (CMC008), so no helper can hide either form.
+      if (b.ResolvedOp == BinaryExpr.ResolvedOpcode.LeftShift || b.ResolvedOp == BinaryExpr.ResolvedOpcode.RightShift) {
+        if (TypeSig(b.Type) != "bv64" || TypeSig(b.E0.Type) != "bv64" || !TryInt(b.E1, out _)) {
+          Err("CMC016", b.Tok, "payload-sensitive runtime shift: only a bv64 shift by a literal distance is admitted (got " + TypeSig(b.Type) + ")");
+          return;
+        }
+      }
+      if (b.ResolvedOp == BinaryExpr.ResolvedOpcode.Div || b.ResolvedOp == BinaryExpr.ResolvedOpcode.Mod) {
+        if (!IsPublicScalar(b.E0) || !IsPublicScalar(b.E1)) {
+          Err("CMC016", b.Tok, "payload-sensitive runtime division/modulus: both operands must be public scalars");
+          return;
+        }
+      }
       EvalExpr(b.E0, events);
       EvalExpr(b.E1, events);
       events.Add(new Expected { Kind = "Ops", Ops = OpCounts(b.ResolvedOp) });

@@ -12,8 +12,8 @@ the delivered `verifiedcrypto` Java is byte-identical.
 | Path | What it is |
 | --- | --- |
 | `NativeMlKemTraceHarness.dfy` | Two-run harness: every traced method on two inputs with equal public values and independent secret contents; proves `t1 == t2`. |
-| `checker/` | `MlKemMethodCoverage`, a Dafny resolved-AST plugin: every recorded event must match an executed operation, branch, call, loop bound or allocation, in order; each root's published trace must mention only public formals, formal lengths and the approved released forms. Error codes `CMC001`-`CMC015`. See its README. |
-| `controls/` | 48 single-mutation controls the checker must reject for their stated reason. |
+| `checker/` | `MlKemMethodCoverage`, a Dafny resolved-AST plugin: every recorded event must match an executed operation, branch, call, loop bound or allocation, in order; each root's published trace must mention only public formals, formal lengths and the approved released forms. Error codes `CMC001`-`CMC013` and `CMC015`-`CMC017`. See its README. |
+| `controls/` | 51 single-mutation controls the checker must reject for their stated reason. |
 | `replay.py` | The current-source replay (verification, Java identity, secrecy controls, checker, controls). |
 
 ## Roots and trace conventions
@@ -77,14 +77,16 @@ harness prove this:
 * `CheckSelectMatchMismatch` and `CheckDecapsMatchMismatch` state that pairing explicitly. Run 1 matches
   (`c == expected`, or the spec-level `Matches(dk,c)`) and run 2 does not.
 
-Two secrecy controls add a branch on the match bit, one to `Select` and one to `Decaps`. Each records the
-branch in the method's body and postcondition, and the mutated method still verifies. The harness must
+Two secrecy controls add an executable `if` on the match bit, one to `Select` (on `diff == 0`) and one
+to `Decaps` (on `ciphertext[..] == expected[..]`). Each records the branch in the method's body and
+postcondition, and the mutated method still verifies. The harness must
 then fail at exactly `assert t1 == t2` of `CheckSelect` / `CheckDecaps`.
 
 ## Declassification (released information)
 
 Each released function is applied in the published `ensures` to the whole input array (`x[..]`) and
-public formals only. The checker accepts only these exact forms (`CMC015`).
+public formals only. The checker accepts only these exact forms (`CMC015`) and pins each release
+function's exact body (`CMC017`).
 
 | Caller | Callee(s) | Input secret? | What is released |
 | --- | --- | --- | --- |
@@ -120,7 +122,7 @@ The replay runs these steps:
    others add a read of the noise seed (`NoiseVector`) or of sigma (`KeyMaterial`), the message (`EncryptV`), the
    secret vector (`DecryptMask`) or the retained seed (`SerializeSecret`). For each control, the mutated
    method must still verify, and the harness must fail only at the `assert t1 == t2` of its Check method.
-4. Builds the checker, runs it on the real source and runs its 48 controls.
+4. Builds the checker, runs it on the real source and runs its 51 controls.
 
 `OUT/report.json` records the result with `qualification: false`.
 
