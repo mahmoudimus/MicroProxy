@@ -647,9 +647,19 @@ connection.rebind(new InetSocketAddress(0));                             // swit
   socket at each address (port 0 picks one, which is advertised), and its connections advertise
   them with a connection ID of their own (sequence number 1) and its reset token. A client
   (`ClientConfig.preferredAddress`, on by default) probes the address of its current path's family
-  once the handshake is confirmed, with that connection ID, and switches when it answers; the
-  server, seeing the client's packets arrive at the preferred address, answers from there. It is
-  allowed even when the server disables active migration.
+  once the handshake is confirmed, with that connection ID, and switches when it answers. The
+  server validates the path from its preferred address before it sends from there (RFC 9000
+  section 9.6.2): at the client's first packet there (its probe, usually) it sends PATH_CHALLENGE
+  from there, in a 1200-byte datagram with an unused connection ID of the client's (with the
+  PATH_RESPONSE the client's probe asked for), sent again with backoff, and sends nothing else
+  there and no more than three times what arrived there until the client answers. Meanwhile its
+  other packets still go out from its original address, which the client keeps taking packets
+  from. It moves once the client answered and the client's newest non-probing packet came to the
+  preferred address, and then drops packets that arrive at the original address. No answer in
+  three PTOs, and it stays at the original address; a client's packet that an attacker copied to
+  the preferred address so moves nothing. Packets that reach the preferred address from another
+  address of the client's (a NAT binding of their own, section 9.6.3) are handled the same way.
+  It is allowed even when the server disables active migration.
 
 Limits: one path at a time (no multipath); a server never moves to a new address of its own
 accord (only through its preferred address); and aioquic's server never answers a probe: it
@@ -724,12 +734,16 @@ connection: Version Negotiation, Retry, stateless resets and refusals.
   and falls back, the anti-amplification limit of an unvalidated path, a spoofed source address
   (a replay after the original moves nothing; one that overtakes it moves the server, which comes
   back), a client's probe that succeeds and one that fails, `rebind`, the preferred address
-  (followed, and ignored when the client says so), `disable_active_migration` both ways, and
+  (followed, and ignored when the client says so; the server's validation of the path from it,
+  within three times what arrived there, before it sends from there; a copied packet there that
+  does not move the server; packets at the old address after the move, dropped; the client's
+  `connectivity:path_validated` qlog event), `disable_active_migration` both ways, and
   quinn's `migration`, `migrate_detects_new_mtu_and_respects_original_peer_max_udp_payload_size`
   and `path_changes_unblock_oversized_datagrams`. `MigrationLoopbackTest` does it over real sockets:
   a client that migrates (twice) and one that rebinds in the middle of an echo of 16 to 24 MB, one
   that takes over a `DatagramChannel` of its own, a NAT on loopback that maps the client to a new
-  port mid-echo, the preferred address, and a server that refuses migration, all checked with
+  port mid-echo, the preferred address (the server's path validation counted on the client), and a
+  server that refuses migration, all checked with
   SHA-256.
 - `LoopbackTest` runs the blocking API over real UDP on loopback: 32 concurrent streams echoing 1 MB
   each with SHA-256 checks, a 24 MB upload, parallel connections, datagrams, closes, resets, key

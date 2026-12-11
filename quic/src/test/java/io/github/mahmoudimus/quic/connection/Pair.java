@@ -374,6 +374,13 @@ final class Pair {
         final ArrayDeque<ByteBuffer> outbound = new ArrayDeque<>();
         final ArrayDeque<ByteBuffer> delayed = new ArrayDeque<>();
         final List<ByteBuffer> responses = new ArrayList<>();
+        /**
+         * Bytes of the datagrams the endpoint handled at each of its addresses, counted as they are
+         * handled, for checks of the anti-amplification limit per local address.
+         */
+        final Map<InetSocketAddress, Long> bytesReceivedAt = new HashMap<>();
+        /** Bytes of the datagrams the endpoint sent from each of its addresses, counted as they are sent. */
+        final Map<InetSocketAddress, Long> bytesSentFrom = new HashMap<>();
         long sequence;
 
         TestEndpoint(Endpoint endpoint, InetSocketAddress address) {
@@ -390,6 +397,8 @@ final class Pair {
             }
             while (!inbound.isEmpty() && inbound.peek().time() <= now) {
                 Inbound in = inbound.poll();
+                bytesReceivedAt.merge(in.local() == null ? address : in.local(), (long) in.datagram().remaining(),
+                        Long::sum);
                 Endpoint.DatagramEvent e = endpoint.handle(now, in.from(), 0, in.datagram().duplicate());
                 switch (e) {
                     case Endpoint.DatagramEvent.Deliver d -> d.connection().handleDatagram(now, in.local(), in.from(), 0,
@@ -401,6 +410,8 @@ final class Pair {
                     case Endpoint.DatagramEvent.Response r -> {
                         responses.add(r.datagram().duplicate());
                         routing.put(r.datagram(), new Transmit(r.datagram(), in.from(), in.local()));
+                        bytesSentFrom.merge(in.local() == null ? address : in.local(), (long) r.datagram().remaining(),
+                                Long::sum);
                         outbound.add(r.datagram());
                     }
                     case null -> {}
@@ -413,6 +424,8 @@ final class Pair {
                 for (Transmit t : c.pollTransmit(now, 64)) {
                     routing.put(t.datagram(), t);
                     outbound.add(t.datagram());
+                    bytesSentFrom.merge(t.source() == null ? address : t.source(), (long) t.datagram().remaining(),
+                            Long::sum);
                 }
                 for (EndpointEvent e; (e = c.pollEndpointEvent()) != null; ) {
                     endpoint.handleEvent(c, e);

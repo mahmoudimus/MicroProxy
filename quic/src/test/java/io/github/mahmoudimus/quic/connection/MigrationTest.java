@@ -11,6 +11,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -621,6 +622,170 @@ class MigrationTest {
         assertEquals(null, c[1].localAddress());
         byte[] data = data(100_000);
         assertArrayEquals(data, new Transfer(pair, c[1], c[0], data).finish());
+    }
+
+    /**
+     * RFC 9000 section 9.6.2: a server whose client moves to its preferred address in the middle of
+     * a transfer "MUST send non-probing packets from its original address until it receives a
+     * non-probing packet from the client at its preferred address and until the server has
+     * validated the new path", and "MUST probe on the path toward the client from its preferred
+     * address". From there it sends path validation alone until then, no more than three times what
+     * arrived there (sections 8 and 9.3.1); once the client answered, it sends from the preferred
+     * address alone, and the client took what came from the original address meanwhile.
+     */
+    @Test
+    void serverValidatesItsPreferredPathBeforeSendingFromIt() throws Exception {
+        InetSocketAddress preferred = Pair.address(4434);
+        List<String> serverQlog = new ArrayList<>();
+        Pair pair = pair(ServerConfig.builder(Pair.serverTls()).preferredAddress(preferred, null)
+                .transport(TransportConfig.builder().qlog((id, time, name, data) -> serverQlog.add(name + " " + data))
+                        .build()));
+        pair.server.addresses.add(preferred);
+        Connection client = pair.beginConnect(Pair.clientConfig());
+        pair.driveUntil(() -> !pair.server.connections.isEmpty() && pair.server.connections.get(0).isEstablished());
+        Connection server = pair.serverConnection();
+        byte[] data = data(1 << 20);
+        Transfer t = new Transfer(pair, server, client, data);
+        t.runUntil(() -> {
+            if (preferred.equals(server.localAddress())) {
+                return true;
+            }
+            long sent = pair.server.bytesSentFrom.getOrDefault(preferred, 0L);
+            long received = pair.server.bytesReceivedAt.getOrDefault(preferred, 0L);
+            assertTrue(sent <= 3 * received,
+                    sent + " bytes sent from the unvalidated preferred path after " + received + " arrived there");
+            return false;
+        });
+        assertEquals(preferred, server.localAddress(), "the server moved before the transfer ended");
+        assertTrue(client.pathChallengesReceived() >= 1, "the server never challenged its preferred path");
+        assertTrue(server.path().isValidated());
+        assertEquals(preferred, client.remoteAddress());
+        long fromOriginal = pair.server.bytesSentFrom.getOrDefault(pair.server.address, 0L);
+        assertTrue(fromOriginal > 0);
+        assertArrayEquals(data, t.finish());
+        assertEquals(fromOriginal, pair.server.bytesSentFrom.getOrDefault(pair.server.address, 0L),
+                "nothing more from the original address once moved");
+        assertEquals(0, client.strayDatagrams(), "the client took the server's packets from its original address");
+        String validated = "connectivity:path_validated {\"remote\":\"" + pair.client.address + "\",\"local\":\"/"
+                + preferred.getAddress().getHostAddress() + ":" + preferred.getPort() + "\"}";
+        assertTrue(serverQlog.contains(validated), validated + " in " + serverQlog);
+    }
+
+    /**
+     * RFC 9000 section 9.6.2: the server's probe from its preferred address "helps to guard against
+     * spurious migration initiated by an attacker". A copy of the client's packet that reaches the
+     * preferred address first does not move the server: it challenges the client from there, sends
+     * from there no more than three times what arrived there, gets no answer (this client never
+     * uses the preferred address, so it drops what comes from there), gives up, and stays where it
+     * was (section 8.2.4).
+     */
+    @Test
+    void spuriousMoveToThePreferredAddressIsNotFollowed() throws Exception {
+        InetSocketAddress preferred = Pair.address(4434);
+        Pair pair = pair(ServerConfig.builder(Pair.serverTls()).preferredAddress(preferred, null));
+        pair.server.addresses.add(preferred);
+        Connection[] c = connected(pair, ClientConfig.builder(Pair.clientTls()).preferredAddress(false).build());
+        Connection client = c[0];
+        Connection server = c[1];
+        InetSocketAddress home = pair.client.address;
+        byte[] data = data(1 << 20);
+        Transfer t = new Transfer(pair, client, server, data);
+        t.runUntil(() -> t.received.size() > data.length / 4);
+        Pair.drainEvents(server);
+        List<ByteBuffer> captured = new ArrayList<>();
+        pair.dropFromClient = d -> {
+            if (captured.isEmpty()) {
+                captured.add(ByteBuffer.allocate(d.remaining()).put(d.duplicate()).flip());
+                return true;
+            }
+            return false;
+        };
+        t.runUntil(() -> !captured.isEmpty());
+        pair.dropFromClient = d -> false;
+        pair.server.inbound.add(new Pair.Inbound(pair.time, pair.server.sequence++, home, preferred,
+                captured.get(0).duplicate()));
+        pair.driveServer();
+        assertNull(server.localAddress(), "a packet at the preferred address does not move the server by itself");
+        assertTrue(pair.server.bytesSentFrom.getOrDefault(preferred, 0L) > 0, "the server challenged the client from there");
+        t.runUntil(() -> {
+            long sent = pair.server.bytesSentFrom.getOrDefault(preferred, 0L);
+            long received = pair.server.bytesReceivedAt.getOrDefault(preferred, 0L);
+            assertTrue(sent <= 3 * received, sent + " bytes sent from the preferred address after " + received);
+            return false;
+        });
+        assertArrayEquals(data, t.finish());
+        pair.drive();
+        long sent = pair.server.bytesSentFrom.getOrDefault(preferred, 0L);
+        long received = pair.server.bytesReceivedAt.getOrDefault(preferred, 0L);
+        assertTrue(sent <= 3 * received, sent + " bytes sent from the preferred address after " + received);
+        assertEquals(1, server.pathValidationFailures(), "the validation failed");
+        assertNull(server.localAddress(), "and the server stayed at its original address");
+        assertEquals(home, server.remoteAddress());
+        assertTrue(events(server, ConnectionEvent.PathUpdated.class).isEmpty());
+        byte[] more = data(100_000);
+        assertArrayEquals(more, new Transfer(pair, server, client, more).finish(), "still connected");
+    }
+
+    /**
+     * RFC 9000 section 9.6.2: once it moved to its preferred address, "The server SHOULD drop newer
+     * packets for this connection that are received on the old IP address": one that does not move
+     * it back, nor makes it send anything from there.
+     */
+    @Test
+    void serverThatMovedToItsPreferredAddressDropsPacketsAtTheOldOne() throws Exception {
+        InetSocketAddress preferred = Pair.address(4434);
+        Pair pair = pair(ServerConfig.builder(Pair.serverTls()).preferredAddress(preferred, null));
+        pair.server.addresses.add(preferred);
+        Connection[] c = connected(pair);
+        Connection client = c[0];
+        Connection server = c[1];
+        assertEquals(preferred, server.localAddress());
+        InetSocketAddress home = pair.client.address;
+        byte[] data = data(1 << 20);
+        Transfer t = new Transfer(pair, client, server, data);
+        t.runUntil(() -> t.received.size() > data.length / 4);
+        List<ByteBuffer> captured = new ArrayList<>();
+        pair.dropFromClient = d -> {
+            if (captured.isEmpty()) {
+                captured.add(ByteBuffer.allocate(d.remaining()).put(d.duplicate()).flip());
+                return true;
+            }
+            return false;
+        };
+        t.runUntil(() -> !captured.isEmpty());
+        pair.dropFromClient = d -> false;
+        long stray = server.strayDatagrams();
+        long fromOriginal = pair.server.bytesSentFrom.getOrDefault(pair.server.address, 0L);
+        pair.server.inbound.add(new Pair.Inbound(pair.time, pair.server.sequence++, home, captured.get(0).duplicate()));
+        pair.driveServer();
+        assertEquals(preferred, server.localAddress(), "the server stays at its preferred address");
+        assertEquals(stray + 1, server.strayDatagrams(), "and dropped the packet");
+        assertArrayEquals(data, t.finish());
+        assertEquals(fromOriginal, pair.server.bytesSentFrom.getOrDefault(pair.server.address, 0L));
+        assertEquals(preferred, server.localAddress());
+    }
+
+    /**
+     * A client's probe that succeeds is in its qlog as {@code connectivity:path_validated}, as a
+     * server's validation is, before the {@code connectivity:path_updated} of the switch.
+     */
+    @Test
+    void clientQlogsThePathItValidated() throws Exception {
+        List<String> qlog = new ArrayList<>();
+        Pair pair = pair();
+        Connection[] c = connected(pair, Pair.clientConfig(TransportConfig.builder()
+                .qlog((id, time, name, data) -> qlog.add(name + " " + data)).build()));
+        Connection client = c[0];
+        InetSocketAddress next = Pair.address(pair.client.address.getPort() + 100);
+        pair.client.addresses.add(next);
+        client.probePath(pair.time, next);
+        pair.driveUntil(() -> !client.isProbingPath());
+        assertEquals(next, client.localAddress());
+        List<String> path = qlog.stream().filter(e -> e.startsWith("connectivity:path_")).toList();
+        assertEquals(List.of("connectivity:path_probe", "connectivity:path_validated", "connectivity:path_updated"),
+                path.stream().map(e -> e.substring(0, e.indexOf(' '))).toList());
+        assertEquals("connectivity:path_validated {\"remote\":\"" + Pair.address(4433) + "\",\"local\":\"" + next
+                + "\"}", path.get(1));
     }
 
     @Test

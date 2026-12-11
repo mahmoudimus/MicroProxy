@@ -155,6 +155,9 @@ class MigrationLoopbackTest {
         assertArrayEquals(LoopbackTest.sha256().digest(data), LoopbackTest.echo(c, data));
         assertEquals(preferred, c.remoteAddress().getPort());
         assertEquals(preferred, served.localAddress().getPort(), "the server answers from its preferred address");
+        // RFC 9000 section 9.6.2: the server validated the path from its preferred address first
+        assertTrue(c.stats().pathValidations() >= 1, "the server never challenged its preferred path");
+        assertEquals(0, served.stats().pathValidationFailures());
         c.close();
     }
 
