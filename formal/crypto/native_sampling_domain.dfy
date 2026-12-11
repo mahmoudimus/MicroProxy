@@ -8,7 +8,7 @@ module NativeSamplingPublicDomain {
     requires b.Length == 128
   {
     ghost var before := T.Bytes(b);
-    var f := V.Cbd2(b);
+    var f, cbdTrace := V.Cbd2(b);
     assert T.Canonical(f) && T.Ints(f) == S.Cbd2(before);
     assert fresh(f) && T.Bytes(b) == before;
   }
@@ -17,7 +17,7 @@ module NativeSamplingPublicDomain {
   {
     ghost var initial := T.Ints(current);
     ghost var bytes := T.Bytes(b);
-    var r := V.Feed(current,b);
+    var r, feedTrace := V.Feed(current,b);
     assert V.Model(r) == S.Feed(initial,bytes);
     if S.Prefix(initial) && b.Length%3 == 0 {
       assert r.Full? || r.NeedMore?;

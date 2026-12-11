@@ -186,7 +186,7 @@ def main():
         ('constant-selection','Select.','var mask := (((diff as bv64)-1) >> 56) as bv8;','var mask: bv8 := 255;',None),
         ('short-comparison','Select.','for i: T.I := 0 to 1088','for i: T.I := 0 to 1087',None),
         ('modulus-error-kind','Parse.','if words.Failure? { return S.Failure(S.ModulusError); }','if words.Failure? { return S.Failure(S.InvalidKeyLength); }',None),
-        ('short-sampler','SamplePrefix.','var sample := NS.Feed(empty,bytes);','var shortened := Slice(bytes,0,837);\n    var sample := NS.Feed(empty,shortened);',None),
+        ('short-sampler','SamplePrefix.','var sample, feedTrace := NS.Feed(empty,bytes);','var shortened := Slice(bytes,0,837);\n    var sample, feedTrace := NS.Feed(empty,shortened);',None),
         ('missing-failure-wipe','SamplePrefix.','WipeInts(sample.coeffs);','// omitted wipe',None),
         ('missing-byte-wipe','WipeBytes.','{ a[i] := 0; }','{ if i+1 < n { a[i] := 0; } }',None)]
     for name,symbol,old,new,focus in controls:

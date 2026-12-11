@@ -618,6 +618,31 @@ verifies. `dafny-native-codec-source-traces` runs this on the current checkout w
 identity check and reports `qualification: false`. It does not cover the remaining NativeMlKem methods,
 Java refinement, released-artifact qualification or physical timing.
 
+### NativeSampling and NativeJdkHash source traces
+
+`NativeSampling`'s three executable methods (`IsPrefix`, `Cbd2`, `Feed`) return a ghost trace proved
+equal to a function of the lengths and of declared released values. `Cbd2`, the noise sampler that
+runs on secret PRF output in key generation, encapsulation and the decapsulation re-encryption, has one
+constant trace: no branch, address or iteration count depends on the bytes. `Feed`, the rejection
+sampler, releases its acceptance pattern (for each 3-byte group, whether each 12-bit candidate is below
+3329), which determines its loop count, write addresses and result; `IsPrefix` releases the index of the
+first out-of-range coefficient and its sign. The only key-path caller of `Feed` samples the matrix from
+`rho`, which the encapsulation key publishes; when key generation fails its rejection limit (estimated
+`2^-258` under a uniform-SHAKE assumption) the pattern of an unpublished `rho` is released, and this is
+declared rather than excluded. `Decaps` never calls `Feed`, so its hidden match bit is not affected.
+
+`NativeJdkHash`'s two JDK SHA-3 bindings gain a ghost trace axiom: one provider call with its digest
+length and the input length. It is an `{:extern} {:axiom}` statement at the trust boundary; the JDK
+provider's own timing is outside the claim.
+
+The [two-run harness](https://github.com/mahmoudimus/MicroProxy/tree/main/formal/source/sampling)
+proves the traces equal for arbitrary contents with equal released values; a resolved-AST coverage
+checker, extended with while loops, multiple allocations and cross-module callees, rejects all 55 of its
+single-mutation controls; five secrecy controls and five release-necessity controls each make the
+harness fail at its two-run assertion. `dafny-sampling-source-traces` runs this on the current checkout
+with the generated-Java identity check and reports `qualification: false`. It does not cover the
+remaining NativeMlKem methods, Java refinement, released-artifact qualification or physical timing.
+
 ### Existing bytecode trace evidence
 
 The bytecode replay's source pins retain their released Baf scope. Its CI job

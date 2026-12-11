@@ -23,7 +23,7 @@ permissions:
 env:
   # SHA-256 of formal/source/epochs/keccak-006-predelta/pre-release.json, the reviewed pre-release delta. Both the
   # keccak-004 historical preparation and the keccak-006 current-epoch gate run on the view it materializes.
-  KECCAK_PREDELTA_SHA256: 9965e4645de8eba310374a02b3726297c61c96d00ad4ee66e3b28a225d1b8ac9
+  KECCAK_PREDELTA_SHA256: 01c02506193751d9033a50b2d460675322715ce7a49f794bba720761e8d9eeaa
 
 jobs:
   keccak-current-epoch:
@@ -47,7 +47,8 @@ jobs:
       # its declared paths to their 0.10.0 bytes in a detached worktree; every other byte stays as
       # committed, so undeclared drift still fails the unchanged keccak-006 gate. The delta's new bytes
       # are proved by the jobs pre-release.json names (dafny-hkdf-source-traces, dafny-shake-source-traces,
-      # dafny-native-codec-source-traces and the ci.yml test job). The next release epoch absorbs it.
+      # dafny-native-codec-source-traces, dafny-sampling-source-traces and the ci.yml test job). The next
+      # release epoch absorbs it.
       - name: Materialize the declared keccak-006 pre-release delta view
         id: predelta
         run: |
@@ -393,6 +394,37 @@ jobs:
         with:
           name: dafny-native-codec-source-traces
           path: ${{ runner.temp }}/codec-source-traces/
+          if-no-files-found: ignore
+
+  dafny-sampling-source-traces:
+    # Current-source scope: proves the instrumented NativeSampling traces (with the explicitly released
+    # prefix/acceptance-pattern values), the NativeJdkHash provider trace axioms, the two-run harness and the
+    # NativeMlKem composition that binds the new ghost results on this checkout, requires the delivered
+    # verifiedcrypto Java to be byte-identical to a fresh translation, and runs the secrecy, release-necessity
+    # and coverage controls. Coverage-only and proof receipts report qualification: false.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v6.0.0
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-dotnet@v6.1.0
+        with:
+          dotnet-version: '10.0.400'
+      - name: Install Dafny's Linux globalization dependency
+        run: sudo apt-get update && sudo apt-get install --yes libicu74
+      - name: Install the pinned Dafny
+        run: python -I -B "$GITHUB_WORKSPACE/scripts/ci/workflow.py" install-dafny --cache "$HOME/.cache/microproxy-formal" --github-env SAMPLING_DAFNY
+      - name: Verify traces, harness and callers; check generated Java identity; run secrecy controls
+        run: python -I -B formal/source/sampling/replay.py --dafny "$SAMPLING_DAFNY" --z3 "$(dirname "$SAMPLING_DAFNY")/z3/bin/z3-4.12.1" --cores 4 --output "$RUNNER_TEMP/sampling-source-traces"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: dafny-sampling-source-traces
+          path: ${{ runner.temp }}/sampling-source-traces/
           if-no-files-found: ignore
 
   dafny-callee-map:

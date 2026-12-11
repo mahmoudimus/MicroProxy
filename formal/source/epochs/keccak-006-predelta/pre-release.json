@@ -25,7 +25,7 @@
     },
     "formal/crypto/NativeMlKem.dfy": {
       "release": "267ba21db3434f40c67c8540c30264af9ff7fd93ab211478618e777286c0db3a",
-      "current": "fbedd6b600aab0dd272b7fa5849b17573c464064a440732ec5c54086ffcae316"
+      "current": "79fcd7a414ccc03466c11fc237124631debf9db58aca9c99039709203496a840"
     },
     "formal/crypto/NativeShake.dfy": {
       "release": "97a25d13a672b46b2e947af1537a6eabbd1ada5d3912c83c0f5a8457e31df816",

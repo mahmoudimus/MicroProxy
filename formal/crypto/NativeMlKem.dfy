@@ -325,7 +325,8 @@ module NativeMlKem {
   {
     var input := Tag(seed,nonce as bv8);
     var bytes, xofTrace := X.Xof(136,input,128);
-    r := NS.Cbd2(bytes);
+    ghost var cbdTrace: seq<int>;
+    r, cbdTrace := NS.Cbd2(bytes);
     WipeBytes(input); WipeBytes(bytes);
     assert ZeroBytes(input) && ZeroBytes(bytes);
   }
@@ -335,7 +336,7 @@ module NativeMlKem {
     ensures r.Success? ==> fresh(r.value) && T.Canonical(r.value)
   {
     var empty := new T.I[0 as T.I];
-    var sample := NS.Feed(empty,bytes);
+    var sample, feedTrace := NS.Feed(empty,bytes);
     assert sample.Full? || sample.NeedMore?;
     if sample.Full? { NativeCanonical(sample.coeffs); return S.Success(sample.coeffs); }
     WipeInts(sample.coeffs);
@@ -620,7 +621,8 @@ module NativeMlKem {
     encoded := Join(prefix,rho);
     ByteOutsidePolys(prefix,t);
     WipeBytes(prefix);
-    hash := H.Hash(encoded);
+    ghost var hashTrace: seq<int>;
+    hash, hashTrace := H.Hash(encoded);
   }
   // Internal ownership transfer of already validated, disjoint arrays.
   method {:isolate_assertions} AssembleKey(retained: array<bv8>, secret: array<array<T.I>>, a: array<array<T.I>>, t: array<array<T.I>>, rho: array<bv8>, encoded: array<bv8>, hash: array<bv8>) returns(dk: SecretKey)
@@ -686,7 +688,7 @@ module NativeMlKem {
     if seed.Length != 64 { return S.Failure(S.InvalidSeedLength); }
     var d := Slice(seed,0,32);
     var tagged := Tag(d,3);
-    var g := H.Expand(tagged);
+    var g, expandTrace := H.Expand(tagged);
     var rho := Slice(g,0,32); var sigma := Slice(g,32,32);
     ghost var sigmaModel := sigma[..];
     assert J.G(seed[..32]+[3 as bv8]) == rho[..]+sigmaModel;
@@ -814,7 +816,7 @@ module NativeMlKem {
     ghost var aObjects := PolyObjects(a.value);
     assert fresh(aObjects) && aObjects !! tObjects;
     var encoded := Slice(bytes,0,1184);
-    var hash := H.Hash(bytes);
+    var hash, hashTrace := H.Hash(bytes);
     ParseEquation(model,rho[..],Polys(a.value),Polys(t));
     var ek := new PublicKey(a.value,t,rho,encoded,hash);
     assert ek.Model() == S.PublicKey(Polys(a.value),Polys(t),rho[..],model,J.H(model));
@@ -988,7 +990,7 @@ module NativeMlKem {
       ek.Destroy(); return S.Failure(S.InvalidMessageLength);
     }
     var input := Join(m,ek.hash);
-    var g := H.Expand(input);
+    var g, expandTrace := H.Expand(input);
     var coins := Slice(g,32,32);
     assert coins[..] == g[32..64];
     assert g.Length == 64 && g[32..64] == g[32..];
@@ -1108,7 +1110,7 @@ module NativeMlKem {
     assert fresh(input);
     FreshSetUnion(discarded,{input});
     discarded := discarded+{input};
-    var g := H.Expand(input);
+    var g, expandTrace := H.Expand(input);
     assert fresh(g);
     FreshSetUnion(discarded,{g});
     discarded := discarded+{g};

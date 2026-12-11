@@ -31,7 +31,7 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `quic/.../verifiedhkdf/VerifiedHkdf/__default.java` | `e0301697…` | `4d44ac80…` | HKDF array entry points |
 | `quic/src/test/.../HkdfArrayInputTest.java` | absent | `36da9075…` | HKDF array entry points |
 | `formal/crypto/NativeShake.dfy` | `97a25d13…` | `d1873d96…` | NativeShake ghost source traces |
-| `formal/crypto/NativeMlKem.dfy` | `267ba21d…` | `fbedd6b6…` | binds the ghost trace results of NativeShake and NativeCodec |
+| `formal/crypto/NativeMlKem.dfy` | `267ba21d…` | `79fcd7a4…` | binds the ghost trace results of NativeShake and NativeCodec |
 | `formal/crypto/native_shake_domain.dfy` | `0029621e…` | `f066e510…` | binds NativeShake's ghost trace results |
 | `formal/source/ShakeOwnership.dfy` | `3ed874d0…` | `53f0b631…` | binds NativeShake's ghost trace results |
 | `quic/.../quic/tls/TlsConfig.java` | `dc173c40…` | `5e547008…` | secp256r1 last in the default groups |

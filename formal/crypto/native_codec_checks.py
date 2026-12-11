@@ -297,7 +297,7 @@ def main():
         ('decode-modulus', 'NativeCodec', 'NativeCodec.Decode.', 'if d == 12 && !valid {', 'if false {'),
         ('wipe', 'NativeCodec', 'NativeCodec.Wipe.', '{ a[i] := 0; }', '{ a[i] := 1; }'),
         ('cbd-sign', 'NativeSampling', 'NativeSampling.Cbd2.', 'f[i], ft := F.ReduceOnce(3329+low-high);', 'f[i], ft := F.ReduceOnce(3329+high-low);'),
-        ('feed-order', 'NativeSampling', 'NativeSampling.Feed.', 'var x: T.I := (b[off] as T.I)+256*N.Extract(b[off+1] as T.L,0,4);\n      var y: T.I := N.Extract(b[off+1] as T.L,4,4)+16*(b[off+2] as T.I);', 'var y: T.I := (b[off] as T.I)+256*N.Extract(b[off+1] as T.L,0,4);\n      var x: T.I := N.Extract(b[off+1] as T.L,4,4)+16*(b[off+2] as T.I);'),
+        ('feed-order', 'NativeSampling', 'NativeSampling.Feed.', 'var x: T.I := (b[off] as T.I)+256*N.Extract(b[off+1] as T.L,0,4);\n      trace := trace + ST.Read(13,1,off as int) + ST.Ops(1,0,0,0,0,0,0) + ST.Read(14,1,(off+1) as int) + ST.Call(15,1308,3) + N.ExtractTrace(4) + ST.Ops(1,0,1,0,0,0,0);\n      var y: T.I := N.Extract(b[off+1] as T.L,4,4)+16*(b[off+2] as T.I);', 'var y: T.I := (b[off] as T.I)+256*N.Extract(b[off+1] as T.L,0,4);\n      trace := trace + ST.Read(13,1,off as int) + ST.Ops(1,0,0,0,0,0,0) + ST.Read(14,1,(off+1) as int) + ST.Call(15,1308,3) + N.ExtractTrace(4) + ST.Ops(1,0,1,0,0,0,0);\n      var x: T.I := N.Extract(b[off+1] as T.L,4,4)+16*(b[off+2] as T.I);'),
         ('feed-reject-q', 'NativeSampling', 'NativeSampling.Feed.', 'if x < 3329 {', 'if x <= 3329 {'),
         ('feed-cap', 'NativeSampling', 'NativeSampling.Feed.', 'if used < 256 && y < 3329 {', 'if y < 3329 {'),
         ('feed-consumption', 'NativeSampling', 'NativeSampling.Feed.', 'off := off+3;', 'off := off+6;'),
@@ -330,7 +330,7 @@ def main():
                 if name in ('feed-reject-q', 'feed-cap', 'feed-consumption'):
                     # A concrete legal witness only in the negative-control copy;
                     # positive public domains remain unrestricted.
-                    signature = 'method {:isolate_assertions} Feed(current: array<T.I>, b: array<bv8>) returns(r: FeedResult)'
+                    signature = 'method {:isolate_assertions} Feed(current: array<T.I>, b: array<bv8>) returns(r: FeedResult, ghost trace: seq<int>)'
                     witness = 'b.Length == 3 && T.Bytes(b) == [1 as bv8,13 as bv8,0 as bv8]' if name == 'feed-reject-q' else 'b.Length == 3 && T.Bytes(b) == [0 as bv8,0 as bv8,0 as bv8]'
                     if name == 'feed-cap':
                         witness += ' && current.Length == 255 && forall i: int :: 0 <= i < current.Length ==> current[i] == 0'
