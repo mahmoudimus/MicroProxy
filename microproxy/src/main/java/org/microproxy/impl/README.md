@@ -1138,13 +1138,23 @@ relay that stayed up after another restarted.
 ### Agent health: `BackendHealth`
 
 With `AgentOptions.healthCheck()`, `TunnelAgent` builds a `BackendHealth` and only subscribes to
-it. `BackendHealth` runs one virtual thread that probes the target every interval (`http`:
-HTTP/1.1 `GET`, TLS with the MITM manager's `serverSslContext(host, port)` or the JVM default;
-`h2c`: HTTP/2 with prior knowledge through the codec's `FrameWriter`/`FrameReader`), each probe on
+it. `BackendHealth` runs one virtual thread that probes the target every interval, each probe on
 a thread of its own that is interrupted past the timeout. It counts passes and failures in a row
 and calls the listener on its own thread, one change at a time, so changes reach the tunnels in
 order.
 
+- The probe (`BackendHealth.http`) reaches the target as `ClientConnection.connectVia` does, without
+  an `Exchange`, filters, stats or trackers: the chained proxy manager's route for a `GET path` to
+  the target (tried in order, a failed connection falling over to the next), else direct through
+  `server.serverResolver` and `server.localAddress`; an HTTP proxy gets a plain target's request
+  in absolute form and a `CONNECT` otherwise (`TunnelDialer.readConnectResponse` reads its answer),
+  a SOCKS one `Socks.connect4`/`connect5`; the PROXY header where `connectVia` writes one. Then
+  `h2c`: HTTP/2 with prior knowledge through the codec's `FrameWriter`/`FrameReader`; `https`: TLS
+  with the MITM manager's `serverSslContext(host, port)` or the JVM default, ALPN `h2, http/1.1`
+  when `server.http2Origins` is set (as `upstreamAlpn` offers) and none otherwise, and HTTP/2 when
+  the target chose `h2`; else HTTP/1.1 written with `HttpCodec.HttpWriter`. Not mirrored: HTTP/2
+  chained proxies (`ChainedProxy.http2()`) are spoken to over HTTP/1.1, and the MITM manager's
+  `configureServerSocket` is not called.
 - Pausing is a stream limit, not GOAWAY, which HTTP/2 makes final. `TunnelAgent.healthChanged`
   sets `ClientConnection.limitTunnelStreams` on every tunnel: 0 when unhealthy, the
   `Http2Options.maxConcurrentStreams()` when healthy. `addTunnel` gives a new tunnel the current

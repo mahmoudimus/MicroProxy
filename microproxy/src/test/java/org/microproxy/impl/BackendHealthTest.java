@@ -6,9 +6,13 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.sun.net.httpserver.HttpServer;
+import com.sun.net.httpserver.HttpsServer;
 import java.io.IOException;
+import java.io.InputStream;
+import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.Deque;
@@ -21,14 +25,23 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.microproxy.AgentOptions;
+import org.microproxy.ChainedProxy;
+import org.microproxy.ChainedProxyAdapter;
+import org.microproxy.ChainedProxyManager;
+import org.microproxy.ChainedProxyType;
+import org.microproxy.HostResolver;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.MicroProxy;
 import org.microproxy.ReverseProxyMode;
 import org.microproxy.TestSupport;
+import org.microproxy.http.HttpRequest;
+import org.microproxy.tls.CertificateAuthority;
+import org.microproxy.tls.CertificateAuthorityMitmManager;
 
 /**
  * An agent's health checks of its target ({@link BackendHealth}): the thresholds, a probe that
- * takes too long, and the probe itself against real targets over HTTP/1.1 and h2c.
+ * takes too long, and the probe itself against real targets over HTTP/1.1 and h2c, sent as the
+ * agent's requests go: the proxy's resolver, its chained proxies, its PROXY header.
  */
 class BackendHealthTest {
 
@@ -293,5 +306,177 @@ class BackendHealthTest {
                 BackendHealth.http(server(), ReverseProxyMode.parse("http://127.0.0.1:" + port), "/healthz"));
         assertFalse(health.check());
         assertEquals(List.of(false), changes);
+    }
+
+    // ---- the probe goes the way the agent's requests go ----------------------------------------------
+
+    /** A name only {@link #LOOPBACK_NAMES} resolves (to the loopback address); the JVM's DNS does not. */
+    private static final String PRIVATE_NAME = "backend.health-test.invalid";
+
+    /** A resolver that knows {@link #PRIVATE_NAME}, as service discovery or a private DNS would. */
+    private static final HostResolver LOOPBACK_NAMES = (host, port) -> {
+        if (host.equals(PRIVATE_NAME)) return new InetSocketAddress(TestSupport.LOOPBACK, port);
+        throw new java.net.UnknownHostException(host);
+    };
+
+    private static ReverseProxyMode privateTarget(String scheme, int port) {
+        return ReverseProxyMode.parse(scheme + "://" + PRIVATE_NAME + ":" + port);
+    }
+
+    private HttpProxyServer start(org.microproxy.HttpProxyServerBootstrap b) {
+        HttpProxyServer proxy = b.start();
+        closing.add(proxy::abort);
+        return proxy;
+    }
+
+    /** A chained proxy of {@code type} at {@code address}, counting the routes it was offered for. */
+    private static ChainedProxy chained(ChainedProxyType type, InetSocketAddress address) {
+        return new ChainedProxyAdapter() {
+            @Override
+            public InetSocketAddress getChainedProxyAddress() {
+                return address;
+            }
+
+            @Override
+            public ChainedProxyType getChainedProxyType() {
+                return type;
+            }
+        };
+    }
+
+    /** A manager offering {@code route}, in order, recording the requests it was asked about. */
+    private static ChainedProxyManager manager(List<HttpRequest> asked, ChainedProxy... route) {
+        return (request, queue, client) -> {
+            asked.add(request);
+            queue.addAll(List.of(route));
+        };
+    }
+
+    @Test
+    void theProbeResolvesTheTargetWithTheProxysResolver() throws Exception {
+        AtomicInteger status = new AtomicInteger(204);
+        AtomicReference<String> asked = new AtomicReference<>();
+        HttpServer origin = origin(status, asked);
+        DefaultHttpProxyServer server = (DefaultHttpProxyServer) start(
+                MicroProxy.bootstrap().withPort(0).withServerResolver(LOOPBACK_NAMES));
+        BackendHealth.Probe probe = BackendHealth.http(server, privateTarget("http", origin.getAddress().getPort()),
+                "/healthz");
+        assertEquals(204, probe.probe(Duration.ofSeconds(5)), "resolved as the agent's requests are, not by the JVM");
+        assertEquals("GET /healthz host=" + PRIVATE_NAME + ":" + origin.getAddress().getPort() + " ua="
+                + BackendHealth.USER_AGENT, asked.get());
+    }
+
+    @Test
+    void theProbeGoesThroughTheChainedHttpProxyInAbsoluteForm() throws Exception {
+        AtomicInteger status = new AtomicInteger(200);
+        AtomicReference<String> asked = new AtomicReference<>();
+        HttpServer origin = origin(status, asked);
+        // Only the chained proxy knows the name: the agent reaches the target through it alone.
+        HttpProxyServer upstream = start(MicroProxy.bootstrap().withPort(0).withServerResolver(LOOPBACK_NAMES));
+        List<HttpRequest> routed = new CopyOnWriteArrayList<>();
+        DefaultHttpProxyServer server = (DefaultHttpProxyServer) start(MicroProxy.bootstrap().withPort(0)
+                .withChainProxyManager(manager(routed, chained(ChainedProxyType.HTTP, upstream.getListenAddress()))));
+        ReverseProxyMode target = privateTarget("http", origin.getAddress().getPort());
+        BackendHealth.Probe probe = BackendHealth.http(server, target, "/healthz");
+        assertEquals(200, probe.probe(Duration.ofSeconds(5)));
+        assertTrue(asked.get().startsWith("GET /healthz host=" + PRIVATE_NAME + ":"), asked.get());
+        assertEquals(1, routed.size());
+        assertEquals("/healthz", routed.get(0).uri());
+        assertEquals(PRIVATE_NAME + ":" + origin.getAddress().getPort(), routed.get(0).headers().get("Host"),
+                "the manager was asked about the target's request");
+        status.set(503);
+        assertEquals(503, probe.probe(Duration.ofSeconds(5)));
+    }
+
+    @Test
+    void theProbeTunnelsThroughTheChainedHttpProxyToATlsTarget() throws Exception {
+        CertificateAuthority originCa = CertificateAuthority.generate("health origin CA");
+        AtomicReference<String> asked = new AtomicReference<>();
+        HttpsServer origin = TestSupport.httpsOrigin(originCa.serverContext(PRIVATE_NAME), exchange -> {
+            asked.set(exchange.getRequestMethod() + " " + exchange.getRequestURI());
+            exchange.sendResponseHeaders(200, -1);
+            exchange.close();
+        });
+        closing.add(() -> origin.stop(0));
+        HttpProxyServer upstream = start(MicroProxy.bootstrap().withPort(0).withServerResolver(LOOPBACK_NAMES));
+        DefaultHttpProxyServer server = (DefaultHttpProxyServer) start(MicroProxy.bootstrap().withPort(0)
+                .withManInTheMiddle(new CertificateAuthorityMitmManager(CertificateAuthority.generate("proxy CA"),
+                        originCa.clientContext()))
+                .withChainProxyManager(manager(new CopyOnWriteArrayList<>(),
+                        chained(ChainedProxyType.HTTP, upstream.getListenAddress()))));
+        BackendHealth.Probe probe = BackendHealth.http(server, privateTarget("https", origin.getAddress().getPort()),
+                "/healthz");
+        assertEquals(200, probe.probe(Duration.ofSeconds(5)));
+        assertEquals("GET /healthz", asked.get());
+    }
+
+    @Test
+    void theProbeGoesThroughTheChainedSocksProxy() throws Exception {
+        AtomicInteger status = new AtomicInteger(200);
+        AtomicReference<String> asked = new AtomicReference<>();
+        HttpServer origin = origin(status, asked);
+        HttpProxyServer socks = start(MicroProxy.bootstrap().withPort(0).withSocksServer(true)
+                .withServerResolver(LOOPBACK_NAMES));
+        DefaultHttpProxyServer server = (DefaultHttpProxyServer) start(MicroProxy.bootstrap().withPort(0)
+                .withChainProxyManager(manager(new CopyOnWriteArrayList<>(),
+                        chained(ChainedProxyType.SOCKS5, socks.getListenAddress()))));
+        BackendHealth.Probe probe = BackendHealth.http(server, privateTarget("http", origin.getAddress().getPort()),
+                "/healthz");
+        assertEquals(200, probe.probe(Duration.ofSeconds(5)));
+        assertTrue(asked.get().startsWith("GET /healthz "), asked.get());
+    }
+
+    @Test
+    void aFailedRouteFallsOverToTheNextAsARequestDoes() throws Exception {
+        AtomicInteger status = new AtomicInteger(200);
+        AtomicReference<String> asked = new AtomicReference<>();
+        HttpServer origin = origin(status, asked);
+        try (Socket refusing = TestSupport.refusingPort()) {
+            InetSocketAddress dead = new InetSocketAddress(TestSupport.LOOPBACK, refusing.getLocalPort());
+            DefaultHttpProxyServer server = (DefaultHttpProxyServer) start(MicroProxy.bootstrap().withPort(0)
+                    .withChainProxyManager(manager(new CopyOnWriteArrayList<>(), chained(ChainedProxyType.HTTP, dead),
+                            ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION)));
+            BackendHealth.Probe probe = BackendHealth.http(server,
+                    ReverseProxyMode.parse("http://127.0.0.1:" + origin.getAddress().getPort()), "/healthz");
+            assertEquals(200, probe.probe(Duration.ofSeconds(5)));
+        }
+    }
+
+    @Test
+    void noRouteFailsTheProbe() throws Exception {
+        AtomicInteger status = new AtomicInteger(200);
+        AtomicReference<String> asked = new AtomicReference<>();
+        HttpServer origin = origin(status, asked);
+        // A manager that offers nothing: the agent answers its requests 502, and the probe fails.
+        DefaultHttpProxyServer server = (DefaultHttpProxyServer) start(MicroProxy.bootstrap().withPort(0)
+                .withChainProxyManager(manager(new CopyOnWriteArrayList<>())));
+        BackendHealth.Probe probe = BackendHealth.http(server,
+                ReverseProxyMode.parse("http://127.0.0.1:" + origin.getAddress().getPort()), "/healthz");
+        IOException e = assertThrows(IOException.class, () -> probe.probe(Duration.ofSeconds(5)));
+        assertTrue(e.getMessage().contains("no route"), e.getMessage());
+        assertEquals(null, asked.get(), "the target was not asked");
+    }
+
+    @Test
+    void theProbeSendsThePROXYHeaderTheAgentsRequestsSend() throws Exception {
+        AtomicReference<String> header = new AtomicReference<>();
+        TestSupport.RawServer target = TestSupport.rawServer(socket -> {
+            InputStream in = socket.getInputStream();
+            String head = TestSupport.readUntil(in, "\r\n\r\n");
+            header.set(head.substring(0, head.indexOf("\r\n")));
+            // A target behind a PROXY-protocol load balancer: no header, no answer.
+            if (!head.startsWith("PROXY ")) return;
+            socket.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
+                    .getBytes(StandardCharsets.US_ASCII));
+            socket.getOutputStream().flush();
+        });
+        closing.add(target);
+        DefaultHttpProxyServer server = (DefaultHttpProxyServer) start(
+                MicroProxy.bootstrap().withPort(0).withSendProxyProtocol(true));
+        BackendHealth.Probe probe = BackendHealth.http(server,
+                ReverseProxyMode.parse("http://127.0.0.1:" + target.port()), "/healthz");
+        assertEquals(200, probe.probe(Duration.ofSeconds(5)));
+        assertTrue(header.get().startsWith("PROXY TCP4 127.0.0.1 127.0.0.1 "), header.get());
+        assertTrue(header.get().endsWith(" " + target.port()), header.get());
     }
 }
