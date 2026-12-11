@@ -140,9 +140,11 @@ A request is retried only while it is safe to send again:
   (default 64 KiB) in full before it sends the request, so that it can send it again; a client
   that sent `Expect: 100-continue` gets the `100 Continue` from the proxy. A body declared larger
   is streamed as before; one of unknown length (chunked) that turns out larger is streamed too,
-  from the bytes already read. Neither is retried. A request whose body never ends before its
-  response (a gRPC bidirectional stream) waits for that limit, so leave non-idempotent methods
-  off for such traffic.
+  from the bytes already read. Neither is retried. A body read in full keeps its trailers (an
+  HTTP/1.1 server gets it chunked, on every attempt); one that is malformed or cut short ends
+  the request as it does without a policy: `400 Bad Request`, or the client's disconnect (`DC`).
+  A request whose body never ends before its response (a gRPC bidirectional stream) waits for
+  that limit, so leave non-idempotent methods off for such traffic.
 - **Nothing sent to the client yet.** Once a response head, or an interim (`1xx`) response, has
   gone to the client, nothing is retried: a server that resets mid-body leaves the client with a
   truncated response (`UR`), as without a policy.

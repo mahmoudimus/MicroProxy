@@ -18,6 +18,7 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URI;
+import java.net.UnknownHostException;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -59,8 +60,8 @@ class RetryPolicyTest {
     // A scripted HTTP/1.1 origin
     // ---------------------------------------------------------------------------------------
 
-    /** A request as the origin received it. */
-    record Received(String method, String target, byte[] body, int connection, long nanos) {}
+    /** A request as the origin received it, with the trailer lines of a chunked body. */
+    record Received(String method, String target, byte[] body, int connection, long nanos, List<String> trailers) {}
 
     /** What the origin does with its {@code n}th request (counted from 0 across connections). */
     @FunctionalInterface
@@ -137,12 +138,13 @@ class RetryPolicyTest {
             if (lower.startsWith("transfer-encoding:") && lower.contains("chunked")) chunked = true;
         }
         ByteArrayOutputStream body = new ByteArrayOutputStream();
+        List<String> trailers = new ArrayList<>();
         if (chunked) {
             while (true) {
                 int size = Integer.parseInt(line(in).split(";")[0].strip(), 16);
                 if (size == 0) {
-                    while (!line(in).isEmpty()) {
-                        // trailers
+                    for (String trailer = line(in); !trailer.isEmpty(); trailer = line(in)) {
+                        trailers.add(trailer);
                     }
                     break;
                 }
@@ -153,7 +155,7 @@ class RetryPolicyTest {
             body.write(in.readNBytes((int) length));
         }
         String[] parts = requestLine.split(" ");
-        return new Received(parts[0], parts[1], body.toByteArray(), connection, System.nanoTime());
+        return new Received(parts[0], parts[1], body.toByteArray(), connection, System.nanoTime(), trailers);
     }
 
     private static String line(InputStream in) throws IOException {
@@ -264,6 +266,73 @@ class RetryPolicyTest {
         assertEquals(0, stat("upstream_rq_retry"));
         assertEquals(1, stat("upstream_cx_connect_fail"));
         assertFalse(record(502).responseFlags().contains(ResponseFlag.UPSTREAM_RETRY_LIMIT_EXCEEDED));
+    }
+
+    @Test
+    void aNameThatDoesNotResolveIsNotRetried() throws Exception {
+        AtomicInteger resolutions = new AtomicInteger();
+        HttpProxyServer proxy = start(MicroProxy.bootstrap().withServerResolver((host, port) -> {
+            resolutions.incrementAndGet();
+            throw new UnknownHostException(host);
+        }).withRetryPolicy(policy(RetryOn.CONNECT_FAILURE).numRetries(3).build()));
+        assertEquals(502, get(proxy, "http://unresolved.test/df").statusCode());
+        assertEquals(1, resolutions.get(), "resolved again");
+        assertEquals(0, stat("upstream_rq_retry"));
+        FlowRecord record = record(502);
+        assertTrue(record.responseFlags().contains(ResponseFlag.DNS_RESOLUTION_FAILED), record.toString());
+        assertFalse(record.responseFlags().contains(ResponseFlag.UPSTREAM_RETRY_LIMIT_EXCEEDED), record.toString());
+    }
+
+    @Test
+    void anOpenCircuitBreakerIsNotRetried() throws Exception {
+        ScriptedOrigin origin = new ScriptedOrigin(statuses(200));
+        HttpProxyServer proxy = start(MicroProxy.bootstrap()
+                .withCircuitBreakers(CircuitBreakers.of(new CircuitBreakers.Thresholds(1, 1024, 1024, 3)))
+                .withRetryPolicy(policy(RetryOn.CONNECT_FAILURE).numRetries(3).build()));
+        String target = "127.0.0.1:" + origin.server.getLocalPort();
+        try (Socket keeping = ChainTestSupport.open(proxy.getListenAddress())) {
+            // A client connection that stays open keeps the one server connection max_connections allows.
+            TestSupport.write(keeping.getOutputStream(),
+                    "GET http://" + target + "/kept HTTP/1.1\r\nHost: " + target + "\r\n\r\n");
+            String head = TestSupport.readUntil(keeping.getInputStream(), "\r\n\r\n");
+            assertTrue(head.startsWith("HTTP/1.1 200"), head);
+            HttpResponse<String> refused = get(proxy, origin.url("/refused"));
+            assertEquals(503, refused.statusCode(), refused.body());
+        }
+        assertEquals(1, origin.received.size());
+        assertEquals(0, stat("upstream_rq_retry"));
+        FlowRecord record = record(503);
+        assertTrue(record.responseFlags().contains(ResponseFlag.UPSTREAM_OVERFLOW), record.toString());
+        assertFalse(record.responseFlags().contains(ResponseFlag.UPSTREAM_RETRY_LIMIT_EXCEEDED), record.toString());
+    }
+
+    @Test
+    void aRetryThatSucceedsClearsTheUrxOfTheAttemptBefore() throws Exception {
+        ScriptedOrigin origin = new ScriptedOrigin(statuses(200));
+        Socket first = TestSupport.refusingPort();
+        Socket second = TestSupport.refusingPort();
+        closeables.add(first);
+        closeables.add(second);
+        HttpProxyServer upstream = proxies.start(MicroProxy.bootstrap());
+        AtomicInteger lookups = new AtomicInteger();
+        // The first attempt's route is two refusing chained proxies: it runs out of them (URX).
+        // The retry's route is a working one.
+        ChainedProxyManager chains = (request, queue, details) -> {
+            if (lookups.getAndIncrement() == 0) {
+                queue.add(ChainTestSupport.http(new InetSocketAddress("127.0.0.1", first.getLocalPort())));
+                queue.add(ChainTestSupport.http(new InetSocketAddress("127.0.0.1", second.getLocalPort())));
+            } else {
+                queue.add(ChainTestSupport.http(upstream.getListenAddress()));
+            }
+        };
+        HttpProxyServer proxy = start(MicroProxy.bootstrap().withChainProxyManager(chains)
+                .withRetryPolicy(policy(RetryOn.CONNECT_FAILURE).build()));
+        HttpResponse<String> response = get(proxy, origin.url("/urx"));
+        assertEquals(200, response.statusCode(), response.body());
+        assertEquals(1, origin.received.size());
+        assertEquals(1, value(stats, "cluster.127_0_0_1_" + second.getLocalPort() + ".upstream_rq_retry"));
+        FlowRecord record = record(200);
+        assertFalse(record.responseFlags().contains(ResponseFlag.UPSTREAM_RETRY_LIMIT_EXCEEDED), record.toString());
     }
 
     @Test
@@ -550,6 +619,54 @@ class RetryPolicyTest {
         assertEquals(200, response.statusCode());
         assertEquals(2, origin.received.size());
         for (Received r : origin.received) assertArrayEquals(body, r.body());
+    }
+
+    @Test
+    void requestTrailersReachAnHttp1ServerOnEveryAttempt() throws Exception {
+        ScriptedOrigin origin = new ScriptedOrigin(statuses(503, 200));
+        HttpProxyServer proxy = start(policy(RetryOn.FIVE_XX).build());
+        String response = TestSupport.rawExchange(proxy.getListenAddress(), "PUT " + origin.url("/trailers")
+                + " HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+                + "5\r\nhello\r\n0\r\nX-Checksum: abc123\r\n\r\n");
+        assertTrue(response.startsWith("HTTP/1.1 200"), response);
+        assertEquals(2, origin.received.size());
+        for (Received r : origin.received) {
+            assertArrayEquals("hello".getBytes(StandardCharsets.US_ASCII), r.body());
+            assertEquals(List.of("X-Checksum: abc123"), r.trailers());
+        }
+        // Without trailers, a body read for replay still goes with its length.
+        ScriptedOrigin plain = new ScriptedOrigin(statuses(503, 200));
+        TestSupport.rawExchange(proxy.getListenAddress(), "PUT " + plain.url("/plain")
+                + " HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+                + "5\r\nhello\r\n0\r\n\r\n");
+        assertEquals(2, plain.received.size());
+        for (Received r : plain.received) assertArrayEquals("hello".getBytes(StandardCharsets.US_ASCII), r.body());
+    }
+
+    @Test
+    void aMalformedBodyReadForReplayIsA400AndReachesNoServer() throws Exception {
+        ScriptedOrigin origin = new ScriptedOrigin(statuses(200));
+        HttpProxyServer proxy = start(policy(RetryOn.FIVE_XX).build());
+        String response = TestSupport.rawExchange(proxy.getListenAddress(), "PUT " + origin.url("/bad")
+                + " HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+                + "zz\r\nhello\r\n0\r\n\r\n");
+        assertTrue(response.startsWith("HTTP/1.1 400"), response);
+        FlowRecord record = flows.await("the malformed request's record", r -> true);
+        assertTrue(record.responseFlags().contains(ResponseFlag.DOWNSTREAM_CONNECTION_TERMINATION), record.toString());
+        assertEquals(0, origin.received.size());
+    }
+
+    @Test
+    void aClientThatLeavesWhileItsBodyIsReadForReplayIsADownstreamDisconnect() throws Exception {
+        ScriptedOrigin origin = new ScriptedOrigin(statuses(200));
+        HttpProxyServer proxy = start(policy(RetryOn.FIVE_XX).build());
+        try (Socket s = ChainTestSupport.open(proxy.getListenAddress())) {
+            TestSupport.write(s.getOutputStream(), "PUT " + origin.url("/gone")
+                    + " HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 100\r\n\r\nonly part of it");
+        }
+        FlowRecord record = flows.await("the abandoned request's record", r -> true);
+        assertTrue(record.responseFlags().contains(ResponseFlag.DOWNSTREAM_CONNECTION_TERMINATION), record.toString());
+        assertEquals(0, origin.received.size());
     }
 
     @Test
