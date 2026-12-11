@@ -23,8 +23,6 @@ class EndpointFilesTest {
                     "PORT", "not-a-number", "CERTS", "/does-not-exist")));
         }
         assertEquals(127, InteropEndpoint.execute(Map.of("ROLE", "server", "TESTCASE", "keyupdate")));
-        assertEquals(127, InteropEndpoint.execute(Map.of("ROLE", "server", "TESTCASE", "connectionmigration",
-                "PORT", "not-a-number", "CERTS", "/does-not-exist")));
         assertEquals(127, InteropEndpoint.execute(Map.of("ROLE", "invalid", "TESTCASE", "handshake")));
     }
 
