@@ -1,0 +1,132 @@
+# Response compression
+
+Compress text responses that servers send uncompressed, with Brotli, gzip or deflate, as the
+body streams through the proxy. Use this page to save bandwidth to clients, for example in front
+of an origin that does not compress, with Envoy's compressor filter rules.
+
+`org.microproxy.extras.ResponseCompressor` is a filters source. Add it last among the filters:
+
+```java
+ResponseCompressor compressor = ResponseCompressor.builder()
+        .codings("br", "gzip", "deflate")          // the default, in order of preference
+        .minContentLength(30)                      // the default, as Envoy
+        .contentTypes(ResponseCompressor.DEFAULT_CONTENT_TYPES)
+        .build();
+MicroProxy.bootstrap().plusFiltersSource(compressor).start();
+```
+
+On the command line, `--compress-responses` turns it on with the defaults, and
+`--compress-responses 256` sets the minimum length. In a properties file, use
+`compress_responses=true` and optionally `compress_responses_min_length=256`.
+
+## Which responses are compressed
+
+The coding is the one the request's `Accept-Encoding` gives the highest quality value, of `br`,
+`gzip` and `deflate`. When two have the same quality, the earlier one in `codings(...)` wins:
+`br`, then `gzip`, then `deflate` by default. In the header:
+
+- `q=0` refuses a coding;
+- `*` stands for every coding the header does not name;
+- `x-gzip` counts as `gzip`;
+- a malformed quality value makes the proxy ignore that element.
+
+A request without `Accept-Encoding` gets nothing compressed.
+
+A response is compressed only when all of these hold:
+
+| condition | default |
+|---|---|
+| the request is not `HEAD` or `CONNECT` | |
+| the status is not `206`, and the response has a body (`1xx`, `204` and `304` have none) | |
+| there is no `Content-Encoding`, or only `identity` | |
+| `Cache-Control` has no `no-transform` | |
+| `Transfer-Encoding` names no coding but `chunked` | |
+| `Content-Length`, when present, is at least the minimum and not `0`; a body without one is compressed whatever its size | `30` (Envoy's `min_content_length`) |
+| the media type, compared without parameters and case, is listed; `type/*` covers a whole top-level type | `text/*`, `application/javascript`, `application/x-javascript`, `application/ecmascript`, `application/json`, `application/x-json`, `application/xml`, `application/xhtml+xml`, `image/svg+xml` |
+
+The default types are Envoy's defaults plus every other `text/*` type and a few synonyms. A
+response without `Content-Type` is left alone, where Envoy would compress it.
+
+## What changes in a compressed response
+
+- `Content-Length` is removed. The proxy then ends the body the way the client's protocol
+  allows. HTTP/1.1 clients get chunked coding. HTTP/1.0 clients get a body that ends when the
+  connection closes. On HTTP/2 and HTTP/3 the stream ends the body.
+- `Content-Encoding` is set to the coding.
+- `Vary: Accept-Encoding` is added, unless `Vary` already lists `Accept-Encoding` or is `*`.
+- A strong `ETag` becomes weak (`"v1"` becomes `W/"v1"`), as Envoy does with
+  `weaken_etag_on_compress` (without it, Envoy removes a strong `ETag`). A weak one stays as it is.
+- `Content-MD5`, `Digest`, `Content-Digest`, `Repr-Digest` and `Accept-Ranges` are removed. They
+  described the uncompressed bytes, and the proxy does not serve ranges of the compressed body.
+
+A response that would have been compressed if the client had accepted a coding still gets
+`Vary: Accept-Encoding`, so that caches keep the compressed and uncompressed versions apart.
+This also matches Envoy.
+
+## Streaming
+
+The body is compressed piece by piece as the server sends it, and it is never buffered whole:
+
+- **gzip and deflate:** `java.util.zip.Deflater` flushes each piece with `SYNC_FLUSH`. gzip
+  writes the RFC 1952 trailer (CRC-32 and length) after the last piece. deflate is zlib-wrapped
+  (RFC 1950).
+- **br:** the bundled jaybrotli encoder flushes after each piece and closes the stream after the
+  last one.
+
+So every piece goes on to the client as soon as it arrives, and the client can decode
+everything it has received so far. A server that sends a long response slowly is not held back.
+The flushes cost a few bytes per piece.
+
+The compressor's filters implement `SelectiveFilters`: only the responses it compresses leave
+the proxy's raw-relay fast path. A response that another filter buffered (a `FullHttpResponse`)
+is compressed whole, and its `Content-Length` is set to the compressed size.
+
+## Settings
+
+| builder method | meaning | default |
+|---|---|---|
+| `codings(String...)` | the codings produced, in order of preference for equal quality values | `br`, `gzip`, `deflate` |
+| `minContentLength(int)` | the smallest `Content-Length` compressed | `30` |
+| `contentTypes(Collection<String>)` | the media types compressed | `DEFAULT_CONTENT_TYPES` |
+| `compressionLevel(int)` | zlib level for gzip and deflate, 1 to 9, or -1 for zlib's default (6) | `-1`, as Envoy's `DEFAULT_COMPRESSION` |
+| `brotliQuality(int)` | Brotli quality, 0 to 11 | `3`, as Envoy |
+| `brotliWindowBits(int)` | Brotli window, 10 to 24 bits; a body whose `Content-Length` fits a smaller window gets the smaller one | `18`, as Envoy |
+
+`Deflater` has no window setting, so gzip and deflate always use zlib's 32 KiB window. Envoy's
+gzip compressor defaults to a 4 KiB window (`window_bits` 12).
+
+## Order among the filters
+
+Filters that come after the compressor see compressed bodies. Put it last. The launcher moves a
+compressor from a properties file to the end of the chain, after the filters its flags add.
+Filters that rewrite bodies, such as `--modify-body` and scripts, then work on plain text before
+it is compressed.
+
+The proxy forwards the client's `Accept-Encoding` to the server unchanged. A server that
+compresses on its own sends `Content-Encoding`, and the compressor leaves that response alone.
+
+## Stats
+
+With metrics on, the proxy registers the compressor's stats under `compressor` (see
+[Stats](../reference/stats.md)). A second compressor's stats go under `compressor_2`, and so on.
+For each coding, such as `compressor.gzip.*`:
+
+| stat | meaning |
+|---|---|
+| `compressor.<coding>.compressed` | responses compressed with the coding |
+| `compressor.<coding>.not_compressed` | responses left uncompressed although the client preferred this coding |
+| `compressor.<coding>.total_uncompressed_bytes` | bytes of the compressed bodies before compression |
+| `compressor.<coding>.total_compressed_bytes` | the same bodies' bytes after compression |
+
+Two stats are not per coding:
+
+- `compressor.no_accept_header`: requests without `Accept-Encoding`.
+- `compressor.content_length_too_small`: responses not compressed because their `Content-Length`
+  was below the minimum.
+
+`snapshot()` returns the same counts without metrics.
+
+## Not included
+
+- Request decompression (Envoy's decompressor filter).
+- zstd output: there is no pure-Java zstd encoder. The proxy can decode zstd but cannot produce it.

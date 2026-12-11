@@ -46,6 +46,7 @@ import org.microproxy.extras.ConcurrencyLimiter;
 import org.microproxy.contentviews.ContentViews;
 import org.microproxy.extras.HttpLogger;
 import org.microproxy.extras.LogFormat;
+import org.microproxy.extras.ResponseCompressor;
 import org.microproxy.http.DefaultHttpRequest;
 import org.microproxy.http.HttpMethod;
 import org.microproxy.http.HttpVersion;
@@ -1403,5 +1404,59 @@ class LauncherTest {
             release.countDown();
         }
         assertEquals(200, first.get(20, java.util.concurrent.TimeUnit.SECONDS).statusCode());
+    }
+
+    @Test
+    void compressResponsesInstallsACompressorLast(@TempDir Path dir) throws IOException {
+        ResponseCompressor compressor = assertInstanceOf(ResponseCompressor.class,
+                view("--compress-responses").filtersSource());
+        assertEquals(ResponseCompressor.DEFAULT_MIN_CONTENT_LENGTH, compressor.minContentLength());
+        assertEquals(100, assertInstanceOf(ResponseCompressor.class,
+                view("--compress-responses", "100").filtersSource()).minContentLength());
+        // The length is optional: the next flag is not taken for it.
+        HttpFiltersChain chain = assertInstanceOf(HttpFiltersChain.class,
+                view("--compress-responses", "--anticache").filtersSource());
+        assertInstanceOf(org.microproxy.extras.AntiCache.class, chain.sources().get(0));
+        assertEquals(30, assertInstanceOf(ResponseCompressor.class, chain.sources().getLast()).minContentLength());
+        assertThrows(IllegalArgumentException.class, () -> parse("--compress-responses", "-1"));
+        assertFalse(view("--anticache").filtersSource() instanceof ResponseCompressor);
+
+        Path props = dir.resolve("compress.properties");
+        Files.writeString(props, "compress_responses=true\ncompress_responses_min_length=64\nlog_http=basic\n");
+        chain = assertInstanceOf(HttpFiltersChain.class, view("--config", props.toString(), "--anticache").filtersSource());
+        assertEquals(64, assertInstanceOf(ResponseCompressor.class, chain.sources().getLast()).minContentLength(),
+                "the file's compressor, moved after the filters the flags added");
+        assertInstanceOf(HttpLogger.class, chain.sources().get(0));
+
+        // The flag replaces the file's compressor.
+        chain = assertInstanceOf(HttpFiltersChain.class,
+                view("--config", props.toString(), "--compress-responses", "10").filtersSource());
+        List<ResponseCompressor> compressors = chain.sources().stream()
+                .filter(ResponseCompressor.class::isInstance).map(ResponseCompressor.class::cast).toList();
+        assertEquals(1, compressors.size());
+        assertEquals(10, compressors.getFirst().minContentLength());
+        assertSame(compressors.getFirst(), chain.sources().getLast());
+
+        Files.writeString(props, "compress_responses=false\ncompress_responses_min_length=64\n");
+        assertThrows(IllegalArgumentException.class, () -> parse("--config", props.toString()));
+        Files.writeString(props, "compress_responses=true\ncompress_responses_min_length=-5\n");
+        assertThrows(IllegalArgumentException.class, () -> parse("--config", props.toString()));
+    }
+
+    @Test
+    void compressResponsesCompressesThroughTheLaunchedProxy() throws Exception {
+        byte[] text = "compress me, compress me, compress me, compress me\n".repeat(100).getBytes(StandardCharsets.UTF_8);
+        HttpServer origin = origin(exchange -> {
+            exchange.getResponseHeaders().set("Content-Type", "text/html");
+            exchange.sendResponseHeaders(200, text.length);
+            exchange.getResponseBody().write(text);
+            exchange.close();
+        });
+        HttpProxyServer proxy = launch("--port", "0", "--compress-responses");
+        java.net.http.HttpResponse<byte[]> r = client(proxy).send(java.net.http.HttpRequest.newBuilder(
+                java.net.URI.create(url(origin, "/page"))).header("Accept-Encoding", "gzip").build(),
+                java.net.http.HttpResponse.BodyHandlers.ofByteArray());
+        assertEquals("gzip", r.headers().firstValue("Content-Encoding").orElse(null));
+        org.junit.jupiter.api.Assertions.assertArrayEquals(text, org.microproxy.http.HttpBodies.decode("gzip", r.body(), 1 << 20));
     }
 }

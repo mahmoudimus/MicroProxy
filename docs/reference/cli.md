@@ -100,6 +100,7 @@ See [Chained proxies](../guides/chained-proxies.md), [DNSSEC](../guides/dnssec.m
 | `--send-proxy-protocol` | send a PROXY protocol v1 header upstream | `send_proxy_protocol` |
 | `--throttle <read> <write>` | global server bandwidth limits in bytes/s | `throttle_read_bytes_per_second`, `throttle_write_bytes_per_second` |
 | `--max-concurrent-per-client <n>` | exchanges each client IP may run at once; more get 429 (CONNECT tunnels count while open) | `max_concurrent_per_client` |
+| `--compress-responses [min-length]` | compress text responses the server sent uncompressed with br, gzip or deflate (the best the client accepts), as they stream; only bodies of at least min-length bytes (default 30). See [Response compression](../guides/compression.md) | `compress_responses`, `compress_responses_min_length` |
 | `--strip-tracing-headers` | remove traceparent, tracestate, baggage, B3 and other tracing headers from requests sent upstream | `strip_tracing_headers` |
 | `--strip-request-headers <list>` | also remove these comma-separated request headers | `strip_request_headers` |
 

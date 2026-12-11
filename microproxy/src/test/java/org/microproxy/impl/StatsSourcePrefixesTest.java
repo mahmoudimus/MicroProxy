@@ -22,7 +22,7 @@ class StatsSourcePrefixesTest {
     private static final Pattern FAMILY = Pattern.compile("^\\| `([a-z][a-z0-9_]*)\\.", Pattern.MULTILINE);
 
     /** The prefixes of stats sources, which the reference lists among the proxy's. */
-    private static final Set<String> SOURCES = Set.of("concurrency_limit");
+    private static final Set<String> SOURCES = Set.of("concurrency_limit", "compressor");
 
     @Test
     void everyFamilyOfTheProxysStatsIsReserved() throws IOException {
