@@ -101,3 +101,36 @@ The endpoint CI builds and tests the optional module and image; it does not clai
 the upstream simulator matrix runs in CI. Public images are manually published
 from a tested revision. Update `latest` only after repeating both-role runner
 checks, and keep the revision tag and immutable image digest with the results.
+
+## Coverage ledger
+
+[`coverage.json`](coverage.json) records, per requirement of the baseline standards (RFC 9000,
+9001, 9002, 9368, 9369, 9221 and draft-ietf-quic-reliable-stream-reset-11), the code that
+implements it, the tests that exercise it, its status and the issue that owns any gap. The
+committed rows are a seed; the full inventory replaces them. Check it with:
+
+```sh
+python3 scripts/security/check_quic_coverage.py
+python3 -m unittest discover -s scripts/security -p 'test_quic_coverage.py' -v
+```
+
+The CI job `quic-coverage` runs both. The schema is `microproxy.quic-coverage/1`: an object
+with `schema`, an optional `description` and `rows`, sorted by `id`. Each row has exactly:
+
+| Key | Value |
+|---|---|
+| `id` | Unique dotted lowercase name, such as `rfc9001.retry.integrity-tag` |
+| `standard` | `RFC9000`, `RFC9001`, `RFC9002`, `RFC9368`, `RFC9369`, `RFC9221`, `draft-ietf-quic-reliable-stream-reset-11` or `out-of-baseline` |
+| `standard_section` | Section number(s) in that standard, a non-empty string |
+| `role` | `client`, `server` or `both` |
+| `requirement_level` | `MUST`, `SHOULD`, `MAY`, `promised-optional` or `out-of-baseline` (required when `standard` is `out-of-baseline`) |
+| `implementation` | List of `path#Symbol` references |
+| `tests` | List of `path#method` references |
+| `status` | `supported`, `partial`, `unsupported` or `unverified` |
+| `issue` | Issue number, or `null` |
+| `notes` | String |
+
+A reference's path must be a file Git tracks, relative to the repository root, and the name
+after `#` must occur in it as a whole word. A `supported` row cites at least one implementation
+and one test. Any other status on a `MUST` or `promised-optional` row needs an `issue`. The
+checker confirms that the cited evidence exists, not that the tests prove the requirement.
