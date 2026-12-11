@@ -469,7 +469,6 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     /** The relay's or agent's tunnels, or null when the proxy is neither (or its side is not built yet). */
     private TunnelService tunnelService(DefaultHttpProxyServerBootstrap b) {
         if (b.tunnelServiceForTests != null) return b.tunnelServiceForTests.apply(this);
-        if (b.relay != null && b.relay.tunnelPort() >= 0) return new TunnelListener(this, b.relay);
         return null;
     }
 
