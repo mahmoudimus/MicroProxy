@@ -2302,14 +2302,27 @@
       "implementation": [
         "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#followVersion",
         "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#versionSwitched",
-        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#offeredVersions"
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#offeredVersions",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#mayFollowVersion",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/ClientConfig.java#compatibleVersions"
       ],
       "tests": [
-        "quic/src/test/java/io/github/mahmoudimus/quic/AioquicInteropTest.java#firefoxsProfileFollowsAnAioquicServerToVersion2"
+        "quic/src/test/java/io/github/mahmoudimus/quic/AioquicInteropTest.java#firefoxsProfileFollowsAnAioquicServerToVersion2",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/CompatibleVersionNegotiationTest.java#offeredVersion2SwitchEndsInVersion2WithTheHandshakeConfirmed",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/CompatibleVersionNegotiationTest.java#listingTheConfiguredVersionFirstPrefersIt",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/CompatibleVersionNegotiationTest.java#unofferedVersionIsDroppedAndTheVersionStays",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/CompatibleVersionNegotiationTest.java#secondSwitchBackToTheOriginalVersionIsDropped",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/CompatibleVersionNegotiationTest.java#forgedVersion2InitialBeforeHandshakeKeysIsDropped",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/CompatibleVersionNegotiationTest.java#version2InitialOnceTheServerAnsweredInVersion1IsDropped",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/CompatibleVersionNegotiationTest.java#version2InitialAfterAHelloRetryRequestInVersion1IsDropped",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/CompatibleVersionNegotiationTest.java#version2InitialAfterAuthenticationIsDropped",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/CompatibleVersionNegotiationTest.java#compatibleVersionMustBeEnabled",
+        "quic/src/test/java/io/github/mahmoudimus/quic/AioquicInteropTest.java#javaClientWithCompatibleVersion2FollowsAnAioquicServerToIt",
+        "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#v2CaseMovesFromVersionOneToVersionTwoOnTheWire"
       ],
-      "status": "partial",
-      "issue": 116,
-      "notes": "The client follows one compatible v1/v2 switch, only with a transport parameter profile that offers versions (the Firefox profile); the default client offers none. The one test is a happy path against aioquic; no test covers forged or repeated switches or unoffered versions. Issue #116 F1."
+      "status": "supported",
+      "issue": null,
+      "notes": "A client follows a compatible v1/v2 switch to a version it offered: through ClientConfig.Builder.compatibleVersions, or a transport parameter profile that offers versions (the Firefox profile). A client that offers neither keeps its version. It follows at most once, on an Initial of an offered, compatible version that authenticates with that version's Initial keys, and never after a CRYPTO frame in its own version, a HelloRetryRequest or Handshake keys; other long headers of another version are dropped. The tests cover unoffered, repeated, forged and late switches. The interop adapter's v2 client (compatibleVersions(V2), no profile) followed ngtcp2, picoquic and aioquic servers to v2 in 2026-12-11-v2.json (runner.v2). Issue #116 F1."
     },
     {
       "id": "vn.client.downgrade-validation",
@@ -2319,14 +2332,23 @@
       "requirement_level": "MUST",
       "implementation": [
         "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#handlePeerParams",
-        "quic/src/main/java/io/github/mahmoudimus/quic/params/VersionInformation.java#VersionInformation"
+        "quic/src/main/java/io/github/mahmoudimus/quic/params/VersionInformation.java#VersionInformation",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#checkVersionInformation",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/ClientConfig.java#compatibleVersions"
       ],
       "tests": [
-        "quic/src/test/java/io/github/mahmoudimus/quic/params/TransportParametersTest.java#versionInformation"
+        "quic/src/test/java/io/github/mahmoudimus/quic/params/TransportParametersTest.java#versionInformation",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/CompatibleVersionNegotiationTest.java#switchWithoutTheServersVersionInformationClosesWithVersionNegotiationError",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/CompatibleVersionNegotiationTest.java#chosenVersionOtherThanTheVersionInUseClosesWithVersionNegotiationError",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/CompatibleVersionNegotiationTest.java#version2ClientValidatesTheServersChosenVersion",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/CompatibleVersionNegotiationTest.java#restartAuthenticatesTheServersVersionInformation",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/CompatibleVersionNegotiationTest.java#restartAcceptsAServerThatLeavesTheNegotiatedVersionOutOfItsAvailableVersions",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/CompatibleVersionNegotiationTest.java#restartClosesWhenTheServersAvailableVersionsAreEmpty",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/CompatibleVersionNegotiationTest.java#forgedVersionNegotiationThatRemovesThePreferredVersionClosesAfterAuthentication"
       ],
-      "status": "partial",
-      "issue": 116,
-      "notes": "handlePeerParams checks the server's chosen version only when offered versions are non-empty. The codec is tested; no connection test covers missing or mismatched version information. Issue #116 F1."
+      "status": "supported",
+      "issue": null,
+      "notes": "A client that took part in version negotiation (it sent version_information, offered versions, followed a switch, or Version Negotiation caused the attempt) checks the server's authenticated version_information: a switch without it, a Chosen Version other than the version in use, empty available versions after Version Negotiation, or available versions from which the client would have picked another version close with VERSION_NEGOTIATION_ERROR. A version 1 server without it is taken to support version 1 only (RFC 9368 section 8). A version 1 client that took no part ignores the parameter; vn.v2.version-information tracks RFC 9369's requirement for every v2 endpoint. Issue #116 F1."
     },
     {
       "id": "vn.client.restart",
@@ -2335,15 +2357,28 @@
       "role": "client",
       "requirement_level": "MUST",
       "implementation": [
-        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#handleVersionNegotiation"
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#handleVersionNegotiation",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Endpoint.java#restartAfterVersionNegotiation",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/ClientConfig.java#versionNegotiationRestart",
+        "quic/src/main/java/io/github/mahmoudimus/quic/QuicClient.java#connect"
       ],
       "tests": [
         "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#versionNegotiateClient",
-        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#serverRespondsToUnknownVersionWithNegotiationAndClientConnectsWithV2"
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#serverRespondsToUnknownVersionWithNegotiationAndClientConnectsWithV2",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/CompatibleVersionNegotiationTest.java#versionNegotiationWithRestartOnMakesExactlyOneAttemptThatCompletes",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/CompatibleVersionNegotiationTest.java#versionNegotiationWithRestartOffEndsTheAttemptWithVersionMismatch",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/CompatibleVersionNegotiationTest.java#restartedAttemptSendsVersionInformation",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/CompatibleVersionNegotiationTest.java#restartedVersion1AttemptSendsVersionInformation",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/CompatibleVersionNegotiationTest.java#restartedAttemptIgnoresFurtherVersionNegotiation",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/CompatibleVersionNegotiationTest.java#restartWithNoVersionInCommonMakesNoAttempt",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/CompatibleVersionNegotiationTest.java#versionNegotiationListingTheOriginalVersionIsIgnoredWithRestartOn",
+        "quic/src/test/java/io/github/mahmoudimus/quic/VersionNegotiationRestartLoopbackTest.java#connectRestartsInVersion1AfterVersionNegotiation",
+        "quic/src/test/java/io/github/mahmoudimus/quic/VersionNegotiationRestartLoopbackTest.java#connectFailsWithVersionMismatchWhenRestartIsOff",
+        "quic/src/test/java/io/github/mahmoudimus/quic/AioquicInteropTest.java#javaClientRestartsAfterAioquicsVersionNegotiation"
       ],
-      "status": "unsupported",
-      "issue": 116,
-      "notes": "A Version Negotiation packet without our version ends the attempt with VERSION_MISMATCH; the client never selects a mutually supported version and sends a new first flight. The cited tests show the current termination. Issue #116 F1."
+      "status": "supported",
+      "issue": null,
+      "notes": "Opt-in: with ClientConfig.Builder.versionNegotiationRestart on (off by default), a Version Negotiation packet without the client's version leads to exactly one new attempt (Endpoint.restartAfterVersionNegotiation; QuicClient.connect waits for it) in the client's most preferred version the packet lists, which sends version_information, ignores further Version Negotiation and is never restarted; with no version in common no attempt is made. Off, the attempt ends with VERSION_MISMATCH as before (the ConnectionTest cases). Issue #116 F1."
     },
     {
       "id": "vn.client.vn-packet",
@@ -2468,15 +2503,20 @@
       "implementation": [
         "quic/src/main/java/io/github/mahmoudimus/quic/params/TransportParameterProfile.java#availableVersions",
         "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#handlePeerParams",
-        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#selectVersion"
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#selectVersion",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/ClientConfig.java#compatibleVersions",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#checkVersionInformation"
       ],
       "tests": [
         "quic/src/test/java/io/github/mahmoudimus/quic/params/TransportParametersTest.java#versionInformation",
-        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ServerVersionNegotiationTest.java#defaultServerKeepsTheClientsVersionAndSendsNoVersionInformation"
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ServerVersionNegotiationTest.java#defaultServerKeepsTheClientsVersionAndSendsNoVersionInformation",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/CompatibleVersionNegotiationTest.java#version2ClientWithoutCompatibleVersionsSendsVersionInformation",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/CompatibleVersionNegotiationTest.java#version2ClientValidatesTheServersChosenVersion",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/CompatibleVersionNegotiationTest.java#clientWithoutCompatibleVersionsSendsNoVersionInformation"
       ],
       "status": "partial",
       "issue": 116,
-      "notes": "An endpoint that supports v2 must send, process and validate version_information. Only a client with a transport parameter profile sends it; the default client does not, and the server sends it only with ServerConfig.Builder.compatibleVersionNegotiation on. Issue #116 F1/F2."
+      "notes": "An endpoint that supports v2 must send, process and validate version_information. The client sends it, and checks the server's, when it starts in v2, offers versions (ClientConfig.Builder.compatibleVersions, or a transport parameter profile that offers versions) or restarts after Version Negotiation. A version 1 client with none of these sends none, although v2 is in EndpointConfig.supportedVersions by default. The server sends it only with ServerConfig.Builder.compatibleVersionNegotiation on. Issue #116 F1/F2."
     }
   ]
 }

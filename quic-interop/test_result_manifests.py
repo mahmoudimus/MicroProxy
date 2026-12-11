@@ -38,6 +38,62 @@ def condition(run):
     return run.get("condition", "baseline")
 
 
+# Manifests recorded before each attempt had to name the image IDs of the containers that ran. Every other manifest
+# must bind every attempt: the runner is given each image by digest, and the sim, server and client containers it
+# created are inspected after the attempt, so a tag moved between attempts cannot go unnoticed.
+RECORDED_BEFORE_RUN_TIME_BINDING = {"2026-10-28.json", "2026-12-11-baseline.json",
+                                    "2026-12-11-connectionmigration.json"}
+DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+
+
+def binding_problems(manifest):
+    """Why the manifest's attempts are not bound to the images that ran. The manifest names MicroProxy's image by
+    digest in "image_reference". Each attempt's "containers" must record, for sim, server and client, the digest
+    reference the runner was given, the container's image ID and its creation time, which must fall inside the
+    attempt's "attempt_window_epoch"."""
+    problems = []
+    image_id = manifest.get("image_id")
+    image_digest = manifest.get("image_digest")
+    if not (isinstance(image_id, str) and DIGEST.fullmatch(image_id)):
+        problems.append("image_id is not a sha256 image ID")
+    if not (isinstance(image_digest, str) and DIGEST.fullmatch(image_digest)):
+        problems.append("image_digest is not a sha256 digest")
+        return problems
+    reference = manifest.get("image_reference", "")
+    if not (isinstance(reference, str) and reference.endswith("@" + image_digest)):
+        problems.append(f"image_reference {reference!r} does not name image_digest")
+    peers = manifest.get("peer_images", {})
+    for runs in run_lists(manifest) + [manifest.get("host_runner_runs", [])]:
+        for run in runs:
+            where = f"{condition(run)}/{run.get('attempt_dir')}/{run['name']}"
+            ran = run.get("containers")
+            window = run.get("attempt_window_epoch")
+            if not isinstance(ran, dict) or not (isinstance(window, list) and len(window) == 2):
+                problems.append(f"{where}: no containers record or attempt window")
+                continue
+            expected = {"sim": ("simulator", peers.get("simulator", ""))}
+            for role, names in (("server", run["servers"]), ("client", run["clients"])):
+                name = names[0]
+                if name == "microproxy":
+                    expected[role] = (name, reference)
+                else:
+                    expected[role] = (name, peers.get(name, ""))
+            for role, (name, wanted) in expected.items():
+                record = ran.get(role)
+                if not isinstance(record, dict):
+                    problems.append(f"{where}: no {role} container")
+                    continue
+                if record.get("reference") != wanted or not DIGEST.fullmatch(wanted.split("@")[-1]):
+                    problems.append(f"{where}: {role} ({name}) ran from {record.get('reference')}, not {wanted}")
+                want = image_id if name == "microproxy" else wanted.split("@")[-1]
+                if record.get("image_id") != want:
+                    problems.append(f"{where}: {role} ({name}) image {record.get('image_id')} is not {want}")
+                created = record.get("created_epoch")
+                if not (isinstance(created, (int, float)) and window[0] <= created <= window[1]):
+                    problems.append(f"{where}: {role} container created at {created}, outside the attempt {window}")
+    return problems
+
+
 class ResultManifestTest(unittest.TestCase):
     def assert_shape(self, reference, value, where):
         """value has every key of reference, recursively, with the same JSON type. Extra keys are allowed."""
@@ -197,6 +253,38 @@ class ResultManifestTest(unittest.TestCase):
                     self.assertNotRegex(copy["path"], r"(^|/)tmp/", "scratch tmp folders are not retention")
                     self.assertEqual(evidence["archive_sha256"], copy["sha256_checked"])
                     self.assertEqual(evidence["archive_bytes"], copy["bytes_checked"])
+
+    def test_each_attempt_records_the_image_ids_that_ran(self):
+        for path in manifests():
+            if path.name in RECORDED_BEFORE_RUN_TIME_BINDING:
+                continue
+            with self.subTest(manifest=path.name):
+                self.assertEqual([], binding_problems(load(path)))
+
+    def test_binding_check_rejects_a_tag_a_foreign_image_and_a_stale_container(self):
+        manifest = load(RESULTS / "2026-12-11-v2.json")
+        self.assertEqual([], binding_problems(manifest))
+        run = manifest["runs"][0]
+        role = "server" if run["servers"] == ["microproxy"] else "client"
+        mutants = []
+        tagged = json.loads(json.dumps(manifest))
+        tagged["runs"][0]["containers"][role]["reference"] = manifest["image"]
+        mutants.append(tagged)
+        foreign = json.loads(json.dumps(manifest))
+        foreign["runs"][0]["containers"][role]["image_id"] = "sha256:" + "0" * 64
+        mutants.append(foreign)
+        stale = json.loads(json.dumps(manifest))
+        stale["runs"][0]["containers"]["sim"]["created_epoch"] = run["attempt_window_epoch"][0] - 60
+        mutants.append(stale)
+        missing = json.loads(json.dumps(manifest))
+        del missing["repetition_runs"][0]["containers"]
+        mutants.append(missing)
+        unpinned = json.loads(json.dumps(manifest))
+        unpinned["image_digest"] = None
+        mutants.append(unpinned)
+        for index, mutant in enumerate(mutants):
+            with self.subTest(mutant=index):
+                self.assertNotEqual([], binding_problems(mutant))
 
 
 if __name__ == "__main__":
