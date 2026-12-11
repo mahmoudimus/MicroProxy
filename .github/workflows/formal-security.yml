@@ -395,6 +395,40 @@ jobs:
           path: ${{ runner.temp }}/codec-source-traces/
           if-no-files-found: ignore
 
+  dafny-callee-map:
+    # Current-source scope: extracts every traced root and Call target from the source-trace modules via a
+    # resolved-AST plugin, checks the namespace partition and label resolution, compares the result with
+    # the frozen callee-map.json and its pin, runs the mutation controls, and recomputes the bytecode
+    # residual inventory cross-reference. Reports qualification: false.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v6.0.0
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-dotnet@v6.1.0
+        with:
+          dotnet-version: '10.0.400'
+      - name: Install Dafny's Linux globalization dependency
+        run: python -I -B "$GITHUB_WORKSPACE/scripts/ci/workflow.py" apt-install libicu74
+      - name: Install the pinned Dafny
+        run: python -I -B "$GITHUB_WORKSPACE/scripts/ci/workflow.py" install-dafny --cache "$HOME/.cache/microproxy-formal" --github-env CALLEE_MAP_DAFNY
+      - name: Run the callee-map policy unit tests
+        run: python -I -B -m unittest discover -s formal/source/callee-map -p 'test_*.py' -v
+      - name: Check the residual inventory cross-reference
+        run: python -I -B formal/source/callee-map/residual_inventory.py --check
+      - name: Extract, check and compare the joint callee map; run its controls
+        run: python -I -B formal/source/callee-map/replay.py --dafny "$CALLEE_MAP_DAFNY" --output "$RUNNER_TEMP/callee-map" --expected-map-sha256 a34612eb9fd2ec2145acb213c7165558019bd898077ae525b8ad0ff1284242b2
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: dafny-callee-map
+          path: ${{ runner.temp }}/callee-map/
+          if-no-files-found: ignore
+
   dafny-polynomial-source-traces:
     runs-on: ubuntu-24.04
     timeout-minutes: 60

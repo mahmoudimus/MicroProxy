@@ -420,7 +420,7 @@
         },
         {
           "path": "formal/reference/aws-hkdf/README.md",
-          "sha256": "981a8e7df6e294269291be306fef5aed518290cfe25b2a9745496c899f770734",
+          "sha256": "332bceb22086db656a732768c958ec8cb345c3cb395b5f69532f569a2dff2cf9",
           "kind": "documentation",
           "role": "AWS reference target/closure baseline and limitations"
         },
@@ -540,7 +540,8 @@
         "The only Dafny assumption is deterministic external HMAC with fixed output length.",
         "JCE/HMAC correctness, Java adapters, compiler/runtime and JVM execution remain trusted boundaries.",
         "No cryptographic security reduction, constant-time trace or physical erasure is claimed.",
-        "Compatibility extensions (short nonempty PRKs, empty label suffix) are accepted by the API contract."
+        "Compatibility extensions (short nonempty PRKs, empty label suffix) are accepted by the API contract.",
+        "Disposition (2026-12-11): the full AWS graph is a reference-only obligation. Hkdf.dfy has no include directive and the generated kernel is translated from it alone; a bounded Linux reattempt with the pinned inputs verified the target (9, exit 0) and failed the 71-file closure (exit -6) with the recorded failure classes (formal/reference/aws-hkdf/linux-2026-12-11). V1 stays partial; this does not support aws-full-upstream-hkdf-replay."
       ],
       "receipt_checks": [
         {
@@ -2406,7 +2407,7 @@
         },
         {
           "path": "formal/saw/README.md",
-          "sha256": "9b58b59fb7f76a41ccb9be0be0018ee171d0e461714c08348fae80bfeda5cb3b",
+          "sha256": "d4fe04c2b97290666559be8551935edd42e21fe884fe228f773563616ab8b419",
           "kind": "documentation",
           "role": "SAW scope, controls and replay"
         },
@@ -2584,7 +2585,8 @@
         "The historical SAW PacketKey.nonce output/IV-preservation/allocation proof remains blocked by missing array-clone translation; that bytecode route is not claimed.",
         "The original SAW input map is preserved verbatim; the pre-adoption PacketKey source is validated only through the frozen formal/saw/historical copy and must not be repinned to the current bridge.",
         "The generated nonce route is a separate functional primitive proof under Dafny/javac/JVM/DafnyRuntime trust, not cryptographic hardness, JVM timing, constant-time or full-JAR identity.",
-        "SAW/Crucible/Cryptol/solver/JDK build stay trusted."
+        "SAW/Crucible/Cryptol/solver/JDK build stay trusted.",
+        "Disposition (2026-12-11): the SAW/Crucible array route is an alternative that the selected generated nonce route does not require. It is not claimed; closing it needs reviewed primitive-array clone translation in Crucible, a replay against the frozen historical PacketKey class with a passing wrong-endian control, and a reviewed policy renewal."
       ],
       "control_groups": [
         {
@@ -6709,7 +6711,7 @@
         },
         {
           "path": "formal/obligations.md",
-          "sha256": "0a92257dd4d56a23c672112aeec89d09a2b933bd998a27275e51be97b38b15de",
+          "sha256": "59558ec28b14ff24a84657f64d244b035179303170a48462457583afbcdd5a24",
           "kind": "documentation",
           "role": "ledger status, renewal and residual guide"
         },
