@@ -1032,6 +1032,14 @@ the one the request names. Then it answers `101` and hands the socket to `Tunnel
 - **The carrier.** The upgraded socket becomes a `ServerConnection` to `tunnel:<backend>`, counted
   in `server.stats.cluster(null, "tunnel:<backend>")`. Its flow context is the agent's: its
   address, and the `agentId` as the user name.
+- **Client certificates.** With `RelayOptions.agentTrust()`, the handshake runs on a context of its
+  own (`TunnelTls.relayContext`): a key manager that asks the `SslContextSource` for the key
+  material of the handshake's SNI name, and a PKIX trust manager over the agents' CAs. After
+  `SslContextSource.configure`, `TunnelListener.configure` sets `wantClientAuth`, or
+  `needClientAuth` when `RelayOptions.agentCertificateRequired()`, on that socket's own
+  `SSLParameters`, so the user listener, which may share the source, asks for nothing. The
+  verified chain reaches the authenticator in `TunnelHello.sslSession()`;
+  `CertificateTunnelAuthenticator` reads the backend from its names.
 
 `TunnelRegistry` wraps its own `Http2Origins.forTunnels(server, keepalive, pingAckTimeout)`:
 
@@ -1072,6 +1080,10 @@ relay that stayed up after another restarted.
   then `Tls.clientHandshake` with the agent's `SSLContext` (the JVM default without one), the relay
   host as SNI, ALPN `http/1.1` and HTTPS endpoint identification. Client certificates and dialing
   through an outbound proxy belong here, not in the loop.
+- With `AgentOptions.clientKeyMaterial()`, `TunnelDialer` dials with `TunnelTls.agentContext`: a
+  key manager that offers that one certificate whenever the relay asks, whatever CAs the relay
+  names, and the trust of the agent's context (`SslContexts.trustManagerOf`; `AgentOptions.build`
+  refuses a context whose trust is unknown).
 - After the `101` the socket is a `ClientConnection` like an accepted one: `DefaultHttpProxyServer.serveTunnel`
   adds it to `connections` and runs it on the connection executor, so drains and graceful stops
   reach it and wait for its streams. The agent's server is in reverse mode with an h2c-only

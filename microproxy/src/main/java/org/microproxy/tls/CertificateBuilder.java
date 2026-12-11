@@ -38,6 +38,9 @@ public final class CertificateBuilder {
     private Instant notAfter = Instant.now().plusSeconds(365L * 86_400);
     private boolean certificateAuthority;
     private final List<String> subjectAltNames = new ArrayList<>();
+    private final List<String> uriAltNames = new ArrayList<>();
+    private boolean serverAuth = true;
+    private boolean clientAuth;
 
     /**
      * Sets the certificate subject.
@@ -112,6 +115,40 @@ public final class CertificateBuilder {
     }
 
     /**
+     * Adds a URI to the subject alternative names, such as {@code urn:microproxy:backend:notebooks}
+     * for a reverse-tunnel agent ({@link org.microproxy.CertificateTunnelAuthenticator}).
+     *
+     * @param uri the URI, in ASCII
+     * @return this builder
+     * @throws IllegalArgumentException if the URI is empty or not ASCII
+     */
+    public CertificateBuilder addSubjectAltNameUri(String uri) {
+        if (uri.isEmpty() || !StandardCharsets.US_ASCII.newEncoder().canEncode(uri)) {
+            throw new IllegalArgumentException("a subject alternative name URI is non-empty ASCII: " + uri);
+        }
+        if (!uriAltNames.contains(uri)) {
+            uriAltNames.add(uri);
+        }
+        return this;
+    }
+
+    /**
+     * Sets the extended key usages of a certificate that is not a CA's: {@code serverAuth} (the
+     * default) for a TLS server, {@code clientAuth} for a TLS client, or both.
+     *
+     * @param serverAuth whether the certificate may identify a TLS server
+     * @param clientAuth whether the certificate may identify a TLS client
+     * @return this builder
+     * @throws IllegalArgumentException if neither is set
+     */
+    public CertificateBuilder extendedKeyUsage(boolean serverAuth, boolean clientAuth) {
+        if (!serverAuth && !clientAuth) throw new IllegalArgumentException("serverAuth, clientAuth or both");
+        this.serverAuth = serverAuth;
+        this.clientAuth = clientAuth;
+        return this;
+    }
+
+    /**
      * Signs the certificate with {@code signingKey} (the issuer's key, or the subject's own).
      *
      * @param signingKey the private key used to sign the certificate
@@ -141,12 +178,18 @@ public final class CertificateBuilder {
                 // digitalSignature, keyEncipherment
                 : Der.bitString(new byte[] {(byte) 0xa0}, 5)));
         if (!certificateAuthority) {
-            extensions.add(extension("2.5.29.37", false, Der.sequence(Der.oid("1.3.6.1.5.5.7.3.1"))));
+            List<byte[]> usages = new ArrayList<>();
+            if (serverAuth) usages.add(Der.oid("1.3.6.1.5.5.7.3.1"));
+            if (clientAuth) usages.add(Der.oid("1.3.6.1.5.5.7.3.2"));
+            extensions.add(extension("2.5.29.37", false, Der.sequence(usages.toArray(byte[][]::new))));
         }
-        if (!subjectAltNames.isEmpty()) {
+        if (!subjectAltNames.isEmpty() || !uriAltNames.isEmpty()) {
             List<byte[]> names = new ArrayList<>();
             for (String san : subjectAltNames) {
                 names.add(generalName(san));
+            }
+            for (String uri : uriAltNames) {
+                names.add(Der.implicitPrimitive(6, uri.getBytes(StandardCharsets.US_ASCII)));
             }
             extensions.add(extension("2.5.29.17", false, Der.sequence(names.toArray(byte[][]::new))));
         }

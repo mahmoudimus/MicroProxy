@@ -26,4 +26,30 @@ public interface TunnelAuthenticator {
      *     hello.backend()}; or null to refuse
      */
     TunnelPrincipal authenticate(TunnelHello hello);
+
+    /**
+     * An authenticator that accepts an agent when any of {@code authenticators} does, such as a
+     * bearer token ({@link TunnelTokens}) or a client certificate ({@link
+     * CertificateTunnelAuthenticator}). It asks them in order:
+     *
+     * <ul>
+     *   <li>the first principal for the backend the agent asks for ({@link TunnelHello#backend()})
+     *       is the answer, and the authenticators after it are not asked;
+     *   <li>otherwise the first principal for another backend is the answer, which the relay
+     *       refuses with {@code 403};
+     *   <li>otherwise, when one of them threw, the first exception is thrown (the relay logs it
+     *       and refuses with {@code 401}), with the later ones suppressed;
+     *   <li>otherwise null, a {@code 401}.
+     * </ul>
+     *
+     * <p>An exception from one authenticator does not keep the others from accepting the agent.
+     *
+     * @param authenticators the authenticators, at least one
+     * @return the combined authenticator
+     * @throws IllegalArgumentException if none is given
+     * @throws NullPointerException if the array or one of its elements is null
+     */
+    static TunnelAuthenticator anyOf(TunnelAuthenticator... authenticators) {
+        return new AnyTunnelAuthenticator(java.util.List.of(authenticators));
+    }
 }

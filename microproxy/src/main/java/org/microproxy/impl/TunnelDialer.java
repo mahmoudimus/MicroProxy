@@ -10,13 +10,18 @@ import java.util.Locale;
 import java.util.function.Consumer;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLParameters;
+import javax.net.ssl.X509TrustManager;
 import org.microproxy.AgentOptions;
+import org.microproxy.tls.SslContexts;
 
 /**
  * Opens the connections an agent's tunnels run on ({@link TunnelAgent}): TCP to a relay, then TLS
  * as a client with the agent's {@linkplain AgentOptions#trust() TLS context} (the JVM's default
  * without one), the relay's host as SNI, ALPN {@code http/1.1} and HTTPS endpoint identification,
- * so a relay must present a certificate valid for the host its URI names. An {@code http://} relay
+ * so a relay must present a certificate valid for the host its URI names. With {@link
+ * AgentOptions#clientKeyMaterial()} it presents that client certificate whenever the relay asks for
+ * one ({@link TunnelTls#agentContext}), and checks the relay with the trust of the agent's context.
+ * An {@code http://} relay
  * (allowed only by {@link AgentOptions#allowPlaintextForTests()}) gets the TCP connection alone.
  *
  * <p>It is the one place an agent makes its sockets: a client certificate or a way out through an
@@ -57,8 +62,10 @@ final class TunnelDialer {
     private final SSLContext context;
 
     /**
-     * @param options the agent's options, whose {@link AgentOptions#trust()} is the TLS context
-     * @throws IllegalStateException if there is no TLS context of the agent's and the JVM has no default
+     * @param options the agent's options, whose {@link AgentOptions#trust()} is the TLS context,
+     *     and whose {@link AgentOptions#clientKeyMaterial()} is the client certificate
+     * @throws IllegalStateException if there is no TLS context of the agent's and the JVM has no
+     *     default, or the trust of the context cannot be combined with a client certificate
      */
     TunnelDialer(AgentOptions options) {
         SSLContext trust = options.trust();
@@ -69,6 +76,15 @@ final class TunnelDialer {
                 throw new IllegalStateException("an agent dials its relays with TLS, but the JVM has no default"
                         + " TLS context; give it one (AgentOptions.Builder.trust)", e);
             }
+        }
+        if (options.clientKeyMaterial() != null) {
+            X509TrustManager relays = SslContexts.trustManagerOf(trust);
+            if (relays == null) {
+                // AgentOptions.build refuses such a context; the JVM default's trust is always known.
+                throw new IllegalStateException("the trust of the agent's TLS context cannot be combined with its client"
+                        + " certificate (AgentOptions.Builder.clientKeyMaterial)");
+            }
+            trust = TunnelTls.agentContext(options.clientKeyMaterial(), relays);
         }
         this.context = trust;
     }
