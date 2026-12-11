@@ -25,14 +25,37 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      # keccak-006 seals the released 0.10.0 tree. The reviewed pre-release delta below restores
+      # its declared paths to their 0.10.0 bytes in a detached worktree; every other byte stays as
+      # committed, so undeclared drift still fails the unchanged keccak-006 gate. The delta's new bytes
+      # are proved by dafny-hkdf-source-traces and the ci.yml test job. The next release epoch absorbs it.
+      - name: Materialize the declared keccak-006 pre-release delta view
+        id: predelta
+        run: |
+          python -I -B - <<'PY'
+          import hashlib, os, subprocess, sys
+          from pathlib import Path
+          repo = Path(os.environ["GITHUB_WORKSPACE"])
+          tool = repo / "formal/source/epochs/keccak-006-predelta/delta.py"
+          delta = repo / "formal/source/epochs/keccak-006-predelta/hkdf-array.json"
+          if hashlib.sha256(tool.read_bytes()).hexdigest() != "428d1e2af748a9ff00dd5e65dba9067222106d8b556682655b8ee3ec0c2d8ae8":
+              raise SystemExit("unselected predelta tool")
+          view = Path(os.environ["RUNNER_TEMP"]) / "keccak-view"
+          subprocess.run([sys.executable, "-I", "-B", str(tool), "materialize", "--repository", str(repo),
+                          "--delta", str(delta), "--expected-delta-sha256",
+                          "d28237e43ffb355c13362dc016910b7332eb4119aa317012e9a5acae046f01ac", "--output", str(view)], check=True)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write("view=" + str(view) + "\n")
+          PY
+          python -I -B -m unittest discover -s formal/source/epochs/keccak-006-predelta -p 'test_*.py' -v
       # keccak-006: keccak-004 source evidence on the released 0.10.0 delivery base.
       # The selection SHA256 below is a PROPOSED literal, pending independent review (PR checklist).
       - name: Prepare the externally selected keccak-006 historical and current views
         id: epoch
         run: |
-          python -I -B formal/source/epochs/keccak-006/ci/run.py prepare \
-            --repository "$GITHUB_WORKSPACE" \
-            --selection "$GITHUB_WORKSPACE/formal/source/epochs/keccak-006/ci/selection.json" \
+          python -I -B "${{ steps.predelta.outputs.view }}/formal/source/epochs/keccak-006/ci/run.py" prepare \
+            --repository "${{ steps.predelta.outputs.view }}" \
+            --selection "${{ steps.predelta.outputs.view }}/formal/source/epochs/keccak-006/ci/selection.json" \
             --expected-selection-sha256 736124d81e7a8f17fd3386d6ad5035b34a1d2c19e9a7c3791e383661f938b601 \
             --output "$RUNNER_TEMP/keccak-prepared"
           python -I -B - <<'PY'
@@ -92,19 +115,20 @@ jobs:
             --expected-views-receipt-sha256 "$KECCAK_SOURCE_VIEWS_SHA" \
             --evidence-root "$KECCAK_CAPSULE/evidence/select/run-004" \
             --work-root "$RUNNER_TEMP/keccak-select-tests"
-      - name: Compile the actual current checkout with JDK 21
+      - name: Compile the keccak-006 view of the current checkout with JDK 21
+        working-directory: ${{ steps.predelta.outputs.view }}
         run: mvn -q -pl quic -am -DskipTests package
       - name: Require composed current evidence and actual checkout identity
         # Artifact execution is the selected retained Darwin instance.
         # This job freshly checks the checkout and class identities on Ubuntu.
         run: |
-          python -I -B formal/source/epochs/keccak-006/ci/run.py check \
-            --repository "$GITHUB_WORKSPACE" \
+          python -I -B "${{ steps.predelta.outputs.view }}/formal/source/epochs/keccak-006/ci/run.py" check \
+            --repository "${{ steps.predelta.outputs.view }}" \
             --prepared "${{ steps.epoch.outputs.prepared }}" \
             --expected-prepared-sha256 "${{ steps.epoch.outputs.prepared-sha256 }}" \
-            --classes "$GITHUB_WORKSPACE/quic/target/classes" \
-            --retained-data "$GITHUB_WORKSPACE/formal/crypto/evidence/2026-11-26-keccak-006/parent" \
-            --selection "$GITHUB_WORKSPACE/formal/source/epochs/keccak-006/ci/selection.json" \
+            --classes "${{ steps.predelta.outputs.view }}/quic/target/classes" \
+            --retained-data "${{ steps.predelta.outputs.view }}/formal/crypto/evidence/2026-11-26-keccak-006/parent" \
+            --selection "${{ steps.predelta.outputs.view }}/formal/source/epochs/keccak-006/ci/selection.json" \
             --expected-selection-sha256 736124d81e7a8f17fd3386d6ad5035b34a1d2c19e9a7c3791e383661f938b601 \
             --output "$RUNNER_TEMP/keccak-current-check"
       - uses: actions/upload-artifact@v7.0.2

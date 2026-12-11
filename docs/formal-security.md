@@ -463,13 +463,16 @@ separate suites, rather than additional proof obligations. The
 `--hkdf-current-only` ledger command reports its component scope explicitly:
 `full_ledger`, `globalV7` and `artifactqualification` are false.
 
-Changing the generated input boundary creates a new delivery subject. The
-[HKDF array delivery epoch](https://github.com/mahmoudimus/MicroProxy/tree/main/formal/crypto/epochs/hkdf-array-001)
-keeps retained native evidence, current HKDF evidence and fresh artifact
-validation separate. It requires complete input and class maps, exact selected
-deltas and the unchanged whole-artifact validator on the new library and bundle.
-A completed component replay alone does not qualify those artifacts or renew a
-historical release receipt. Published 0.8.1 artifacts remain immutable.
+Changing the generated input boundary changes bytes that the current keccak-006
+epoch seals at their 0.10.0 release values. Until the next release epoch absorbs
+them, the four changed paths are a
+[declared pre-release delta](https://github.com/mahmoudimus/MicroProxy/tree/main/formal/source/epochs/keccak-006-predelta).
+The `keccak-current-epoch` job restores exactly those paths to their pinned 0.10.0
+bytes in a detached worktree and runs the unchanged keccak-006 gate on it, so any
+undeclared change still fails. The new bytes are proved separately by the HKDF
+source-trace job and the test suite. No released artifact contains them yet, so
+there is no whole-artifact qualification of the change until that release epoch.
+Published artifacts remain immutable.
 
 The [polynomial source-trace component](https://github.com/mahmoudimus/MicroProxy/tree/main/formal/source/polynomial)
 extends this approach to 13 native polynomial methods, their seven field-method

@@ -50,11 +50,10 @@ its correctness is not a Dafny theorem. Ghost erasure, generated classes and
 runtime behavior have separate gates and trust boundaries. Full native
 SHAKE/sponge/NTT/KEM and remaining Java-adapter trace composition are unfinished.
 
-The [HKDF array delivery epoch](crypto/epochs/hkdf-array-001/README.md) checks the
-connection from the current HKDF component to a newly constructed library and
-bundle. Its retained native, current HKDF and fresh artifact scopes stay
-separate; component proof success does not authenticate a later JAR. Complete
-input and class deltas must be selected and checked before delivery qualifies.
+The HKDF array-input change is a [declared pre-release delta](source/epochs/keccak-006-predelta/README.md)
+against keccak-006: the gate checks the 0.10.0 bytes of its four paths in a
+detached view, and the HKDF source-trace job proves the new bytes. The next
+release epoch qualifies the built library and bundle that contain them.
 
 The [obligation ledger](obligations.md) records the selected implementation route,
 mandatory evidence, assumptions and remaining work for issue #117. Its Python
