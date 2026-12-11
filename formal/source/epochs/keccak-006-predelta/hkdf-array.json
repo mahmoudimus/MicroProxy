@@ -8,15 +8,36 @@
     "commit": "b80932f387b69b50276fd6a4d87bd65a6156955b",
     "tree": "8231287a8a3b1c1ccb13a20c5bdfc4cd26169909"
   },
-  "reason": "HKDF array entry points snapshot caller arrays in verified Dafny (CopyInput/ExtractArrays/ExpandArrays/LabelInfoArray) and the bridge calls the generated array entries instead of cloning in handwritten Java. keccak-006 still seals the 0.10.0 bytes of these paths; the next release epoch absorbs them.",
+  "reason": "HKDF array entry points snapshot caller arrays in verified Dafny (CopyInput/ExtractArrays/ExpandArrays/LabelInfoArray) and the bridge calls the generated array entries instead of cloning in handwritten Java. keccak-006 still seals the 0.10.0 bytes of these paths; the next release epoch absorbs them. Client version negotiation (#116 F1): ClientConfig offers compatible versions in the client's own version_information and enables one restart after Version Negotiation; Connection follows an offered, compatible version only on an Initial that authenticates with that version's keys, once and before the server's version is settled, checks the server's authenticated version_information (chosen version, downgrade after a restart) with VERSION_NEGOTIATION_ERROR; Endpoint starts the single restarted attempt and QuicClient uses it. CompatibleVersionNegotiationTest and VersionNegotiationRestartLoopbackTest are new; AioquicInteropTest and echo_server.py gain compatible-version and restart cases.",
   "verified_by": [
     "formal-security.yml dafny-hkdf-source-traces: verifies the current Hkdf.dfy units and controls, checks the committed generated VerifiedHkdf/__default.java, and runs the JDK 21/25 HKDF runtime suites",
-    "ci.yml test: runs HkdfArrayInputTest with the full quic test suite"
+    "ci.yml test: runs HkdfArrayInputTest with the full quic test suite",
+    "ci.yml test: runs CompatibleVersionNegotiationTest, VersionNegotiationRestartLoopbackTest and the full quic test suite on JDK 21 and 25; AioquicInteropTest's compatible-version and restart cases run where aioquic is installed"
   ],
   "paths": {
     "formal/dafny/hkdf/Hkdf.dfy": {
       "release": "caea4393f1e85e77f717dbf47f635bc1851b4182b7b4f9d011eb66fddfaf3ddb",
       "current": "4ff0be35f814b7ad396fb8d643098a856c7e0c55c5d6b411931f58e20f9ac6d3"
+    },
+    "quic/src/main/java/io/github/mahmoudimus/quic/EndpointDriver.java": {
+      "release": "744e2fbb5aad6062d1bb422929be8d67b9241bdd18602d1237efe36d9ae16a61",
+      "current": "f8be76245b57c2fe0806430c7df0dad451a8438597ee7b04d114e170bdef9dc7"
+    },
+    "quic/src/main/java/io/github/mahmoudimus/quic/QuicClient.java": {
+      "release": "5185846f05011ac3b16e12f110efebfc61a1de725ebc3d9c82626c0f294a8f0e",
+      "current": "e87a4d2ac05537a86e869444d338c7f6abc781bf8a3c01179078d823fa439ab2"
+    },
+    "quic/src/main/java/io/github/mahmoudimus/quic/connection/ClientConfig.java": {
+      "release": "7f0d08b3add735a021c921e2a27259d0d07e8de4d20fa340f622d5864501d9b7",
+      "current": "8fb8cb2d56aa05ca23b90be4b60b21d8f919abfc5d6f3b95311163ec5163fe78"
+    },
+    "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java": {
+      "release": "4e25d6b802b83a92cb87135757ba489f26735d6783b3760b1e333841df79d175",
+      "current": "8aba3a2294878bbccf42a5dace3e8b9d8101a765f926fa78b9183a87e516d195"
+    },
+    "quic/src/main/java/io/github/mahmoudimus/quic/connection/Endpoint.java": {
+      "release": "1501201288612c26ad95d0d43d18e8b9fac1286af6f326b4d98c57d1af70b7e6",
+      "current": "00e8b845091d7a8c08a10b49bc7f66bdd552a251ae1ecc90784399ad49ccb5c4"
     },
     "quic/src/main/java/io/github/mahmoudimus/quic/internal/verifiedhkdf/HkdfBridge.java": {
       "release": "ddd8d59fa08271e66d69e3826190ad3acad98fcda5a7d8c795f2d87e05b1b160",
@@ -26,9 +47,25 @@
       "release": "e03016973f0e0700a760a780cbeb55a255a4dbac93ac6c847b14a1ad5032864a",
       "current": "4d44ac808e9f19c40de01c3201d229c265a503a63c7afa8bacf4dbbfe9230891"
     },
+    "quic/src/test/java/io/github/mahmoudimus/quic/AioquicInteropTest.java": {
+      "release": "73bae20d06a691968ecb804e08af7e249d23dc0515ba252a3ff8fb7af5dc5e1a",
+      "current": "e355865b90889e6707262e28987b126176e865ee45ba243c98baab45bf475263"
+    },
     "quic/src/test/java/io/github/mahmoudimus/quic/HkdfArrayInputTest.java": {
       "release": null,
       "current": "36da90751e388ac643689edece6b3e9c1efa54150ee9bfdbc452c8ea1e608da3"
+    },
+    "quic/src/test/java/io/github/mahmoudimus/quic/VersionNegotiationRestartLoopbackTest.java": {
+      "release": null,
+      "current": "8fefe516de8ca141d49569841d3096f3342506817098e956857efbeb1ae635f1"
+    },
+    "quic/src/test/java/io/github/mahmoudimus/quic/connection/CompatibleVersionNegotiationTest.java": {
+      "release": null,
+      "current": "5fa24342406bccd252b877e3a91c8a4890d256cce1cdf89e7414e0b0ff3ea0ad"
+    },
+    "quic/src/test/resources/interop/echo_server.py": {
+      "release": "03471def667b1ffa74ef2d20632509078c84030f678e591349b50ad03300d9bc",
+      "current": "d3cfcb6f68f92c3ab8b72f2d79d51a9ed8936cc22b38df54c263045a93445b25"
     }
   }
 }

@@ -28,6 +28,15 @@ The workflow pins both `delta.py` and `hkdf-array.json` by SHA-256 literals.
 | `quic/.../verifiedhkdf/HkdfBridge.java` | `ddd8d59f…` | `1c2af742…` |
 | `quic/.../verifiedhkdf/VerifiedHkdf/__default.java` | `e0301697…` | `4d44ac80…` |
 | `quic/src/test/.../HkdfArrayInputTest.java` | absent | `36da9075…` |
+| `quic/.../EndpointDriver.java` | `744e2fbb…` | `f8be7624…` |
+| `quic/.../QuicClient.java` | `5185846f…` | `e87a4d2a…` |
+| `quic/.../connection/ClientConfig.java` | `7f0d08b3…` | `8fb8cb2d…` |
+| `quic/.../connection/Connection.java` | `4e25d6b8…` | `8aba3a22…` |
+| `quic/.../connection/Endpoint.java` | `15012012…` | `00e8b845…` |
+| `quic/src/test/.../AioquicInteropTest.java` | `73bae20d…` | `e355865b…` |
+| `quic/src/test/.../VersionNegotiationRestartLoopbackTest.java` | absent | `8fefe516…` |
+| `quic/src/test/.../connection/CompatibleVersionNegotiationTest.java` | absent | `5fa24342…` |
+| `quic/src/test/resources/interop/echo_server.py` | `03471def…` | `d3cfcb6f…` |
 
 `test_delta.py` covers the positive view and the rejections: unselected delta file, current or release
 mismatch, a no-op path, deletion, unsafe paths, policy and delivery-base binding, unknown keys, a dirty
