@@ -79,8 +79,14 @@ final class TunnelDialer {
         }
         if (options.clientKeyMaterial() != null) {
             X509TrustManager relays = SslContexts.trustManagerOf(trust);
+            if (relays == null && options.trust() == null) {
+                throw new IllegalStateException("the JVM's default TLS context was set by the application"
+                        + " (SSLContext.setDefault), and its trust cannot be read to combine with the agent's client"
+                        + " certificate (AgentOptions.Builder.clientKeyMaterial); give the agent a context"
+                        + " (AgentOptions.Builder.trust) made by SslContexts");
+            }
             if (relays == null) {
-                // AgentOptions.build refuses such a context; the JVM default's trust is always known.
+                // AgentOptions.build refuses such a context of the agent's own.
                 throw new IllegalStateException("the trust of the agent's TLS context cannot be combined with its client"
                         + " certificate (AgentOptions.Builder.clientKeyMaterial)");
             }

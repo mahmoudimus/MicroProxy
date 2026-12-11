@@ -338,7 +338,9 @@ client certificates are built.
 - **The relay's own certificate.** With `agentTrust`, the relay builds the tunnel port's TLS from
   the certificate and key its `SslContextSource` gives (`getKeyMaterial`), as
   `KeyStoreSslContextSource` and `SelfSignedSslContextSource` do. A source that gives only an
-  `SSLContext` is refused at startup.
+  `SSLContext` is refused at startup. Each handshake gets the certificate the source gives for
+  the agent's SNI name, or, for a name it has none for, the one it gives without a name, as the
+  HTTP/3 listener does.
 
 A certificate names backend `<name>` with any of:
 
@@ -371,9 +373,12 @@ MicroProxy.bootstrap()
 ```
 
 The agent presents the certificate whenever the relay asks for one, and checks the relay's
-certificate with the JVM's default trust, or with `trust(...)` when that context comes from
+certificate with the JDK's default trust store, or with `trust(...)` when that context comes from
 `SslContexts` or `CertificateAuthority.clientContext()`. A `trust(...)` context of another kind
 cannot be combined with `clientKeyMaterial`; put the key in that context's key manager instead.
+Without `trust(...)`, a JVM default the application replaced with `SSLContext.setDefault` counts
+as such a context: unless `SslContexts` made it, the agent refuses to start, rather than check
+the relay with the trust store instead of that context's trust.
 
 Any CA can issue agent certificates. With OpenSSL 3, for example, the agent makes a key and a
 request, and the CA signs it, keeping the request's extensions:

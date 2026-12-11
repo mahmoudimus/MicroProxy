@@ -67,9 +67,10 @@ public final class SslContexts {
 
     /**
      * How a context made by this class validates servers: its trust manager, which trusts every
-     * server for {@link #trustAll()}. Contexts made elsewhere are unknown, except the JDK's
+     * server for {@link #trustAll()}. Contexts made elsewhere are unknown, except the JDK's own
      * default context ({@link SSLContext#getDefault()}), whose trust is the JDK's default trust
-     * store.
+     * store. A default the application set ({@link SSLContext#setDefault}) is unknown too, unless
+     * this class made it: its trust is its own, not the trust store's.
      *
      * @param context the context
      * @return its trust manager, or null if it is unknown
@@ -84,7 +85,11 @@ public final class SslContexts {
             TRUST_LOCK.unlock();
         }
         try {
-            if (context == SSLContext.getDefault()) return remember(context, defaultTrustManager());
+            // The JDK's own default is SSLContext.getInstance("Default"); one set with
+            // SSLContext.setDefault has trust of its own, which cannot be read.
+            if (context == SSLContext.getDefault() && "Default".equals(context.getProtocol())) {
+                return remember(context, defaultTrustManager());
+            }
         } catch (GeneralSecurityException e) {
             return null;
         }
