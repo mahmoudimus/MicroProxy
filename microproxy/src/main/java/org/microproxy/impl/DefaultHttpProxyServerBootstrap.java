@@ -17,6 +17,7 @@ import java.util.function.Consumer;
 import org.microproxy.ActivityTracker;
 import org.microproxy.AgentOptions;
 import org.microproxy.ChainedProxyManager;
+import org.microproxy.CircuitBreakers;
 import org.microproxy.DefaultHostResolver;
 import org.microproxy.DrainStrategy;
 import org.microproxy.FailureResponder;
@@ -37,9 +38,12 @@ import org.microproxy.ProxyAuthenticator;
 import org.microproxy.ProxyProtocolMode;
 import org.microproxy.RelayOptions;
 import org.microproxy.RetryBackoff;
+import org.microproxy.RetryPolicy;
 import org.microproxy.ReverseProxyMode;
 import org.microproxy.ScriptCallObserver;
 import org.microproxy.NoProxyRules;
+import org.microproxy.OutlierDetection;
+import org.microproxy.PathWithEscapedSlashesAction;
 import org.microproxy.ServerConnectionPoolType;
 import org.microproxy.UpstreamProxyManager;
 import org.microproxy.SslContextSource;
@@ -51,8 +55,10 @@ import org.microproxy.cache.MemoryCacheStore;
 import org.microproxy.dns.DnssecHostResolver;
 import org.microproxy.extras.ActivityLogger;
 import org.microproxy.extras.ConcurrencyLimiter;
+import org.microproxy.extras.ExternalAuthorization;
 import org.microproxy.extras.HttpLogger;
 import org.microproxy.extras.LogFormat;
+import org.microproxy.extras.ResponseCompressor;
 import org.microproxy.frames.FrameInterceptor;
 import org.microproxy.quic.QuicFraming;
 import org.microproxy.quic.QuicInterceptor;
@@ -76,6 +82,8 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     MitmManager mitmManager;
     HttpFiltersSource filtersSource = new HttpFiltersSourceAdapter();
     HttpCache httpCache;
+    /** The request mirror, run after the filters sources and before the cache; null for none. */
+    org.microproxy.extras.RequestMirror requestMirror;
     /** Where the proxy keeps its metrics; {@link StatsRegistry#NOOP} when they are off. */
     StatsRegistry stats = StatsRegistry.NOOP;
     /** Traces exchanges and flows; {@link FlowTracer#NOOP} when tracing is off. */
@@ -95,6 +103,10 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     /** The fixed upstream in reverse proxy mode; null for a forward proxy. */
     ReverseProxyMode reverseProxy;
     boolean keepHostHeader;
+    /** Path normalization: Envoy's normalize_path, merge_slashes and path_with_escaped_slashes_action. */
+    boolean normalizePath;
+    boolean mergeSlashes;
+    PathWithEscapedSlashesAction pathWithEscapedSlashesAction = PathWithEscapedSlashesAction.KEEP_UNCHANGED;
     /** The listener serves SOCKS clients only ({@code socks5} mode) / besides HTTP ones. */
     boolean socksServer;
     boolean socksDetection;
@@ -119,6 +131,8 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     InetSocketAddress localAddress;
     int maxInitialLineLength = 8192;
     int maxHeaderSize = 16384;
+    /** {@link #withMaxHeaderSize} was called: {@code max_request_headers_kb} does not replace it. */
+    boolean maxHeaderSizeSet;
     int maxChunkSize = 16384;
     boolean allowRequestToOriginServer;
     /** Fetch clients' own {@code https://} requests over TLS (forward proxy). */
@@ -136,6 +150,21 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     ServerConnectionPoolType serverConnectionPoolType = ServerConnectionPoolType.CONCURRENT_MAP;
     int maxConnectionsPerHost = 10;
     int maxConnections = 200;
+    /** The most client connections at once, and from one client address; 0 for no limit. */
+    int globalDownstreamMaxConnections;
+    int maxConnectionsPerClient;
+    /**
+     * The connection limits of the server this bootstrap was cloned from, which a server started
+     * from it counts its connections against too; null for limits of its own. Setting either limit
+     * clears it.
+     */
+    DownstreamConnectionLimits sharedDownstreamLimits;
+    /** Envoy's circuit breakers per upstream ({@link #withCircuitBreakers}); off unless set. */
+    CircuitBreakers circuitBreakers = CircuitBreakers.unlimited();
+    /** Envoy's retry policy for requests to servers ({@link #withRetryPolicy}); null for none. */
+    RetryPolicy retryPolicy;
+    /** Envoy's outlier detection ({@link #withOutlierDetection}); null for none. */
+    OutlierDetection outlierDetection;
     Duration poolIdleTimeout;
     /** Epic #93's upstream connection limits: requests per connection (0 = none), lifetime (zero = none), drain. */
     int upstreamMaxRequestsPerConnection;
@@ -202,6 +231,8 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     Map<String, String> statsPaths = Map.of();
     /** What {@code /ready} also needs; null for nothing. */
     java.util.function.BooleanSupplier readinessCheck;
+    /** The overload manager; null for none. */
+    org.microproxy.OverloadManager overloadManager;
     /** The command line, for the admin's {@code /server_info}. */
     List<String> commandLineOptions = List.of();
 
@@ -220,6 +251,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         c.mitmManager = mitmManager;
         c.filtersSource = filtersSource;
         c.httpCache = httpCache;
+        c.requestMirror = requestMirror;
         c.stats = stats;
         c.tracer = tracer;
         c.failureResponder = failureResponder;
@@ -232,6 +264,9 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         c.allowHosts = allowHosts;
         c.reverseProxy = reverseProxy;
         c.keepHostHeader = keepHostHeader;
+        c.normalizePath = normalizePath;
+        c.mergeSlashes = mergeSlashes;
+        c.pathWithEscapedSlashesAction = pathWithEscapedSlashesAction;
         c.socksServer = socksServer;
         c.socksDetection = socksDetection;
         c.relay = relay;
@@ -249,6 +284,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         c.localAddress = localAddress;
         c.maxInitialLineLength = maxInitialLineLength;
         c.maxHeaderSize = maxHeaderSize;
+        c.maxHeaderSizeSet = maxHeaderSizeSet;
         c.maxChunkSize = maxChunkSize;
         c.allowRequestToOriginServer = allowRequestToOriginServer;
         c.tlsOrigination = tlsOrigination;
@@ -263,6 +299,12 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         c.serverConnectionPoolType = serverConnectionPoolType;
         c.maxConnectionsPerHost = maxConnectionsPerHost;
         c.maxConnections = maxConnections;
+        c.globalDownstreamMaxConnections = globalDownstreamMaxConnections;
+        c.maxConnectionsPerClient = maxConnectionsPerClient;
+        c.sharedDownstreamLimits = sharedDownstreamLimits;
+        c.circuitBreakers = circuitBreakers;
+        c.retryPolicy = retryPolicy;
+        c.outlierDetection = outlierDetection;
         c.poolIdleTimeout = poolIdleTimeout;
         c.upstreamMaxRequestsPerConnection = upstreamMaxRequestsPerConnection;
         c.upstreamMaxConnectionDuration = upstreamMaxConnectionDuration;
@@ -302,6 +344,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         c.statsAddress = statsAddress;
         c.statsPaths = statsPaths;
         c.readinessCheck = readinessCheck;
+        c.overloadManager = overloadManager;
         c.commandLineOptions = commandLineOptions;
         return c;
     }
@@ -360,6 +403,11 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         }
         if (p.containsKey("socks")) withSocksDetection(bool(p, "socks"));
         if (p.containsKey("keep_host_header")) withKeepHostHeader(bool(p, "keep_host_header"));
+        if (p.containsKey("normalize_path")) withNormalizePath(bool(p, "normalize_path"));
+        if (p.containsKey("merge_slashes")) withMergeSlashes(bool(p, "merge_slashes"));
+        if (p.containsKey("path_with_escaped_slashes_action")) {
+            withPathWithEscapedSlashesAction(PathWithEscapedSlashesAction.parse(p.getProperty("path_with_escaped_slashes_action")));
+        }
         if (p.containsKey("idle_connection_timeout")) {
             withIdleConnectionTimeout(Integer.parseInt(p.getProperty("idle_connection_timeout").strip()));
         }
@@ -452,6 +500,18 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         }
         if (p.containsKey("max_total_connections")) {
             withMaxConnections(Integer.parseInt(p.getProperty("max_total_connections").strip()));
+        }
+        if (p.containsKey("global_downstream_max_connections")) {
+            withGlobalDownstreamMaxConnections(
+                    Integer.parseInt(p.getProperty("global_downstream_max_connections").strip()));
+        }
+        if (p.containsKey("max_connections_per_client")) {
+            withMaxConnectionsPerClient(Integer.parseInt(p.getProperty("max_connections_per_client").strip()));
+        }
+        applyCircuitBreakerProperties(p);
+        applyRetryPolicyProperties(p);
+        if (p.containsKey("outlier_detection")) {
+            withOutlierDetection(parseOutlierDetection(p.getProperty("outlier_detection")));
         }
         if (p.containsKey("pool_idle_timeout")) {
             withPoolIdleTimeout(Duration.ofSeconds(Long.parseLong(p.getProperty("pool_idle_timeout").strip())));
@@ -610,11 +670,41 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
             }
             plusActivityTracker(logger.build());
         }
+        if (p.containsKey("fault_delay") || p.containsKey("fault_abort") || p.containsKey("fault_header_control")) {
+            org.microproxy.extras.FaultInjection.Builder faults = org.microproxy.extras.FaultInjection.builder();
+            if (p.containsKey("fault_delay")) faults.delay(p.getProperty("fault_delay"));
+            if (p.containsKey("fault_abort")) faults.abort(p.getProperty("fault_abort"));
+            if (p.containsKey("fault_header_control")) faults.headerControl(bool(p, "fault_header_control"));
+            // Before the other filters; a concurrency limiter from max_concurrent_per_client goes before it.
+            withFiltersSource(HttpFiltersChain.of(faults.build(), filtersSource));
+        }
         if (p.containsKey("max_concurrent_per_client")) {
             int n = Integer.parseInt(p.getProperty("max_concurrent_per_client").strip());
             if (n <= 0) throw new IllegalArgumentException("max_concurrent_per_client must be positive: " + n);
             // Before the other filters, so they do no work for refused requests.
             withFiltersSource(HttpFiltersChain.of(ConcurrencyLimiter.builder().permits(n).build(), filtersSource));
+        }
+        if (p.containsKey("local_rate_limit")) {
+            // After the other filters (the launcher moves it after its scripts too), so a filter
+            // can compute the key it reads.
+            plusFiltersSource(org.microproxy.extras.LocalRateLimiter.parse(p.getProperty("local_rate_limit"))
+                    .shadow(bool(p, "local_rate_limit_shadow")).build());
+        } else if (bool(p, "local_rate_limit_shadow")) {
+            throw new IllegalArgumentException("local_rate_limit_shadow needs local_rate_limit");
+        }
+        if (p.containsKey("ext_authz")) {
+            ExternalAuthorization.Builder authz = ExternalAuthorization.builder().set("service", p.getProperty("ext_authz"));
+            for (String name : ExternalAuthorization.Builder.SETTINGS) {
+                if (p.containsKey("ext_authz_" + name)) authz.set(name, p.getProperty("ext_authz_" + name));
+            }
+            // After a concurrency limiter, before the other filters, so they do no work for refused requests.
+            withFiltersSource(authz.build().placeIn(filtersSource));
+        } else {
+            for (String name : ExternalAuthorization.Builder.SETTINGS) {
+                if (p.containsKey("ext_authz_" + name)) {
+                    throw new IllegalArgumentException("ext_authz_" + name + " needs ext_authz");
+                }
+            }
         }
         if (p.containsKey("log_http")) {
             String level = p.getProperty("log_http").strip();
@@ -644,6 +734,16 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
             HttpLogger logger = builder.build();
             // First among the filters, so it sees requests as clients sent them.
             withFiltersSource(HttpFiltersChain.of(logger, filtersSource));
+        }
+        if (bool(p, "compress_responses")) {
+            ResponseCompressor.Builder compressor = ResponseCompressor.builder();
+            if (p.containsKey("compress_responses_min_length")) {
+                compressor.minContentLength(Integer.parseInt(p.getProperty("compress_responses_min_length").strip()));
+            }
+            // After the other filters from this file, so it compresses bodies they have finished with.
+            plusFiltersSource(compressor.build());
+        } else if (p.containsKey("compress_responses_min_length")) {
+            throw new IllegalArgumentException("compress_responses_min_length needs compress_responses=true");
         }
         if (p.containsKey("cache_dir") || p.containsKey("cache_memory_mb") || bool(p, "offline")) {
             HttpCache.Builder cache = HttpCache.builder().offline(bool(p, "offline"));
@@ -682,9 +782,60 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         if (p.containsKey("stats_paths")) {
             withStatsListenerPaths(org.microproxy.Launcher.statsPaths(p.getProperty("stats_paths")));
         }
+        applyOverloadProperties(p);
+        if (p.containsKey("mirror")) withRequestMirror(org.microproxy.extras.RequestMirror.of(p.getProperty("mirror")));
         long read = Long.parseLong(p.getProperty("throttle_read_bytes_per_second", "0").strip());
         long write = Long.parseLong(p.getProperty("throttle_write_bytes_per_second", "0").strip());
         withThrottling(read, write);
+    }
+
+    /**
+     * The overload manager's keys: {@code overload.heap_max}, {@code overload.connections}, {@code
+     * overload.max_active_requests}, {@code overload.action.<action>} for each action, {@code
+     * overload.refresh_interval}, {@code overload.fail_readiness} and {@code
+     * overload.timer_minimum.<timer>} for each timer; they add to an overload manager set already.
+     */
+    private void applyOverloadProperties(Properties p) {
+        org.microproxy.OverloadManager.Builder b = null;
+        if (p.containsKey("overload.heap_max")) {
+            b = overloadBuilder(b).heapMonitor(p.getProperty("overload.heap_max"));
+        }
+        if (p.containsKey("overload.connections") && bool(p, "overload.connections")) {
+            b = overloadBuilder(b).connectionsMonitor();
+        }
+        if (p.containsKey("overload.max_active_requests")) {
+            b = overloadBuilder(b).activeRequestsMonitor(Long.parseLong(p.getProperty("overload.max_active_requests").strip()));
+        }
+        for (org.microproxy.OverloadAction action : org.microproxy.OverloadAction.values()) {
+            String key = "overload.action." + action.shortName();
+            if (p.containsKey(key)) {
+                b = overloadBuilder(b).action(action, org.microproxy.OverloadManager.Trigger.parse(p.getProperty(key)));
+            }
+        }
+        if (p.containsKey("overload.refresh_interval")) {
+            b = overloadBuilder(b).refreshInterval(
+                    Duration.ofMillis(Long.parseLong(p.getProperty("overload.refresh_interval").strip())));
+        }
+        if (p.containsKey("overload.fail_readiness")) {
+            b = overloadBuilder(b).failReadinessOnStopAcceptingRequests(bool(p, "overload.fail_readiness"));
+        }
+        for (org.microproxy.OverloadManager.Timer timer : org.microproxy.OverloadManager.Timer.values()) {
+            String key = "overload.timer_minimum." + timer.shortName();
+            if (p.containsKey(key)) {
+                b = overloadBuilder(b).timerMinimum(timer, org.microproxy.OverloadManager.TimerMinimum.parse(p.getProperty(key)));
+            }
+        }
+        if (b == null) return;
+        try {
+            withOverloadManager(b.build());
+        } catch (IllegalStateException e) {
+            throw new IllegalArgumentException(e.getMessage(), e);
+        }
+    }
+
+    private org.microproxy.OverloadManager.Builder overloadBuilder(org.microproxy.OverloadManager.Builder b) {
+        if (b != null) return b;
+        return overloadManager == null ? org.microproxy.OverloadManager.builder() : overloadManager.toBuilder();
     }
 
     private static boolean bool(Properties p, String key) {
@@ -776,6 +927,12 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     @Override
     public HttpProxyServerBootstrap withHttpCache(HttpCache cache) {
         this.httpCache = cache;
+        return this;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withRequestMirror(org.microproxy.extras.RequestMirror mirror) {
+        this.requestMirror = mirror;
         return this;
     }
 
@@ -940,6 +1097,24 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     @Override
     public HttpProxyServerBootstrap withKeepHostHeader(boolean keep) {
         this.keepHostHeader = keep;
+        return this;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withNormalizePath(boolean normalize) {
+        this.normalizePath = normalize;
+        return this;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withMergeSlashes(boolean merge) {
+        this.mergeSlashes = merge;
+        return this;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withPathWithEscapedSlashesAction(PathWithEscapedSlashesAction action) {
+        this.pathWithEscapedSlashesAction = Objects.requireNonNull(action, "action");
         return this;
     }
 
@@ -1394,6 +1569,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     @Override
     public HttpProxyServerBootstrap withMaxHeaderSize(int maxHeaderSize) {
         this.maxHeaderSize = positive(maxHeaderSize);
+        this.maxHeaderSizeSet = true;
         return this;
     }
 
@@ -1487,6 +1663,135 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     public HttpProxyServerBootstrap withMaxConnections(int maxConnections) {
         this.maxConnections = positive(maxConnections);
         return this;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withGlobalDownstreamMaxConnections(int maxConnections) {
+        this.globalDownstreamMaxConnections = nonNegativeLimit(maxConnections);
+        this.sharedDownstreamLimits = null;
+        return this;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withCircuitBreakers(CircuitBreakers circuitBreakers) {
+        this.circuitBreakers = Objects.requireNonNull(circuitBreakers, "circuitBreakers");
+        return this;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withMaxConnectionsPerClient(int maxConnections) {
+        this.maxConnectionsPerClient = nonNegativeLimit(maxConnections);
+        this.sharedDownstreamLimits = null;
+        return this;
+    }
+
+    private static int nonNegativeLimit(int v) {
+        if (v < 0) throw new IllegalArgumentException("must not be negative (0 = no limit): " + v);
+        return v;
+    }
+
+    @Override
+    public CircuitBreakers getCircuitBreakers() {
+        return circuitBreakers;
+    }
+
+    /**
+     * {@code circuit_breakers} (the default thresholds), {@code circuit_breakers.<host>_<port>} (a
+     * destination's) and {@code circuit_breakers_proxy.<host>_<port>} (a chained proxy's), each
+     * {@code max_connections=N,max_pending_requests=N,max_requests=N,max_retries=N} or {@code
+     * unlimited} ({@link CircuitBreakers.Thresholds#parse}).
+     */
+    private void applyCircuitBreakerProperties(Properties p) {
+        CircuitBreakers breakers = circuitBreakers;
+        if (p.containsKey("circuit_breakers")) {
+            breakers = breakers.withDefaults(CircuitBreakers.Thresholds.parse(p.getProperty("circuit_breakers")));
+        }
+        for (String key : new java.util.TreeSet<>(p.stringPropertyNames())) {
+            if (key.startsWith("circuit_breakers.")) {
+                breakers = breakers.forHost(propertyHostAndPort(key, "circuit_breakers."),
+                        CircuitBreakers.Thresholds.parse(p.getProperty(key)));
+            } else if (key.startsWith("circuit_breakers_proxy.")) {
+                breakers = breakers.forChainedProxy(propertyHostAndPort(key, "circuit_breakers_proxy."),
+                        CircuitBreakers.Thresholds.parse(p.getProperty(key)));
+            }
+        }
+        if (breakers != circuitBreakers) withCircuitBreakers(breakers);
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withRetryPolicy(RetryPolicy retryPolicy) {
+        this.retryPolicy = retryPolicy;
+        return this;
+    }
+
+    @Override
+    public RetryPolicy getRetryPolicy() {
+        return retryPolicy;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withOutlierDetection(OutlierDetection outlierDetection) {
+        this.outlierDetection = outlierDetection;
+        return this;
+    }
+
+    @Override
+    public OutlierDetection getOutlierDetection() {
+        return outlierDetection;
+    }
+
+    /**
+     * {@code --outlier-detection} and the {@code outlier_detection} property: {@code off} (or
+     * {@code none}) for none, otherwise settings as {@link OutlierDetection#parse} reads them.
+     */
+    private static OutlierDetection parseOutlierDetection(String spec) {
+        String s = spec.strip();
+        return s.equalsIgnoreCase("off") || s.equalsIgnoreCase("none") ? null : OutlierDetection.parse(s);
+    }
+
+    /**
+     * {@code retry_on} (Envoy's condition names, separated by commas), {@code num_retries}, {@code
+     * per_try_timeout} (milliseconds), {@code retriable_status_codes}, {@code retry_backoff}
+     * ({@code <base>,<max>} milliseconds), {@code retry_non_idempotent} and {@code
+     * retry_max_replay_bytes}, each changing the policy set so far ({@link RetryPolicy#parseRetryOn},
+     * {@link RetryPolicy#parseStatusCodes}, {@link RetryPolicy#parseBackoff}).
+     */
+    private void applyRetryPolicyProperties(Properties p) {
+        String[] keys = {"retry_on", "num_retries", "per_try_timeout", "retriable_status_codes", "retry_backoff",
+                "retry_non_idempotent", "retry_max_replay_bytes"};
+        boolean any = false;
+        for (String key : keys) any |= p.containsKey(key);
+        if (!any) return;
+        RetryPolicy.Builder b = retryPolicy == null ? RetryPolicy.builder() : retryPolicy.toBuilder();
+        if (p.containsKey("retry_on")) b.retryOn(RetryPolicy.parseRetryOn(p.getProperty("retry_on")));
+        if (p.containsKey("num_retries")) b.numRetries(Integer.parseInt(p.getProperty("num_retries").strip()));
+        if (p.containsKey("per_try_timeout")) {
+            b.perTryTimeout(Duration.ofMillis(Long.parseLong(p.getProperty("per_try_timeout").strip())));
+        }
+        if (p.containsKey("retriable_status_codes")) {
+            b.retriableStatusCodes(RetryPolicy.parseStatusCodes(p.getProperty("retriable_status_codes")));
+        }
+        if (p.containsKey("retry_backoff")) b.backoff(RetryPolicy.parseBackoff(p.getProperty("retry_backoff")));
+        if (p.containsKey("retry_non_idempotent")) {
+            b.retryNonIdempotent(Boolean.parseBoolean(p.getProperty("retry_non_idempotent").strip()));
+        }
+        if (p.containsKey("retry_max_replay_bytes")) {
+            b.maxReplayBytes(Integer.parseInt(p.getProperty("retry_max_replay_bytes").strip()));
+        }
+        withRetryPolicy(b.build());
+    }
+
+    /**
+     * The {@code host:port} a property key names after {@code prefix}: {@code host_port} (the
+     * port after the last underscore, since a key cannot hold a plain colon), or {@code host:port}
+     * written with escaped colons ({@code \:}).
+     */
+    static String propertyHostAndPort(String key, String prefix) {
+        String rest = key.substring(prefix.length());
+        if (rest.matches(".*:[0-9]+")) return rest;
+        int underscore = rest.lastIndexOf('_');
+        if (underscore <= 0) throw new IllegalArgumentException(key + " must end with <host>_<port>");
+        return rest.substring(0, underscore) + ":" + rest.substring(underscore + 1);
     }
 
     @Override
@@ -1606,6 +1911,17 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     public HttpProxyServerBootstrap withReadinessCheck(java.util.function.BooleanSupplier check) {
         this.readinessCheck = check;
         return this;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withOverloadManager(org.microproxy.OverloadManager manager) {
+        this.overloadManager = manager;
+        return this;
+    }
+
+    @Override
+    public org.microproxy.OverloadManager getOverloadManager() {
+        return overloadManager;
     }
 
     @Override

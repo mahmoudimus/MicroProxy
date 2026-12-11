@@ -58,6 +58,7 @@ import org.microproxy.FlowTracer;
 import org.microproxy.FullFlowContext;
 import org.microproxy.GeneratedResponses;
 import org.microproxy.Http3Options;
+import org.microproxy.HeadersWithUnderscoresAction;
 import org.microproxy.HttpFilters;
 import org.microproxy.HttpFiltersAdapter;
 import org.microproxy.HttpFiltersBuilder;
@@ -415,8 +416,12 @@ final class ClientConnection implements Runnable {
 
     /** A TLS handshake with the server or a chained proxy failed; the cause is the handshake's error. */
     private static class TlsHandshakeFailed extends IOException {
-        TlsHandshakeFailed(IOException cause) {
+        /** Whether the handshake was the server's (over the tunnel when through a chained proxy), not a chained proxy's. */
+        final boolean withServer;
+
+        TlsHandshakeFailed(IOException cause, boolean withServer) {
             super("TLS handshake failed: " + cause.getMessage(), cause);
+            this.withServer = withServer;
         }
     }
 
@@ -436,7 +441,7 @@ final class ClientConnection implements Runnable {
 
         SniRejected(IOException cause, String serverName, ProxyStats.ClusterStats cluster,
                 FullFlowContext serverContext) {
-            super(cause);
+            super(cause, true);
             this.serverName = serverName;
             this.cluster = cluster;
             this.serverContext = serverContext;
@@ -489,6 +494,28 @@ final class ClientConnection implements Runnable {
     private static final class StaleConnection extends IOException {
         StaleConnection(Throwable cause) {
             super("stale server connection", cause);
+        }
+    }
+
+    /**
+     * The retry policy sends the request again ({@link Retries}): the attempt failed, or answered
+     * with a status the policy retries, before any of its response reached the client. The
+     * attempt's connection (or stream) has been closed.
+     */
+    private static final class RetryAttempt extends IOException {
+        /** How the attempt ended, for the trace. */
+        final String error;
+
+        RetryAttempt(String error) {
+            super("retrying after " + error);
+            this.error = error;
+        }
+    }
+
+    /** The attempt's per-try timeout ({@link org.microproxy.RetryPolicy#perTryTimeout()}) ran out before its response head. */
+    private static final class PerTryTimeout extends SocketTimeoutException {
+        PerTryTimeout(long millis) {
+            super("no response head from the server within the per-try timeout of " + millis + " ms");
         }
     }
 
@@ -556,11 +583,15 @@ final class ClientConnection implements Runnable {
         HttpRequest request;
         /** The request-target as the client sent it, before any rewriting. */
         final String originalUri;
-        /** The request body, as the client sends it. */
-        final MessageBody body;
+        /**
+         * The request body, as the client sends it (after the pieces read ahead for the retry
+         * policy, if it turned out too large to send again: {@link Retries#readAhead}).
+         */
+        MessageBody body;
         final boolean clientKeepAlive;
         HttpFilters filters = NOOP;
-        boolean responseStarted;
+        /** Volatile for the {@code max_stream_duration} timer's thread ({@code durationExpired}). */
+        volatile boolean responseStarted;
         /** The request body will never be read (server answered before 100-continue). */
         boolean bodyAbandoned;
         /** The server side of the connection attempt in progress, once known. */
@@ -692,6 +723,46 @@ final class ClientConnection implements Runnable {
         FlowTrace trace = FlowTrace.NONE;
         /** The trace has been told of an attempt to reach the server that has not ended yet. */
         boolean attemptTraced;
+        /**
+         * The circuit breaker slots the exchange holds while it waits for a connection, and while
+         * its request is in progress, charged to the upstream it is trying (they follow it when it
+         * fails over: {@link #chargeUpstream}); released as it goes, and in any case when it ends
+         * ({@link #releaseUpstreamSlots}).
+         */
+        UpstreamCircuitBreakers.Slot pendingSlot;
+        UpstreamCircuitBreakers.Slot requestSlot;
+        /** The retry policy's state for this exchange ({@link Retries#forRequest}); null when no policy applies to it. */
+        Retries retries;
+        /** An interim ({@code 1xx}) response has been relayed to the client: no retry may follow it. */
+        boolean interimRelayed;
+        /** When the attempt in progress runs out of its per-try timeout ({@link System#nanoTime()}); 0 for none. */
+        long perTryDeadline;
+        /** When {@code max_stream_duration} counts from ({@link System#nanoTime()}): the request's start. */
+        long durationStart;
+        /** The {@code max_stream_duration} timer ({@link ExchangeDeadlines}) while armed; null otherwise. */
+        java.util.concurrent.ScheduledFuture<?> durationTimer;
+        /** Which arming of the timer is current: one replaced by re-arming no longer acts. Guarded by {@link #durationLock}. */
+        int durationArming;
+        /**
+         * {@code max_stream_duration} expired: the timer aborted what the exchange waited on (the
+         * server connection in use, or, once the response had started, the client's stream), and
+         * the exchange's thread ends it ({@code durationReached}). Set under {@link #durationLock}.
+         */
+        volatile boolean durationExceeded;
+        /** The exchange's thread has ended it for {@link #durationExceeded}: counted, flagged, answered. */
+        boolean durationHandled;
+        /**
+         * The timer may no longer act: the response was written in full, or the exchange ended.
+         * Guarded by {@link #durationLock}.
+         */
+        boolean durationDisarmed;
+        /**
+         * The server connection the exchange sends on, which an expiring timer closes; null when
+         * none, or once the exchange gave it back. Guarded by {@link #durationLock}.
+         */
+        ServerConnection durationUpstream;
+        /** Orders the {@code max_stream_duration} timer's action against the exchange's own steps. */
+        final java.util.concurrent.locks.ReentrantLock durationLock = new java.util.concurrent.locks.ReentrantLock();
 
         Exchange(ClientChannel channel, HttpRequest request, MessageBody body, boolean clientKeepAlive,
                 EffectivePolicy policy) {
@@ -707,6 +778,54 @@ final class ClientConnection implements Runnable {
 
         boolean bodyUnread() {
             return !(request instanceof FullHttpRequest) && body.hasBody() && !body.isDone();
+        }
+
+        /**
+         * The exchange now sends on {@code conn}, which its {@code max_stream_duration} timer
+         * closes if it expires. Returns false if it has expired already: {@code conn} must not be used.
+         */
+        boolean durationUpstream(ServerConnection conn) {
+            durationLock.lock();
+            try {
+                if (durationExceeded) return false;
+                durationUpstream = conn;
+                return true;
+            } finally {
+                durationLock.unlock();
+            }
+        }
+
+        /**
+         * The exchange is done with {@code conn}. Returns false if its {@code max_stream_duration}
+         * timer took (and closed) it meanwhile: it must not be reused.
+         */
+        boolean durationUpstreamDone(ServerConnection conn) {
+            durationLock.lock();
+            try {
+                if (durationUpstream == conn) {
+                    durationUpstream = null;
+                    return true;
+                }
+                return !durationExceeded;
+            } finally {
+                durationLock.unlock();
+            }
+        }
+
+        /** Stops the {@code max_stream_duration} timer for good: the response is complete, or the exchange over. */
+        void disarmDuration() {
+            durationLock.lock();
+            try {
+                durationDisarmed = true;
+                durationUpstream = null;
+            } finally {
+                durationLock.unlock();
+            }
+            java.util.concurrent.ScheduledFuture<?> timer = durationTimer;
+            if (timer != null) {
+                durationTimer = null;
+                timer.cancel(false);
+            }
         }
 
         /** How many of the exchange's streams {@code proxy}, a chained HTTP/2 proxy, left unprocessed. */
@@ -862,8 +981,23 @@ final class ClientConnection implements Runnable {
     private volatile ProxyProtocol.Header proxyHeader;
     private volatile boolean idle = true;
     private volatile boolean closed;
-    /** Set once the connection has been told to go away because the proxy drains. */
+    /**
+     * Set once the connection has been told to go away: because the proxy drains, or because a
+     * lifetime limit retired it ({@link #retire}).
+     */
     private final java.util.concurrent.atomic.AtomicBoolean drained = new java.util.concurrent.atomic.AtomicBoolean();
+
+    // Lifetime limits (max_requests_per_connection, max_connection_duration, drain_timeout).
+    /** When the connection was made, which its max_connection_duration counts from. */
+    private final long createdNanos = System.nanoTime();
+    /** Whether its max_connection_duration timer was armed (or found not needed); the connection's thread's. */
+    private boolean lifetimeArmed;
+    /** The HTTP/1 requests it has carried, while max_requests_per_connection counts them; the connection's thread's. */
+    private int http1Requests;
+    /** Its max_connection_duration timer, and its drain_timeout timer once that is up; null when none. */
+    private volatile java.util.concurrent.ScheduledFuture<?> durationTimer, drainTimer;
+    /** Its drain_timeout timer was armed. */
+    private final java.util.concurrent.atomic.AtomicBoolean drainTimerArmed = new java.util.concurrent.atomic.AtomicBoolean();
 
     // Client connection stats (ProxyStats.HttpStats, ListenerStats): only for connections the
     // listeners accepted, not for those of intercepted streams or CONNECT-UDP flows. Touched by
@@ -952,6 +1086,13 @@ final class ClientConnection implements Runnable {
      * proxy. Null for the usual routes. Written before the client's first bytes are read.
      */
     private volatile Hop via;
+    /**
+     * The slot this connection holds under the client connection limits ({@link
+     * DownstreamConnectionLimits}), when a listener admitted it; null for the connections made up
+     * inside another (an intercepted stream, a CONNECT-UDP flow) and transparent QUIC flows, which
+     * do not count. Given back once, however many of the paths that end a connection run.
+     */
+    private volatile DownstreamConnectionLimits.Permit admission;
 
     ClientConnection(DefaultHttpProxyServer server, Socket socket) {
         this.server = server;
@@ -1032,6 +1173,17 @@ final class ClientConnection implements Runnable {
         flowContext.proxyProtocolDestination(parent.flowContext.getProxyProtocolDestinationAddress());
     }
 
+    /** This connection, accepted by a listener, holds {@code permit}'s slot until it ends ({@link #releaseAdmission}). */
+    void admitted(DownstreamConnectionLimits.Permit permit) {
+        admission = permit;
+    }
+
+    /** Gives back the connection's slot under the client connection limits, if it holds one; once. */
+    void releaseAdmission() {
+        DownstreamConnectionLimits.Permit permit = admission;
+        if (permit != null) permit.release();
+    }
+
     /** The connection's own flow context (not one of its streams'). */
     ClientFlowContext connectionFlowContext() {
         return flowContext;
@@ -1077,9 +1229,130 @@ final class ClientConnection implements Runnable {
         return true;
     }
 
+    /** Why a lifetime limit retires a client connection ({@link #retire}). */
+    enum Retirement {
+        /** It carried {@code max_requests_per_connection} requests: {@code downstream_cx_max_requests_reached}. */
+        MAX_REQUESTS("max_requests_per_connection_reached"),
+        /** It lived {@code max_connection_duration}: {@code downstream_cx_max_duration_reached}. */
+        MAX_DURATION("max_connection_duration_reached"),
+        /**
+         * The overload manager's {@code disable_http_keepalive}: {@code
+         * downstream_cx_overload_disable_keepalive}. No {@code drain_timeout} follows: what the
+         * connection has in progress finishes, as Envoy lets it.
+         */
+        OVERLOAD("overload");
+
+        /** The response code details of what {@code drain_timeout} cut off after this retired the connection. */
+        final String details;
+
+        Retirement(String details) {
+            this.details = details;
+        }
+    }
+
+    /**
+     * Retires the connection for a lifetime limit, as {@link #drain()} does for a drain: an idle
+     * HTTP/1 connection closes now and a busy one after its exchange in progress (whose response
+     * says {@code Connection: close} when the limit is its request count); an HTTP/2 or HTTP/3
+     * one is sent GOAWAY and closes once its streams have finished. It counts under the reason
+     * that first told it to go away, once: {@code reason}'s stat, or {@code downstream_cx_drain_close}
+     * when the proxy's drain came first.
+     *
+     * <p>Once retired, for either limit, the connection does not outlive its policy's {@code
+     * drain_timeout} either: what is still in progress then is reset (HTTP/2, HTTP/3) or cut off
+     * (HTTP/1), with the {@code DT} response flag and {@code reason}'s details, and the connection
+     * closes. The first retirement's timer stands.
+     */
+    void retire(Retirement reason) {
+        if (closed) return;
+        if (drained.compareAndSet(false, true)) {
+            ProxyStats.HttpStats http = server.stats.http;
+            (switch (reason) {
+                case MAX_REQUESTS -> http.cxMaxRequestsReached;
+                case MAX_DURATION -> http.cxMaxDurationReached;
+                case OVERLOAD -> http.cxOverloadDisableKeepalive;
+            }).inc();
+            if (LOG.isLoggable(Level.DEBUG)) LOG.log(Level.DEBUG, logPrefix + "retiring the connection: " + reason);
+        }
+        if (reason != Retirement.OVERLOAD && drainTimerArmed.compareAndSet(false, true)) {
+            int version = http2 != null ? 2 : http3 != null ? 3 : 1;
+            drainTimer = scheduleLifetime(() -> drainTimedOut(reason), server.policy(version).drainTimeout());
+        }
+        if (reason == Retirement.OVERLOAD && http2 != null) {
+            // Http2Connection.onHeaders wrote GOAWAY already, and the connection closes a grace period
+            // after its last stream ends: a stream the client sent meanwhile is refused, not met by a
+            // connection the graceful stop closed the moment its streams were done.
+            return;
+        }
+        stopGracefully();
+    }
+
+    /**
+     * Whether the connection was told to go away (the proxy's drain, a lifetime limit): an HTTP/2
+     * session that starts after that says GOAWAY at once ({@link Http2Connection#serve}).
+     */
+    boolean goingAway() {
+        return drained.get();
+    }
+
+    /** Whether the lifetime limits apply: to a connection a listener accepted, not one inside another's stream or flow. */
+    private boolean hasLifetimeLimits() {
+        return owner == this && pinnedServer == null;
+    }
+
+    /** The {@code max_requests_per_connection} of this connection when it speaks HTTP {@code version}; 0 for none. */
+    int maxRequestsPerConnection(int version) {
+        return hasLifetimeLimits() ? server.policy(version).maxRequestsPerConnection() : 0;
+    }
+
+    /**
+     * Arms the {@code max_connection_duration} timer of a connection that starts serving HTTP
+     * {@code version}, once: an intercepted session that turns to HTTP/2 keeps its HTTP/1 timer.
+     * The duration counts from when the connection was made. Runs on the connection's thread.
+     */
+    private void armLifetime(int version) {
+        if (lifetimeArmed || !hasLifetimeLimits()) return;
+        lifetimeArmed = true;
+        java.time.Duration max = server.policy(version).maxConnectionDuration();
+        if (max.isZero()) return;
+        long left = ConnectionLifetimes.nanos(max) - (System.nanoTime() - createdNanos);
+        durationTimer = scheduleLifetime(() -> retire(Retirement.MAX_DURATION), java.time.Duration.ofNanos(Math.max(0, left)));
+    }
+
+    /** Schedules a lifetime task ({@link ConnectionLifetimes}); cancelled at once if the connection closed meanwhile. */
+    private java.util.concurrent.ScheduledFuture<?> scheduleLifetime(Runnable task, java.time.Duration delay) {
+        ConnectionLifetimes lifetimes = server.lifetimes;
+        java.util.concurrent.ScheduledFuture<?> timer = lifetimes == null ? null : lifetimes.schedule(task, delay);
+        if (timer != null && closed) timer.cancel(false);
+        return timer;
+    }
+
+    /**
+     * The {@code drain_timeout} after {@code reason} retired the connection is up and the
+     * connection is still open: what it has in progress ends with {@code DT}, and it closes.
+     */
+    private void drainTimedOut(Retirement reason) {
+        if (closed) return;
+        Http2Connection h2 = http2;
+        Http3Connection h3 = http3;
+        LOG.log(Level.DEBUG, logPrefix + "drain_timeout after " + reason + ": closing");
+        if (h2 != null) {
+            h2.drainTimedOut(reason.details);
+        } else if (h3 != null) {
+            h3.drainTimedOut(reason.details);
+        } else if (!idle) {
+            flowContext.addResponseFlag(ResponseFlag.DURATION_TIMEOUT);
+            flowContext.defaultResponseCodeDetails(reason.details);
+        }
+        close();
+    }
+
     /** Closes the client connection and every server connection it owns. */
     void close() {
         closed = true;
+        for (java.util.concurrent.ScheduledFuture<?> timer : new java.util.concurrent.ScheduledFuture<?>[] {durationTimer, drainTimer}) {
+            if (timer != null) timer.cancel(false);
+        }
         Http2Connection h2 = http2;
         if (h2 != null) h2.closed();
         Http3Connection h3 = http3;
@@ -1190,7 +1463,7 @@ final class ClientConnection implements Runnable {
         try {
             rawSocket.setTcpNoDelay(true);
             server.socketBuffers.client(rawSocket);
-            rawSocket.setSoTimeout(server.idleTimeoutMillis());
+            rawSocket.setSoTimeout(server.clientIdleTimeoutMillis());
             clientDetails.setClientAddress((InetSocketAddress) rawSocket.getRemoteSocketAddress());
             if (rawSocket.getLocalSocketAddress() instanceof InetSocketAddress local) flowContext.localAddress(local);
             if (cxStart != 0) http1.countBytes(server.stats.http.cxRxBytes, server.stats.http.cxTxBytes);
@@ -1403,6 +1676,8 @@ final class ClientConnection implements Runnable {
      */
     private void serveImplicitConnect(String hostAndPort, int socks, String authorization) throws IOException {
         preCxDone();
+        // A SOCKS, transparent TLS or raw TCP connection lives under HTTP/1's policy, as its made-up CONNECT does.
+        armLifetime(1);
         idle = false;
         flowContext.startExchange();
         HttpRequest connect = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.CONNECT, hostAndPort);
@@ -1504,6 +1779,7 @@ final class ClientConnection implements Runnable {
     /** Reads and handles requests until the connection should close. */
     private void serveRequests() throws IOException {
         preCxDone();
+        armLifetime(1);
         while (!closed) {
             idle = true;
             if (server.isStopping() || drained.get()) {
@@ -1511,11 +1787,22 @@ final class ClientConnection implements Runnable {
             }
             HttpRequest request;
             try {
+                if (server.overload.reducesTimeouts() && hasLifetimeLimits()) {
+                    // reduce_timeouts: the idle timeout as it is now, for this wait and this request's reads.
+                    http1.socket().setSoTimeout(server.clientIdleTimeoutMillis());
+                }
                 // Wait for the next request without holding a buffer: idle connections are cheap.
                 if (http1.awaitRequest()) {
                     flowContext.startExchange();
                 }
                 request = http1.readRequest();
+            } catch (RequestTimeoutException e) {
+                // The whole request's deadline (request_timeout) came before the head's.
+                flowContext.setResponseCodeDetails(e.details());
+                server.stats.http.rqTimeout.inc();
+                http1.reject(HttpResponseStatus.REQUEST_TIMEOUT);
+                recordRejected(flowContext, FlowRecord.Kind.HTTP1, null, HttpResponseStatus.REQUEST_TIMEOUT);
+                return;
             } catch (RequestHeadTimeoutException e) {
                 flowContext.setResponseCodeDetails("downstream_rq_head_timeout");
                 server.stats.http.rqHeadTimeout.inc();
@@ -1527,7 +1814,7 @@ final class ClientConnection implements Runnable {
                     LOG.log(Level.DEBUG, logPrefix + "bad request from client: " + e.getMessage());
                 }
                 flowContext.addResponseFlag(ResponseFlag.DOWNSTREAM_PROTOCOL_ERROR);
-                flowContext.setResponseCodeDetails("downstream_protocol_error");
+                flowContext.setResponseCodeDetails(e.details() != null ? e.details() : "downstream_protocol_error");
                 http1.reject(e.status());
                 recordRejected(flowContext, FlowRecord.Kind.HTTP1, null, e.status());
                 return;
@@ -1552,6 +1839,19 @@ final class ClientConnection implements Runnable {
      * any transport. Returns whether the client connection stays open.
      */
     private boolean handleRequest(ClientChannel channel, HttpRequest request) throws IOException {
+        // Header names first, for every protocol: what the trackers, authentication and filters see
+        // has no dropped field, and a refused request reaches none of them. (A made-up CONNECT has
+        // only the proxy's own fields.)
+        HeadersWithUnderscoresAction underscores = implicitConnect || socksConnect != 0
+                ? HeadersWithUnderscoresAction.ALLOW
+                : server.policy(channel.flowContext().getHttpVersion().majorVersion()).headersWithUnderscoresAction();
+        if (!HeaderNameRules.admit(underscores, request.headers(), server.stats.http)) {
+            channel.flowContext().addResponseFlag(ResponseFlag.DOWNSTREAM_PROTOCOL_ERROR);
+            channel.flowContext().setResponseCodeDetails(HeaderNameRules.UNEXPECTED_UNDERSCORE);
+            channel.reject(HttpResponseStatus.BAD_REQUEST);
+            recordRejected(channel.flowContext(), kind(channel), request, HttpResponseStatus.BAD_REQUEST);
+            return false;
+        }
         // A CONNECT or an absolute-form request inside a session goes to the session's server,
         // which the client takes for its proxy; so does everything inside the tunnel one opened.
         Hop hop = via;
@@ -1577,13 +1877,28 @@ final class ClientConnection implements Runnable {
             return false;
         }
         if (snapshot != null) body = new CountedBody(body, channel.flowContext());
+        // Its trailers too, once read, before they go on (outermost, for HeaderNameRules.refused).
+        body = HeaderNameRules.checkTrailers(underscores, body, channel.flowContext(), server.stats.http);
         boolean keepAlive = channel.clientKeepAlive(request);
+        if (http1RequestLimitReached(channel, request)) {
+            // max_requests_per_connection: this is the last request; its response says Connection: close.
+            retire(Retirement.MAX_REQUESTS);
+        }
+        if (keepAlive && !implicitConnect && socksConnect == 0 && channel instanceof Http1ClientChannel
+                && !ProxyUtils.isCONNECT(request) && !drained.get()
+                && server.overload.acts(org.microproxy.OverloadAction.DISABLE_HTTP_KEEPALIVE)) {
+            // disable_http_keepalive: this is the last request; its response says Connection: close (below).
+            retire(Retirement.OVERLOAD);
+        }
         if (keepAlive && !implicitConnect && socksConnect == 0 && channel instanceof Http1ClientChannel
                 && !ProxyUtils.isCONNECT(request) && (drained.get() || server.drainClose())) {
             // Draining: the response says Connection: close. (HTTP/2 and HTTP/3 connections are sent GOAWAY.)
             keepAlive = false;
             markDrained();
         }
+        // Before the health check, routing, authentication, filters and scripts see the path (the
+        // trackers' snapshot above keeps it as sent), and before the exchange keeps its URI.
+        PathNormalizer.Result pathResult = normalizePath(request);
         Exchange ex = new Exchange(channel, request, body, keepAlive,
                 server.policy(channel.flowContext().getHttpVersion().majorVersion()));
         ex.trace = trace;
@@ -1593,7 +1908,17 @@ final class ClientConnection implements Runnable {
         ex.socks = socksConnect;
         implicitConnect = false;
         socksConnect = 0;
+        long requestStart = ex.flow.startNanos();
+        // Armed once the filters are made (they may choose another limit), still counted from here.
+        ex.durationStart = requestStart != 0 ? requestStart : System.nanoTime();
         if (ex.kind == FlowRecord.Kind.HTTP1) cxCarries(1);
+        if (server.overload.acts(org.microproxy.OverloadAction.STOP_ACCEPTING_REQUESTS)) {
+            // Before the health check, authentication and the filters, as Envoy refuses it.
+            return overloaded(ex);
+        }
+        if (pathResult != null && pathResult.verdict() != PathNormalizer.Verdict.FORWARD) {
+            return answerPathNormalization(ex, pathResult);
+        }
         if (server.healthCheckPath != null && !ex.implicit && ex.socks == 0 && mitmHostAndPort == null
                 && isHealthCheck(request)) {
             HttpResponse answer = server.healthCheckResponse();
@@ -1647,13 +1972,25 @@ final class ClientConnection implements Runnable {
             if (filters instanceof HttpFiltersBuilder.Built built) filters = built.filterRequest(original, ex.flow);
         }
         ex.filters = filters != null ? filters : NOOP;
+        java.time.Duration streamIdle = ex.filters.streamIdleTimeout();
+        if (streamIdle != null) streamIdleTimeout(channel, streamIdle);
+        java.time.Duration maxDuration = ex.filters.maxStreamDuration();
         requestStarted(ex);
         try {
+            // Inside the try, whose finally disarms it: nothing that fails can leave it scheduled.
+            armDuration(ex, maxDuration != null ? maxDuration : ex.policy.maxStreamDuration());
             return handleFilteredRequest(ex);
         } catch (ClientFailure e) {
+            if (ex.durationExceeded && !ex.durationHandled) return durationReached(ex, null);
+            RequestTimeoutException timeout = RequestTimeoutException.in(e);
+            if (timeout != null) return requestTimedOut(ex, timeout);
             clientFailed(ex, e);
             throw e;
+        } catch (RequestTimeoutException e) {
+            // A body buffered for the filters (aggregateRequest) came too slowly.
+            return requestTimedOut(ex, e);
         } catch (SocketTimeoutException e) {
+            if (ex.durationExceeded && !ex.durationHandled) return durationReached(ex, null);
             ex.flow.addResponseFlag(ResponseFlag.STREAM_IDLE_TIMEOUT);
             ex.flow.defaultResponseCodeDetails("stream_idle_timeout");
             throw e;
@@ -1663,10 +2000,245 @@ final class ClientConnection implements Runnable {
         }
     }
 
+    /**
+     * Normalizes the path of {@code request} (not a {@code CONNECT}) when the proxy is configured
+     * to, setting its normalized URI unless it is refused.
+     *
+     * @return the outcome, or null when paths are left alone
+     */
+    private PathNormalizer.Result normalizePath(HttpRequest request) {
+        if (server.pathNormalizer == null || ProxyUtils.isCONNECT(request)) return null;
+        PathNormalizer.Result result = server.pathNormalizer.normalize(request.uri());
+        if (result.verdict() != PathNormalizer.Verdict.REJECT && !result.uri().equals(request.uri())) {
+            request.setUri(result.uri());
+        }
+        return result;
+    }
+
+    /**
+     * Answers a request that path normalization refused ({@code 400}) or redirects ({@code 307}
+     * to its unescaped path), before authentication and the filters, as Envoy does.
+     */
+    private boolean answerPathNormalization(Exchange ex, PathNormalizer.Result result) throws IOException {
+        HttpResponse answer;
+        if (result.verdict() == PathNormalizer.Verdict.REDIRECT) {
+            server.stats.http.rqRedirectedWithNormalizedPath.inc();
+            answer = ProxyUtils.createFullHttpResponse(HttpVersion.HTTP_1_1,
+                    HttpResponseStatus.valueOf(307, "Temporary Redirect"), null);
+            answer.headers().set(HttpHeaderNames.LOCATION, result.location());
+        } else {
+            server.stats.http.rqFailedPathNormalization.inc();
+            answer = errorResponse(ex, HttpResponseStatus.BAD_REQUEST, "Bad Request: path normalization failed");
+        }
+        ex.flow.setResponseCodeDetails("path_normalization_failed");
+        requestStarted(ex);
+        try {
+            return respondDirect(ex, answer, false, ResponseSource.PROXY);
+        } finally {
+            // Answered before its filters were made: no exchangeEnded, but a record.
+            recordExchange(ex);
+        }
+    }
+
+    /**
+     * Counts an HTTP/1 request against {@code max_requests_per_connection}: whether the connection
+     * has carried that many with it, and it is one whose response can say {@code Connection: close}
+     * (not a {@code CONNECT}, whose connection becomes the tunnel's; one inside a session the
+     * proxy intercepts is the session's connection's). Runs on the connection's thread.
+     */
+    private boolean http1RequestLimitReached(ClientChannel channel, HttpRequest request) {
+        if (!(channel instanceof Http1ClientChannel)) return false;
+        int max = maxRequestsPerConnection(1);
+        if (max <= 0) return false;
+        http1Requests++;
+        return http1Requests >= max && !implicitConnect && socksConnect == 0 && !ProxyUtils.isCONNECT(request);
+    }
+
+    /**
+     * Whether {@code ex}'s response, not begun yet, is the last on its HTTP/1 connection and says
+     * {@code Connection: close}: the connection was told to go away (the proxy's drain, a lifetime
+     * limit) after the request arrived, and closes after the response either way. (As Envoy, which
+     * says it on every HTTP/1 response a draining connection begins but a tunnel's.)
+     */
+    private boolean goingAwayAfter(Exchange ex) {
+        return drained.get() && ex.channel instanceof Http1ClientChannel;
+    }
+
+    /**
+     * (Re)arms {@code ex}'s {@code max_stream_duration} timer for {@code limit}, counted from the
+     * request's start ({@link Exchange#durationStart}): its filters' ({@link
+     * HttpFilters#maxStreamDuration()}), else the policy's, once the filters are made. Zero turns
+     * it off. The reads of the request body are under the same deadline ({@link
+     * ClientChannel#maxDurationDeadline}), so an exchange whose client stops sending its body ends
+     * at it too. A {@code CONNECT} tunnel is never armed. An upgrade (an HTTP/1 {@code Upgrade}, a
+     * WebSocket or CONNECT-UDP over HTTP/2 or HTTP/3, which arrive as a {@code GET}) is timed
+     * until its {@code 101} (or {@code 200}) is relayed, then its timer stops.
+     */
+    private void armDuration(Exchange ex, java.time.Duration limit) {
+        java.util.concurrent.ScheduledFuture<?> previous = ex.durationTimer;
+        if (previous != null) {
+            ex.durationTimer = null;
+            previous.cancel(false);
+        }
+        int arming;
+        ex.durationLock.lock();
+        try {
+            // A timer already running for the previous limit no longer acts.
+            arming = ++ex.durationArming;
+            if (ex.durationExceeded && !ex.durationHandled && ex.durationUpstream == null && !ex.responseStarted) {
+                // The previous limit expired while the filters were being made: the timer found
+                // nothing to abort (no server connection, no response yet), so the new one decides.
+                ex.durationExceeded = false;
+            }
+        } finally {
+            ex.durationLock.unlock();
+        }
+        if (limit == null || limit.isZero() || ProxyUtils.isCONNECT(ex.request) || ex.durationDisarmed) {
+            ex.channel.maxDurationDeadline(null);
+            return;
+        }
+        ex.channel.maxDurationDeadline(new ClientChannel.ReadDeadline(ex.durationStart, ByteReader.nanos(limit)));
+        ex.durationTimer = server.exchangeDeadlines.arm(ex.durationStart, limit, () -> durationExpired(ex, arming));
+    }
+
+    /**
+     * {@code ex}'s {@code max_stream_duration} expired (on a thread of its own): marks it, and
+     * aborts what its thread waits on, without writing to the client, so that thread ends the
+     * exchange ({@link #durationReached}). Before the response starts, only the server connection
+     * in use is closed, so the client can still get its {@code 408}; a read of the request body
+     * ends at the same deadline on its own ({@link ClientChannel#maxDurationDeadline}); with no
+     * server connection in use yet (connecting) the exchange is ended when that step does. Once
+     * the response has started, the client's stream is reset too (an HTTP/1 connection closed),
+     * however its thread is blocked.
+     */
+    private void durationExpired(Exchange ex, int arming) {
+        ServerConnection conn;
+        ex.durationLock.lock();
+        try {
+            if (ex.durationDisarmed || ex.durationExceeded || ex.durationArming != arming) return;
+            ex.durationExceeded = true;
+            conn = ex.durationUpstream;
+            ex.durationUpstream = null;
+            LOG.log(Level.DEBUG, ex.log + "max_stream_duration reached"
+                    + (ex.responseStarted ? " mid-response" : "") + (conn != null ? "; closing " + conn : ""));
+            // Under the lock: the response cannot be completed meanwhile (disarmDuration waits),
+            // so a kept-alive HTTP/1 connection is never closed under its next request.
+            if (ex.responseStarted) ex.channel.close();
+        } finally {
+            ex.durationLock.unlock();
+        }
+        // Taken from the exchange, which therefore never reuses it.
+        if (conn != null) conn.close();
+    }
+
+    /**
+     * Ends {@code ex}, whose {@code max_stream_duration} expired ({@link #durationExpired}), on its
+     * own thread: counted ({@code downstream_rq_max_duration_reached}) and flagged ({@code DT},
+     * details {@code max_duration_timeout}); answered {@code 408} as Envoy does if its response has
+     * not started, else reset (an HTTP/1 connection closed). {@code conn}, the server connection
+     * it was using, if any, is closed unless it was given back.
+     */
+    private boolean durationReached(Exchange ex, ServerConnection conn) {
+        if (conn != null && ex.releasedServer != conn) conn.close();
+        ex.durationHandled = true;
+        server.stats.http.rqMaxDurationReached.inc();
+        ex.flow.addResponseFlag(ResponseFlag.DURATION_TIMEOUT);
+        ex.flow.setResponseCodeDetails("max_duration_timeout");
+        if (ex.responseStarted || ex.completed) {
+            ex.channel.close();
+            return false;
+        }
+        FullHttpResponse response = errorResponse(ex, HttpResponseStatus.REQUEST_TIMEOUT, "downstream duration timeout");
+        HttpUtil.setKeepAlive(response, false);
+        try {
+            respondDirect(ex, response, true, ResponseSource.PROXY);
+        } catch (IOException e) {
+            LOG.log(Level.DEBUG, ex.log + "client left before its 408: " + e);
+            ex.channel.close();
+        }
+        return false;
+    }
+
+    /**
+     * The request's filters chose its stream idle timeout ({@link HttpFilters#streamIdleTimeout()}):
+     * reads of an HTTP/2 or HTTP/3 stream's body wait that long from now on. HTTP/1 has no stream.
+     */
+    private static void streamIdleTimeout(ClientChannel channel, java.time.Duration timeout) {
+        int millis = Http2StreamChannel.readTimeoutMillis(timeout, 0);
+        if (channel instanceof Http2StreamChannel stream) {
+            stream.setReadTimeout(millis);
+        } else if (channel instanceof Http3StreamChannel stream) {
+            stream.setReadTimeout(millis);
+        }
+    }
+
+    /**
+     * A read of {@code ex}'s request passed one of its deadlines ({@code request_timeout}, or the
+     * stream idle timeout; its {@code max_stream_duration} is {@link #durationReached}): counted ({@code downstream_rq_timeout}, {@code
+     * downstream_rq_idle_timeout} with {@code SI}), then, as Envoy does, answered {@code 408} if
+     * its response has not started, else reset (an HTTP/1 connection closed). The client
+     * connection (an HTTP/2 or HTTP/3 stream, the stream) never stays open: the request is unread.
+     */
+    private boolean requestTimedOut(Exchange ex, RequestTimeoutException timeout) {
+        LOG.log(Level.DEBUG, ex.log + timeout.getMessage());
+        if (timeout.maxDuration()) {
+            // The body's read deadline (max_stream_duration) came as soon as its timer, or sooner:
+            // the exchange ends here, and the timer may no longer act.
+            ex.durationLock.lock();
+            try {
+                ex.durationExceeded = true;
+            } finally {
+                ex.durationLock.unlock();
+            }
+            ex.disarmDuration();
+            return durationReached(ex, null);
+        }
+        if (timeout.streamIdle()) {
+            server.stats.http.rqIdleTimeout.inc();
+            ex.flow.addResponseFlag(ResponseFlag.STREAM_IDLE_TIMEOUT);
+        } else {
+            server.stats.http.rqTimeout.inc();
+        }
+        ex.flow.setResponseCodeDetails(timeout.details());
+        if (ex.responseStarted || ex.completed) {
+            if (!timeout.streamIdle()) ex.flow.addResponseFlag(ResponseFlag.LOCAL_RESET);
+            ex.channel.close();
+            return false;
+        }
+        FullHttpResponse response = errorResponse(ex, HttpResponseStatus.REQUEST_TIMEOUT, "Request Timeout");
+        HttpUtil.setKeepAlive(response, false);
+        try {
+            respondDirect(ex, response, true, ResponseSource.PROXY);
+        } catch (IOException e) {
+            LOG.log(Level.DEBUG, ex.log + "client left before its 408: " + e);
+            ex.channel.close();
+        }
+        return false;
+    }
+
+    /**
+     * The overload manager's {@code stop_accepting_requests} refuses {@code ex}: {@code 503} with the
+     * {@code OM} response flag and the details {@code overload}, counted in {@code
+     * downstream_rq_overload_close}. Its filters are never made.
+     */
+    private boolean overloaded(Exchange ex) throws IOException {
+        server.stats.http.rqOverloadClose.inc();
+        ex.flow.addResponseFlag(ResponseFlag.OVERLOAD_MANAGER);
+        ex.flow.setResponseCodeDetails("overload");
+        requestStarted(ex);
+        try {
+            return respondDirect(ex, errorResponse(ex, HttpResponseStatus.SERVICE_UNAVAILABLE, "Overloaded"), false,
+                    ResponseSource.PROXY);
+        } finally {
+            recordExchange(ex);
+        }
+    }
+
     /** Tells the filters, once, that {@code ex} is over (see {@link HttpFilters#exchangeEnded}). */
     private void endExchange(Exchange ex) {
         if (ex.ended) return;
         ex.ended = true;
+        ex.disarmDuration();
         try {
             ex.filters.exchangeEnded(ex.completed);
         } catch (RuntimeException e) {
@@ -1687,6 +2259,8 @@ final class ClientConnection implements Runnable {
      */
     private static void clientFailed(Exchange ex, IOException e) {
         if (ex.completed || ex.flow.hasResponseFlag(ResponseFlag.DOWNSTREAM_REMOTE_RESET)) return;
+        // Refused trailers are not a disconnect: the flow already says why (DPE).
+        if (HeaderNameRules.refused(ex.body)) return;
         boolean timedOut = false;
         for (Throwable t = e; t != null && !timedOut; t = t.getCause() == t ? null : t.getCause()) {
             timedOut = t instanceof SocketTimeoutException;
@@ -1708,6 +2282,7 @@ final class ClientConnection implements Runnable {
         if (ex.counted) return;
         ex.counted = true;
         server.stats.http.requestStarted(ex.kind);
+        server.overload.requestStarted();
     }
 
     /**
@@ -1717,6 +2292,8 @@ final class ClientConnection implements Runnable {
     private void recordExchange(Exchange ex) {
         if (ex.recorded) return;
         ex.recorded = true;
+        if (ex.counted) server.overload.requestEnded();
+        ex.disarmDuration();
         ClientFlowContext flow = ex.flow;
         if (!ex.completed && !flow.hasResponseFlags() && flow.failureOrNull() == null) {
             // Abandoned without a reason of its own: the client side ended it.
@@ -1945,6 +2522,11 @@ final class ClientConnection implements Runnable {
             }
             ex.request = full;
         }
+        if (server.retryPolicy != null && !(ex.request instanceof FullHttpRequest) && ex.body.hasBody()
+                && ex.channel.tunnelProtocol() == null && Retries.mayRetry(server.retryPolicy, ex.request)) {
+            // The retry policy may send the request again, which needs its body at hand.
+            if (!readForReplay(ex, server.retryPolicy.maxReplayBytes())) return false;
+        }
 
         HttpResponse shortCircuit = requestHook(ex.filters, ex.request, false);
         if (shortCircuit != null) {
@@ -1969,7 +2551,11 @@ final class ClientConnection implements Runnable {
                         "Not Implemented: CONNECT on this transport");
                 return respondDirect(ex, notImplemented, true, ResponseSource.PROXY);
             }
-            return handleConnect(ex);
+            try {
+                return handleConnect(ex);
+            } finally {
+                releaseUpstreamSlots(ex);
+            }
         }
 
         if (server.reverseProxy != null && mitmHostAndPort == null && !redirected(ex)) {
@@ -2118,13 +2704,23 @@ final class ClientConnection implements Runnable {
     }
 
     /**
-     * Proxies a request (not a {@code CONNECT}) to {@code hostAndPort}.
+     * Proxies a request (not a {@code CONNECT}) to {@code hostAndPort}, and gives back the circuit
+     * breaker slots it took, however it ends.
      *
      * @param tls whether the server connection uses TLS: inside an intercepted TLS session (not a
      *     plain HTTP one), to a reverse proxy's {@code https://} upstream, or for an absolute {@code
      *     https://} URI
      */
     private boolean proxyRequest(Exchange ex, String hostAndPort, boolean tls) throws IOException {
+        try {
+            return proxyRequestHoldingSlots(ex, hostAndPort, tls);
+        } finally {
+            releaseUpstreamSlots(ex);
+        }
+    }
+
+    /** Proxies a request as {@link #proxyRequest} says, taking the circuit breaker slots it needs on {@code ex}. */
+    private boolean proxyRequestHoldingSlots(Exchange ex, String hostAndPort, boolean tls) throws IOException {
         // (A reverse proxy's upstream says whether it is reached over TLS, whatever the client's scheme.)
         Mode mode = tls || ex.channel.secureWebSocket() && server.reverseProxy == null ? Mode.TLS : Mode.PLAIN;
         if (mode == Mode.TLS && mitmHostAndPort == null && server.mitmManager != null) {
@@ -2166,6 +2762,19 @@ final class ClientConnection implements Runnable {
         }
         if (conn != null && !conn.isOpen()) {
             serverConnections.remove(key, conn);
+            conn = null;
+        } else if (conn != null && !conn.take(server.upstreamLimits)) {
+            // Past the upstream max_connection_duration while it waited for this request.
+            serverConnections.remove(key, conn);
+            conn.close();
+            conn = null;
+        }
+        if (conn != null && outlierEjected(conn.chainedProxy, hostAndPort)) {
+            // An ejected upstream takes no more requests, not even on a connection at hand.
+            serverConnections.remove(key, conn);
+            StreamServerConnections streams = streamConnections;
+            if (streams != null) streams.remove(conn);
+            conn.close();
             conn = null;
         }
         List<ChainedProxy> route = null;
@@ -2228,16 +2837,58 @@ final class ClientConnection implements Runnable {
             return respondFailure(ex, unreached.failure(), false);
         }
 
+        // A connection at hand decides the upstream; otherwise the route does, as it is tried (admitRoute).
+        if (conn != null && chargeUpstream(ex, conn.chainedProxy, hostAndPort, false, true) != null) {
+            // (Not the connection at hand: a stream ends, a client's idle one goes back to it.)
+            if (conn.multiplexed()) {
+                conn.close();
+            } else if (multiplexed) {
+                streamConnections.release(conn);
+            }
+            return respondFailure(ex, new ProxyFailure.NoConnectionAvailable(hostAndPort), false);
+        }
         boolean replayable = ex.request instanceof FullHttpRequest || !ex.body.hasBody();
+        ex.retries = webSocket || ex.forwarding != null ? null : Retries.forRequest(server.retryPolicy, ex.request, ex.body);
         // A request a coalesced HTTP/2 connection answered 421 goes again on one of its own.
         boolean coalesce = true;
+        // The retry policy sends the request again: after its backoff.
+        boolean retrying = false;
         for (int attempt = 0; ; attempt++) {
+            if (retrying) {
+                retrying = false;
+                try {
+                    awaitRetry(ex, hostAndPort);
+                } catch (ClientFailure e) {
+                    LOG.log(Level.DEBUG, ex.log + "client left while waiting to retry: " + e.getCause());
+                    clientFailed(ex, e);
+                    ex.channel.close();
+                    return false;
+                }
+            }
             Http2Origins.Key http2Key = null;
             if (conn == null) {
                 if (route == null) {
                     route = routeFor(ex, hostAndPort);
                     if (route == null) {
                         return respondFailure(ex, new ProxyFailure.NoRoute(hostAndPort), false);
+                    }
+                }
+                // (Outlier detection's ejected upstreams are passed over: all of them ejected, 503 UH.)
+                List<ChainedProxy> healthy = healthyRoute(route, hostAndPort);
+                if (healthy == null) {
+                    return respondFailure(ex, new ProxyFailure.NoHealthyUpstream(hostAndPort), false);
+                }
+                List<ChainedProxy> admitted = admitRoute(ex, healthy, hostAndPort, true);
+                if (admitted == null) {
+                    return respondFailure(ex, new ProxyFailure.NoConnectionAvailable(hostAndPort), false);
+                }
+                if (admitted != route) {
+                    // The first candidates are ejected, or their breakers are open: the request goes
+                    // the way of the first that admits it.
+                    route = admitted;
+                    if (!ex.proxyForm && isNextHopOrigin(route.getFirst(), mode) != nextHopOrigin) {
+                        nextHopOrigin = !nextHopOrigin;
+                        adjustUriForNextHop(ex.request, hostAndPort, nextHopOrigin);
                     }
                 }
                 if (http3 && route.getFirst() == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION) {
@@ -2283,7 +2934,16 @@ final class ClientConnection implements Runnable {
                         return false;
                     } catch (IOException e) {
                         LOG.log(Level.DEBUG, ex.log + "unable to connect to " + hostAndPort + ": " + unwrap(e));
-                        return respondFailure(ex, connectFailure(hostAndPort, e), false);
+                        ProxyFailure failure = connectFailure(hostAndPort, e);
+                        if (ex.retries != null && (failure instanceof ProxyFailure.ConnectFailed
+                                || failure instanceof ProxyFailure.TlsFailed)
+                                && retrying(ex, server.stats.cluster(route.getLast(), hostAndPort),
+                                        ex.retries.decide(Retries.Failure.CONNECT_FAILURE), "connect failure")) {
+                            route = null;
+                            retrying = true;
+                            continue;
+                        }
+                        return respondFailure(ex, failure, false);
                     }
                     if (conn.http2) {
                         // The server chose HTTP/2: the connection is shared from now on, and this
@@ -2317,6 +2977,7 @@ final class ClientConnection implements Runnable {
                     adjustUriForNextHop(ex.request, hostAndPort, nextHopOrigin);
                 }
             }
+            releasePending(ex);
             if (webSocket && conn.multiplexed() && !conn.supportsWebSockets()) {
                 // Keep the HTTP/2 (or HTTP/3) connection for ordinary requests. This WebSocket
                 // needs a separate HTTP/1.1 connection when the origin does not advertise
@@ -2330,8 +2991,14 @@ final class ClientConnection implements Runnable {
             }
             try {
                 // Reused connections may have been closed by the server while idle: retry those
-                // (a few times, since a pool can hold several stale ones).
-                return exchange(ex, conn, attempt < 3 && conn.used && replayable);
+                // (a few times, since a pool can hold several stale ones; the retry policy's
+                // retries are not among them, nor do these count against it).
+                int policyRetries = ex.retries == null ? 0 : ex.retries.retried();
+                return exchange(ex, conn, attempt - policyRetries < 3 && conn.used && replayable);
+            } catch (RetryAttempt e) {
+                conn = null;
+                route = null;
+                retrying = true;
             } catch (StaleConnection e) {
                 conn.cluster.rqRetry.inc();
                 if (e.getCause() instanceof Misdirected) {
@@ -2390,6 +3057,188 @@ final class ClientConnection implements Runnable {
         }
     }
 
+    // ---------------------------------------------------------------------------------------
+    // The retry policy
+    // ---------------------------------------------------------------------------------------
+
+    /**
+     * Whether the retry policy may still send {@code ex}'s request again: one applies to it
+     * ({@link Retries#forRequest}), and no part of the response has reached the client, not even
+     * an interim one.
+     */
+    private static boolean retriable(Exchange ex) {
+        return ex.retries != null && !ex.responseStarted && !ex.interimRelayed;
+    }
+
+    /**
+     * Acts on the retry policy's {@code decision} about an attempt of {@code ex} ({@code why} it
+     * may be retried), counting it in {@code cluster} as Envoy does: {@code upstream_rq_retry} for
+     * a retry, {@code upstream_rq_retry_limit_exceeded} and the {@code URX} flag when the policy
+     * retries the condition but no retry is left.
+     *
+     * @return whether to send the request again
+     */
+    private boolean retrying(Exchange ex, ProxyStats.ClusterStats cluster, Retries.Decision decision, String why) {
+        switch (decision) {
+            case RETRY -> {
+                cluster.rqRetry.inc();
+                if (LOG.isLoggable(Level.DEBUG)) {
+                    LOG.log(Level.DEBUG, ex.log + "retry " + ex.retries.retried() + " of "
+                            + ex.retries.policy().numRetries() + " after " + why);
+                }
+                // What a failed attempt marked is not the exchange's: its route's exhaustion, its status.
+                ex.flow.removeResponseFlag(ResponseFlag.UPSTREAM_RETRY_LIMIT_EXCEEDED);
+                return true;
+            }
+            case LIMIT_EXCEEDED -> {
+                LOG.log(Level.DEBUG, ex.log + "no retry left after " + why);
+                cluster.rqRetryLimitExceeded.inc();
+                ex.flow.addResponseFlag(ResponseFlag.UPSTREAM_RETRY_LIMIT_EXCEEDED);
+                return false;
+            }
+            default -> {
+                return false;
+            }
+        }
+    }
+
+    /**
+     * Asks the retry policy about {@code response}, the final response head of an attempt, before
+     * any filter sees it: a status it retries closes the attempt's connection (or stream) and sends
+     * the request again ({@link RetryAttempt}); a response it lets through after retries counts as
+     * {@code upstream_rq_retry_success}.
+     */
+    private void retryOnStatus(Exchange ex, ServerConnection conn, HttpResponse response) throws IOException {
+        if (!retriable(ex) || ex.forwarding != null) return;
+        int code = conn.responseStatus(response);
+        Retries.Decision decision = ex.retries.decide(code);
+        if (decision == Retries.Decision.NO && ex.retries.retried() > 0) {
+            conn.cluster.rqRetrySuccess.inc();
+        }
+        if (retrying(ex, conn.cluster, decision, "status " + code)) {
+            // The attempt's status, for its stats and its trace; the next attempt's replaces it.
+            ex.flow.upstreamStatus(code);
+            // (Its body is not read: the connection goes, a stream is reset.)
+            ex.channel.serverConnectionDone(conn);
+            conn.inExchange = false;
+            conn.close();
+            throw new RetryAttempt("status_" + code);
+        }
+    }
+
+    /**
+     * Waits for {@code conn}'s response head until the attempt's per-try timeout.
+     *
+     * @throws PerTryTimeout if it runs out first
+     */
+    private static void awaitPerTry(Exchange ex, ServerConnection conn) throws IOException {
+        long left = ex.perTryDeadline - System.nanoTime();
+        long millis = left <= 0 ? 0 : Math.max(1, (left + 999_999) / 1_000_000);
+        if (millis > 0 && conn.awaitResponse((int) Math.min(Integer.MAX_VALUE, millis))) return;
+        if (ex.perTryDeadline - System.nanoTime() > TimeUnit.MILLISECONDS.toNanos(10)) {
+            // An HTTP/1.1 connection's own read timeout, shorter than what was left: that is the idle timeout.
+            throw new SocketTimeoutException("no response from the server");
+        }
+        throw new PerTryTimeout(ex.retries == null ? 0 : ex.retries.perTryTimeoutNanos() / 1_000_000);
+    }
+
+    /**
+     * Waits before {@code ex}'s next attempt as the retry policy's backoff says, at most what is
+     * left of its budget, while watching for the client to leave. A new attempt starts afresh:
+     * without the status of the one before.
+     *
+     * @throws ClientFailure if the client disconnected meanwhile
+     */
+    private void awaitRetry(Exchange ex, String hostAndPort) throws IOException {
+        ex.flow.upstreamStatus(0);
+        long wait = ex.retries.nextWaitNanos(server.backoffRandom, backoffBudgetNanos(ex, ex.retries.policy().backoff()));
+        if (wait <= 0) return;
+        if (LOG.isLoggable(Level.DEBUG)) {
+            LOG.log(Level.DEBUG, ex.log + "waiting " + TimeUnit.NANOSECONDS.toMillis(wait) + " ms before retrying "
+                    + hostAndPort);
+        }
+        java.util.function.LongConsumer sleeper = server.backoffSleeper;
+        if (sleeper != null) {
+            sleeper.accept(wait);
+            return;
+        }
+        ex.channel.awaitUnlessClientLeaves(System.nanoTime() + wait);
+    }
+
+    /**
+     * Reads a request body the retry policy may have to send again, up to {@code maxBytes}: one
+     * that fits becomes the request's ({@link FullHttpRequest}, as {@link #aggregateRequest}
+     * makes); a larger one (declared, or found to be as it is read) is streamed as it would have
+     * been, the pieces read so far first ({@link Retries#readAhead}), and is never retried.
+     * Returns false when the body could not be read: the client left, or sent a malformed body
+     * (answered {@code 400}), as {@link #send} would have found out. A read that passed one of the
+     * request's deadlines throws, a {@link ClientFailure}, for {@link #handleRequest} to answer.
+     */
+    private boolean readForReplay(Exchange ex, int maxBytes) throws IOException {
+        if (ex.body.declaredLength() > maxBytes) return true;
+        HttpRequest request = ex.request;
+        if (HttpUtil.is100ContinueExpected(request)) {
+            ex.channel.writeContinue();
+        }
+        request.headers().remove(HttpHeaderNames.EXPECT);
+        List<HttpContent> read = new ArrayList<>();
+        long size = 0;
+        HttpHeaders trailers = null;
+        while (true) {
+            HttpContent content;
+            try {
+                content = ex.body.next();
+            } catch (IOException e) {
+                // A deadline (request_timeout, stream_idle_timeout, max_stream_duration) is not the
+                // client leaving: handleRequest answers it 408 and counts it, as it does when the
+                // filters buffer the body.
+                if (ex.durationExceeded || RequestTimeoutException.in(e) != null) throw new ClientFailure(e);
+                return clientBodyFailed(ex, new ClientFailure(e));
+            }
+            if (content == null) break;
+            read.add(content);
+            size += content.contentLength();
+            if (size > maxBytes) {
+                LOG.log(Level.DEBUG, ex.log + "request body over " + maxBytes + " bytes: streamed, never retried");
+                ex.body = Retries.readAhead(read, ex.body);
+                return true;
+            }
+            if (content instanceof LastHttpContent last) {
+                trailers = last.trailingHeaders();
+            }
+        }
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream((int) size);
+        for (HttpContent piece : read) buffer.write(piece.content(), 0, piece.contentLength());
+        DefaultFullHttpRequest full = new DefaultFullHttpRequest(request.protocolVersion(), request.method(),
+                request.uri(), request.headers(), buffer.toByteArray());
+        if (trailers != null && !trailers.isEmpty()) {
+            // Content-Length framing has no place for trailers: an HTTP/1.1 server gets the body chunked.
+            full.trailingHeaders().set(trailers);
+            HttpUtil.setTransferEncodingChunked(full, true);
+        } else {
+            HttpUtil.setTransferEncodingChunked(full, false);
+            HttpUtil.setContentLength(full, full.content().length);
+        }
+        ex.request = full;
+        return true;
+    }
+
+    /**
+     * The client failed while its request body was read before the exchange went on ({@link
+     * #readForReplay}): the exchange ends as {@link #send} ends it then, a malformed body (bad
+     * chunk framing) answered {@code 400} before the connection closes. Returns false.
+     */
+    private static boolean clientBodyFailed(Exchange ex, ClientFailure e) {
+        LOG.log(Level.DEBUG, ex.log + "client failure reading the request body", e);
+        clientFailed(ex, e);
+        if (e.getCause() instanceof HttpParseException bad) {
+            ex.channel.reject(bad.status());
+        } else {
+            ex.channel.close();
+        }
+        return false;
+    }
+
     /** Ends the trace's attempt in progress on a failed connection, if it has one. */
     private static void traceAttemptEnded(Exchange ex, String errorType) {
         if (!ex.attemptTraced) return;
@@ -2411,6 +3260,9 @@ final class ClientConnection implements Runnable {
             return send(ex, conn, retryAllowed);
         } catch (StaleConnection e) {
             error = e.getCause() instanceof Misdirected ? "misdirected_request" : "stale_connection";
+            throw e;
+        } catch (RetryAttempt e) {
+            error = e.error;
             throw e;
         } catch (ClientFailure e) {
             error = "downstream_disconnect";
@@ -2473,9 +3325,14 @@ final class ClientConnection implements Runnable {
         cluster.requestStarted();
         long sentAt = cluster.enabled ? ClientFlowContext.now() : 0;
         RequestPump pump = null;
+        // The final response head has been read: from here on, nothing is retried.
+        boolean headRead = false;
         try {
             // The transport may close it if the client cancels the exchange (an HTTP/2 reset).
             ex.channel.serverConnectionInUse(conn);
+            if (!ex.durationUpstream(conn)) {
+                throw new ServerFailure("max_stream_duration reached", new SocketTimeoutException("max_stream_duration"));
+            }
             filters.proxyToServerRequestSending();
             stripRequestHeaders(request.headers());
             if (ex.trace != FlowTrace.NONE) ex.trace.upstreamRequest(upstreamTls(ex, conn), upstreamVersion(conn));
@@ -2536,11 +3393,33 @@ final class ClientConnection implements Runnable {
             }
             if (response == null) {
                 filters.proxyToServerRequestSent();
-                response = readResponseHead(ex, conn, false, retryAllowed, retryAllowed);
+                long perTry = ex.retries != null ? ex.retries.perTryTimeoutNanos() : 0;
+                // (Never 0, which means none.)
+                ex.perTryDeadline = perTry > 0 ? (System.nanoTime() + perTry) | 1 : 0;
+                try {
+                    response = readResponseHead(ex, conn, false, retryAllowed, retryAllowed);
+                } finally {
+                    ex.perTryDeadline = 0;
+                }
             }
+            headRead = true;
+            outlierResult(ex, chainedProxy, conn.hostAndPort, conn.responseStatus(response));
+            if (ex.retries != null) retryOnStatus(ex, conn, response);
             return relayResponse(ex, conn, response);
         } catch (ServerTimeout e) {
+            if (ex.durationExceeded) return durationReached(ex, conn);
             if (pump != null && pump.clientFailed()) return clientLeft(ex, conn, pump);
+            // (Outlier detection counts a timeout as a 504.)
+            if (!headRead) outlierResult(ex, chainedProxy, conn.hostAndPort, 504);
+            if (e.getCause() instanceof PerTryTimeout perTry) {
+                cluster.rqPerTryTimeout.inc();
+                if (!headRead && retriable(ex) && retrying(ex, cluster,
+                        ex.retries.decide(Retries.Failure.PER_TRY_TIMEOUT), "per-try timeout")) {
+                    conn.close();
+                    reportServerFailure(conn.flowContext, perTry);
+                    throw new RetryAttempt("per_try_timeout");
+                }
+            }
             cluster.rqTimeout.inc();
             filters.serverToProxyResponseTimedOut();
             conn.close();
@@ -2554,15 +3433,31 @@ final class ClientConnection implements Runnable {
             }
             return respondFailure(ex, new ProxyFailure.ServerTimeout(conn.hostAndPort, cause), false);
         } catch (ServerFailure e) {
+            if (ex.durationExceeded) return durationReached(ex, conn);
             if (pump != null && pump.clientFailed()) return clientLeft(ex, conn, pump);
             LOG.log(Level.DEBUG, ex.log + "server failure on " + conn, e);
             IOException reason = e.reason();
+            // (Outlier detection counts a reset before the response head as a 503, unless the
+            // proxy caused it: it closed this client connection, at its drain_timeout say, and
+            // with it the server connections it owns, or the drain timeout of the retired
+            // connection to the server cut the stream.)
+            if (!headRead && !closedByProxy() && !UpstreamConnectionLimits.drainCut(reason)) {
+                outlierResult(ex, chainedProxy, conn.hostAndPort, 503);
+            }
             if (ex.responseStarted || ClientFlowContext.serverClosedEarly(reason)) {
                 cluster.rqRxReset.inc();
                 conn.closedByServer = true;
             }
             conn.close();
             reportServerFailure(conn.flowContext, reason);
+            if (!headRead && retriable(ex)) {
+                boolean refused = reason instanceof Http2UpstreamConnection.Unprocessed
+                        || reason instanceof Http3UpstreamConnection.Unprocessed;
+                Retries.Failure failure = refused ? Retries.Failure.REFUSED_STREAM : Retries.Failure.RESET;
+                if (retrying(ex, cluster, ex.retries.decide(failure), refused ? "refused stream" : "reset")) {
+                    throw new RetryAttempt(refused ? "refused_stream" : "upstream_reset");
+                }
+            }
             if (ex.responseStarted) {
                 ex.flow.addResponseFlag(ResponseFlag.UPSTREAM_REMOTE_RESET);
                 ex.flow.setResponseCodeDetails("upstream_reset_after_response_started");
@@ -2581,8 +3476,15 @@ final class ClientConnection implements Runnable {
             throw e;
         } catch (ClientFailure e) {
             LOG.log(Level.DEBUG, ex.log + "client failure", e);
+            if (ex.durationExceeded) return durationReached(ex, conn);
+            RequestTimeoutException timeout = RequestTimeoutException.in(e);
+            if (timeout != null) {
+                if (ex.releasedServer != conn) conn.close();
+                return requestTimedOut(ex, timeout);
+            }
             clientFailed(ex, e);
             if (ex.releasedServer != conn) conn.close();
+            if (HeaderNameRules.refused(ex.body)) return refuseTrailers(ex);
             if (e.getCause() instanceof HttpParseException bad && !ex.responseStarted) {
                 // A malformed request body (bad chunk framing): tell the client before closing.
                 ex.channel.reject(bad.status());
@@ -2609,12 +3511,37 @@ final class ClientConnection implements Runnable {
                 && (conn.chainedProxy == null || !FILTERS_REQUEST_CONTENT.get(conn.chainedProxy.getClass()));
     }
 
-    /** The client went away while its request body was being relayed: the exchange ends. */
-    private static boolean clientLeft(Exchange ex, ServerConnection conn, RequestPump pump) {
+    /**
+     * The client went away while its request body was being relayed, or sent it too slowly (a
+     * request deadline, {@link #requestTimedOut}): the exchange ends.
+     */
+    private boolean clientLeft(Exchange ex, ServerConnection conn, RequestPump pump) {
         LOG.log(Level.DEBUG, ex.log + "client failure while relaying the request body", pump.failure);
+        RequestTimeoutException timeout = RequestTimeoutException.in(pump.failure);
+        if (timeout != null) {
+            conn.close();
+            return requestTimedOut(ex, timeout);
+        }
         clientFailed(ex, pump.failure);
         conn.close();
+        if (HeaderNameRules.refused(ex.body)) return refuseTrailers(ex);
         ex.channel.close();
+        return false;
+    }
+
+    /**
+     * Ends an exchange whose request trailers {@link HeaderNameRules} refused (the flow has its
+     * flag and details, and the trailers never went on): {@code 400} if the response has not
+     * begun, as Envoy's codecs answer, else the stream or connection is reset. The client
+     * connection does not stay open.
+     */
+    private boolean refuseTrailers(Exchange ex) {
+        if (ex.responseStarted) {
+            ex.channel.close();
+            return false;
+        }
+        sent(ex, new DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.BAD_REQUEST), ResponseSource.PROXY);
+        ex.channel.reject(HttpResponseStatus.BAD_REQUEST);
         return false;
     }
 
@@ -2729,6 +3656,7 @@ final class ClientConnection implements Runnable {
         while (true) {
             HttpResponse response;
             try {
+                if (ex.perTryDeadline != 0) awaitPerTry(ex, conn);
                 if (conn.awaitResponseHead()) {
                     ex.flow.markFirst(ClientFlowContext.FIRST_RESPONSE_BYTE);
                 }
@@ -2754,6 +3682,7 @@ final class ClientConnection implements Runnable {
                 return response;
             }
             if (code >= 100 && code < 200 && code != 101) {
+                ex.interimRelayed = true;
                 writeToClient(() -> ex.channel.writeInformational(response));
                 continue;
             }
@@ -2835,7 +3764,7 @@ final class ClientConnection implements Runnable {
         }
 
         boolean bodyAllowed = Framing.responseMayHaveBody(res, request.method());
-        boolean closeClient = !ex.clientKeepAlive || ex.bodyAbandoned;
+        boolean closeClient = !ex.clientKeepAlive || ex.bodyAbandoned || (!switching && goingAwayAfter(ex));
         // The transport decides how the body is delimited, which may mean closing after it.
         closeClient |= ex.channel.adaptFraming(res, bodyAllowed && !switching && !(res instanceof FullHttpMessage));
         if (!server.transparent) {
@@ -2959,7 +3888,7 @@ final class ClientConnection implements Runnable {
             ex.channel.serverConnectionDone(conn);
             conn.inExchange = false;
             conn.close();
-        } else if (!serverKeepAlive || ex.forwarding != null || !ex.channel.serverConnectionDone(conn)) {
+        } else if (!serverKeepAlive || ex.forwarding != null || !serverConnectionDone(ex, conn)) {
             // (Or the client cancelled the exchange, and its transport closed the connection. A
             // connection that an intercepted proxy refused a tunnel on is kept by no one.)
             conn.close();
@@ -2983,7 +3912,7 @@ final class ClientConnection implements Runnable {
      */
     private void releaseBeforeEnd(Exchange ex, ServerConnection conn, boolean serverKeepAlive) {
         if (ex.releasedServer == conn || !ex.channel.multiplexed() || conn.multiplexed() || !serverKeepAlive
-                || ex.forwarding != null || !ex.channel.serverConnectionDone(conn)) {
+                || ex.forwarding != null || !serverConnectionDone(ex, conn)) {
             // (A cancelled exchange's connection is closed at the end, where serverConnectionDone
             // answers false again: its transport cancelled it for good.)
             return;
@@ -2992,10 +3921,30 @@ final class ClientConnection implements Runnable {
         reuse(ex, conn);
     }
 
-    /** The exchange is done with {@code conn}, which is reusable: back to whoever keeps it. */
+    /**
+     * The exchange is done with {@code conn} ({@link ClientChannel#serverConnectionDone}). Returns
+     * false if the client cancelled the exchange, or its {@code max_stream_duration} timer closed
+     * {@code conn}, meanwhile: it must not be reused.
+     */
+    private static boolean serverConnectionDone(Exchange ex, ServerConnection conn) {
+        boolean kept = ex.durationUpstreamDone(conn);
+        return ex.channel.serverConnectionDone(conn) && kept;
+    }
+
+    /**
+     * The exchange is done with {@code conn}, which is reusable: back to whoever keeps it, unless
+     * the upstream limits retire it (its requests, or its age), when it is closed instead. Kept, it
+     * is closed at its age if it is still idle then ({@link ServerConnection#kept}).
+     */
     private void reuse(Exchange ex, ServerConnection conn) {
         conn.exchangeDone();
         conn.inExchange = false;
+        if (conn.exchangeEnded(server.upstreamLimits)) {
+            // (Closing it takes it from whoever keeps it, and from the pool's count.)
+            conn.close();
+            return;
+        }
+        conn.kept(server.upstreamLimits);
         if (conn.perRequestLease) {
             serverConnections.remove(conn.key, conn);
             conn.pool.release(conn);
@@ -3006,6 +3955,7 @@ final class ClientConnection implements Runnable {
 
     /** The response to the current request has been written in full. */
     private void completed(Exchange ex, HttpResponse response, ResponseSource source) {
+        ex.disarmDuration();
         ex.completed = true;
         ex.flow.mark(ClientFlowContext.RESPONSE_COMPLETE);
         server.trackers.fire(t -> t.responseCompleted(ex.flow, response));
@@ -3198,6 +4148,15 @@ final class ClientConnection implements Runnable {
         boolean reported = http2Key == null || serverSession != null;
         try {
             if (serverSession == null) {
+                List<ChainedProxy> healthy = healthyRoute(route, hostAndPort);
+                if (healthy == null) {
+                    return respondFailure(ex, new ProxyFailure.NoHealthyUpstream(hostAndPort), false);
+                }
+                List<ChainedProxy> admitted = admitRoute(ex, healthy, hostAndPort, false);
+                if (admitted == null) {
+                    return respondFailure(ex, new ProxyFailure.NoConnectionAvailable(hostAndPort), false);
+                }
+                route = admitted;
                 try {
                     try {
                         conn = usesPool(mode) ? lease(hostAndPort, ex, route, mode) : connect(hostAndPort, ex, route, mode);
@@ -3222,11 +4181,13 @@ final class ClientConnection implements Runnable {
                     return false;
                 } catch (IOException e) {
                     LOG.log(Level.DEBUG, ex.log + "CONNECT to " + hostAndPort + " failed: " + unwrap(e));
-                    if (!mitm || !ex.filters.proxyToServerAllowOfflineMitm()) {
+                    // (An open circuit breaker is an answer of its own: no interception without the server.)
+                    if (!mitm || !ex.filters.proxyToServerAllowOfflineMitm() || e instanceof UpstreamCircuitBreakers.Overflow) {
                         return respondFailure(ex, connectFailure(hostAndPort, e), false);
                     }
                     LOG.log(Level.DEBUG, ex.log + "intercepting " + hostAndPort + " without a server connection");
                 }
+                releasePending(ex);
                 serverSession = conn != null && conn.socket instanceof SSLSocket tls ? tls.getSession() : null;
                 // A reused pooled connection: what it was offered is unknown, so only h2 tells anything.
                 serverAlpn = conn != null && conn.socket instanceof SSLSocket tls
@@ -4054,6 +5015,9 @@ final class ClientConnection implements Runnable {
             // The same account of a failed attempt as the connect loop keeps for one.
             if (failed.cluster != null) failed.cluster.connectFailed(cause);
             if (failed.chainedProxy != null) failed.chainedProxy.connectionFailed(cause);
+            if (!serverTlsThroughProxy(failed.chainedProxy, e)) {
+                outlierResult(ex, failed.chainedProxy, hostAndPort, connectFailureStatus(cause));
+            }
             reportServerFailure(failed.flowContext, cause);
             traceAttemptEnded(ex, ClientFlowContext.failureKind(connectFailure(hostAndPort, e)));
         }
@@ -4526,7 +5490,8 @@ final class ClientConnection implements Runnable {
             ServerConnection idle = ex.channel.multiplexed() ? takeStreamConnection(key, ex, hop.proxy)
                     : serverConnections.remove(key);
             // (Not one that hands an HTTP chained proxy its requests: the CONNECT is the proxy's.)
-            if (idle != null && idle.isOpen() && !idle.inExchange && idle.nextHopIsOrigin()) {
+            if (idle != null && idle.isOpen() && !idle.inExchange && idle.nextHopIsOrigin()
+                    && idle.take(server.upstreamLimits)) {
                 idle.flowContext = new FullFlowContext(ex.flow, hop.proxy, idle.chainedProxy, idle.remoteAddress,
                         idle::serverSslSession);
                 // It has waited, and may have been closed meanwhile: the CONNECT may be sent again.
@@ -4866,6 +5831,7 @@ final class ClientConnection implements Runnable {
     private void serveHttp2(Socket socket, byte[] received, HostAndPort target) throws IOException {
         preCxDone();
         cxCarries(2);
+        armLifetime(2);
         // Choose once, before concurrent streams begin (secure extended CONNECT may need
         // origin TLS even on a forward-proxy connection).
         if (target == null && server.mitmManager != null) mitmManager();
@@ -4922,6 +5888,7 @@ final class ClientConnection implements Runnable {
             HostAndPort target = role == Http3Connection.Role.INTERCEPTED ? HostAndPort.parse(mitmHostAndPort, 443) : null;
             Http3Connection h3 = new Http3Connection(server, this, quic, flowContext, logPrefix, role, target);
             http3 = h3;
+            armLifetime(3);
             if (!closed) h3.serve();
         } catch (RuntimeException e) {
             LOG.log(Level.WARNING, logPrefix + "unexpected error on HTTP/3 connection", e);
@@ -5272,6 +6239,10 @@ final class ClientConnection implements Runnable {
      */
     private ServerConnection lease(String hostAndPort, Exchange ex, List<ChainedProxy> route, Mode mode,
             int priorFailures, IOException prior, boolean reserved) throws IOException {
+        // A pooled connection to an upstream outlier detection ejected is not reused either.
+        List<ChainedProxy> healthy = healthyRoute(route, hostAndPort);
+        if (healthy == null && !reserved) throw new OutlierDetector.Ejected(hostAndPort);
+        if (healthy != null) route = healthy;
         String hostKey = mode + "|" + hostAndPort;
         // (The TLS identity keeps connections apart, but the per-host limit counts them all.)
         String managerKey = mitmPoolKey(mode) + tlsIdentityKey(ex, mode, hostAndPort);
@@ -5492,6 +6463,26 @@ final class ClientConnection implements Runnable {
         ProxyStats.ClusterStats failedCluster = null;
         for (ChainedProxy candidate : route) {
             ChainedProxy proxy = candidate == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION ? null : candidate;
+            if (outlierEjected(proxy, hostAndPort)) {
+                // Ejected by outlier detection: passed over, as no failure of its own.
+                if (last == null) last = new OutlierDetector.Ejected(upstreamName(proxy, hostAndPort));
+                continue;
+            }
+            // An upstream whose breaker is open is passed over, as no failure of its own: the
+            // exchange's pending and request slots follow it to this candidate (admitRoute took them
+            // for the first), then a connection slot is taken.
+            UpstreamCircuitBreakers.Resource refused = chargeUpstream(ex, proxy, hostAndPort,
+                    ex.pendingSlot != null, ex.requestSlot != null);
+            if (refused != null) {
+                last = new UpstreamCircuitBreakers.Overflow(refused, upstreamName(proxy, hostAndPort));
+                continue;
+            }
+            UpstreamCircuitBreakers.Slot connectionSlot =
+                    server.circuitBreakers.tryAcquire(UpstreamCircuitBreakers.Resource.CONNECTIONS, proxy, hostAndPort);
+            if (connectionSlot == null) {
+                last = connectionOverflow(ex, proxy, hostAndPort);
+                continue;
+            }
             // The last attempt failed and this one takes over from it.
             if (failedCluster != null) failedCluster.failover.inc();
             if (failures > 0 && ex.backoff == null) {
@@ -5506,6 +6497,7 @@ final class ClientConnection implements Runnable {
                 ex.trace.attemptStarted(hostAndPort, proxy, mode == Mode.TLS);
                 ex.attemptTraced = true;
             }
+            boolean slotHeld = false;
             try {
                 ServerConnection conn;
                 try {
@@ -5514,11 +6506,15 @@ final class ClientConnection implements Runnable {
                     // The route works, the server just rejects its name: the same route again, without SNI.
                     conn = retryWithoutSni(ex, hostAndPort, rejected, () -> connectVia(hostAndPort, ex, proxy, mode));
                 }
+                conn.holdCircuitBreakerSlot(connectionSlot);
+                slotHeld = true;
                 if (proxy != null) {
                     proxy.connectionSucceeded();
                 }
                 ex.failedAttempts = failures;
                 connected(ex, conn);
+                // A tunnel made is the exchange's last word with the upstream: a success for outlier detection.
+                if (mode == Mode.TUNNEL && ProxyUtils.isCONNECT(ex.request)) outlierResult(ex, proxy, hostAndPort, 200);
                 return conn;
             } catch (NotTlsServer e) {
                 // The route works; the server just is not a TLS server. The caller retries as a tunnel.
@@ -5539,10 +6535,18 @@ final class ClientConnection implements Runnable {
                 if (proxy != null) {
                     proxy.connectionFailed(cause);
                 }
+                // (A name that did not resolve, or a client that left, is no failure of the upstream;
+                // nor is the server's TLS handshake through a chained proxy one of the proxy.)
+                if (!(e instanceof UnknownHostException || e instanceof UnresolvedChainedProxy
+                        || e instanceof ClientFailure || serverTlsThroughProxy(proxy, e))) {
+                    outlierResult(ex, proxy, hostAndPort, connectFailureStatus(cause));
+                }
                 FullFlowContext failed = ex.attempt != null ? ex.attempt
                         : new FullFlowContext(ex.flow, hostAndPort, proxy, proxy == null ? null : proxy.getChainedProxyAddress());
                 reportServerFailure(failed, cause);
                 traceAttemptEnded(ex, ClientFlowContext.failureKind(connectFailure(hostAndPort, e)));
+            } finally {
+                if (!slotHeld) connectionSlot.release();
             }
         }
         if (connecting && !ex.redialing) {
@@ -5553,6 +6557,155 @@ final class ClientConnection implements Runnable {
             ex.flow.addResponseFlag(ResponseFlag.UPSTREAM_RETRY_LIMIT_EXCEEDED);
         }
         throw last != null ? last : new ConnectException("no route to " + hostAndPort);
+    }
+
+    /**
+     * Charges {@code ex}'s waiting for a connection ({@code max_pending_requests}) and, with {@code
+     * request}, its request ({@code max_requests}) to the first candidate of {@code route} whose
+     * breakers admit them, passing over (and counting) those whose breakers are open, as {@link
+     * #connect} passes over those whose {@code max_connections} breaker is.
+     *
+     * @return {@code route} from that candidate on ({@code route} itself when it is the first), or
+     *     null when every candidate's breaker is open
+     */
+    private List<ChainedProxy> admitRoute(Exchange ex, List<ChainedProxy> route, String hostAndPort, boolean request) {
+        for (int i = 0; i < route.size(); i++) {
+            if (chargeUpstream(ex, route.get(i), hostAndPort, true, request) == null) {
+                return i == 0 ? route : route.subList(i, route.size());
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Charges what {@code ex} uses to the upstream {@code proxy} (or the server {@code
+     * hostAndPort}, without one): with {@code pending}, a {@code max_pending_requests} slot, with
+     * {@code request} a {@code max_requests} one, each moved from another upstream if {@code ex}
+     * holds it there ({@link UpstreamCircuitBreakers#move}).
+     *
+     * @return null once charged, or the resource whose breaker is open (counted; what {@code ex}
+     *     held is kept)
+     */
+    private UpstreamCircuitBreakers.Resource chargeUpstream(Exchange ex, ChainedProxy proxy, String hostAndPort,
+            boolean pending, boolean request) {
+        if (pending) {
+            UpstreamCircuitBreakers.Slot slot = server.circuitBreakers.move(ex.pendingSlot,
+                    UpstreamCircuitBreakers.Resource.PENDING_REQUESTS, proxy, hostAndPort);
+            if (slot == null) {
+                requestOverflow(ex, proxy, hostAndPort, UpstreamCircuitBreakers.Resource.PENDING_REQUESTS);
+                return UpstreamCircuitBreakers.Resource.PENDING_REQUESTS;
+            }
+            ex.pendingSlot = slot;
+        }
+        if (request) {
+            UpstreamCircuitBreakers.Slot slot = server.circuitBreakers.move(ex.requestSlot,
+                    UpstreamCircuitBreakers.Resource.REQUESTS, proxy, hostAndPort);
+            if (slot == null) {
+                requestOverflow(ex, proxy, hostAndPort, UpstreamCircuitBreakers.Resource.REQUESTS);
+                return UpstreamCircuitBreakers.Resource.REQUESTS;
+            }
+            ex.requestSlot = slot;
+        }
+        return null;
+    }
+
+    private void requestOverflow(Exchange ex, ChainedProxy proxy, String hostAndPort, UpstreamCircuitBreakers.Resource r) {
+        LOG.log(Level.DEBUG, ex.log + "circuit breaker open: " + r.threshold + " reached for "
+                + upstreamName(proxy, hostAndPort));
+        server.stats.cluster(proxy, hostAndPort).rqPendingOverflow.inc();
+    }
+
+    /** Counts a connection the upstream's {@code max_connections} breaker refused; returns what to throw. */
+    private UpstreamCircuitBreakers.Overflow connectionOverflow(Exchange ex, ChainedProxy proxy, String hostAndPort) {
+        UpstreamCircuitBreakers.Overflow overflow =
+                new UpstreamCircuitBreakers.Overflow(UpstreamCircuitBreakers.Resource.CONNECTIONS, upstreamName(proxy, hostAndPort));
+        LOG.log(Level.DEBUG, ex.log + overflow.getMessage());
+        server.stats.cluster(proxy, hostAndPort).cxOverflow.inc();
+        return overflow;
+    }
+
+    private static String upstreamName(ChainedProxy proxy, String hostAndPort) {
+        return proxy == null || proxy == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION ? hostAndPort
+                : "chained proxy " + UpstreamCircuitBreakers.proxyAddress(proxy);
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Outlier detection
+    // ---------------------------------------------------------------------------------------
+
+    /**
+     * {@code route} without the upstreams outlier detection has ejected ({@link
+     * OutlierDetector#healthy}): {@code route} itself without outlier detection, or inside an
+     * intercepted proxy's tunnels, which go one way only; null when every one is ejected.
+     */
+    private List<ChainedProxy> healthyRoute(List<ChainedProxy> route, String hostAndPort) {
+        OutlierDetector outliers = server.outlierDetector;
+        return outliers == null || via != null ? route : outliers.healthy(route, hostAndPort);
+    }
+
+    /**
+     * Whether the proxy closed this client connection, or the one it runs in ({@link #close}):
+     * its server connections were closed with it, by the proxy rather than the servers.
+     */
+    private boolean closedByProxy() {
+        return closed || owner.closed;
+    }
+
+    /** Whether outlier detection has ejected the upstream through {@code proxy} (null for none) to {@code hostAndPort}. */
+    private boolean outlierEjected(ChainedProxy proxy, String hostAndPort) {
+        OutlierDetector outliers = server.outlierDetector;
+        return outliers != null && via == null && hostAndPort != null && outliers.ejected(proxy, hostAndPort);
+    }
+
+    /**
+     * Counts {@code status} as the result of {@code ex}'s attempt with the upstream through {@code
+     * proxy} (null for none) to {@code hostAndPort}, for outlier detection ({@link
+     * OutlierDetector#result}); the request's routes are what {@code max_ejection_percent} applies to.
+     */
+    private void outlierResult(Exchange ex, ChainedProxy proxy, String hostAndPort, int status) {
+        OutlierDetector outliers = server.outlierDetector;
+        if (outliers == null || via != null || hostAndPort == null) return;
+        outliers.result(proxy, hostAndPort, status, () -> routeFor(ex, hostAndPort));
+    }
+
+    /**
+     * Whether {@code e}, an attempt's failure through {@code proxy}, is the server's failed TLS
+     * handshake inside the tunnel the chained proxy made: the server's failure, not the proxy's,
+     * so outlier detection does not count it against the proxy (it keys what goes through a
+     * chained proxy by the proxy alone). Through no proxy, it is the server's and counts.
+     */
+    private static boolean serverTlsThroughProxy(ChainedProxy proxy, IOException e) {
+        return proxy != null && proxy != ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION
+                && e instanceof TlsHandshakeFailed failed && failed.withServer;
+    }
+
+    /**
+     * What a failed connection counts as for outlier detection: the status a chained proxy refused
+     * the {@code CONNECT} with, or {@code 503}, as Envoy counts a connection failure.
+     */
+    private static int connectFailureStatus(IOException cause) {
+        if (cause instanceof ChainedProxyConnectException refused && refused.status().isPresent()) {
+            return refused.status().getAsInt();
+        }
+        return 503;
+    }
+
+    private static void releasePending(Exchange ex) {
+        UpstreamCircuitBreakers.Slot slot = ex.pendingSlot;
+        if (slot != null) {
+            ex.pendingSlot = null;
+            slot.release();
+        }
+    }
+
+    /** Gives back every circuit breaker slot {@code ex} still holds. */
+    private static void releaseUpstreamSlots(Exchange ex) {
+        releasePending(ex);
+        UpstreamCircuitBreakers.Slot request = ex.requestSlot;
+        if (request != null) {
+            ex.requestSlot = null;
+            request.release();
+        }
     }
 
     /**
@@ -5832,7 +6985,7 @@ final class ClientConnection implements Runnable {
                     cluster.sslConnectionError.inc();
                     ex.flow.transportFailure(e);
                     server.trackers.fire(t -> t.tlsHandshakeFailed(serverContext, false, e));
-                    throw new TlsHandshakeFailed(e);
+                    throw new TlsHandshakeFailed(e, false);
                 }
             }
             boolean http2 = proxyKey != null
@@ -6194,7 +7347,7 @@ final class ClientConnection implements Runnable {
             }
             server.trackers.fire(t -> t.tlsHandshakeFailed(serverContext, false, e));
             ex.flow.transportFailure(e);
-            throw new TlsHandshakeFailed(e);
+            throw new TlsHandshakeFailed(e, true);
         }
     }
 
@@ -6496,7 +7649,15 @@ final class ClientConnection implements Runnable {
         ByteArrayOutputStream buffer = new ByteArrayOutputStream();
         HttpHeaders trailers = null;
         HttpContent content;
-        while ((content = ex.body.next()) != null) {
+        while (true) {
+            try {
+                content = ex.body.next();
+            } catch (HttpParseException e) {
+                if (!HeaderNameRules.refused(ex.body)) throw e;
+                refuseTrailers(ex);
+                return null;
+            }
+            if (content == null) break;
             if (buffer.size() + content.contentLength() > maxBytes) {
                 respondFailure(ex, new ProxyFailure.RequestTooLarge(maxBytes), false);
                 return null;
@@ -6592,7 +7753,7 @@ final class ClientConnection implements Runnable {
             return false;
         }
         boolean keepAlive = HttpUtil.isKeepAlive(response) && ex.clientKeepAlive
-                && !ex.bodyUnread() && !ex.bodyAbandoned;
+                && !ex.bodyUnread() && !ex.bodyAbandoned && !goingAwayAfter(ex);
         int status = response.status().code();
         ex.flow.hookSource(source(source, response, status, response));
         GeneratedResponses filtering = ex.policy.generatedResponses();
@@ -6643,6 +7804,8 @@ final class ClientConnection implements Runnable {
      * default. Other answers are framed here like the defaults.
      */
     private boolean respondFailure(Exchange ex, ProxyFailure failure, boolean rewriteHeaders) throws IOException {
+        // The failure is the timer's doing (it closed the server connection), or came after it expired.
+        if (ex.durationExceeded && !ex.durationHandled) return durationReached(ex, null);
         ex.flow.failure(failure);
         HttpResponse response = ex.filters.proxyToServerFailure(failure);
         ResponseSource source = response != null ? ResponseSource.FILTER : ResponseSource.PROXY;
@@ -6716,6 +7879,7 @@ final class ClientConnection implements Runnable {
                     errorResponse(ex, f.status(), "Service Unavailable: no server connection available");
             case ProxyFailure.NoTunnelAgent f ->
                     errorResponse(ex, f.status(), "Service Unavailable: no tunnel agent connected");
+            case ProxyFailure.NoHealthyUpstream f -> errorResponse(ex, f.status(), "Service Unavailable: no healthy upstream");
             case ProxyFailure.ServerTimeout f -> errorResponse(ex, f.status(), "Gateway Timeout");
             case ProxyFailure.RequestTooLarge f -> errorResponse(ex, f.status(), "Request Entity Too Large");
             case ProxyFailure.UnresolvedHost f -> badGateway(ex);
@@ -6728,6 +7892,12 @@ final class ClientConnection implements Runnable {
 
     /** Classifies a failed connection attempt, as thrown by {@link #connect} or {@link #lease}. */
     private static ProxyFailure connectFailure(String hostAndPort, IOException e) {
+        if (e instanceof UpstreamCircuitBreakers.Overflow) {
+            return new ProxyFailure.NoConnectionAvailable(hostAndPort);
+        }
+        if (e instanceof OutlierDetector.Ejected) {
+            return new ProxyFailure.NoHealthyUpstream(hostAndPort);
+        }
         if (e instanceof TlsHandshakeFailed) {
             return new ProxyFailure.TlsFailed(hostAndPort, unwrap(e));
         }

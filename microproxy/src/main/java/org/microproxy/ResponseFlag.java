@@ -20,7 +20,8 @@ public enum ResponseFlag {
     /** {@code LH}: a local health check failed. Not set by the proxy. */
     FAILED_LOCAL_HEALTH_CHECK("LH", "FailedLocalHealthCheck"),
     /**
-     * {@code UH}: no healthy upstream: a relay's backend had no tunnel agent connected ({@link
+     * {@code UH}: no healthy upstream: {@link OutlierDetection outlier detection} has ejected every
+     * upstream the request could go to, or a relay's backend had no tunnel agent connected ({@link
      * ProxyFailure.NoTunnelAgent}).
      */
     NO_HEALTHY_UPSTREAM("UH", "NoHealthyUpstream"),
@@ -34,23 +35,29 @@ public enum ResponseFlag {
     UPSTREAM_CONNECTION_FAILURE("UF", "UpstreamConnectionFailure"),
     /** {@code UC}: the server closed the connection before its response head was complete. */
     UPSTREAM_CONNECTION_TERMINATION("UC", "UpstreamConnectionTermination"),
-    /** {@code UO}: no server connection was available (the shared pool was exhausted). */
+    /**
+     * {@code UO}: no server connection was available (the shared pool was exhausted, or an
+     * upstream's {@link CircuitBreakers circuit breaker} was open).
+     */
     UPSTREAM_OVERFLOW("UO", "UpstreamOverflow"),
     /** {@code NR}: there was nowhere to send the request. */
     NO_ROUTE_FOUND("NR", "NoRouteFound"),
-    /** {@code DI}: the request was delayed on purpose. Not set by the proxy. */
+    /** {@code DI}: the request was delayed on purpose, by {@link org.microproxy.extras.FaultInjection}. */
     DELAY_INJECTED("DI", "DelayInjected"),
-    /** {@code FI}: a fault was injected. Not set by the proxy. */
+    /** {@code FI}: a fault was injected: {@link org.microproxy.extras.FaultInjection} answered the request. */
     FAULT_INJECTED("FI", "FaultInjected"),
     /** {@code RL}: the request was refused by a rate or concurrency limit. */
     RATE_LIMITED("RL", "RateLimited"),
-    /** {@code UAEX}: the client was refused by the proxy authenticator. */
+    /** {@code UAEX}: the client was refused by the proxy authenticator or an external authorization service. */
     UNAUTHORIZED_EXTERNAL_SERVICE("UAEX", "UnauthorizedExternalService"),
     /** {@code RLSE}: the rate-limit service failed. Not set by the proxy. */
     RATE_LIMIT_SERVICE_ERROR("RLSE", "RateLimitServiceError"),
     /** {@code DC}: the client went away before the response was complete. */
     DOWNSTREAM_CONNECTION_TERMINATION("DC", "DownstreamConnectionTermination"),
-    /** {@code URX}: every route was tried (with backoff between chained proxies) and failed. */
+    /**
+     * {@code URX}: every route was tried (with backoff between chained proxies) and failed, or the
+     * {@link RetryPolicy retry policy} would have retried the last attempt but had no retry left.
+     */
     UPSTREAM_RETRY_LIMIT_EXCEEDED("URX", "UpstreamRetryLimitExceeded"),
     /** {@code SI}: the exchange, tunnel or flow sat idle for the idle timeout. */
     STREAM_IDLE_TIMEOUT("SI", "StreamIdleTimeout"),
@@ -64,13 +71,20 @@ public enum ResponseFlag {
     RESPONSE_FROM_CACHE_FILTER("RFCF", "ResponseFromCacheFilter"),
     /** {@code NFCF}: no filter configuration was found. Not set by the proxy. */
     NO_FILTER_CONFIG_FOUND("NFCF", "NoFilterConfigFound"),
-    /** {@code DT}: the request exceeded its maximum duration. Not set by the proxy. */
+    /**
+     * {@code DT}: the request exceeded its maximum duration: a lifetime limit of its client
+     * connection ({@code max_connection_duration}, {@code max_requests_per_connection}) and then
+     * {@code drain_timeout} were up while it was in progress.
+     */
     DURATION_TIMEOUT("DT", "DurationTimeout"),
     /** {@code UPE}: the server's response was malformed. */
     UPSTREAM_PROTOCOL_ERROR("UPE", "UpstreamProtocolError"),
     /** {@code NC}: no upstream cluster was found. Not set by the proxy. */
     NO_CLUSTER_FOUND("NC", "NoClusterFound"),
-    /** {@code OM}: the request was refused under overload. Not set by the proxy. */
+    /**
+     * {@code OM}: the request was refused under overload: the overload manager's {@code
+     * stop_accepting_requests} answered it {@code 503} (details {@code overload}).
+     */
     OVERLOAD_MANAGER("OM", "OverloadManagerTerminated"),
     /** {@code DF}: the server's name did not resolve. */
     DNS_RESOLUTION_FAILED("DF", "DnsResolutionFailed"),

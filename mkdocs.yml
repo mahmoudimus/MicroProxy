@@ -81,6 +81,11 @@ nav:
       - Browser fingerprints: guides/browser-fingerprints.md
       - Proxy authentication: guides/authentication.md
       - Concurrency limiting: guides/concurrency-limiting.md
+      - Rate limiting: guides/rate-limiting.md
+      - Upstream resilience: guides/upstream-resilience.md
+      - Fault injection: guides/fault-injection.md
+      - Response compression: guides/compression.md
+      - External authorization: guides/external-authorization.md
       - Chained proxies: guides/chained-proxies.md
       - Transparent mode: guides/transparent-mode.md
       - Reverse proxy: guides/reverse-proxy.md
@@ -94,12 +99,14 @@ nav:
       - Raw TCP and TLS hooks: guides/tcp-hooks.md
       - Rewriting bodies: guides/rewriting-bodies.md
       - Addons, HAR and replay: guides/addons.md
+      - Request mirroring: guides/mirroring.md
       - HTTP cache: guides/caching.md
       - WARC recording: guides/warc.md
       - Content views, gRPC and protobuf: guides/content-views.md
       - Scripting with Starlark: guides/scripting.md
       - DNSSEC: guides/dnssec.md
       - Performance options: guides/performance.md
+      - Overload manager: guides/overload-manager.md
   - Observability:
       - Access logs: observability/access-logs.md
       - Metrics, Prometheus and statsd: observability/metrics.md

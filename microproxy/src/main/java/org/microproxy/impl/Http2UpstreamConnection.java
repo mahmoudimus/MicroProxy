@@ -90,6 +90,13 @@ import org.microproxy.http.LastHttpContent;
  * server resets fails its exchange (a 502, or a reset client stream once the response started);
  * so do all open streams when the connection fails.
  *
+ * <p>The upstream limits ({@link UpstreamConnectionLimits}) retire the connection as its last
+ * allowed stream is reserved, or at its maximum age: it is no longer offered to exchanges, which
+ * get a new connection, while its streams in progress finish; it sends GOAWAY and closes once they
+ * are done. Only one retired for its age has a drain timeout, which fails the streams still in
+ * progress then, all but those that carry a tunnel ({@link StreamState#tunnel}): a tunnel is not
+ * cut for the connection's age, so the connection closes when the last of them ends.
+ *
  * <p>With a frame interceptor, every frame read is shown to it (header blocks decoded first) and
  * what it returns is acted on in its place, DATA counting against the windows at its size on the
  * wire; the HEADERS that open a stream are shown to it under {@link #writeLock}, once the stream
@@ -182,11 +189,28 @@ final class Http2UpstreamConnection extends Http2Endpoint {
     private int reserved;
     /** GOAWAY received (or the connection is closing): no new streams. */
     private boolean goingAway;
+    /**
+     * Why the upstream limits retired the connection ({@link UpstreamConnectionLimits}), or null
+     * while it takes new streams: it takes none, and closes once its streams are done, or at the
+     * drain timeout. Unlike {@link #goingAway}, the streams already reserved may still be opened.
+     */
+    private UpstreamConnectionLimits.Reason retired;
+    /**
+     * The drain timeout passed with tunnels still open ({@link #drainTimedOut}): the other streams
+     * were failed, and the streams reserved but not yet opened are refused ({@link Unprocessed}).
+     */
+    private boolean drained;
+    /** Streams reserved over the connection's life, against the upstream max_requests_per_connection. */
+    private int streamsTaken;
     /** Received bytes not yet credited back to the connection's receive window. */
     private int pendingConnectionCredit;
 
     private volatile long lastActiveNanos = System.nanoTime();
     private ScheduledFuture<?> watchdog;
+    /** Retires the connection at the upstream max_connection_duration; null without one. */
+    private volatile ScheduledFuture<?> lifetime;
+    /** Ends the streams of a connection retired for its age at the drain timeout; null until then. */
+    private volatile ScheduledFuture<?> drain;
 
     /** One stream's state, shared by the exchange's thread and the reading thread. */
     final class StreamState extends Http2Endpoint.Stream {
@@ -457,6 +481,12 @@ final class Http2UpstreamConnection extends Http2Endpoint {
                 + describe(peerSettings.maxConcurrentStreams()) + " streams");
         long tick = tickMillis();
         watchdog = TIMERS.scheduleWithFixedDelay(this::tick, tick, tick, TimeUnit.MILLISECONDS);
+        UpstreamConnectionLimits limits = server.upstreamLimits;
+        if (limits.maxDurationNanos() > 0) {
+            lifetime = UpstreamConnectionLimits.schedule(() -> retire(UpstreamConnectionLimits.Reason.MAX_DURATION),
+                    limits.untilExpiry(carrier.openedAt, System.nanoTime()));
+            if (closed) lifetime.cancel(false);
+        }
         Thread.ofVirtual().name(server.name + (toProxy ? "-h2-proxy-" : "-h2-upstream-") + carrier.hostAndPort)
                 .start(this::run);
     }
@@ -940,7 +970,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
     boolean usable() {
         stateLock.lock();
         try {
-            return !goingAway && !closed;
+            return !goingAway && !closed && retired == null;
         } finally {
             stateLock.unlock();
         }
@@ -948,18 +978,115 @@ final class Http2UpstreamConnection extends Http2Endpoint {
 
     /**
      * Reserves room for one more stream within the server's SETTINGS_MAX_CONCURRENT_STREAMS; null
-     * if there is none, or the connection takes no new streams.
+     * if there is none, or the connection takes no new streams. The stream that reaches the
+     * upstream max_requests_per_connection is the connection's last: it is retired as that stream
+     * is reserved. One past the upstream max_connection_duration is retired instead of reserving.
      */
     StreamState reserve(boolean headRequest, String logPrefix, FullFlowContext flowContext) {
+        UpstreamConnectionLimits limits = server.upstreamLimits;
+        UpstreamConnectionLimits.Reason retiring = null;
+        StreamState s = null;
         stateLock.lock();
         try {
-            if (goingAway || closed || reserved >= peerSettings.maxConcurrentStreams()) return null;
-            reserved++;
-            lastActiveNanos = System.nanoTime();
-            return new StreamState(headRequest, logPrefix, flowContext);
+            if (goingAway || closed || retired != null) return null;
+            if (limits.expired(carrier.openedAt, System.nanoTime())) {
+                retiring = retired = UpstreamConnectionLimits.Reason.MAX_DURATION;
+            } else if (reserved < peerSettings.maxConcurrentStreams()) {
+                reserved++;
+                lastActiveNanos = System.nanoTime();
+                s = new StreamState(headRequest, logPrefix, flowContext);
+                if (limits.exhausted(++streamsTaken)) retiring = retired = UpstreamConnectionLimits.Reason.MAX_REQUESTS;
+            }
         } finally {
             stateLock.unlock();
         }
+        if (retiring != null) retired(retiring);
+        return s;
+    }
+
+    /**
+     * Retires the connection for {@code reason} (the upstream limits), unless it is retired or going
+     * away already: it takes no new streams, and closes once its streams are done, or at the drain
+     * timeout.
+     */
+    void retire(UpstreamConnectionLimits.Reason reason) {
+        stateLock.lock();
+        try {
+            if (goingAway || closed || retired != null) return;
+            retired = reason;
+        } finally {
+            stateLock.unlock();
+        }
+        retired(reason);
+    }
+
+    /**
+     * The connection was just retired for {@code reason}: counted, no longer offered to exchanges,
+     * and closed now if it has no streams, else once they end. Retired for its age, it has the drain
+     * timeout too ({@link #drainTimedOut}); retired for its requests, it has none, as in Envoy: its
+     * last stream is one the limit allowed, which the timeout would fail.
+     */
+    private void retired(UpstreamConnectionLimits.Reason reason) {
+        reason.count(carrier.cluster);
+        origins.remove(this);
+        int streamsLeft;
+        stateLock.lock();
+        try {
+            streamsLeft = reserved;
+        } finally {
+            stateLock.unlock();
+        }
+        LOG.log(Level.DEBUG, logPrefix + "retired (" + reason + "), " + streamsLeft + " streams left");
+        if (streamsLeft == 0) {
+            // (On a thread of its own: this may run under the origins' lock, or on a timer.)
+            Thread.ofVirtual().start(() -> shutdown("retired: " + reason));
+            return;
+        }
+        long drainNanos = server.upstreamLimits.drainNanos();
+        if (reason == UpstreamConnectionLimits.Reason.MAX_DURATION && drainNanos > 0) {
+            drain = UpstreamConnectionLimits.schedule(() -> drainTimedOut(reason), drainNanos);
+            if (closed) drain.cancel(false);
+        }
+    }
+
+    /**
+     * The drain timeout of a connection retired for {@code reason} has passed: its streams in
+     * progress fail, and it closes. A stream that carries a tunnel (a {@code CONNECT} to a chained
+     * proxy, or a WebSocket) is not cut, though: the others are reset, and the connection closes
+     * once the last tunnel ends.
+     */
+    private void drainTimedOut(UpstreamConnectionLimits.Reason reason) {
+        String why = "drain timeout after it was retired (" + reason + ")";
+        List<StreamState> cut = new ArrayList<>();
+        boolean tunnels = false;
+        stateLock.lock();
+        try {
+            if (closed) return;
+            for (StreamState s : streams.values()) {
+                if (s.reset) continue;
+                if (s.tunnel) {
+                    tunnels = true;
+                } else {
+                    cut.add(s);
+                }
+            }
+            if (tunnels) {
+                drained = true;
+                IOException cause = new UpstreamConnectionLimits.DrainTimedOut(
+                        "the HTTP/2 connection to the server closed: " + why);
+                for (StreamState s : cut) s.markReset(cause);
+                windowOpened.signalAll();
+            }
+        } finally {
+            stateLock.unlock();
+        }
+        if (!tunnels) {
+            shutdown(why, new UpstreamConnectionLimits.DrainTimedOut("HTTP/2 connection to the server closed: " + why));
+            return;
+        }
+        LOG.log(Level.DEBUG, logPrefix + why + ": " + cut.size() + " streams cut, waiting for its tunnels");
+        // (Each exchange gives its stream up as it fails, which closes the connection after the last.)
+        for (StreamState s : cut) writeReset(s, s.id, ErrorCode.CANCEL);
     }
 
     /**
@@ -975,6 +1102,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
             stateLock.lock();
             try {
                 if (s.reset) throw s.failure();
+                if (drained) throw new Unprocessed("the HTTP/2 connection to the server is closing");
                 if (goingAway || closed || nextStreamId < 0) {
                     goingAway = true;
                     throw new Unprocessed("the HTTP/2 connection to the server takes no new streams");
@@ -1093,6 +1221,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
     void cancel(StreamState s) {
         boolean rst;
         boolean idleAndGoingAway;
+        UpstreamConnectionLimits.Reason retiredFor;
         stateLock.lock();
         try {
             rst = s.id != 0 && !s.reset && !(s.localClosed && s.remoteClosed);
@@ -1104,13 +1233,20 @@ final class Http2UpstreamConnection extends Http2Endpoint {
             }
             s.inbound.clear();
             s.buffered = 0;
-            idleAndGoingAway = goingAway && reserved == 0;
+            idleAndGoingAway = (goingAway || retired != null) && reserved == 0;
+            retiredFor = goingAway ? null : retired;
             windowOpened.signalAll();
         } finally {
             stateLock.unlock();
         }
         if (rst) writeReset(s, s.id, ErrorCode.CANCEL);
-        if (idleAndGoingAway) close(new IOException("no streams left after GOAWAY"));
+        if (idleAndGoingAway) {
+            if (retiredFor != null) {
+                shutdown("retired (" + retiredFor + "), its streams done");
+            } else {
+                close(new IOException("no streams left after GOAWAY"));
+            }
+        }
     }
 
     /** Closes {@code s} once both sides have ended it. Holds stateLock. */
@@ -1308,9 +1444,14 @@ final class Http2UpstreamConnection extends Http2Endpoint {
 
     /** Ends the connection politely: GOAWAY, then closes it (open streams fail). */
     void shutdown(String why) {
+        shutdown(why, new IOException("HTTP/2 connection to the server closed: " + why));
+    }
+
+    /** As {@link #shutdown(String)}, its streams still open failing with {@code cause}. */
+    private void shutdown(String why, IOException cause) {
         if (closed) return;
         writeGoAway(0, ErrorCode.NO_ERROR, why);
-        close(new IOException("HTTP/2 connection to the server closed: " + why));
+        close(cause);
     }
 
     /**
@@ -1321,6 +1462,9 @@ final class Http2UpstreamConnection extends Http2Endpoint {
         if (!closing.compareAndSet(false, true)) return;
         ScheduledFuture<?> w = watchdog;
         if (w != null) w.cancel(false);
+        for (ScheduledFuture<?> timer : new ScheduledFuture<?>[] {lifetime, drain}) {
+            if (timer != null) timer.cancel(false);
+        }
         stateLock.lock();
         try {
             closed = true;

@@ -212,8 +212,10 @@ public final class Http3Options {
     }
 
     /**
-     * SETTINGS_MAX_FIELD_SECTION_SIZE, or 0 for the default: the proxy's {@code max_header_size}
-     * plus {@code max_initial_line_length}, the same room an HTTP/1 request head has.
+     * SETTINGS_MAX_FIELD_SECTION_SIZE, or 0 for the default: for clients, {@code
+     * max_request_headers_kb} when HTTP/3's policy sets it; otherwise the proxy's {@code
+     * max_header_size} plus {@code max_initial_line_length}, the same room an HTTP/1 request head
+     * has.
      *
      * @return the largest field section accepted, or zero to derive it from the HTTP/1 limits
      */
@@ -520,7 +522,8 @@ public final class Http3Options {
          * The largest field section the proxy accepts, counted as HTTP/3 counts it (names and
          * values plus 32 octets per field), advertised as SETTINGS_MAX_FIELD_SECTION_SIZE. A larger
          * request is answered {@code 431}, a larger response fails its exchange. 0 (the default)
-         * derives it from the HTTP/1 limits: {@code withMaxHeaderSize} plus {@code
+         * takes, for clients, {@code max_request_headers_kb} when HTTP/3's policy sets it, and
+         * otherwise derives it from the HTTP/1 limits: {@code withMaxHeaderSize} plus {@code
          * withMaxInitialLineLength}.
          *
          * @param bytes the limit, or zero to derive it from the HTTP/1 limits

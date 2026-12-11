@@ -102,6 +102,9 @@ numbers (0 live, 1 draining, 2 pre-initializing, 3 initializing; 4 stopped, whic
   `x-envoy-immediate-health-check-fail: true` while the health check fails or the proxy is not
   `LIVE`. With pass-through, a healthy check goes on to the server (in reverse mode, the
   upstream's own health) and only failures are answered by the proxy.
+- **Overload** ([overload manager](../guides/overload-manager.md)): with
+  `--overload-fail-readiness`, `/ready` answers `503 OVERLOADED` while `stop_accepting_requests`
+  is saturated; `GET /overload` shows the resource pressures and the actions in effect.
 
 The drain counts `http.<name>.downstream_cx_drain_close` (connections told to go away),
 `listener_manager.listener_stopped`, and the gauges `listener_manager.total_listeners_active` and

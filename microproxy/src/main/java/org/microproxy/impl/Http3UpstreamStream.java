@@ -1,5 +1,6 @@
 package org.microproxy.impl;
 
+import io.github.mahmoudimus.http3.HeaderField;
 import io.github.mahmoudimus.http3.Http3ErrorCode;
 import io.github.mahmoudimus.http3.Http3Exception;
 import io.github.mahmoudimus.http3.Http3Headers;
@@ -61,8 +62,11 @@ final class Http3UpstreamStream extends ServerConnection {
     private final AtomicBoolean done = new AtomicBoolean();
     /** The QUIC connection was made for this stream's exchange: it reports the connection to filters and trackers. */
     volatile boolean newConnection;
-    /** The request is a WebSocket upgrade, sent as an extended CONNECT. */
-    private boolean webSocket;
+    /**
+     * The request is a WebSocket upgrade, sent as an extended CONNECT. Volatile: the connection's
+     * drain timeout leaves such a stream open ({@link #tunnel}).
+     */
+    private volatile boolean webSocket;
     private String webSocketKey;
     /** The server's actual status for an accepted WebSocket, shown to the exchange as a 101; else 0. */
     private int tunnelStatus;
@@ -239,6 +243,12 @@ final class Http3UpstreamStream extends ServerConnection {
     HttpResponse readResponse(HttpCodec.Limits limits) throws IOException {
         Http3StreamReader.Head head = reader.takeHead();
         if (head == null) throw new IOException("no response head on stream " + id);
+        int max = limits.maxHeadersCount();
+        if (head.fields() != null && HttpCodec.tooManyFields(head.fields(), HeaderField::name, max)) {
+            // Envoy's max_headers_count holds for responses too: 502, UPE. (The exchange's
+            // failure closes the stream.)
+            throw new HttpParseException(HttpResponseStatus.BAD_GATEWAY, "more than " + max + " header fields");
+        }
         ResponseHeaders response;
         try {
             response = Http3Headers.toResponse(id, head.fields());
@@ -425,6 +435,7 @@ final class Http3UpstreamStream extends ServerConnection {
     /** Ends the stream, resetting what is still open of it; the connection stays. */
     @Override
     void close() {
+        releaseCircuitBreakerSlot();
         if (!done.compareAndSet(false, true)) return;
         if (!writer.ended()) writer.reset(Http3ErrorCode.H3_REQUEST_CANCELLED);
         if (!reader.ended()) reader.abort(Http3ErrorCode.H3_REQUEST_CANCELLED);
@@ -434,6 +445,20 @@ final class Http3UpstreamStream extends ServerConnection {
     /** The server's GOAWAY left this stream unprocessed: the exchange may send its request again. */
     void unprocessed(String why) {
         reader.failWith(new Http3UpstreamConnection.Unprocessed(why));
+        writer.reset(Http3ErrorCode.H3_REQUEST_CANCELLED);
+    }
+
+    /** Whether the stream carries a WebSocket (asked for, or accepted): a tunnel, not a message. */
+    boolean tunnel() {
+        return webSocket;
+    }
+
+    /**
+     * The connection's drain timeout passed with the exchange still on the stream: it fails with
+     * {@code cause}, and the stream is reset; the connection stays, for the tunnels it carries.
+     */
+    void cut(IOException cause) {
+        reader.failWith(cause);
         writer.reset(Http3ErrorCode.H3_REQUEST_CANCELLED);
     }
 

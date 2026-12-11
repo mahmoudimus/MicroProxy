@@ -7,10 +7,17 @@ import org.microproxy.http.HttpResponseStatus;
 final class HttpParseException extends IOException {
 
     private final HttpResponseStatus status;
+    private final String details;
 
     HttpParseException(HttpResponseStatus status, String message) {
+        this(status, message, null);
+    }
+
+    /** With the response code details the access log gives the answer ({@code http1.too_many_headers}). */
+    HttpParseException(HttpResponseStatus status, String message, String details) {
         super(message);
         this.status = status;
+        this.details = details;
     }
 
     HttpParseException(String message) {
@@ -19,5 +26,10 @@ final class HttpParseException extends IOException {
 
     HttpResponseStatus status() {
         return status;
+    }
+
+    /** The response code details for the access log, or null for {@code downstream_protocol_error}. */
+    String details() {
+        return details;
     }
 }

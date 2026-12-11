@@ -306,9 +306,8 @@ public interface HttpFilters {
      * ProtocolPolicy#maxStreamDuration()}), as Envoy's per-route {@code max_stream_duration}.
      * {@code null} (the default) keeps the policy's; {@link java.time.Duration#ZERO} turns the
      * limit off for this exchange. In a {@link HttpFiltersChain} the first filter that returns a
-     * duration wins.
-     *
-     * <p>Not enforced yet: epic #93's task T1d enforces it.
+     * duration wins. The proxy asks once the filters are made; the limit still counts from the
+     * request's start.
      *
      * @return the exchange's duration limit, or {@code null} for the policy's
      */
@@ -317,14 +316,13 @@ public interface HttpFilters {
     }
 
     /**
-     * The longest this exchange's HTTP/2 or HTTP/3 stream may go without a frame either way,
-     * instead of what the {@link ProtocolPolicy} of the client's protocol says ({@link
-     * ProtocolPolicy#streamIdleTimeout()}), as Envoy's per-route {@code idle_timeout}. {@code null}
-     * (the default) keeps the policy's; {@link java.time.Duration#ZERO} turns the limit off for
-     * this stream. HTTP/1 exchanges ignore it. In a {@link HttpFiltersChain} the first filter that
-     * returns a timeout wins.
-     *
-     * <p>Not enforced yet: epic #93's task T1c enforces it.
+     * The longest the client of this exchange's HTTP/2 or HTTP/3 stream may leave it without
+     * sending while its request body is read (not a tunnel's), instead of what the {@link
+     * ProtocolPolicy} of the client's protocol says ({@link ProtocolPolicy#streamIdleTimeout()}),
+     * as Envoy's per-route {@code idle_timeout}. It is asked once the filters are made, and
+     * applies to the reads from then on. {@code null} (the default) keeps the policy's; {@link
+     * java.time.Duration#ZERO} turns the limit off for this stream. HTTP/1 exchanges ignore it. In
+     * a {@link HttpFiltersChain} the first filter that returns a timeout wins.
      *
      * @return the stream's idle timeout, or {@code null} for the policy's
      */

@@ -192,6 +192,7 @@ When the proxy has to answer a request itself, it sends a short plain-text body 
 | `NoRoute` | the request names no host, or the chained proxy manager offered no route | `502` |
 | `NoConnectionAvailable` | the shared connection pool had no connection to spare | `503` |
 | `NoTunnelAgent` | a relay's backend has no tunnel agent connected (`RelayOptions`) | `503` |
+| `NoHealthyUpstream` | [outlier detection](upstream-resilience.md#outlier-detection) has ejected every route of the request | `503` |
 | `BadRequest` | an origin-form request (unless allowed), a client's `https://` request with TLS origination off, or an invalid `CONNECT` target | `400` |
 | `RequestTooLarge` | the body exceeds what the filters asked to buffer | `413` |
 

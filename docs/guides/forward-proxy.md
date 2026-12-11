@@ -214,3 +214,39 @@ By default, as in LittleProxy, server connections are kept per client connection
   connection only share with clients given the same manager (see
   [Interception per client connection](mitm.md#interception-per-client-connection)).
 - **Metrics:** `HttpProxyServer.getServerConnectionPoolMetrics()` reports counts.
+
+### Upstream connection limits
+
+Envoy's cluster `max_requests_per_connection` and `max_connection_duration` apply to every
+connection to a server or chained proxy, pooled or kept by a client, HTTP/1.1, HTTP/2 or HTTP/3. A
+connection past either is retired: it takes no new request, and closes once its requests in
+progress are done. Both are off by default.
+
+| Bootstrap | Flag / property | What it does | Stat |
+|---|---|---|---|
+| `withUpstreamMaxRequestsPerConnection(n)` | `--upstream-max-requests-per-connection` / `upstream_max_requests_per_connection` | retires a connection after `n` requests (streams on HTTP/2 and HTTP/3) | `cluster.<cluster>.upstream_cx_max_requests` |
+| `withUpstreamMaxConnectionDuration(d)` | `--upstream-max-connection-duration` / `upstream_max_connection_duration` | retires a connection once it is `d` old | `cluster.<cluster>.upstream_cx_max_duration_reached` |
+| `withUpstreamDrainTimeout(d)` | `--upstream-drain-timeout` / `upstream_drain_timeout` | fails the streams still open `d` after an HTTP/2 or HTTP/3 connection was retired for its age, and closes it (default 5 seconds; `0` waits for them) | |
+
+- **HTTP/1.1:** a connection carries one request at a time, so it is retired between requests. It
+  is closed, rather than kept for the client or returned to the pool, when the response to its
+  last request is complete. One kept idle, by its client or the pool, is closed when it grows too
+  old; one in use then is closed when its request is done.
+- **HTTP/2 and HTTP/3:** a connection is retired as its last allowed stream starts, or at its age,
+  idle or not. It is no longer offered to exchanges (nor [coalesced](http2.md#connection-coalescing)), so the next one
+  gets a new connection, while its streams in progress finish. It closes (GOAWAY on HTTP/2) once
+  they are done. Retired for its age, it also has the drain timeout, which fails the streams still
+  in progress then; retired for its requests, it has none, as in Envoy, since its last stream is
+  one the limit allowed.
+- **Tunnels:** a `CONNECT` tunnel that is not intercepted is not cut at the age. Over an HTTP/2
+  connection to a chained proxy, each tunnel counts as one of its streams, and the drain timeout
+  leaves it open, as it does a WebSocket's stream: the connection closes once the last ends.
+- Each retired connection counts once, in the stat of its reason; `/config_dump` shows the limits
+  under `upstream_connection_limits`.
+
+```java
+HttpProxyServer server = MicroProxy.bootstrap()
+        .withUpstreamMaxRequestsPerConnection(1000)
+        .withUpstreamMaxConnectionDuration(Duration.ofMinutes(10))
+        .start();
+```

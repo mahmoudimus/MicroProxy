@@ -81,6 +81,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     /** The fixed upstream in reverse proxy mode; null for a forward proxy. */
     final ReverseProxyMode reverseProxy;
     final boolean keepHostHeader;
+    /** Normalizes request paths before anything routes on them; null when it would change nothing. */
+    final PathNormalizer pathNormalizer;
     /** Whether the listener serves SOCKS clients only / SOCKS clients besides HTTP ones. */
     final boolean socksServer;
     final boolean socksDetection;
@@ -97,7 +99,14 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     final BufferPool relayBuffers = new BufferPool(65536, 64);
     final HostResolver serverResolver;
     final InetSocketAddress localAddress;
+    /**
+     * The limits servers' responses are read with: {@code withMaxHeaderSize} and HTTP/1 clients'
+     * {@code max_headers_count} (the one every protocol has, unless HTTP/1's policy overrides it).
+     * Clients' request heads have their own: {@link #limits(int)}.
+     */
     final HttpCodec.Limits limits;
+    /** The limits of clients' request heads, by HTTP major version (index 0 unused). */
+    private final HttpCodec.Limits[] requestLimits;
     final boolean allowRequestsToOriginServer;
     /** Whether clients' own {@code https://} requests are fetched over TLS, or refused. */
     final boolean tlsOrigination;
@@ -115,8 +124,16 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     final int maxWebSocketMessageSize;
     /** Shared server connection pool, or null when connections are kept per client. */
     final SharedConnectionPool pool;
+    /** When connections to servers and chained proxies are retired (their requests, their age). */
+    final UpstreamConnectionLimits upstreamLimits;
     final boolean poolSharedMitmConnections;
     final boolean poolPerRequestInMitm;
+    /** Envoy's circuit breakers: what each upstream has in use, against its thresholds. */
+    final UpstreamCircuitBreakers circuitBreakers;
+    /** Envoy's outlier detection ({@link org.microproxy.HttpProxyServerBootstrap#withOutlierDetection}); null for none. */
+    final OutlierDetector outlierDetector;
+    /** Envoy's retry policy for requests to servers ({@link org.microproxy.HttpProxyServerBootstrap#withRetryPolicy}); null for none. */
+    final org.microproxy.RetryPolicy retryPolicy;
     /** Numbers the MITM managers chosen per connection, for pool keys; weak, so they can be collected. */
     private final Map<MitmManager, Long> mitmManagerIds = new WeakHashMap<>();
     private final ReentrantLock mitmManagerIdsLock = new ReentrantLock();
@@ -221,8 +238,19 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     volatile java.util.function.LongConsumer backoffSleeper;
 
     private final Set<ClientConnection> connections = ConcurrentHashMap.newKeySet();
+    /**
+     * The limits on client connections held at once, which the listeners' connections are admitted
+     * by; one for a server and its clones, as Envoy's limit counts all of a process's listeners.
+     */
+    final DownstreamConnectionLimits downstreamLimits;
+    /** The overload manager's monitors and actions' scales; one with none when not configured. */
+    final Overload overload;
     private ServerSocket serverSocket;
     private ExecutorService executor;
+    /** The timers of client connections' lifetime limits; made as the server binds. */
+    volatile ConnectionLifetimes lifetimes;
+    /** The exchanges' max_stream_duration timers (ExchangeDeadlines); made when the server starts. */
+    ExchangeDeadlines exchangeDeadlines;
     private volatile Thread acceptor;
     /** Whether the warning for an explicit EAGER server handshake with a browser profile was logged. */
     final AtomicBoolean warnedEagerBrowserProfile = new AtomicBoolean();
@@ -317,7 +345,9 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         if ((b.adminAddress != null || b.statsAddress != null) && !b.stats.enabled()) {
             b.stats = org.microproxy.stats.StatsRegistry.create();
         }
-        this.stats = new ProxyStats(b.stats, b.name);
+        this.outlierDetector = b.outlierDetection == null ? null
+                : new OutlierDetector(b.outlierDetection, this::clusterName, this::outlierStats);
+        this.stats = new ProxyStats(b.stats, b.name, outlierDetector);
         this.transparent = b.transparent;
         this.transparentTlsPort = b.transparentTlsPort;
         this.hostRules = HostRules.of(b.ignoreHosts, b.allowHosts);
@@ -325,6 +355,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         this.quicHosts = TcpHosts.of(b.quicHosts);
         this.reverseProxy = b.reverseProxy;
         this.keepHostHeader = b.keepHostHeader;
+        this.pathNormalizer = PathNormalizer.of(b.normalizePath, b.mergeSlashes, b.pathWithEscapedSlashesAction);
         if ((b.socksServer || b.socksDetection) && (b.reverseProxy != null || b.sslContextSource != null)) {
             throw new IllegalStateException("SOCKS clients are served neither by a reverse proxy nor on a TLS listener");
         }
@@ -335,14 +366,16 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         this.proxyAuthenticator = b.proxyAuthenticator;
         this.chainProxyManager = b.chainProxyManager;
         this.mitmManager = b.mitmManager;
-        // The cache runs last, so other filters see requests before it answers them.
-        this.filtersSource = b.httpCache == null ? b.filtersSource
-                : HttpFiltersChain.of(b.filtersSource, b.httpCache);
+        // The cache runs last, so other filters see requests before it answers them; the mirror
+        // just before it, so it copies requests as they leave the other filters.
+        this.filtersSource = b.httpCache == null && b.requestMirror == null ? b.filtersSource
+                : HttpFiltersChain.of(b.filtersSource, b.requestMirror, b.httpCache);
         stats.checkStatsSources(filtersSource);
         this.failureResponder = b.failureResponder;
         this.serverResolver = b.serverResolver;
         this.localAddress = b.localAddress;
-        this.limits = new HttpCodec.Limits(b.maxInitialLineLength, b.maxHeaderSize, b.maxChunkSize);
+        this.limits = new HttpCodec.Limits(b.maxInitialLineLength, b.maxHeaderSize, b.maxChunkSize,
+                b.effectivePolicy(1).maxHeadersCount().orElse(0));
         this.allowRequestsToOriginServer = b.allowRequestToOriginServer;
         this.tlsOrigination = b.tlsOrigination;
         this.proxyAlias = Objects.requireNonNullElseGet(b.proxyAlias, ProxyUtils::getHostName);
@@ -353,17 +386,33 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         this.allowChunkedLength = b.effectivePolicy(1).allowChunkedLength().orElse(false);
         this.maxWebSocketFrameBufferSize = b.maxWebSocketFrameBufferSize;
         this.maxWebSocketMessageSize = b.maxWebSocketMessageSize;
+        this.upstreamLimits = UpstreamConnectionLimits.of(b.upstreamMaxRequestsPerConnection,
+                b.upstreamMaxConnectionDuration, b.upstreamDrainTimeout);
         this.pool = b.sharedServerConnectionPool
-                ? new SharedConnectionPool(b.maxConnectionsPerHost, b.maxConnections, b.poolIdleTimeout)
+                ? new SharedConnectionPool(b.maxConnectionsPerHost, b.maxConnections, b.poolIdleTimeout, upstreamLimits)
                 : null;
         this.poolSharedMitmConnections = b.poolSharedMitmConnections;
+        this.circuitBreakers = new UpstreamCircuitBreakers(b.circuitBreakers, stats.breakersOpen,
+                (proxy, hostAndPort) -> stats.cluster(proxy, hostAndPort).name);
+        this.retryPolicy = b.retryPolicy;
         this.poolPerRequestInMitm = b.poolSharedMitmConnections && b.poolPerRequestInMitm;
         this.idleConnectionTimeout = b.idleConnectionTimeout;
         this.connectTimeoutMs = b.connectTimeoutMs;
         this.socketBuffers = b.socketBuffers;
+        this.downstreamLimits = b.sharedDownstreamLimits != null ? b.sharedDownstreamLimits
+                : new DownstreamConnectionLimits(b.globalDownstreamMaxConnections, b.maxConnectionsPerClient);
+        this.overload = Overload.of(b.overloadManager, b.name, downstreamLimits);
         this.tlsHandshakeTimeout = b.tlsHandshakeTimeout;
         this.policies = new EffectivePolicy[] {null, EffectivePolicy.of(b.effectivePolicy(1)),
                 EffectivePolicy.of(b.effectivePolicy(2)), EffectivePolicy.of(b.effectivePolicy(3))};
+        this.requestLimits = new HttpCodec.Limits[4];
+        for (int version = 1; version <= 3; version++) {
+            // max_request_headers_kb replaces the default header size, not a withMaxHeaderSize.
+            int kib = policies[version].maxRequestHeadersKb();
+            requestLimits[version] = new HttpCodec.Limits(b.maxInitialLineLength,
+                    kib > 0 && !b.maxHeaderSizeSet ? kib * 1024 : b.maxHeaderSize, b.maxChunkSize,
+                    policies[version].maxHeadersCount());
+        }
         this.chainedProxyBackoff = b.chainedProxyBackoff;
         this.strippedRequestHeaders = b.strippedRequestHeaders.values().toArray(String[]::new);
         this.stripsTracingHeaders = b.strippedRequestHeaders.containsKey("traceparent");
@@ -629,8 +678,10 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
 
     private HttpProxyServer bind() {
         InetSocketAddress requested = config.address();
+        exchangeDeadlines = new ExchangeDeadlines(name);
         // before the HTTP/3 listener, which accepts connections as soon as it is bound
         executor = Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name(name + "-conn-", 0).factory());
+        lifetimes = new ConnectionLifetimes(name);
         for (int attempt = 1; ; attempt++) {
             try {
                 serverSocket = new ServerSocket();
@@ -662,6 +713,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         }
         stats.bound(boundAddress);
         stats.registerServer(this, config.httpCache, filtersSource);
+        overload.registerStats(stats.registry);
         if (http3) {
             if (http3Options.altSvc() && reverseProxy != null) {
                 // (A forward proxy's responses are its servers': their Alt-Svc is theirs to give.)
@@ -700,6 +752,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     private void goLive() {
         // A platform, non-daemon acceptor keeps the JVM alive while the proxy runs, like Netty's
         // event loops did; all per-connection work happens on (daemon) virtual threads.
+        overload.start();
         acceptor = Thread.ofPlatform().name(name + "-acceptor").daemon(false).start(this::acceptLoop);
         state.compareAndSet(ServerState.INITIALIZING, ServerState.LIVE);
         LOG.log(Level.INFO, "{0} listening on {1}", name, boundAddress);
@@ -717,15 +770,60 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                 LOG.log(Level.WARNING, "accept failed", e);
                 continue;
             }
+            if (!overloadAdmits(socket.getRemoteSocketAddress())) {
+                // stop_accepting_connections ended by the listener's closing, or reject_incoming_connections.
+                Tls.closeQuietly(socket);
+                continue;
+            }
+            DownstreamConnectionLimits.Permit permit = downstreamLimits.admit(socket.getInetAddress());
+            if (!permit.admitted()) {
+                // Over a limit: closed before anything is read from it.
+                overflowed(permit, socket.getRemoteSocketAddress());
+                Tls.closeQuietly(socket);
+                continue;
+            }
             ClientConnection connection = new ClientConnection(this, socket);
+            connection.admitted(permit);
             connections.add(connection);
             try {
                 executor.execute(connection);
             } catch (RuntimeException e) {
                 connections.remove(connection);
+                permit.release();
                 Tls.closeQuietly(socket);
             }
         }
+    }
+
+    /**
+     * The overload actions on a client connection an acceptor has just accepted: while {@code
+     * stop_accepting_connections} is saturated the acceptor holds it, and accepts nothing more,
+     * until the action clears; then, while {@code reject_incoming_connections} is saturated, it is
+     * refused, before anything is read from it, and counted in {@code
+     * downstream_cx_overload_reject}. Whether it may be served; if not, the caller closes it.
+     */
+    boolean overloadAdmits(Object client) {
+        try {
+            if (!overload.awaitAcceptingConnections(this::refusesNewConnections)) return false;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+        if (overload.saturated(org.microproxy.OverloadAction.REJECT_INCOMING_CONNECTIONS)) {
+            stats.listener().cxOverloadReject.inc();
+            LOG.log(Level.DEBUG, "{0} refused a connection from {1}: reject_incoming_connections", name, client);
+            return false;
+        }
+        return true;
+    }
+
+    /** Counts a connection refused by {@code permit}'s limit, which the caller closes. */
+    private void overflowed(DownstreamConnectionLimits.Permit permit, Object client) {
+        ProxyStats.ListenerStats listener = stats.listener();
+        boolean global = permit.refusal() == DownstreamConnectionLimits.Refusal.GLOBAL;
+        (global ? listener.cxOverflow : listener.cxOverflowPerClient).inc();
+        LOG.log(Level.DEBUG, "{0} refused a connection from {1}: {2} client connections at once", name, client,
+                global ? "global_downstream_max_connections" : "max_connections_per_client");
     }
 
     /** The policy of clients that speak HTTP major version {@code version} (1, 2 or 3). */
@@ -733,23 +831,67 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         return policies[version >= 1 && version <= 3 ? version : 1];
     }
 
+    /**
+     * The limits request heads of clients that speak HTTP major version {@code version} (1, 2 or
+     * 3) are held to: the size limit (HTTP/1's; {@code max_request_headers_kb} when set, unless
+     * {@code withMaxHeaderSize} was) and {@code max_headers_count}.
+     */
+    HttpCodec.Limits limits(int version) {
+        return requestLimits[version >= 1 && version <= 3 ? version : 1];
+    }
+
+    /**
+     * The largest HTTP/2 header list or HTTP/3 field section, as those protocols count it, that
+     * clients that speak HTTP major version {@code version} may send when {@link
+     * org.microproxy.Http2Options#maxHeaderListSize()} or {@link
+     * org.microproxy.Http3Options#maxFieldSectionSize()} is left 0: {@code
+     * max_request_headers_kb} when set, otherwise {@code withMaxHeaderSize} plus {@code
+     * withMaxInitialLineLength}, the room an HTTP/1 request head has.
+     */
+    long requestFieldSectionSize(int version) {
+        int kib = policy(version).maxRequestHeadersKb();
+        return kib > 0 ? kib * 1024L : (long) limits.maxHeaderSize() + limits.maxInitialLineLength();
+    }
+
     @Override
     public org.microproxy.ProtocolPolicy getProtocolPolicy(org.microproxy.http.HttpVersion clientVersion) {
         return policy(clientVersion.majorVersion()).policy();
     }
 
+    /** A client connection has ended, for good: it no longer counts, against the connection limits either. */
     void unregister(ClientConnection connection) {
         connections.remove(connection);
+        connection.releaseAdmission();
     }
+
+    /** H3_EXCESSIVE_LOAD: the code a QUIC connection over the connection limits is closed with. */
+    private static final long H3_EXCESSIVE_LOAD = 0x0107;
 
     /** Serves a QUIC connection the HTTP/3 listener accepted, as a client connection of its own. */
     void acceptHttp3(io.github.mahmoudimus.quic.QuicConnection quic) {
-        ClientConnection connection = new ClientConnection(this, quic.remoteAddress());
+        InetSocketAddress client = quic.remoteAddress();
+        if (overload.saturated(org.microproxy.OverloadAction.REJECT_INCOMING_CONNECTIONS)) {
+            // reject_incoming_connections: closed before any of its streams is read.
+            stats.listener().cxOverloadReject.inc();
+            LOG.log(Level.DEBUG, "{0} refused a connection from {1}: reject_incoming_connections", name, client);
+            quic.close(H3_EXCESSIVE_LOAD, "overloaded");
+            return;
+        }
+        DownstreamConnectionLimits.Permit permit = downstreamLimits.admit(client == null ? null : client.getAddress());
+        if (!permit.admitted()) {
+            // Over a limit: closed before any of its streams is read.
+            overflowed(permit, client);
+            quic.close(H3_EXCESSIVE_LOAD, "too many connections");
+            return;
+        }
+        ClientConnection connection = new ClientConnection(this, client);
+        connection.admitted(permit);
         connections.add(connection);
         try {
             executor.execute(() -> connection.serveHttp3(quic));
         } catch (RuntimeException e) {
             connections.remove(connection);
+            permit.release();
             quic.close();
         }
     }
@@ -1031,6 +1173,29 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         return d == null || d.isZero() || d.isNegative() ? 0 : (int) Math.min(Integer.MAX_VALUE, d.toMillis());
     }
 
+    /**
+     * The idle connection timeout of client connections, in ms (0 for none), as the overload
+     * manager's {@code reduce_timeouts} makes it now: read when a wait starts, so that a scale that
+     * rises shortens the waits that start after it.
+     */
+    int clientIdleTimeoutMillis() {
+        return overload.reduceMillis(org.microproxy.OverloadManager.Timer.IDLE_CONNECTION, idleTimeoutMillis());
+    }
+
+    /** HTTP/1's {@code request_head_timeout} as {@code reduce_timeouts} makes it now (zero for none). */
+    Duration requestHeadTimeout() {
+        return overload.reduce(org.microproxy.OverloadManager.Timer.REQUEST_HEAD, policy(1).requestHeadTimeout());
+    }
+
+    /**
+     * A client stream's idle timeout ({@code stream_idle_timeout}, or the idle connection timeout
+     * when it is unset) of {@code nanos}, as {@code reduce_timeouts} makes it now; 0 or less (none)
+     * stays as it is.
+     */
+    long streamIdleTimeoutNanos(long nanos) {
+        return overload.reduceNanos(org.microproxy.OverloadManager.Timer.STREAM_IDLE, nanos);
+    }
+
     @Override
     public int getConnectTimeout() {
         return connectTimeoutMs;
@@ -1049,6 +1214,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         copy.withIdleConnectionTimeout(idleConnectionTimeout);
         copy.withConnectTimeout(connectTimeoutMs);
         copy.withThrottling(readLimiter.rate(), writeLimiter.rate());
+        // The clone's connections count against this server's limits, unless it is given its own.
+        copy.sharedDownstreamLimits = downstreamLimits;
         // An admin listener on a fixed port is this server's alone; one on any free port is cloned.
         if (config.adminAddress != null && config.adminAddress.getPort() != 0) copy.withAdmin(null);
         if (config.statsAddress != null && config.statsAddress.getPort() != 0) copy.withStatsListener(null);
@@ -1102,6 +1269,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             }
             connections.forEach(ClientConnection::close);
             stopTunnel(Duration.ZERO);
+            lifetimes.close();
             Http3Listener listener = http3Listener;
             if (listener != null) listener.close();
             TransparentQuicListener quicListener = transparentQuicListener;
@@ -1113,6 +1281,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             if (http3Origins != null) http3Origins.closeAll();
             if (pool != null) pool.closeAll();
             executor.shutdownNow();
+            exchangeDeadlines.close();
             executor.awaitTermination(5, TimeUnit.SECONDS);
             // None when the proxy stopped before it went LIVE (its tunnels failed to start).
             Thread a = acceptor;
@@ -1120,6 +1289,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
+        overload.stop();
         AutoCloseable resource;
         while ((resource = closeOnStop.poll()) != null) {
             try {
@@ -1215,5 +1385,15 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
 
     static InetAddress loopback() {
         return InetAddress.getLoopbackAddress();
+    }
+
+    /** The cluster stats name of the upstream through {@code proxy} (null for none) to {@code hostAndPort}. */
+    private String clusterName(org.microproxy.ChainedProxy proxy, String hostAndPort) {
+        return stats.cluster(proxy, hostAndPort).name;
+    }
+
+    /** The {@code outlier_detection.*} stats of that upstream's cluster. */
+    private OutlierDetector.Counters outlierStats(org.microproxy.ChainedProxy proxy, String hostAndPort) {
+        return stats.cluster(proxy, hostAndPort).outlier;
     }
 }

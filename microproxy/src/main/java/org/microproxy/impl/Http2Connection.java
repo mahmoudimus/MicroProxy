@@ -147,12 +147,21 @@ final class Http2Connection extends Http2Endpoint {
     private boolean peerGoingAway;
 
     private volatile int activeStreams;
+    /** The streams the client has opened and the proxy accepted, for max_requests_per_connection; the reading thread's. */
+    private int requests;
     private volatile long lastFrameNanos = System.nanoTime();
     private volatile long lastStreamEndNanos;
     /** When the proxy's SETTINGS were sent, until the client acknowledges them; then 0. */
     private volatile long settingsSentNanos;
     /** When GOAWAY was sent; 0 before. */
     private volatile long goAwayNanos;
+    /** Set once the proxy's preface (SETTINGS) is written: GOAWAY may follow it, not precede it. */
+    private volatile boolean prefaceWritten;
+    /**
+     * Held while GOAWAY is decided on and written: whoever finds it sent then knows it was written
+     * too, and may close the connection ({@link #drainTimedOut}).
+     */
+    private final java.util.concurrent.locks.ReentrantLock goAwayLock = new java.util.concurrent.locks.ReentrantLock();
     private ScheduledFuture<?> watchdog;
 
     Http2Connection(DefaultHttpProxyServer server, ClientConnection client, Socket socket, byte[] received,
@@ -167,7 +176,7 @@ final class Http2Connection extends Http2Endpoint {
         this.connectionFlow = connectionFlow;
         this.target = target;
         this.maxHeaderListSize = options.maxHeaderListSize() > 0 ? options.maxHeaderListSize()
-                : server.limits.maxHeaderSize() + server.limits.maxInitialLineLength();
+                : (int) server.requestFieldSectionSize(2);
         this.limits = new int[] {options.maxPings(), options.maxSettings(), options.maxResets(),
             options.maxWindowUpdates(), options.maxEmptyFrames(), options.maxRapidResets()};
         this.rateWindowNanos = options.rateWindow().toNanos();
@@ -295,6 +304,12 @@ final class Http2Connection extends Http2Endpoint {
             }
             writePreface(false, ours, connectionIncrement);
             settingsSentNanos = nanoTime();
+            prefaceWritten = true;
+            if (client.goingAway()) {
+                // Told to go away (a lifetime limit, the proxy's drain) before it could say so: an
+                // intercepted session that starts after its connection's duration was up, say.
+                goAway(ErrorCode.NO_ERROR, "server stopping");
+            }
 
             reader.readClientPreface();
             Frame first = reader.readFrame();
@@ -543,11 +558,12 @@ final class Http2Connection extends Http2Endpoint {
             if (recent) return;
             throw closedStream("HEADERS", id);
         }
-        if (tooLarge != null) {
-            LOG.log(Level.DEBUG, logPrefix + "refusing stream " + id + ": " + tooLarge.getMessage());
-            resetStream(id, tooLarge.errorCode(), tooLarge);
-            return;
-        }
+        // A head over the size limit or max_headers_count is answered 431 (below, once the stream
+        // may open); its block was decoded all the same, so HPACK stays in step.
+        int maxHeadersCount = server.limits(2).maxHeadersCount();
+        String refusal = tooLarge != null ? HttpCodec.headersTooLargeDetails(2)
+                : HttpCodec.tooManyFields(fields, HeaderField::name, maxHeadersCount)
+                ? HttpCodec.tooManyHeadersDetails(2) : null;
         if (goingAway() || server.isStopping()) {
             resetStream(id, ErrorCode.REFUSED_STREAM, null);
             if (server.isStopping()) stopGracefully();
@@ -558,6 +574,16 @@ final class Http2Connection extends Http2Endpoint {
             count(RAPID_RESET);
             LOG.log(Level.DEBUG, logPrefix + "refusing stream " + id + ": " + activeStreams + " streams open");
             resetStream(id, ErrorCode.REFUSED_STREAM, null);
+            return;
+        }
+        if (refusal != null) {
+            LOG.log(Level.DEBUG, logPrefix + "431 for stream " + id + ": "
+                    + (tooLarge != null ? tooLarge.getMessage() : "more than " + maxHeadersCount + " header fields"));
+            if (tooLarge == null) server.stats.http.rqTooManyHeaders.inc();
+            // The answer has a body only when the method is known (not for a head over the size
+            // limit) and is not HEAD (RFC 9110 section 9.3.2).
+            refuseStream(id, endStream, refusal,
+                    fields != null && fields.stream().noneMatch(f -> f.name().equals(":method") && f.value().equals("HEAD")));
             return;
         }
         RequestHeaders head = Http2Headers.toRequest(id, fields);
@@ -596,6 +622,18 @@ final class Http2Connection extends Http2Endpoint {
         if (server.drainClose()) {
             // Draining: this stream is served, and GOAWAY names it the last one.
             client.drain();
+        }
+        int maxRequests = client.maxRequestsPerConnection(2);
+        if (maxRequests > 0 && ++requests >= maxRequests) {
+            // max_requests_per_connection: this stream is served, and GOAWAY names it the last one,
+            // sent before the next HEADERS is read.
+            goAway(ErrorCode.NO_ERROR, "max_requests_per_connection");
+            client.retire(ClientConnection.Retirement.MAX_REQUESTS);
+        }
+        if (!client.goingAway() && server.overload.acts(org.microproxy.OverloadAction.DISABLE_HTTP_KEEPALIVE)) {
+            // disable_http_keepalive: as max_requests_per_connection, this stream is the last one.
+            goAway(ErrorCode.NO_ERROR, "overload");
+            client.retire(ClientConnection.Retirement.OVERLOAD);
         }
     }
 
@@ -854,6 +892,62 @@ final class Http2Connection extends Http2Endpoint {
         }
     }
 
+    /**
+     * Opens stream {@code id} only to answer it {@code 431}: its request head is over a header
+     * limit, so it is not read and nothing is proxied. If the request goes on, the client is then
+     * told to stop sending it ({@code RST_STREAM NO_ERROR}, as for any response ahead of its
+     * request), and the stream's DATA are credited back. The answer has its text only {@code
+     * withText}, and otherwise no content ({@code content-length: 0}).
+     */
+    private void refuseStream(int id, boolean endStream, String details, boolean withText) {
+        // A stand-in for the request no one reads; the access log shows none.
+        HttpRequest placeholder = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/");
+        Http2StreamChannel stream = new Http2StreamChannel(this, id, new ClientFlowContext(connectionFlow, id),
+                placeholder, -1, endStream);
+        stateLock.lock();
+        try {
+            streams.put(id, stream);
+            flow.addStream(id);
+            activeStreams = streams.size();
+        } finally {
+            stateLock.unlock();
+        }
+        stats.streamsActive.inc();
+        stream.flowContext().startExchange();
+        try {
+            Thread.ofVirtual().name(server.name + "-h2-" + connectionFlow.getConnectionId() + "-" + id)
+                    .start(() -> runRefusedStream(stream, details, withText));
+        } catch (RuntimeException | OutOfMemoryError e) {
+            finishStream(stream);
+            throw e;
+        }
+    }
+
+    private void runRefusedStream(Http2StreamChannel s, String details, boolean withText) {
+        Throwable failure = null;
+        try {
+            FullHttpResponse response = ProxyUtils.createFullHttpResponse(HttpVersion.HTTP_1_1,
+                    HttpResponseStatus.REQUEST_HEADER_FIELDS_TOO_LARGE, withText ? "Request Header Fields Too Large" : null);
+            s.flowContext().addResponseFlag(org.microproxy.ResponseFlag.DOWNSTREAM_PROTOCOL_ERROR);
+            s.flowContext().setResponseCodeDetails(details);
+            s.writeComplete(response, true);
+            client.recordAnswered(s.flowContext(), org.microproxy.FlowRecord.Kind.HTTP2, null, response);
+        } catch (IOException e) {
+            failure = e;
+            LOG.log(Level.DEBUG, s.logPrefix() + "stream failed: " + e);
+        } catch (RuntimeException e) {
+            failure = e;
+            LOG.log(Level.WARNING, s.logPrefix() + "unexpected error on stream", e);
+        } finally {
+            boolean completed = s.responseEnded;
+            finishStream(s);
+            if (!completed) {
+                Throwable cause = failure != null ? failure : new IOException("stream " + s.id + " ended without a complete response");
+                server.trackers.fire(t -> t.connectionExceptionCaught(s.flowContext(), cause));
+            }
+        }
+    }
+
     private void runStream(Http2StreamChannel s, boolean misdirected) {
         Throwable failure = null;
         try {
@@ -1105,25 +1199,33 @@ final class Http2Connection extends Http2Endpoint {
      * period).
      */
     private void goAway(ErrorCode code, String debug) {
-        int last;
-        stateLock.lock();
+        // Before the preface nothing may be written: serve() says GOAWAY after it, if still wanted.
+        if (!prefaceWritten) return;
+        goAwayLock.lock();
         try {
-            if (goAwaySent) return;
-            goAwaySent = true;
-            last = lastStreamId;
+            int last;
+            stateLock.lock();
+            try {
+                if (goAwaySent) return;
+                goAwaySent = true;
+                last = lastStreamId;
+            } finally {
+                stateLock.unlock();
+            }
+            goAwayNanos = nanoTime();
+            if (code != ErrorCode.NO_ERROR) {
+                LOG.log(Level.DEBUG, logPrefix + "sending GOAWAY " + code + ": " + debug);
+            }
+            writeGoAway(last, code, debug);
         } finally {
-            stateLock.unlock();
+            goAwayLock.unlock();
         }
-        goAwayNanos = nanoTime();
-        if (code != ErrorCode.NO_ERROR) {
-            LOG.log(Level.DEBUG, logPrefix + "sending GOAWAY " + code + ": " + debug);
-        }
-        writeGoAway(last, code, debug);
     }
 
     /** Graceful stop: GOAWAY now, close once the open streams have finished. Does not block. */
     void stopGracefully() {
-        if (closed) return;
+        // Before the preface, serve() says GOAWAY once it is written (the client is going away).
+        if (closed || !prefaceWritten) return;
         Thread.ofVirtual().name(server.name + "-h2-stop-" + connectionFlow.getConnectionId()).start(() -> {
             goAway(ErrorCode.NO_ERROR, "server stopping");
             if (activeStreams == 0) client.close();
@@ -1132,6 +1234,28 @@ final class Http2Connection extends Http2Endpoint {
 
     boolean isIdle() {
         return activeStreams == 0;
+    }
+
+    /**
+     * The connection outlived its {@code drain_timeout} after a lifetime limit retired it: GOAWAY,
+     * if the graceful stop has not written it yet, is written first, so that it reaches the client
+     * before the connection closes; then each stream still open is reset ({@code CANCEL}) and ends
+     * with the {@code DT} response flag and {@code details}. The caller then closes the connection.
+     */
+    void drainTimedOut(String details) {
+        goAway(ErrorCode.NO_ERROR, "drain_timeout");
+        List<Http2StreamChannel> open;
+        stateLock.lock();
+        try {
+            open = new ArrayList<>(streams.values());
+        } finally {
+            stateLock.unlock();
+        }
+        for (Http2StreamChannel s : open) {
+            s.flowContext().addResponseFlag(org.microproxy.ResponseFlag.DURATION_TIMEOUT);
+            s.flowContext().defaultResponseCodeDetails(details);
+            resetStream(s.id, ErrorCode.CANCEL, new IOException("drain_timeout after " + details));
+        }
     }
 
     /**
@@ -1232,6 +1356,11 @@ final class Http2Connection extends Http2Endpoint {
         if (goAway != 0) {
             if (now - Math.max(goAway, lastStreamEndNanos) > CLOSE_GRACE_NANOS) closeAsync();
             return;
+        }
+        if (server.overload.reducesTimeouts()) {
+            // reduce_timeouts scales the idle timeout here, not the write progress one above.
+            idle = server.clientIdleTimeoutMillis();
+            idleNanos = TimeUnit.MILLISECONDS.toNanos(idle);
         }
         if (idle > 0 && now - Math.max(lastFrameNanos, lastStreamEndNanos) > idleNanos) {
             LOG.log(Level.DEBUG, logPrefix + "HTTP/2 connection idle for " + idle + " ms");

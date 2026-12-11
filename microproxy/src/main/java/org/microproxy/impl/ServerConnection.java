@@ -5,7 +5,9 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.ReentrantLock;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSession;
 import javax.net.ssl.SSLSocket;
@@ -26,6 +28,8 @@ import org.microproxy.http.HttpResponse;
  * a multiplexed connection instead ({@link #multiplexed()}).
  */
 class ServerConnection {
+
+    private static final System.Logger LOG = System.getLogger(ServerConnection.class.getName());
 
     /** Key in the owning client's connection map. */
     volatile String key;
@@ -103,6 +107,33 @@ class ServerConnection {
     long countedAt;
     /** The server ended the connection: it counts as closed remotely. */
     volatile boolean closedByServer;
+    /**
+     * The upstream's {@code max_connections} circuit breaker slot this connection holds, released
+     * when it closes ({@link #holdCircuitBreakerSlot}); null when it holds none.
+     */
+    private final java.util.concurrent.atomic.AtomicReference<UpstreamCircuitBreakers.Slot> breakerSlot =
+            new java.util.concurrent.atomic.AtomicReference<>();
+    /**
+     * When the connection was made ({@link System#nanoTime()}): its age, for the upstream {@code
+     * max_connection_duration} ({@link UpstreamConnectionLimits}), with or without metrics.
+     */
+    final long openedAt = System.nanoTime();
+    /**
+     * Exchanges the connection has carried to their end, kept for the next: for the upstream {@code
+     * max_requests_per_connection}. Only the thread of the exchange that has the connection counts.
+     */
+    volatile int requests;
+    /** The upstream limits retired the connection: it is closed, never reused ({@link #retireIfDue}). */
+    private final AtomicBoolean retired = new AtomicBoolean();
+    /**
+     * Guards {@link #idle}: an exchange taking the connection ({@link #take}) and its expiry timer
+     * ({@link #expire}) never both have it.
+     */
+    private final ReentrantLock idleLock = new ReentrantLock();
+    /** Kept between exchanges ({@link #kept}) and not taken since. Guarded by {@link #idleLock}. */
+    private boolean idle;
+    /** Retires the connection, if it is idle then, at the upstream max_connection_duration; or null. */
+    private volatile ScheduledFuture<?> expiry;
 
     private final AtomicBoolean closed = new AtomicBoolean();
     private final Trackers trackers;
@@ -324,6 +355,83 @@ class ServerConnection {
     }
 
     /**
+     * The exchange on this connection is over and the connection would be kept: counts the
+     * request, then answers whether the upstream limits retire the connection instead ({@link
+     * #retireIfDue}). Only for a connection of its own, not a stream of a multiplexed one.
+     */
+    boolean exchangeEnded(UpstreamConnectionLimits limits) {
+        requests++;
+        return retireIfDue(limits);
+    }
+
+    /**
+     * The connection is kept between exchanges, by its client or the pool: it is idle until it is
+     * {@linkplain #take taken} again. With a duration limit it gets a timer the first time, which
+     * closes it at its age if it is idle then, as Envoy closes an idle upstream connection at its
+     * {@code max_connection_duration}; one in use then is retired as its exchange ends.
+     */
+    void kept(UpstreamConnectionLimits limits) {
+        idleLock.lock();
+        try {
+            idle = true;
+        } finally {
+            idleLock.unlock();
+        }
+        if (expiry != null || limits.maxDurationNanos() == 0 || multiplexed() || http2) return;
+        expiry = UpstreamConnectionLimits.schedule(() -> expire(limits),
+                limits.untilExpiry(openedAt, System.nanoTime()));
+        if (closed.get()) expiry.cancel(false);
+    }
+
+    /**
+     * Takes the connection for an exchange: false if the upstream limits retire it instead ({@link
+     * #retireIfDue}), when the caller must close it. Once taken, it is not idle: its expiry timer
+     * leaves it to the exchange.
+     */
+    boolean take(UpstreamConnectionLimits limits) {
+        idleLock.lock();
+        try {
+            if (retireIfDue(limits)) return false;
+            idle = false;
+            return true;
+        } finally {
+            idleLock.unlock();
+        }
+    }
+
+    /** The connection's age is reached: it is retired and closed if it is idle. */
+    private void expire(UpstreamConnectionLimits limits) {
+        boolean retire;
+        idleLock.lock();
+        try {
+            retire = idle && isOpen() && retireIfDue(limits);
+        } finally {
+            idleLock.unlock();
+        }
+        if (retire) close();
+    }
+
+    /**
+     * Whether the upstream limits retire this connection now, for the requests it has carried or
+     * its age: then it must be closed rather than reused or pooled. The first time, it counts in its
+     * cluster's {@code upstream_cx_max_requests} or {@code upstream_cx_max_duration_reached}. A
+     * stream of a multiplexed connection, or the connection an HTTP/2 connection runs over, is
+     * never retired here: the HTTP/2 or HTTP/3 connection is ({@link Http2UpstreamConnection}).
+     */
+    boolean retireIfDue(UpstreamConnectionLimits limits) {
+        if (retired.get()) return true;
+        if (multiplexed() || http2 || !limits.any()) return false;
+        UpstreamConnectionLimits.Reason reason = limits.due(requests, openedAt, System.nanoTime());
+        if (reason == null) return false;
+        if (retired.compareAndSet(false, true)) {
+            reason.count(cluster);
+            LOG.log(System.Logger.Level.DEBUG, this + ": retired after " + requests + " requests ("
+                    + reason + ")");
+        }
+        return true;
+    }
+
+    /**
      * The proxy's end of the connection, or null if it is not an IP socket. Asked once per socket:
      * every ask of the socket itself is a system call, and an exchange records it for each request.
      */
@@ -338,8 +446,30 @@ class ServerConnection {
         return known.address();
     }
 
+    /**
+     * Makes {@code slot}, the upstream's connection slot taken for this connection, released when
+     * it closes: at once if it has closed already.
+     */
+    void holdCircuitBreakerSlot(UpstreamCircuitBreakers.Slot slot) {
+        breakerSlot.set(slot);
+        if (closed.get()) releaseCircuitBreakerSlot();
+    }
+
+    /**
+     * Gives back the circuit breaker slot this connection holds, if any; only the first call does
+     * anything. {@link #close()} calls it, and so must a subclass that overrides {@code close()}
+     * without calling it (a stream on a shared connection).
+     */
+    final void releaseCircuitBreakerSlot() {
+        UpstreamCircuitBreakers.Slot slot = breakerSlot.getAndSet(null);
+        if (slot != null) slot.release();
+    }
+
     void close() {
         if (closed.compareAndSet(false, true)) {
+            releaseCircuitBreakerSlot();
+            ScheduledFuture<?> timer = expiry;
+            if (timer != null) timer.cancel(false);
             if (countedAt != 0) cluster.closed(ClientFlowContext.now() - countedAt, closedByServer);
             Tls.closeQuietly(socket);
             Runnable detach = onDetach;

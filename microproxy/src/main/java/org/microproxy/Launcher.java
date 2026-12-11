@@ -10,9 +10,12 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Deque;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.ServiceLoader;
+import java.util.function.Consumer;
 import org.microproxy.cache.DiskCacheStore;
 import org.microproxy.cache.HttpCache;
 import org.microproxy.cache.MemoryCacheStore;
@@ -27,15 +30,20 @@ import org.microproxy.extras.AntiCache;
 import org.microproxy.extras.BlockList;
 import org.microproxy.extras.ClientReplay;
 import org.microproxy.extras.ConcurrencyLimiter;
+import org.microproxy.extras.ExternalAuthorization;
+import org.microproxy.extras.FaultInjection;
 import org.microproxy.extras.FlowFilter;
 import org.microproxy.extras.HarRecorder;
 import org.microproxy.extras.HttpLogger;
+import org.microproxy.extras.LocalRateLimiter;
 import org.microproxy.extras.LogFormat;
 import org.microproxy.extras.MapLocal;
 import org.microproxy.extras.MapRemote;
 import org.microproxy.extras.ModifyBody;
 import org.microproxy.extras.ModifyHeaders;
 import org.microproxy.extras.RecordedExchange;
+import org.microproxy.extras.RequestMirror;
+import org.microproxy.extras.ResponseCompressor;
 import org.microproxy.extras.ServerReplay;
 import org.microproxy.extras.StickyCookie;
 import org.microproxy.simd.Simd;
@@ -82,6 +90,12 @@ public final class Launcher {
                                            told apart by their first byte
               --reverse <spec>             reverse proxy to one upstream: [scheme://]host[:port]
               --keep-host-header           in reverse mode, keep the client's Host
+              --normalize-path             remove dot segments from request paths (/a/../b is /b)
+                                           before routing, filters and scripts see them
+              --merge-slashes              merge runs of slashes in request paths (//a//b is /a/b)
+              --path-with-escaped-slashes <action>  for paths with %2F or %5C: keep (default),
+                                           reject (400), redirect (307 to the unescaped path) or
+                                           unescape (and forward)
               --idle-timeout <seconds>     idle connection timeout (default 70, 0 = none)
               --connect-timeout <millis>   outbound connect timeout (default 40000)
               --socket-upstream-receive-buffer <bytes>  SO_RCVBUF of connections to servers and
@@ -92,32 +106,31 @@ public final class Launcher {
               --request-head-timeout <millis>  longest HTTP/1 request head (default 30000, 0 = none)
               --max-requests-per-connection <n>  requests a client connection may carry, then
                                            Connection: close or GOAWAY (default 0 = no limit)
-                                           not enforced yet (#93): accepted, changes nothing
               --max-connection-duration <millis>  longest a client connection lives, then closes
                                            gracefully (default 0 = no limit)
-                                           not enforced yet (#93): accepted, changes nothing
               --drain-timeout <millis>     how long a connection those limits close keeps its
-                                           requests in progress (default 5000)
-                                           not enforced yet (#93): accepted, changes nothing
+                                           requests in progress, then resets them (default 5000)
               --request-timeout <millis>   longest a whole request (head and body) may take to
                                            arrive; 408 after (default 0 = no limit)
-                                           not enforced yet (#93): accepted, changes nothing
-              --stream-idle-timeout <millis>  longest an HTTP/2 or HTTP/3 stream may be idle
+              --stream-idle-timeout <millis>  longest an HTTP/2 or HTTP/3 stream's client may
+                                           send nothing while its body is read; 408 (SI)
                                            (default: the idle connection timeout; 0 = none)
-                                           not enforced yet (#93): accepted, changes nothing
-              --max-stream-duration <millis>  longest a whole exchange may take (default 0 =
-                                           no limit)
-                                           not enforced yet (#93): accepted, changes nothing
-              --max-headers-count <n>      header fields a request may have; 431 over (default
-                                           100, 0 = no limit; none with --littleproxy-compat)
-                                           not enforced yet (#93): accepted, changes nothing
+              --max-stream-duration <millis>  longest a whole exchange may take, response
+                                           included; 408 before the response, reset after
+                                           (default 0 = no limit)
+              --max-headers-count <n>      header fields a request may have; 431 over, and 502
+                                           for a server's response with more (default 100,
+                                           0 = no limit; none with --littleproxy-compat)
               --max-request-headers-kb <KiB>  largest request head for every protocol, 1 to
                                            8192; 431 over (default: each protocol's own
                                            header size limit)
-                                           not enforced yet (#93): accepted, changes nothing
               --headers-with-underscores <action>  request headers whose names contain an
                                            underscore: allow (default), drop or reject (400)
-                                           not enforced yet (#93): accepted, changes nothing
+              --global-downstream-max-connections <n>  most client connections at once, TCP and
+                                           HTTP/3 together (default 0 = no limit); more are
+                                           closed as accepted, before any read
+              --max-connections-per-client <n>  most connections at once from one client
+                                           address (default 0 = no limit)
               --tls-handshake-timeout <millis>  longest TLS handshake (default 10000, 0 = none)
               --tls-protocols <list>       TLS versions allowed on every TLS connection
                                            (default TLSv1.3,TLSv1.2; "" = JDK defaults)
@@ -134,14 +147,13 @@ public final class Launcher {
                                            proxy_protocol_destination (local_address,
                                            server_address), tls_retry_without_sni,
                                            generated_responses (replaceable, in_place, skip),
-                                           mitm_server_handshake (deferred, eager), and the
-                                           limits max_requests_per_connection,
-                                           max_connection_duration, drain_timeout,
+                                           mitm_server_handshake (deferred, eager), the limits
                                            request_timeout, stream_idle_timeout,
-                                           max_stream_duration, max_headers_count,
-                                           max_request_headers_kb,
+                                           max_stream_duration, max_requests_per_connection,
+                                           max_connection_duration, drain_timeout,
+                                           max_headers_count, max_request_headers_kb, and
                                            headers_with_underscores_action (allow, drop_header,
-                                           reject_request); the limits are not enforced yet (#93)
+                                           reject_request)
               --http1-policy <field=value,...>  the same for HTTP/1.x clients only, which also
                                            take allow_chunked_length
               --http2-policy <field=value,...>  the same for HTTP/2 clients only
@@ -218,6 +230,25 @@ public final class Launcher {
               --health-check-path <path>   answer health checks on the proxy's listener: 200, or
                                            503 when failed (admin /healthcheck/fail) or draining
               --health-check-pass-through  forward a healthy health check to the server instead
+              --overload-heap-max <size>   overload manager: monitor the heap against this maximum,
+                                           bytes (1g, 1024m) or a share of the JVM's (90%)
+              --overload-connections       overload manager: monitor client connections against
+                                           --global-downstream-max-connections
+              --overload-max-active-requests <n>  overload manager: monitor the requests in
+                                           progress against n
+              --overload-action <action>=<threshold>[:<saturation>][@<monitor>]  an overload
+                                           action (reduce_timeouts, disable_http_keepalive,
+                                           stop_accepting_requests, stop_accepting_connections,
+                                           reject_incoming_connections) and its trigger; repeatable;
+                                           replaces a --config file's trigger on the same monitor
+              --overload-refresh-interval <millis>  how often the pressures are measured
+                                           (default 1000)
+              --overload-fail-readiness    /ready answers 503 OVERLOADED while
+                                           stop_accepting_requests is saturated (needs a trigger
+                                           for stop_accepting_requests)
+              --overload-timer-minimum <timer>=<millis|percent%>  how short reduce_timeouts makes
+                                           a timer (idle_connection, request_head, stream_idle)
+                                           at full scale (default 2000); repeatable
               --log-http <level>           log whole requests and responses: basic, headers or
                                            body (to the System.Logger org.microproxy.http)
               --log-http-json              write --log-http as JSON lines (headers if no level)
@@ -230,15 +261,66 @@ public final class Launcher {
               --shared-pool                share server connections between clients
               --upstream-max-requests-per-connection <n>  requests a connection to a server
                                            may carry before it is retired (default 0 = no limit)
-                                           not enforced yet (#93): accepted, changes nothing
               --upstream-max-connection-duration <millis>  longest a connection to a server
                                            lives before it is retired (default 0 = no limit)
-                                           not enforced yet (#93): accepted, changes nothing
-              --upstream-drain-timeout <millis>  how long a retired connection to a server keeps
-                                           its requests in progress (default 5000)
-                                           not enforced yet (#93): accepted, changes nothing
+              --upstream-drain-timeout <millis>  how long a connection to a server retired for its
+                                           age keeps its requests in progress (default 5000;
+                                           0 = no limit)
+              --circuit-breakers <spec>    Envoy's circuit breakers per upstream (server or chained
+                                           proxy): max_connections=N,max_pending_requests=N,
+                                           max_requests=N,max_retries=N (one left out: Envoy's
+                                           1024,1024,1024,3), default (Envoy's), or unlimited (the
+                                           default: off); over one, 503 at once (UO)
+              --circuit-breakers-for <host:port>=<spec>  thresholds of one destination server
+              --circuit-breakers-for-proxy <host:port>=<spec>  thresholds of one chained proxy
+              --retry-on <list>            Envoy's retry policy: retry requests to servers on
+                                           connect-failure, reset, refused-stream, 5xx,
+                                           gateway-error, retriable-status-codes, retriable-4xx
+                                           (idempotent methods, replayable bodies only; off by
+                                           default)
+              --num-retries <n>            retries per request (default 1)
+              --per-try-timeout <millis>   limit on each attempt's wait for the response head
+              --retriable-status-codes <list>  statuses retriable-status-codes retries (503,429)
+              --retry-backoff <base>[,<max>]  millis between retries, jittered (default 25,250)
+              --retry-non-idempotent       retry POST, PATCH and other non-idempotent methods too
+              --retry-max-replay-bytes <n>  largest request body read ahead so it can be sent
+                                           again (default 65536); larger ones are not retried
+              --outlier-detection <spec>   Envoy's outlier detection: eject an upstream (chained
+                                           proxy or server) after consecutive failures:
+                                           consecutive_5xx=N,base_ejection_time=ms,
+                                           max_ejection_percent=N,... (one left out: Envoy's
+                                           default), default, or off (the default); an ejected
+                                           chained proxy is skipped, an ejected server 503 (UH)
               --max-concurrent-per-client <n>  exchanges each client IP may run at once; more
                                            get 429 (CONNECT tunnels count while open)
+              --local-rate-limit <spec>    a token bucket per key, as <tokens>/<interval>
+                                           [,key=client|host|user|header:<name>][,burst=<n>]
+                                           [,headers]: <tokens> every <interval> (1s, 500ms, m,
+                                           1h), per client IP by default; requests over it get
+                                           429; runs after scripts, which may set the key header
+              --local-rate-limit-shadow    count requests over --local-rate-limit (or the
+                                           local_rate_limit of --config), refuse none
+              --fault-delay <percent>:<millis>  delay that percentage of requests by millis
+                                           (Envoy's fault filter; DI response flag)
+              --fault-abort <percent>:<status>  answer that percentage of requests with status
+                                           instead of forwarding them (FI response flag)
+              --fault-header-control       let the x-envoy-fault-* request headers add faults
+              --compress-responses [min-length]  compress text responses the server sent
+                                           uncompressed, as br, gzip or deflate (the best the
+                                           client accepts), as they stream; bodies of at least
+                                           min-length bytes (default 30)
+              --ext-authz <url>            ask an HTTP authorization service about each request:
+                                           200 lets it through, any other answer is the client's
+              --ext-authz-timeout <millis>  longest wait for its answer (default 200); then 403
+              --ext-authz-failure-mode-allow  let requests through when the service fails
+              --ext-authz-allowed-headers <names>  client headers sent to the service
+                                           (comma-separated; default none)
+              --ext-authz-allowed-upstream-headers <names>  headers of a 200 answer set on the
+                                           request (comma-separated; default none)
+              --ext-authz-cache-key-headers <names>  cache answers keyed by these headers
+                                           (needs --ext-authz-cache-ttl)
+              --ext-authz-cache-ttl <millis>  how long a cached answer is used (default 0 = no cache)
+              --ext-authz-cache-max-entries <n>  answers cached at most (default 10000)
               --cache-dir <dir>            cache responses on disk (RFC 9111); survives restarts
               --cache-size <MB>            disk cache limit (default 1024)
               --cache-memory <MB>          cache responses in memory instead
@@ -369,6 +451,9 @@ public final class Launcher {
                                            through the proxy once it runs, then exit
               --client-replay-concurrency <n>  requests replayed at once (default 1)
               --keepserving                keep running after --client-replay
+              --mirror <url>[,<percent>]   copy a share of requests (default 100%) to a second
+                                           server, http://host:port; its replies are discarded and
+                                           its Host gets -shadow
 
               --help                       show this help
             """;
@@ -512,6 +597,7 @@ public final class Launcher {
         String statsd = null;
         boolean dogStatsd = false;
         StatsRegistry.Builder statsOptions = null;
+        OverloadManager.Builder overload = null;
         String accessLogJson = null;
         List<String> accessLogFilters = new ArrayList<>();
         HttpLogger.Level logHttp = null;
@@ -519,6 +605,13 @@ public final class Launcher {
         String logHttpView = null;
         Path protoDescriptors = null;
         int maxConcurrentPerClient = 0;
+        LocalRateLimiter.Builder localRateLimit = null;
+        boolean localRateLimitShadow = false;
+        String faultDelay = null;
+        String faultAbort = null;
+        boolean faultHeaderControl = false;
+        int compressMinLength = -1;
+        Map<String, String> extAuthz = new LinkedHashMap<>();
         int http2MaxStreams = 0;
         boolean http2Coalesce = false;
         int http3MaxStreams = 0;
@@ -557,6 +650,7 @@ public final class Launcher {
         List<String> blockList = new ArrayList<>();
         boolean anticache = false;
         String stickyCookie = null;
+        RequestMirror mirror = null;
         List<Path> serverReplay = new ArrayList<>();
         ServerReplay.Builder replayOptions = ServerReplay.builder();
         String replayOption = null;
@@ -610,6 +704,10 @@ public final class Launcher {
                     bootstrap.withSocksServer(false);
                 }
                 case "--keep-host-header" -> bootstrap.withKeepHostHeader(true);
+                case "--normalize-path" -> bootstrap.withNormalizePath(true);
+                case "--merge-slashes" -> bootstrap.withMergeSlashes(true);
+                case "--path-with-escaped-slashes" ->
+                        bootstrap.withPathWithEscapedSlashesAction(PathWithEscapedSlashesAction.parse(value(queue, arg)));
                 case "--idle-timeout" -> bootstrap.withIdleConnectionTimeout(intValue(queue, arg));
                 case "--connect-timeout" -> bootstrap.withConnectTimeout(intValue(queue, arg));
                 case "--socket-upstream-receive-buffer" -> bootstrap.withUpstreamReceiveBufferSize(intValue(queue, arg));
@@ -647,6 +745,9 @@ public final class Launcher {
                 case "--max-request-headers-kb" -> bootstrap.withMaxRequestHeadersKb(intValue(queue, arg));
                 case "--headers-with-underscores" -> bootstrap.withHeadersWithUnderscoresAction(
                         HeadersWithUnderscoresAction.parse(value(queue, arg)));
+                case "--global-downstream-max-connections" ->
+                        bootstrap.withGlobalDownstreamMaxConnections(connectionLimit(queue, arg));
+                case "--max-connections-per-client" -> bootstrap.withMaxConnectionsPerClient(connectionLimit(queue, arg));
                 case "--tls-handshake-timeout" -> bootstrap.withTlsHandshakeTimeout(Duration.ofMillis(longValue(queue, arg)));
                 case "--proxy-alias" -> bootstrap.withProxyAlias(value(queue, arg));
                 case "--throttle" -> bootstrap.withThrottling(longValue(queue, arg), longValue(queue, arg));
@@ -701,6 +802,18 @@ public final class Launcher {
                 case "--drain-strategy" -> bootstrap.withDrainStrategy(DrainStrategy.parse(value(queue, arg)));
                 case "--health-check-path" -> healthCheckPath = value(queue, arg);
                 case "--health-check-pass-through" -> healthCheckPassThrough = true;
+                case "--overload-heap-max" -> overload = overloadOptions(overload, bootstrap).heapMonitor(value(queue, arg));
+                case "--overload-connections" -> overload = overloadOptions(overload, bootstrap).connectionsMonitor();
+                case "--overload-max-active-requests" ->
+                        overload = overloadOptions(overload, bootstrap).activeRequestsMonitor(longValue(queue, arg));
+                case "--overload-action" ->
+                        overload = overloadOptions(overload, bootstrap).action(value(queue, arg), bootstrap.getOverloadManager());
+                case "--overload-refresh-interval" ->
+                        overload = overloadOptions(overload, bootstrap).refreshInterval(Duration.ofMillis(longValue(queue, arg)));
+                case "--overload-fail-readiness" ->
+                        overload = overloadOptions(overload, bootstrap).failReadinessOnStopAcceptingRequests(true);
+                case "--overload-timer-minimum" ->
+                        overload = overloadOptions(overload, bootstrap).timerMinimum(value(queue, arg));
                 case "--log-http" -> logHttp = logHttpLevel(value(queue, arg));
                 case "--log-http-json" -> logHttpJson = true;
                 case "--log-http-view" -> logHttpView = value(queue, arg);
@@ -710,12 +823,45 @@ public final class Launcher {
                         bootstrap.withUpstreamMaxRequestsPerConnection(intValue(queue, arg));
                 case "--upstream-max-connection-duration" -> bootstrap.withUpstreamMaxConnectionDuration(millis(queue, arg));
                 case "--upstream-drain-timeout" -> bootstrap.withUpstreamDrainTimeout(millis(queue, arg));
+                case "--circuit-breakers" -> bootstrap.withCircuitBreakers(
+                        bootstrap.getCircuitBreakers().withDefaults(CircuitBreakers.Thresholds.parse(value(queue, arg))));
+                case "--circuit-breakers-for" -> circuitBreakersFor(bootstrap, value(queue, arg), arg, false);
+                case "--circuit-breakers-for-proxy" -> circuitBreakersFor(bootstrap, value(queue, arg), arg, true);
+                case "--retry-on" -> retryPolicy(bootstrap, b -> b.retryOn(RetryPolicy.parseRetryOn(value(queue, arg))));
+                case "--num-retries" -> retryPolicy(bootstrap, b -> b.numRetries(intValue(queue, arg)));
+                case "--per-try-timeout" -> retryPolicy(bootstrap,
+                        b -> b.perTryTimeout(Duration.ofMillis(millis(value(queue, arg), arg))));
+                case "--retriable-status-codes" -> retryPolicy(bootstrap,
+                        b -> b.retriableStatusCodes(RetryPolicy.parseStatusCodes(value(queue, arg))));
+                case "--retry-backoff" -> retryPolicy(bootstrap, b -> b.backoff(RetryPolicy.parseBackoff(value(queue, arg))));
+                case "--retry-non-idempotent" -> retryPolicy(bootstrap, b -> b.retryNonIdempotent(true));
+                case "--retry-max-replay-bytes" -> retryPolicy(bootstrap, b -> b.maxReplayBytes(intValue(queue, arg)));
+                case "--outlier-detection" -> {
+                    String spec = value(queue, arg);
+                    bootstrap.withOutlierDetection(spec.strip().equalsIgnoreCase("off") ? null : OutlierDetection.parse(spec));
+                }
                 case "--max-concurrent-per-client" -> {
                     maxConcurrentPerClient = intValue(queue, arg);
                     if (maxConcurrentPerClient <= 0) {
                         throw new IllegalArgumentException(arg + " needs a positive number");
                     }
                 }
+                case "--local-rate-limit" -> localRateLimit = LocalRateLimiter.parse(value(queue, arg));
+                case "--local-rate-limit-shadow" -> localRateLimitShadow = true;
+                case "--fault-delay" -> faultDelay = value(queue, arg);
+                case "--fault-abort" -> faultAbort = value(queue, arg);
+                case "--fault-header-control" -> faultHeaderControl = true;
+                case "--compress-responses" -> {
+                    // The length is optional: a number right after the flag.
+                    String next = queue.peekFirst();
+                    compressMinLength = next != null && next.strip().matches("\\d{1,9}")
+                            ? Integer.parseInt(queue.pollFirst().strip()) : ResponseCompressor.DEFAULT_MIN_CONTENT_LENGTH;
+                }
+                case "--ext-authz" -> extAuthz.put("service", value(queue, arg));
+                case "--ext-authz-timeout", "--ext-authz-allowed-headers", "--ext-authz-allowed-upstream-headers",
+                        "--ext-authz-cache-key-headers", "--ext-authz-cache-ttl", "--ext-authz-cache-max-entries" ->
+                        extAuthz.put(arg.substring("--ext-authz-".length()).replace('-', '_'), value(queue, arg));
+                case "--ext-authz-failure-mode-allow" -> extAuthz.put("failure_mode_allow", "true");
                 case "--cache-dir" -> cacheDir = Path.of(value(queue, arg));
                 case "--cache-size" -> cacheSizeMb = longValue(queue, arg);
                 case "--cache-memory" -> cacheMemoryMb = longValue(queue, arg);
@@ -782,6 +928,7 @@ public final class Launcher {
                     if (clientReplayConcurrency <= 0) throw new IllegalArgumentException(arg + " needs a positive number");
                 }
                 case "--keepserving" -> keepServing = true;
+                case "--mirror" -> mirror = RequestMirror.of(value(queue, arg));
                 case "--mitm" -> mitm = true;
                 case "--mitm-ca" -> caPath = Path.of(value(queue, arg));
                 case "--mitm-ca-password" -> caPassword = value(queue, arg);
@@ -829,6 +976,13 @@ public final class Launcher {
                         throw new IllegalArgumentException("unknown option: " + arg + "\n\n" + usage);
                     }
                 }
+            }
+        }
+        if (overload != null) {
+            try {
+                bootstrap.withOverloadManager(overload.build());
+            } catch (IllegalStateException e) {
+                throw new IllegalArgumentException(e.getMessage(), e);
             }
         }
         if (healthCheckPath != null) {
@@ -902,6 +1056,29 @@ public final class Launcher {
             bootstrap.withFiltersSource(withLimiter(bootstrap.getFiltersSource(),
                     ConcurrencyLimiter.builder().permits(maxConcurrentPerClient).build()));
         }
+        if (faultDelay != null || faultAbort != null || faultHeaderControl) {
+            // Changes a fault filter from the properties file, else goes after the concurrency
+            // limiters and an ext_authz filter from the properties file.
+            bootstrap.withFiltersSource(withFaults(bootstrap.getFiltersSource(), faultDelay, faultAbort,
+                    faultHeaderControl));
+        }
+        if (!extAuthz.isEmpty()) {
+            // Changes the filter from the properties file, if any, keeping its place; else after a
+            // concurrency limiter and before the other filters.
+            ExternalAuthorization fromConfig = ExternalAuthorization.find(bootstrap.getFiltersSource());
+            if (fromConfig == null && !extAuthz.containsKey("service")) {
+                throw new IllegalArgumentException("--ext-authz-* options need --ext-authz <url>");
+            }
+            ExternalAuthorization.Builder authz = fromConfig != null ? fromConfig.toBuilder() : ExternalAuthorization.builder();
+            try {
+                extAuthz.forEach(authz::set);
+                bootstrap.withFiltersSource(authz.build().placeIn(bootstrap.getFiltersSource()));
+            } catch (IllegalArgumentException | IllegalStateException e) {
+                throw new IllegalArgumentException("--ext-authz: " + e.getMessage(), e);
+            }
+        }
+        ExternalAuthorization authorization = ExternalAuthorization.find(bootstrap.getFiltersSource());
+        if (authorization != null) resources.add(authorization);
         if (warcDir != null) {
             // First among the filters, so it records messages before others change them.
             WarcRecorder recorder = WarcRecorder.builder(warcDir).build();
@@ -997,6 +1174,16 @@ public final class Launcher {
         for (LauncherExtension extension : extensions) {
             extension.configure(bootstrap, console);
         }
+        if (localRateLimit != null) {
+            // After the scripts, so a key a script computes (a header it sets) is there to read,
+            // and in place of a limiter from the properties file.
+            bootstrap.withFiltersSource(withRateLimiterLast(bootstrap.getFiltersSource(),
+                    localRateLimit.shadow(localRateLimitShadow).build(), false));
+        } else {
+            // A limiter from the properties file goes after the scripts too, in shadow mode with
+            // --local-rate-limit-shadow.
+            bootstrap.withFiltersSource(withRateLimiterLast(bootstrap.getFiltersSource(), null, localRateLimitShadow));
+        }
         if (!serverReplay.isEmpty()) {
             for (Path recording : serverReplay) replayOptions.load(recording);
             ServerReplay replay = replayOptions.build();
@@ -1010,12 +1197,17 @@ public final class Launcher {
         if (!modifyBody.isEmpty()) bootstrap.plusFiltersSource(ModifyBody.of(modifyBody.toArray(String[]::new)));
         if (!modifyHeaders.isEmpty()) bootstrap.plusFiltersSource(ModifyHeaders.of(modifyHeaders.toArray(String[]::new)));
         if (stickyCookie != null) bootstrap.plusFiltersSource(StickyCookie.of(stickyCookie));
+        // After the filters, whichever order they come in; it replaces a mirror from the properties file.
+        if (mirror != null) bootstrap.withRequestMirror(mirror);
         ClientReplayPlan plan = null;
         if (!clientReplay.isEmpty()) {
             plan = new ClientReplayPlan(List.copyOf(clientReplay), clientReplayConcurrency, keepServing);
         } else if (keepServing || clientReplayConcurrency != 1) {
             throw new IllegalArgumentException("--keepserving and --client-replay-concurrency need --client-replay");
         }
+        // Last among the filters, after scripts and addons too, so it compresses finished bodies.
+        bootstrap.withFiltersSource(withCompressorLast(bootstrap.getFiltersSource(), compressMinLength < 0 ? null
+                : ResponseCompressor.builder().minContentLength(compressMinLength).build()));
         // For the admin's /server_info, which redacts the secrets among them.
         bootstrap.withCommandLineOptions(List.of(args));
         return new Parsed(bootstrap, List.copyOf(resources), plan);
@@ -1090,6 +1282,13 @@ public final class Launcher {
         }
     }
 
+    /** A connection limit: a number of connections, or 0 for no limit. */
+    private static int connectionLimit(Deque<String> queue, String option) {
+        int n = intValue(queue, option);
+        if (n < 0) throw new IllegalArgumentException(option + " needs a number of connections (0 = no limit), got: " + n);
+        return n;
+    }
+
     /** UDP ports, comma-separated, or {@code any} for every port (none). */
     private static int[] ports(String list, String option) {
         String trimmed = list.strip();
@@ -1144,6 +1343,36 @@ public final class Launcher {
      * --chained-proxy-backoff-deterministic} (without): the maximum defaults to 8 x the initial
      * wait, as {@code chained_proxy_backoff_max_ms} does, and 0 turns waiting off.
      */
+    /** {@code --circuit-breakers-for} and {@code --circuit-breakers-for-proxy}: {@code host:port=<thresholds>}. */
+    private static void circuitBreakersFor(HttpProxyServerBootstrap bootstrap, String v, String option, boolean proxy) {
+        int eq = v.indexOf('=');
+        if (eq <= 0) throw new IllegalArgumentException(option + " needs <host:port>=<thresholds>, got: " + v);
+        String hostAndPort = v.substring(0, eq).strip();
+        CircuitBreakers.Thresholds thresholds = CircuitBreakers.Thresholds.parse(v.substring(eq + 1));
+        CircuitBreakers breakers = bootstrap.getCircuitBreakers();
+        bootstrap.withCircuitBreakers(proxy ? breakers.forChainedProxy(hostAndPort, thresholds)
+                : breakers.forHost(hostAndPort, thresholds));
+    }
+
+    /** Changes the retry policy set so far (or a new one) with {@code change}: {@code --retry-on} and the flags beside it. */
+    private static void retryPolicy(HttpProxyServerBootstrap bootstrap, Consumer<RetryPolicy.Builder> change) {
+        RetryPolicy policy = bootstrap.getRetryPolicy();
+        RetryPolicy.Builder b = policy == null ? RetryPolicy.builder() : policy.toBuilder();
+        change.accept(b);
+        bootstrap.withRetryPolicy(b.build());
+    }
+
+    /** A number of milliseconds, at least 0. */
+    private static long millis(String v, String option) {
+        try {
+            long ms = Long.parseLong(v.strip());
+            if (ms >= 0) return ms;
+        } catch (NumberFormatException e) {
+            // below
+        }
+        throw new IllegalArgumentException(option + " needs a number of milliseconds, got: " + v);
+    }
+
     private static void chainedProxyBackoff(HttpProxyServerBootstrap bootstrap, String v, String option, boolean jitter) {
         int colon = v.indexOf(':');
         long initial = millis(colon < 0 ? v : v.substring(0, colon), v, option);
@@ -1215,6 +1444,13 @@ public final class Launcher {
         return options != null ? options : StatsRegistry.builder();
     }
 
+    /** The overload manager the flags build: {@code options}, or the one from {@code --config} to add to, or a new one. */
+    private static OverloadManager.Builder overloadOptions(OverloadManager.Builder options, HttpProxyServerBootstrap bootstrap) {
+        if (options != null) return options;
+        OverloadManager fromConfig = bootstrap.getOverloadManager();
+        return fromConfig != null ? fromConfig.toBuilder() : OverloadManager.builder();
+    }
+
     /** {@code source} with {@code limiter} replacing its concurrency limiters, or first if it has none. */
     private static HttpFiltersSource withLimiter(HttpFiltersSource source, ConcurrencyLimiter limiter) {
         List<HttpFiltersSource> sources = source instanceof HttpFiltersChain chain
@@ -1227,6 +1463,81 @@ public final class Launcher {
             }
         }
         sources.add(Math.max(at, 0), limiter);
+        return HttpFiltersChain.of(sources.toArray(HttpFiltersSource[]::new));
+    }
+
+    /**
+     * {@code source} with its local rate limiters moved to the end, or replaced there by {@code
+     * limiter} when it is not null; {@code shadow} puts the limiters moved in shadow mode.
+     */
+    private static HttpFiltersSource withRateLimiterLast(HttpFiltersSource source, LocalRateLimiter limiter,
+            boolean shadow) {
+        List<HttpFiltersSource> sources = source instanceof HttpFiltersChain chain
+                ? new ArrayList<>(chain.sources()) : new ArrayList<>(List.of(source));
+        List<HttpFiltersSource> limiters = new ArrayList<>();
+        sources.removeIf(s -> s instanceof LocalRateLimiter && limiters.add(s));
+        if (shadow && limiter == null && limiters.isEmpty()) {
+            throw new IllegalArgumentException("--local-rate-limit-shadow needs --local-rate-limit or local_rate_limit");
+        }
+        if (limiter == null && limiters.isEmpty()) return source;
+        if (limiter != null) {
+            sources.add(limiter);
+        } else {
+            for (HttpFiltersSource s : limiters) {
+                LocalRateLimiter l = (LocalRateLimiter) s;
+                sources.add(shadow && !l.shadow() ? l.toBuilder().shadow(true).build() : l);
+            }
+        }
+        return HttpFiltersChain.of(sources.toArray(HttpFiltersSource[]::new));
+    }
+
+    /**
+     * {@code source} with its fault filter changed by the {@code --fault-*} flags, or with a new
+     * one after its concurrency limiters and its {@link ExternalAuthorization} (first if it has
+     * neither), where the properties file and {@link ExternalAuthorization#placeIn} put it too.
+     */
+    private static HttpFiltersSource withFaults(HttpFiltersSource source, String delay, String abort,
+            boolean headerControl) {
+        List<HttpFiltersSource> sources = source == null ? new ArrayList<>()
+                : source instanceof HttpFiltersChain chain ? new ArrayList<>(chain.sources())
+                : new ArrayList<>(List.of(source));
+        int at = -1;
+        for (int i = 0; i < sources.size() && at < 0; i++) {
+            if (sources.get(i) instanceof FaultInjection) at = i;
+        }
+        FaultInjection.Builder faults = at >= 0 ? ((FaultInjection) sources.remove(at)).toBuilder()
+                : FaultInjection.builder();
+        if (delay != null) faults.delay(delay);
+        if (abort != null) faults.abort(abort);
+        if (headerControl) faults.headerControl(true);
+        if (at < 0) {
+            at = 0;
+            for (int i = 0; i < sources.size(); i++) {
+                if (sources.get(i) instanceof ConcurrencyLimiter || sources.get(i) instanceof ExternalAuthorization) {
+                    at = i + 1;
+                }
+            }
+        }
+        sources.add(at, faults.build());
+        return HttpFiltersChain.of(sources.toArray(HttpFiltersSource[]::new));
+    }
+
+    /**
+     * {@code source} with its response compressor moved last, or with {@code replacement} last in
+     * place of any it has; {@code source} itself when it has none and there is no replacement.
+     */
+    private static HttpFiltersSource withCompressorLast(HttpFiltersSource source, ResponseCompressor replacement) {
+        List<HttpFiltersSource> sources = source instanceof HttpFiltersChain chain
+                ? new ArrayList<>(chain.sources()) : new ArrayList<>(List.of(source));
+        ResponseCompressor compressor = replacement;
+        for (int i = sources.size() - 1; i >= 0; i--) {
+            if (sources.get(i) instanceof ResponseCompressor existing) {
+                sources.remove(i);
+                if (compressor == null) compressor = existing;
+            }
+        }
+        if (compressor == null) return source;
+        sources.add(compressor);
         return HttpFiltersChain.of(sources.toArray(HttpFiltersSource[]::new));
     }
 

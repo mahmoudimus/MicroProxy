@@ -57,6 +57,8 @@ final class ProxyStats {
     /** {@code listener_manager.listener_stopped}: listeners closed. */
     final Counter listenerStopped;
     private final ClusterTable clusters;
+    /** Which upstreams' circuit breakers are open, per cluster: what the clusters' {@code circuit_breakers.*} gauges read. */
+    final UpstreamCircuitBreakers.OpenCounts breakersOpen = new UpstreamCircuitBreakers.OpenCounts();
     /** {@code http2.downstream.*} and {@code http2.upstream.*}. */
     final ProtocolStats.Http2Stats http2Downstream;
     final ProtocolStats.Http2Stats http2Upstream;
@@ -77,17 +79,25 @@ final class ProxyStats {
     private final Map<String, Object> quicScopes = new ConcurrentHashMap<>();
 
     ProxyStats(StatsRegistry registry, String listenerName) {
+        this(registry, listenerName, null);
+    }
+
+    /**
+     * With {@code outliers}, the proxy's outlier detection, every cluster has the {@code
+     * outlier_detection.*} stats.
+     */
+    ProxyStats(StatsRegistry registry, String listenerName, OutlierDetector outliers) {
         this.registry = registry;
         this.enabled = registry.enabled();
         this.http = new HttpStats(registry, TagExtractor.sanitize(listenerName));
         this.listener = new ListenerStats(StatsRegistry.NOOP, "-");
         this.tlsInspector = new TlsInspectorStats(registry);
         this.proxyProtocol = new ProxyProtocolStats(registry);
-        this.direct = new ClusterStats(registry, "direct");
+        this.direct = new ClusterStats(registry, "direct", breakersOpen, outliers);
         this.cache = new ClusterStats(registry, "cache");
         this.replay = new ClusterStats(registry, "replay");
         this.listenerStopped = registry.counter("listener_manager.listener_stopped", "Listeners closed");
-        this.clusters = new ClusterTable(registry);
+        this.clusters = new ClusterTable(registry, breakersOpen, outliers);
         this.http2Downstream = new ProtocolStats.Http2Stats(registry, "downstream");
         this.http2Upstream = new ProtocolStats.Http2Stats(registry, "upstream");
         this.http3Downstream = new ProtocolStats.Http3Stats(registry, "downstream");
@@ -232,7 +242,8 @@ final class ProxyStats {
      */
     static final java.util.Set<String> RESERVED_PREFIXES = java.util.Set.of("cache", "cluster", "connection_pool",
             "hooks", "http", "http2", "http3", "listener", "listener_manager", "masque", "proxy_proto", "quic",
-            "quic_transparent", "script", "server", "socks", "tls_inspector", "tunnel", "websocket");
+            "quic_transparent", "script", "server", "socks", "tls_inspector", "tunnel", "websocket",
+            "overload");
 
     private static final java.util.regex.Pattern STATS_PREFIX =
             java.util.regex.Pattern.compile("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)*");
@@ -325,6 +336,8 @@ final class ProxyStats {
         final Counter rqHeadersWithUnderscoresDropped;
         final Counter rqHeadersWithUnderscoresRejected;
         final Counter rqTooManyHeaders;
+        final Counter rqFailedPathNormalization;
+        final Counter rqRedirectedWithNormalizedPath;
         /** {@code downstream_rq_response_flag.<flag>}, by flag ordinal, made on first use. */
         private final AtomicReferenceArray<Counter> rqFlags = new AtomicReferenceArray<>(FLAGS.length);
         final Counter cxTotal;
@@ -342,6 +355,10 @@ final class ProxyStats {
         final Counter cxDrainClose;
         final Counter cxMaxRequestsReached;
         final Counter cxMaxDurationReached;
+        /** Requests the overload manager's {@code stop_accepting_requests} answered {@code 503}. */
+        final Counter rqOverloadClose;
+        /** Client connections the overload manager's {@code disable_http_keepalive} closed after a request. */
+        final Counter cxOverloadDisableKeepalive;
 
         HttpStats(StatsRegistry registry, String name) {
             this.registry = registry;
@@ -366,9 +383,9 @@ final class ProxyStats {
             rqChunkedLength = registry.counter(prefix + "downstream_rq_chunked_length",
                     "HTTP/1.1 requests with both Transfer-Encoding and Content-Length, accepted with the Content-Length dropped");
             rqTimeout = registry.counter(prefix + "downstream_rq_timeout",
-                    "Requests answered 408 because the whole request did not arrive within request_timeout");
+                    "Requests whose whole request did not arrive within request_timeout (408, or reset once the response started)");
             rqIdleTimeout = registry.counter(prefix + "downstream_rq_idle_timeout",
-                    "HTTP/2 and HTTP/3 streams reset after stream_idle_timeout without a frame");
+                    "HTTP/2 and HTTP/3 requests whose body stalled for stream_idle_timeout (408, or reset once the response started)");
             rqMaxDurationReached = registry.counter(prefix + "downstream_rq_max_duration_reached",
                     "Exchanges ended because they exceeded max_stream_duration");
             rqHeadersWithUnderscoresDropped = registry.counter(prefix + "downstream_rq_headers_with_underscores_dropped",
@@ -377,6 +394,10 @@ final class ProxyStats {
                     "Requests answered 400 because a header name contains an underscore");
             rqTooManyHeaders = registry.counter(prefix + "downstream_rq_too_many_headers",
                     "Requests answered 431 because they have more than max_headers_count headers");
+            rqFailedPathNormalization = registry.counter(prefix + "downstream_rq_failed_path_normalization",
+                    "Requests answered 400 by path normalization");
+            rqRedirectedWithNormalizedPath = registry.counter(prefix + "downstream_rq_redirected_with_normalized_path",
+                    "Requests answered 307 with their path's escaped slashes unescaped");
             cxTotal = registry.counter(prefix + "downstream_cx_total", "Client connections");
             cxActive = registry.gauge(prefix + "downstream_cx_active", "Client connections open");
             cxHttp1 = registry.counter(prefix + "downstream_cx_http1_total", "Client connections that carried HTTP/1");
@@ -395,6 +416,10 @@ final class ProxyStats {
                     "Client connections closed after max_requests_per_connection requests");
             cxMaxDurationReached = registry.counter(prefix + "downstream_cx_max_duration_reached",
                     "Client connections closed after max_connection_duration");
+            rqOverloadClose = registry.counter(prefix + "downstream_rq_overload_close",
+                    "Requests answered 503 (OM) by the overload manager's stop_accepting_requests");
+            cxOverloadDisableKeepalive = registry.counter(prefix + "downstream_cx_overload_disable_keepalive",
+                    "Client connections closed after a request by the overload manager's disable_http_keepalive");
         }
 
         /** Counts a request whose exchange starts on a {@code kind} channel ({@code h1}, {@code h2} or {@code h3}). */
@@ -456,6 +481,12 @@ final class ProxyStats {
         final Counter cxDestroy;
         final Counter sslHandshake;
         final Counter sslConnectionError;
+        /** Connections closed as accepted, over {@code global_downstream_max_connections}. */
+        final Counter cxOverflow;
+        /** Connections closed as accepted, over {@code max_connections_per_client}. */
+        final Counter cxOverflowPerClient;
+        /** Connections closed as accepted by the overload manager's {@code reject_incoming_connections}. */
+        final Counter cxOverloadReject;
 
         ListenerStats(StatsRegistry registry, String address) {
             String p = "listener." + address + ".";
@@ -466,6 +497,12 @@ final class ProxyStats {
             cxDestroy = registry.counter(p + "downstream_cx_destroy", "Connections closed");
             sslHandshake = registry.counter(p + "ssl.handshake", "TLS handshakes with clients that succeeded");
             sslConnectionError = registry.counter(p + "ssl.connection_error", "TLS handshakes with clients that failed");
+            cxOverflow = registry.counter(p + "downstream_cx_overflow",
+                    "Connections closed as accepted: the proxy held global_downstream_max_connections already");
+            cxOverflowPerClient = registry.counter(p + "downstream_cx_overflow_per_client",
+                    "Connections closed as accepted: their client held max_connections_per_client already");
+            cxOverloadReject = registry.counter(p + "downstream_cx_overload_reject",
+                    "Connections closed as accepted by the overload manager's reject_incoming_connections");
         }
     }
 
@@ -552,11 +589,23 @@ final class ProxyStats {
         // Epic #93's upstream connection limits; counted by the task that enforces them.
         final Counter cxMaxRequests;
         final Counter cxMaxDurationReached;
+        /** Connections refused by the upstream's {@code max_connections} circuit breaker. */
+        final Counter cxOverflow;
+        /** Requests refused by the upstream's {@code max_pending_requests} or {@code max_requests} breaker. */
+        final Counter rqPendingOverflow;
+        /** Retries refused by the upstream's {@code max_retries} breaker. */
+        final Counter rqRetryOverflow;
         final Counter rqTotal;
         final Gauge rqActive;
         private final Counter[] rqClass = new Counter[6];
         final Histogram rqTime;
         final Counter rqRetry;
+        /** Retried requests whose last attempt got a response the retry policy let through. */
+        final Counter rqRetrySuccess;
+        /** Requests the retry policy would have retried again, with no retry left ({@code URX}). */
+        final Counter rqRetryLimitExceeded;
+        /** Attempts whose response head did not come within the retry policy's per-try timeout. */
+        final Counter rqPerTryTimeout;
         final Counter rqTimeout;
         final Counter rqRxReset;
         final Counter sslHandshake;
@@ -567,6 +616,8 @@ final class ProxyStats {
         final Counter backoffEngaged;
         final Counter failover;
         final Gauge backoffActive;
+        /** {@code outlier_detection.*}: the proxy's outlier detection about the cluster's upstreams (no-ops without one). */
+        final OutlierStats outlier;
         /** What the cluster is ({@link #CHAINED_PROXY}, {@link #HOST}), for the admin listener; null for the fixed ones. */
         volatile String kind;
         /** When it was last handed out, for {@link StatsRegistry.Overflow#LRU}. */
@@ -575,6 +626,20 @@ final class ProxyStats {
         private final StatsRegistry registry;
 
         ClusterStats(StatsRegistry registry, String name) {
+            this(registry, name, null);
+        }
+
+        /**
+         * With {@code breakersOpen}, the cluster has the {@code circuit_breakers.default.*_open}
+         * gauges, 1 while any of its upstreams has that breaker open.
+         */
+        ClusterStats(StatsRegistry registry, String name, UpstreamCircuitBreakers.OpenCounts breakersOpen) {
+            this(registry, name, breakersOpen, null);
+        }
+
+        /** With {@code outliers}, the proxy's outlier detection, the cluster has the {@code outlier_detection.*} stats too. */
+        ClusterStats(StatsRegistry registry, String name, UpstreamCircuitBreakers.OpenCounts breakersOpen,
+                OutlierDetector outliers) {
             this.registry = registry;
             this.name = name;
             this.enabled = registry.enabled();
@@ -596,6 +661,18 @@ final class ProxyStats {
                     "Connections retired after the upstream max_requests_per_connection requests");
             cxMaxDurationReached = counter(p + "upstream_cx_max_duration_reached",
                     "Connections retired after the upstream max_connection_duration");
+            cxOverflow = counter(p + "upstream_cx_overflow", "Connections refused by the max_connections circuit breaker");
+            rqPendingOverflow = counter(p + "upstream_rq_pending_overflow",
+                    "Requests refused by the max_pending_requests or max_requests circuit breaker");
+            rqRetryOverflow = counter(p + "upstream_rq_retry_overflow", "Retries refused by the max_retries circuit breaker");
+            if (breakersOpen != null && registry.enabled()) {
+                for (UpstreamCircuitBreakers.Resource r : UpstreamCircuitBreakers.Resource.values()) {
+                    names.add(p + "circuit_breakers.default." + r.gauge);
+                    registry.gauge(p + "circuit_breakers.default." + r.gauge,
+                            "1 while an upstream of the cluster has its " + r.threshold + " circuit breaker open",
+                            () -> breakersOpen.open(name, r) > 0 ? 1 : 0);
+                }
+            }
             rqTotal = counter(p + "upstream_rq_total", "Requests sent to the cluster");
             rqActive = gauge(p + "upstream_rq_active", "Requests to the cluster in progress");
             rqClass[0] = StatsRegistry.NOOP.counter("none");
@@ -603,7 +680,14 @@ final class ProxyStats {
                 rqClass[c] = counter(p + "upstream_rq_" + c + "xx", "Responses from the cluster by status class");
             }
             rqTime = histogram(p + "upstream_rq_time", "Milliseconds from sending a request to the end of its response");
-            rqRetry = counter(p + "upstream_rq_retry", "Requests sent again on a new connection");
+            rqRetry = counter(p + "upstream_rq_retry",
+                    "Requests sent again: after a stale connection, or by the retry policy");
+            rqRetrySuccess = counter(p + "upstream_rq_retry_success",
+                    "Retried requests whose last attempt got a response the retry policy let through");
+            rqRetryLimitExceeded = counter(p + "upstream_rq_retry_limit_exceeded",
+                    "Requests the retry policy would have retried again, with no retry left");
+            rqPerTryTimeout = counter(p + "upstream_rq_per_try_timeout",
+                    "Attempts whose response head did not come within the retry policy's per-try timeout");
             rqTimeout = counter(p + "upstream_rq_timeout", "Requests whose response did not come in time");
             rqRxReset = counter(p + "upstream_rq_rx_reset", "Requests the server reset or closed the connection of");
             sslHandshake = counter(p + "ssl.handshake", "TLS handshakes with the cluster that succeeded");
@@ -615,6 +699,7 @@ final class ProxyStats {
             backoffEngaged = counter(p + "backoff_engaged", "Waits before trying the cluster after earlier attempts failed");
             failover = counter(p + "failover", "Connection attempts that failed and moved on to the route's next choice");
             backoffActive = gauge(p + "backoff_active", "Requests waiting before they try the cluster (backing off)");
+            outlier = outliers == null ? OutlierStats.NOOP : new OutlierStats(this, p + "outlier_detection.", outliers);
         }
 
         private Counter counter(String name, String help) {
@@ -684,18 +769,91 @@ final class ProxyStats {
     }
 
     /**
+     * A cluster's {@code outlier_detection.*} stats, under Envoy's names: what the proxy's outlier
+     * detection found and did about the cluster's upstreams.
+     */
+    static final class OutlierStats implements OutlierDetector.Counters {
+        /** Counts nothing: the clusters of a proxy without outlier detection. */
+        static final OutlierStats NOOP = new OutlierStats();
+
+        final Counter ejectionsEnforcedTotal;
+        final Counter ejectionsOverflow;
+        /** Envoy's deprecated count of {@code consecutive_5xx} detections. */
+        final Counter ejectionsConsecutive5xx;
+        private final Counter[] detected = new Counter[OutlierDetector.Type.values().length];
+        private final Counter[] enforced = new Counter[OutlierDetector.Type.values().length];
+
+        private OutlierStats() {
+            Counter none = StatsRegistry.NOOP.counter("none");
+            ejectionsEnforcedTotal = none;
+            ejectionsOverflow = none;
+            ejectionsConsecutive5xx = none;
+            java.util.Arrays.fill(detected, none);
+            java.util.Arrays.fill(enforced, none);
+        }
+
+        /** The stats named {@code prefix}{@code *} of {@code cluster}, whose {@code ejections_active} {@code outliers} reads. */
+        OutlierStats(ClusterStats cluster, String prefix, OutlierDetector outliers) {
+            ejectionsEnforcedTotal = cluster.counter(prefix + "ejections_enforced_total",
+                    "Upstreams of the cluster ejected by outlier detection");
+            ejectionsOverflow = cluster.counter(prefix + "ejections_overflow",
+                    "Ejections not made because max_ejection_percent of the routes were ejected");
+            ejectionsConsecutive5xx = cluster.counter(prefix + "ejections_consecutive_5xx",
+                    "Consecutive 5xx detections (deprecated in Envoy: ejections_detected_consecutive_5xx)");
+            for (OutlierDetector.Type type : OutlierDetector.Type.values()) {
+                detected[type.ordinal()] = cluster.counter(prefix + "ejections_detected_" + type.statName,
+                        "Upstreams of the cluster found to be outliers by " + type.statName + ", ejected or not");
+                enforced[type.ordinal()] = cluster.counter(prefix + "ejections_enforced_" + type.statName,
+                        "Upstreams of the cluster ejected for " + type.statName);
+            }
+            if (cluster.registry.enabled()) {
+                String name = cluster.name;
+                cluster.names.add(prefix + "ejections_active");
+                cluster.registry.gauge(prefix + "ejections_active", "Upstreams of the cluster ejected now",
+                        () -> outliers.active(name));
+            }
+        }
+
+        @Override
+        public void detected(OutlierDetector.Type type) {
+            detected[type.ordinal()].inc();
+            if (type == OutlierDetector.Type.CONSECUTIVE_5XX) ejectionsConsecutive5xx.inc();
+        }
+
+        @Override
+        public void enforced(OutlierDetector.Type type) {
+            ejectionsEnforcedTotal.inc();
+            enforced[type.ordinal()].inc();
+        }
+
+        @Override
+        public void overflow() {
+            ejectionsOverflow.inc();
+        }
+    }
+
+    /**
      * The clusters other than {@code direct}, {@code cache} and {@code replay}: at most {@link
      * StatsRegistry#maxClusters()}, past which new ones share {@code other} or evict the least
      * recently used. Lookups of a known cluster take no lock.
      */
     static final class ClusterTable {
         private final StatsRegistry registry;
+        private final UpstreamCircuitBreakers.OpenCounts breakersOpen;
+        /** The proxy's outlier detection, or null without one. */
+        private final OutlierDetector outliers;
         private final Map<String, ClusterStats> clusters = new ConcurrentHashMap<>();
         private final ReentrantLock lock = new ReentrantLock();
         private volatile ClusterStats other;
 
-        ClusterTable(StatsRegistry registry) {
+        ClusterTable(StatsRegistry registry, UpstreamCircuitBreakers.OpenCounts breakersOpen) {
+            this(registry, breakersOpen, null);
+        }
+
+        ClusterTable(StatsRegistry registry, UpstreamCircuitBreakers.OpenCounts breakersOpen, OutlierDetector outliers) {
+            this.outliers = outliers;
             this.registry = registry;
+            this.breakersOpen = breakersOpen;
         }
 
         ClusterStats get(String name, String kind) {
@@ -712,7 +870,7 @@ final class ProxyStats {
                     if (registry.clusterOverflow() == StatsRegistry.Overflow.OTHER) return other();
                     evictLeastRecentlyUsed();
                 }
-                c = new ClusterStats(registry, name);
+                c = new ClusterStats(registry, name, breakersOpen, outliers);
                 c.kind = kind;
                 clusters.put(name, c);
                 return c;
@@ -724,7 +882,7 @@ final class ProxyStats {
         private ClusterStats other() {
             ClusterStats o = other;
             if (o == null) {
-                o = new ClusterStats(registry, StatsRegistry.OTHER_CLUSTER);
+                o = new ClusterStats(registry, StatsRegistry.OTHER_CLUSTER, breakersOpen, outliers);
                 other = o;
             }
             return o;

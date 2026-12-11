@@ -17,27 +17,41 @@ as it did; trackers, filters, scripts (`ctx.failure`, `ctx.response_flags`,
 | the server's name did not resolve (`UnresolvedHost`) | `DF` | `proxy_failure:unresolved_host` |
 | TLS with the server or a chained proxy failed (`TlsFailed`) | `UF`, and `%UPSTREAM_TRANSPORT_FAILURE_REASON%` (`TlsFailed.reason()`: `certificate_revoked: ...`) | `proxy_failure:tls_failed` |
 | the server did not answer in time (`ServerTimeout`) | `UT` | `proxy_failure:server_timeout` (`upstream_response_timeout` mid-response) |
-| a malformed response (`BadServerResponse`) | `UPE` | `proxy_failure:bad_server_response` |
+| a malformed response (`BadServerResponse`), one whose head has more fields than `max_headers_count` included | `UPE` | `proxy_failure:bad_server_response` |
 | the server closed before its response head was complete | `UC` | `proxy_failure:bad_server_response` |
 | the server reset or closed mid-response | `UR` | `upstream_reset_after_response_started` |
 | nowhere to send it (`NoRoute`) | `NR` | `proxy_failure:no_route` |
-| the shared pool was exhausted (`NoConnectionAvailable`) | `UO` | `proxy_failure:no_connection_available` |
+| the shared pool was exhausted, or an upstream's [circuit breaker](../guides/upstream-resilience.md#circuit-breakers) was open (`NoConnectionAvailable`) | `UO` | `proxy_failure:no_connection_available` |
 | a relay's backend had no tunnel agent connected (`NoTunnelAgent`, `503`) | `UH` | `proxy_failure:no_tunnel_agent` |
+| [outlier detection](../guides/upstream-resilience.md#outlier-detection) has ejected every route of the request, such as the server it goes straight to (`NoHealthyUpstream`) | `UH` | `proxy_failure:no_healthy_upstream` |
 | a refused or malformed request (`BadRequest`), or one too large (`RequestTooLarge`) | `DPE` | `proxy_failure:bad_request`, `proxy_failure:request_too_large`, `downstream_protocol_error` |
+| a request head over `max_headers_count` (`431`) | `DPE` | `http1.too_many_headers`, `http2.too_many_headers`, `http3.too_many_headers` |
+| a request head over its size limit, `max_request_headers_kb` or the protocol's own (`431`) | `DPE` | `http1.headers_too_large`, `http2.headers_too_large`, `http3.headers_too_large` |
+| a request header (or trailer) name with an underscore, refused (`400`) by `headers_with_underscores_action` `reject_request` | `DPE` | `unexpected_underscore` |
 | the client left before the response was complete | `DC` | `downstream_remote_disconnect` |
 | the client reset its HTTP/2 or HTTP/3 stream | `DR` | `downstream_remote_reset` |
 | a `ConcurrencyLimiter` refused it | `RL` | `concurrency_limited` |
-| every chained proxy (with backoff between them) failed | `URX`, with the last one's flag | as the last failure |
-| an exchange, tunnel or CONNECT-UDP flow sat idle for the idle timeout | `SI` | `stream_idle_timeout` |
+| a `LocalRateLimiter` refused it (not in shadow mode) | `RL` | `local_rate_limited` |
+| a [`FaultInjection`](../guides/fault-injection.md) filter delayed it (`--fault-delay`) | `DI` | as the rest of the exchange (`via_upstream`, ...) |
+| a `FaultInjection` filter answered it itself (`--fault-abort`), or a script that called `ctx.add_response_flag("FI")` | `FI` | `fault_filter_abort` (a script's answer: `filter`) |
+| every chained proxy (with backoff between them) failed; or the [retry policy](../guides/upstream-resilience.md#retry-policy) would have retried the last attempt, but `num_retries` were used up | `URX`, with the last one's flag | as the last failure (`via_upstream` for a relayed response) |
+| an exchange, tunnel or CONNECT-UDP flow sat idle for the idle timeout, or an HTTP/2 or HTTP/3 request body for `stream_idle_timeout` (`408` before the response) | `SI` | `stream_idle_timeout` |
+| an exchange, tunnel or flow still in progress when its client connection's `drain_timeout` was up after its `max_connection_duration` or `max_requests_per_connection` ([connection lifetime](../guides/protocol-policies.md#connection-lifetime)) | `DT` | `max_connection_duration_reached`, `max_requests_per_connection_reached` |
+| the whole request did not arrive within `request_timeout` (`408` before the response) | none (`LR` if the response had started) | `request_overall_timeout` |
+| the exchange took longer than `max_stream_duration` (`408` before the response; the stream reset or the HTTP/1 connection closed after) | `DT` | `max_duration_timeout` |
 | the proxy authenticator refused the client (`407`) | `UAEX` | `auth_rejected` |
+| an [external authorization](../guides/external-authorization.md) service refused the request (its answer) / did not answer in time, failed or answered `5xx` (`403`) | `UAEX` (none with failure mode allow) | `ext_authz_denied` / `ext_authz_error` |
+| the [external authorization](../guides/external-authorization.md) check cannot carry the client's request (a control character in a header sent to the service) (`400`) | `DPE` | `ext_authz_invalid_request` |
+| the [overload manager](../guides/overload-manager.md)'s `stop_accepting_requests` refused it (`503`) | `OM` | `overload` |
 | a filter aborted the exchange (returned `null`) | `LR` | `filter_aborted` |
 | `425 Too Early` for a request in 0-RTT data | none | `too_early` |
+| [path normalization](../guides/reverse-proxy.md#path-normalization) refused the request (`400`) or redirected it (`307`) | none | `path_normalization_failed` |
 | served from the cache, or by a filter's short-circuit, or from a replay | none | `cache`, `filter`, `replay` |
 | the server's response, relayed | none | `via_upstream` |
 | a transparent QUIC flow | none (`UAEX` when the authenticator refused it) | `quic_relayed`, `quic_dropped`, `quic_streams` |
 
 The `ConcurrencyLimiter` answers `429` by default, as a rate limit does, so it sets `RL` rather
-than `UO` (Envoy's circuit-breaker overflow, which this proxy keeps for its exhausted pool). A
-`425 Too Early` has no flag: Envoy has none for it, and a custom one would be meaningless to its
-tools; `too_early` in the details tells it apart. A response from the cache gets no `RFCF` either,
+than `UO` (Envoy's circuit-breaker overflow, which this proxy keeps for its circuit breakers and its
+exhausted pool). A `425 Too Early` has no flag: Envoy has none for it, and a custom one would be
+meaningless to its tools; `too_early` in the details tells it apart. A response from the cache gets no `RFCF` either,
 since the cache is no filter of Envoy's: `cache` in the details and `%MP_RESPONSE_SOURCE%` say it.

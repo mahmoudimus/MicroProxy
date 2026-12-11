@@ -40,6 +40,7 @@ import org.microproxy.stats.Histogram;
 import org.microproxy.stats.Metric;
 import org.microproxy.stats.StatsFormatter;
 import org.microproxy.stats.StatsRegistry;
+import org.microproxy.stats.TagExtractor;
 
 /**
  * The admin listener: Envoy's admin API, reimplemented on the JDK's {@code com.sun.net.httpserver}
@@ -119,7 +120,8 @@ final class AdminServer {
                 new Endpoint("/stats/prometheus", "the stats in Prometheus's text format 0.0.4; ?filter=, ?usedonly",
                         GET, (p, m) -> prometheus(p)),
                 new Endpoint("/ready", "200 LIVE when ready for traffic, else 503 and the state "
-                        + "(DRAINING, INITIALIZING, HEALTH_CHECK_FAILED, NOT_READY); needs no token", GET, (p, m) -> ready()),
+                        + "(DRAINING, INITIALIZING, HEALTH_CHECK_FAILED, OVERLOADED, NOT_READY); needs no token", GET,
+                        (p, m) -> ready()),
                 new Endpoint("/live", "200 ALIVE unless the proxy has stopped or its listener no longer accepts "
                         + "(503 and STOPPED or NOT_ACCEPTING), for a liveness probe", GET, (p, m) -> live()),
                 new Endpoint("/server_info", "version, state, uptime, listeners, features, JVM and command line (JSON)",
@@ -138,7 +140,9 @@ final class AdminServer {
                 new Endpoint("/drain_listeners", "POST: stop accepting connections; ?graceful drains for the drain "
                         + "time first; ?inboundonly is accepted (every proxy listener is inbound)", POST,
                         (p, m) -> drainListeners(p)),
-                new Endpoint("/quitquitquit", "POST: stop the proxy gracefully", POST, (p, m) -> quit()));
+                new Endpoint("/quitquitquit", "POST: stop the proxy gracefully", POST, (p, m) -> quit()),
+                new Endpoint("/overload", "the overload manager's resource pressures and actions (JSON)", GET,
+                        (p, m) -> Reply.json(server.overload.describe())));
         this.endpoints = !statsOnly ? all : all.stream()
                 .filter(e -> e.path.equals("/") || STATS_PATHS.contains(e.path)).toList();
     }
@@ -393,6 +397,7 @@ final class AdminServer {
         ServerState state = server.state();
         if (state != ServerState.LIVE) return Reply.text(503, state.name() + "\n");
         if (server.isHealthCheckFailed()) return Reply.text(503, "HEALTH_CHECK_FAILED\n");
+        if (server.overload.failsReadiness()) return Reply.text(503, "OVERLOADED\n");
         if (!server.readinessCheckPasses()) return Reply.text(503, "NOT_READY\n");
         return Reply.text(200, "LIVE\n");
     }
@@ -530,6 +535,7 @@ final class AdminServer {
         f.put("metrics", registry().enabled());
         f.put("tracing", server.tracer != FlowTracer.NOOP);
         f.put("health_check_path", server.healthCheckPath != null);
+        f.put("overload_manager", server.overload.enabled());
         return f;
     }
 
@@ -652,10 +658,48 @@ final class AdminServer {
                     m.put("connection_pool", p);
                 }
             }
+            org.microproxy.CircuitBreakers.Thresholds thresholds = breakerThresholds(c);
+            if (thresholds != null) {
+                Map<String, Object> t = new LinkedHashMap<>();
+                t.put("priority", "DEFAULT");
+                t.put("max_connections", thresholds.maxConnections());
+                t.put("max_pending_requests", thresholds.maxPendingRequests());
+                t.put("max_requests", thresholds.maxRequests());
+                t.put("max_retries", thresholds.maxRetries());
+                m.put("circuit_breakers", Map.of("thresholds", List.of(t)));
+            }
             m.put("stats", stats);
             list.add(m);
         }
         return list;
+    }
+
+    /**
+     * The circuit breaker thresholds of {@code c}'s upstreams: a server's or a chained proxy's own
+     * when it has some, else the default; null for the cache and replays, which have no upstream.
+     */
+    private org.microproxy.CircuitBreakers.Thresholds breakerThresholds(ProxyStats.Cluster c) {
+        org.microproxy.CircuitBreakers breakers = server.circuitBreakers.config();
+        Map<String, org.microproxy.CircuitBreakers.Thresholds> own = switch (c.kind()) {
+            case ProxyStats.CACHE, ProxyStats.REPLAY -> null;
+            case ProxyStats.HOST -> breakers.hosts();
+            case ProxyStats.CHAINED_PROXY -> breakers.chainedProxies();
+            default -> Map.of();
+        };
+        if (own == null) return null;
+        for (Map.Entry<String, org.microproxy.CircuitBreakers.Thresholds> e : own.entrySet()) {
+            // (The cluster's name is its host and port, an IPv6 literal without brackets, sanitized.)
+            String key = e.getKey();
+            int colon = key.lastIndexOf(':');
+            String host = key.substring(0, colon);
+            if (host.startsWith("[")) host = host.substring(1, host.length() - 1);
+            String port = key.substring(colon + 1);
+            String name = c.kind().equals(ProxyStats.HOST) ? TagExtractor.sanitize(
+                    (host.indexOf(':') >= 0 ? "[" + host + "]" : host) + ":" + port)
+                    : TagExtractor.sanitize(host + "_" + port);
+            if (name.equals(c.name())) return e.getValue();
+        }
+        return breakers.thresholds();
     }
 
     private static Map<String, Object> histogram(Histogram.Snapshot s) {
@@ -676,6 +720,16 @@ final class AdminServer {
             String name = (String) c.get("name");
             sb.append(name).append("::type::").append(c.get("type")).append('\n');
             sb.append(name).append("::health_flags::").append(c.get("health_flags")).append('\n');
+            if (c.get("circuit_breakers") instanceof Map<?, ?> breakers
+                    && breakers.get("thresholds") instanceof List<?> thresholds) {
+                for (Object t : thresholds) {
+                    ((Map<?, ?>) t).forEach((k, v) -> {
+                        if (!"priority".equals(k)) {
+                            sb.append(name).append("::default_priority::").append(k).append("::").append(v).append('\n');
+                        }
+                    });
+                }
+            }
             if (c.get("connection_pool") instanceof Map<?, ?> pool) {
                 pool.forEach((k, v) -> sb.append(name).append("::connection_pool::").append(k).append("::").append(v)
                         .append('\n'));

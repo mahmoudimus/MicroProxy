@@ -77,9 +77,10 @@ class Http2StatsTest {
             // (The JDK's test server takes no request trailers: what it answers does not matter here.)
             h2.response(1);
             MetricsAssertions.awaitValue(r, p + "trailers", 1);
-            // A header list over the limit resets its stream
-            h2.get(3, "/big", "x-big", "a".repeat(30_000));
-            assertEquals(ErrorCode.PROTOCOL_ERROR, h2.awaitReset(3).error());
+            // A header list over the limit is answered 431; a client still sending is told to stop
+            h2.headers(3, h2.request("GET", "/big", "x-big", "a".repeat(30_000)), false);
+            assertEquals(431, h2.response(3).status());
+            assertEquals(ErrorCode.NO_ERROR, h2.awaitReset(3).error());
             MetricsAssertions.awaitValue(r, p + "header_overflow", 1);
             assertTrue(value(r, p + "tx_reset") >= 1, "tx_reset");
             // The client resets a stream it opened

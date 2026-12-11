@@ -387,9 +387,9 @@ public final class ProtocolPolicy {
      * How many requests one client connection may carry; zero, the default, for no limit (Envoy's
      * {@code max_requests_per_connection}). Once a connection has carried that many, HTTP/1
      * answers the last with {@code Connection: close}, and HTTP/2 and HTTP/3 send GOAWAY and
-     * drain, counting {@code downstream_cx_max_requests_reached}.
-     *
-     * <p>Not enforced yet: epic #93's task T1a enforces it.
+     * drain, counting {@code downstream_cx_max_requests_reached}; what it accepted may take {@link
+     * #drainTimeout()} more. A {@code CONNECT} counts, but its answer cannot close the connection:
+     * the requests inside a session the proxy intercepts count on the same connection.
      *
      * @return the field's value, or empty when this policy leaves it unset
      */
@@ -401,9 +401,10 @@ public final class ProtocolPolicy {
      * How long a client connection may live, from when it was accepted; zero, the default, for no
      * limit (Envoy's {@code max_connection_duration}). On expiry the connection closes gracefully,
      * as for {@link #maxRequestsPerConnection()}, once its requests in progress are done or after
-     * {@link #drainTimeout()}, counting {@code downstream_cx_max_duration_reached}.
-     *
-     * <p>Not enforced yet: epic #93's task T1a enforces it.
+     * {@link #drainTimeout()}, counting {@code downstream_cx_max_duration_reached}. The policy of
+     * the protocol the connection starts serving applies (HTTP/1 for a session the proxy
+     * intercepts, even when it turns to HTTP/2, and for a SOCKS, transparent TLS or raw TCP
+     * connection). Tunnels count as requests in progress.
      *
      * @return the field's value, or empty when this policy leaves it unset
      */
@@ -414,10 +415,9 @@ public final class ProtocolPolicy {
     /**
      * How long a client connection that a limit ({@link #maxRequestsPerConnection()}, {@link
      * #maxConnectionDuration()}) closes may keep its requests in progress before it is closed
-     * anyway; zero does not wait for them. The default is 5 seconds, as Envoy's {@code
+     * anyway; zero does not wait for them. They are then reset (HTTP/2, HTTP/3) or cut off
+     * (HTTP/1), with the {@code DT} response flag. The default is 5 seconds, as Envoy's {@code
      * drain_timeout}.
-     *
-     * <p>Not enforced yet: epic #93's task T1a enforces it.
      *
      * @return the field's value, or empty when this policy leaves it unset
      */
@@ -428,10 +428,13 @@ public final class ProtocolPolicy {
     /**
      * How long a client may take to send a whole request, head and body, from its first byte;
      * zero, the default (Envoy's too), for no limit (Envoy's {@code request_timeout}). A request
-     * still incomplete then is answered {@code 408}, counting {@code downstream_rq_timeout}.
-     * Unlike {@link #requestHeadTimeout()}, it applies to every protocol.
-     *
-     * <p>Not enforced yet: epic #93's task T1c enforces it.
+     * still incomplete then is answered {@code 408}, counting {@code downstream_rq_timeout}, with
+     * the details {@code request_overall_timeout}. Unlike {@link #requestHeadTimeout()}, it
+     * applies to every protocol: for HTTP/1 it counts from the head's first byte, and the head's
+     * own deadline is the sooner of the two; for HTTP/2 and HTTP/3 it counts from the stream's
+     * request head. It bounds the waits for what the client still has to send (a request whose
+     * whole body has arrived never times out), and, as in Envoy, it ends once the response
+     * starts. Tunnels ({@code CONNECT}, WebSockets) are not under it.
      *
      * @return the field's value, or empty when this policy leaves it unset
      */
@@ -440,14 +443,17 @@ public final class ProtocolPolicy {
     }
 
     /**
-     * How long an HTTP/2 or HTTP/3 stream may go without a frame either way before it is reset,
-     * separately from its connection (Envoy's {@code stream_idle_timeout}); zero for no limit. Left
-     * unset by the presets, so that streams keep the connection's idle timeout ({@link
+     * How long the client of an HTTP/2 or HTTP/3 stream may leave it without sending data while
+     * the proxy waits for more of its request body, separately from its connection (Envoy's
+     * {@code stream_idle_timeout}); zero for no limit. Tunnels ({@code CONNECT}, WebSockets, and
+     * the session inside an intercepted {@code CONNECT}) are not under it: they keep the
+     * connection's idle timeout. Left unset by the presets, so that streams keep the
+     * connection's idle timeout ({@link
      * HttpProxyServerBootstrap#withIdleConnectionTimeout(Duration)}), as before; Envoy's default
      * is 5 minutes. A request's filters can choose for it ({@link HttpFilters#streamIdleTimeout()}).
-     * Counts {@code downstream_rq_idle_timeout}, with the response flag {@code SI}.
-     *
-     * <p>Not enforced yet: epic #93's task T1c enforces it.
+     * A request body that stalls is answered {@code 408} if its response has not started, and
+     * its stream reset otherwise; either counts {@code downstream_rq_idle_timeout}, with the
+     * response flag {@code SI} and the details {@code stream_idle_timeout}. HTTP/1 ignores it.
      *
      * @return the field's value, or empty when this policy leaves it unset
      */
@@ -461,7 +467,11 @@ public final class ProtocolPolicy {
      * request's filters can choose for it ({@link HttpFilters#maxStreamDuration()}). Counts {@code
      * downstream_rq_max_duration_reached}.
      *
-     * <p>Not enforced yet: epic #93's task T1d enforces it.
+     * <p>An exchange that takes longer is ended: answered {@code 408} (flag {@code DT}, details
+     * {@code max_duration_timeout}) if its response has not started, else reset (an HTTP/1
+     * connection closed). Reads of the request body end at the same deadline. A {@code CONNECT}
+     * tunnel is not under it; an upgrade (an HTTP/1 {@code Upgrade}, a WebSocket or CONNECT-UDP
+     * flow over HTTP/2 or HTTP/3) is until its answer is relayed, then the tunnel is not.
      *
      * @return the field's value, or empty when this policy leaves it unset
      */
@@ -471,11 +481,11 @@ public final class ProtocolPolicy {
 
     /**
      * How many header fields a request head may have; zero for no limit (Envoy's {@code
-     * max_headers_count}). More are answered {@code 431}, counting {@code
-     * downstream_rq_too_many_headers}; a server's response with more is answered {@code 502}. The
-     * default is 100, as Envoy's; LittleProxy's preset has no limit.
-     *
-     * <p>Not enforced yet: epic #93's task T2a enforces it.
+     * max_headers_count}). HTTP/2 and HTTP/3 pseudo-header fields are not counted. More are
+     * answered {@code 431}, counting {@code downstream_rq_too_many_headers}. HTTP/1's value also
+     * limits servers' response heads, of any protocol: a response with more fails its exchange
+     * ({@code 502}, {@code UPE}). The default is 100, as Envoy's; LittleProxy's preset has no
+     * limit.
      *
      * @return the field's value, or empty when this policy leaves it unset
      */
@@ -485,12 +495,14 @@ public final class ProtocolPolicy {
 
     /**
      * The largest request head, in KiB, from 1 to 8192, the same for HTTP/1, HTTP/2 and HTTP/3
-     * (Envoy's {@code max_request_headers_kb}); a larger head is answered {@code 431}. Left unset
-     * by the presets, so that the protocols' own limits ({@link
-     * HttpProxyServerBootstrap#withMaxHeaderSize}, {@link Http2Options#maxHeaderListSize()}) keep
-     * applying; Envoy's default is 60 KiB.
-     *
-     * <p>Not enforced yet: epic #93's task T2a enforces it.
+     * (Envoy's {@code max_request_headers_kb}), each measuring it as it does: HTTP/1 its field
+     * lines with their line ends, HTTP/2 and HTTP/3 their header list (names and values plus 32
+     * bytes per field). A larger head is answered {@code 431}. When set, it replaces the defaults
+     * of the protocols' own limits, and HTTP/2 and HTTP/3 advertise it in their SETTINGS; those
+     * limits set explicitly ({@link HttpProxyServerBootstrap#withMaxHeaderSize}, {@link
+     * Http2Options#maxHeaderListSize()}, {@link Http3Options#maxFieldSectionSize()}) still win for
+     * their protocol. Left unset by the presets, so that those limits keep applying as before;
+     * Envoy's default is 60 KiB.
      *
      * @return the field's value, or empty when this policy leaves it unset
      */
@@ -502,8 +514,6 @@ public final class ProtocolPolicy {
      * What the proxy does with request headers whose names contain an underscore ({@link
      * HeadersWithUnderscoresAction}); {@link HeadersWithUnderscoresAction#ALLOW} by default, as in
      * Envoy.
-     *
-     * <p>Not enforced yet: epic #93's task T2b enforces it.
      *
      * @return the field's value, or empty when this policy leaves it unset
      */

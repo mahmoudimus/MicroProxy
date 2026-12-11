@@ -38,7 +38,10 @@ All are optional.
   `url`) is the absolute URI's for a request that has one, `https` for one the proxy fetches over
   TLS of its own ([TLS origination](../guides/forward-proxy.md#tls-origination-https-uris-without-connect)), and stays so in
   `on_response` and `on_failure`, after the proxy has made the request origin-form for the server;
-  an origin-form request's is the client connection's.
+  an origin-form request's is the client connection's. `mirror` (assignable in `on_request`)
+  decides whether [request mirrors](../guides/mirroring.md#per-request-from-filters-and-scripts)
+  copy the request: `True`, `False`, a target (`"http://host:port"` or `"host:port"`) to copy it
+  there instead, or `None` (the default) to leave it to their share and condition.
 - `res`: `status`, `reason` (assignable), and `headers`, `body`, `text`, plus `source` and
   `upstream_status` (below).
 - `body` and `text`: the decoded body as bytes or as a string. Both are `None` when the body was
@@ -64,15 +67,22 @@ All are optional.
   `steps` and `alloc_bytes`; see [Budgets and measurements](#script-budgets)), and `vars`, a dict that lives for
   one request so `on_request` can pass values to `on_response`. For a WebSocket it lives as long
   as the connection.
+- `ctx.add_response_flag(flag)`: adds an Envoy [response flag](response-flags.md#response-flags-and-details)
+  to the exchange, by short code, long name or constant name in any case (`"FI"`,
+  `"FaultInjected"`), for the access log's `%RESPONSE_FLAGS%`, `downstream_rq_response_flag.<flag>`
+  and `ctx.response_flags`. An unknown name, or a call from `upstream` (which has no exchange),
+  fails the hook. A script that injects its own faults marks them `FI` (see
+  [Fault injection](../guides/fault-injection.md#from-a-starlark-script)).
 - `hello` (and `ctx.client_hello`): `sni` (`None` without one), `alpn` (the offered protocols, in
   the client's order), `versions` (`"TLSv1.3"`, `"TLSv1.2"`, ...) and `cipher_suites` (numbers).
   Its type is `ClientHello`.
 - `failure`: `kind` (`"unresolved_host"`, `"connect_failed"`, `"tls_failed"`,
   `"server_timeout"`, `"bad_server_response"`, `"no_route"`, `"no_connection_available"`,
-  `"no_tunnel_agent"`, `"bad_request"`, `"request_too_large"`), `status` (of the default answer),
-  `host` (the server's name without the port; the backend's name for `no_tunnel_agent`; `None` for
-  `bad_request`, `request_too_large` and a request that names no host), and `message`: the
-  cause's message (`Connection refused`, ...) or the reason, never a stack trace.
+  `"no_tunnel_agent"`, `"no_healthy_upstream"`, `"bad_request"`, `"request_too_large"`), `status`
+  (of the default answer), `host` (the server's name without the port; the backend's name for
+  `no_tunnel_agent`; `None` for `bad_request`, `request_too_large` and a request that names no
+  host), and `message`: the cause's message (`Connection refused`, ...) or the reason, never a
+  stack trace.
 - `frame`: `type` (`"text"`, `"binary"`, `"continuation"`, `"close"`, `"ping"`, `"pong"`),
   `opcode`, `fin`, `from_client`, `length`, `truncated`, and `text` and `payload`, which can be
   assigned. `text` is `None` for a payload that is not UTF-8; both are `None` for a truncated

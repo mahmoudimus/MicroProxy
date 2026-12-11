@@ -572,7 +572,7 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
         @Override
         public HttpResponse clientToProxyRequest(HttpObject httpObject) {
             if (!(httpObject instanceof HttpRequest request)) return null;
-            req = new ScriptRequest(request, secure, false);
+            req = new ScriptRequest(request, secure, false, flow);
             if (s.defines("on_response")) {
                 // Keep the server from choosing a coding (dcb, ...) the script could not read.
                 HttpBodies.restrictAcceptEncoding(request);

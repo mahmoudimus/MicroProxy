@@ -62,6 +62,15 @@ public record BootstrapView(
                 b.maxHeaderSize, b.maxChunkSize, b.localAddress, b.allowRequestToOriginServer);
     }
 
+    /**
+     * The client connection limits: {@code withGlobalDownstreamMaxConnections}, then {@code
+     * withMaxConnectionsPerClient} (zero: no limit).
+     */
+    public static List<Integer> downstreamConnectionLimits(HttpProxyServerBootstrap bootstrap) {
+        DefaultHttpProxyServerBootstrap b = (DefaultHttpProxyServerBootstrap) bootstrap;
+        return List.of(b.globalDownstreamMaxConnections, b.maxConnectionsPerClient);
+    }
+
     /** The socket buffer sizes: upstream receive, upstream send, client receive, client send (zero: unset). */
     public static List<Integer> socketBuffers(HttpProxyServerBootstrap bootstrap) {
         SocketBuffers b = ((DefaultHttpProxyServerBootstrap) bootstrap).socketBuffers;
@@ -292,6 +301,16 @@ public record BootstrapView(
     /** Parses a properties text as a properties file would be read. */
     public static HttpProxyServerBootstrap fromProperties(java.util.Properties properties) {
         return DefaultHttpProxyServerBootstrap.fromProperties(properties);
+    }
+
+    /** The request mirror as configured ({@code withRequestMirror}), or null. */
+    public static org.microproxy.extras.RequestMirror requestMirror(HttpProxyServerBootstrap bootstrap) {
+        return ((DefaultHttpProxyServerBootstrap) bootstrap).requestMirror;
+    }
+
+    /** The filters a running server runs: its filters sources, then the request mirror, then the cache. */
+    public static HttpFiltersSource serverFilters(HttpProxyServer server) {
+        return ((DefaultHttpProxyServer) server).filtersSource;
     }
 
     /** The settings a running server was started with. */

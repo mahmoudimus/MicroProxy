@@ -12,7 +12,7 @@ model, server states and draining.
 | `/`, `/help` | GET | the paths and what they do |
 | `/stats` | GET | the stats as `name: value` lines, histograms as their quantiles (Envoy's text dump); `?filter=<regex>` keeps the names it finds, `?usedonly` the stats with a value, `?format=json` or `?format=prometheus` changes the form |
 | `/stats/prometheus` | GET | Prometheus's text exposition format 0.0.4 (`text/plain; version=0.0.4; charset=utf-8`), with `?filter=` and `?usedonly` too |
-| `/ready` | GET | `200 LIVE`, or `503` and the state: `DRAINING`, `INITIALIZING`, `PRE_INITIALIZING`, `HEALTH_CHECK_FAILED` after `/healthcheck/fail`, or `NOT_READY` while the embedder's [readiness check](#stats-listener) is false; needs no token |
+| `/ready` | GET | `200 LIVE`, or `503` and the state: `DRAINING`, `INITIALIZING`, `PRE_INITIALIZING`, `HEALTH_CHECK_FAILED` after `/healthcheck/fail`, `OVERLOADED` while the [overload manager](../guides/overload-manager.md#readiness) stops requests and is told to fail readiness, or `NOT_READY` while the embedder's [readiness check](#stats-listener) is false; needs no token |
 | `/live` | GET | `200 ALIVE`, or `503 STOPPED` once the proxy has stopped, or `503 NOT_ACCEPTING` when it is `LIVE` but its listener no longer accepts (closed, or its acceptor thread gone); starting and draining are alive, so a liveness probe does not restart a proxy finishing its exchanges. It opens no connection to the proxy |
 | `/server_info` | GET | JSON: the version, state, uptime (`uptime_current_epoch`), listeners, the features in use (`h2`, `h2c`, `h3`, `quic`, `socks`, `masque`, `mitm`, `transparent`, `reverse_proxy`, `cache`, `replay`, `scripting`, `tracing`, ...), the drain settings, the JVM, and the command line, secrets redacted |
 | `/listeners` | GET | a line per listener, `name::address::transport::protocols` (`edge::127.0.0.1:8080::tcp::http/1.1,h2c`); `?format=json` |
@@ -23,6 +23,7 @@ model, server states and draining.
 | `/healthcheck/ok` | POST | restores it |
 | `/drain_listeners` | POST | stops accepting connections now (open ones are left alone); with `?graceful`, drains for the drain time first, still accepting; `?inboundonly` is accepted, every proxy listener being inbound |
 | `/quitquitquit` | POST | stops the proxy gracefully, as `stop()` does |
+| `/overload` | GET | JSON: the [overload manager](../guides/overload-manager.md#stats-and-the-admin-listener)'s monitors with their pressures, and its actions with their triggers, scales and whether each is active, all at the latest refresh (each monitor's details are the reading its pressure came from); `{"enabled": false, ...}` without one |
 
 Reads are `GET` (and `HEAD`); what changes the proxy takes `POST` only, so that a link or a
 prefetch cannot change it; any other method gets `405` with an `Allow` header. An unknown path
@@ -65,3 +66,4 @@ the proxy's state nor its health-check path nor `/live`.
 | `--drain-strategy <strategy>` | `drain_strategy` | `gradual` (the default) or `immediate` |
 | `--health-check-path <path>` | `health_check_path` | answer health checks on the proxy's listener |
 | `--health-check-pass-through` | `health_check_pass_through` | forward a healthy health check to the server instead |
+| `--overload-fail-readiness` | `overload.fail_readiness` | `/ready` answers `503 OVERLOADED` while the overload manager's `stop_accepting_requests` is saturated; needs a trigger for that action |

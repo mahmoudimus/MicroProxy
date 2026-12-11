@@ -207,12 +207,14 @@ class ScriptedFailureTest {
     void failureFieldsForEachKind() {
         IOException cause = new IOException("first line\nsecond line");
         assertEquals(List.of("unresolved_host", "connect_failed", "tls_failed", "server_timeout", "bad_server_response",
-                        "no_route", "no_connection_available", "no_tunnel_agent", "bad_request", "request_too_large"),
+                        "no_route", "no_connection_available", "no_tunnel_agent", "no_healthy_upstream", "bad_request",
+                        "request_too_large"),
                 List.of(new ProxyFailure.UnresolvedHost("a:1", new UnknownHostException("a")),
                                 new ProxyFailure.ConnectFailed("a:1", cause), new ProxyFailure.TlsFailed("a:1", cause),
                                 new ProxyFailure.ServerTimeout("a:1", cause),
                                 new ProxyFailure.BadServerResponse("a:1", cause), new ProxyFailure.NoRoute(null),
                                 new ProxyFailure.NoConnectionAvailable("a:1"), new ProxyFailure.NoTunnelAgent("nb"),
+                                new ProxyFailure.NoHealthyUpstream("a:1"),
                                 new ProxyFailure.BadRequest("why"),
                                 new ProxyFailure.RequestTooLarge(5))
                         .stream().map(ScriptFailure::kind).toList());
@@ -220,6 +222,7 @@ class ScriptedFailureTest {
         assertEquals("IOException", ScriptFailure.message(new ProxyFailure.ConnectFailed("a:1", new IOException())));
         assertEquals("the request names no host", ScriptFailure.message(new ProxyFailure.NoRoute(null)));
         assertEquals("why", ScriptFailure.message(new ProxyFailure.BadRequest("why")));
+        assertEquals("no healthy upstream for a:1", ScriptFailure.message(new ProxyFailure.NoHealthyUpstream("a:1")));
     }
 
     @Test

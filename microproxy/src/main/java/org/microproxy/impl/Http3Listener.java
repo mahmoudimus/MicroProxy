@@ -152,6 +152,13 @@ final class Http3Listener implements AutoCloseable {
                 if (!server.isStopping()) LOG.log(Level.DEBUG, server.name + " HTTP/3 listener stopped: " + e);
                 return;
             }
+            try {
+                // stop_accepting_connections: this one waits here, the rest in the queue, until it clears.
+                server.overload.awaitAcceptingConnections(server::refusesNewConnections);
+            } catch (InterruptedException e) {
+                connection.close(0x0100, "the proxy is stopping");
+                return;
+            }
             if (server.refusesNewConnections()) {
                 connection.close(0x0100, "the proxy is stopping");
                 continue;

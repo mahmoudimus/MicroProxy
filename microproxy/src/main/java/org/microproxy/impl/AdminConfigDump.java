@@ -33,6 +33,60 @@ final class AdminConfigDump {
 
     private AdminConfigDump() {}
 
+    /** Circuit breaker thresholds as Envoy's config dump names them, {@code "unlimited"} for no limit. */
+    private static Map<String, Object> thresholds(org.microproxy.CircuitBreakers.Thresholds t) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("max_connections", limit(t.maxConnections()));
+        m.put("max_pending_requests", limit(t.maxPendingRequests()));
+        m.put("max_requests", limit(t.maxRequests()));
+        m.put("max_retries", limit(t.maxRetries()));
+        return m;
+    }
+
+    private static Object limit(int value) {
+        return value == org.microproxy.CircuitBreakers.UNLIMITED ? "unlimited" : value;
+    }
+
+    /** The retry policy as Envoy's route config names its fields; null for none. */
+    private static Map<String, Object> retryPolicy(org.microproxy.RetryPolicy p) {
+        if (p == null) return null;
+        Map<String, Object> m = new LinkedHashMap<>();
+        java.util.List<String> on = new java.util.ArrayList<>();
+        for (org.microproxy.RetryPolicy.RetryOn r : p.retryOn()) on.add(r.envoyName());
+        m.put("retry_on", String.join(",", on));
+        m.put("num_retries", p.numRetries());
+        m.put("per_try_timeout", p.perTryTimeout().map(AdminConfigDump::duration).orElse(null));
+        m.put("retriable_status_codes", new java.util.ArrayList<>(p.retriableStatusCodes()));
+        org.microproxy.RetryBackoff backoff = p.backoff();
+        Map<String, Object> backOff = null;
+        if (!backoff.isNone()) {
+            backOff = new LinkedHashMap<>();
+            backOff.put("base_interval", duration(backoff.initial()));
+            backOff.put("max_interval", duration(backoff.max()));
+            backOff.put("jitter", backoff.jittered());
+        }
+        m.put("retry_back_off", backOff);
+        m.put("retry_non_idempotent", p.retryNonIdempotent());
+        m.put("max_replay_bytes", p.maxReplayBytes());
+        return m;
+    }
+
+    /** Outlier detection as Envoy's cluster config names its fields; null for none. */
+    private static Map<String, Object> outlierDetection(org.microproxy.OutlierDetection d) {
+        if (d == null) return null;
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("consecutive_5xx", d.consecutive5xx());
+        m.put("consecutive_gateway_failure", d.consecutiveGatewayFailure());
+        m.put("enforcing_consecutive_5xx", d.enforcingConsecutive5xx());
+        m.put("enforcing_consecutive_gateway_failure", d.enforcingConsecutiveGatewayFailure());
+        m.put("interval", duration(d.interval()));
+        m.put("base_ejection_time", duration(d.baseEjectionTime()));
+        m.put("max_ejection_time", duration(d.maxEjectionTime()));
+        m.put("max_ejection_percent", d.maxEjectionPercent());
+        m.put("always_eject_one_host", d.alwaysEjectOneHost());
+        return m;
+    }
+
     /** {@code s} without the user information of the URLs in it. */
     static String redactUrls(String s) {
         return s == null ? null : USER_INFO.matcher(s).replaceAll("//" + REDACTED + "@");
@@ -47,6 +101,11 @@ final class AdminConfigDump {
         boot.put("mode", b.reverseProxy != null ? "reverse" : b.socksServer ? "socks5" : b.transparent ? "transparent" : "regular");
         boot.put("reverse_proxy", b.reverseProxy == null ? null : b.reverseProxy.toString());
         boot.put("keep_host_header", b.keepHostHeader);
+        Map<String, Object> pathNormalization = new LinkedHashMap<>();
+        pathNormalization.put("normalize_path", b.normalizePath);
+        pathNormalization.put("merge_slashes", b.mergeSlashes);
+        pathNormalization.put("path_with_escaped_slashes_action", b.pathWithEscapedSlashesAction.shortName());
+        boot.put("path_normalization", pathNormalization);
         boot.put("transparent", b.transparent);
         boot.put("transparent_tls_port", b.transparentTlsPort);
         boot.put("transparent_quic_port", b.transparentQuicPort < 0 ? null : b.transparentQuicPort);
@@ -115,6 +174,8 @@ final class AdminConfigDump {
         limits.put("max_chunk_size", b.maxChunkSize);
         limits.put("max_websocket_frame_buffer_size", b.maxWebSocketFrameBufferSize);
         limits.put("max_websocket_message_size", b.maxWebSocketMessageSize);
+        limits.put("global_downstream_max_connections", b.globalDownstreamMaxConnections);
+        limits.put("max_connections_per_client", b.maxConnectionsPerClient);
         boot.put("limits", limits);
         boot.put("network_interface", AdminServer.hostPort(b.localAddress));
         boot.put("proxy_alias", server.proxyAlias);
@@ -144,6 +205,17 @@ final class AdminConfigDump {
         upstreamLimits.put("max_connection_duration", duration(b.upstreamMaxConnectionDuration));
         upstreamLimits.put("drain_timeout", duration(b.upstreamDrainTimeout));
         boot.put("upstream_connection_limits", upstreamLimits);
+        Map<String, Object> breakers = new LinkedHashMap<>();
+        breakers.put("default", thresholds(b.circuitBreakers.thresholds()));
+        Map<String, Object> hostBreakers = new LinkedHashMap<>();
+        b.circuitBreakers.hosts().forEach((k, v) -> hostBreakers.put(k, thresholds(v)));
+        breakers.put("hosts", hostBreakers);
+        Map<String, Object> proxyBreakers = new LinkedHashMap<>();
+        b.circuitBreakers.chainedProxies().forEach((k, v) -> proxyBreakers.put(k, thresholds(v)));
+        breakers.put("chained_proxies", proxyBreakers);
+        boot.put("circuit_breakers", breakers);
+        boot.put("retry_policy", retryPolicy(b.retryPolicy));
+        boot.put("outlier_detection", outlierDetection(b.outlierDetection));
         Map<String, Object> chained = null;
         if (b.chainProxyManager != null) {
             chained = new LinkedHashMap<>();
@@ -213,6 +285,14 @@ final class AdminConfigDump {
         boot.put("activity_trackers", trackers);
         boot.put("tracer", b.tracer == FlowTracer.NOOP ? null : b.tracer.getClass().getName());
         boot.put("cache", b.httpCache == null ? null : b.httpCache.getClass().getName());
+        if (b.requestMirror != null) {
+            Map<String, Object> mirror = new LinkedHashMap<>();
+            mirror.put("target", b.requestMirror.target());
+            mirror.put("percent", b.requestMirror.percent());
+            boot.put("mirror", mirror);
+        } else {
+            boot.put("mirror", null);
+        }
         boot.put("server_resolver", b.serverResolver.getClass().getName());
         Map<String, Object> hooks = new LinkedHashMap<>();
         hooks.put("frame", className(b.frameInterceptor));
@@ -233,6 +313,7 @@ final class AdminConfigDump {
         health.put("path", b.healthCheckPath);
         health.put("pass_through", b.healthCheckPassThrough);
         boot.put("health_check", health);
+        boot.put("overload_manager", server.overload.configDump());
 
         Map<String, Object> admin = new LinkedHashMap<>();
         admin.put("address", AdminServer.hostPort(adminAddress));

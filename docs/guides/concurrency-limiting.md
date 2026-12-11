@@ -45,3 +45,5 @@ Waiting blocks only the client connection's virtual thread. The limiter reads re
 so bodies keep the fast path. Lambda-built filters keep no state per exchange, so combine them
 with a limiter in a chain rather than inside the builder. On the command line,
 `--max-concurrent-per-client N` (or `max_concurrent_per_client=N`) installs one keyed by client IP.
+To limit how many requests a key sends over time rather than at once, see
+[Rate limiting](rate-limiting.md).

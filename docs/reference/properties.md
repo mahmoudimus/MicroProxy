@@ -41,6 +41,9 @@ replay](../guides/addons.md)), and so are `--mitm` and its CA options.
 | `mode` | `regular`, `transparent`, `socks5` (see [SOCKS5 mode](../guides/socks.md#socks5-mode)), or `reverse:<scheme>://<host>[:<port>]` with `http`, `https` or `tcp` (see [Reverse proxy mode](../guides/reverse-proxy.md#reverse-proxy-mode)) | `regular` |
 | `socks` | also serve SOCKS5 and SOCKS4(a) clients on the regular listener, told apart by their first byte | `false` |
 | `keep_host_header` | in reverse mode, keep the client's `Host` | `false` |
+| `normalize_path` | remove dot segments from request paths (RFC 3986; `/a/../b` is `/b`) before the health check, routing, authentication, filters and scripts see them (see [Path normalization](../guides/reverse-proxy.md#path-normalization)) | `false` |
+| `merge_slashes` | merge runs of slashes in request paths (`//a//b` is `/a/b`) | `false` |
+| `path_with_escaped_slashes_action` | for request paths holding `%2F` or `%5C`: `keep`, `reject` (`400`), `redirect` (`307` to the unescaped path) or `unescape` (and forward); Envoy's names (`keep_unchanged`, `reject_request`, `unescape_and_redirect`, `unescape_and_forward`) work too | `keep` |
 | `ignore_hosts` / `allow_hosts` | comma-separated regular expressions for `host:port` names (CONNECT target, SNI) whose TLS is tunnelled untouched / the only ones intercepted (see [Ignoring and allowing hosts](../guides/mitm.md#ignoring-and-allowing-hosts)) | none |
 | `tcp_hosts` | comma-separated regular expressions for host names (CONNECT target, SNI) relayed as raw TCP even when they look like HTTP (see [Raw TCP streams](../guides/tcp-hooks.md#raw-tcp-streams)) | none |
 | `quic_hosts` | comma-separated regular expressions for host names (server, SNI) whose intercepted QUIC is relayed stream by stream, even HTTP/3 (see [QUIC stream hooks](../guides/quic-hooks.md)) | none |
@@ -51,15 +54,15 @@ replay](../guides/addons.md)), and so are `--mitm` and its CA options.
 | `socket_upstream_receive_buffer` / `socket_upstream_send_buffer` | bytes: `SO_RCVBUF` / `SO_SNDBUF` of the connections to servers and chained proxies, set before they connect; `0` = the system's autotuning (see [bounding the kernel's share](../project/performance.md#bounding-the-kernels-share-of-a-slow-readers-memory)) | unset |
 | `socket_client_send_buffer` / `socket_client_receive_buffer` | bytes: `SO_SNDBUF` of accepted client connections / `SO_RCVBUF`, set on the listening socket before it binds; `0` = the system's autotuning | unset |
 | `request_head_timeout` | milliseconds for the whole HTTP/1 request head, from its first byte (`0` = none); expired heads receive `408` and the connection closes | `30000` |
-| `max_requests_per_connection` | **not enforced yet** ([#93](https://github.com/mahmoudimus/MicroProxy/issues/93)): requests a client connection may carry, then `Connection: close` or GOAWAY (`0` = no limit); for every client protocol, as `policy.max_requests_per_connection` (see [connection, stream and header limits](../guides/protocol-policies.md#connection-stream-and-header-limits)) | `0` |
-| `max_connection_duration` | **not enforced yet** ([#93](https://github.com/mahmoudimus/MicroProxy/issues/93)): milliseconds a client connection lives before it closes gracefully (`0` = no limit) | `0` |
-| `drain_timeout` | **not enforced yet** ([#93](https://github.com/mahmoudimus/MicroProxy/issues/93)): milliseconds a client connection those two limits close keeps its requests in progress (Envoy's default); not `drain_time` | `5000` |
-| `request_timeout` | **not enforced yet** ([#93](https://github.com/mahmoudimus/MicroProxy/issues/93)): milliseconds a whole request, head and body, may take to arrive; `408` after (`0` = no limit, as in Envoy) | `0` |
-| `stream_idle_timeout` | **not enforced yet** ([#93](https://github.com/mahmoudimus/MicroProxy/issues/93)): milliseconds an HTTP/2 or HTTP/3 stream may be idle (`0` = none; Envoy's default is `300000`) | the idle connection timeout |
-| `max_stream_duration` | **not enforced yet** ([#93](https://github.com/mahmoudimus/MicroProxy/issues/93)): milliseconds a whole exchange may take, response included (`0` = no limit) | `0` |
-| `max_headers_count` | **not enforced yet** ([#93](https://github.com/mahmoudimus/MicroProxy/issues/93)): header fields a request may have; `431` over (`0` = no limit, HTTP/1's default with `littleproxy_compatibility`) | `100` |
-| `max_request_headers_kb` | **not enforced yet** ([#93](https://github.com/mahmoudimus/MicroProxy/issues/93)): largest request head in KiB, `1` to `8192`, for every protocol; `431` over (Envoy's default is `60`) | each protocol's own limit |
-| `headers_with_underscores_action` | **not enforced yet** ([#93](https://github.com/mahmoudimus/MicroProxy/issues/93)): request headers whose names contain an underscore: `allow`, `drop_header` (or `drop`) or `reject_request` (or `reject`, `400`) | `allow` |
+| `max_requests_per_connection` | requests a client connection may carry, then `Connection: close` or GOAWAY (`0` = no limit); for every client protocol, as `policy.max_requests_per_connection` (see [connection, stream and header limits](../guides/protocol-policies.md#connection-stream-and-header-limits)) | `0` |
+| `max_connection_duration` | milliseconds a client connection lives before it closes gracefully, once its requests in progress are done or after `drain_timeout` (`0` = no limit) | `0` |
+| `drain_timeout` | milliseconds a client connection those two limits close keeps its requests in progress before they are reset with `DT` (Envoy's default); not `drain_time` | `5000` |
+| `request_timeout` | milliseconds a whole request, head and body, may take to arrive, from its first byte; `408` after (`0` = no limit, as in Envoy) | `0` |
+| `stream_idle_timeout` | milliseconds an HTTP/2 or HTTP/3 stream's client may send nothing while its request body is read (tunnels keep the idle connection timeout); `408` (`SI`) (`0` = none; Envoy's default is `300000`) | the idle connection timeout |
+| `max_stream_duration` | milliseconds a whole exchange may take, response included, from the request's first byte; `408` before the response starts, reset after (`0` = no limit, as in Envoy) | `0` |
+| `max_headers_count` | header fields a request head may have, pseudo-header fields not counted; `431` over, and a server's response with more gets `502` (`0` = no limit, HTTP/1's default with `littleproxy_compatibility`) | `100` |
+| `max_request_headers_kb` | largest request head in KiB, `1` to `8192`, for every protocol; `431` over; `max_header_size`, if set, stays HTTP/1's (Envoy's default is `60`) | each protocol's own limit |
+| `headers_with_underscores_action` | request headers whose names contain an underscore ([Security](../security.md#header-names-with-underscores)): `allow`, `drop_header` (or `drop`) or `reject_request` (or `reject`, `400`) | `allow` |
 | `littleproxy_compatibility` | make LittleProxy's behaviour HTTP/1 clients' default where MicroProxy differs: the `littleproxy` [protocol policy](../guides/protocol-policies.md) preset, under every field set explicitly | `false` |
 | `tls_handshake_timeout` | milliseconds for a whole TLS handshake, with clients or servers (`0` = none); filters can change it per request for upstream handshakes (`proxyToServerTlsHandshakeTimeout`) | `10000` |
 | `tls_protocols` | TLS versions allowed on every TLS connection the proxy makes (empty = each context's defaults; see [TLS protocol versions](../guides/mitm.md#tls-protocol-versions)) | `TLSv1.3,TLSv1.2` |
@@ -77,11 +80,39 @@ replay](../guides/addons.md)), and so are `--mitm` and its CA options.
 | `use_shared_server_connection_pool` | share server connections between clients | `false` |
 | `server_connection_pool_type` | pool implementation (`CONCURRENT_MAP`) | `CONCURRENT_MAP` |
 | `max_connections_per_host` / `max_total_connections` | pool limits | `10` / `200` |
+| `global_downstream_max_connections` | Envoy's limit on client connections held at once, the TCP and HTTP/3 listeners' together; more are closed as accepted, before any read (see [Client connection limits](../security.md#client-connection-limits)); `0` = no limit | `0` |
+| `max_connections_per_client` | the most connections one client address may hold at once (the TCP or UDP peer, before any PROXY header); `0` = no limit | `0` |
+| `circuit_breakers` | Envoy's [circuit breakers](../guides/upstream-resilience.md#circuit-breakers) for every upstream: `max_connections=N,max_pending_requests=N,max_requests=N,max_retries=N` (one left out takes Envoy's default: `1024`, `1024`, `1024`, `3`; a value or the whole setting may be `unlimited`; `default` sets Envoy's four); over a threshold, `503` at once with `UO` | `unlimited` (off) |
+| `circuit_breakers.<host>_<port>` | the thresholds of one destination server, as `circuit_breakers` (the port after the last underscore, or `host\:port` with the colon escaped) | `circuit_breakers` |
+| `circuit_breakers_proxy.<host>_<port>` | the thresholds of one chained proxy, by its address | `circuit_breakers` |
+| `retry_on` | Envoy's [retry policy](../guides/upstream-resilience.md#retry-policy): the conditions that retry a request to a server, by Envoy's names separated by commas (`connect-failure`, `reset`, `refused-stream`, `5xx`, `gateway-error`, `retriable-status-codes`, `retriable-4xx`) | none (off) |
+| `num_retries` | retries per request after its first attempt | `1` |
+| `per_try_timeout` | milliseconds each attempt may wait for the response head | none |
+| `retriable_status_codes` | statuses `retriable-status-codes` retries, separated by commas | none |
+| `retry_backoff` | `<base>[,<max>]` milliseconds between retries, jittered (`<max>` defaults to 10 × `<base>`; `0` retries at once) | `25,250` |
+| `retry_non_idempotent` | `true` retries non-idempotent methods (`POST`, `PATCH`, ...) too | `false` |
+| `outlier_detection` | Envoy's [outlier detection](../guides/upstream-resilience.md#outlier-detection): `name=value` pairs separated by commas (`consecutive_5xx`, `consecutive_gateway_failure`, `enforcing_consecutive_5xx`, `enforcing_consecutive_gateway_failure`, `max_ejection_percent`; `base_ejection_time`, `max_ejection_time`, `interval` in milliseconds; `always_eject_one_host`), one left out taking Envoy's default; `default` for all of Envoy's; `off` for none | none (off) |
+| `retry_max_replay_bytes` | the largest request body read ahead so the request can be sent again; larger ones are not retried | `65536` |
 | `max_concurrent_per_client` | exchanges each client IP may run at once; more get `429` (see [Concurrency limiting](../guides/concurrency-limiting.md)) | off |
+| `local_rate_limit` | a token bucket per key, as `--local-rate-limit` takes it (`100/1s,key=header:x-api-key,headers`); requests over it get `429` (see [Rate limiting](../guides/rate-limiting.md)) | off |
+| `local_rate_limit_shadow` | count the requests over `local_rate_limit` but refuse none | `false` |
+| `fault_delay` | `<percent>:<millis>`: delay that percentage of requests by that many milliseconds, with the `DI` flag (see [Fault injection](../guides/fault-injection.md)) | off |
+| `fault_abort` | `<percent>:<status>`: answer that percentage of requests with that status (200 to 599) instead of forwarding them, with the `FI` flag (never a `CONNECT` with a 2xx) | off |
+| `fault_header_control` | let the `x-envoy-fault-*` request headers add faults to a request, never remove the configured ones | `false` |
+| `compress_responses` | compress text responses the server sent uncompressed with `br`, `gzip` or `deflate`, as they stream (see [Response compression](../guides/compression.md)) | `false` |
+| `compress_responses_min_length` | the smallest `Content-Length` compressed; needs `compress_responses=true` | `30` |
+| `ext_authz` | URL of an HTTP authorization service asked about each request: a `200` lets it through, any other answer is the client's (see [External authorization](../guides/external-authorization.md)) | off |
+| `ext_authz_timeout` | milliseconds to wait for the service's answer before a `403` | `200` |
+| `ext_authz_failure_mode_allow` | let requests through when the service times out or fails | `false` |
+| `ext_authz_allowed_headers` | client request headers sent to the service, comma-separated | none |
+| `ext_authz_allowed_upstream_headers` | headers of a `200` answer set on the request, comma-separated | none |
+| `ext_authz_cache_key_headers` | cache answers keyed by these request headers alone (needs `ext_authz_cache_ttl`) | none |
+| `ext_authz_cache_ttl` | milliseconds a cached answer is used | `0` (no cache) |
+| `ext_authz_cache_max_entries` | answers cached at most | `10000` |
 | `pool_idle_timeout` | seconds before idle pooled connections close | none |
-| `upstream_max_requests_per_connection` | **not enforced yet** ([#93](https://github.com/mahmoudimus/MicroProxy/issues/93)): requests a connection to a server or chained proxy may carry before it is retired (`0` = no limit; see [connection, stream and header limits](../guides/protocol-policies.md#connection-stream-and-header-limits)) | `0` |
-| `upstream_max_connection_duration` | **not enforced yet** ([#93](https://github.com/mahmoudimus/MicroProxy/issues/93)): milliseconds a connection to a server or chained proxy lives before it is retired (`0` = no limit) | `0` |
-| `upstream_drain_timeout` | **not enforced yet** ([#93](https://github.com/mahmoudimus/MicroProxy/issues/93)): milliseconds a retired upstream connection keeps its requests in progress | `5000` |
+| `upstream_max_requests_per_connection` | requests a connection to a server or chained proxy may carry before it is retired (`0` = no limit; see [upstream connection limits](../guides/forward-proxy.md#upstream-connection-limits)) | `0` |
+| `upstream_max_connection_duration` | milliseconds a connection to a server or chained proxy lives before it is retired (`0` = no limit) | `0` |
+| `upstream_drain_timeout` | milliseconds an HTTP/2 or HTTP/3 upstream connection retired for its age keeps its requests in progress (`0` = until they are done) | `5000` |
 | `pool_shared_mitm_connections` / `pool_per_request_in_mitm` | pool intercepted TLS connections, per session / per request | `false` |
 | `upstream_proxy` / `upstream_https_proxy` | chain to `http(s)://[user:pw@]host:port`, `h2://...` or `h2c://...` ([HTTP/2 to the proxy](../guides/chained-proxies.md#http2-to-chained-proxies)) or `socks4/5://...` (HTTPS / CONNECT may use a different upstream) | none |
 | `no_proxy` | hosts reached directly, curl `NO_PROXY` syntax | none |
@@ -134,6 +165,13 @@ replay](../guides/addons.md)), and so are `--mitm` and its CA options.
 | `drain_time` | seconds a drain lasts, and stopping lets exchanges finish (see [Lifecycle, draining and shutdown](../observability/admin.md#lifecycle-draining-and-shutdown)) | `10` |
 | `drain_strategy` | `gradual` or `immediate` | `gradual` |
 | `health_check_path` / `health_check_pass_through` | answer health checks on the proxy's listener / forward healthy ones to the server | off / `false` |
+| `overload.heap_max` | the [overload manager](../guides/overload-manager.md)'s heap monitor: the heap that counts as full, bytes (`1g`, `1024m`) or a percentage of the JVM's maximum (`90%`) | off |
+| `overload.connections` | `true`: the overload manager's client connections monitor, against `global_downstream_max_connections` (which it needs) | `false` |
+| `overload.max_active_requests` | the overload manager's active requests monitor: the requests in progress that count as full | off |
+| `overload.action.reduce_timeouts`, `overload.action.disable_http_keepalive`, `overload.action.stop_accepting_requests`, `overload.action.stop_accepting_connections`, `overload.action.reject_incoming_connections` | the action's trigger: `<threshold>` or `<scaling>:<saturation>`, each 0 to 1, optionally `@heap`, `@connections` or `@active_requests` to watch that monitor only | off |
+| `overload.refresh_interval` | milliseconds between the overload manager's measurements | `1000` |
+| `overload.fail_readiness` | `true`: `/ready` answers `503 OVERLOADED` while `stop_accepting_requests` is saturated; needs `overload.action.stop_accepting_requests` in the same file | `false` |
+| `overload.timer_minimum.idle_connection`, `overload.timer_minimum.request_head`, `overload.timer_minimum.stream_idle` | how short `reduce_timeouts` makes the timer at full scale: milliseconds (`2000`) or a percentage of the configured timeout (`10%`) | `2000` |
 | `log_http` | log whole requests and responses: `basic`, `headers` or `body` (see [Request/response logging](../observability/request-logging.md)) | off |
 | `log_http_format` | `text` or `json` (one object per line) for `log_http` | `text` |
 | `log_http_view` | render bodies logged by `log_http` through [content views](../guides/content-views.md#content-views): `auto` or a view's name | off |
@@ -142,6 +180,7 @@ replay](../guides/addons.md)), and so are `--mitm` and its CA options.
 | `cache_memory_mb` | cache responses in memory instead | off |
 | `cache_max_entry_mb` | largest response body cached | `8` |
 | `offline` | answer only from the cache | `false` |
+| `mirror` | `<url>[,<percent>]`: copy a share of requests to a second server and discard its replies (see [Request mirroring](../guides/mirroring.md)); `--mirror` replaces it | off |
 
 ## Protocol policy keys
 
@@ -162,13 +201,13 @@ behave in more than one way. `policy.<field>` sets a field for every client prot
 | whole HTTP/1 request-head deadline in milliseconds (`0` = none; other protocols ignore it) | `policy.request_head_timeout` | `policy.http1.request_head_timeout` | `policy.http2.request_head_timeout` | `policy.http3.request_head_timeout` | `30000` |
 | what `proxyToClientResponse` may do with the proxy's own responses: `replaceable`, `in_place` or `skip` | `policy.generated_responses` | `policy.http1.generated_responses` | `policy.http2.generated_responses` | `policy.http3.generated_responses` | `replaceable` |
 | when the server's TLS handshake runs for an intercepted `CONNECT`: `deferred` or `eager` | `policy.mitm_server_handshake` | `policy.http1.mitm_server_handshake` | `policy.http2.mitm_server_handshake` | `policy.http3.mitm_server_handshake` | `deferred` |
-| **not enforced yet** ([#93](https://github.com/mahmoudimus/MicroProxy/issues/93)): requests a client connection may carry (`0` = no limit) | `policy.max_requests_per_connection` | `policy.http1.max_requests_per_connection` | `policy.http2.max_requests_per_connection` | `policy.http3.max_requests_per_connection` | `0` |
-| **not enforced yet** ([#93](https://github.com/mahmoudimus/MicroProxy/issues/93)): milliseconds a client connection lives (`0` = no limit) | `policy.max_connection_duration` | `policy.http1.max_connection_duration` | `policy.http2.max_connection_duration` | `policy.http3.max_connection_duration` | `0` |
-| **not enforced yet** ([#93](https://github.com/mahmoudimus/MicroProxy/issues/93)): milliseconds a connection those two limits close keeps its requests in progress | `policy.drain_timeout` | `policy.http1.drain_timeout` | `policy.http2.drain_timeout` | `policy.http3.drain_timeout` | `5000` |
-| **not enforced yet** ([#93](https://github.com/mahmoudimus/MicroProxy/issues/93)): milliseconds a whole request may take to arrive (`0` = no limit) | `policy.request_timeout` | `policy.http1.request_timeout` | `policy.http2.request_timeout` | `policy.http3.request_timeout` | `0` |
-| **not enforced yet** ([#93](https://github.com/mahmoudimus/MicroProxy/issues/93)): milliseconds an HTTP/2 or HTTP/3 stream may be idle (`0` = none; HTTP/1 ignores it) | `policy.stream_idle_timeout` | `policy.http1.stream_idle_timeout` | `policy.http2.stream_idle_timeout` | `policy.http3.stream_idle_timeout` | the idle connection timeout |
-| **not enforced yet** ([#93](https://github.com/mahmoudimus/MicroProxy/issues/93)): milliseconds a whole exchange may take (`0` = no limit) | `policy.max_stream_duration` | `policy.http1.max_stream_duration` | `policy.http2.max_stream_duration` | `policy.http3.max_stream_duration` | `0` |
-| **not enforced yet** ([#93](https://github.com/mahmoudimus/MicroProxy/issues/93)): header fields a request may have (`0` = no limit) | `policy.max_headers_count` | `policy.http1.max_headers_count` | `policy.http2.max_headers_count` | `policy.http3.max_headers_count` | `100` (`0` in the `littleproxy` preset) |
-| **not enforced yet** ([#93](https://github.com/mahmoudimus/MicroProxy/issues/93)): largest request head in KiB, `1` to `8192` | `policy.max_request_headers_kb` | `policy.http1.max_request_headers_kb` | `policy.http2.max_request_headers_kb` | `policy.http3.max_request_headers_kb` | each protocol's own limit |
-| **not enforced yet** ([#93](https://github.com/mahmoudimus/MicroProxy/issues/93)): request headers whose names contain an underscore: `allow`, `drop_header` or `reject_request` | `policy.headers_with_underscores_action` | `policy.http1.headers_with_underscores_action` | `policy.http2.headers_with_underscores_action` | `policy.http3.headers_with_underscores_action` | `allow` |
+| requests a client connection may carry (`0` = no limit) | `policy.max_requests_per_connection` | `policy.http1.max_requests_per_connection` | `policy.http2.max_requests_per_connection` | `policy.http3.max_requests_per_connection` | `0` |
+| milliseconds a client connection lives (`0` = no limit) | `policy.max_connection_duration` | `policy.http1.max_connection_duration` | `policy.http2.max_connection_duration` | `policy.http3.max_connection_duration` | `0` |
+| milliseconds a connection those two limits close keeps its requests in progress | `policy.drain_timeout` | `policy.http1.drain_timeout` | `policy.http2.drain_timeout` | `policy.http3.drain_timeout` | `5000` |
+| milliseconds a whole request may take to arrive (`0` = no limit) | `policy.request_timeout` | `policy.http1.request_timeout` | `policy.http2.request_timeout` | `policy.http3.request_timeout` | `0` |
+| milliseconds an HTTP/2 or HTTP/3 stream's client may send nothing (`0` = none; HTTP/1 ignores it) | `policy.stream_idle_timeout` | `policy.http1.stream_idle_timeout` | `policy.http2.stream_idle_timeout` | `policy.http3.stream_idle_timeout` | the idle connection timeout |
+| milliseconds a whole exchange may take, response included (`0` = no limit) | `policy.max_stream_duration` | `policy.http1.max_stream_duration` | `policy.http2.max_stream_duration` | `policy.http3.max_stream_duration` | `0` |
+| header fields a request head may have (`0` = no limit); HTTP/1's also limits servers' responses | `policy.max_headers_count` | `policy.http1.max_headers_count` | `policy.http2.max_headers_count` | `policy.http3.max_headers_count` | `100` (`0` in the `littleproxy` preset) |
+| largest request head in KiB, `1` to `8192` | `policy.max_request_headers_kb` | `policy.http1.max_request_headers_kb` | `policy.http2.max_request_headers_kb` | `policy.http3.max_request_headers_kb` | each protocol's own limit |
+| request headers whose names contain an underscore: `allow`, `drop_header` or `reject_request` | `policy.headers_with_underscores_action` | `policy.http1.headers_with_underscores_action` | `policy.http2.headers_with_underscores_action` | `policy.http3.headers_with_underscores_action` | `allow` |
 | accept requests with both `Transfer-Encoding` and `Content-Length` (HTTP/1 only) | | `policy.http1.allow_chunked_length` | | | `allow_chunked_length` |

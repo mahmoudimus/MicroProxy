@@ -8,7 +8,6 @@ import java.io.InputStream;
 import java.io.InterruptedIOException;
 import java.io.OutputStream;
 import java.net.SocketException;
-import java.net.SocketTimeoutException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
@@ -72,8 +71,25 @@ final class Http2StreamChannel extends Http2Endpoint.Stream implements ClientCha
     private final String scheme;
     /** Serializes the tunnel's writes with ending its output from another thread. */
     private final ReentrantLock tunnelOutput = new ReentrantLock();
-    /** How long a read of the request body or tunnel waits, in ms; 0 for ever. */
+    /**
+     * How long a read of the request body or tunnel waits, in ms; 0 for ever: the stream idle
+     * timeout ({@link EffectivePolicy#streamIdleTimeout()}, else the connection's idle timeout),
+     * or the request's filters' ({@link org.microproxy.HttpFilters#streamIdleTimeout()}).
+     */
     private volatile int readTimeoutMillis;
+    /**
+     * The request's {@code request_timeout} applies to reads of its body: from {@link
+     * #requestStartedNanos} (the HEADERS' arrival), for {@link #requestTimeoutNanos}. Off for
+     * tunnels, and once the response starts, as in Envoy.
+     */
+    private volatile boolean requestDeadline;
+    private final long requestStartedNanos;
+    private final long requestTimeoutNanos;
+    /**
+     * The exchange's {@code max_stream_duration} for reads of the body ({@link
+     * #maxDurationDeadline}), until the response starts; null for none.
+     */
+    private volatile ReadDeadline maxDuration;
 
     // Guarded by connection.stateLock.
     final Condition changed;
@@ -133,7 +149,26 @@ final class Http2StreamChannel extends Http2Endpoint.Stream implements ClientCha
         this.declaredLength = declaredLength;
         this.emptyRequest = endStream;
         this.remoteClosed = endStream;
-        this.readTimeoutMillis = Math.max(0, connection.server.idleTimeoutMillis());
+        EffectivePolicy policy = connection.server.policy(2);
+        this.readTimeoutMillis = readTimeoutMillis(policy.streamIdleTimeout(), connection.server.idleTimeoutMillis());
+        this.requestStartedNanos = System.nanoTime();
+        this.requestTimeoutNanos = ByteReader.nanos(policy.requestTimeout());
+        this.requestDeadline = requestTimeoutNanos != 0 && !endStream && protocol == null
+                && !ProxyUtils.isCONNECT(request);
+    }
+
+    /**
+     * A stream's read timeout in ms for a stream idle timeout ({@code streamIdle}): {@code
+     * idleMillis}, the connection's idle timeout, when it is unset (null); 0 (for ever) for zero;
+     * otherwise at least 1 ms, at most {@link Integer#MAX_VALUE}.
+     */
+    static int readTimeoutMillis(java.time.Duration streamIdle, int idleMillis) {
+        if (streamIdle == null) return Math.max(0, idleMillis);
+        if (streamIdle.isZero() || streamIdle.isNegative()) return 0;
+        if (streamIdle.compareTo(java.time.Duration.ofMillis(Integer.MAX_VALUE)) >= 0) return Integer.MAX_VALUE;
+        // Rounded up: a timeout of a fraction of a millisecond still waits.
+        long millis = streamIdle.toMillis() + (streamIdle.toNanosPart() % 1_000_000 == 0 ? 0 : 1);
+        return (int) Math.min(Integer.MAX_VALUE, Math.max(1, millis));
     }
 
     /** Marks the stream reset; holds stateLock. */
@@ -285,6 +320,8 @@ final class Http2StreamChannel extends Http2Endpoint.Stream implements ClientCha
             headers.remove(HttpHeaderNames.TRANSFER_ENCODING);
             this.bodyAllowed = true;
             headersSent = true;
+            requestDeadline = false;
+            maxDuration = null;
             // Before the HEADERS go out: the client may reset the stream as soon as it reads them.
             tunnelOpen = true;
             connection.writeHeaders(this, responseFields(code == 101 ? 200 : code, headers), false);
@@ -387,6 +424,11 @@ final class Http2StreamChannel extends Http2Endpoint.Stream implements ClientCha
         if (!tunnelOpen) return null;
         return new StreamSocket(this, body.asInputStream(), new TunnelOutput(), flow.getClientAddress(),
                 connection.localAddress());
+    }
+
+    @Override
+    public void maxDurationDeadline(ReadDeadline deadline) {
+        maxDuration = deadline;
     }
 
     @Override
@@ -572,6 +614,10 @@ final class Http2StreamChannel extends Http2Endpoint.Stream implements ClientCha
     private void sendHead(HttpResponse response, boolean endStream) throws IOException {
         if (response.status().code() == 101) throw new IOException("101 Switching Protocols is invalid in HTTP/2");
         headersSent = true;
+        // The response starts: the rest of the request is no longer under its request_timeout (nor
+        // its max_stream_duration's read deadline: its timer ends the response).
+        requestDeadline = false;
+        maxDuration = null;
         connection.writeHeaders(this, responseFields(response.status().code(), response.headers()), endStream);
         if (endStream) responseEnded = true;
     }
@@ -688,21 +734,43 @@ final class Http2StreamChannel extends Http2Endpoint.Stream implements ClientCha
             return n;
         }
 
-        /** The first buffered chunk, waiting for one; null at the end of the body. Holds stateLock. */
+        /**
+         * The first buffered chunk, waiting for one; null at the end of the body. Holds stateLock.
+         * A wait ends with a {@link RequestTimeoutException} at the stream's read timeout (its
+         * idle timeout), or at the request's {@code request_timeout} or {@code max_stream_duration}
+         * while that applies.
+         */
         private byte[] awaitChunk() throws IOException {
             int timeout = readTimeoutMillis;
-            long remaining = timeout > 0 ? TimeUnit.MILLISECONDS.toNanos(timeout) : Long.MAX_VALUE;
+            long waitStarted = System.nanoTime();
+            long idleNanos = timeout > 0 ? TimeUnit.MILLISECONDS.toNanos(timeout) : Long.MAX_VALUE;
+            // A request body's wait: the stream idle timeout as reduce_timeouts makes it now. A
+            // tunnel's (and the session's inside an intercepted CONNECT) keeps its idle timeout.
+            if (!tunnelOpen && idleNanos != Long.MAX_VALUE) idleNanos = connection.server.streamIdleTimeoutNanos(idleNanos);
             try {
                 while (true) {
                     if (inputClosed) throw new SocketException("the stream was closed");
                     if (!inbound.isEmpty()) return inbound.peekFirst();
                     if (reset) throw failure();
                     if (remoteClosed) return null;
-                    if (remaining <= 0) {
+                    long now = System.nanoTime();
+                    long wait = idleNanos == Long.MAX_VALUE ? Long.MAX_VALUE : idleNanos - (now - waitStarted);
+                    if (wait <= 0) {
                         // As an HTTP/1 client connection's read times out.
-                        throw new SocketTimeoutException("no data from the client for " + timeout + " ms");
+                        throw RequestTimeoutException.streamIdle("no data from the client for " + timeout + " ms");
                     }
-                    remaining = changed.awaitNanos(remaining);
+                    if (requestDeadline) {
+                        long left = requestTimeoutNanos - (now - requestStartedNanos);
+                        if (left <= 0) throw RequestTimeoutException.wholeRequest();
+                        wait = Math.min(wait, left);
+                    }
+                    ReadDeadline duration = maxDuration;
+                    if (duration != null) {
+                        long left = duration.left(now);
+                        if (left <= 0) throw RequestTimeoutException.maxDuration(null);
+                        wait = Math.min(wait, left);
+                    }
+                    changed.awaitNanos(wait);
                 }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();

@@ -47,6 +47,20 @@ against CR/LF injection; and `Host` is replaced by the absolute-form authority. 
 plain-text body never echoes the request ([Failure responses](guides/filters.md#failure-responses)).
 `withLittleProxyCompatibility()` does not relax any of this.
 
+The parser does not rewrite request paths. A filter or script that allows or refuses requests by
+path prefix can be passed with `/a/../admin`, `/a/..;/admin`, `/a/..\admin`, `//admin` or
+`/admin%2Fx` when the server resolves those to the protected path. `--normalize-path`, `--merge-slashes` and `--path-with-escaped-slashes
+reject` (Envoy's `normalize_path`, `merge_slashes` and `path_with_escaped_slashes_action`) rewrite
+or refuse such paths before the health check, routing, authentication, filters and scripts see
+them. All three are off by default, as in Envoy; see [Path
+normalization](guides/reverse-proxy.md#path-normalization).
+
+Every client protocol limits request heads the same way ([Header limits](guides/protocol-policies.md#header-limits)):
+at most 100 header fields (`max_headers_count`, Envoy's default; none for HTTP/1 with
+`withLittleProxyCompatibility()`), and, when `max_request_headers_kb` is set, one size limit in
+KiB for HTTP/1, HTTP/2 and HTTP/3. A head over either is answered `431`. The same count limits
+servers' response heads, which are answered `502` with `UPE` when over it.
+
 A request with both `Transfer-Encoding` and `Content-Length` is the classic request smuggling
 vector: two hops that frame it differently disagree on where the next request starts. RFC 9112
 section 6.1 lets a server reject it, which MicroProxy does (`400`), as LittleProxy does through
@@ -70,6 +84,39 @@ sends until the client closes too, for at most 2 seconds (less if the idle timeo
 and 1 MiB. Closing outright would reset the connection, and a reset can discard the response at
 the client before it is read.
 
+### Header names with underscores
+
+RFC 9110 allows `_` in a header name, but some servers and frameworks read `X_Forwarded_For` as
+`X-Forwarded-For`: CGI (RFC 3875) and the interfaces modelled on it turn both into
+`HTTP_X_FORWARDED_FOR`. A client can then send a header that a rule in the proxy, matching the
+hyphenated name, never sees as such. `headers_with_underscores_action`, Envoy's setting of that
+name, decides what happens to request headers whose names contain an underscore:
+
+| Value | What happens | Counter |
+|---|---|---|
+| `allow` (default, as in Envoy) | they pass as any other header | none |
+| `drop_header` (`drop`) | each such field is removed | `http.<name>.downstream_rq_headers_with_underscores_dropped`, one per field |
+| `reject_request` (`reject`) | the request is answered `400 Bad Request` (flag `DPE`, details `unexpected_underscore`); over HTTP/1 the connection closes | `http.<name>.downstream_rq_headers_with_underscores_rejected`, one per request |
+
+It applies to every client request over HTTP/1, HTTP/2 and HTTP/3, intercepted ones included,
+before anything else sees the request: trackers, the access log, the proxy authenticator, the
+health check, filters and scripts get it with the fields already removed. A refused request
+reaches none of them; only its access-log record (`ActivityTracker.flowEnded`) is made. HTTP/2 and HTTP/3 pseudo-headers are never affected;
+response headers are not checked.
+
+Request trailers get the same action, as Envoy's codecs give it to every header block, once the
+body has been read and before the trailers go on to the server or a filter sees them: `drop_header`
+removes the fields (counted as above), and `reject_request` stops the request before its trailers
+(the server connection or stream is closed, so the server sees it cut off) and answers `400` with
+the same flag and details, or resets the stream or connection if the response has begun. A request
+that a filter buffers is refused before the server is contacted. Envoy resets an HTTP/2 stream it refuses
+for this; MicroProxy answers `400` on every protocol, and an HTTP/2 or HTTP/3 connection carries
+on with its other streams. Set it with `--headers-with-underscores
+<allow|drop|reject>`, `headers_with_underscores_action` in a properties file,
+`withHeadersWithUnderscoresAction` on the bootstrap, or per protocol through a
+[protocol policy](guides/protocol-policies.md#connection-stream-and-header-limits)
+(`--http1-policy headers_with_underscores_action=reject_request`).
+
 ## Denial of service
 
 Every input has a bound, and a peer that exceeds it loses its stream or connection, not the proxy:
@@ -87,6 +134,39 @@ Every input has a bound, and a peer that exceeds it loses its stream or connecti
 | QUIC message framing | messages over `--quic-max-message-size` reset their stream | [QUIC message framing](guides/quic-hooks.md#quic-message-framing) |
 | Scripts | each hook call is bounded in steps, time and allocation, and sandboxed (no files, network or processes) | [Budgets and measurements](reference/starlark-api.md#script-budgets) |
 | Idle connections | `--idle-timeout` (70 s) closes idle client and server connections and tunnels | [Command-line flags](reference/cli.md) |
+| Client connections | off by default: `--global-downstream-max-connections` caps the connections held at once, `--max-connections-per-client` those of one client address; more are closed as accepted | [Client connection limits](#client-connection-limits) |
+
+### Client connection limits
+
+By default nothing limits how many client connections the proxy holds open, so a flood of
+connections can exhaust its file descriptors or memory. Envoy has no default for its
+`global_downstream_max_connections` either, and warns at startup when none is set; MicroProxy
+leaves both limits off so that existing deployments keep working, and documents the risk here.
+
+| Limit | Bootstrap | Flag / property | Over it |
+|---|---|---|---|
+| Connections at once, the TCP and HTTP/3 listeners' together | `withGlobalDownstreamMaxConnections(int)` | `--global-downstream-max-connections` / `global_downstream_max_connections` | counted in `listener.<address>.downstream_cx_overflow` |
+| Connections at once from one client address | `withMaxConnectionsPerClient(int)` | `--max-connections-per-client` / `max_connections_per_client` | counted in `listener.<address>.downstream_cx_overflow_per_client` (Envoy has no such limit) |
+
+`0` sets no limit, and is the default for both.
+
+- A connection over a limit is accepted and closed at once, before anything is read from it: a TCP
+  client sees the connection close, or a reset if it had sent bytes already; an HTTP/3 client's
+  QUIC connection is closed with `H3_EXCESSIVE_LOAD`. Nothing reaches filters, trackers, the access
+  log or a server, and `downstream_cx_total` does not count it.
+- A connection holds its slot until it has closed, however long it lives: a `CONNECT` tunnel, an
+  intercepted session with all its requests, an HTTP/2 or HTTP/3 connection with all its streams.
+- Only the listeners' connections count. The tunnels an HTTP/2 client opens as `CONNECT` streams,
+  QUIC inside a CONNECT-UDP flow and the flows of the transparent QUIC listener do not.
+- The client address is the TCP or UDP peer's, as accepted. Behind a load balancer that sends a
+  PROXY header, the per-client limit counts the load balancer, since the header has not been read
+  yet; use the load balancer's own limits there.
+- A server and its clones (`HttpProxyServer.clone()`) share both limits and their counts, as
+  Envoy's limit counts all the listeners of its process: a connection to either takes one of the
+  same slots. A clone given limits of its own (`withGlobalDownstreamMaxConnections` or
+  `withMaxConnectionsPerClient` on the cloned bootstrap) counts its own connections instead.
+  Servers started from separate bootstraps in one JVM count separately; the command line starts
+  one server, so there the limits cover the whole process.
 
 ## Which servers clients can reach (SSRF)
 

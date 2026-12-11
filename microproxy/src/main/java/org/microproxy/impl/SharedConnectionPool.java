@@ -21,7 +21,8 @@ import org.microproxy.PoolMetrics;
  * exchange, or one intercepted TLS session) and returned when its response completes with
  * keep-alive. Idle connections are kept per pool key (mode, target and route); limits apply to
  * the total and per target. When the pool is full, a lease waits for a connection to be returned
- * or closed.
+ * or closed. A connection the upstream limits retire ({@link UpstreamConnectionLimits}: its
+ * requests, or its age) is closed rather than kept, and never handed out.
  *
  * <p>All state is guarded by a {@link ReentrantLock}; connections are only closed outside it.
  */
@@ -39,6 +40,7 @@ final class SharedConnectionPool {
     private final int maxPerHost;
     private final int maxTotal;
     private final Duration idleTimeout;
+    private final UpstreamConnectionLimits limits;
 
     private final ReentrantLock lock = new ReentrantLock();
     private final Condition changed = lock.newCondition();
@@ -55,10 +57,19 @@ final class SharedConnectionPool {
     private final Thread evictor;
 
     SharedConnectionPool(int maxPerHost, int maxTotal, Duration idleTimeout) {
+        this(maxPerHost, maxTotal, idleTimeout, UpstreamConnectionLimits.NONE);
+    }
+
+    /**
+     * @param limits when connections are retired: those past them are closed as they come back,
+     *     or as they are found idle, by the evictor too when there is a duration limit
+     */
+    SharedConnectionPool(int maxPerHost, int maxTotal, Duration idleTimeout, UpstreamConnectionLimits limits) {
         this.maxPerHost = maxPerHost;
         this.maxTotal = maxTotal;
         this.idleTimeout = idleTimeout == null || idleTimeout.isZero() || idleTimeout.isNegative() ? null : idleTimeout;
-        this.evictor = this.idleTimeout == null ? null
+        this.limits = limits;
+        this.evictor = this.idleTimeout == null && limits.maxDurationNanos() == 0 ? null
                 : Thread.ofVirtual().name("microproxy-pool-evictor").start(this::evictLoop);
     }
 
@@ -82,6 +93,13 @@ final class SharedConnectionPool {
                 while (candidates != null && !candidates.isEmpty()) {
                     ServerConnection c = candidates.pollFirst();
                     idleSince.remove(c);
+                    if (c.isOpen() && !c.take(limits)) {
+                        // Past its upstream max_connection_duration while it was idle.
+                        forget(c);
+                        evictions.incrementAndGet();
+                        toClose.add(c);
+                        continue;
+                    }
                     if (c.isOpen()) {
                         borrows.incrementAndGet();
                         return c;
@@ -171,7 +189,7 @@ final class SharedConnectionPool {
         boolean keep;
         lock.lock();
         try {
-            keep = !closed && connection.pool == this && connection.isOpen();
+            keep = !closed && connection.pool == this && connection.isOpen() && !connection.retireIfDue(limits);
             if (keep) {
                 idle.computeIfAbsent(connection.poolKey, k -> new ArrayDeque<>()).addFirst(connection);
                 idleSince.put(connection, System.nanoTime());
@@ -259,11 +277,12 @@ final class SharedConnectionPool {
         return oldest;
     }
 
+    /** Takes out the connections idle too long, or that the upstream limits retire (their age). */
     private void evictExpired(List<ServerConnection> toClose) {
-        if (idleTimeout == null || idleSince.isEmpty()) return;
-        long cutoff = System.nanoTime() - idleTimeout.toNanos();
+        if (idleTimeout == null && limits.maxDurationNanos() == 0 || idleSince.isEmpty()) return;
+        long cutoff = idleTimeout == null ? Long.MIN_VALUE : System.nanoTime() - idleTimeout.toNanos();
         for (ServerConnection c : List.copyOf(idleSince.keySet())) {
-            if (idleSince.get(c) < cutoff) {
+            if (idleTimeout != null && idleSince.get(c) < cutoff || c.retireIfDue(limits)) {
                 removeIdle(c);
                 forget(c);
                 evictions.incrementAndGet();
@@ -273,7 +292,12 @@ final class SharedConnectionPool {
     }
 
     private void evictLoop() {
-        long sleepMillis = Math.max(100, idleTimeout.toMillis() / 2);
+        long sleepMillis = Long.MAX_VALUE;
+        if (idleTimeout != null) sleepMillis = idleTimeout.toMillis() / 2;
+        if (limits.maxDurationNanos() > 0) {
+            sleepMillis = Math.min(sleepMillis, TimeUnit.NANOSECONDS.toMillis(limits.maxDurationNanos()) / 2);
+        }
+        sleepMillis = Math.max(100, sleepMillis);
         while (true) {
             try {
                 Thread.sleep(sleepMillis);

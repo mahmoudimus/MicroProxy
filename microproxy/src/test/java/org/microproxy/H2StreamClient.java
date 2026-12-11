@@ -86,6 +86,13 @@ public final class H2StreamClient implements AutoCloseable {
         return new H2StreamClient(s, s, "http", authority, 65_535).start();
     }
 
+    /** As {@link #cleartext(InetSocketAddress, String)}, granting each stream {@code receiveWindow}. */
+    public static H2StreamClient cleartext(InetSocketAddress proxy, String authority, int receiveWindow)
+            throws IOException {
+        Socket s = new Socket(proxy.getAddress(), proxy.getPort());
+        return new H2StreamClient(s, s, "http", authority, receiveWindow).start();
+    }
+
     /** Speaks HTTP/2 over TLS (ALPN {@code h2}) to the proxy's own TLS listener. */
     public static H2StreamClient tls(InetSocketAddress proxy, SSLContext trust, String authority) throws IOException {
         Socket s = new Socket(proxy.getAddress(), proxy.getPort());

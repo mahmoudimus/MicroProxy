@@ -111,8 +111,10 @@ QUIC connections are counted when they close, so `quic.*` counters lag a
 long-lived connection (`connections_active` and `QuicConnection.stats()` are live). The proxy's own
 connections to servers do not move, so `quic.upstream.migrations` counts only moves to a server's
 preferred address, and a relayed transparent flow whose client moves is no QUIC connection of the
-proxy's: it counts in none of these. `http2.*.outbound_flood` and `requests_rejected_with_underscores_in_headers` have no
-equivalent: writes block rather than queue, and underscores in header names are not refused.
+proxy's: it counts in none of these. `http2.*.outbound_flood` has no equivalent: writes block
+rather than queue. Envoy's per-codec `requests_rejected_with_underscores_in_headers` and
+`dropped_headers_with_underscores` are counted for every protocol together, as
+`http.<name>.downstream_rq_headers_with_underscores_rejected` and `_dropped`.
 Envoy's `upstream_cx_destroy_*` and
 `downstream_cx_destroy_*` tell who closed first only where the proxy saw it (an end of stream
 before a request, a server that closed its connection). Statsd gets a histogram as one timer per

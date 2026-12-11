@@ -127,6 +127,20 @@ public interface HttpProxyServerBootstrap {
     HttpProxyServerBootstrap withHttpCache(HttpCache cache);
 
     /**
+     * Copies a share of requests to a second server and discards its replies ({@link
+     * org.microproxy.extras.RequestMirror}), as Envoy's {@code request_mirror_policies}. The mirror
+     * runs after the filters sources, whichever order they were configured in, and before the
+     * cache, so it copies requests as they leave the filters for the server. The {@code mirror}
+     * property and {@code --mirror} set it.
+     *
+     * @param mirror the mirror, or null for none
+     * @return this bootstrap
+     */
+    default HttpProxyServerBootstrap withRequestMirror(org.microproxy.extras.RequestMirror mirror) {
+        throw new UnsupportedOperationException(getClass().getName() + " does not support request mirroring");
+    }
+
+    /**
      * Keeps the proxy's metrics in {@code registry}: Envoy's stats ({@code http.<name>.*}, {@code
      * cluster.<name>.*}, {@code listener.<address>.*}, {@code server.*}, ...; see {@link
      * StatsRegistry}), which {@link org.microproxy.stats.StatsFormatter} renders for Prometheus and
@@ -384,6 +398,51 @@ public interface HttpProxyServerBootstrap {
     }
 
     /**
+     * Removes dot segments from request paths ({@code /a/../admin} becomes {@code /admin}), as
+     * RFC 3986 section 5.2.4 and Envoy's {@code normalize_path} do, before the health check,
+     * reverse-mode routing, authentication, filters and scripts see the request, so a rule on a
+     * path prefix cannot be passed with {@code ..}. Segments of {@code %2E} count as dots; the
+     * query is left alone; a request target that is neither origin-form, absolute-form nor {@code
+     * *} is answered {@code 400}. Applies to every request but {@code CONNECT}, on HTTP/1, HTTP/2
+     * and HTTP/3. Trackers' {@code requestReceivedFromClient} still sees the path as sent. Off by
+     * default, as in Envoy.
+     *
+     * @param normalize whether to normalize request paths
+     * @return this bootstrap
+     */
+    default HttpProxyServerBootstrap withNormalizePath(boolean normalize) {
+        if (!normalize) return this;
+        throw new UnsupportedOperationException(getClass().getName() + " does not support path normalization");
+    }
+
+    /**
+     * Merges runs of slashes in request paths ({@code //a///b} becomes {@code /a/b}), as Envoy's
+     * {@code merge_slashes}, at the same point as {@link #withNormalizePath} and after it. Off by
+     * default, as in Envoy.
+     *
+     * @param merge whether to merge slashes
+     * @return this bootstrap
+     */
+    default HttpProxyServerBootstrap withMergeSlashes(boolean merge) {
+        if (!merge) return this;
+        throw new UnsupportedOperationException(getClass().getName() + " does not support path normalization");
+    }
+
+    /**
+     * What to do with a request whose path holds {@code %2F} or {@code %5C} (Envoy's {@code
+     * path_with_escaped_slashes_action}), before {@link #withNormalizePath}: keep it (the default,
+     * as Envoy's), answer {@code 400}, answer {@code 307} with the unescaped path, or unescape it
+     * and forward the request.
+     *
+     * @param action the action
+     * @return this bootstrap
+     */
+    default HttpProxyServerBootstrap withPathWithEscapedSlashesAction(PathWithEscapedSlashesAction action) {
+        if (action == PathWithEscapedSlashesAction.KEEP_UNCHANGED) return this;
+        throw new UnsupportedOperationException(getClass().getName() + " does not support path normalization");
+    }
+
+    /**
      * Sets the maximum idle time for client and server connections.
      *
      * @param idleConnectionTimeoutInSeconds the maximum idle time in seconds
@@ -415,8 +474,7 @@ public interface HttpProxyServerBootstrap {
      * max_requests_per_connection}): after that many, HTTP/1 answers with {@code Connection:
      * close}, and HTTP/2 and HTTP/3 send GOAWAY and drain. Zero, the default, for no limit. A
      * protocol policy may override it ({@link ProtocolPolicy.Builder#maxRequestsPerConnection}).
-     *
-     * <p>Not enforced yet: epic #93's task T1a enforces it.
+     * The requests the connection accepted may take {@link #withDrainTimeout} more.
      *
      * @param max the most requests per client connection; zero for no limit
      * @return this bootstrap
@@ -431,8 +489,6 @@ public interface HttpProxyServerBootstrap {
      * done, or after {@link #withDrainTimeout}. Zero, the default, for no limit. A protocol policy
      * may override it ({@link ProtocolPolicy.Builder#maxConnectionDuration}).
      *
-     * <p>Not enforced yet: epic #93's task T1a enforces it.
-     *
      * @param duration the longest a client connection may live; zero for no limit
      * @return this bootstrap
      */
@@ -442,12 +498,10 @@ public interface HttpProxyServerBootstrap {
 
     /**
      * How long a client connection that {@link #withMaxRequestsPerConnection} or {@link
-     * #withMaxConnectionDuration} closes may keep its requests in progress, for every client
-     * protocol (Envoy's {@code drain_timeout}, default 5 seconds). Not {@link #withDrainTime},
-     * which is about the whole proxy draining. A protocol policy may override it ({@link
-     * ProtocolPolicy.Builder#drainTimeout}).
-     *
-     * <p>Not enforced yet: epic #93's task T1a enforces it.
+     * #withMaxConnectionDuration} closes may keep its requests in progress, for every client protocol (Envoy's {@code drain_timeout}, default 5
+     * seconds); what is still in progress then is reset or cut off, with the {@code DT} response
+     * flag. Not {@link #withDrainTime}, which is about the whole proxy draining. A protocol policy
+     * may override it ({@link ProtocolPolicy.Builder#drainTimeout}).
      *
      * @param timeout the drain timeout; zero does not wait for requests in progress
      * @return this bootstrap
@@ -460,9 +514,7 @@ public interface HttpProxyServerBootstrap {
      * How long a client may take to send a whole request, head and body, for every client protocol
      * (Envoy's {@code request_timeout}); a request still incomplete then is answered {@code 408}.
      * Zero, the default (Envoy's too), for no limit. A protocol policy may override it ({@link
-     * ProtocolPolicy.Builder#requestTimeout}).
-     *
-     * <p>Not enforced yet: epic #93's task T1c enforces it.
+     * ProtocolPolicy.Builder#requestTimeout}). See {@link ProtocolPolicy#requestTimeout()}.
      *
      * @param timeout the longest a whole request may take to arrive; zero for no limit
      * @return this bootstrap
@@ -472,13 +524,14 @@ public interface HttpProxyServerBootstrap {
     }
 
     /**
-     * How long an HTTP/2 or HTTP/3 stream may go without a frame either way (Envoy's {@code
-     * stream_idle_timeout}, whose default is 5 minutes). Unset by default, so that streams keep the
-     * connection's idle timeout ({@link #withIdleConnectionTimeout(Duration)}); zero for no limit.
-     * A protocol policy ({@link ProtocolPolicy.Builder#streamIdleTimeout}) and a request's filters
-     * ({@link HttpFilters#streamIdleTimeout()}) may override it.
-     *
-     * <p>Not enforced yet: epic #93's task T1c enforces it.
+     * How long the client of an HTTP/2 or HTTP/3 stream may leave it without sending while its
+     * request body is read (Envoy's {@code stream_idle_timeout}, whose default is 5 minutes);
+     * tunnels keep the idle connection timeout. Unset by default, so that streams keep the
+     * connection's idle timeout ({@link #withIdleConnectionTimeout(Duration)}); zero for no
+     * limit. A protocol policy ({@link
+     * ProtocolPolicy.Builder#streamIdleTimeout}) and a request's filters ({@link
+     * HttpFilters#streamIdleTimeout()}) may override it. See {@link
+     * ProtocolPolicy#streamIdleTimeout()}.
      *
      * @param timeout the longest a stream may be idle; zero for no limit
      * @return this bootstrap
@@ -491,9 +544,8 @@ public interface HttpProxyServerBootstrap {
      * How long a whole exchange may take, from the request's first byte to the response's last,
      * for every client protocol (Envoy's {@code max_stream_duration}). Zero, the default (Envoy's
      * too), for no limit. A protocol policy ({@link ProtocolPolicy.Builder#maxStreamDuration}) and
-     * a request's filters ({@link HttpFilters#maxStreamDuration()}) may override it.
-     *
-     * <p>Not enforced yet: epic #93's task T1d enforces it.
+     * a request's filters ({@link HttpFilters#maxStreamDuration()}) may override it. An exchange
+     * that takes longer is answered {@code 408}, or reset once its response has started.
      *
      * @param duration the longest an exchange may take; zero for no limit
      * @return this bootstrap
@@ -507,9 +559,8 @@ public interface HttpProxyServerBootstrap {
      * max_headers_count}); more are answered {@code 431}, and a server's response with more {@code
      * 502}. The default is 100, as Envoy's (none with {@link #withLittleProxyCompatibility()} for
      * HTTP/1 clients); zero for no limit. A protocol policy may override it ({@link
-     * ProtocolPolicy.Builder#maxHeadersCount}).
-     *
-     * <p>Not enforced yet: epic #93's task T2a enforces it.
+     * ProtocolPolicy.Builder#maxHeadersCount}); HTTP/1's value is the one servers' responses are
+     * held to.
      *
      * @param max the most header fields per request head; zero for no limit
      * @return this bootstrap
@@ -521,11 +572,10 @@ public interface HttpProxyServerBootstrap {
     /**
      * The largest request head, in KiB from 1 to 8192, for every client protocol (Envoy's {@code
      * max_request_headers_kb}, whose default is 60); a larger head is answered {@code 431}. Unset
-     * by default, so that {@link #withMaxHeaderSize} and {@link Http2Options#maxHeaderListSize()}
-     * keep applying. A protocol policy may override it ({@link
-     * ProtocolPolicy.Builder#maxRequestHeadersKb}).
-     *
-     * <p>Not enforced yet: epic #93's task T2a enforces it.
+     * by default, so that {@link #withMaxHeaderSize}, {@link Http2Options#maxHeaderListSize()} and
+     * {@link Http3Options#maxFieldSectionSize()} keep applying; when set, it replaces their
+     * defaults, while those set explicitly still win for their protocol. A protocol policy may
+     * override it ({@link ProtocolPolicy.Builder#maxRequestHeadersKb}).
      *
      * @param kib the largest request head in KiB, from 1 to 8192
      * @return this bootstrap
@@ -541,8 +591,6 @@ public interface HttpProxyServerBootstrap {
      * HeadersWithUnderscoresAction#DROP_HEADER} or {@link
      * HeadersWithUnderscoresAction#REJECT_REQUEST}. A protocol policy may override it ({@link
      * ProtocolPolicy.Builder#headersWithUnderscoresAction}).
-     *
-     * <p>Not enforced yet: epic #93's task T2b enforces it.
      *
      * @param action what is done with such headers
      * @return this bootstrap
@@ -1306,7 +1354,12 @@ public interface HttpProxyServerBootstrap {
     HttpProxyServerBootstrap withMaxInitialLineLength(int maxInitialLineLength);
 
     /**
-     * Sets the maximum HTTP header section size in bytes.
+     * Sets the maximum HTTP header section size in bytes: of HTTP/1 request heads (where it wins
+     * over {@link #withMaxRequestHeadersKb}) and of every server's response head. With {@link
+     * #withMaxInitialLineLength}, it also sizes HTTP/2 and HTTP/3 clients' header lists, unless
+     * {@link Http2Options#maxHeaderListSize()} or {@link Http3Options#maxFieldSectionSize()} is
+     * set, or that protocol has a {@link #withMaxRequestHeadersKb max_request_headers_kb} (its
+     * own policy's or this bootstrap's), which then sizes them instead, whatever this is.
      *
      * @param maxHeaderSize the maximum header section size in bytes
      * @return this bootstrap
@@ -1494,6 +1547,43 @@ public interface HttpProxyServerBootstrap {
     HttpProxyServerBootstrap withServerConnectionPoolType(ServerConnectionPoolType poolType);
 
     /**
+     * The most client connections the proxy holds open at once, Envoy's {@code
+     * global_downstream_max_connections}: the TCP listener's and the HTTP/3 listener's together.
+     * Over the limit, a new connection is accepted and closed at once, before anything is read from
+     * it, and counted in {@code listener.<address>.downstream_cx_overflow}. Connections made up
+     * inside another (an intercepted HTTP/2 {@code CONNECT} stream, QUIC in a CONNECT-UDP flow) and
+     * the transparent QUIC listener's flows do not count.
+     *
+     * <p>Zero, the default, sets no limit. Envoy has no default either, and warns at startup that
+     * without one the proxy can run out of file descriptors or memory.
+     *
+     * <p>A server and its clones ({@link HttpProxyServer#clone()}) count their connections against
+     * one limit, as Envoy's counts all the listeners of its process: a bootstrap from {@code
+     * clone()} keeps the server's limits and counts, until this method or {@link
+     * #withMaxConnectionsPerClient} gives it limits of its own. Servers started from separate
+     * bootstraps count separately.
+     *
+     * @param maxConnections the most client connections at once, or 0 for no limit
+     * @return this bootstrap
+     * @throws IllegalArgumentException if {@code maxConnections} is negative
+     */
+    HttpProxyServerBootstrap withGlobalDownstreamMaxConnections(int maxConnections);
+
+    /**
+     * The most connections one client address may hold open at once, counted as for {@link
+     * #withGlobalDownstreamMaxConnections}. Over the limit, the client's new connection is accepted
+     * and closed at once, and counted in {@code listener.<address>.downstream_cx_overflow_per_client}.
+     * The address is the TCP or UDP peer's, before any PROXY header is read: behind a load balancer,
+     * every client is the load balancer. Envoy has no such limit; zero, the default, sets none. A
+     * server and its clones share it as they share the global limit.
+     *
+     * @param maxConnections the most connections at once from one client address, or 0 for no limit
+     * @return this bootstrap
+     * @throws IllegalArgumentException if {@code maxConnections} is negative
+     */
+    HttpProxyServerBootstrap withMaxConnectionsPerClient(int maxConnections);
+
+    /**
      * Pooled connections per target ({@code host:port}); default 10.
      *
      * @param maxConnectionsPerHost the maximum pooled connections per destination
@@ -1511,6 +1601,95 @@ public interface HttpProxyServerBootstrap {
     HttpProxyServerBootstrap withMaxConnections(int maxConnections);
 
     /**
+     * Sets Envoy's circuit breakers for the upstreams: how many connections, requests waiting for
+     * a connection, requests in progress and retries the proxy may have with each destination
+     * {@code host:port} (when it goes straight to the server) or each chained proxy (when it goes
+     * through one) at once. Over a threshold the request, or the {@code CONNECT}, is answered
+     * {@code 503} at once with the {@code UO} response flag, and {@code
+     * cluster.<cluster>.upstream_cx_overflow} or {@code upstream_rq_pending_overflow} counts it.
+     *
+     * <p>The default is {@link CircuitBreakers#unlimited()}: no limits, as before the breakers
+     * existed. {@link CircuitBreakers#defaults()} has Envoy's thresholds (1024 connections, 1024
+     * pending requests, 1024 requests and 3 retries per upstream). Unlike the shared pool's limits ({@link
+     * #withMaxConnectionsPerHost}), they apply whether or not the pool is on, and refuse rather than
+     * wait.
+     *
+     * @param circuitBreakers the thresholds, by default and per upstream
+     * @return this bootstrap
+     */
+    default HttpProxyServerBootstrap withCircuitBreakers(CircuitBreakers circuitBreakers) {
+        throw new UnsupportedOperationException(getClass().getName() + " does not support circuit breakers");
+    }
+
+    /**
+     * The circuit breakers set so far ({@link #withCircuitBreakers}).
+     *
+     * @return the circuit breakers, {@link CircuitBreakers#unlimited()} unless set
+     */
+    default CircuitBreakers getCircuitBreakers() {
+        return CircuitBreakers.unlimited();
+    }
+
+    /**
+     * Sets Envoy's retry policy for requests to servers: which failures and responses send a
+     * request again ({@code retry_on}), how many times, how long each attempt may wait for its
+     * response head, and the backoff between attempts. Only requests that are safe to send again
+     * are retried: idempotent methods (unless the policy opts in to the others), bodies the proxy
+     * could read in full (up to {@link RetryPolicy#maxReplayBytes()}), and never once any of the
+     * response has reached the client. A request whose retries run out gets the last attempt's
+     * answer with the {@code URX} response flag.
+     *
+     * <p>The default is none (null): the proxy retries only what it always has (a stale kept-alive
+     * connection, a stream an HTTP/2 or HTTP/3 server did not process, the next route of a {@link
+     * ChainedProxyManager}).
+     *
+     * @param retryPolicy the policy, or null for none
+     * @return this bootstrap
+     */
+    default HttpProxyServerBootstrap withRetryPolicy(RetryPolicy retryPolicy) {
+        throw new UnsupportedOperationException(getClass().getName() + " does not support a retry policy");
+    }
+
+    /**
+     * The retry policy set so far ({@link #withRetryPolicy}).
+     *
+     * @return the policy, or null for none
+     */
+    default RetryPolicy getRetryPolicy() {
+        return null;
+    }
+
+    /**
+     * Sets Envoy's outlier detection for the upstreams, by consecutive failures: a chained proxy,
+     * or a destination {@code host:port} the proxy goes straight to, that fails {@link
+     * OutlierDetection#consecutive5xx()} times in a row is ejected for a while. An ejected chained
+     * proxy is passed over by the routes of the {@link ChainedProxyManager}; a request whose every
+     * route is ejected, such as one straight to an ejected server, is answered {@code 503} at once
+     * with the {@code UH} response flag. {@code cluster.<cluster>.outlier_detection.*} counts the
+     * ejections.
+     *
+     * <p>The default is none (null): no upstream is ever ejected. {@link
+     * OutlierDetection#defaults()} has Envoy's settings, under which at most 10% of a request's
+     * routes may be ejected at once (none of a route of fewer than ten) unless {@link
+     * OutlierDetection#maxEjectionPercent()} is raised.
+     *
+     * @param outlierDetection the settings, or null for none
+     * @return this bootstrap
+     */
+    default HttpProxyServerBootstrap withOutlierDetection(OutlierDetection outlierDetection) {
+        throw new UnsupportedOperationException(getClass().getName() + " does not support outlier detection");
+    }
+
+    /**
+     * The outlier detection set so far ({@link #withOutlierDetection}).
+     *
+     * @return the settings, or null for none
+     */
+    default OutlierDetection getOutlierDetection() {
+        return null;
+    }
+
+    /**
      * Closes pooled connections idle for longer than this; {@code null} keeps them.
      *
      * @param idleTimeout the maximum idle time before a pooled connection is closed
@@ -1524,7 +1703,12 @@ public interface HttpProxyServerBootstrap {
      * cluster's {@code max_requests_per_connection} in Envoy). Zero, the default, for no limit.
      * Counts {@code upstream_cx_max_requests}.
      *
-     * <p>Not enforced yet: epic #93's task T1b enforces it.
+     * <p>An HTTP/1.1 connection is closed, rather than kept or pooled, when its last request's
+     * response is complete. An HTTP/2 or HTTP/3 connection is retired as its last stream is
+     * started: new exchanges go to a new connection, and it closes once its streams are done,
+     * however long they take: {@link #withUpstreamDrainTimeout the drain timeout} does not apply,
+     * as in Envoy, since the last stream is one the limit allowed. Every stream counts, a CONNECT
+     * tunnel's to a chained proxy included.
      *
      * @param max the most requests per upstream connection; zero for no limit
      * @return this bootstrap
@@ -1539,7 +1723,13 @@ public interface HttpProxyServerBootstrap {
      * max_connection_duration} in Envoy). Zero, the default, for no limit. Counts {@code
      * upstream_cx_max_duration_reached}.
      *
-     * <p>Not enforced yet: epic #93's task T1b enforces it.
+     * <p>A connection is retired when it reaches the age, idle or not; an idle one closes then. An
+     * HTTP/1.1 connection carries one request at a time: one in progress at that age ends first,
+     * and the connection closes when it does. An HTTP/2 or HTTP/3 connection closes once its
+     * streams are done, or at {@link #withUpstreamDrainTimeout the drain timeout}, which fails
+     * those still in progress. A tunnel that is not intercepted is not cut: a {@code CONNECT}
+     * tunnel's stream on an HTTP/2 connection to a chained proxy, or a WebSocket's stream, is left
+     * open at the drain timeout, and the connection closes once the last of them ends.
      *
      * @param duration the longest an upstream connection may live; zero for no limit
      * @return this bootstrap
@@ -1549,14 +1739,16 @@ public interface HttpProxyServerBootstrap {
     }
 
     /**
-     * How long a retired connection to a server or chained proxy ({@link
-     * #withUpstreamMaxRequestsPerConnection}, {@link #withUpstreamMaxConnectionDuration}) may keep
-     * its requests in progress before it is closed anyway; default 5 seconds, as Envoy's {@code
-     * drain_timeout}.
+     * How long a connection to a server or chained proxy retired for its age ({@link
+     * #withUpstreamMaxConnectionDuration}) may keep its requests in progress before they are failed
+     * and it is closed; default 5 seconds, as Envoy's {@code drain_timeout}. It applies to HTTP/2
+     * and HTTP/3 connections, whose streams in progress may outlive the moment they were retired;
+     * an HTTP/1.1 connection is retired only between requests. It does not apply to a connection
+     * retired for its requests ({@link #withUpstreamMaxRequestsPerConnection}), whose last stream
+     * the limit allowed, nor to streams that carry a tunnel or WebSocket, which are not cut.
      *
-     * <p>Not enforced yet: epic #93's task T1b enforces it.
-     *
-     * @param timeout the drain timeout; zero does not wait for requests in progress
+     * @param timeout the drain timeout; zero for none: a retired connection waits for its requests
+     *     in progress however long they take
      * @return this bootstrap
      */
     default HttpProxyServerBootstrap withUpstreamDrainTimeout(Duration timeout) {
@@ -1707,6 +1899,30 @@ public interface HttpProxyServerBootstrap {
      */
     default HttpProxyServerBootstrap withReadinessCheck(java.util.function.BooleanSupplier check) {
         throw new UnsupportedOperationException(getClass().getName() + " does not support a readiness check");
+    }
+
+    /**
+     * Envoy's overload manager ({@link OverloadManager}): resource monitors (the heap, the client
+     * connections, the requests in progress) and the actions that shed load as their pressure
+     * rises. Its pressures and actions are the admin's {@code /overload} and the gauges {@code
+     * overload.*}; with {@link OverloadManager.Builder#failReadinessOnStopAcceptingRequests},
+     * {@code /ready} answers {@code 503 OVERLOADED} while requests are refused. The server refuses
+     * to start if a monitor cannot work: the connections monitor without {@link
+     * #withGlobalDownstreamMaxConnections}, the heap monitor without a maximum heap. Null (the
+     * default) means none. A clone runs its own, on the same configuration.
+     *
+     * @param manager the overload manager, or null for none
+     * @return this bootstrap
+     */
+    default HttpProxyServerBootstrap withOverloadManager(OverloadManager manager) {
+        throw new UnsupportedOperationException(getClass().getName() + " does not support an overload manager");
+    }
+
+    /**
+     * {@return the overload manager set with {@link #withOverloadManager}, or null for none}
+     */
+    default OverloadManager getOverloadManager() {
+        return null;
     }
 
     /**

@@ -42,3 +42,67 @@ scheme `https` by default, the port 443 for `https` and 80 for `http`.
   [HTTP/3 and QUIC](http3.md)); with `--http3-upstream`, it speaks HTTP/3 to an upstream
   that offers it.
 - Filters, scripts, the cache, logging and failure answers work as for any request.
+
+## Path normalization
+
+A rule on a path prefix (a filter checking `/admin`, a script's `req.path.startswith`, a
+`BlockList` entry) sees the path as the client wrote it. A client can write the same path in
+other ways: `/a/../admin`, `//admin`, `/admin%2Fusers`. The upstream may resolve those to
+`/admin`, which the rule never matched. Three settings, Envoy's, rewrite the path first. They are
+applied once, before the health check, reverse-mode routing, authentication, filters and scripts
+see the request, and the rewritten path is the one forwarded:
+
+| setting | flag | property | bootstrap | default |
+|---|---|---|---|---|
+| remove dot segments (RFC 3986 section 5.2.4): `/a/../admin` is `/admin` | `--normalize-path` | `normalize_path` | `withNormalizePath(true)` | off |
+| merge runs of slashes: `//a///b` is `/a/b` | `--merge-slashes` | `merge_slashes` | `withMergeSlashes(true)` | off |
+| what to do with `%2F` or `%5C` in the path | `--path-with-escaped-slashes <action>` | `path_with_escaped_slashes_action` | `withPathWithEscapedSlashesAction(...)` | `keep` |
+
+The escaped-slash actions are those of `PathWithEscapedSlashesAction`:
+
+- `keep` (`KEEP_UNCHANGED`) forwards the path as it is.
+- `reject` (`REJECT_REQUEST`) answers `400`.
+- `redirect` (`UNESCAPE_AND_REDIRECT`) answers `307`. Its `Location` is the path with `%2F` made
+  `/` and `%5C` made `\`, normalized by the other two settings (so with `normalize_path` that `\`
+  is a `/`), with the query. The client then asks for the path that everything after the proxy
+  will see.
+- `unescape` (`UNESCAPE_AND_FORWARD`) unescapes the path the same way and forwards the request.
+  Envoy warns against it when a later hop controls access by path.
+
+```sh
+java -jar microproxy.jar --reverse https://app.internal --normalize-path --merge-slashes \
+  --path-with-escaped-slashes reject
+```
+
+All three are off by default, as in Envoy, so requests are forwarded exactly as before. Turn on
+`normalize_path` and `merge_slashes` wherever rules look at paths.
+
+- Only the path changes. The query (`?next=/../x`), scheme and authority are left alone.
+- A segment of `%2E` or `%2E%2E`, in either case or mixed with plain dots, counts as a dot
+  segment, as browsers and Envoy count it. Other escapes are left as they are.
+- A dot segment with path parameters counts too, and goes with its parameters:
+  `/public/..;jsessionid=1/admin` is `/admin`, as Tomcat, Jetty and Spring resolve it and as Envoy
+  strips it. MicroProxy also counts `%2E%2E;x`, which Envoy leaves as `..;x`.
+- With `normalize_path`, a backslash is a slash, as Envoy's canonicalizer writes it and as IIS
+  resolves it: `/public/..\admin` is `/admin`. With `unescape` or `redirect`, an unescaped `%5C`
+  is one too. Without `normalize_path`, backslashes are left as they are.
+- With `normalize_path`, a path holding `%00` (`/xyz/.%00../abc`) is answered `400`, as Envoy
+  answers it.
+- A target holding `#` is answered `400` whenever any of the three settings is on, as Envoy
+  answers it (`http_reject_path_with_fragment`): what follows `#` is never normalized, and a
+  server may read it as part of the path.
+- `..` above the root stays at the root: `/../../admin` is `/admin`.
+- Escaped slashes are handled first, then dot segments, then runs of slashes, the order Envoy uses.
+- Origin-form (`/path`) and absolute-form (`http://host/path`) targets are normalized on HTTP/1,
+  HTTP/2 (`:path`) and HTTP/3. A `CONNECT`'s authority and `OPTIONS *` are not touched. With
+  `normalize_path`, any other target (`GET a/../admin`) is answered `400`.
+- Normalization applies in every mode, not only reverse mode: a forward proxy normalizes
+  absolute-form requests, and an intercepted session normalizes the requests inside it.
+- Trackers see the request as the client sent it, in `requestReceivedFromClient` and in the
+  `FlowRecord` they are handed. Everything else sees the normalized path.
+- A refused request counts in `downstream_rq_failed_path_normalization` and a redirected one in
+  `downstream_rq_redirected_with_normalized_path` ([Stats](../reference/stats.md)). Both carry
+  the response code details `path_normalization_failed`. Neither reaches authentication or
+  the filters.
+- `FlowFilter` URL rules (`~u`), and so `BlockList`, already remove dot segments when they match.
+  They do not merge `//` or unescape `%2F`, and a hand-written filter or script removes nothing.

@@ -287,6 +287,8 @@ final class ClientFlowContext extends FlowContext {
         this.failure = failure;
         // A client that reset its stream made the server connection fail: the reset says why.
         if (hasResponseFlag(ResponseFlag.DOWNSTREAM_REMOTE_RESET)) return;
+        // So did the proxy, cutting the exchange off at its connection's drain_timeout (DT).
+        if (hasResponseFlag(ResponseFlag.DURATION_TIMEOUT)) return;
         details = "proxy_failure:" + failureKind(failure);
         switch (failure) {
             case ProxyFailure.UnresolvedHost f -> addResponseFlag(ResponseFlag.DNS_RESOLUTION_FAILED);
@@ -301,6 +303,7 @@ final class ClientFlowContext extends FlowContext {
             case ProxyFailure.NoRoute f -> addResponseFlag(ResponseFlag.NO_ROUTE_FOUND);
             case ProxyFailure.NoConnectionAvailable f -> addResponseFlag(ResponseFlag.UPSTREAM_OVERFLOW);
             case ProxyFailure.NoTunnelAgent f -> addResponseFlag(ResponseFlag.NO_HEALTHY_UPSTREAM);
+            case ProxyFailure.NoHealthyUpstream f -> addResponseFlag(ResponseFlag.NO_HEALTHY_UPSTREAM);
             case ProxyFailure.BadRequest f -> addResponseFlag(ResponseFlag.DOWNSTREAM_PROTOCOL_ERROR);
             case ProxyFailure.RequestTooLarge f -> addResponseFlag(ResponseFlag.DOWNSTREAM_PROTOCOL_ERROR);
         }
@@ -317,6 +320,7 @@ final class ClientFlowContext extends FlowContext {
             case ProxyFailure.NoRoute f -> "no_route";
             case ProxyFailure.NoConnectionAvailable f -> "no_connection_available";
             case ProxyFailure.NoTunnelAgent f -> "no_tunnel_agent";
+            case ProxyFailure.NoHealthyUpstream f -> "no_healthy_upstream";
             case ProxyFailure.BadRequest f -> "bad_request";
             case ProxyFailure.RequestTooLarge f -> "request_too_large";
         };
@@ -356,6 +360,11 @@ final class ClientFlowContext extends FlowContext {
     @Override
     public void addResponseFlag(ResponseFlag flag) {
         FLAGS.getAndBitwiseOr(this, 1L << flag.ordinal());
+    }
+
+    /** Takes {@code flag} off the current exchange's flags: it was an attempt's, and the exchange goes on. */
+    void removeResponseFlag(ResponseFlag flag) {
+        FLAGS.getAndBitwiseAnd(this, ~(1L << flag.ordinal()));
     }
 
     /** Whether {@code flag} has been added for the current exchange. */

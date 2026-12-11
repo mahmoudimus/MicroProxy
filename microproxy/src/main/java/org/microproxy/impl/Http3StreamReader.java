@@ -119,8 +119,26 @@ final class Http3StreamReader {
      * one, whenever the stream's end comes.
      */
     private volatile boolean bodyAnnounced;
-    /** How long reads of the body wait, in ms; 0 for ever, negative for the connection's idle timeout. */
-    private volatile int readTimeoutMillis = -1;
+    /**
+     * How long reads of the body wait, in ms; 0 for ever, negative for the connection's idle
+     * timeout. A client's request stream starts with its stream idle timeout ({@link
+     * #initialReadTimeout}).
+     */
+    private volatile int readTimeoutMillis;
+    /**
+     * A client's request is under its {@code request_timeout} ({@link #requestDeadline}): reads of
+     * its body wait at most until {@link #requestTimeoutNanos} from {@link #requestStartedNanos}.
+     */
+    private volatile boolean requestDeadline;
+    private volatile long requestStartedNanos;
+    private volatile long requestTimeoutNanos;
+    /**
+     * A client's request body is under its exchange's {@code max_stream_duration} ({@link
+     * #maxDurationDeadline}); null if not.
+     */
+    private volatile ClientChannel.ReadDeadline maxDuration;
+    /** A client's stream carries a tunnel ({@link #tunnelOpened}): its reads are not a request body's. */
+    private volatile boolean tunnel;
 
     /** The exchange the stream carries, for the interceptor; null until it exists. */
     volatile FlowContext flow;
@@ -144,6 +162,18 @@ final class Http3StreamReader {
         this.onEnd = onEnd;
         this.rules = Http3StreamValidator.forRequestStream(id,
                 response ? Http3StreamValidator.Role.CLIENT : Http3StreamValidator.Role.SERVER);
+        this.readTimeoutMillis = initialReadTimeout(response,
+                response ? null : endpoint.server.policy(3).streamIdleTimeout());
+    }
+
+    /**
+     * The read timeout a reader starts with, in ms ({@link #readTimeoutMillis}): a server's
+     * response, the connection's idle timeout (-1); a client's request, its stream idle timeout
+     * {@code streamIdle} ({@link EffectivePolicy#streamIdleTimeout()}), which when unset (null) is
+     * the connection's idle timeout too.
+     */
+    static int initialReadTimeout(boolean response, java.time.Duration streamIdle) {
+        return response || streamIdle == null ? -1 : Http2StreamChannel.readTimeoutMillis(streamIdle, 0);
     }
 
     /** Starts reading on a virtual thread named {@code name}. */
@@ -545,6 +575,40 @@ final class Http3StreamReader {
         readTimeoutMillis = Math.max(0, millis);
     }
 
+    /**
+     * Puts reads of a client's request body under its {@code request_timeout}: {@code timeoutNanos}
+     * from {@code startedNanos}, until {@link #endRequestDeadline}. A read that waits past it fails
+     * with a {@link RequestTimeoutException}.
+     */
+    void requestDeadline(long startedNanos, long timeoutNanos) {
+        requestStartedNanos = startedNanos;
+        requestTimeoutNanos = timeoutNanos;
+        requestDeadline = true;
+    }
+
+    /**
+     * Puts reads of a client's request body under its exchange's {@code max_stream_duration}
+     * ({@code deadline}; null for none), until {@link #endRequestDeadline}. A read that waits past
+     * it fails with a {@link RequestTimeoutException#maxDuration RequestTimeoutException}.
+     */
+    void maxDurationDeadline(ClientChannel.ReadDeadline deadline) {
+        maxDuration = deadline;
+    }
+
+    /** The response started (or a tunnel opened): reads are no longer under the request's deadlines. */
+    void endRequestDeadline() {
+        requestDeadline = false;
+        maxDuration = null;
+    }
+
+    /**
+     * The response opened a tunnel ({@code CONNECT}, a WebSocket): reads are the tunnel's, which
+     * {@code reduce_timeouts} does not shorten, not a request body's.
+     */
+    void tunnelOpened() {
+        tunnel = true;
+    }
+
     /** How long reads of the body wait, in ms, 0 for ever. */
     int readTimeout() {
         int millis = readTimeoutMillis;
@@ -649,8 +713,12 @@ final class Http3StreamReader {
         /** The next body event: a chunk, or the end (after which {@link #trailers} are known). */
         private Object take() throws IOException {
             int timeout = readTimeoutMillis;
-            long remaining = timeout < 0 ? endpoint.readTimeoutNanos()
+            long idleNanos = timeout < 0 ? endpoint.readTimeoutNanos()
                     : timeout == 0 ? Long.MAX_VALUE : TimeUnit.MILLISECONDS.toNanos(timeout);
+            // A client's request body: its stream idle timeout as reduce_timeouts makes it now. A
+            // tunnel's (and the session's inside an intercepted CONNECT) keeps its idle timeout.
+            if (!response && !tunnel && idleNanos != Long.MAX_VALUE) idleNanos = endpoint.server.streamIdleTimeoutNanos(idleNanos);
+            long waitStarted = System.nanoTime();
             lock.lock();
             try {
                 while (true) {
@@ -674,11 +742,26 @@ final class Http3StreamReader {
                     if (failure != null) throw failure;
                     if (aborted) throw new IOException("stream " + id + " was closed");
                     if (endpoint.closed) throw new IOException("the HTTP/3 connection closed");
-                    if (remaining <= 0) {
-                        throw timeout < 0 ? endpoint.timedOut("data on stream " + id)
+                    long now = System.nanoTime();
+                    long wait = idleNanos == Long.MAX_VALUE ? Long.MAX_VALUE : idleNanos - (now - waitStarted);
+                    if (wait <= 0) {
+                        SocketTimeoutException idle = timeout < 0 ? endpoint.timedOut("data on stream " + id)
                                 : new SocketTimeoutException("no data on stream " + id + " for " + timeout + " ms");
+                        // A client's stream idle timeout; a server's response times out as before.
+                        throw response ? idle : RequestTimeoutException.streamIdle(idle.getMessage());
                     }
-                    remaining = changed.awaitNanos(remaining);
+                    if (requestDeadline) {
+                        long left = requestTimeoutNanos - (now - requestStartedNanos);
+                        if (left <= 0) throw RequestTimeoutException.wholeRequest();
+                        wait = Math.min(wait, left);
+                    }
+                    ClientChannel.ReadDeadline duration = maxDuration;
+                    if (duration != null) {
+                        long left = duration.left(now);
+                        if (left <= 0) throw RequestTimeoutException.maxDuration(null);
+                        wait = Math.min(wait, left);
+                    }
+                    changed.awaitNanos(wait);
                 }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();

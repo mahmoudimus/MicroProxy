@@ -206,6 +206,11 @@ final class Http2UpstreamStream extends ServerConnection implements StreamSocket
     @Override
     HttpResponse readResponse(HttpCodec.Limits limits) throws IOException {
         HttpResponse response = connection.takeHead(state);
+        int max = limits.maxHeadersCount();
+        if (max > 0 && serverFields(response) > max) {
+            // Envoy's max_headers_count holds for responses too: 502, UPE.
+            throw new HttpParseException(HttpResponseStatus.BAD_GATEWAY, "more than " + max + " header fields");
+        }
         if (webSocket && response.status().code() / 100 == 2) {
             tunnelStatus = response.status().code();
             response.setStatus(HttpResponseStatus.valueOf(101));
@@ -216,6 +221,25 @@ final class Http2UpstreamStream extends ServerConnection implements StreamSocket
             if (webSocketKey != null) response.headers().set("Sec-WebSocket-Accept", WebSocketHandshake.accept(webSocketKey));
         }
         return response;
+    }
+
+    /**
+     * How many fields the server's response head had: the head's fields, but the framing the
+     * connection adds to a response the server gave no {@code content-length} (a {@code
+     * transfer-encoding: chunked}, or {@code content-length: 0}), as a relayed HTTP/1 message.
+     */
+    private int serverFields(HttpResponse response) {
+        int n = response.headers().size();
+        int status = response.status().code();
+        if (status < 200) return n;
+        connection.stateLock.lock();
+        try {
+            boolean tunnel = state.tunnel && status / 100 == 2;
+            if (!state.bodyless && !tunnel && state.declaredLength < 0) n--;
+        } finally {
+            connection.stateLock.unlock();
+        }
+        return n;
     }
 
     @Override
@@ -340,9 +364,13 @@ final class Http2UpstreamStream extends ServerConnection implements StreamSocket
         return !connection.isClosed() && !state.rstWritten;
     }
 
-    /** Ends the stream, resetting it if it is still open either way; the connection stays. */
+    /**
+     * Ends the stream, resetting it if it is still open either way; the connection stays. A stream
+     * to a chained proxy gives back the {@code max_connections} slot it stands for.
+     */
     @Override
     void close() {
+        releaseCircuitBreakerSlot();
         connection.cancel(state);
     }
 

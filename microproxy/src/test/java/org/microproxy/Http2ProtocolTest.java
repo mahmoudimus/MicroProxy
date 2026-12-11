@@ -182,11 +182,11 @@ class Http2ProtocolTest {
     }
 
     @Test
-    void oversizedHeaderListResetsTheStreamOnly() throws IOException {
+    void oversizedHeaderListIsAnswered431OnTheStreamOnly() throws IOException {
         start(Http2Options.DEFAULT);
         try (H2TestClient h2 = connect().handshake()) {
             h2.get(1, "/big", "x-big", "a".repeat(30_000));
-            assertEquals(ErrorCode.PROTOCOL_ERROR, h2.awaitReset(1).error());
+            assertEquals(431, h2.response(1).status());
             h2.get(3, "/small");
             assertEquals("/small", echoedUri(h2.response(3).text()));
         }

@@ -1,5 +1,6 @@
 package org.microproxy.impl;
 
+import io.github.mahmoudimus.http3.HeaderField;
 import io.github.mahmoudimus.http3.Http3ErrorCode;
 import io.github.mahmoudimus.http3.Http3Exception;
 import io.github.mahmoudimus.http3.Http3Headers;
@@ -91,8 +92,16 @@ final class Http3Connection extends Http3Endpoint {
     /** The highest request stream id the client has opened, or -1. */
     private long lastStreamId = -1;
     private boolean goAwaySent;
+    /** The first stream id GOAWAY names as not processed, once decided on. */
+    private long goAwayId;
+    /** Held while GOAWAY is written, so that whoever finds it written may close the connection ({@link #drainTimedOut}). */
+    private final java.util.concurrent.locks.ReentrantLock goAwayWrite = new java.util.concurrent.locks.ReentrantLock();
+    /** GOAWAY was written (or failed to be); guarded by goAwayWrite. */
+    private boolean goAwayWritten;
 
     private volatile int activeStreams;
+    /** The request streams the proxy accepted, for max_requests_per_connection; the accepting thread's. */
+    private int requests;
     private final AtomicBoolean shutDown = new AtomicBoolean();
     /** The CONNECT-UDP flows of the connection, by their streams' ids; the size guarded by stateLock. */
     private final Map<Long, UdpFlow> udpFlows = new ConcurrentHashMap<>();
@@ -353,6 +362,16 @@ final class Http3Connection extends Http3Endpoint {
             // Draining: this stream is served, and GOAWAY names the next one as the first refused.
             client.drain();
         }
+        int maxRequests = client.maxRequestsPerConnection(3);
+        if (maxRequests > 0 && ++requests >= maxRequests) {
+            // max_requests_per_connection: this stream is served, and GOAWAY (decided on now, before
+            // the next stream is accepted) names the next one as the first refused.
+            client.retire(ClientConnection.Retirement.MAX_REQUESTS);
+        }
+        if (!client.goingAway() && server.overload.acts(org.microproxy.OverloadAction.DISABLE_HTTP_KEEPALIVE)) {
+            // disable_http_keepalive: as max_requests_per_connection, the next stream is the first refused.
+            client.retire(ClientConnection.Retirement.OVERLOAD);
+        }
     }
 
     private void runStream(Http3StreamChannel s) {
@@ -392,7 +411,17 @@ final class Http3Connection extends Http3Endpoint {
         if (head.tooLarge()) {
             LOG.log(Level.DEBUG, s.logPrefix() + "431: request field section over " + maxFieldSectionSize + " bytes");
             reader.abort(Http3ErrorCode.H3_NO_ERROR);
-            answer(s, HttpResponseStatus.valueOf(431), "Request Header Fields Too Large");
+            // The method is not known, and a HEAD's answer has no content: no text.
+            refuse(s, HttpCodec.headersTooLargeDetails(3), false);
+            return null;
+        }
+        int maxHeadersCount = server.limits(3).maxHeadersCount();
+        if (HttpCodec.tooManyFields(head.fields(), HeaderField::name, maxHeadersCount)) {
+            LOG.log(Level.DEBUG, s.logPrefix() + "431: more than " + maxHeadersCount + " header fields");
+            server.stats.http.rqTooManyHeaders.inc();
+            if (!reader.endsHere()) reader.abort(Http3ErrorCode.H3_NO_ERROR);
+            refuse(s, HttpCodec.tooManyHeadersDetails(3),
+                    head.fields().stream().noneMatch(f -> f.name().equals(":method") && f.value().equals("HEAD")));
             return null;
         }
         RequestHeaders request;
@@ -496,9 +525,18 @@ final class Http3Connection extends Http3Endpoint {
         return noBody && (method.equals("GET") || method.equals("HEAD") || method.equals("OPTIONS"));
     }
 
-    private static void answer(Http3StreamChannel s, HttpResponseStatus status, String text) throws IOException {
-        FullHttpResponse response = ProxyUtils.createFullHttpResponse(HttpVersion.HTTP_1_1, status, text);
+    /**
+     * Answers a request head over a header limit {@code 431}, and logs it with {@code details}.
+     * The answer has its text only {@code withText} (when the method is known and is not {@code
+     * HEAD}), and otherwise no content ({@code content-length: 0}).
+     */
+    private void refuse(Http3StreamChannel s, String details, boolean withText) throws IOException {
+        s.flowContext().addResponseFlag(org.microproxy.ResponseFlag.DOWNSTREAM_PROTOCOL_ERROR);
+        s.flowContext().setResponseCodeDetails(details);
+        FullHttpResponse response = ProxyUtils.createFullHttpResponse(HttpVersion.HTTP_1_1,
+                HttpResponseStatus.REQUEST_HEADER_FIELDS_TOO_LARGE, withText ? "Request Header Fields Too Large" : null);
         s.writeComplete(response, true);
+        client.recordAnswered(s.flowContext(), org.microproxy.FlowRecord.Kind.HTTP3, null, response);
     }
 
     /**
@@ -592,26 +630,52 @@ final class Http3Connection extends Http3Endpoint {
      */
     void stopGracefully() {
         if (closed) return;
-        long next;
         boolean idle;
         stateLock.lock();
         try {
-            if (goAwaySent) return;
-            goAwaySent = true;
-            // The first client-initiated bidirectional stream id not processed (RFC 9114 section 5.2).
-            next = lastStreamId < 0 ? 0 : lastStreamId + 4;
+            if (!decideGoAway()) return;
             idle = streams.isEmpty();
         } finally {
             stateLock.unlock();
         }
         Thread.ofVirtual().name(server.name + "-h3-stop-" + connectionFlow.getConnectionId()).start(() -> {
-            try {
-                sendGoAway(next);
-            } catch (IOException e) {
-                // the connection is failing
-            }
+            writeGoAway();
             if (idle) closeWhenClientDone();
         });
+    }
+
+    /**
+     * Decides on GOAWAY, once: no stream is accepted after it, and it names the first
+     * client-initiated bidirectional stream id not processed (RFC 9114 section 5.2). Holds stateLock.
+     *
+     * @return whether this call decided
+     */
+    private boolean decideGoAway() {
+        if (goAwaySent) return false;
+        goAwaySent = true;
+        goAwayId = lastStreamId < 0 ? 0 : lastStreamId + 4;
+        return true;
+    }
+
+    /** Writes the GOAWAY decided on, once; returns when it was written, by this call or another. */
+    private void writeGoAway() {
+        long id;
+        stateLock.lock();
+        try {
+            id = goAwayId;
+        } finally {
+            stateLock.unlock();
+        }
+        goAwayWrite.lock();
+        try {
+            if (goAwayWritten) return;
+            goAwayWritten = true;
+            sendGoAway(id);
+        } catch (IOException e) {
+            // the connection is failing
+        } finally {
+            goAwayWrite.unlock();
+        }
     }
 
     /**
@@ -632,6 +696,35 @@ final class Http3Connection extends Http3Endpoint {
 
     boolean isIdle() {
         return activeStreams == 0;
+    }
+
+    /**
+     * The connection outlived its {@code drain_timeout} after a lifetime limit retired it: GOAWAY,
+     * if the graceful stop has not written it yet, is written first, so that it reaches the client
+     * before the connection closes; then each request stream still open is reset ({@code
+     * H3_REQUEST_CANCELLED}) and ends with the {@code DT} response flag and {@code details}. The
+     * caller then closes the connection.
+     */
+    void drainTimedOut(String details) {
+        List<Http3StreamChannel> open;
+        stateLock.lock();
+        try {
+            decideGoAway();
+        } finally {
+            stateLock.unlock();
+        }
+        writeGoAway();
+        stateLock.lock();
+        try {
+            open = new ArrayList<>(streams.values());
+        } finally {
+            stateLock.unlock();
+        }
+        for (Http3StreamChannel s : open) {
+            s.flowContext().addResponseFlag(org.microproxy.ResponseFlag.DURATION_TIMEOUT);
+            s.flowContext().defaultResponseCodeDetails(details);
+            s.resetStream(Http3ErrorCode.H3_REQUEST_CANCELLED);
+        }
     }
 
     /** Waits, up to {@code nanos}, for the threads of the connection's streams to end: see {@link Http2Connection#awaitStreams}. */

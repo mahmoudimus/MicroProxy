@@ -33,13 +33,23 @@ final class ByteReader {
     private boolean requestHead;
     /** The plain socket {@link #in} reads, when {@link #awaitNext()} waits through {@link IdleWaits}. */
     private Socket idleSocket;
-    /** The socket and absolute deadline used while a request head is being read, when enabled. */
-    private Socket requestHeadSocket;
-    private int requestHeadOriginalTimeout;
-    private long requestHeadStartedNanos;
-    private long requestHeadTimeoutNanos;
-    private boolean requestHeadDeadlineEnabled;
-    private boolean requestHeadReadDeadlineBound;
+    /**
+     * The socket and absolute deadline used while a request is being read, when enabled: its
+     * head's ({@link #beginRequestHeadDeadline}), or the whole request's ({@link
+     * #beginRequestDeadline}).
+     */
+    private Socket deadlineSocket;
+    private int deadlineOriginalTimeout;
+    private long deadlineStartedNanos;
+    private long deadlineTimeoutNanos;
+    private boolean deadlineEnabled;
+    private boolean deadlineBound;
+    /** The deadline is the whole request's ({@link RequestTimeoutException}), not the head's. */
+    private boolean deadlineWholeRequest;
+    /** The deadline is the exchange's {@code max_stream_duration} ({@link RequestTimeoutException#maxDuration}). */
+    private boolean deadlineMaxDuration;
+    /** A read under the deadline changed the socket's timeout, which {@link #endDeadline} restores. */
+    private boolean deadlineTimeoutChanged;
 
     ByteReader(InputStream in, BufferPool pool) {
         this.in = in;
@@ -75,39 +85,80 @@ final class ByteReader {
         requestHead = false;
     }
 
-    /** Starts an absolute request-head deadline without changing the socket's timeout yet. */
-    void beginRequestHeadDeadline(Socket socket, Duration timeout, long startedNanos) throws IOException {
-        if (timeout.isZero()) return;
-        int originalTimeout = socket.getSoTimeout();
-        requestHeadSocket = socket;
-        requestHeadOriginalTimeout = originalTimeout;
-        long timeoutNanos;
+    /**
+     * Starts an absolute deadline for a request head, without changing the socket's timeout yet:
+     * the sooner of {@code headTimeout} and the whole request's {@code requestTimeout} (zero for
+     * none), both from {@code startedNanos}. Expiry fails the read with a {@link
+     * RequestHeadTimeoutException}, or a {@link RequestTimeoutException} when the whole
+     * request's deadline is the sooner one (or the same).
+     */
+    void beginRequestHeadDeadline(Socket socket, Duration headTimeout, Duration requestTimeout, long startedNanos)
+            throws IOException {
+        long head = nanos(headTimeout);
+        long whole = nanos(requestTimeout);
+        if (head == 0 && whole == 0) return;
+        boolean wholeRequest = whole != 0 && (head == 0 || whole <= head);
+        beginDeadline(socket, startedNanos, wholeRequest ? whole : head, wholeRequest);
+    }
+
+    /**
+     * Starts the whole request's deadline, {@code timeoutNanos} from {@code startedNanos}, for the
+     * reads of its body until {@link #endDeadline}: one that expires fails with a {@link
+     * RequestTimeoutException}. The socket's timeout changes only for reads that wait on it.
+     */
+    void beginRequestDeadline(Socket socket, long startedNanos, long timeoutNanos) throws IOException {
+        beginDeadline(socket, startedNanos, timeoutNanos, true);
+    }
+
+    /**
+     * Starts the exchange's {@code max_stream_duration} deadline, {@code timeoutNanos} from {@code
+     * startedNanos}, for the reads of its request body until {@link #endDeadline}: one that expires
+     * fails with a {@link RequestTimeoutException#maxDuration RequestTimeoutException}.
+     */
+    void beginMaxDurationDeadline(Socket socket, long startedNanos, long timeoutNanos) throws IOException {
+        beginDeadline(socket, startedNanos, timeoutNanos, true);
+        deadlineMaxDuration = true;
+    }
+
+    private void beginDeadline(Socket socket, long startedNanos, long timeoutNanos, boolean wholeRequest)
+            throws IOException {
+        deadlineOriginalTimeout = socket.getSoTimeout();
+        deadlineSocket = socket;
+        deadlineStartedNanos = startedNanos;
+        deadlineTimeoutNanos = timeoutNanos;
+        deadlineWholeRequest = wholeRequest;
+        deadlineMaxDuration = false;
+        deadlineTimeoutChanged = false;
+        deadlineEnabled = true;
+    }
+
+    /** A positive duration in nanoseconds (saturating), or 0 for zero or none. */
+    static long nanos(Duration timeout) {
+        if (timeout == null || timeout.isZero() || timeout.isNegative()) return 0;
         try {
-            timeoutNanos = timeout.toNanos();
+            return timeout.toNanos();
         } catch (ArithmeticException tooLong) {
-            timeoutNanos = Long.MAX_VALUE;
+            return Long.MAX_VALUE;
         }
-        requestHeadStartedNanos = startedNanos;
-        requestHeadTimeoutNanos = timeoutNanos;
-        requestHeadDeadlineEnabled = true;
     }
 
     /** Fails if parsing finished only after the absolute request-head deadline. */
-    void checkRequestHeadDeadline() throws RequestHeadTimeoutException {
-        if (requestHeadDeadlineEnabled
-                && requestHeadTimeoutNanos - (System.nanoTime() - requestHeadStartedNanos) <= 0) {
-            throw new RequestHeadTimeoutException();
+    void checkRequestHeadDeadline() throws SocketTimeoutException {
+        if (deadlineEnabled && deadlineTimeoutNanos - (System.nanoTime() - deadlineStartedNanos) <= 0) {
+            throw deadlineExpired(null);
         }
     }
 
-    /** Restores the connection's idle timeout after the request head has been parsed. */
-    void endRequestHeadDeadline() {
-        Socket socket = requestHeadSocket;
-        int originalTimeout = requestHeadOriginalTimeout;
-        requestHeadDeadlineEnabled = false;
-        requestHeadReadDeadlineBound = false;
-        requestHeadSocket = null;
-        if (socket != null && !socket.isClosed()) {
+    /** Ends the deadline, restoring the connection's idle timeout if a read lowered it. */
+    void endDeadline() {
+        Socket socket = deadlineSocket;
+        int originalTimeout = deadlineOriginalTimeout;
+        boolean changed = deadlineTimeoutChanged;
+        deadlineEnabled = false;
+        deadlineBound = false;
+        deadlineTimeoutChanged = false;
+        deadlineSocket = null;
+        if (changed && socket != null && !socket.isClosed()) {
             try {
                 socket.setSoTimeout(originalTimeout);
             } catch (IOException ignored) {
@@ -132,7 +183,7 @@ final class ByteReader {
         }
         if (len >= pool.size()) {
             release();
-            return in.read(b, off, len);
+            return deadlineEnabled ? readUnderDeadline(b, off, len) : in.read(b, off, len);
         }
         if (!fill()) return -1;
         return read(b, off, len);
@@ -142,7 +193,13 @@ final class ByteReader {
     int read() throws IOException {
         if (pos < limit) return buf[pos++] & 0xff;
         release();
-        return in.read();
+        if (!deadlineEnabled) return in.read();
+        try {
+            prepareDeadlineRead();
+            return in.read();
+        } catch (SocketTimeoutException e) {
+            throw deadlineExpiredIfBound(e);
+        }
     }
 
     /**
@@ -155,13 +212,13 @@ final class ByteReader {
         release();
         int first;
         try {
-            prepareRequestHeadRead();
-            // Not an idle wait under the request-head deadline: one that expires shuts the
-            // socket's input down, and the 408 that answers this one closes lingering, reading
-            // what the client still sends (Http1ClientChannel#closeAfterResponse).
-            first = idleSocket != null && !requestHeadDeadlineEnabled ? IdleWaits.readFirst(idleSocket, in) : in.read();
+            prepareDeadlineRead();
+            // Not an idle wait under a request deadline: one that expires shuts the socket's
+            // input down, and the 408 that answers this one closes lingering, reading what the
+            // client still sends (Http1ClientChannel#closeAfterResponse).
+            first = idleSocket != null && !deadlineEnabled ? IdleWaits.readFirst(idleSocket, in) : in.read();
         } catch (SocketTimeoutException e) {
-            throw requestHeadTimeoutIfExpired(e);
+            throw deadlineExpiredIfBound(e);
         }
         if (first < 0) return;
         buf = pool.take();
@@ -172,10 +229,10 @@ final class ByteReader {
         if (available > 0) {
             int n;
             try {
-                prepareRequestHeadRead();
+                prepareDeadlineRead();
                 n = in.read(buf, 1, Math.min(available, buf.length - 1));
             } catch (SocketTimeoutException e) {
-                throw requestHeadTimeoutIfExpired(e);
+                throw deadlineExpiredIfBound(e);
             }
             if (n > 0) limit += n;
         }
@@ -389,34 +446,54 @@ final class ByteReader {
         if (buf == null) buf = pool.take();
         pos = 0;
         limit = 0;
-        int n = in.read(buf, 0, buf.length);
+        int n = deadlineEnabled ? readUnderDeadline(buf, 0, buf.length) : in.read(buf, 0, buf.length);
         if (n <= 0) return false;
         limit = n;
         return true;
     }
 
-    /** Lowers SO_TIMEOUT to the remaining total head deadline, preserving the idle timeout. */
-    private void prepareRequestHeadRead() throws IOException {
-        if (!requestHeadDeadlineEnabled) return;
-        long elapsed = System.nanoTime() - requestHeadStartedNanos;
-        long remaining = requestHeadTimeoutNanos - elapsed;
-        if (remaining <= 0) throw new RequestHeadTimeoutException();
-        long remainingMillis = Math.max(1, remaining / 1_000_000L + (remaining % 1_000_000L == 0 ? 0 : 1));
-        requestHeadReadDeadlineBound = remainingMillis <= Integer.MAX_VALUE
-                && (requestHeadOriginalTimeout == 0
-                        || remaining <= TimeUnit.MILLISECONDS.toNanos(requestHeadOriginalTimeout));
-        int deadlineMillis = (int) Math.min(Integer.MAX_VALUE, remainingMillis);
-        int effective = requestHeadOriginalTimeout > 0
-                ? Math.min(requestHeadOriginalTimeout, deadlineMillis)
-                : deadlineMillis;
-        requestHeadSocket.setSoTimeout(Math.max(1, effective));
+    /** Reads from the stream with its timeout lowered to what is left of the deadline. */
+    private int readUnderDeadline(byte[] b, int off, int len) throws IOException {
+        try {
+            prepareDeadlineRead();
+            return in.read(b, off, len);
+        } catch (SocketTimeoutException e) {
+            throw deadlineExpiredIfBound(e);
+        }
     }
 
-    private IOException requestHeadTimeoutIfExpired(SocketTimeoutException cause) {
-        long elapsed = System.nanoTime() - requestHeadStartedNanos;
-        if (requestHeadDeadlineEnabled && (requestHeadReadDeadlineBound || requestHeadTimeoutNanos - elapsed <= 0)) {
-            return new RequestHeadTimeoutException(cause);
+    /** Lowers SO_TIMEOUT to what is left of the deadline, preserving the idle timeout. */
+    private void prepareDeadlineRead() throws IOException {
+        if (!deadlineEnabled) return;
+        long elapsed = System.nanoTime() - deadlineStartedNanos;
+        long remaining = deadlineTimeoutNanos - elapsed;
+        if (remaining <= 0) throw deadlineExpired(null);
+        long remainingMillis = Math.max(1, remaining / 1_000_000L + (remaining % 1_000_000L == 0 ? 0 : 1));
+        deadlineBound = remainingMillis <= Integer.MAX_VALUE
+                && (deadlineOriginalTimeout == 0
+                        || remaining <= TimeUnit.MILLISECONDS.toNanos(deadlineOriginalTimeout));
+        int deadlineMillis = (int) Math.min(Integer.MAX_VALUE, remainingMillis);
+        int effective = deadlineOriginalTimeout > 0
+                ? Math.min(deadlineOriginalTimeout, deadlineMillis)
+                : deadlineMillis;
+        deadlineSocket.setSoTimeout(Math.max(1, effective));
+        deadlineTimeoutChanged = true;
+    }
+
+    /** A read that timed out: the deadline's expiry if the deadline bounded it, else as it was. */
+    private IOException deadlineExpiredIfBound(SocketTimeoutException cause) {
+        long elapsed = System.nanoTime() - deadlineStartedNanos;
+        if (deadlineEnabled && (deadlineBound || deadlineTimeoutNanos - elapsed <= 0)) {
+            return deadlineExpired(cause);
         }
         return cause;
+    }
+
+    private SocketTimeoutException deadlineExpired(Throwable cause) {
+        if (deadlineMaxDuration) return RequestTimeoutException.maxDuration(cause);
+        if (deadlineWholeRequest) {
+            return cause == null ? RequestTimeoutException.wholeRequest() : RequestTimeoutException.wholeRequest(cause);
+        }
+        return cause == null ? new RequestHeadTimeoutException() : new RequestHeadTimeoutException(cause);
     }
 }

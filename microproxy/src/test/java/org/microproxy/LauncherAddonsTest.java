@@ -36,6 +36,7 @@ import org.microproxy.extras.MapRemote;
 import org.microproxy.extras.ModifyBody;
 import org.microproxy.extras.ModifyHeaders;
 import org.microproxy.extras.RecordedExchange;
+import org.microproxy.extras.RequestMirror;
 import org.microproxy.extras.ServerReplay;
 import org.microproxy.extras.StickyCookie;
 import org.microproxy.impl.BootstrapView;
@@ -167,5 +168,41 @@ class LauncherAddonsTest {
                 "--client-replay-concurrency", "2");
         assertEquals(3, hits.get());
         assertEquals(200, get(client(kept), url(origin, "/after")).statusCode(), "still serving");
+    }
+
+    private List<RequestMirror> mirrors(Launcher.Parsed parsed) {
+        HttpFiltersSource source = BootstrapView.of(parsed.bootstrap()).filtersSource();
+        List<HttpFiltersSource> sources = source instanceof HttpFiltersChain c ? c.sources() : List.of(source);
+        assertTrue(sources.stream().noneMatch(RequestMirror.class::isInstance),
+                "the mirror is the bootstrap's (withRequestMirror), which runs it after the filters");
+        RequestMirror mirror = BootstrapView.requestMirror(parsed.bootstrap());
+        return mirror == null ? List.of() : List.of(mirror);
+    }
+
+    @Test
+    void mirrorFlagAndPropertyInstallOneMirrorLast() throws IOException {
+        assertNull(Launcher.parse(new String[] {"--help"}, out()));
+        assertTrue(console.toString(StandardCharsets.UTF_8).contains("--mirror <url>[,<percent>] "));
+
+        List<RequestMirror> mirrors = mirrors(parse("--port", "0", "--mirror", "127.0.0.1:9,25", "--anticache"));
+        assertEquals(1, mirrors.size());
+        assertEquals("127.0.0.1:9", mirrors.getFirst().target());
+        assertEquals(25, mirrors.getFirst().percent());
+
+        Path props = dir.resolve("mirror.properties");
+        Files.writeString(props, "mirror=http://127.0.0.1:10\n");
+        mirrors = mirrors(parse("--port", "0", "--config", props.toString(), "--anticache"));
+        assertEquals(1, mirrors.size());
+        assertEquals("127.0.0.1:10", mirrors.getFirst().target());
+        assertEquals(100, mirrors.getFirst().percent());
+
+        mirrors = mirrors(parse("--port", "0", "--config", props.toString(), "--mirror", "127.0.0.1:11,5"));
+        assertEquals(1, mirrors.size(), "--mirror replaces the properties file's");
+        assertEquals("127.0.0.1:11", mirrors.getFirst().target());
+
+        assertThrows(IllegalArgumentException.class, () -> parse("--mirror", "https://example.com:443"));
+        assertThrows(IllegalArgumentException.class, () -> parse("--mirror", "127.0.0.1:9,200"));
+        Files.writeString(props, "mirror=example.com\n");
+        assertThrows(IllegalArgumentException.class, () -> parse("--config", props.toString()));
     }
 }
