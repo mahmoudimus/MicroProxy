@@ -134,7 +134,8 @@ public interface FlowTrace {
      * The exchange's request is about to go to the server on the current attempt's connection, as
      * that connection really is.
      *
-     * @param tls whether the proxy speaks TLS to the server on it (HTTP/2 and HTTP/3 always do)
+     * @param tls whether the proxy speaks TLS to the server on it (HTTP/3 always does, HTTP/2 does
+     *     except to a reverse proxy's {@code h2c://} upstream)
      * @param version the protocol of the connection: {@link HttpVersion#HTTP_1_1}, {@link
      *     HttpVersion#HTTP_2_0} (a stream of a shared HTTP/2 connection) or {@link
      *     HttpVersion#HTTP_3_0}
