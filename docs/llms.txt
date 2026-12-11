@@ -72,6 +72,7 @@ Markdown file, and the Java API (Javadoc) is at https://mahmoudimus.github.io/Mi
 - [Response flags](https://mahmoudimus.github.io/MicroProxy/reference/response-flags/): Why an exchange ended as it did: the Envoy response flag and the response code details the proxy sets for each cause.
 - [Admin endpoints](https://mahmoudimus.github.io/MicroProxy/reference/admin-api/): Every path of the admin API, with its method and answer, and the flags and properties that configure the admin listener, draining and health checks.
 - [Starlark API](https://mahmoudimus.github.io/MicroProxy/reference/starlark-api/): Every hook a MicroProxy Starlark script can define, the objects they receive, the built-in functions and modules, the standard library that `load()` reaches, and the budgets each call runs under.
+- [QUIC feature matrix](https://mahmoudimus.github.io/MicroProxy/reference/quic-feature-matrix/): What the `quic` module and its interop endpoint support, area by area, against the QUIC baseline of issue #116.
 
 ## More
 

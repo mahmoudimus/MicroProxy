@@ -79,6 +79,10 @@ runner's negotiation case remain unverified. Direct v2 alone does not establish
 the extension. Reliable stream resets with partial delivery (`RESET_STREAM_AT`)
 are not implemented. See the [completion roadmap](../docs/project/2026-10-28-quic-crypto-assurance-design.md).
 
+The [QUIC feature matrix](../docs/reference/quic-feature-matrix.md) summarizes support per
+area, and its ledger, [`quic-interop/coverage.json`](../quic-interop/coverage.json), lists each
+requirement of the baseline with its role, status, tests and the issue that owns any gap.
+
 ### Limits and choices
 
 - The tests reproduce RFC 9001 appendix A (keys, client and server Initial, Retry, ChaCha20-Poly1305
@@ -800,7 +804,9 @@ turns a missing aioquic into a failure, as CI's `test` job does on JDK 21 and 25
 ### Not yet
 
 Multipath, a server that moves to a new address other than its preferred one, sending ACK_FREQUENCY,
-ECN marking (the JDK cannot set or read
-ECN bits) and GSO. HTTP/3 is not this module's: MicroProxy builds it on this module and
+ECN on sockets (the JDK cannot read the ECN bits of received datagrams; it can mark a whole
+socket's datagrams with `IP_TOS`, which the driver does not do; see the
+[ECN decision](../docs/reference/quic-feature-matrix.md#ecn-capability-boundary)) and GSO.
+HTTP/3 is not this module's: MicroProxy builds it on this module and
 `http3-codec` (its reverse proxy's HTTP/3 listener and its HTTP/3 connections to servers; see
 [HTTP/3 and QUIC](../docs/guides/http3.md)), and the interop test's HTTP/3 server is test code.

@@ -123,6 +123,7 @@ nav:
       - Response flags: reference/response-flags.md
       - Admin endpoints: reference/admin-api.md
       - Starlark API: reference/starlark-api.md
+      - QUIC feature matrix: reference/quic-feature-matrix.md
   - Security: security.md
   - Security assurance: formal-security.md
   - Timing review: security-timing-audit.md
