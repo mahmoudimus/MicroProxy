@@ -65,6 +65,8 @@ final class ClientFlowContext extends FlowContext {
     private volatile String tunnelBackend;
     /** The agent of the current exchange's tunnel (a relay's or an agent's), or null. */
     private volatile String tunnelAgent;
+    /** A relay's current exchange's own client details ({@link #exchangeUser}), or null for the connection's. */
+    private volatile ClientDetails exchangeDetails;
 
     // The outcome of the current exchange, for access logs; reset by startExchange. Tunnel
     // directions and a connection's reader thread write some of it, hence the atomic updates.
@@ -151,6 +153,7 @@ final class ClientFlowContext extends FlowContext {
         chunkedWithContentLength = false;
         tunnelBackend = null;
         tunnelAgent = null;
+        exchangeDetails = null;
         FLAGS.setVolatile(this, 0L);
         BYTES_RECEIVED.setVolatile(this, 0L);
         BYTES_SENT.setVolatile(this, 0L);
@@ -301,6 +304,28 @@ final class ClientFlowContext extends FlowContext {
     /** Records the agent whose tunnel carries the current exchange. */
     void tunnelAgent(String agent) {
         tunnelAgent = agent;
+    }
+
+    /**
+     * Gives the current exchange (a relay's user request) client details of its own, with the
+     * connection's client address and {@code user}, until the next exchange starts: the user its
+     * filters and scripts set ({@link ClientDetails#setUserName}) stays the exchange's, not a later
+     * one's on the connection, nor another stream's, which share the connection's details.
+     *
+     * @param user the user the authenticator accepted for the exchange, or null
+     */
+    void exchangeUser(String user) {
+        ClientDetails own = new ClientDetails();
+        own.setClientAddress(super.getClientDetails().getClientAddress());
+        own.setUserName(user);
+        exchangeDetails = own;
+    }
+
+    /** The current exchange's own client details ({@link #exchangeUser}), else the connection's. */
+    @Override
+    public ClientDetails getClientDetails() {
+        ClientDetails own = exchangeDetails;
+        return own != null ? own : super.getClientDetails();
     }
 
     @Override

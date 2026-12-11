@@ -1175,9 +1175,13 @@ authentication and before the filters are made. It removes `MicroProxy-User` (an
 `_` spelling) and, on an agent with `stripAuthorization`, `Authorization`, and wraps the body so
 its trailers lose them too (`StrippedTrailers`). An agent keeps `MicroProxy-User` only with
 `forwardUser` on a request from one of its tunnels (`ClientConnection.agentTunnel`, set by
-`TunnelAgent.serve`). `proxyToTunnel` then sets it to the user: `Exchange.streamUser`, which
-`authenticateStream` records for an HTTP/2 or HTTP/3 stream so concurrent streams never read each
-other's from the shared `ClientDetails`, else `ClientDetails.getUserName()`. The flow records the
+`TunnelAgent.serve`). On a relay, `tunnelRequestArrived` gives the exchange's flow its own
+`ClientDetails` (`ClientFlowContext.exchangeUser`, cleared by `startExchange`), starting as
+`Exchange.streamUser`, which `authenticateStream` records for an HTTP/2 or HTTP/3 stream, else the
+connection's authenticated user, else none: a name a filter sets stays that exchange's, never a
+later one's on the connection nor a concurrent stream's. `proxyToTunnel` sets the field to that
+user, and `proxyRequest` sets it again after the `proxyToServerRequest` hook; a name outside
+ASCII goes as its UTF-8 bytes (`TunnelIdentity.fieldValue`). The flow records the
 backend (`ClientFlowContext.tunnelBackend`, in `proxyToTunnel`) and the agent
 (`TunnelRegistry.agentId` of the stream's connection, in `tunnelStream`); an agent's tunnel
 records its backend and `tunnel-<n>@<relay>`.

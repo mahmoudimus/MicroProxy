@@ -298,6 +298,156 @@ class ReverseTunnelIdentityTest {
         assertEquals(List.of(), origin.next().field("MicroProxy-User"));
     }
 
+    /** Filters that run {@code hook} on each request's {@code clientToProxyRequest}, with its flow. */
+    private static HttpFiltersSource onRequest(java.util.function.BiConsumer<HttpRequest, FlowContext> hook) {
+        return new HttpFiltersSourceAdapter() {
+            @Override
+            public HttpFilters filterRequest(HttpRequest originalRequest, FlowContext flow) {
+                return new HttpFiltersAdapter(originalRequest) {
+                    @Override
+                    public HttpResponse clientToProxyRequest(HttpObject httpObject) {
+                        if (httpObject instanceof HttpRequest request) hook.accept(request, flow);
+                        return null;
+                    }
+                };
+            }
+        };
+    }
+
+    @Test
+    void aFilterSetUserIsThatRequestsAloneOnAKeepAliveConnection() throws Exception {
+        // ClientDetails are the connection's: carol, set by a filter for /named, must not go on
+        // with the next request on the same connection, which no filter named.
+        Origin origin = origin();
+        HttpProxyServer relay = relay(null, onRequest((request, flow) -> {
+            if (request.uri().endsWith("/named")) flow.getClientDetails().setUserName("carol");
+        }));
+        agent(relay, origin, b -> b.forwardUser(true));
+        try (Socket s = new Socket(TestSupport.LOOPBACK, relay.getListenAddress().getPort())) {
+            s.setSoTimeout(20_000);
+            for (String path : List.of("/named", "/anonymous", "/named", "/anonymous")) {
+                TestSupport.write(s.getOutputStream(), get(path) + "\r\n");
+                String response = TestSupport.readUntil(s.getInputStream(), "\r\n\r\nok");
+                assertTrue(response.startsWith("HTTP/1.1 200 "), path + ": " + response);
+            }
+        }
+        for (String path : List.of("/named", "/anonymous", "/named", "/anonymous")) {
+            Seen seen = origin.next();
+            assertEquals(path, seen.target());
+            assertEquals(path.equals("/named") ? List.of("carol") : List.of(), seen.field("MicroProxy-User"), path);
+        }
+    }
+
+    @Test
+    void aFilterSetUserIsThatStreamsAlone() throws Exception {
+        // /anonymous's filter waits until /named's, on another stream of the same connection, has
+        // set carol: /anonymous still goes without a user.
+        CountDownLatch carolSet = new CountDownLatch(1);
+        Origin origin = origin();
+        HttpProxyServer relay = relay(null, onRequest((request, flow) -> {
+            if (request.uri().endsWith("/named")) {
+                flow.getClientDetails().setUserName("carol");
+                carolSet.countDown();
+            } else {
+                try {
+                    assertTrue(carolSet.await(20, TimeUnit.SECONDS));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        }));
+        agent(relay, origin, b -> b.forwardUser(true));
+        try (H2TestClient h2 = H2TestClient.cleartext(relay.getListenAddress(), "nb.relay.test").handshake()) {
+            h2.get(1, "/anonymous");
+            h2.get(3, "/named");
+            assertEquals(200, h2.response(3).status());
+            assertEquals(200, h2.response(1).status());
+        }
+        Map<String, List<String>> users = new java.util.TreeMap<>();
+        for (int i = 0; i < 2; i++) {
+            Seen seen = origin.next();
+            users.put(seen.target(), seen.field("MicroProxy-User"));
+        }
+        assertEquals(Map.of("/anonymous", List.of(), "/named", List.of("carol")), users);
+    }
+
+    @Test
+    void aProxyToServerRequestFilterCannotSetTheField() throws Exception {
+        HttpFiltersSource filters = new HttpFiltersSourceAdapter() {
+            @Override
+            public HttpFilters filterRequest(HttpRequest originalRequest, FlowContext flow) {
+                return new HttpFiltersAdapter(originalRequest) {
+                    @Override
+                    public HttpResponse clientToProxyRequest(HttpObject httpObject) {
+                        if (httpObject instanceof HttpRequest request && request.uri().endsWith("/named")) {
+                            flow.getClientDetails().setUserName("carol");
+                        }
+                        return null;
+                    }
+
+                    @Override
+                    public HttpResponse proxyToServerRequest(HttpObject httpObject) {
+                        if (httpObject instanceof HttpRequest request) {
+                            request.headers().set("MicroProxy-User", "mallory");
+                            request.headers().add("microproxy_user", "mallory");
+                        }
+                        return null;
+                    }
+                };
+            }
+        };
+        Origin origin = origin();
+        HttpProxyServer relay = relay(null, filters);
+        agent(relay, origin, b -> b.forwardUser(true));
+        assertEquals(200, send(relay, get("/anonymous")));
+        Seen anonymous = origin.next();
+        assertEquals(List.of(), anonymous.field("MicroProxy-User"), String.valueOf(anonymous.fields()));
+        assertEquals(200, send(relay, get("/named")));
+        Seen named = origin.next();
+        assertEquals(List.of("carol"), named.field("MicroProxy-User"), String.valueOf(named.fields()));
+    }
+
+    @Test
+    void aNameOutsideAsciiGoesAsItsUtf8Bytes() throws Exception {
+        // The authenticator's names, whatever their characters, reach the origin as UTF-8.
+        ProxyAuthenticator names = new ProxyAuthenticator() {
+            @Override
+            public boolean authenticate(String userName, String password) {
+                return false;
+            }
+
+            @Override
+            public AuthResult authenticate(HttpRequest request, FlowContext flow) {
+                String value = request.headers().get("Authorization");
+                if (value == null) return AuthResult.reject();
+                return AuthResult.accept(switch (value) {
+                    case "Bearer lukasz" -> "\u0141ukasz";
+                    case "Bearer jose" -> "Jos\u00e9";
+                    case "Bearer kanji" -> "\u5c71\u7530";
+                    default -> value.substring("Bearer ".length());
+                });
+            }
+
+            @Override
+            public boolean authenticateEveryRequest() {
+                return true;
+            }
+        };
+        Origin origin = origin();
+        HttpProxyServer relay = relay(names, null);
+        agent(relay, origin, b -> b.forwardUser(true));
+        Map<String, String> expected = Map.of("/lukasz", "\u0141ukasz", "/jose", "Jos\u00e9", "/kanji", "\u5c71\u7530",
+                "/ann", "ann");
+        for (String path : List.of("/lukasz", "/jose", "/kanji", "/ann")) {
+            assertEquals(200, send(relay, get(path, "Authorization: Bearer " + path.substring(1))));
+            Seen seen = origin.next();
+            assertEquals(path, seen.target());
+            List<String> users = seen.field("MicroProxy-User").stream()
+                    .map(v -> new String(v.getBytes(StandardCharsets.ISO_8859_1), StandardCharsets.UTF_8)).toList();
+            assertEquals(List.of(expected.get(path)), users, path + ": " + seen.fields());
+        }
+    }
+
     @Test
     void stripAuthorizationRemovesItBeforeTheOrigin() throws Exception {
         Origin origin = origin();
