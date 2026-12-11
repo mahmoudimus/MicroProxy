@@ -10,7 +10,8 @@ import java.util.PriorityQueue;
 
 /**
  * Streams with data to send, highest priority first and round-robin among equal priorities. Not
- * thread-safe; owned by {@link StreamsState}.
+ * thread-safe; owned by {@link StreamsState}. Unlike quinn, a priority change moves an already
+ * queued stream at once ({@link #requeue}) instead of after its next frame.
  */
 final class PendingStreamsQueue {
 
@@ -44,6 +45,28 @@ final class PendingStreamsQueue {
     void pushPending(StreamId id, int priority) {
         recency--;
         streams.add(new Entry(priority, recency, id));
+    }
+
+    /**
+     * Moves a queued stream to a new priority, after the others already queued at that priority. A
+     * stream {@link #reinsertPending reinserted} to be finished first loses that place too. A stream
+     * that is not queued is left out.
+     *
+     * @param id the stream
+     * @param priority its new priority
+     * @return true if the stream was queued and moved
+     */
+    boolean requeue(StreamId id, int priority) {
+        boolean queued = false;
+        if (next != null && next.id().equals(id)) {
+            next = null;
+            queued = true;
+        }
+        queued |= streams.removeIf(e -> e.id().equals(id));
+        if (queued) {
+            pushPending(id, priority);
+        }
+        return queued;
     }
 
     Entry pop() {

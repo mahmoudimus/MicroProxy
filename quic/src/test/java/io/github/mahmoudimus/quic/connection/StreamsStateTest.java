@@ -301,18 +301,18 @@ class StreamsStateTest {
         assertEquals(200, server.write(high, ByteBuffer.allocate(200), pending));
         assertEquals(2, server.pending.size());
 
-        // Lower the high priority stream; its queued entry keeps the old priority for one send
+        // Lower the high priority stream. Unlike quinn, where the queued entry keeps the old
+        // priority for one more frame, it moves behind mid at once
         server.setPriority(high, -1);
+        assertEquals(2, server.pending.size(), "requeued with the new priority, not added twice");
         ByteBuffer buf = ByteBuffer.allocate(1000);
         List<StreamMeta> meta = server.writeStreamFrames(buf, 40, true);
-        assertEquals(1, meta.size());
-        assertEquals(high, meta.get(0).id());
-        assertEquals(2, server.pending.size(), "requeued with the new priority, not added twice");
+        assertEquals(mid, meta.get(0).id());
+        assertEquals(new StreamMeta(mid, 0, 3, false), meta.get(0));
+        meta.subList(1, meta.size()).forEach(m -> assertEquals(high, m.id()));
 
         meta = server.writeStreamFrames(buf, 1000, true);
-        assertEquals(2, meta.size());
-        assertEquals(mid, meta.get(0).id());
-        assertEquals(high, meta.get(1).id());
+        meta.forEach(m -> assertEquals(high, m.id()));
         assertFalse(server.canSendStreamData());
         assertEquals(0, server.pending.size());
     }
@@ -371,6 +371,144 @@ class StreamsStateTest {
         assertEquals(0, server.pending.size());
         // c bumps b but not a, which was already partly written
         assertEquals(List.of(a, a, a, c, c, c, b, b, b), ids);
+    }
+
+    /** Three streams of 100 queued bytes each at priority 0, a frame of at most 40 bytes each. */
+    private static StreamId[] queuedThree(StreamsState server) throws Exception {
+        Retransmits pending = new Retransmits();
+        StreamId[] ids = new StreamId[3];
+        for (int i = 0; i < 3; i++) {
+            ids[i] = server.open(Dir.BI);
+            assertEquals(100, server.write(ids[i], ByteBuffer.wrap(filled((char) ('a' + i), 100)), pending));
+        }
+        assertEquals(3, server.pending.size());
+        return ids;
+    }
+
+    @Test
+    void raisedAfterEnqueueSendsFirst() throws Exception {
+        for (boolean fair : new boolean[] {true, false}) {
+            StreamsState server = prioritized(300, 300);
+            StreamId[] s = queuedThree(server);
+            StreamId a = s[0];
+            StreamId b = s[1];
+            StreamId c = s[2];
+            server.setPriority(c, 1);
+            assertEquals(3, server.pending.size(), "moved, not queued twice");
+            assertEquals(1, server.priority(c));
+
+            List<StreamId> ids = drainIds(server, fair);
+            assertEquals(0, server.pending.size());
+            // c's data all goes before any of a's or b's; then a and b as the fairness says
+            assertEquals(fair ? List.of(c, c, c, a, b, a, b, a, b) : List.of(c, c, c, a, a, a, b, b, b), ids,
+                    "fair " + fair);
+        }
+    }
+
+    @Test
+    void loweredAfterEnqueueSendsLast() throws Exception {
+        StreamsState server = prioritized(300, 300);
+        StreamId[] s = queuedThree(server);
+        server.setPriority(s[0], -1);
+        assertEquals(3, server.pending.size());
+        assertEquals(List.of(s[1], s[2], s[1], s[2], s[1], s[2], s[0], s[0], s[0]), drainIds(server, true));
+    }
+
+    @Test
+    void reprioritizedToEqualPrioritiesRoundRobinInTheOrderMoved() throws Exception {
+        StreamsState server = prioritized(300, 300);
+        StreamId[] s = queuedThree(server);
+        // Each moves behind those already at priority 5
+        server.setPriority(s[2], 5);
+        server.setPriority(s[0], 5);
+        server.setPriority(s[1], 5);
+        assertEquals(3, server.pending.size());
+        assertEquals(List.of(s[2], s[0], s[1], s[2], s[0], s[1], s[2], s[0], s[1]), drainIds(server, true));
+    }
+
+    @Test
+    void settingTheSamePriorityKeepsTheStreamsPlace() throws Exception {
+        StreamsState server = prioritized(300, 300);
+        StreamId[] s = queuedThree(server);
+        server.setPriority(s[0], 0);
+        assertEquals(List.of(s[0], s[1], s[2], s[0], s[1], s[2], s[0], s[1], s[2]), drainIds(server, true));
+    }
+
+    @Test
+    void reprioritizingThePartlyWrittenStreamEndsItsTurnWithoutFairness() throws Exception {
+        StreamsState server = prioritized(300, 300);
+        StreamId[] s = queuedThree(server);
+        ByteBuffer buf = ByteBuffer.allocate(1024);
+        List<StreamMeta> first = server.writeStreamFrames(buf, buf.position() + 40, false);
+        assertEquals(List.of(s[0]), first.stream().map(StreamMeta::id).toList());
+        // Raising another stream does not cut in on a's turn
+        server.setPriority(s[1], 1);
+        assertEquals(3, server.pending.size());
+        List<StreamMeta> second = server.writeStreamFrames(buf, buf.position() + 40, false);
+        assertEquals(List.of(s[0]), second.stream().map(StreamMeta::id).toList());
+        // Lowering a itself does: it goes behind c, at the new priority
+        server.setPriority(s[0], -1);
+        assertEquals(3, server.pending.size(), "a left its turn and was queued once");
+        assertEquals(List.of(s[1], s[1], s[1], s[2], s[2], s[2], s[0]), drainIds(server, false));
+    }
+
+    @Test
+    void priorityOfUnqueuedStreamAppliesWhenItIsQueued() throws Exception {
+        StreamsState server = prioritized(300, 300);
+        Retransmits pending = new Retransmits();
+        StreamId a = server.open(Dir.BI);
+        StreamId b = server.open(Dir.BI);
+        server.setPriority(b, 2);
+        assertEquals(0, server.pending.size(), "nothing to send, nothing queued");
+        server.write(a, ByteBuffer.wrap(filled('a', 100)), pending);
+        server.write(b, ByteBuffer.wrap(filled('b', 100)), pending);
+        assertEquals(List.of(b, b, b, a, a, a), drainIds(server, true));
+    }
+
+    @Test
+    void priorityOfStreamWithoutSendSideIsRejected() throws Exception {
+        StreamsState server = make(Side.SERVER);
+        server.setParams(TransportParameters.builder().initialMaxStreamsUni(2).initialMaxData(1000)
+                .initialMaxStreamDataUni(1000).build());
+        Retransmits pending = new Retransmits();
+
+        // Receive-only: the client's unidirectional stream, opened by its first frame
+        StreamId receiveOnly = StreamId.of(Side.CLIENT, Dir.UNI, 0);
+        server.received(stream(receiveOnly, 0, 4, false), 4);
+        assertNotNull(server.recvState(receiveOnly));
+        assertEquals(StreamException.Kind.CLOSED_STREAM, kind(() -> server.setPriority(receiveOnly, 1)));
+        assertEquals(StreamException.Kind.CLOSED_STREAM, kind(() -> server.priority(receiveOnly)));
+        assertNull(server.sendState(receiveOnly), "no send side was made");
+
+        // Never opened
+        StreamId unopened = StreamId.of(Side.SERVER, Dir.UNI, 1);
+        assertEquals(StreamException.Kind.CLOSED_STREAM, kind(() -> server.setPriority(unopened, 1)));
+
+        // Reset: the queue entry it may leave never sends, and must not be requeued
+        StreamId reset = server.open(Dir.UNI);
+        server.write(reset, ByteBuffer.wrap(bytes("hello")), pending);
+        server.reset(reset, 0, pending);
+        assertEquals(StreamException.Kind.CLOSED_STREAM, kind(() -> server.setPriority(reset, 1)));
+        assertEquals(0, server.priority(reset), "the rejected change left the priority alone");
+
+        // Finished and acknowledged: released
+        StreamId done = server.open(Dir.UNI);
+        server.write(done, ByteBuffer.wrap(bytes("bye")), pending);
+        server.finish(done);
+        List<StreamMeta> sent = server.writeStreamFrames(ByteBuffer.allocate(1200), 1200, true);
+        assertEquals(List.of(new StreamMeta(done, 0, 3, true)), sent);
+        server.receivedAckOf(sent.get(0));
+        assertEquals(StreamException.Kind.CLOSED_STREAM, kind(() -> server.setPriority(done, 1)));
+    }
+
+    @Test
+    void finishedButUnacknowledgedStreamCanBeReprioritized() throws Exception {
+        StreamsState server = prioritized(300, 300);
+        StreamId[] s = queuedThree(server);
+        server.finish(s[2]);
+        server.setPriority(s[2], 1);
+        List<StreamId> ids = drainIds(server, true);
+        assertEquals(List.of(s[2], s[2], s[2]), ids.subList(0, 3));
     }
 
     private static List<StreamId> drainIds(StreamsState server, boolean fair) {

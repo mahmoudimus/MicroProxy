@@ -25,6 +25,7 @@ import java.util.Objects;
  *       QuicStreamException} if the peer reset the stream.
  *   <li>{@link #reset(long)} abandons sending (RESET_STREAM); {@link #stopSending(long)} asks the
  *       peer to stop (STOP_SENDING); writes then fail with a {@link QuicStreamException}.
+ *   <li>{@link #setPriority(int)} orders this side's sending among the connection's streams.
  * </ul>
  *
  * <p>The views are safe to use from different threads, though one reader and one writer at a time
@@ -39,6 +40,8 @@ public final class QuicStream implements Closeable {
     private final boolean local;
     private final Input input;
     private final Output output;
+    /** The send priority set through {@link #setPriority}; guarded by the driver lock. */
+    private int priority;
 
     QuicStream(QuicConnection connection, StreamId id, boolean local) {
         this.connection = connection;
@@ -146,6 +149,65 @@ public final class QuicStream implements Closeable {
             driver.lock.unlock();
         }
         driver.wake();
+    }
+
+    /**
+     * Sets the stream's send priority. When packets cannot carry everything written, the
+     * connection sends the queued data of a stream with a higher priority before that of a stream
+     * with a lower one, and streams of equal priority take turns, a frame each (round-robin). If
+     * the connection's {@link
+     * io.github.mahmoudimus.quic.connection.TransportConfig.Builder#sendFairness(boolean) send
+     * fairness} is off, a stream that has started sending its queued data instead finishes it
+     * before any other stream sends, even one of higher priority. Every stream starts at priority
+     * 0; any {@code int} is allowed, negative values included.
+     *
+     * <p>Data already written and waiting to be sent moves at once: the stream is requeued at the
+     * new priority, after the streams already waiting at it; with fairness off, a stream that was
+     * finishing its data loses that place. Setting the priority the stream has changes nothing.
+     * Lost data is sent again at the stream's current priority.
+     *
+     * <p>This orders this connection's own sending only. Nothing is sent to the peer: it is not
+     * HTTP/3 prioritization (RFC 9218 PRIORITY_UPDATE) and the peer's sending is not affected.
+     *
+     * @param priority the priority; higher goes first
+     * @throws IOException if the connection is gone, or the stream's sending side is: reset, or
+     *     finished and everything acknowledged
+     * @throws IllegalStateException for a unidirectional stream the peer opened
+     */
+    public void setPriority(int priority) throws IOException {
+        if (output == null) {
+            throw new IllegalStateException("receive-only stream " + id);
+        }
+        driver.lock.lock();
+        try {
+            connection.checkOpen();
+            conn.setPriority(id, priority);
+            this.priority = priority;
+        } catch (StreamException e) {
+            connection.checkOpen();
+            throw new IOException("cannot set the priority of " + id + ": " + e.getMessage());
+        } finally {
+            driver.lock.unlock();
+        }
+        driver.wake();
+    }
+
+    /**
+     * The stream's send priority, as last set by {@link #setPriority(int)}.
+     *
+     * @return the priority; 0 unless set
+     * @throws IllegalStateException for a unidirectional stream the peer opened
+     */
+    public int priority() {
+        if (output == null) {
+            throw new IllegalStateException("receive-only stream " + id);
+        }
+        driver.lock.lock();
+        try {
+            return priority;
+        } finally {
+            driver.lock.unlock();
+        }
     }
 
     /**
