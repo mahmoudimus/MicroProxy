@@ -485,7 +485,7 @@ Changing the generated input boundary changes bytes that the current keccak-006
 epoch seals at their 0.10.0 release values. Until the next release epoch absorbs
 them, the changed paths are a
 [declared pre-release delta](https://github.com/mahmoudimus/MicroProxy/tree/main/formal/source/epochs/keccak-006-predelta),
-as are the NativeShake and NativeCodec trace changes below and the QUIC TLS default group order
+as are the NativeShake, NativeCodec and NativeMlKem trace changes below and the QUIC TLS default group order
 (`TlsConfig`, which puts secp256r1 last; its new bytes are established by the test suite).
 The `keccak-current-epoch` job restores exactly those paths to their pinned 0.10.0
 bytes in a detached worktree and runs the unchanged keccak-006 gate on it, so any
@@ -647,6 +647,143 @@ single-mutation controls; five secrecy controls and five release-necessity contr
 harness fail at its two-run assertion. `dafny-sampling-source-traces` runs this on the current checkout
 with the generated-Java identity check and reports `qualification: false`. It does not cover the
 remaining NativeMlKem methods, Java refinement, released-artifact qualification or physical timing.
+
+### NativeMlKem source traces
+
+Every executable `NativeMlKem` method has a ghost trace proved equal to a function of public values. That
+covers `KeyGen`, `Encaps`, `Decaps`, `DecapsFromSeed`, `Parse`, `SerializeSecret`, their 37 helpers and
+`Destroy` of both key classes. The trace of each call into Shake, Sampling, Codec or Polynomial is the
+callee's own proved trace; a call into JdkHash appends that binding's provider trace axiom. The domain is unchanged: the methods keep their original preconditions over arbitrary valid
+keys.
+
+`Decaps` computes both the real key and the implicit-rejection key unconditionally. `Select` then chooses
+between them with a mask derived from all 1088 ciphertext comparisons, without branching on the secret
+match bit. The [two-run harness](https://github.com/mahmoudimus/MicroProxy/tree/main/formal/source/mlkem)
+proves `Decaps` traces equal for independent decapsulation keys and ciphertexts of equal length. This
+includes one run that accepts and one that rejects. Two secrecy controls add an executable branch on the match bit, one to
+`Select` and one to `Decaps`. Each mutated method still verifies, and each control makes the harness
+fail at its two-run assertion. This is equality of source traces only; it is not a constant-time claim
+about the JVM.
+
+The released values are:
+
+- the rejection-sampling schedule of the matrix seed rho: per matrix entry, the number of kept
+  coefficients and `Feed`'s released acceptance pattern. In `Parse`/`Encaps` rho comes from the
+  encapsulation key, which is public. In `KeyGen` (and `DecapsFromSeed`, which runs it) rho =
+  G(d‖3)[..32]; a successful `KeyGen` publishes it in the encapsulation key. On the rejection-limit path
+  (some entry f keeps fewer than 256 coefficients) `KeyGen` publishes no key, yet its trace releases the
+  kept counts and `Feed` patterns of entries 0..f of that unpublished rho. This is declared, not
+  excluded (NativeSampling estimates the event at `2^-258` under a uniform-SHAKE assumption);
+- the first non-canonical coefficient of each encapsulation-key part, where public-key parsing stops.
+
+Noise sampling from the secret sigma (through `Cbd2`'s constant trace), the message, the decapsulation key
+and the ciphertext contents release nothing beyond lengths.
+
+The coverage checker covers all 47 roots and rejects all 51 of its single-mutation controls. It admits
+only bv64 shifts by a literal distance and division or modulus of public scalars (the narrower runtime
+shift helpers and Euclidean division branch on payload signs), and it pins the exact bodies of the
+release functions.
+`dafny-mlkem-source-traces` runs the following on the current checkout and reports
+`qualification: false`:
+
+- the composition;
+- the harness;
+- the generated-Java identity check;
+- seven secrecy controls;
+- the checker controls.
+
+It does not cover Java refinement, released-artifact qualification or physical timing.
+
+### V7 composition status and dispositions (#117, 2026-12-11)
+
+This section states, path by path, what the source-trace composition proves and what it leaves open.
+"Proved" means a Dafny two-run theorem over executable Dafny (`assert t1 == t2` for independent
+secrets with equal public and released values), an observation-coverage checker with mutation controls,
+secrecy controls that fail at that assertion, a byte-identical generated-Java check, and a label in the
+joint callee map. Every component report keeps `qualification: false`. None of this is a Java
+refinement or a physical timing result.
+
+**Joint callee map.** [`formal/source/callee-map`](https://github.com/mahmoudimus/MicroProxy/tree/main/formal/source/callee-map)
+now registers all nine namespaces: Keccak, Shake, Sampling, Codec, MlKem (all 47 roots), Field,
+Polynomial, JdkHash and HKDF. The frozen map has 142 ids, 666 Call occurrences and 30
+cross-component edges, and each label resolves to exactly one root. It was re-pinned. All 32 controls
+pass: the unchanged copy is accepted and all 31 mutants are rejected, nine of them for the id classes
+added with NativeSampling, NativeJdkHash and NativeMlKem. The map is a label-identity check over a
+reviewed extractor. It is not a noninterference proof, and not every label is tied to a Dafny-proved trace
+equation. Of the 142 ids, 112 have an `ensures` trace equation, 20 are bound only by the `<Name>Trace`
+sibling convention, 9 inline their observations in the caller trace and 1 is a leaf with no trace
+function. The 20 convention-bound ids are Shake `XorWord` (1111), 17 NativeCodec ids (`Wipe` and 16
+untraced helpers: 1301-1305, 1308-1311, 1313, 1315-1320, 1323) and the NativeMlKem key constructors
+(1444, 1446).
+For these, the component's resolved-AST coverage checker, not Dafny, derives the trace function from the
+root's body (Dafny cannot state a constructor's trace equation). Two of the 112 `ensures` bindings, JdkHash
+`Hash` (1701) and `Expand` (1702), are extern `{:axiom}` contracts, not proved equations. The leaf is HKDF
+`ValidHash` (1802). `residual-inventory.json` recomputes these counts from the map
+(`callee_map_trace_bindings`).
+
+| Composition path | Status | Basis | Not covered |
+| --- | --- | --- | --- |
+| SHAKE sponge to Keccak | proved at source level | Each NativeShake method appends NativeKeccak's own proved trace at five directly bound labels (`SetLane` 1010, `Wipe` 1012, `PermuteScratch` 1017, `NewOffsets` 1019, `NewSources` 1021). The Keccak epoch covers all eleven methods and four pure helpers. Ownership: `ShakeOwnership` and the Keccak epoch's frames. | The handwritten `tls.Shake` facade, which copies lanes, calls `Sponge` and `NativeKeccak.Permute`, and throws on public lengths. Also the bytecode `Sponge` labels, which stay open on dispatch. |
+| Polynomial/NTT, codec and sampling to KEM | proved at source level | `NativeMlKem` appends the proved Shake, Sampling, Codec and Polynomial traces at 11 directly bound labels and the JdkHash provider axiom at two. | `tls.MlKem768` (handwritten facade with its nested `DecapsulationKey` and `Encapsulation` classes, six methods with exception paths). Three of them carry the secret-key entry paths: `DecapsulationKey.decapsulate` takes the secret key and calls `NativeMlKem.Decaps`, `fromSeed` calls `KeyGen`, and `generate` calls `fromSeed`. The JDK SHA-3 provider behind `NativeJdkHash`. |
+| ML-KEM comparison and selection | proved at source level | `Decaps` and `Select` traces are independent of the match bit. The harness pairs one accepting run with one rejecting run, and the match-bit branch controls fail only at `assert t1 == t2`. | JVM timing of the generated bytes. |
+| HKDF kernel | proved at source level | The eight `VerifiedHkdf` roots have same-body observations and array-input composition. HMAC is the one deterministic external `Mac` contract. The callee map binds the HKDF labels in the 1800 namespace. | Nothing further inside the kernel. |
+| HKDF adapters | **not proved; open** | No Dafny body exists. `HkdfBridge.extract/expand/labelInfo/failure/hash/bytes` (six bytecode open roots), `JdkHmac.compute` (owned bridge to JCE HMAC, two handlers) and the `quic.Hkdf` facade are handwritten Java. | Closing needs one of two things. Either the bridge logic moves into generated Dafny (new production Java and delivery pins), or bytecode certificates admit handlers only on public conditions; the extractor currently rejects every method with an exception table. Neither was in reach by 2026-12-12 with full requalification. |
+| Java protocol comparisons | **not proved; disposition** | TLS Finished, PSK binders, ECH acceptance confirmations, the Retry integrity tag, stateless reset tokens and ticket key names are compared by JDK `MessageDigest.isEqual`. That its comparison examines every byte and takes time that depends only on the first argument's length (its documented `@implNote`) is a provider assumption, recorded under the ledger assumption `jdk-primitives`, which V7 lists. Its physical timing stays outside the proofs (`jvm-timing-jit-cpu-gc`). Our call sites branch only on the result (accept or reject), which selects a protocol-visible action. | Our calling Java has no source-trace or bytecode theorem. |
+
+**Owned helper, adapter and exception obligations.** Each remaining label keeps its written plan in
+[`residual-plan.json`](https://github.com/mahmoudimus/MicroProxy/tree/main/formal/source/callee-map/residual-plan.json).
+None is reclassified as a provider assumption. Our generated or handwritten code stays an open
+obligation, and only the JDK primitive itself (HMAC, SHA-3, `MessageDigest.isEqual`) is a provider
+assumption (ledger assumption `jdk-primitives`).
+
+* The handwritten HKDF bridge and the JCE HMAC bridge account for eight labels: six open roots, the
+  `NativeHkdf` aggregate and `JdkHmac.compute`. They stay open as owned code, with the plan described
+  in the table above.
+* The generated result datatypes account for twelve labels: `FeedResult` x5, `BytesResult` x3 and
+  `FailureKind` x4. At the source level the variant is chosen by branches that the callers' traces
+  record. HKDF records creation as `EvCreate`, and `Feed`'s branches are released through its
+  acceptance pattern. The Java constructor bodies are compiler output under the explicit Dafny
+  compiler/runtime assumption. Each label stays open until a bytecode leaf certificate exists.
+* `NativeTypes.I._typeDescriptor` is compiler-generated runtime plumbing with no Dafny body. It stays
+  open under the same compiler/runtime assumption until it has a bytecode leaf certificate.
+* The eight owned adapter sources compile to 10 classes with 63 methods. Of these, 55 have no trace
+  obligation and 20 have exception paths. The two extra classes are `tls.MlKem768`'s nested
+  `DecapsulationKey` and `Encapsulation`. The facades (`quic.Hkdf`, `tls.MlKem768` with its nested
+  classes, `tls.Shake`, `PacketKey`) and the SHA-3 shims (`kem_hash`, `native_kem_hash`) are owned code
+  without a trace theorem. The shims' `MessageDigest` lookup and catch are ours; only the digest they call
+  is the provider's.
+
+**KeyGen sampling output and failure declassification: resolved.** `KeyGen` and `DecapsFromSeed` are
+proved equal to `KeyGenTrace(seed.Length, KeyGenRelease(seed), KeyGenPatterns(seed))`. These two
+release functions give each matrix entry's kept count and `Feed` acceptance pattern for
+rho = G(d||3)[..32]. The resolution is an explicit release of the internal schedule: the proof does not
+assume that a public rho and a uniform failure status make schedules equal. On success, rho is
+published in the encapsulation key. On the rejection-limit path no key is published, and the
+schedules of entries 0..f of that unpublished rho are released. This is declared, not excluded.
+NativeSampling estimates the event at 2^-258 under a uniform-SHAKE assumption; no practical attack and
+no actual SHAKE-derived failure witness is claimed. The hidden `Decaps` match bit is preserved:
+`Decaps` never calls `Feed`, and its trace depends only on the ciphertext length. The domain is
+preserved: all 47 executable NativeMlKem methods and constructors and all three NativeSampling
+methods have the same `requires` clauses as on main.
+
+**Bytecode residual inventory.** The `formal/timing` sets are unchanged: 13 open roots, 19 caller
+assumptions and 31 unchecked labels. `residual_inventory.py --check`, run against the re-pinned
+callee map, cross-references them with the source traces. A label counts as source-traced only if every
+Dafny root it names has a trace function or an inline binding. HKDF `ValidHash` is a leaf with no trace
+function, so it is counted separately:
+
+| Set | Total | Source-traced | Of these, convention-bound only | Leaf, no trace function | No source trace |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Open roots | 13 | 7 | 0 | 0 | 6 |
+| Assumed owned callees | 19 | 4 | 3 | 1 | 14 |
+| Unchecked labels | 31 | 15 | 3 | 1 | 15 |
+
+The three convention-bound labels are NativeCodec `Extract`, `PublicMod` and `Wipe`. On the merge base,
+with the same rule, the figures were 6, 3 and 7 source-traced (one leaf each in the last two sets, plus one
+partial unchecked label).
+
+A source trace does not discharge a bytecode label, so the bytecode residual stays 13/19/31 until
+bytecode certificates or a recorded retirement replace it.
 
 ### Existing bytecode trace evidence
 

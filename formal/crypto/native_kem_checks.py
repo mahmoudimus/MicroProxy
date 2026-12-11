@@ -181,18 +181,19 @@ def main():
 
     source = re.sub(r'^include "([^"]+)"',lambda m:'include "'+str(HERE/m[1])+'"',(HERE/'NativeMlKem.dfy').read_text(),flags=re.M)
     controls = [
-        ('wrong-coins','Encaps.','var coins := Slice(g,32,32);','var coins := Slice(g,0,32);','assert coins[..] == g[32..64];'),
-        ('matrix-axis','Sample.','var first := Tag(rho,j as bv8);','var first := Tag(rho,i as bv8);',None),
+        ('wrong-coins','Encaps.','var coins, coinsTrace := Slice(g,32,32);','var coins, coinsTrace := Slice(g,0,32);','assert coins[..] == g[32..64];'),
+        ('matrix-axis','Sample.','var first, firstTrace := Tag(rho,j as bv8);','var first, firstTrace := Tag(rho,i as bv8);',None),
         ('matrix-transpose','Row.','a[if transposed then 3*j+i else 3*i+j]','a[3*i+j]',None),
         ('reused-nonce','Noise.','Tag(seed,nonce as bv8)','Tag(seed,0 as bv8)',None),
-        ('wrong-fallback-seed','Decaps.','var z := Slice(dk.seed,32,32);','var z := Slice(dk.seed,0,32);','assert z[..] == dk.seed[32..64];'),
+        ('wrong-fallback-seed','Decaps.','var z, zTrace := Slice(dk.seed,32,32);','var z, zTrace := Slice(dk.seed,0,32);','assert z[..] == dk.seed[32..64];'),
         ('constant-selection','Select.','var mask := (((diff as bv64)-1) >> 56) as bv8;','var mask: bv8 := 255;',None),
         ('short-comparison','Select.','for i: T.I := 0 to 1088','for i: T.I := 0 to 1087',None),
-        ('modulus-error-kind','Parse.','if words.Failure? { return S.Failure(S.ModulusError); }','if words.Failure? { return S.Failure(S.InvalidKeyLength); }',None),
-        ('short-sampler','SamplePrefix.','var sample, feedTrace := NS.Feed(empty,bytes);','var shortened := Slice(bytes,0,837);\n    var sample, feedTrace := NS.Feed(empty,shortened);',None),
-        ('missing-failure-wipe','SamplePrefix.','WipeInts(sample.coeffs);','// omitted wipe',None),
-        ('missing-byte-wipe','WipeBytes.','{ a[i] := 0; }','{ if i+1 < n { a[i] := 0; } }',None)]
-    for name,symbol,old,new,focus in controls:
+        ('modulus-error-kind','Parse.','if words.Failure? { reveal ParseTrace(); r := S.Failure(S.ModulusError); return; }','if words.Failure? { reveal ParseTrace(); r := S.Failure(S.InvalidKeyLength); return; }',None),
+        ('short-sampler','SamplePrefix.','var sample, feedTrace := NS.Feed(empty,bytes);','var shortened, shortenedTrace := Slice(bytes,0,837);\n    var sample, feedTrace := NS.Feed(empty,shortened);',None),
+        ('missing-failure-wipe','SamplePrefix.','var wipeTrace := WipeInts(sample.coeffs);','ghost var wipeTrace := WipeIntsTrace(sample.coeffs.Length);',None,'assert ZeroInts(sample.coeffs);'),
+        ('missing-byte-wipe','WipeBytes.','      a[i] := 0;','      if i+1 < n { a[i] := 0; }',None)]
+    # An optional sixth field names the one source line every reported error must point at.
+    for name,symbol,old,new,focus,*only in controls:
         method_name = symbol.rstrip('.')
         declaration = re.search(r'^  method\b[^\n]*\b'+re.escape(method_name)+r'\(',source,re.M)
         if not declaration:
@@ -218,6 +219,11 @@ def main():
         match = re.search(r'verifier finished with (\d+) (?:assertions )?verified, ([1-9]\d*) errors?\s*$',output)
         if status != 4 or not match or any(x in output for x in ('timed out','out of resource','parse errors','resolution/type errors','Warning:')) or not any(x in output for x in ('could not be proved','assertion might not hold')):
             raise RuntimeError('No genuine semantic failure for '+name)
+        if only:
+            mutant_lines = target.read_text().splitlines()
+            at = [int(n) for n in re.findall(r'^(?:.*/)?'+re.escape(target.name)+r'\((\d+),\d+\): Error',output,re.M)]
+            if len(at) != int(match[2]) or any(mutant_lines[n-1].strip() != only[0] for n in at):
+                raise RuntimeError('Control '+name+' failed outside '+only[0])
         receipt['controls'][name] = {'verified':int(match[1]),'errors':int(match[2])}
 
     prefix = out/'NativeMlKem'

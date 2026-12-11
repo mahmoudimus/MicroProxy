@@ -15,6 +15,13 @@
    "roots": 11
   },
   {
+   "component": "Sampling",
+   "module": "NativeSampling",
+   "namespace": 1200,
+   "root_filter": null,
+   "roots": 3
+  },
+  {
    "component": "Codec",
    "module": "NativeCodec",
    "namespace": 1300,
@@ -25,10 +32,8 @@
    "component": "MlKem",
    "module": "NativeMlKem",
    "namespace": 1400,
-   "root_filter": [
-    "Select"
-   ],
-   "roots": 1
+   "root_filter": null,
+   "roots": 47
   },
   {
    "component": "Field",
@@ -45,6 +50,13 @@
    "roots": 32
   },
   {
+   "component": "JdkHash",
+   "module": "NativeJdkHash",
+   "namespace": 1700,
+   "root_filter": null,
+   "roots": 2
+  },
+  {
    "component": "HKDF",
    "module": "VerifiedHkdf",
    "namespace": 1800,
@@ -53,6 +65,173 @@
   }
  ],
  "cross_component_edges": [
+  {
+   "callee": "Codec",
+   "caller": "MlKem",
+   "callers": [
+    "NativeMlKem._default.DecodeKeyPart",
+    "NativeMlKem._default.DecodeKeyPartTrace"
+   ],
+   "component_local_label": false,
+   "id": 1325,
+   "root": "NativeCodec._default.Decode"
+  },
+  {
+   "callee": "Codec",
+   "caller": "MlKem",
+   "callers": [
+    "NativeMlKem._default.Decrypt",
+    "NativeMlKem._default.DecryptTrace",
+    "NativeMlKem._default.EncodeVector",
+    "NativeMlKem._default.EncodeVectorStep",
+    "NativeMlKem._default.EncryptV",
+    "NativeMlKem._default.EncryptVTrace"
+   ],
+   "component_local_label": false,
+   "id": 1326,
+   "root": "NativeCodec._default.CompressAndEncode"
+  },
+  {
+   "callee": "Codec",
+   "caller": "MlKem",
+   "callers": [
+    "NativeMlKem._default.Expand",
+    "NativeMlKem._default.ExpandTrace"
+   ],
+   "component_local_label": false,
+   "id": 1327,
+   "root": "NativeCodec._default.DecodeAndDecompress"
+  },
+  {
+   "callee": "JdkHash",
+   "caller": "MlKem",
+   "callers": [
+    "NativeMlKem._default.EncodePublic",
+    "NativeMlKem._default.EncodePublicTrace",
+    "NativeMlKem._default.Parse",
+    "NativeMlKem._default.ParseTrace"
+   ],
+   "component_local_label": false,
+   "id": 1701,
+   "root": "NativeJdkHash._default.Hash"
+  },
+  {
+   "callee": "JdkHash",
+   "caller": "MlKem",
+   "callers": [
+    "NativeMlKem._default.Decaps",
+    "NativeMlKem._default.DecapsTrace",
+    "NativeMlKem._default.Encaps",
+    "NativeMlKem._default.EncapsTrace",
+    "NativeMlKem._default.KeyGen",
+    "NativeMlKem._default.KeyGenPrefix"
+   ],
+   "component_local_label": false,
+   "id": 1702,
+   "root": "NativeJdkHash._default.Expand"
+  },
+  {
+   "callee": "Polynomial",
+   "caller": "MlKem",
+   "callers": [
+    "NativeMlKem._default.CipherPart",
+    "NativeMlKem._default.CipherPartTrace",
+    "NativeMlKem._default.NoiseVector",
+    "NativeMlKem._default.NoiseVectorStep"
+   ],
+   "component_local_label": false,
+   "id": 1617,
+   "root": "NativePolynomial._default.Ntt"
+  },
+  {
+   "callee": "Polynomial",
+   "caller": "MlKem",
+   "callers": [
+    "NativeMlKem._default.DecryptMask",
+    "NativeMlKem._default.DecryptMaskTrace",
+    "NativeMlKem._default.EncryptV",
+    "NativeMlKem._default.EncryptVTrace",
+    "NativeMlKem._default.RowProduct",
+    "NativeMlKem._default.RowProductTrace"
+   ],
+   "component_local_label": false,
+   "id": 1618,
+   "root": "NativePolynomial._default.InverseNtt"
+  },
+  {
+   "callee": "Polynomial",
+   "caller": "MlKem",
+   "callers": [
+    "NativeMlKem._default.DotStep",
+    "NativeMlKem._default.DotStepTrace"
+   ],
+   "component_local_label": false,
+   "id": 1620,
+   "root": "NativePolynomial._default.NttMul"
+  },
+  {
+   "callee": "Polynomial",
+   "caller": "MlKem",
+   "callers": [
+    "NativeMlKem._default.DotStep",
+    "NativeMlKem._default.DotStepTrace",
+    "NativeMlKem._default.EncryptV",
+    "NativeMlKem._default.EncryptVTrace",
+    "NativeMlKem._default.RowProduct",
+    "NativeMlKem._default.RowProductTrace"
+   ],
+   "component_local_label": false,
+   "id": 1622,
+   "root": "NativePolynomial._default.Add"
+  },
+  {
+   "callee": "Polynomial",
+   "caller": "MlKem",
+   "callers": [
+    "NativeMlKem._default.Decrypt",
+    "NativeMlKem._default.DecryptTrace"
+   ],
+   "component_local_label": false,
+   "id": 1623,
+   "root": "NativePolynomial._default.Sub"
+  },
+  {
+   "callee": "Sampling",
+   "caller": "MlKem",
+   "callers": [
+    "NativeMlKem._default.Noise",
+    "NativeMlKem._default.NoiseTrace"
+   ],
+   "component_local_label": false,
+   "id": 1202,
+   "root": "NativeSampling._default.Cbd2"
+  },
+  {
+   "callee": "Sampling",
+   "caller": "MlKem",
+   "callers": [
+    "NativeMlKem._default.SamplePrefix",
+    "NativeMlKem._default.SamplePrefixTrace"
+   ],
+   "component_local_label": false,
+   "id": 1203,
+   "root": "NativeSampling._default.Feed"
+  },
+  {
+   "callee": "Shake",
+   "caller": "MlKem",
+   "callers": [
+    "NativeMlKem._default.Decaps",
+    "NativeMlKem._default.DecapsTrace",
+    "NativeMlKem._default.Noise",
+    "NativeMlKem._default.NoiseTrace",
+    "NativeMlKem._default.Sample",
+    "NativeMlKem._default.SampleTrace"
+   ],
+   "component_local_label": false,
+   "id": 1112,
+   "root": "NativeShake._default.Xof"
+  },
   {
    "callee": "Field",
    "caller": "Polynomial",
@@ -143,6 +322,65 @@
    "component_local_label": true,
    "id": 1507,
    "root": "NativeField._default.AddMul"
+  },
+  {
+   "callee": "Codec",
+   "caller": "Sampling",
+   "callers": [
+    "NativeSampling._default.Feed",
+    "NativeSampling._default.FeedExitAppend"
+   ],
+   "component_local_label": false,
+   "id": 1301,
+   "root": "NativeCodec._default.Wipe"
+  },
+  {
+   "callee": "Codec",
+   "caller": "Sampling",
+   "callers": [
+    "NativeSampling._default.Cbd2",
+    "NativeSampling._default.CbdAppend",
+    "NativeSampling._default.Feed",
+    "NativeSampling._default.FeedHead"
+   ],
+   "component_local_label": false,
+   "id": 1308,
+   "root": "NativeCodec._default.Extract"
+  },
+  {
+   "callee": "Codec",
+   "caller": "Sampling",
+   "callers": [
+    "NativeSampling._default.Cbd2",
+    "NativeSampling._default.CbdAppend"
+   ],
+   "component_local_label": false,
+   "id": 1310,
+   "root": "NativeCodec._default.PublicDiv"
+  },
+  {
+   "callee": "Codec",
+   "caller": "Sampling",
+   "callers": [
+    "NativeSampling._default.Cbd2",
+    "NativeSampling._default.CbdAppend",
+    "NativeSampling._default.Feed",
+    "NativeSampling._default.FeedTrace"
+   ],
+   "component_local_label": false,
+   "id": 1311,
+   "root": "NativeCodec._default.PublicMod"
+  },
+  {
+   "callee": "Field",
+   "caller": "Sampling",
+   "callers": [
+    "NativeSampling._default.Cbd2",
+    "NativeSampling._default.CbdAppend"
+   ],
+   "component_local_label": false,
+   "id": 1501,
+   "root": "NativeField._default.ReduceOnce"
   },
   {
    "callee": "Keccak",
@@ -651,9 +889,85 @@
    "trace_function": "NativeShake._default.XorWordTrace"
   },
   {
+   "arity": 3,
+   "bindings": {
+    "call-output": 3,
+    "trace-function": 3
+   },
+   "callers": [
+    "NativeMlKem._default.Decaps",
+    "NativeMlKem._default.DecapsTrace",
+    "NativeMlKem._default.Noise",
+    "NativeMlKem._default.NoiseTrace",
+    "NativeMlKem._default.Sample",
+    "NativeMlKem._default.SampleTrace"
+   ],
+   "component": "Shake",
+   "id": 1112,
+   "kind": "traced-method",
+   "local": 12,
+   "root": "NativeShake._default.Xof",
+   "trace_binding": "ensures",
+   "trace_function": "NativeShake._default.XofTrace"
+  },
+  {
    "arity": 1,
    "bindings": {
-    "trace-function": 6
+    "call-output": 1,
+    "trace-function": 1
+   },
+   "callers": [
+    "NativeSampling._default.Feed",
+    "NativeSampling._default.FeedTrace"
+   ],
+   "component": "Sampling",
+   "id": 1201,
+   "kind": "traced-method",
+   "local": 1,
+   "root": "NativeSampling._default.IsPrefix",
+   "trace_binding": "ensures",
+   "trace_function": "NativeSampling._default.IsPrefixTrace"
+  },
+  {
+   "arity": 1,
+   "bindings": {
+    "call-output": 1,
+    "trace-function": 1
+   },
+   "callers": [
+    "NativeMlKem._default.Noise",
+    "NativeMlKem._default.NoiseTrace"
+   ],
+   "component": "Sampling",
+   "id": 1202,
+   "kind": "traced-method",
+   "local": 2,
+   "root": "NativeSampling._default.Cbd2",
+   "trace_binding": "ensures",
+   "trace_function": "NativeSampling._default.Cbd2Trace"
+  },
+  {
+   "arity": 2,
+   "bindings": {
+    "call-output": 1,
+    "trace-function": 1
+   },
+   "callers": [
+    "NativeMlKem._default.SamplePrefix",
+    "NativeMlKem._default.SamplePrefixTrace"
+   ],
+   "component": "Sampling",
+   "id": 1203,
+   "kind": "traced-method",
+   "local": 3,
+   "root": "NativeSampling._default.Feed",
+   "trace_binding": "ensures",
+   "trace_function": "NativeSampling._default.FeedTrace"
+  },
+  {
+   "arity": 1,
+   "bindings": {
+    "trace-function": 8
    },
    "callers": [
     "NativeCodec._default.CompressAndEncode",
@@ -661,7 +975,9 @@
     "NativeCodec._default.Decode",
     "NativeCodec._default.DecodeAndDecompress",
     "NativeCodec._default.DecodeAndDecompressTrace",
-    "NativeCodec._default.DecodeTrace"
+    "NativeCodec._default.DecodeTrace",
+    "NativeSampling._default.Feed",
+    "NativeSampling._default.FeedExitAppend"
    ],
    "component": "Codec",
    "id": 1301,
@@ -748,7 +1064,7 @@
   {
    "arity": 3,
    "bindings": {
-    "trace-function": 13
+    "trace-function": 25
    },
    "callers": [
     "NativeCodec._default.Compress",
@@ -757,7 +1073,11 @@
     "NativeCodec._default.DecodeTwelveWordTrace",
     "NativeCodec._default.DecodedWordTrace",
     "NativeCodec._default.EncodeTenByteTrace",
-    "NativeCodec._default.EncodeTwelveByteTrace"
+    "NativeCodec._default.EncodeTwelveByteTrace",
+    "NativeSampling._default.Cbd2",
+    "NativeSampling._default.CbdAppend",
+    "NativeSampling._default.Feed",
+    "NativeSampling._default.FeedHead"
    ],
    "component": "Codec",
    "id": 1308,
@@ -789,13 +1109,15 @@
   {
    "arity": 2,
    "bindings": {
-    "trace-function": 4
+    "trace-function": 6
    },
    "callers": [
     "NativeCodec._default.DecodedWordTrace",
     "NativeCodec._default.Decompress",
     "NativeCodec._default.DecompressTrace",
-    "NativeCodec._default.EncodedByteTrace"
+    "NativeCodec._default.EncodedByteTrace",
+    "NativeSampling._default.Cbd2",
+    "NativeSampling._default.CbdAppend"
    ],
    "component": "Codec",
    "id": 1310,
@@ -808,11 +1130,15 @@
   {
    "arity": 2,
    "bindings": {
-    "trace-function": 2
+    "trace-function": 6
    },
    "callers": [
     "NativeCodec._default.DecodedWordTrace",
-    "NativeCodec._default.EncodedByteTrace"
+    "NativeCodec._default.EncodedByteTrace",
+    "NativeSampling._default.Cbd2",
+    "NativeSampling._default.CbdAppend",
+    "NativeSampling._default.Feed",
+    "NativeSampling._default.FeedTrace"
    ],
    "component": "Codec",
    "id": 1311,
@@ -1028,12 +1354,14 @@
   {
    "arity": 2,
    "bindings": {
-    "call-output": 1,
-    "trace-function": 1
+    "call-output": 2,
+    "trace-function": 2
    },
    "callers": [
     "NativeCodec._default.DecodeAndDecompress",
-    "NativeCodec._default.DecodeAndDecompressTrace"
+    "NativeCodec._default.DecodeAndDecompressTrace",
+    "NativeMlKem._default.DecodeKeyPart",
+    "NativeMlKem._default.DecodeKeyPartTrace"
    ],
    "component": "Codec",
    "id": 1325,
@@ -1044,10 +1372,963 @@
    "trace_function": "NativeCodec._default.DecodeTrace"
   },
   {
-   "arity": 1,
+   "arity": 2,
    "bindings": {
     "call-output": 3,
-    "inline": 11
+    "trace-function": 3
+   },
+   "callers": [
+    "NativeMlKem._default.Decrypt",
+    "NativeMlKem._default.DecryptTrace",
+    "NativeMlKem._default.EncodeVector",
+    "NativeMlKem._default.EncodeVectorStep",
+    "NativeMlKem._default.EncryptV",
+    "NativeMlKem._default.EncryptVTrace"
+   ],
+   "component": "Codec",
+   "id": 1326,
+   "kind": "traced-method",
+   "local": 26,
+   "root": "NativeCodec._default.CompressAndEncode",
+   "trace_binding": "ensures",
+   "trace_function": "NativeCodec._default.CompressAndEncodeTrace"
+  },
+  {
+   "arity": 2,
+   "bindings": {
+    "call-output": 1,
+    "trace-function": 1
+   },
+   "callers": [
+    "NativeMlKem._default.Expand",
+    "NativeMlKem._default.ExpandTrace"
+   ],
+   "component": "Codec",
+   "id": 1327,
+   "kind": "traced-method",
+   "local": 27,
+   "root": "NativeCodec._default.DecodeAndDecompress",
+   "trace_binding": "ensures",
+   "trace_function": "NativeCodec._default.DecodeAndDecompressTrace"
+  },
+  {
+   "arity": 1,
+   "bindings": {
+    "call-output": 37,
+    "trace-function": 37
+   },
+   "callers": [
+    "NativeMlKem.PublicKey.Destroy",
+    "NativeMlKem.SecretKey.Destroy",
+    "NativeMlKem._default.CipherPart",
+    "NativeMlKem._default.CipherPartTrace",
+    "NativeMlKem._default.DecodeKeyPart",
+    "NativeMlKem._default.DecodeKeyPartTrace",
+    "NativeMlKem._default.Decrypt",
+    "NativeMlKem._default.DecryptTrace",
+    "NativeMlKem._default.Encaps",
+    "NativeMlKem._default.EncapsTrace",
+    "NativeMlKem._default.EncodePublic",
+    "NativeMlKem._default.EncodePublicTrace",
+    "NativeMlKem._default.EncodeVector",
+    "NativeMlKem._default.EncodeVectorStep",
+    "NativeMlKem._default.Encrypt",
+    "NativeMlKem._default.EncryptTrace",
+    "NativeMlKem._default.KeyGen",
+    "NativeMlKem._default.KeyGenPrefix",
+    "NativeMlKem._default.KeyGenTrace",
+    "NativeMlKem._default.Noise",
+    "NativeMlKem._default.NoiseTrace",
+    "NativeMlKem._default.Parse",
+    "NativeMlKem._default.ParseTrace",
+    "NativeMlKem._default.PublicKeyDestroyTrace",
+    "NativeMlKem._default.Sample",
+    "NativeMlKem._default.SampleTrace",
+    "NativeMlKem._default.SecretKeyDestroyTrace",
+    "NativeMlKem._default.SerializeSecret",
+    "NativeMlKem._default.SerializeSecretTrace",
+    "NativeMlKem._default.WipeBytePreservingKey",
+    "NativeMlKem._default.WipeBytePreservingKeyTrace",
+    "NativeMlKem._default.WipeDecapsBuffers",
+    "NativeMlKem._default.WipeDecapsBuffersTrace"
+   ],
+   "component": "MlKem",
+   "id": 1401,
+   "kind": "traced-method",
+   "local": 1,
+   "root": "NativeMlKem._default.WipeBytes",
+   "trace_binding": "ensures",
+   "trace_function": "NativeMlKem._default.WipeBytesTrace"
+  },
+  {
+   "arity": 1,
+   "bindings": {
+    "call-output": 18,
+    "trace-function": 18
+   },
+   "callers": [
+    "NativeMlKem._default.CipherPart",
+    "NativeMlKem._default.CipherPartTrace",
+    "NativeMlKem._default.Decrypt",
+    "NativeMlKem._default.DecryptMask",
+    "NativeMlKem._default.DecryptMaskTrace",
+    "NativeMlKem._default.DecryptTrace",
+    "NativeMlKem._default.Dot",
+    "NativeMlKem._default.DotStep",
+    "NativeMlKem._default.DotStepTrace",
+    "NativeMlKem._default.DotSumStep",
+    "NativeMlKem._default.EncryptV",
+    "NativeMlKem._default.EncryptVTrace",
+    "NativeMlKem._default.NoiseVector",
+    "NativeMlKem._default.NoiseVectorStep",
+    "NativeMlKem._default.RowProduct",
+    "NativeMlKem._default.RowProductTrace",
+    "NativeMlKem._default.SamplePrefix",
+    "NativeMlKem._default.SamplePrefixTrace",
+    "NativeMlKem._default.WipePolys",
+    "NativeMlKem._default.WipePolysStep"
+   ],
+   "component": "MlKem",
+   "id": 1402,
+   "kind": "traced-method",
+   "local": 2,
+   "root": "NativeMlKem._default.WipeInts",
+   "trace_binding": "ensures",
+   "trace_function": "NativeMlKem._default.WipeIntsTrace"
+  },
+  {
+   "arity": 1,
+   "bindings": {
+    "call-output": 11,
+    "trace-function": 11
+   },
+   "callers": [
+    "NativeMlKem.PublicKey.Destroy",
+    "NativeMlKem.SecretKey.Destroy",
+    "NativeMlKem._default.DecryptMask",
+    "NativeMlKem._default.DecryptMaskTrace",
+    "NativeMlKem._default.Encrypt",
+    "NativeMlKem._default.EncryptTrace",
+    "NativeMlKem._default.EncryptU",
+    "NativeMlKem._default.EncryptUTrace",
+    "NativeMlKem._default.ExpandMatrix",
+    "NativeMlKem._default.ExpandMatrixTrace",
+    "NativeMlKem._default.KeyMaterial",
+    "NativeMlKem._default.KeyMaterialTrace",
+    "NativeMlKem._default.Parse",
+    "NativeMlKem._default.ParseTrace",
+    "NativeMlKem._default.ParseWords",
+    "NativeMlKem._default.ParseWordsTrace",
+    "NativeMlKem._default.PublicKeyDestroyTrace",
+    "NativeMlKem._default.SecretKeyDestroyTrace"
+   ],
+   "component": "MlKem",
+   "id": 1403,
+   "kind": "traced-method",
+   "local": 3,
+   "root": "NativeMlKem._default.WipePolys",
+   "trace_binding": "ensures",
+   "trace_function": "NativeMlKem._default.WipePolysTrace"
+  },
+  {
+   "arity": 3,
+   "bindings": {
+    "call-output": 15,
+    "trace-function": 15
+   },
+   "callers": [
+    "NativeMlKem._default.BuildKey",
+    "NativeMlKem._default.BuildKeyTrace",
+    "NativeMlKem._default.CipherPart",
+    "NativeMlKem._default.CipherPartTrace",
+    "NativeMlKem._default.Decaps",
+    "NativeMlKem._default.DecapsTrace",
+    "NativeMlKem._default.DecodeKeyPart",
+    "NativeMlKem._default.DecodeKeyPartTrace",
+    "NativeMlKem._default.Decrypt",
+    "NativeMlKem._default.DecryptTrace",
+    "NativeMlKem._default.Encaps",
+    "NativeMlKem._default.EncapsTrace",
+    "NativeMlKem._default.KeyGen",
+    "NativeMlKem._default.KeyGenPrefix",
+    "NativeMlKem._default.Parse",
+    "NativeMlKem._default.ParseTrace",
+    "NativeMlKem._default.SerializeSecret",
+    "NativeMlKem._default.SerializeSecretTrace"
+   ],
+   "component": "MlKem",
+   "id": 1404,
+   "kind": "traced-method",
+   "local": 4,
+   "root": "NativeMlKem._default.Slice",
+   "trace_binding": "ensures",
+   "trace_function": "NativeMlKem._default.SliceTrace"
+  },
+  {
+   "arity": 2,
+   "bindings": {
+    "call-output": 5,
+    "trace-function": 5
+   },
+   "callers": [
+    "NativeMlKem._default.Decaps",
+    "NativeMlKem._default.DecapsTrace",
+    "NativeMlKem._default.Encaps",
+    "NativeMlKem._default.EncapsTrace",
+    "NativeMlKem._default.EncodePublic",
+    "NativeMlKem._default.EncodePublicTrace",
+    "NativeMlKem._default.Encrypt",
+    "NativeMlKem._default.EncryptTrace"
+   ],
+   "component": "MlKem",
+   "id": 1405,
+   "kind": "traced-method",
+   "local": 5,
+   "root": "NativeMlKem._default.Join",
+   "trace_binding": "ensures",
+   "trace_function": "NativeMlKem._default.JoinTrace"
+  },
+  {
+   "arity": 2,
+   "bindings": {
+    "call-output": 4,
+    "trace-function": 4
+   },
+   "callers": [
+    "NativeMlKem._default.KeyGen",
+    "NativeMlKem._default.KeyGenPrefix",
+    "NativeMlKem._default.Noise",
+    "NativeMlKem._default.NoiseTrace",
+    "NativeMlKem._default.Sample",
+    "NativeMlKem._default.SampleTrace"
+   ],
+   "component": "MlKem",
+   "id": 1406,
+   "kind": "traced-method",
+   "local": 6,
+   "root": "NativeMlKem._default.Tag",
+   "trace_binding": "ensures",
+   "trace_function": "NativeMlKem._default.TagTrace"
+  },
+  {
+   "arity": 4,
+   "bindings": {
+    "call-output": 1,
+    "trace-function": 1
+   },
+   "callers": [
+    "NativeMlKem._default.Decaps",
+    "NativeMlKem._default.DecapsTrace"
+   ],
+   "component": "MlKem",
+   "id": 1407,
+   "kind": "traced-method",
+   "local": 7,
+   "root": "NativeMlKem._default.Select",
+   "trace_binding": "ensures",
+   "trace_function": "NativeMlKem._default.SelectTrace"
+  },
+  {
+   "arity": 3,
+   "bindings": {
+    "call-output": 5,
+    "trace-function": 5
+   },
+   "callers": [
+    "NativeMlKem._default.EncodeVector",
+    "NativeMlKem._default.EncodeVectorStep",
+    "NativeMlKem._default.SerializeSecret",
+    "NativeMlKem._default.SerializeSecretTrace"
+   ],
+   "component": "MlKem",
+   "id": 1408,
+   "kind": "traced-method",
+   "local": 8,
+   "root": "NativeMlKem._default.CopyInto",
+   "trace_binding": "ensures",
+   "trace_function": "NativeMlKem._default.CopyIntoTrace"
+  },
+  {
+   "arity": 2,
+   "bindings": {
+    "call-output": 2,
+    "trace-function": 2
+   },
+   "callers": [
+    "NativeMlKem._default.EncryptV",
+    "NativeMlKem._default.EncryptVTrace",
+    "NativeMlKem._default.NoiseVector",
+    "NativeMlKem._default.NoiseVectorStep"
+   ],
+   "component": "MlKem",
+   "id": 1409,
+   "kind": "traced-method",
+   "local": 9,
+   "root": "NativeMlKem._default.Noise",
+   "trace_binding": "ensures",
+   "trace_function": "NativeMlKem._default.NoiseTrace"
+  },
+  {
+   "arity": 1,
+   "bindings": {
+    "call-output": 1,
+    "trace-function": 1
+   },
+   "callers": [
+    "NativeMlKem._default.Sample",
+    "NativeMlKem._default.SampleTrace"
+   ],
+   "component": "MlKem",
+   "id": 1410,
+   "kind": "traced-method",
+   "local": 10,
+   "root": "NativeMlKem._default.SamplePrefix",
+   "trace_binding": "ensures",
+   "trace_function": "NativeMlKem._default.SamplePrefixTrace"
+  },
+  {
+   "arity": 3,
+   "bindings": {
+    "call-output": 1,
+    "trace-function": 2
+   },
+   "callers": [
+    "NativeMlKem._default.ExpandMatrix",
+    "NativeMlKem._default.ExpandMatrixStep",
+    "NativeMlKem._default.ExpandMatrixTrace"
+   ],
+   "component": "MlKem",
+   "id": 1411,
+   "kind": "traced-method",
+   "local": 11,
+   "root": "NativeMlKem._default.Sample",
+   "trace_binding": "ensures",
+   "trace_function": "NativeMlKem._default.SampleTrace"
+  },
+  {
+   "arity": 1,
+   "bindings": {
+    "call-output": 2,
+    "trace-function": 2
+   },
+   "callers": [
+    "NativeMlKem._default.KeyGen",
+    "NativeMlKem._default.KeyGenPrefix",
+    "NativeMlKem._default.Parse",
+    "NativeMlKem._default.ParseTrace"
+   ],
+   "component": "MlKem",
+   "id": 1412,
+   "kind": "traced-method",
+   "local": 12,
+   "root": "NativeMlKem._default.ExpandMatrix",
+   "trace_binding": "ensures",
+   "trace_function": "NativeMlKem._default.ExpandMatrixTrace"
+  },
+  {
+   "arity": 2,
+   "bindings": {
+    "call-output": 3,
+    "trace-function": 3
+   },
+   "callers": [
+    "NativeMlKem._default.CipherPart",
+    "NativeMlKem._default.CipherPartTrace",
+    "NativeMlKem._default.Decrypt",
+    "NativeMlKem._default.DecryptTrace",
+    "NativeMlKem._default.EncryptV",
+    "NativeMlKem._default.EncryptVTrace"
+   ],
+   "component": "MlKem",
+   "id": 1413,
+   "kind": "traced-method",
+   "local": 13,
+   "root": "NativeMlKem._default.Expand",
+   "trace_binding": "ensures",
+   "trace_function": "NativeMlKem._default.ExpandTrace"
+  },
+  {
+   "arity": 2,
+   "bindings": {
+    "call-output": 3,
+    "trace-function": 3
+   },
+   "callers": [
+    "NativeMlKem._default.EncodePublic",
+    "NativeMlKem._default.EncodePublicTrace",
+    "NativeMlKem._default.EncryptU",
+    "NativeMlKem._default.EncryptUTrace",
+    "NativeMlKem._default.SerializeSecret",
+    "NativeMlKem._default.SerializeSecretTrace"
+   ],
+   "component": "MlKem",
+   "id": 1414,
+   "kind": "traced-method",
+   "local": 14,
+   "root": "NativeMlKem._default.EncodeVector",
+   "trace_binding": "ensures",
+   "trace_function": "NativeMlKem._default.EncodeVectorTrace"
+  },
+  {
+   "arity": 3,
+   "bindings": {
+    "call-output": 4,
+    "trace-function": 4
+   },
+   "callers": [
+    "NativeMlKem._default.Encrypt",
+    "NativeMlKem._default.EncryptTrace",
+    "NativeMlKem._default.EncryptU",
+    "NativeMlKem._default.EncryptUTrace",
+    "NativeMlKem._default.KeyMaterial",
+    "NativeMlKem._default.KeyMaterialTrace"
+   ],
+   "component": "MlKem",
+   "id": 1415,
+   "kind": "traced-method",
+   "local": 15,
+   "root": "NativeMlKem._default.NoiseVector",
+   "trace_binding": "ensures",
+   "trace_function": "NativeMlKem._default.NoiseVectorTrace"
+  },
+  {
+   "arity": 3,
+   "bindings": {
+    "call-output": 1,
+    "trace-function": 1
+   },
+   "callers": [
+    "NativeMlKem._default.RowProduct",
+    "NativeMlKem._default.RowProductTrace"
+   ],
+   "component": "MlKem",
+   "id": 1416,
+   "kind": "traced-method",
+   "local": 16,
+   "root": "NativeMlKem._default.Row",
+   "trace_binding": "ensures",
+   "trace_function": "NativeMlKem._default.RowTrace"
+  },
+  {
+   "arity": 2,
+   "bindings": {
+    "call-output": 1,
+    "trace-function": 1
+   },
+   "callers": [
+    "NativeMlKem._default.Dot",
+    "NativeMlKem._default.DotSumStep"
+   ],
+   "component": "MlKem",
+   "id": 1417,
+   "kind": "traced-method",
+   "local": 17,
+   "root": "NativeMlKem._default.CopyInts",
+   "trace_binding": "ensures",
+   "trace_function": "NativeMlKem._default.CopyIntsTrace"
+  },
+  {
+   "arity": 3,
+   "bindings": {
+    "call-output": 1,
+    "trace-function": 1
+   },
+   "callers": [
+    "NativeMlKem._default.Dot",
+    "NativeMlKem._default.DotSumStep"
+   ],
+   "component": "MlKem",
+   "id": 1418,
+   "kind": "traced-method",
+   "local": 18,
+   "root": "NativeMlKem._default.DotStep",
+   "trace_binding": "ensures",
+   "trace_function": "NativeMlKem._default.DotStepTrace"
+  },
+  {
+   "arity": 2,
+   "bindings": {
+    "call-output": 3,
+    "trace-function": 3
+   },
+   "callers": [
+    "NativeMlKem._default.DecryptMask",
+    "NativeMlKem._default.DecryptMaskTrace",
+    "NativeMlKem._default.EncryptV",
+    "NativeMlKem._default.EncryptVTrace",
+    "NativeMlKem._default.RowProduct",
+    "NativeMlKem._default.RowProductTrace"
+   ],
+   "component": "MlKem",
+   "id": 1419,
+   "kind": "traced-method",
+   "local": 19,
+   "root": "NativeMlKem._default.Dot",
+   "trace_binding": "ensures",
+   "trace_function": "NativeMlKem._default.DotTrace"
+  },
+  {
+   "arity": 6,
+   "bindings": {
+    "call-output": 1,
+    "trace-function": 1
+   },
+   "callers": [
+    "NativeMlKem._default.MatrixProduct",
+    "NativeMlKem._default.MatrixProductStep"
+   ],
+   "component": "MlKem",
+   "id": 1420,
+   "kind": "traced-method",
+   "local": 20,
+   "root": "NativeMlKem._default.RowProduct",
+   "trace_binding": "ensures",
+   "trace_function": "NativeMlKem._default.RowProductTrace"
+  },
+  {
+   "arity": 5,
+   "bindings": {
+    "call-output": 2,
+    "trace-function": 2
+   },
+   "callers": [
+    "NativeMlKem._default.EncryptU",
+    "NativeMlKem._default.EncryptUTrace",
+    "NativeMlKem._default.KeyMaterial",
+    "NativeMlKem._default.KeyMaterialTrace"
+   ],
+   "component": "MlKem",
+   "id": 1421,
+   "kind": "traced-method",
+   "local": 21,
+   "root": "NativeMlKem._default.MatrixProduct",
+   "trace_binding": "ensures",
+   "trace_function": "NativeMlKem._default.MatrixProductTrace"
+  },
+  {
+   "arity": 2,
+   "bindings": {
+    "call-output": 1,
+    "trace-function": 1
+   },
+   "callers": [
+    "NativeMlKem._default.BuildKey",
+    "NativeMlKem._default.BuildKeyTrace"
+   ],
+   "component": "MlKem",
+   "id": 1422,
+   "kind": "traced-method",
+   "local": 22,
+   "root": "NativeMlKem._default.KeyMaterial",
+   "trace_binding": "ensures",
+   "trace_function": "NativeMlKem._default.KeyMaterialTrace"
+  },
+  {
+   "arity": 2,
+   "bindings": {
+    "call-output": 1,
+    "trace-function": 1
+   },
+   "callers": [
+    "NativeMlKem._default.BuildKey",
+    "NativeMlKem._default.BuildKeyTrace"
+   ],
+   "component": "MlKem",
+   "id": 1423,
+   "kind": "traced-method",
+   "local": 23,
+   "root": "NativeMlKem._default.EncodePublic",
+   "trace_binding": "ensures",
+   "trace_function": "NativeMlKem._default.EncodePublicTrace"
+  },
+  {
+   "arity": 7,
+   "bindings": {
+    "call-output": 1,
+    "trace-function": 1
+   },
+   "callers": [
+    "NativeMlKem._default.BuildKey",
+    "NativeMlKem._default.BuildKeyTrace"
+   ],
+   "component": "MlKem",
+   "id": 1424,
+   "kind": "traced-method",
+   "local": 24,
+   "root": "NativeMlKem._default.AssembleKey",
+   "trace_binding": "ensures",
+   "trace_function": "NativeMlKem._default.AssembleKeyTrace"
+  },
+  {
+   "arity": 4,
+   "bindings": {
+    "call-output": 1,
+    "trace-function": 1
+   },
+   "callers": [
+    "NativeMlKem._default.KeyGen",
+    "NativeMlKem._default.KeyGenTrace"
+   ],
+   "component": "MlKem",
+   "id": 1425,
+   "kind": "traced-method",
+   "local": 25,
+   "root": "NativeMlKem._default.BuildKey",
+   "trace_binding": "ensures",
+   "trace_function": "NativeMlKem._default.BuildKeyTrace"
+  },
+  {
+   "arity": 1,
+   "bindings": {
+    "call-output": 1,
+    "trace-function": 2
+   },
+   "callers": [
+    "NativeMlKem._default.DecapsFromSeed",
+    "NativeMlKem._default.DecapsFromSeedTrace"
+   ],
+   "component": "MlKem",
+   "id": 1426,
+   "kind": "traced-method",
+   "local": 26,
+   "root": "NativeMlKem._default.KeyGen",
+   "trace_binding": "ensures",
+   "trace_function": "NativeMlKem._default.KeyGenTrace"
+  },
+  {
+   "arity": 2,
+   "bindings": {
+    "call-output": 1,
+    "trace-function": 2
+   },
+   "callers": [
+    "NativeMlKem._default.ParseWords",
+    "NativeMlKem._default.ParseWordsFailStep",
+    "NativeMlKem._default.ParseWordsOkStep"
+   ],
+   "component": "MlKem",
+   "id": 1427,
+   "kind": "traced-method",
+   "local": 27,
+   "root": "NativeMlKem._default.DecodeKeyPart",
+   "trace_binding": "ensures",
+   "trace_function": "NativeMlKem._default.DecodeKeyPartTrace"
+  },
+  {
+   "arity": 1,
+   "bindings": {
+    "call-output": 1,
+    "trace-function": 1
+   },
+   "callers": [
+    "NativeMlKem._default.Parse",
+    "NativeMlKem._default.ParseTrace"
+   ],
+   "component": "MlKem",
+   "id": 1428,
+   "kind": "traced-method",
+   "local": 28,
+   "root": "NativeMlKem._default.ParseWords",
+   "trace_binding": "ensures",
+   "trace_function": "NativeMlKem._default.ParseWordsTrace"
+  },
+  {
+   "arity": 1,
+   "bindings": {
+    "call-output": 1,
+    "trace-function": 1
+   },
+   "callers": [
+    "NativeMlKem._default.Encaps",
+    "NativeMlKem._default.EncapsPrefix"
+   ],
+   "component": "MlKem",
+   "id": 1429,
+   "kind": "traced-method",
+   "local": 29,
+   "root": "NativeMlKem._default.Parse",
+   "trace_binding": "ensures",
+   "trace_function": "NativeMlKem._default.ParseTrace"
+  },
+  {
+   "arity": 3,
+   "bindings": {
+    "call-output": 1,
+    "trace-function": 1
+   },
+   "callers": [
+    "NativeMlKem._default.Encrypt",
+    "NativeMlKem._default.EncryptTrace"
+   ],
+   "component": "MlKem",
+   "id": 1430,
+   "kind": "traced-method",
+   "local": 30,
+   "root": "NativeMlKem._default.EncryptU",
+   "trace_binding": "ensures",
+   "trace_function": "NativeMlKem._default.EncryptUTrace"
+  },
+  {
+   "arity": 4,
+   "bindings": {
+    "call-output": 1,
+    "trace-function": 1
+   },
+   "callers": [
+    "NativeMlKem._default.Encrypt",
+    "NativeMlKem._default.EncryptTrace"
+   ],
+   "component": "MlKem",
+   "id": 1431,
+   "kind": "traced-method",
+   "local": 31,
+   "root": "NativeMlKem._default.EncryptV",
+   "trace_binding": "ensures",
+   "trace_function": "NativeMlKem._default.EncryptVTrace"
+  },
+  {
+   "arity": 3,
+   "bindings": {
+    "call-output": 2,
+    "trace-function": 2
+   },
+   "callers": [
+    "NativeMlKem._default.Decaps",
+    "NativeMlKem._default.DecapsTrace",
+    "NativeMlKem._default.Encaps",
+    "NativeMlKem._default.EncapsTrace"
+   ],
+   "component": "MlKem",
+   "id": 1432,
+   "kind": "traced-method",
+   "local": 32,
+   "root": "NativeMlKem._default.Encrypt",
+   "trace_binding": "ensures",
+   "trace_function": "NativeMlKem._default.EncryptTrace"
+  },
+  {
+   "arity": 2,
+   "bindings": {
+    "call-output": 1,
+    "trace-function": 1
+   },
+   "callers": [
+    "NativeMlKem._default.DecodeCipherU",
+    "NativeMlKem._default.DecodeCipherUStep"
+   ],
+   "component": "MlKem",
+   "id": 1433,
+   "kind": "traced-method",
+   "local": 33,
+   "root": "NativeMlKem._default.CipherPart",
+   "trace_binding": "ensures",
+   "trace_function": "NativeMlKem._default.CipherPartTrace"
+  },
+  {
+   "arity": 1,
+   "bindings": {
+    "call-output": 1,
+    "trace-function": 1
+   },
+   "callers": [
+    "NativeMlKem._default.DecryptMask",
+    "NativeMlKem._default.DecryptMaskTrace"
+   ],
+   "component": "MlKem",
+   "id": 1434,
+   "kind": "traced-method",
+   "local": 34,
+   "root": "NativeMlKem._default.DecodeCipherU",
+   "trace_binding": "ensures",
+   "trace_function": "NativeMlKem._default.DecodeCipherUTrace"
+  },
+  {
+   "arity": 2,
+   "bindings": {
+    "call-output": 1,
+    "trace-function": 1
+   },
+   "callers": [
+    "NativeMlKem._default.Decrypt",
+    "NativeMlKem._default.DecryptTrace"
+   ],
+   "component": "MlKem",
+   "id": 1435,
+   "kind": "traced-method",
+   "local": 35,
+   "root": "NativeMlKem._default.DecryptMask",
+   "trace_binding": "ensures",
+   "trace_function": "NativeMlKem._default.DecryptMaskTrace"
+  },
+  {
+   "arity": 2,
+   "bindings": {
+    "call-output": 1,
+    "trace-function": 1
+   },
+   "callers": [
+    "NativeMlKem._default.Decaps",
+    "NativeMlKem._default.DecapsTrace"
+   ],
+   "component": "MlKem",
+   "id": 1436,
+   "kind": "traced-method",
+   "local": 36,
+   "root": "NativeMlKem._default.Decrypt",
+   "trace_binding": "ensures",
+   "trace_function": "NativeMlKem._default.DecryptTrace"
+  },
+  {
+   "arity": 1,
+   "bindings": {
+    "call-output": 1,
+    "trace-function": 1
+   },
+   "callers": [
+    "NativeMlKem._default.KeyGen",
+    "NativeMlKem._default.KeyGenTrace"
+   ],
+   "component": "MlKem",
+   "id": 1438,
+   "kind": "traced-method",
+   "local": 38,
+   "root": "NativeMlKem._default.WipeBytePreservingKey",
+   "trace_binding": "ensures",
+   "trace_function": "NativeMlKem._default.WipeBytePreservingKeyTrace"
+  },
+  {
+   "arity": 9,
+   "bindings": {
+    "call-output": 1,
+    "trace-function": 1
+   },
+   "callers": [
+    "NativeMlKem._default.Decaps",
+    "NativeMlKem._default.DecapsTrace"
+   ],
+   "component": "MlKem",
+   "id": 1439,
+   "kind": "traced-method",
+   "local": 39,
+   "root": "NativeMlKem._default.WipeDecapsBuffers",
+   "trace_binding": "ensures",
+   "trace_function": "NativeMlKem._default.WipeDecapsBuffersTrace"
+  },
+  {
+   "arity": 2,
+   "bindings": {
+    "call-output": 1,
+    "trace-function": 1
+   },
+   "callers": [
+    "NativeMlKem._default.DecapsAndDestroy",
+    "NativeMlKem._default.DecapsAndDestroyTrace"
+   ],
+   "component": "MlKem",
+   "id": 1440,
+   "kind": "traced-method",
+   "local": 40,
+   "root": "NativeMlKem._default.Decaps",
+   "trace_binding": "ensures",
+   "trace_function": "NativeMlKem._default.DecapsTrace"
+  },
+  {
+   "arity": 2,
+   "bindings": {
+    "call-output": 1,
+    "trace-function": 1
+   },
+   "callers": [
+    "NativeMlKem._default.DecapsFromSeed",
+    "NativeMlKem._default.DecapsFromSeedTrace"
+   ],
+   "component": "MlKem",
+   "id": 1441,
+   "kind": "traced-method",
+   "local": 41,
+   "root": "NativeMlKem._default.DecapsAndDestroy",
+   "trace_binding": "ensures",
+   "trace_function": "NativeMlKem._default.DecapsAndDestroyTrace"
+  },
+  {
+   "arity": 5,
+   "bindings": {
+    "trace-function": 4
+   },
+   "callers": [
+    "NativeMlKem._default.AssembleKey",
+    "NativeMlKem._default.AssembleKeyTrace",
+    "NativeMlKem._default.Parse",
+    "NativeMlKem._default.ParseTrace"
+   ],
+   "component": "MlKem",
+   "id": 1444,
+   "kind": "untraced-constructor",
+   "local": 44,
+   "root": "NativeMlKem.PublicKey._ctor",
+   "trace_binding": "convention",
+   "trace_function": "NativeMlKem._default.PublicKeyInitTrace"
+  },
+  {
+   "arity": 0,
+   "bindings": {
+    "call-output": 3,
+    "trace-function": 3
+   },
+   "callers": [
+    "NativeMlKem.SecretKey.Destroy",
+    "NativeMlKem._default.Encaps",
+    "NativeMlKem._default.EncapsTrace",
+    "NativeMlKem._default.SecretKeyDestroyTrace"
+   ],
+   "component": "MlKem",
+   "id": 1445,
+   "kind": "traced-method",
+   "local": 45,
+   "root": "NativeMlKem.PublicKey.Destroy",
+   "trace_binding": "ensures",
+   "trace_function": "NativeMlKem._default.PublicKeyDestroyTrace"
+  },
+  {
+   "arity": 3,
+   "bindings": {
+    "trace-function": 2
+   },
+   "callers": [
+    "NativeMlKem._default.AssembleKey",
+    "NativeMlKem._default.AssembleKeyTrace"
+   ],
+   "component": "MlKem",
+   "id": 1446,
+   "kind": "untraced-constructor",
+   "local": 46,
+   "root": "NativeMlKem.SecretKey._ctor",
+   "trace_binding": "convention",
+   "trace_function": "NativeMlKem._default.SecretKeyInitTrace"
+  },
+  {
+   "arity": 0,
+   "bindings": {
+    "call-output": 1,
+    "trace-function": 1
+   },
+   "callers": [
+    "NativeMlKem._default.DecapsAndDestroy",
+    "NativeMlKem._default.DecapsAndDestroyTrace"
+   ],
+   "component": "MlKem",
+   "id": 1447,
+   "kind": "traced-method",
+   "local": 47,
+   "root": "NativeMlKem.SecretKey.Destroy",
+   "trace_binding": "ensures",
+   "trace_function": "NativeMlKem._default.SecretKeyDestroyTrace"
+  },
+  {
+   "arity": 1,
+   "bindings": {
+    "call-output": 4,
+    "inline": 12
    },
    "callers": [
     "NativeField._default.Add",
@@ -1060,7 +2341,9 @@
     "NativePolynomial._default.FieldAddMulCallee",
     "NativePolynomial._default.FieldMulCallee",
     "NativePolynomial._default.FieldMulSubCallee",
-    "NativePolynomial._default.FieldSubCallee"
+    "NativePolynomial._default.FieldSubCallee",
+    "NativeSampling._default.Cbd2",
+    "NativeSampling._default.CbdAppend"
    ],
    "component": "Field",
    "id": 1501,
@@ -1305,6 +2588,48 @@
    "trace_function": "NativePolynomial._default.ScaleTrace"
   },
   {
+   "arity": 1,
+   "bindings": {
+    "call-output": 2,
+    "trace-function": 2
+   },
+   "callers": [
+    "NativeMlKem._default.CipherPart",
+    "NativeMlKem._default.CipherPartTrace",
+    "NativeMlKem._default.NoiseVector",
+    "NativeMlKem._default.NoiseVectorStep"
+   ],
+   "component": "Polynomial",
+   "id": 1617,
+   "kind": "traced-method",
+   "local": 17,
+   "root": "NativePolynomial._default.Ntt",
+   "trace_binding": "ensures",
+   "trace_function": "NativePolynomial._default.NttTrace"
+  },
+  {
+   "arity": 1,
+   "bindings": {
+    "call-output": 3,
+    "trace-function": 3
+   },
+   "callers": [
+    "NativeMlKem._default.DecryptMask",
+    "NativeMlKem._default.DecryptMaskTrace",
+    "NativeMlKem._default.EncryptV",
+    "NativeMlKem._default.EncryptVTrace",
+    "NativeMlKem._default.RowProduct",
+    "NativeMlKem._default.RowProductTrace"
+   ],
+   "component": "Polynomial",
+   "id": 1618,
+   "kind": "traced-method",
+   "local": 18,
+   "root": "NativePolynomial._default.InverseNtt",
+   "trace_binding": "ensures",
+   "trace_function": "NativePolynomial._default.InverseNttTrace"
+  },
+  {
    "arity": 7,
    "bindings": {
     "call-output": 1,
@@ -1321,6 +2646,24 @@
    "root": "NativePolynomial._default.BaseCase",
    "trace_binding": "ensures",
    "trace_function": "NativePolynomial._default.BaseCaseTrace"
+  },
+  {
+   "arity": 2,
+   "bindings": {
+    "call-output": 1,
+    "trace-function": 1
+   },
+   "callers": [
+    "NativeMlKem._default.DotStep",
+    "NativeMlKem._default.DotStepTrace"
+   ],
+   "component": "Polynomial",
+   "id": 1620,
+   "kind": "traced-method",
+   "local": 20,
+   "root": "NativePolynomial._default.NttMul",
+   "trace_binding": "ensures",
+   "trace_function": "NativePolynomial._default.NttMulTrace"
   },
   {
    "arity": 1,
@@ -1341,6 +2684,46 @@
    "root": "NativePolynomial._default.Wipe",
    "trace_binding": "ensures",
    "trace_function": "NativePolynomial._default.WipeTrace"
+  },
+  {
+   "arity": 2,
+   "bindings": {
+    "call-output": 4,
+    "trace-function": 4
+   },
+   "callers": [
+    "NativeMlKem._default.DotStep",
+    "NativeMlKem._default.DotStepTrace",
+    "NativeMlKem._default.EncryptV",
+    "NativeMlKem._default.EncryptVTrace",
+    "NativeMlKem._default.RowProduct",
+    "NativeMlKem._default.RowProductTrace"
+   ],
+   "component": "Polynomial",
+   "id": 1622,
+   "kind": "traced-method",
+   "local": 22,
+   "root": "NativePolynomial._default.Add",
+   "trace_binding": "ensures",
+   "trace_function": "NativePolynomial._default.AddTrace"
+  },
+  {
+   "arity": 2,
+   "bindings": {
+    "call-output": 1,
+    "trace-function": 1
+   },
+   "callers": [
+    "NativeMlKem._default.Decrypt",
+    "NativeMlKem._default.DecryptTrace"
+   ],
+   "component": "Polynomial",
+   "id": 1623,
+   "kind": "traced-method",
+   "local": 23,
+   "root": "NativePolynomial._default.Sub",
+   "trace_binding": "ensures",
+   "trace_function": "NativePolynomial._default.SubTrace"
   },
   {
    "arity": 1,
@@ -1654,6 +3037,48 @@
   {
    "arity": 1,
    "bindings": {
+    "call-output": 2,
+    "trace-function": 2
+   },
+   "callers": [
+    "NativeMlKem._default.EncodePublic",
+    "NativeMlKem._default.EncodePublicTrace",
+    "NativeMlKem._default.Parse",
+    "NativeMlKem._default.ParseTrace"
+   ],
+   "component": "JdkHash",
+   "id": 1701,
+   "kind": "traced-method",
+   "local": 1,
+   "root": "NativeJdkHash._default.Hash",
+   "trace_binding": "ensures",
+   "trace_function": "NativeJdkHash._default.HashTrace"
+  },
+  {
+   "arity": 1,
+   "bindings": {
+    "call-output": 3,
+    "trace-function": 3
+   },
+   "callers": [
+    "NativeMlKem._default.Decaps",
+    "NativeMlKem._default.DecapsTrace",
+    "NativeMlKem._default.Encaps",
+    "NativeMlKem._default.EncapsTrace",
+    "NativeMlKem._default.KeyGen",
+    "NativeMlKem._default.KeyGenPrefix"
+   ],
+   "component": "JdkHash",
+   "id": 1702,
+   "kind": "traced-method",
+   "local": 2,
+   "root": "NativeJdkHash._default.Expand",
+   "trace_binding": "ensures",
+   "trace_function": "NativeJdkHash._default.ExpandTrace"
+  },
+  {
+   "arity": 1,
+   "bindings": {
     "argument": 6,
     "inline": 1
    },
@@ -1771,8 +3196,8 @@
    ]
   }
  ],
- "occurrence_count": 291,
- "occurrences_sha256": "f1ce71702279817da883b9768c11f7b5935d9be5f2daf6221536515f45b3602d",
+ "occurrence_count": 666,
+ "occurrences_sha256": "5e637f7e02f3256bcaad3b69392741500d4c0a91b42db82d43967655a4af1bc7",
  "partition": {
   "Codec": 1300,
   "Field": 1500,
@@ -1808,18 +3233,6 @@
   },
   {
    "component": "Codec",
-   "kind": "traced-method",
-   "root": "NativeCodec._default.CompressAndEncode",
-   "trace_function": "NativeCodec._default.CompressAndEncodeTrace"
-  },
-  {
-   "component": "Codec",
-   "kind": "traced-method",
-   "root": "NativeCodec._default.DecodeAndDecompress",
-   "trace_function": "NativeCodec._default.DecodeAndDecompressTrace"
-  },
-  {
-   "component": "Codec",
    "kind": "untraced-function",
    "root": "NativeCodec._default.WordPower",
    "trace_function": "NativeCodec._default.WordPowerTrace"
@@ -1833,44 +3246,20 @@
   {
    "component": "MlKem",
    "kind": "traced-method",
-   "root": "NativeMlKem._default.Select",
-   "trace_function": null
+   "root": "NativeMlKem._default.DecapsFromSeed",
+   "trace_function": "NativeMlKem._default.DecapsFromSeedTrace"
   },
   {
-   "component": "Polynomial",
+   "component": "MlKem",
    "kind": "traced-method",
-   "root": "NativePolynomial._default.Add",
-   "trace_function": "NativePolynomial._default.AddTrace"
+   "root": "NativeMlKem._default.Encaps",
+   "trace_function": "NativeMlKem._default.EncapsTrace"
   },
   {
-   "component": "Polynomial",
+   "component": "MlKem",
    "kind": "traced-method",
-   "root": "NativePolynomial._default.InverseNtt",
-   "trace_function": "NativePolynomial._default.InverseNttTrace"
-  },
-  {
-   "component": "Polynomial",
-   "kind": "traced-method",
-   "root": "NativePolynomial._default.Ntt",
-   "trace_function": "NativePolynomial._default.NttTrace"
-  },
-  {
-   "component": "Polynomial",
-   "kind": "traced-method",
-   "root": "NativePolynomial._default.NttMul",
-   "trace_function": "NativePolynomial._default.NttMulTrace"
-  },
-  {
-   "component": "Polynomial",
-   "kind": "traced-method",
-   "root": "NativePolynomial._default.Sub",
-   "trace_function": "NativePolynomial._default.SubTrace"
-  },
-  {
-   "component": "Shake",
-   "kind": "traced-method",
-   "root": "NativeShake._default.Xof",
-   "trace_function": "NativeShake._default.XofTrace"
+   "root": "NativeMlKem._default.SerializeSecret",
+   "trace_function": "NativeMlKem._default.SerializeSecretTrace"
   },
   {
    "component": "HKDF",
@@ -1901,54 +3290,6 @@
   "HKDF": [
    "VerifiedHkdf._default.Mac",
    "VerifiedHkdf._default.ValidHash"
-  ],
-  "MlKem": [
-   "NativeMlKem.PublicKey.Destroy",
-   "NativeMlKem.PublicKey._ctor",
-   "NativeMlKem.SecretKey.Destroy",
-   "NativeMlKem.SecretKey._ctor",
-   "NativeMlKem._default.AssembleKey",
-   "NativeMlKem._default.BuildKey",
-   "NativeMlKem._default.CipherPart",
-   "NativeMlKem._default.CopyInto",
-   "NativeMlKem._default.CopyInts",
-   "NativeMlKem._default.Decaps",
-   "NativeMlKem._default.DecapsAndDestroy",
-   "NativeMlKem._default.DecapsFromSeed",
-   "NativeMlKem._default.DecodeCipherU",
-   "NativeMlKem._default.DecodeKeyPart",
-   "NativeMlKem._default.Decrypt",
-   "NativeMlKem._default.DecryptMask",
-   "NativeMlKem._default.Dot",
-   "NativeMlKem._default.DotStep",
-   "NativeMlKem._default.Encaps",
-   "NativeMlKem._default.EncodePublic",
-   "NativeMlKem._default.EncodeVector",
-   "NativeMlKem._default.Encrypt",
-   "NativeMlKem._default.EncryptU",
-   "NativeMlKem._default.EncryptV",
-   "NativeMlKem._default.Expand",
-   "NativeMlKem._default.ExpandMatrix",
-   "NativeMlKem._default.Join",
-   "NativeMlKem._default.KeyGen",
-   "NativeMlKem._default.KeyMaterial",
-   "NativeMlKem._default.MatrixProduct",
-   "NativeMlKem._default.Noise",
-   "NativeMlKem._default.NoiseVector",
-   "NativeMlKem._default.Parse",
-   "NativeMlKem._default.ParseWords",
-   "NativeMlKem._default.Row",
-   "NativeMlKem._default.RowProduct",
-   "NativeMlKem._default.Sample",
-   "NativeMlKem._default.SamplePrefix",
-   "NativeMlKem._default.SerializeSecret",
-   "NativeMlKem._default.Slice",
-   "NativeMlKem._default.Tag",
-   "NativeMlKem._default.WipeBytePreservingKey",
-   "NativeMlKem._default.WipeBytes",
-   "NativeMlKem._default.WipeDecapsBuffers",
-   "NativeMlKem._default.WipeInts",
-   "NativeMlKem._default.WipePolys"
   ]
  },
  "vocabularies": {

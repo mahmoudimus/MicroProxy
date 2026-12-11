@@ -8,21 +8,21 @@ module NativeKemDomain {
   // values; no value-dependent public preconditions are hidden in the harness.
   method EveryInput(seed: array<bv8>, ek: array<bv8>, message: array<bv8>, ciphertext: array<bv8>)
   {
-    var generated := N.KeyGen(seed);
+    var generated, keyGenTrace := N.KeyGen(seed);
     assert N.ModelSecret(generated) == S.KeyGen(seed[..]);
-    var parsed := N.Parse(ek);
+    var parsed, parseTrace := N.Parse(ek);
     assert N.ModelPublic(parsed) == S.Parse(ek[..]);
-    var encapsulated := N.Encaps(ek,message);
+    var encapsulated, encapsTrace := N.Encaps(ek,message);
     assert N.ModelEncapsulation(encapsulated) == S.Encaps(ek[..],message[..]);
-    var decapsulated := N.DecapsFromSeed(seed,ciphertext);
+    var decapsulated, decapsFromSeedTrace := N.DecapsFromSeed(seed,ciphertext);
     assert N.ModelBytes(decapsulated) == S.DecapsFromSeed(seed[..],ciphertext[..]);
   }
   method Cached(dk: N.SecretKey, ciphertext: array<bv8>)
     requires dk.Valid()
   {
-    var decoded := N.Decaps(dk,ciphertext);
+    var decoded, decapsTrace := N.Decaps(dk,ciphertext);
     assert N.ModelBytes(decoded) == S.Decaps(dk.Model(),ciphertext[..]);
-    var serialized := N.SerializeSecret(dk);
+    var serialized, serializeTrace := N.SerializeSecret(dk);
     assert serialized[..] == S.SerializedSecret(dk.Model());
   }
   method Selection(c: array<bv8>, expected: array<bv8>, candidate: array<bv8>, fallback: array<bv8>)
@@ -39,5 +39,5 @@ module NativeKemDomain {
     ensures forall i | 0 <= i < dk.s.Length :: N.ZeroInts(dk.s[i])
     ensures forall i | 0 <= i < dk.ek.matrix.Length :: N.ZeroInts(dk.ek.matrix[i])
     ensures forall i | 0 <= i < dk.ek.t.Length :: N.ZeroInts(dk.ek.t[i])
-  { dk.Destroy(); }
+  { var destroyTrace := dk.Destroy(); }
 }

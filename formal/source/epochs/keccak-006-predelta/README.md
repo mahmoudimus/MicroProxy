@@ -31,7 +31,7 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `quic/.../verifiedhkdf/VerifiedHkdf/__default.java` | `e0301697…` | `4d44ac80…` | HKDF array entry points |
 | `quic/src/test/.../HkdfArrayInputTest.java` | absent | `36da9075…` | HKDF array entry points |
 | `formal/crypto/NativeShake.dfy` | `97a25d13…` | `d1873d96…` | NativeShake ghost source traces |
-| `formal/crypto/NativeMlKem.dfy` | `267ba21d…` | `79fcd7a4…` | binds the ghost trace results of NativeShake and NativeCodec; binds the ghost trace results of NativeShake, NativeCodec, NativeSampling and NativeJdkHash |
+| `formal/crypto/NativeMlKem.dfy` | `267ba21d…` | `9cf8bbcf…` | binds the ghost trace results of NativeShake and NativeCodec; binds the ghost trace results of NativeShake, NativeCodec, NativeSampling and NativeJdkHash; NativeMlKem ghost source traces; binds the ghost trace results of NativeShake, NativeCodec, NativeSampling and NativeJdkHash |
 | `formal/crypto/native_shake_domain.dfy` | `0029621e…` | `f066e510…` | binds NativeShake's ghost trace results |
 | `formal/source/ShakeOwnership.dfy` | `3ed874d0…` | `53f0b631…` | binds NativeShake's ghost trace results |
 | `quic/.../quic/tls/TlsConfig.java` | `dc173c40…` | `5e547008…` | secp256r1 last in the default groups |
@@ -47,8 +47,9 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `formal/crypto/NativeSampling.dfy` | `c6c9eebf…` | `5b317ae3…` | NativeSampling ghost source traces (declared releases) |
 | `formal/crypto/NativeJdkHash.dfy` | `464bd262…` | `c14bfafa…` | provider-call ghost trace axioms (public lengths) |
 | `formal/crypto/native_sampling_domain.dfy` | `86a51509…` | `b98afbcb…` | binds NativeSampling's ghost trace results |
-| `formal/crypto/native_kem_checks.py` | `7c0bedc9…` | `328a0fff…` | short-sampler control anchor follows the new binding; short-sampler anchor follows the new binding; 600 s hang guard; runs on the current checkout |
+| `formal/crypto/native_kem_checks.py` | `7c0bedc9…` | `9e3651b5…` | short-sampler control anchor follows the new binding; short-sampler anchor follows the new binding; 600 s hang guard; runs on the current checkout; short-sampler anchor follows the new binding; 600 s hang guard; runs on the current checkout; mutation-control anchors follow the NativeSampling and NativeMlKem trace bindings; short-sampler anchor follows the new binding; 600 s hang guard; runs on the current checkout; mutation-control anchors follow the NativeMlKem trace bindings; missing-failure-wipe must fail only at its ZeroInts assertion |
 | `formal/crypto/native_codec_checks.py` | `ad980f9c…` | `e0fe957e…` | Feed control anchors follow the trace packets and signature; 600 s hang guard |
+| `formal/crypto/native_kem_domain.dfy` | `30bda846…` | `8fba0e1b…` | binds NativeMlKem's ghost trace results |
 
 The NativeShake traces are ghost-only: `dafny-shake-source-traces` requires a fresh translation to
 equal the committed `verifiedcrypto` Java byte for byte, so no delivered class changes.

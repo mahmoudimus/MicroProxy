@@ -24,7 +24,7 @@
       ]
     },
     "jdk-primitives": {
-      "statement": "Selected JDK SHA-2/SHA-3/HMAC/AEAD/classical providers implement their documented primitives; entropy and cryptographic hardness are separate assumptions.",
+      "statement": "Selected JDK SHA-2/SHA-3/HMAC/AEAD/classical providers implement their documented primitives; this includes MessageDigest.isEqual, which compares by examining every byte of its first argument in time that depends only on that argument's length (its documented @implNote), the basis of the Java protocol-comparison disposition in V7. Entropy and cryptographic hardness are separate assumptions, and physical provider timing stays under jvm-timing-jit-cpu-gc.",
       "evidence": [
         "formal/crypto/NATIVE-KEM-EVIDENCE.json",
         "formal/dafny/EVIDENCE.md"
@@ -3758,6 +3758,7 @@
       "assumptions": [
         "jvm-timing-jit-cpu-gc",
         "crypto-hardness-entropy",
+        "jdk-primitives",
         "dafny-toolchain",
         "generated-runtime-discipline",
         "packet-compiler-lowering",
@@ -6711,7 +6712,7 @@
         },
         {
           "path": "formal/obligations.md",
-          "sha256": "59558ec28b14ff24a84657f64d244b035179303170a48462457583afbcdd5a24",
+          "sha256": "51b70df29133f904d28671f430587841eec5c43bddae17ad3a45faac52e1b2fe",
           "kind": "documentation",
           "role": "ledger status, renewal and residual guide"
         },

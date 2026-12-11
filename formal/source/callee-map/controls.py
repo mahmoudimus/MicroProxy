@@ -21,6 +21,8 @@ SHAKE = 'formal/crypto/NativeShake.dfy'
 CODEC = 'formal/crypto/NativeCodec.dfy'
 POLY = 'formal/crypto/NativePolynomial.dfy'
 HKDF = 'formal/dafny/hkdf/Hkdf.dfy'
+MLKEM = 'formal/crypto/NativeMlKem.dfy'
+SAMPLING = 'formal/crypto/NativeSampling.dfy'
 
 CHI = '+ ST.Call(2,13,2) + ChiTrace() + ST.Call(3,11,2) + IotaTrace() }'
 
@@ -64,6 +66,22 @@ SOURCE = [
     # so Polynomial's own label 1 names Copy while FieldAddCallee's inner label 1 means Field.ReduceOnce.
     ('summary-inner-label-shadowed', 'JCM015', [(POLY, 'ST.Call(408,13,1)', 'ST.Call(408,1,1)', 3),
                                                 (POLY, 'ST.Call(412,13,1)', 'ST.Call(412,1,1)', 3)]),
+    # The id classes registered after #223/#232 (Sampling 1200, JdkHash 1700, all of NativeMlKem 1400):
+    # SamplePrefix's call of NativeSampling.Feed (function and method body) relabelled into Codec's namespace.
+    ('sampling-wrong-namespace', 'JCM003', [(MLKEM, 'ST.Call(2,1203,2)', 'ST.Call(2,1303,2)', 2)]),
+    # Cbd2's call of NativeCodec.PublicMod relabelled into Sampling's own namespace.
+    ('sampling-callee-wrong-namespace', 'JCM003', [(SAMPLING, 'ST.Call(7,1311,2)', 'ST.Call(7,1211,2)', 2)]),
+    # KeyGen and Decaps call NativeJdkHash.Expand under Hash's id 1701 (an extern {:axiom} binding).
+    ('jdkhash-duplicate-id', 'JCM005', [(MLKEM, 'ST.Call(4,1702,1)', 'ST.Call(4,1701,1)', 4)]),
+    # Arity counts non-ghost arguments: WipeBytePreservingKey(a, ghost dk) has arity 1, so recording the
+    # ghost formal (arity 2) is rejected.
+    ('mlkem-ghost-formal-arity', 'JCM009', [(MLKEM, 'ST.Call(15,38,1)', 'ST.Call(15,38,2)', 2)]),
+    # The two key constructors share one local label.
+    ('mlkem-constructor-shared-label', 'JCM005', [(MLKEM, 'ST.Call(2,46,3)', 'ST.Call(2,44,3)', 2)]),
+    # The SecretKey constructor's Call is followed by PublicKey's init trace: label 46 then binds the
+    # PublicKey constructor, which is already called under 44.
+    ('mlkem-constructor-init-trace-swapped', 'JCM006',
+     [(MLKEM, '+ ST.Call(2,46,3) + SecretKeyInitTrace()', '+ ST.Call(2,46,3) + PublicKeyInitTrace()', 2)]),
 ]
 
 
@@ -80,9 +98,17 @@ def registry_shared_namespace(text):
     return json.dumps(reg)
 
 
-def registry_dropped_component(text):
+def registry_dropped_component(text, component='Field'):
     reg = json.loads(text)
-    reg['components'] = [c for c in reg['components'] if c['component'] != 'Field']
+    reg['components'] = [c for c in reg['components'] if c['component'] != component]
+    return json.dumps(reg)
+
+
+def registry_mlkem_select_only(text):
+    reg = json.loads(text)
+    for c in reg['components']:
+        if c['component'] == 'MlKem':
+            c['roots'] = ['Select']
     return json.dumps(reg)
 
 
@@ -91,6 +117,10 @@ REGISTRY = [
     ('undeclared-legacy-scope', 'JCM004', registry_without_legacy),
     ('shared-namespace', 'JCM001', registry_shared_namespace),
     ('unregistered-callee-module', 'JCM008', registry_dropped_component),
+    ('unregistered-jdkhash-module', 'JCM008', lambda text: registry_dropped_component(text, 'JdkHash')),
+    ('unregistered-sampling-module', 'JCM008', lambda text: registry_dropped_component(text, 'Sampling')),
+    # The pre-#232 root filter: the MlKem callers' local labels then name no root.
+    ('mlkem-select-only-filter', 'JCM007', registry_mlkem_select_only),
 ]
 
 
