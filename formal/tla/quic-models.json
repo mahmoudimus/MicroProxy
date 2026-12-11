@@ -109,6 +109,173 @@
           "with": "IF {w \\in m.vs \\cap deployed : Compat(m.ver, w)} = {}\n"
         }
       ]
+    },
+    {
+      "module": "formal/tla/PartialReset.tla",
+      "config": "formal/tla/PartialReset-safe.cfg",
+      "expect": "pass",
+      "min_distinct_states": 350000
+    },
+    {
+      "module": "formal/tla/PartialReset.tla",
+      "config": "formal/tla/PartialReset-early-release.cfg",
+      "expect": "counterexample",
+      "invariant": "PrefixRecoverable"
+    },
+    {
+      "module": "formal/tla/PartialReset.tla",
+      "config": "formal/tla/PartialReset-early-release-liveness.cfg",
+      "expect": "counterexample",
+      "property": "EventuallyClosed"
+    },
+    {
+      "module": "formal/tla/PartialReset.tla",
+      "config": "formal/tla/PartialReset-witness.cfg",
+      "expect": "counterexample",
+      "invariant": "NoCoverageWitness"
+    },
+    {
+      "name": "PartialReset-mutant-reset-before-prefix",
+      "module": "formal/tla/PartialReset.tla",
+      "config": "formal/tla/PartialReset-safe.cfg",
+      "expect": "counterexample",
+      "invariant": "PrefixDeliveredBeforeReset",
+      "mutation": [
+        {
+          "replace": "/\\ Live /\\ rApp = \"open\" /\\ rRel # None /\\ rRead >= rRel",
+          "with": "/\\ Live /\\ rApp = \"open\" /\\ rRel # None"
+        }
+      ]
+    },
+    {
+      "name": "PartialReset-mutant-reset-as-eof",
+      "module": "formal/tla/PartialReset.tla",
+      "config": "formal/tla/PartialReset-safe.cfg",
+      "expect": "counterexample",
+      "invariant": "NoPrematureEOF",
+      "mutation": [
+        {
+          "replace": "/\\ rApp' = \"reset\"",
+          "with": "/\\ rApp' = \"eof\""
+        }
+      ]
+    },
+    {
+      "name": "PartialReset-mutant-receiver-raises-reliable-size",
+      "module": "formal/tla/PartialReset.tla",
+      "config": "formal/tla/PartialReset-safe.cfg",
+      "expect": "counterexample",
+      "invariant": "ReceiverCanFinish",
+      "mutation": [
+        {
+          "replace": "LET rel == IF rRel = None THEN r ELSE Min(rRel, r) IN",
+          "with": "LET rel == r IN"
+        }
+      ]
+    },
+    {
+      "name": "PartialReset-mutant-sender-raises-reliable-size",
+      "module": "formal/tla/PartialReset.tla",
+      "config": "formal/tla/PartialReset-safe.cfg",
+      "expect": "counterexample",
+      "invariant": "PrefixRecoverable",
+      "mutation": [
+        {
+          "replace": "/\\ Live /\\ sRel # None /\\ ~SenderDone /\\ r < sRel",
+          "with": "/\\ Live /\\ sRel # None /\\ ~SenderDone /\\ r # sRel"
+        }
+      ]
+    },
+    {
+      "name": "PartialReset-mutant-sender-keeps-past-reliable",
+      "module": "formal/tla/PartialReset.tla",
+      "config": "formal/tla/PartialReset-safe.cfg",
+      "expect": "counterexample",
+      "invariant": "SenderBounded",
+      "mutation": [
+        {
+          "replace": "ELSE {o \\in buf : o < r}",
+          "with": "ELSE buf"
+        }
+      ]
+    },
+    {
+      "name": "PartialReset-mutant-reset-ack-any-size",
+      "module": "formal/tla/PartialReset.tla",
+      "config": "formal/tla/PartialReset-safe.cfg",
+      "expect": "counterexample",
+      "invariant": "ReceiverCanFinish",
+      "mutation": [
+        {
+          "replace": "/\\ r \\in rResets /\\ sRel # None /\\ r = sRel /\\ ~sCurAcked",
+          "with": "/\\ r \\in rResets /\\ sRel # None /\\ ~sCurAcked"
+        }
+      ]
+    },
+    {
+      "name": "PartialReset-mutant-final-size-ignores-reliable",
+      "module": "formal/tla/PartialReset.tla",
+      "config": "formal/tla/PartialReset-safe.cfg",
+      "expect": "counterexample",
+      "invariant": "NoProtocolError",
+      "mutation": [
+        {
+          "replace": "ELSE Max(sSentHigh, r)..sWritten",
+          "with": "ELSE sSentHigh..sWritten"
+        }
+      ]
+    },
+    {
+      "name": "PartialReset-mutant-final-size-is-reliable",
+      "module": "formal/tla/PartialReset.tla",
+      "config": "formal/tla/PartialReset-safe.cfg",
+      "expect": "counterexample",
+      "invariant": "NoProtocolError",
+      "mutation": [
+        {
+          "replace": "ELSE Max(sSentHigh, r)..sWritten",
+          "with": "ELSE r..sWritten"
+        }
+      ]
+    },
+    {
+      "name": "PartialReset-mutant-receiver-keeps-past-reliable",
+      "module": "formal/tla/PartialReset.tla",
+      "config": "formal/tla/PartialReset-safe.cfg",
+      "expect": "counterexample",
+      "invariant": "ReceiverBounded",
+      "mutation": [
+        {
+          "replace": "o >= rRead /\\ (rRel = None \\/ o < rRel)",
+          "with": "o >= rRead"
+        }
+      ]
+    },
+    {
+      "name": "PartialReset-mutant-stop-sending-ignored",
+      "module": "formal/tla/PartialReset.tla",
+      "config": "formal/tla/PartialReset-safe.cfg",
+      "expect": "counterexample",
+      "property": "EventuallyClosed",
+      "mutation": [
+        {
+          "replace": "/\\ Live /\\ rApp = \"stopped\" /\\ sRel = None",
+          "with": "/\\ FALSE /\\ rApp = \"stopped\" /\\ sRel = None"
+        }
+      ]
+    },
+    {
+      "name": "PartialReset-mutant-reset-retransmission-unfair",
+      "module": "formal/tla/PartialReset.tla",
+      "config": "formal/tla/PartialReset-safe.cfg",
+      "expect": "counterexample",
+      "property": "EventuallyClosed",
+      "mutation": [
+        {
+          "replace": "/\\ WF_vars(SendFin) /\\ WF_vars(RetransmitReset)",
+          "with": "/\\ WF_vars(SendFin)"
+        }
+      ]
     }
   ]
 }

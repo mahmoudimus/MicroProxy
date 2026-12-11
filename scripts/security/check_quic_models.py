@@ -2,10 +2,10 @@
 """Run the bounded QUIC protocol TLC models listed in formal/tla/quic-models.json.
 
 Every listed module needs at least one configuration TLC must pass and at least one it must
-refute with a named invariant, so a model whose properties cannot fail is rejected. A mutation case
-deletes or weakens one rule of the module (an exact text replacement in a copy) and must be refuted
-too, so a modeled rule that no property depends on is caught. TLC is the checksum-pinned jar
-install_formal_tools.py caches; this runner never downloads it.
+refute with a named invariant or temporal property, so a model whose properties cannot fail is
+rejected. A mutation case deletes or weakens one rule of the module (an exact text replacement in
+a copy) and must be refuted too, so a modeled rule that no property depends on is caught. TLC is
+the checksum-pinned jar install_formal_tools.py caches; this runner never downloads it.
 """
 import argparse
 from datetime import datetime, timezone
@@ -23,9 +23,14 @@ MANIFEST = "formal/tla/quic-models.json"
 SCHEMA = "microproxy.quic-models/1"
 EXPECTATIONS = {"pass", "counterexample"}
 TLC_COUNTEREXAMPLE_EXIT = 12
+TLC_LIVENESS_EXIT = 13
 TLC_TIMEOUT_SECONDS = 1800
 COMPLETED = "Model checking completed. No error has been found."
 TRACE = "The behavior up to this point is:"
+TEMPORAL_VIOLATED = "Error: Temporal properties were violated."
+TEMPORAL_TRACE = "Error: The following behavior constitutes a counter-example:"
+TEMPORAL_COMPLETE = re.compile(r"^Checking temporal properties for the complete state space with \d+ total "
+                               r"distinct states", re.MULTILINE)
 SUMMARY = re.compile(r"^(\d+) states generated, (\d+) distinct states found, (\d+) states left on queue\.$",
                      re.MULTILINE)
 DEPTH = re.compile(r"^The depth of the complete state graph search is (\d+)\.$", re.MULTILINE)
@@ -38,17 +43,27 @@ CFG_SECTION = re.compile(r"^\s*(INVARIANTS?|SPECIFICATION|CONSTANTS?|INIT|NEXT|P
                          r"ALIAS)\b(.*)$")
 
 
-def declared_invariants(cfg_text):
-    """The invariant names a TLC configuration file checks."""
+def declared_names(cfg_text, sections):
+    """The names a TLC configuration file lists under the given section keywords."""
     names, section = [], None
     for line in cfg_text.splitlines():
         line = line.split("\\*", 1)[0]
         match = CFG_SECTION.match(line)
         if match:
             section, line = match.group(1), match.group(2)
-        if section in {"INVARIANT", "INVARIANTS"}:
+        if section in sections:
             names.extend(re.findall(r"\w+", line))
     return names
+
+
+def declared_invariants(cfg_text):
+    """The invariant names a TLC configuration file checks."""
+    return declared_names(cfg_text, {"INVARIANT", "INVARIANTS"})
+
+
+def declared_properties(cfg_text):
+    """The temporal property names a TLC configuration file checks."""
+    return declared_names(cfg_text, {"PROPERTY", "PROPERTIES"})
 
 
 def case_name(case):
@@ -102,8 +117,8 @@ def load_manifest(path, root=ROOT):
     for case in cases:
         if not isinstance(case, dict):
             raise ValueError("Each QUIC model case must be an object")
-        unknown = set(case) - {"module", "config", "expect", "invariant", "min_distinct_states", "name",
-                               "mutation"}
+        unknown = set(case) - {"module", "config", "expect", "invariant", "property", "min_distinct_states",
+                               "name", "mutation"}
         if unknown:
             raise ValueError(f"Unknown QUIC model case fields: {sorted(unknown)}")
         for key in ("module", "config"):
@@ -128,13 +143,23 @@ def load_manifest(path, root=ROOT):
         minimum = case.get("min_distinct_states", 1)
         if type(minimum) is not int or minimum < 1:
             raise ValueError(f"min_distinct_states must be a positive integer: {case['config']}")
-        declared = declared_invariants((Path(root) / case["config"]).read_text())
+        cfg_text = (Path(root) / case["config"]).read_text()
+        declared = declared_invariants(cfg_text)
         if not declared:
             raise ValueError(f"QUIC model config checks no invariant: {case['config']}")
         if expect == "counterexample":
-            if not isinstance(case.get("invariant"), str) or case["invariant"] not in declared:
+            if "property" in case:
+                # TLC does not name the temporal property a behavior violates, so the
+                # configuration must check exactly the one the case expects to be violated.
+                if "invariant" in case:
+                    raise ValueError(f"A counterexample case names an invariant or a property, not both: "
+                                     f"{case['config']}")
+                if not isinstance(case["property"], str) or declared_properties(cfg_text) != [case["property"]]:
+                    raise ValueError(f"A temporal counterexample case needs a config that checks exactly its "
+                                     f"property: {case['config']}")
+            elif not isinstance(case.get("invariant"), str) or case["invariant"] not in declared:
                 raise ValueError(f"Counterexample case must name an invariant its config checks: {case['config']}")
-        elif "invariant" in case:
+        elif "invariant" in case or "property" in case:
             raise ValueError(f"A pass case names no expected invariant violation: {case['config']}")
         controls.setdefault(case["module"], set()).add(expect)
     for module, kinds in sorted(controls.items()):
@@ -145,8 +170,12 @@ def load_manifest(path, root=ROOT):
     return cases
 
 
-def classify(case, returncode, text):
-    """Checks one TLC result against its expectation; returns its summary or raises RuntimeError."""
+def classify(case, returncode, text, properties=()):
+    """Checks one TLC result against its expectation; returns its summary or raises RuntimeError.
+
+    properties are the temporal properties the case's configuration checks: a pass must show that
+    TLC checked them over the complete state space.
+    """
     name = case_name(case)
     summaries = SUMMARY.findall(text)
     if not summaries:
@@ -163,6 +192,17 @@ def classify(case, returncode, text):
         if distinct < case.get("min_distinct_states", 1):
             raise RuntimeError(f"TLC explored {distinct} distinct states, fewer than the reviewed "
                                f"{case['min_distinct_states']}: {name}")
+        if properties and (TEMPORAL_VIOLATED in text or not TEMPORAL_COMPLETE.search(text)):
+            raise RuntimeError(f"TLC did not check the temporal properties {list(properties)} over the "
+                               f"complete state space: {name}")
+    elif "property" in case:
+        if returncode == 0 or COMPLETED in text:
+            raise RuntimeError(f"Expected counterexample was not found; the configuration passed: {name}")
+        if returncode != TLC_LIVENESS_EXIT:
+            raise RuntimeError(f"TLC exit {returncode} is not a temporal counterexample: {name}")
+        if violated or TEMPORAL_VIOLATED not in text or TEMPORAL_TRACE not in text:
+            raise RuntimeError(f"TLC negative control did not find its expected {case['property']} "
+                               f"counterexample (violated invariants: {violated}): {name}")
     else:
         if returncode == 0 or COMPLETED in text:
             raise RuntimeError(f"Expected counterexample was not found; the configuration passed: {name}")
@@ -174,7 +214,8 @@ def classify(case, returncode, text):
     depth = DEPTH.findall(text)
     calculated, observed = COLLISION_CALCULATED.findall(text), COLLISION_OBSERVED.findall(text)
     result = {"case": name, "module": case["module"], "config": case["config"], "expect": case["expect"],
-              "invariant": case.get("invariant"), "states_generated": generated, "distinct_states": distinct,
+              "invariant": case.get("invariant"), "property": case.get("property"),
+              "states_generated": generated, "distinct_states": distinct,
               "states_left_on_queue": queued, "depth": int(depth[-1]) if depth else None,
               # TLC's fingerprint-collision estimates, verbatim; it prints them only for a complete search
               "fingerprint_collision_calculated": calculated[-1] if calculated else None,
@@ -228,11 +269,13 @@ def main(argv=None):
         with log.open("w") as stream:
             completed = subprocess.run([str(part) for part in command], cwd=ROOT, stdout=stream,
                                        stderr=subprocess.STDOUT, timeout=TLC_TIMEOUT_SECONDS)
-        result = classify(case, completed.returncode, log.read_text())
+        result = classify(case, completed.returncode, log.read_text(),
+                          declared_properties((ROOT / case["config"]).read_text()))
         result["log_sha256"] = digest(log)
         report["cases"].append(result)
         print(f"TLC checked: {name} ({case['expect']}"
               + (f" {case['invariant']}" if case.get("invariant") else "")
+              + (f" {case['property']}" if case.get("property") else "")
               + f"; {result['distinct_states']} distinct states)", flush=True)
     if snapshot(cases, ROOT) != models:
         raise RuntimeError("A QUIC model changed during the run")
