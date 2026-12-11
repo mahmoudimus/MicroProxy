@@ -259,6 +259,26 @@ public record BootstrapView(
         return ((DefaultHttpProxyServerBootstrap) bootstrap).effectivePolicy(version);
     }
 
+    /**
+     * Epic #93's limits of HTTP/{@code version} clients as the server reads them ({@link
+     * EffectivePolicy#of}, which fails on a field a preset forgot): max requests per connection,
+     * max connection duration, drain timeout, request timeout, stream idle timeout (null: the
+     * connection's), max stream duration, max headers count, max request headers KiB (0: the
+     * protocols' own), the action for headers with underscores.
+     */
+    public static List<Object> effectiveLimits(HttpProxyServerBootstrap bootstrap, int version) {
+        EffectivePolicy p = EffectivePolicy.of(((DefaultHttpProxyServerBootstrap) bootstrap).effectivePolicy(version));
+        return java.util.Arrays.asList(p.maxRequestsPerConnection(), p.maxConnectionDuration(), p.drainTimeout(),
+                p.requestTimeout(), p.streamIdleTimeout(), p.maxStreamDuration(), p.maxHeadersCount(),
+                p.maxRequestHeadersKb(), p.headersWithUnderscoresAction());
+    }
+
+    /** The upstream connection limits as configured: {max requests per connection, max duration, drain timeout}. */
+    public static List<Object> upstreamConnectionLimits(HttpProxyServerBootstrap bootstrap) {
+        DefaultHttpProxyServerBootstrap b = (DefaultHttpProxyServerBootstrap) bootstrap;
+        return List.of(b.upstreamMaxRequestsPerConnection, b.upstreamMaxConnectionDuration, b.upstreamDrainTimeout);
+    }
+
     /** The HTTP/3 options as configured. */
     public static org.microproxy.Http3Options http3Options(HttpProxyServerBootstrap bootstrap) {
         return ((DefaultHttpProxyServerBootstrap) bootstrap).http3Options;

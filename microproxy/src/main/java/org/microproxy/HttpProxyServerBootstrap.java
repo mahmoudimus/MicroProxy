@@ -384,6 +384,147 @@ public interface HttpProxyServerBootstrap {
     HttpProxyServerBootstrap withRequestHeadTimeout(Duration timeout);
 
     /**
+     * How many requests one client connection may carry, for every client protocol (Envoy's {@code
+     * max_requests_per_connection}): after that many, HTTP/1 answers with {@code Connection:
+     * close}, and HTTP/2 and HTTP/3 send GOAWAY and drain. Zero, the default, for no limit. A
+     * protocol policy may override it ({@link ProtocolPolicy.Builder#maxRequestsPerConnection}).
+     *
+     * <p>Not enforced yet: epic #93's task T1a enforces it.
+     *
+     * @param max the most requests per client connection; zero for no limit
+     * @return this bootstrap
+     */
+    default HttpProxyServerBootstrap withMaxRequestsPerConnection(int max) {
+        throw new UnsupportedOperationException(getClass().getName() + " does not support protocol policy limits");
+    }
+
+    /**
+     * How long a client connection may live, for every client protocol (Envoy's {@code
+     * max_connection_duration}); on expiry it closes gracefully once its requests in progress are
+     * done, or after {@link #withDrainTimeout}. Zero, the default, for no limit. A protocol policy
+     * may override it ({@link ProtocolPolicy.Builder#maxConnectionDuration}).
+     *
+     * <p>Not enforced yet: epic #93's task T1a enforces it.
+     *
+     * @param duration the longest a client connection may live; zero for no limit
+     * @return this bootstrap
+     */
+    default HttpProxyServerBootstrap withMaxConnectionDuration(Duration duration) {
+        throw new UnsupportedOperationException(getClass().getName() + " does not support protocol policy limits");
+    }
+
+    /**
+     * How long a client connection that {@link #withMaxRequestsPerConnection} or {@link
+     * #withMaxConnectionDuration} closes may keep its requests in progress, for every client
+     * protocol (Envoy's {@code drain_timeout}, default 5 seconds). Not {@link #withDrainTime},
+     * which is about the whole proxy draining. A protocol policy may override it ({@link
+     * ProtocolPolicy.Builder#drainTimeout}).
+     *
+     * <p>Not enforced yet: epic #93's task T1a enforces it.
+     *
+     * @param timeout the drain timeout; zero does not wait for requests in progress
+     * @return this bootstrap
+     */
+    default HttpProxyServerBootstrap withDrainTimeout(Duration timeout) {
+        throw new UnsupportedOperationException(getClass().getName() + " does not support protocol policy limits");
+    }
+
+    /**
+     * How long a client may take to send a whole request, head and body, for every client protocol
+     * (Envoy's {@code request_timeout}); a request still incomplete then is answered {@code 408}.
+     * Zero, the default (Envoy's too), for no limit. A protocol policy may override it ({@link
+     * ProtocolPolicy.Builder#requestTimeout}).
+     *
+     * <p>Not enforced yet: epic #93's task T1c enforces it.
+     *
+     * @param timeout the longest a whole request may take to arrive; zero for no limit
+     * @return this bootstrap
+     */
+    default HttpProxyServerBootstrap withRequestTimeout(Duration timeout) {
+        throw new UnsupportedOperationException(getClass().getName() + " does not support protocol policy limits");
+    }
+
+    /**
+     * How long an HTTP/2 or HTTP/3 stream may go without a frame either way (Envoy's {@code
+     * stream_idle_timeout}, whose default is 5 minutes). Unset by default, so that streams keep the
+     * connection's idle timeout ({@link #withIdleConnectionTimeout(Duration)}); zero for no limit.
+     * A protocol policy ({@link ProtocolPolicy.Builder#streamIdleTimeout}) and a request's filters
+     * ({@link HttpFilters#streamIdleTimeout()}) may override it.
+     *
+     * <p>Not enforced yet: epic #93's task T1c enforces it.
+     *
+     * @param timeout the longest a stream may be idle; zero for no limit
+     * @return this bootstrap
+     */
+    default HttpProxyServerBootstrap withStreamIdleTimeout(Duration timeout) {
+        throw new UnsupportedOperationException(getClass().getName() + " does not support protocol policy limits");
+    }
+
+    /**
+     * How long a whole exchange may take, from the request's first byte to the response's last,
+     * for every client protocol (Envoy's {@code max_stream_duration}). Zero, the default (Envoy's
+     * too), for no limit. A protocol policy ({@link ProtocolPolicy.Builder#maxStreamDuration}) and
+     * a request's filters ({@link HttpFilters#maxStreamDuration()}) may override it.
+     *
+     * <p>Not enforced yet: epic #93's task T1d enforces it.
+     *
+     * @param duration the longest an exchange may take; zero for no limit
+     * @return this bootstrap
+     */
+    default HttpProxyServerBootstrap withMaxStreamDuration(Duration duration) {
+        throw new UnsupportedOperationException(getClass().getName() + " does not support protocol policy limits");
+    }
+
+    /**
+     * How many header fields a request head may have, for every client protocol (Envoy's {@code
+     * max_headers_count}); more are answered {@code 431}, and a server's response with more {@code
+     * 502}. The default is 100, as Envoy's (none with {@link #withLittleProxyCompatibility()} for
+     * HTTP/1 clients); zero for no limit. A protocol policy may override it ({@link
+     * ProtocolPolicy.Builder#maxHeadersCount}).
+     *
+     * <p>Not enforced yet: epic #93's task T2a enforces it.
+     *
+     * @param max the most header fields per request head; zero for no limit
+     * @return this bootstrap
+     */
+    default HttpProxyServerBootstrap withMaxHeadersCount(int max) {
+        throw new UnsupportedOperationException(getClass().getName() + " does not support protocol policy limits");
+    }
+
+    /**
+     * The largest request head, in KiB from 1 to 8192, for every client protocol (Envoy's {@code
+     * max_request_headers_kb}, whose default is 60); a larger head is answered {@code 431}. Unset
+     * by default, so that {@link #withMaxHeaderSize} and {@link Http2Options#maxHeaderListSize()}
+     * keep applying. A protocol policy may override it ({@link
+     * ProtocolPolicy.Builder#maxRequestHeadersKb}).
+     *
+     * <p>Not enforced yet: epic #93's task T2a enforces it.
+     *
+     * @param kib the largest request head in KiB, from 1 to 8192
+     * @return this bootstrap
+     */
+    default HttpProxyServerBootstrap withMaxRequestHeadersKb(int kib) {
+        throw new UnsupportedOperationException(getClass().getName() + " does not support protocol policy limits");
+    }
+
+    /**
+     * What the proxy does with request headers whose names contain an underscore, for every client
+     * protocol (Envoy's {@code headers_with_underscores_action}): {@link
+     * HeadersWithUnderscoresAction#ALLOW}, the default, {@link
+     * HeadersWithUnderscoresAction#DROP_HEADER} or {@link
+     * HeadersWithUnderscoresAction#REJECT_REQUEST}. A protocol policy may override it ({@link
+     * ProtocolPolicy.Builder#headersWithUnderscoresAction}).
+     *
+     * <p>Not enforced yet: epic #93's task T2b enforces it.
+     *
+     * @param action what is done with such headers
+     * @return this bootstrap
+     */
+    default HttpProxyServerBootstrap withHeadersWithUnderscoresAction(HeadersWithUnderscoresAction action) {
+        throw new UnsupportedOperationException(getClass().getName() + " does not support protocol policy limits");
+    }
+
+    /**
      * Connect timeout for outbound connections in milliseconds.
      *
      * @param connectTimeoutMs the outbound connect timeout in milliseconds; zero uses the system default
@@ -1349,6 +1490,51 @@ public interface HttpProxyServerBootstrap {
      * @return this bootstrap
      */
     HttpProxyServerBootstrap withPoolIdleTimeout(Duration idleTimeout);
+
+    /**
+     * How many requests one connection to a server or chained proxy may carry before the proxy
+     * retires it: it takes no new request and closes once its requests in progress are done (the
+     * cluster's {@code max_requests_per_connection} in Envoy). Zero, the default, for no limit.
+     * Counts {@code upstream_cx_max_requests}.
+     *
+     * <p>Not enforced yet: epic #93's task T1b enforces it.
+     *
+     * @param max the most requests per upstream connection; zero for no limit
+     * @return this bootstrap
+     */
+    default HttpProxyServerBootstrap withUpstreamMaxRequestsPerConnection(int max) {
+        throw new UnsupportedOperationException(getClass().getName() + " does not support upstream connection limits");
+    }
+
+    /**
+     * How long a connection to a server or chained proxy may live before the proxy retires it, as
+     * {@link #withUpstreamMaxRequestsPerConnection} does (the cluster's {@code
+     * max_connection_duration} in Envoy). Zero, the default, for no limit. Counts {@code
+     * upstream_cx_max_duration_reached}.
+     *
+     * <p>Not enforced yet: epic #93's task T1b enforces it.
+     *
+     * @param duration the longest an upstream connection may live; zero for no limit
+     * @return this bootstrap
+     */
+    default HttpProxyServerBootstrap withUpstreamMaxConnectionDuration(Duration duration) {
+        throw new UnsupportedOperationException(getClass().getName() + " does not support upstream connection limits");
+    }
+
+    /**
+     * How long a retired connection to a server or chained proxy ({@link
+     * #withUpstreamMaxRequestsPerConnection}, {@link #withUpstreamMaxConnectionDuration}) may keep
+     * its requests in progress before it is closed anyway; default 5 seconds, as Envoy's {@code
+     * drain_timeout}.
+     *
+     * <p>Not enforced yet: epic #93's task T1b enforces it.
+     *
+     * @param timeout the drain timeout; zero does not wait for requests in progress
+     * @return this bootstrap
+     */
+    default HttpProxyServerBootstrap withUpstreamDrainTimeout(Duration timeout) {
+        throw new UnsupportedOperationException(getClass().getName() + " does not support upstream connection limits");
+    }
 
     /**
      * Lets intercepted (MITM) sessions take their server connection from the pool and return it

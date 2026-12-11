@@ -331,6 +331,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         // The cache runs last, so other filters see requests before it answers them.
         this.filtersSource = b.httpCache == null ? b.filtersSource
                 : HttpFiltersChain.of(b.filtersSource, b.httpCache);
+        stats.checkStatsSources(filtersSource);
         this.failureResponder = b.failureResponder;
         this.serverResolver = b.serverResolver;
         this.localAddress = b.localAddress;

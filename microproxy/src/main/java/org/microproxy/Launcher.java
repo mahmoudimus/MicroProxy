@@ -90,6 +90,34 @@ public final class Launcher {
               --socket-client-send-buffer <bytes>  SO_SNDBUF of accepted client connections
               --socket-client-receive-buffer <bytes>  SO_RCVBUF of accepted client connections
               --request-head-timeout <millis>  longest HTTP/1 request head (default 30000, 0 = none)
+              --max-requests-per-connection <n>  requests a client connection may carry, then
+                                           Connection: close or GOAWAY (default 0 = no limit)
+                                           not enforced yet (#93): accepted, changes nothing
+              --max-connection-duration <millis>  longest a client connection lives, then closes
+                                           gracefully (default 0 = no limit)
+                                           not enforced yet (#93): accepted, changes nothing
+              --drain-timeout <millis>     how long a connection those limits close keeps its
+                                           requests in progress (default 5000)
+                                           not enforced yet (#93): accepted, changes nothing
+              --request-timeout <millis>   longest a whole request (head and body) may take to
+                                           arrive; 408 after (default 0 = no limit)
+                                           not enforced yet (#93): accepted, changes nothing
+              --stream-idle-timeout <millis>  longest an HTTP/2 or HTTP/3 stream may be idle
+                                           (default: the idle connection timeout; 0 = none)
+                                           not enforced yet (#93): accepted, changes nothing
+              --max-stream-duration <millis>  longest a whole exchange may take (default 0 =
+                                           no limit)
+                                           not enforced yet (#93): accepted, changes nothing
+              --max-headers-count <n>      header fields a request may have; 431 over (default
+                                           100, 0 = no limit; none with --littleproxy-compat)
+                                           not enforced yet (#93): accepted, changes nothing
+              --max-request-headers-kb <KiB>  largest request head for every protocol, 1 to
+                                           8192; 431 over (default: each protocol's own
+                                           header size limit)
+                                           not enforced yet (#93): accepted, changes nothing
+              --headers-with-underscores <action>  request headers whose names contain an
+                                           underscore: allow (default), drop or reject (400)
+                                           not enforced yet (#93): accepted, changes nothing
               --tls-handshake-timeout <millis>  longest TLS handshake (default 10000, 0 = none)
               --tls-protocols <list>       TLS versions allowed on every TLS connection
                                            (default TLSv1.3,TLSv1.2; "" = JDK defaults)
@@ -106,7 +134,14 @@ public final class Launcher {
                                            proxy_protocol_destination (local_address,
                                            server_address), tls_retry_without_sni,
                                            generated_responses (replaceable, in_place, skip),
-                                           mitm_server_handshake (deferred, eager)
+                                           mitm_server_handshake (deferred, eager), and the
+                                           limits max_requests_per_connection,
+                                           max_connection_duration, drain_timeout,
+                                           request_timeout, stream_idle_timeout,
+                                           max_stream_duration, max_headers_count,
+                                           max_request_headers_kb,
+                                           headers_with_underscores_action (allow, drop_header,
+                                           reject_request); the limits are not enforced yet (#93)
               --http1-policy <field=value,...>  the same for HTTP/1.x clients only, which also
                                            take allow_chunked_length
               --http2-policy <field=value,...>  the same for HTTP/2 clients only
@@ -193,6 +228,15 @@ public final class Launcher {
                                            --descriptor_set_out) for field names in the protobuf
                                            and gRPC views (implies --log-http-view auto)
               --shared-pool                share server connections between clients
+              --upstream-max-requests-per-connection <n>  requests a connection to a server
+                                           may carry before it is retired (default 0 = no limit)
+                                           not enforced yet (#93): accepted, changes nothing
+              --upstream-max-connection-duration <millis>  longest a connection to a server
+                                           lives before it is retired (default 0 = no limit)
+                                           not enforced yet (#93): accepted, changes nothing
+              --upstream-drain-timeout <millis>  how long a retired connection to a server keeps
+                                           its requests in progress (default 5000)
+                                           not enforced yet (#93): accepted, changes nothing
               --max-concurrent-per-client <n>  exchanges each client IP may run at once; more
                                            get 429 (CONNECT tunnels count while open)
               --cache-dir <dir>            cache responses on disk (RFC 9111); survives restarts
@@ -593,6 +637,16 @@ public final class Launcher {
                 case "--tls-retry-without-sni" -> bootstrap.withTlsRetryWithoutSni(true);
                 case "--no-tls-retry-without-sni" -> bootstrap.withTlsRetryWithoutSni(false);
                 case "--request-head-timeout" -> bootstrap.withRequestHeadTimeout(Duration.ofMillis(longValue(queue, arg)));
+                case "--max-requests-per-connection" -> bootstrap.withMaxRequestsPerConnection(intValue(queue, arg));
+                case "--max-connection-duration" -> bootstrap.withMaxConnectionDuration(millis(queue, arg));
+                case "--drain-timeout" -> bootstrap.withDrainTimeout(millis(queue, arg));
+                case "--request-timeout" -> bootstrap.withRequestTimeout(millis(queue, arg));
+                case "--stream-idle-timeout" -> bootstrap.withStreamIdleTimeout(millis(queue, arg));
+                case "--max-stream-duration" -> bootstrap.withMaxStreamDuration(millis(queue, arg));
+                case "--max-headers-count" -> bootstrap.withMaxHeadersCount(intValue(queue, arg));
+                case "--max-request-headers-kb" -> bootstrap.withMaxRequestHeadersKb(intValue(queue, arg));
+                case "--headers-with-underscores" -> bootstrap.withHeadersWithUnderscoresAction(
+                        HeadersWithUnderscoresAction.parse(value(queue, arg)));
                 case "--tls-handshake-timeout" -> bootstrap.withTlsHandshakeTimeout(Duration.ofMillis(longValue(queue, arg)));
                 case "--proxy-alias" -> bootstrap.withProxyAlias(value(queue, arg));
                 case "--throttle" -> bootstrap.withThrottling(longValue(queue, arg), longValue(queue, arg));
@@ -652,6 +706,10 @@ public final class Launcher {
                 case "--log-http-view" -> logHttpView = value(queue, arg);
                 case "--proto-descriptors" -> protoDescriptors = Path.of(value(queue, arg));
                 case "--shared-pool" -> bootstrap.withSharedServerConnectionPool(true);
+                case "--upstream-max-requests-per-connection" ->
+                        bootstrap.withUpstreamMaxRequestsPerConnection(intValue(queue, arg));
+                case "--upstream-max-connection-duration" -> bootstrap.withUpstreamMaxConnectionDuration(millis(queue, arg));
+                case "--upstream-drain-timeout" -> bootstrap.withUpstreamDrainTimeout(millis(queue, arg));
                 case "--max-concurrent-per-client" -> {
                     maxConcurrentPerClient = intValue(queue, arg);
                     if (maxConcurrentPerClient <= 0) {
@@ -1046,6 +1104,13 @@ public final class Launcher {
             }
         }
         return ports;
+    }
+
+    /** A non-negative number of milliseconds. */
+    private static Duration millis(Deque<String> queue, String option) {
+        long millis = longValue(queue, option);
+        if (millis < 0) throw new IllegalArgumentException(option + " needs non-negative milliseconds, got: " + millis);
+        return Duration.ofMillis(millis);
     }
 
     private static long longValue(Deque<String> queue, String option) {

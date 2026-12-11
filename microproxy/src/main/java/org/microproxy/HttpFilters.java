@@ -301,6 +301,38 @@ public interface HttpFilters {
     }
 
     /**
+     * The longest this exchange may take, from the request's first byte to the response's last,
+     * instead of what the {@link ProtocolPolicy} of the client's protocol says ({@link
+     * ProtocolPolicy#maxStreamDuration()}), as Envoy's per-route {@code max_stream_duration}.
+     * {@code null} (the default) keeps the policy's; {@link java.time.Duration#ZERO} turns the
+     * limit off for this exchange. In a {@link HttpFiltersChain} the first filter that returns a
+     * duration wins.
+     *
+     * <p>Not enforced yet: epic #93's task T1d enforces it.
+     *
+     * @return the exchange's duration limit, or {@code null} for the policy's
+     */
+    default java.time.Duration maxStreamDuration() {
+        return null;
+    }
+
+    /**
+     * The longest this exchange's HTTP/2 or HTTP/3 stream may go without a frame either way,
+     * instead of what the {@link ProtocolPolicy} of the client's protocol says ({@link
+     * ProtocolPolicy#streamIdleTimeout()}), as Envoy's per-route {@code idle_timeout}. {@code null}
+     * (the default) keeps the policy's; {@link java.time.Duration#ZERO} turns the limit off for
+     * this stream. HTTP/1 exchanges ignore it. In a {@link HttpFiltersChain} the first filter that
+     * returns a timeout wins.
+     *
+     * <p>Not enforced yet: epic #93's task T1c enforces it.
+     *
+     * @return the stream's idle timeout, or {@code null} for the policy's
+     */
+    default java.time.Duration streamIdleTimeout() {
+        return null;
+    }
+
+    /**
      * When the proxy runs its TLS handshake with the server for this {@code CONNECT}, which it
      * intercepts, instead of what the {@link ProtocolPolicy} of the client's protocol says ({@link
      * ProtocolPolicy#mitmServerHandshake()}): {@link MitmServerHandshake#DEFERRED} after

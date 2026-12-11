@@ -78,6 +78,8 @@ public final class HttpFiltersBuilder {
     private Duration tlsHandshakeTimeout;
     private RetryBackoff retryBackoff;
     private MitmServerHandshake mitmServerHandshake;
+    private Duration maxStreamDuration;
+    private Duration streamIdleTimeout;
 
     HttpFiltersBuilder() {}
 
@@ -300,6 +302,34 @@ public final class HttpFiltersBuilder {
     }
 
     /**
+     * The longest these exchanges may take, instead of the protocol policy's (see {@link
+     * HttpFilters#maxStreamDuration()}); zero turns the limit off for them.
+     *
+     * @param duration the exchanges' duration limit, not negative
+     * @return this builder
+     * @throws IllegalArgumentException if it is null or negative
+     */
+    public HttpFiltersBuilder maxStreamDuration(Duration duration) {
+        if (duration == null || duration.isNegative()) throw new IllegalArgumentException("must not be negative: " + duration);
+        this.maxStreamDuration = duration;
+        return this;
+    }
+
+    /**
+     * The longest these exchanges' HTTP/2 or HTTP/3 streams may be idle, instead of the protocol
+     * policy's (see {@link HttpFilters#streamIdleTimeout()}); zero turns the limit off for them.
+     *
+     * @param timeout the streams' idle timeout, not negative
+     * @return this builder
+     * @throws IllegalArgumentException if it is null or negative
+     */
+    public HttpFiltersBuilder streamIdleTimeout(Duration timeout) {
+        if (timeout == null || timeout.isNegative()) throw new IllegalArgumentException("must not be negative: " + timeout);
+        this.streamIdleTimeout = timeout;
+        return this;
+    }
+
+    /**
      * Buffer request bodies up to {@code maxBytes}, so {@link #onRequest} gets the whole request.
      *
      * @param maxBytes the maximum number of body bytes
@@ -405,6 +435,8 @@ public final class HttpFiltersBuilder {
         private final Duration tlsHandshakeTimeout;
         private final RetryBackoff retryBackoff;
         private final MitmServerHandshake mitmServerHandshake;
+        private final Duration maxStreamDuration;
+        private final Duration streamIdleTimeout;
         /** The logger's filters for one exchange, once bound by {@link #filterRequest}. */
         private final SelectiveFilters logged;
         /** Whether these filters belong to one exchange (made by {@link #filterRequest}). */
@@ -433,6 +465,8 @@ public final class HttpFiltersBuilder {
             tlsHandshakeTimeout = b.tlsHandshakeTimeout;
             retryBackoff = b.retryBackoff;
             mitmServerHandshake = b.mitmServerHandshake;
+            maxStreamDuration = b.maxStreamDuration;
+            streamIdleTimeout = b.streamIdleTimeout;
             logged = null;
             bound = false;
             unlogged = logger == null ? this : new Built(this, null);
@@ -460,6 +494,8 @@ public final class HttpFiltersBuilder {
             tlsHandshakeTimeout = base.tlsHandshakeTimeout;
             retryBackoff = base.retryBackoff;
             mitmServerHandshake = base.mitmServerHandshake;
+            maxStreamDuration = base.maxStreamDuration;
+            streamIdleTimeout = base.streamIdleTimeout;
             this.logged = logged;
             bound = true;
             unlogged = this;
@@ -642,6 +678,16 @@ public final class HttpFiltersBuilder {
         @Override
         public MitmServerHandshake proxyToServerMitmHandshake() {
             return mitmServerHandshake;
+        }
+
+        @Override
+        public Duration maxStreamDuration() {
+            return maxStreamDuration;
+        }
+
+        @Override
+        public Duration streamIdleTimeout() {
+            return streamIdleTimeout;
         }
     }
 }

@@ -131,7 +131,11 @@ class LauncherTest {
         assertNull(Launcher.start(new String[] {"--help"}, out()));
         String usage = console.toString(StandardCharsets.UTF_8);
         for (String flag : List.of("--config", "--port", "--address", "--server", "--name", "--transparent",
-                "--idle-timeout", "--connect-timeout", "--request-head-timeout", "--tls-handshake-timeout", "--tls-protocols", "--littleproxy-compat", "--proxy-alias",
+                "--idle-timeout", "--connect-timeout", "--request-head-timeout", "--max-requests-per-connection",
+                "--max-connection-duration", "--drain-timeout", "--request-timeout", "--stream-idle-timeout",
+                "--max-stream-duration", "--max-headers-count", "--max-request-headers-kb", "--headers-with-underscores",
+                "--upstream-max-requests-per-connection", "--upstream-max-connection-duration", "--upstream-drain-timeout",
+                "--tls-handshake-timeout", "--tls-protocols", "--littleproxy-compat", "--proxy-alias",
                 "--throttle", "--chained-proxy-backoff", "--chained-proxy-backoff-deterministic",
                 "--accept-proxy-protocol",
                 "--send-proxy-protocol", "--upstream-proxy", "--upstream-https-proxy", "--no-proxy", "--env-proxy",
@@ -612,6 +616,71 @@ class LauncherTest {
         assertEquals(Duration.ofSeconds(5), v.idleConnectionTimeout());
         assertEquals(1234, v.connectTimeoutMs());
         assertEquals(Duration.ZERO, view("--idle-timeout", "0").idleConnectionTimeout(), "0 disables the timeout");
+    }
+
+    @Test
+    void connectionStreamAndHeaderLimitFlagsReachTheBootstrap() throws IOException {
+        HttpProxyServerBootstrap b = parse("--max-requests-per-connection", "10", "--max-connection-duration", "120000",
+                "--drain-timeout", "1000", "--request-timeout", "20000", "--stream-idle-timeout", "300000",
+                "--max-stream-duration", "600000", "--max-headers-count", "80", "--max-request-headers-kb", "60",
+                "--headers-with-underscores", "reject", "--upstream-max-requests-per-connection", "1000",
+                "--upstream-max-connection-duration", "60000", "--upstream-drain-timeout", "2000").bootstrap();
+        for (int version = 1; version <= 3; version++) {
+            assertEquals(Arrays.asList(10, Duration.ofMinutes(2), Duration.ofSeconds(1), Duration.ofSeconds(20),
+                    Duration.ofMinutes(5), Duration.ofMinutes(10), 80, 60, HeadersWithUnderscoresAction.REJECT_REQUEST),
+                    BootstrapView.effectiveLimits(b, version), "HTTP/" + version);
+        }
+        assertEquals(List.of(1000, Duration.ofMinutes(1), Duration.ofSeconds(2)), BootstrapView.upstreamConnectionLimits(b));
+        assertEquals(HeadersWithUnderscoresAction.DROP_HEADER, BootstrapView.effectiveLimits(
+                parse("--headers-with-underscores", "drop").bootstrap(), 2).get(8));
+        assertEquals(HeadersWithUnderscoresAction.ALLOW, BootstrapView.effectiveLimits(
+                parse("--headers-with-underscores", "reject", "--headers-with-underscores", "allow").bootstrap(), 3).get(8),
+                "the last flag wins");
+
+        // Without flags: Envoy's protective header count and drain timeout, every other limit off.
+        assertEquals(Arrays.asList(0, Duration.ZERO, Duration.ofSeconds(5), Duration.ZERO, null, Duration.ZERO, 100, 0,
+                HeadersWithUnderscoresAction.ALLOW), BootstrapView.effectiveLimits(parse().bootstrap(), 2));
+        assertEquals(0, BootstrapView.effectiveLimits(parse("--littleproxy-compat").bootstrap(), 1).get(6),
+                "no header count limit with LittleProxy's preset");
+        assertEquals(List.of(0, Duration.ZERO, Duration.ofSeconds(5)), BootstrapView.upstreamConnectionLimits(parse().bootstrap()));
+    }
+
+    @Test
+    void aProtocolPolicyLimitReachesOnlyItsProtocol() throws IOException {
+        HttpProxyServerBootstrap b = parse("--http2-policy", "max_headers_count=50").bootstrap();
+        assertEquals(50, BootstrapView.effectiveLimits(b, 2).get(6));
+        assertEquals(100, BootstrapView.effectiveLimits(b, 1).get(6));
+        assertEquals(100, BootstrapView.effectiveLimits(b, 3).get(6));
+        HttpProxyServerBootstrap layered = parse("--max-headers-count", "70", "--http3-policy",
+                "stream_idle_timeout=0,headers_with_underscores_action=drop_header,max_request_headers_kb=8192").bootstrap();
+        assertEquals(Arrays.asList(70, Duration.ZERO, 8192, HeadersWithUnderscoresAction.DROP_HEADER),
+                pick(BootstrapView.effectiveLimits(layered, 3), 6, 4, 7, 8));
+        assertEquals(Arrays.asList(70, null, 0, HeadersWithUnderscoresAction.ALLOW),
+                pick(BootstrapView.effectiveLimits(layered, 2), 6, 4, 7, 8));
+    }
+
+    private static List<Object> pick(List<Object> values, int... indexes) {
+        List<Object> picked = new ArrayList<>();
+        for (int i : indexes) picked.add(values.get(i));
+        return picked;
+    }
+
+    @Test
+    void connectionStreamAndHeaderLimitFlagsRefuseBadValues() {
+        for (String flag : List.of("--max-requests-per-connection", "--max-connection-duration", "--drain-timeout",
+                "--request-timeout", "--stream-idle-timeout", "--max-stream-duration", "--max-headers-count",
+                "--max-request-headers-kb", "--upstream-max-requests-per-connection", "--upstream-max-connection-duration",
+                "--upstream-drain-timeout")) {
+            assertThrows(IllegalArgumentException.class, () -> parse(flag, "-1"), flag + " -1");
+            assertThrows(IllegalArgumentException.class, () -> parse(flag, "soon"), flag + " soon");
+            assertThrows(IllegalArgumentException.class, () -> parse(flag), flag + " without a value");
+        }
+        assertThrows(IllegalArgumentException.class, () -> parse("--max-request-headers-kb", "0"));
+        assertThrows(IllegalArgumentException.class, () -> parse("--max-request-headers-kb", "8193"));
+        assertThrows(IllegalArgumentException.class, () -> parse("--headers-with-underscores", "ignore"));
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> parse("--http2-policy", "max_headers_count=-1"));
+        assertTrue(e.getMessage().contains("--http2-policy"), e.getMessage());
     }
 
     @Test

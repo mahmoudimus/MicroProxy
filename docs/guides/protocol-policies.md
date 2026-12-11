@@ -17,6 +17,7 @@ behaviour while others keep MicroProxy's, or to change one such behaviour on its
 | `mitmServerHandshake` / `mitm_server_handshake`: when the proxy runs its TLS handshake with the server for an intercepted `CONNECT` ([Server TLS failures](mitm.md#server-tls-failures)); `HttpFilters.proxyToServerMitmHandshake()` overrides it per request | `DEFERRED` (`deferred`): after the `CONNECT` is answered and the ClientHello read, mirroring it; a failure answers the session's first request `502` | `EAGER` (`eager`): before answering, so a failure answers the `CONNECT` `502` |
 | `tlsRetryWithoutSni` / `tls_retry_without_sni`: whether a server that rejects the server name with an `unrecognized_name` alert is tried once more without SNI ([Server TLS failures](mitm.md#server-tls-failures)) | `false` | `true` |
 | HTTP/1 request-head deadline: `requestHeadTimeout` / `request_head_timeout`, measured from its first byte to the end of its headers; zero disables it | 30 seconds: an incomplete head receives `408` and the connection closes | 30 seconds (MicroProxy hardening; LittleProxy has no corresponding setting) |
+| Connection, stream and header limits ([below](#connection-stream-and-header-limits)): `maxRequestsPerConnection`, `maxConnectionDuration`, `drainTimeout`, `requestTimeout`, `streamIdleTimeout`, `maxStreamDuration`, `maxHeadersCount`, `maxRequestHeadersKb`, `headersWithUnderscoresAction` | `max_headers_count` 100 and `drain_timeout` 5 seconds, as in Envoy; every other limit off or unset | the same, but no `max_headers_count` limit: LittleProxy (Netty's `HttpObjectDecoder`) never counted header fields |
 | HTTP/1 only: `allowChunkedLength` / `allow_chunked_length`: whether a request with both `Transfer-Encoding` and `Content-Length` is accepted ([Security](../security.md#request-parsing)) | `withAllowChunkedLength` (`false`) | not part of the preset: LittleProxy refuses such requests too |
 
 Each field and the LittleProxy 2.9.1 code that behaves so are listed in
@@ -65,12 +66,56 @@ java -jar microproxy.jar --mitm --http1-policy preset=littleproxy,filter_connect
     --policy tls_retry_without_sni=true
 ```
 
+## Connection, stream and header limits
+
+Envoy's connection, stream and header limits are policy fields too, so that they can differ by
+client protocol. Each has a bootstrap method that sets it for every protocol, a flag and a
+properties key with the same name as the policy field:
+
+| Field (Java / configuration name) | What it limits | Default | Envoy's default |
+|---|---|---|---|
+| `maxRequestsPerConnection` / `max_requests_per_connection` (`withMaxRequestsPerConnection`, `--max-requests-per-connection`) | requests a client connection may carry; after them HTTP/1 answers `Connection: close`, HTTP/2 and HTTP/3 send GOAWAY and drain (`downstream_cx_max_requests_reached`) | `0`, no limit | none |
+| `maxConnectionDuration` / `max_connection_duration` (`withMaxConnectionDuration`, `--max-connection-duration`) | how long a client connection lives; then it closes as above (`downstream_cx_max_duration_reached`) | zero, no limit | none |
+| `drainTimeout` / `drain_timeout` (`withDrainTimeout`, `--drain-timeout`) | how long a connection those two limits close keeps its requests in progress | 5 seconds | 5 seconds |
+| `requestTimeout` / `request_timeout` (`withRequestTimeout`, `--request-timeout`) | how long a whole request, head and body, may take to arrive; `408` after (`downstream_rq_timeout`) | zero, no limit | none |
+| `streamIdleTimeout` / `stream_idle_timeout` (`withStreamIdleTimeout`, `--stream-idle-timeout`) | how long an HTTP/2 or HTTP/3 stream may go without a frame (`downstream_rq_idle_timeout`, `SI`); zero for no limit | unset: the idle connection timeout | 5 minutes |
+| `maxStreamDuration` / `max_stream_duration` (`withMaxStreamDuration`, `--max-stream-duration`) | how long a whole exchange may take, response included (`downstream_rq_max_duration_reached`) | zero, no limit | none |
+| `maxHeadersCount` / `max_headers_count` (`withMaxHeadersCount`, `--max-headers-count`) | header fields a request may have; `431` over (`downstream_rq_too_many_headers`); a server's response with more gets `502` | 100 | 100 |
+| `maxRequestHeadersKb` / `max_request_headers_kb` (`withMaxRequestHeadersKb`, `--max-request-headers-kb`) | the size of a request head in KiB, 1 to 8192, one limit for every protocol; `431` over | unset: `withMaxHeaderSize` for HTTP/1 and `Http2Options.maxHeaderListSize` for HTTP/2 | 60 KiB |
+| `headersWithUnderscoresAction` / `headers_with_underscores_action` (`withHeadersWithUnderscoresAction`, `--headers-with-underscores`) | request headers with an underscore in the name: `ALLOW`, `DROP_HEADER` (`downstream_rq_headers_with_underscores_dropped`) or `REJECT_REQUEST`, `400` (`_rejected`) | `ALLOW` | `ALLOW` |
+
+`max_headers_count` is the one limit on by default: Envoy's value, which protects without
+refusing what a client that works through Envoy sends. The others are off, or left to the limits
+MicroProxy already had, so that upgrading changes nothing for existing users.
+
+Upstream connections have limits of their own, set on the bootstrap only:
+`withUpstreamMaxRequestsPerConnection` (`--upstream-max-requests-per-connection`,
+`upstream_max_requests_per_connection`; `upstream_cx_max_requests`),
+`withUpstreamMaxConnectionDuration` (`--upstream-max-connection-duration`;
+`upstream_cx_max_duration_reached`) and `withUpstreamDrainTimeout` (`--upstream-drain-timeout`,
+5 seconds). A connection past them is retired: it takes no new request and closes once its
+requests in progress are done.
+
+A request's filters can choose `max_stream_duration` and `stream_idle_timeout` for themselves, as
+Envoy's routes can: `HttpFilters.maxStreamDuration()` and `HttpFilters.streamIdleTimeout()`
+(`HttpFiltersBuilder.maxStreamDuration` and `.streamIdleTimeout`), where `null` keeps the
+policy's, zero turns the limit off, and the first filter of a chain that chooses wins.
+
+!!! warning "Not enforced yet"
+    These fields, the upstream limits included, are accepted, checked and shown by
+    `/config_dump` now, and their stats are registered at zero; the proxy enforces each as the
+    work of [#93](https://github.com/mahmoudimus/MicroProxy/issues/93) lands. Until then they do
+    not change how traffic is handled: no request is refused, no header is dropped and no
+    connection is closed for them. Do not rely on `headers_with_underscores_action` or
+    `max_headers_count` to protect a server yet.
+
 ## Which policy applies
 
 A field's value for an exchange is, from the first that sets it:
 
 1. the request's filters, for a field a hook decides per request (`mitm_server_handshake`:
-   `proxyToServerMitmHandshake()`);
+   `proxyToServerMitmHandshake()`; `max_stream_duration`: `maxStreamDuration()`;
+   `stream_idle_timeout`: `streamIdleTimeout()`);
 2. the policy of the client's protocol (`onHttp1`, `policy.http1.*`, ...);
 3. the policy of every protocol (`onAllProtocols`, `policy.*`, and the bootstrap's own setters
    for those fields, such as `withTlsRetryWithoutSni`);

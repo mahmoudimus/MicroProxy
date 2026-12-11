@@ -272,6 +272,24 @@ public final class HttpFiltersChain implements HttpFiltersSource {
         }
 
         @Override
+        public Duration maxStreamDuration() {
+            for (HttpFilters f : members) {
+                Duration d = f.maxStreamDuration();
+                if (d != null) return d;
+            }
+            return null;
+        }
+
+        @Override
+        public Duration streamIdleTimeout() {
+            for (HttpFilters f : members) {
+                Duration d = f.streamIdleTimeout();
+                if (d != null) return d;
+            }
+            return null;
+        }
+
+        @Override
         public void proxyToServerConnectionStarted() {
             members.forEach(HttpFilters::proxyToServerConnectionStarted);
         }
