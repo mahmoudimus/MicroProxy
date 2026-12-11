@@ -363,7 +363,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         this.authenticateSslClients = b.authenticateSslClients;
         this.proxyAuthenticator = b.proxyAuthenticator;
         this.chainProxyManager = b.chainProxyManager;
-        this.mitmManager = b.mitmManager;
+        // A relay refuses CONNECT: it intercepts nothing (checkTunnels warns of a MITM manager set).
+        this.mitmManager = b.relay != null ? null : b.mitmManager;
         // The cache runs last, so other filters see requests before it answers them.
         this.filtersSource = b.httpCache == null ? b.filtersSource
                 : HttpFiltersChain.of(b.filtersSource, b.httpCache);
