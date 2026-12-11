@@ -1278,9 +1278,11 @@ public interface HttpProxyServerBootstrap {
 
     /**
      * Sets the maximum HTTP header section size in bytes: of HTTP/1 request heads (where it wins
-     * over {@link #withMaxRequestHeadersKb}) and of every server's response head. Unless {@link
-     * Http2Options#maxHeaderListSize()} or {@link Http3Options#maxFieldSectionSize()} is set, it
-     * also sizes HTTP/2 and HTTP/3 header lists, with {@link #withMaxInitialLineLength}.
+     * over {@link #withMaxRequestHeadersKb}) and of every server's response head. With {@link
+     * #withMaxInitialLineLength}, it also sizes HTTP/2 and HTTP/3 clients' header lists, unless
+     * {@link Http2Options#maxHeaderListSize()} or {@link Http3Options#maxFieldSectionSize()} is
+     * set, or that protocol has a {@link #withMaxRequestHeadersKb max_request_headers_kb} (its
+     * own policy's or this bootstrap's), which then sizes them instead, whatever this is.
      *
      * @param maxHeaderSize the maximum header section size in bytes
      * @return this bootstrap

@@ -282,12 +282,20 @@ class HeaderLimitsTest {
         start(b -> b.withMaxHeaderSize(4096).withMaxRequestHeadersKb(2));
         assertTrue(h1(h1Sized(4096)).contains("fields=3"));
         assertTrue(h1(h1Sized(4097)).startsWith("HTTP/1.1 431 "));
-        // HTTP/2 and HTTP/3 take the KiB limit, which replaces the default derived from it.
+        // HTTP/2 and HTTP/3 take the KiB limit, which replaces the default derived from it: they
+        // advertise it and hold requests to it, not to 4096 plus the request line's 8192.
         try (H2TestClient h2 = h2()) {
             assertEquals(2048L, h2.setting(Http2Settings.MAX_HEADER_LIST_SIZE));
+            h2.headers(1, padded(h2.request("GET", "/x", "x-check", "over"), io.github.mahmoudimus.http2.HeaderField::size,
+                    io.github.mahmoudimus.http2.HeaderField::new, 2049), true);
+            assertEquals(431, h2.response(1).status());
         }
         try (H3TestClient h3 = h3()) {
             assertEquals(2048L, h3.serverSettings().maxFieldSectionSize());
+            List<io.github.mahmoudimus.http3.HeaderField> over = padded(
+                    h3.head("GET", "/x", List.of(new io.github.mahmoudimus.http3.HeaderField("x-check", "over"))),
+                    io.github.mahmoudimus.http3.HeaderField::size, io.github.mahmoudimus.http3.HeaderField::new, 2049);
+            assertEquals(431, h3.request("GET", "/x", over.subList(5, over.size()), null, List.of()).status());
         }
     }
 
@@ -345,6 +353,42 @@ class HeaderLimitsTest {
             assertEquals(200, h3.get("/after").status());
         }
         assertRefused(FlowRecord.Kind.HTTP3, "http3.headers_too_large");
+    }
+
+    @Test
+    void aHeadOverTheSizeLimitIsAnswered431WithoutABody() throws Exception {
+        // The method of a head over the size limit is not known, and a HEAD's answer has no
+        // content (RFC 9110 section 9.3.2): every such 431 is bodiless, its content-length 0.
+        start(b -> b.withMaxRequestHeadersKb(2));
+        try (H2TestClient h2 = h2()) {
+            int stream = 1;
+            for (String method : List.of("HEAD", "GET")) {
+                List<io.github.mahmoudimus.http2.HeaderField> head = h2.request(method, "/x", "x-check", method);
+                h2.headers(stream, padded(head, io.github.mahmoudimus.http2.HeaderField::size,
+                        io.github.mahmoudimus.http2.HeaderField::new, 3000), true);
+                H2TestClient.Response r = h2.response(stream);
+                assertEquals(431, r.status(), method);
+                assertNull(r.reset(), method);
+                assertEquals(0, r.body().length, method + ": no DATA");
+                assertEquals("0", r.header("content-length"), method);
+                stream += 2;
+            }
+            h2.get(stream, "/after", "x-check", "after");
+            assertEquals("fields=2 check=after", h2.response(stream).text());
+        }
+        try (H3TestClient h3 = h3()) {
+            for (String method : List.of("HEAD", "GET")) {
+                List<io.github.mahmoudimus.http3.HeaderField> over = padded(
+                        h3.head(method, "/x", List.of(new io.github.mahmoudimus.http3.HeaderField("x-check", method))),
+                        io.github.mahmoudimus.http3.HeaderField::size, io.github.mahmoudimus.http3.HeaderField::new, 3000);
+                // request() adds the pseudo-header fields and user-agent itself
+                H3TestClient.Response r = h3.request(method, "/x", over.subList(5, over.size()), null, List.of());
+                assertEquals(431, r.status(), method);
+                assertEquals(0, r.body().length, method + ": no DATA");
+                assertEquals("0", r.header("content-length"), method);
+            }
+            assertEquals(200, h3.get("/after").status());
+        }
     }
 
     // ---------------------------------------------------------------------------------------
