@@ -463,6 +463,12 @@ abstract class Http2Endpoint {
         }
     }
 
+    /** Sends a PING of this endpoint's own (not an acknowledgement) carrying {@code data}. */
+    final void ping(long data) throws IOException {
+        if (frames != null) sent(null, new Http2Frame.Ping(false, data));
+        write(null, () -> writer.writePing(false, data), true);
+    }
+
     /** Writes GOAWAY; a failure only means the connection is going anyway. */
     final void writeGoAway(int lastStreamId, ErrorCode code, String debug) {
         stats.goawaySent.inc();

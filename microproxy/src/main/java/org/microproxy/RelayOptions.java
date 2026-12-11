@@ -1,6 +1,9 @@
 package org.microproxy;
 
+import java.security.cert.X509Certificate;
 import java.time.Duration;
+import java.util.Collection;
+import java.util.List;
 import java.util.Objects;
 import java.util.regex.Pattern;
 
@@ -24,6 +27,22 @@ import java.util.regex.Pattern;
  * user request routed to the backend. A user request for a backend without a connected agent is
  * answered {@code 503} ({@link ProxyFailure.NoTunnelAgent}, response flag {@code UH}).
  *
+ * <p>The relay serves its users as a {@linkplain HttpProxyServerBootstrap#withReverseProxy reverse
+ * proxy} does, on its listeners as configured (HTTP/1, HTTP/2, HTTP/3 next to a TLS listener):
+ * requests go to the agent in origin-form with the user's {@code Host} (the backend's name when the
+ * request has none), {@code CONNECT} is refused
+ * with {@code 400}, and neither MITM nor CONNECT-UDP is served, even when set. Each request takes a
+ * stream on the backend's agent with the fewest streams. While every agent is at its
+ * SETTINGS_MAX_CONCURRENT_STREAMS, the request waits up to the {@linkplain
+ * HttpProxyServerBootstrap#withConnectTimeout connect timeout} (at least a second) for a stream,
+ * then is answered {@code 503} ({@link ProxyFailure.NoConnectionAvailable}, flag {@code UO}). A
+ * stream the agent left unprocessed ({@code REFUSED_STREAM}, or above a {@code GOAWAY}'s last
+ * stream id) is sent again once, on another agent when there is one, with its body: the relay keeps
+ * up to 64 KiB of a body for that, and answers {@code 502} when more had been sent, or when an
+ * HTTP/2 or HTTP/3 user is still sending it. A request in flight on a
+ * tunnel that drops is answered {@code 502}. Agents connect on a {@linkplain Builder#tunnelPort
+ * tunnel port} of their own: a relay without one does not start yet.
+ *
  * <pre>{@code
  * MicroProxy.bootstrap()
  *         .withSslContextSource(new KeyStoreSslContextSource(Path.of("relay.p12"), password))
@@ -33,6 +52,10 @@ import java.util.regex.Pattern;
  *                 .build())
  *         .start();
  * }</pre>
+ *
+ * <p>Agents authenticate with a bearer token ({@link TunnelTokens}), a TLS client certificate on
+ * the tunnel port ({@link Builder#agentTrust}, {@link CertificateTunnelAuthenticator}), either
+ * ({@link TunnelAuthenticator#anyOf}), or whatever an embedder's authenticator checks.
  *
  * <p>Starting fails when the relay has no TLS for its agents (neither {@link Builder#tls} nor the
  * listener's {@link HttpProxyServerBootstrap#withSslContextSource}) unless {@link
@@ -63,6 +86,7 @@ public final class RelayOptions {
     private final Duration pingAckTimeout;
     private final int maxUpgradeAttemptsPerAddress;
     private final String defaultBackend;
+    private final List<X509Certificate> agentTrust;
 
     private RelayOptions(Builder b) {
         tunnelPort = b.tunnelPort;
@@ -74,6 +98,7 @@ public final class RelayOptions {
         pingAckTimeout = b.pingAckTimeout;
         maxUpgradeAttemptsPerAddress = b.maxUpgradeAttemptsPerAddress;
         defaultBackend = b.defaultBackend;
+        agentTrust = b.agentTrust;
     }
 
     /**
@@ -101,6 +126,7 @@ public final class RelayOptions {
         b.pingAckTimeout = pingAckTimeout;
         b.maxUpgradeAttemptsPerAddress = maxUpgradeAttemptsPerAddress;
         b.defaultBackend = defaultBackend;
+        b.agentTrust = agentTrust;
         return b;
     }
 
@@ -152,7 +178,10 @@ public final class RelayOptions {
     /**
      * How many upgrades from one address may fail in a minute (refused by the authenticator, or
      * malformed); once that many have, the relay refuses that address's upgrades with {@code 429}
-     * for the rest of the minute, without asking the authenticator.
+     * for the rest of the minute, without asking the authenticator. An upgrade being authenticated
+     * counts until it succeeds, so concurrent upgrades cannot ask the authenticator more often. It
+     * is also how many upgrades an address may have in progress at once: the relay closes a
+     * connection beyond that as it accepts it. An IPv6 address counts for its {@code /64}.
      *
      * @return the failed upgrades allowed per address and minute
      */
@@ -168,6 +197,29 @@ public final class RelayOptions {
      */
     public String defaultBackend() {
         return defaultBackend;
+    }
+
+    /**
+     * The CA certificates that agents' client certificates are verified against; empty (the
+     * default) when the relay asks agents for no certificate. See {@link Builder#agentTrust}.
+     *
+     * @return the trusted CA certificates, unmodifiable
+     */
+    public List<X509Certificate> agentTrust() {
+        return agentTrust;
+    }
+
+    /**
+     * Whether the tunnel port refuses, at the TLS handshake, an agent without a valid client
+     * certificate ({@code needClientAuth}) rather than only asking for one ({@code
+     * wantClientAuth}): when it has {@link #agentTrust()} and the authenticator accepts nothing
+     * but certificates (a {@link CertificateTunnelAuthenticator}, or an {@link
+     * TunnelAuthenticator#anyOf} of only those).
+     *
+     * @return whether a client certificate is required
+     */
+    public boolean agentCertificateRequired() {
+        return !agentTrust.isEmpty() && AnyTunnelAuthenticator.certificatesOnly(authenticator);
     }
 
     /**
@@ -213,7 +265,9 @@ public final class RelayOptions {
                 + ", authenticator=" + authenticator + ", allowPlaintextForTests=" + allowPlaintextForTests
                 + ", keepaliveInterval=" + keepaliveInterval + ", pingAckTimeout=" + pingAckTimeout
                 + ", maxUpgradeAttemptsPerAddress=" + maxUpgradeAttemptsPerAddress
-                + ", defaultBackend=" + defaultBackend + "]";
+                + ", defaultBackend=" + defaultBackend
+                + (agentTrust.isEmpty() ? "" : ", agentTrust=" + agentTrust.stream()
+                        .map(c -> c.getSubjectX500Principal().getName()).toList()) + "]";
     }
 
     /** Builds {@link RelayOptions}. */
@@ -227,6 +281,7 @@ public final class RelayOptions {
         private Duration pingAckTimeout = Duration.ofSeconds(10);
         private int maxUpgradeAttemptsPerAddress = 10;
         private String defaultBackend;
+        private List<X509Certificate> agentTrust = List.of();
 
         private Builder() {}
 
@@ -352,15 +407,55 @@ public final class RelayOptions {
         }
 
         /**
+         * The CA certificates agents' client certificates must chain to; none (the default) asks
+         * agents for no certificate. With some, the {@linkplain #tunnelPort tunnel port} asks each
+         * agent for a client certificate in the TLS handshake and verifies it against these CAs
+         * (PKIX: the chain, validity dates, and an extended key usage, when present, that allows
+         * {@code clientAuth}; revocation is not checked). An agent that presents a certificate
+         * that does not verify fails the handshake; one that presents none goes on to the
+         * authenticator, unless the authenticator accepts only certificates ({@link
+         * RelayOptions#agentCertificateRequired()}), when it fails the handshake too. The verified
+         * certificate is in {@link TunnelHello#sslSession()}, for {@link
+         * CertificateTunnelAuthenticator} or an authenticator of the embedder's.
+         *
+         * <p>This applies to the tunnel port's own TLS only: the proxy's user listener asks its
+         * clients for no certificate because of it. It needs a tunnel port, and TLS for it whose
+         * {@link SslContextSource#getKeyMaterial} gives its certificate and key ({@link
+         * org.microproxy.tls.KeyStoreSslContextSource} and {@link
+         * org.microproxy.tls.SelfSignedSslContextSource} do): the relay builds the tunnel port's
+         * TLS context from them and these CAs.
+         *
+         * @param anchors the trusted CA certificates; empty for none
+         * @return this builder
+         * @throws NullPointerException if the collection or a certificate is null
+         */
+        public Builder agentTrust(Collection<? extends X509Certificate> anchors) {
+            agentTrust = List.copyOf(anchors);
+            return this;
+        }
+
+        /**
          * Builds the options.
          *
          * @return the options
-         * @throws IllegalStateException if no {@link #authenticator} was given
+         * @throws IllegalStateException if no {@link #authenticator} was given; if {@link
+         *     #agentTrust} is given without a {@link #tunnelPort}; or if the authenticator is or
+         *     includes a {@link
+         *     CertificateTunnelAuthenticator} without {@link #agentTrust}, which would leave it no
+         *     verified certificate to accept
          */
         public RelayOptions build() {
             if (authenticator == null) {
                 throw new IllegalStateException("a relay needs a TunnelAuthenticator (RelayOptions.Builder.authenticator),"
                         + " such as TunnelTokens");
+            }
+            if (!agentTrust.isEmpty() && tunnelPort < 0) {
+                throw new IllegalStateException("agents' client certificates (RelayOptions.Builder.agentTrust) are asked"
+                        + " for on a tunnel port of their own (RelayOptions.Builder.tunnelPort), never on the user listener");
+            }
+            if (agentTrust.isEmpty() && AnyTunnelAuthenticator.usesCertificates(authenticator)) {
+                throw new IllegalStateException("a CertificateTunnelAuthenticator accepts certificates the relay verified;"
+                        + " give RelayOptions.Builder.agentTrust the CAs that issue the agents' certificates");
             }
             return new RelayOptions(this);
         }

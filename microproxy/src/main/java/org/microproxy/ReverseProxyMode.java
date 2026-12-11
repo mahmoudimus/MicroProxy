@@ -1,8 +1,8 @@
 // Ported from mitmproxy (MIT License, see META-INF/LICENSE-mitmproxy.txt):
 // - mitmproxy/proxy/mode_specs.py: ReverseMode, the "reverse:" mode specification;
 // - mitmproxy/net/server_spec.py: parse, the syntax of the upstream server.
-// Changes: only the http, https and tcp schemes, and the "regular", "transparent" and "socks5"
-// mode names, without a listen address.
+// Changes: only the http, https, h2c (MicroProxy's own) and tcp schemes, and the "regular",
+// "transparent" and "socks5" mode names, without a listen address.
 package org.microproxy;
 
 import java.util.Locale;
@@ -26,6 +26,11 @@ import java.util.regex.Pattern;
  *       HTTP/2 to the upstream when it offers it ({@link
  *       HttpProxyServerBootstrap#withHttp2Upstream}, on by default).
  *   <li>{@code http://host[:port]}: plain HTTP to the upstream.
+ *   <li>{@code h2c://host[:port]}: HTTP/2 with prior knowledge ({@code h2c}, RFC 9113 section
+ *       3.3) over plain TCP, as a cleartext gRPC server expects: no negotiation, and no HTTP/1.1
+ *       if the upstream does not speak HTTP/2 (the request fails with {@code 502}). WebSockets go
+ *       as extended {@code CONNECT} streams (RFC 8441), which the upstream must enable. Needs
+ *       HTTP/2 to servers ({@link HttpProxyServerBootstrap#withHttp2Upstream}, on by default).
  *   <li>{@code tcp://host:port}: each client connection is relayed to the upstream as raw bytes,
  *       without parsing.
  * </ul>
@@ -34,7 +39,7 @@ import java.util.regex.Pattern;
  * which terminates TLS for the upstream, with HTTP/2 to clients that offer it unless {@link
  * HttpProxyServerBootstrap#withHttp2} is turned off.
  *
- * @param scheme {@code http}, {@code https} or {@code tcp}
+ * @param scheme {@code http}, {@code https}, {@code h2c} or {@code tcp}
  * @param host the upstream host name or IP address (IPv6 without brackets)
  * @param port the upstream port
  */
@@ -47,16 +52,16 @@ public record ReverseProxyMode(String scheme, String host, int port) {
     /**
      * Checks the components.
      *
-     * @param scheme {@code http}, {@code https} or {@code tcp}
+     * @param scheme {@code http}, {@code https}, {@code h2c} or {@code tcp}
      * @param host the upstream host
      * @param port the upstream port, 1 to 65535
      * @throws IllegalArgumentException if a component is invalid
      */
     public ReverseProxyMode {
         scheme = scheme.toLowerCase(Locale.ROOT);
-        if (!scheme.equals("http") && !scheme.equals("https") && !scheme.equals("tcp")) {
+        if (!scheme.equals("http") && !scheme.equals("https") && !scheme.equals("h2c") && !scheme.equals("tcp")) {
             throw new IllegalArgumentException("unsupported reverse proxy scheme: " + scheme
-                    + " (expected http, https or tcp)");
+                    + " (expected http, https, h2c or tcp)");
         }
         if (host.isEmpty()) throw new IllegalArgumentException("reverse proxy host missing");
         if (port < 1 || port > 65535) throw new IllegalArgumentException("invalid reverse proxy port: " + port);
@@ -64,10 +69,11 @@ public record ReverseProxyMode(String scheme, String host, int port) {
 
     /**
      * Parses an upstream server specification, {@code [scheme://]host[:port]}: the scheme defaults
-     * to {@code https}, the port to 443 for {@code https} and 80 for {@code http}; {@code tcp}
-     * needs a port.
+     * to {@code https}, the port to 443 for {@code https} and 80 for {@code http} and {@code h2c};
+     * {@code tcp} needs a port.
      *
-     * @param spec the upstream, such as {@code https://example.com} or {@code http://10.0.0.1:8080}
+     * @param spec the upstream, such as {@code https://example.com}, {@code http://10.0.0.1:8080} or
+     *     {@code h2c://grpc.internal:50051}
      * @return the reverse proxy mode
      * @throws IllegalArgumentException if the specification is invalid
      */
@@ -87,7 +93,7 @@ public record ReverseProxyMode(String scheme, String host, int port) {
         } else {
             port = switch (scheme) {
                 case "https" -> 443;
-                case "http" -> 80;
+                case "http", "h2c" -> 80;
                 default -> throw new IllegalArgumentException("port specification missing: " + spec);
             };
         }
@@ -102,19 +108,30 @@ public record ReverseProxyMode(String scheme, String host, int port) {
      * @param mode the mode, such as {@code reverse:https://example.com}
      * @return the reverse proxy mode, or {@code null} for {@code regular}, {@code transparent} and
      *     {@code socks5}
-     * @throws IllegalArgumentException for other modes
+     * @throws IllegalArgumentException for other modes, {@code relay} and {@code agent:} too: the
+     *     reverse-tunnel modes, which the launcher and properties files turn into {@link
+     *     HttpProxyServerBootstrap#withRelay} and {@link HttpProxyServerBootstrap#withAgent}
      */
     public static ReverseProxyMode parseMode(String mode) {
         String m = mode.strip();
         if (m.equals("regular") || m.equals("transparent") || m.equals("socks5")) return null;
         if (m.startsWith("reverse:")) return parse(m.substring("reverse:".length()));
         throw new IllegalArgumentException("unsupported mode: " + mode
-                + " (expected regular, transparent, socks5 or reverse:<scheme>://<host>[:<port>])");
+                + " (expected regular, transparent, socks5, reverse:<scheme>://<host>[:<port>], relay or"
+                + " agent:<uri>[,<uri>...])");
     }
 
     /** {@return whether the upstream is reached over TLS ({@code https})} */
     public boolean tls() {
         return scheme.equals("https");
+    }
+
+    /**
+     * {@return whether the upstream is spoken to in HTTP/2 with prior knowledge over plain TCP
+     * ({@code h2c})}
+     */
+    public boolean h2c() {
+        return scheme.equals("h2c");
     }
 
     /** {@return whether client connections are relayed as raw bytes ({@code tcp})} */
@@ -135,7 +152,7 @@ public record ReverseProxyMode(String scheme, String host, int port) {
      */
     public String hostHeader() {
         String h = host.indexOf(':') >= 0 ? "[" + host + "]" : host;
-        boolean defaultPort = (scheme.equals("https") && port == 443) || (scheme.equals("http") && port == 80);
+        boolean defaultPort = (scheme.equals("https") && port == 443) || ((scheme.equals("http") || scheme.equals("h2c")) && port == 80);
         return defaultPort ? h : h + ":" + port;
     }
 

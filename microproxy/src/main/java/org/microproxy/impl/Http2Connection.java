@@ -162,6 +162,14 @@ final class Http2Connection extends Http2Endpoint {
      * too, and may close the connection ({@link #drainTimedOut}).
      */
     private final java.util.concurrent.locks.ReentrantLock goAwayLock = new java.util.concurrent.locks.ReentrantLock();
+    /** For an agent's tunnel ({@link #keepalive}): a PING after this long without a frame from the peer; 0 for none. */
+    private volatile long keepaliveNanos;
+    /** For an agent's tunnel: how long after the keepalive PING a frame must come. */
+    private volatile long keepaliveAckNanos;
+    /** Whether the keepalive PING went out for the silence since {@link #keepalivePingFrame}; timer thread only. */
+    private boolean keepalivePinged;
+    /** The {@link #lastFrameNanos} the keepalive PING was sent after; timer thread only. */
+    private long keepalivePingFrame;
     private ScheduledFuture<?> watchdog;
 
     Http2Connection(DefaultHttpProxyServer server, ClientConnection client, Socket socket, byte[] received,
@@ -180,6 +188,18 @@ final class Http2Connection extends Http2Endpoint {
         this.limits = new int[] {options.maxPings(), options.maxSettings(), options.maxResets(),
             options.maxWindowUpdates(), options.maxEmptyFrames(), options.maxRapidResets()};
         this.rateWindowNanos = options.rateWindow().toNanos();
+    }
+
+    /**
+     * Makes the connection watch its peer, for an agent's tunnel ({@link TunnelAgent}), where the
+     * relay is the client and a dead path would otherwise go unnoticed while streams are open or
+     * with no idle timeout: after {@code intervalNanos} without a frame from the peer it sends a
+     * PING, and when {@code ackNanos} more passes without one, it closes the connection. Called
+     * before {@link #serve}.
+     */
+    void keepalive(long intervalNanos, long ackNanos) {
+        keepaliveAckNanos = Math.max(0, ackNanos);
+        keepaliveNanos = Math.max(0, intervalNanos);
     }
 
     @Override
@@ -630,8 +650,10 @@ final class Http2Connection extends Http2Endpoint {
             goAway(ErrorCode.NO_ERROR, "max_requests_per_connection");
             client.retire(ClientConnection.Retirement.MAX_REQUESTS);
         }
-        if (!client.goingAway() && server.overload.acts(org.microproxy.OverloadAction.DISABLE_HTTP_KEEPALIVE)) {
+        if (!client.goingAway() && !client.agentTunnel()
+                && server.overload.acts(org.microproxy.OverloadAction.DISABLE_HTTP_KEEPALIVE)) {
             // disable_http_keepalive: as max_requests_per_connection, this stream is the last one.
+            // (Not on an agent's tunnel, the relay's only way here: ClientConnection.agentTunnel.)
             goAway(ErrorCode.NO_ERROR, "overload");
             client.retire(ClientConnection.Retirement.OVERLOAD);
         }
@@ -1324,6 +1346,10 @@ final class Http2Connection extends Http2Endpoint {
         int idle = server.idleTimeoutMillis();
         long ack = options.settingsAckTimeout().toMillis();
         long shortest = idle > 0 ? Math.min(idle, ack) : ack;
+        long keepalive = keepaliveNanos;
+        if (keepalive > 0) {
+            shortest = Math.min(shortest, TimeUnit.NANOSECONDS.toMillis(Math.min(keepalive, keepaliveAckNanos)));
+        }
         return Math.max(25, Math.min(1000, shortest / 4));
     }
 
@@ -1351,14 +1377,16 @@ final class Http2Connection extends Http2Endpoint {
             });
             return;
         }
+        if (keepaliveSilent(now)) return;
         if (activeStreams > 0) return;
         long goAway = goAwayNanos;
         if (goAway != 0) {
             if (now - Math.max(goAway, lastStreamEndNanos) > CLOSE_GRACE_NANOS) closeAsync();
             return;
         }
-        if (server.overload.reducesTimeouts()) {
-            // reduce_timeouts scales the idle timeout here, not the write progress one above.
+        if (server.overload.reducesTimeouts() && !client.agentTunnel()) {
+            // reduce_timeouts scales the idle timeout here, not the write progress one above, and
+            // not an agent's tunnel's (ClientConnection.agentTunnel).
             idle = server.clientIdleTimeoutMillis();
             idleNanos = TimeUnit.MILLISECONDS.toNanos(idle);
         }
@@ -1370,6 +1398,38 @@ final class Http2Connection extends Http2Endpoint {
                 goAway(ErrorCode.NO_ERROR, "idle");
             });
         }
+    }
+
+    /**
+     * The keepalive's part of a tick ({@link #keepalive}): PINGs a peer silent for the interval,
+     * once per silence, and closes the connection when it stays silent past the PING's timeout.
+     *
+     * @return whether the connection is being closed
+     */
+    private boolean keepaliveSilent(long now) {
+        long interval = keepaliveNanos;
+        if (interval <= 0) return false;
+        long last = lastFrameNanos;
+        long silent = now - last;
+        if (silent > interval + keepaliveAckNanos) {
+            LOG.log(Level.DEBUG, logPrefix + "closing: no frame from the peer for "
+                    + TimeUnit.NANOSECONDS.toMillis(silent) + " ms, though it was sent a PING");
+            closeAsync();
+            return true;
+        }
+        if (silent > interval && !(keepalivePinged && keepalivePingFrame == last)) {
+            keepalivePinged = true;
+            keepalivePingFrame = last;
+            long data = now;
+            Thread.ofVirtual().start(() -> {
+                try {
+                    ping(data);
+                } catch (IOException e) {
+                    // The connection is going; the next tick closes it if nothing arrives.
+                }
+            });
+        }
+        return false;
     }
 
     /** Closes the client connection on a thread of its own: closing runs trackers and pool code. */

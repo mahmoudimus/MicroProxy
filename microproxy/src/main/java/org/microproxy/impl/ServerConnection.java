@@ -70,6 +70,12 @@ class ServerConnection {
      */
     volatile boolean http2;
     /**
+     * The connection speaks HTTP/2 with prior knowledge over plain TCP (a reverse proxy's {@code
+     * h2c://} upstream): {@link #http2} without a TLS handshake, whose requests carry {@code
+     * :scheme http}.
+     */
+    volatile boolean priorKnowledge;
+    /**
      * Made for interception, but its TLS handshake waits for the client's ClientHello, whose ALPN
      * protocols and server name it mirrors: until {@link #layerTls}, the socket is the plain
      * connection (or tunnel, through chained proxies or a proxy the client chose) to the server.

@@ -970,6 +970,196 @@ which builds the record even without trackers; `FlowRecord.trace()` carries the 
 request id becomes the record's unique id. With `FlowTracer.NOOP` every call is skipped behind one
 comparison. The `microproxy-otel` module implements the hook.
 
+## Reverse tunnels: `TunnelHandshake`
+
+The relay and agent of [issue #94](https://github.com/mahmoudimus/MicroProxy/issues/94) open a
+tunnel with an HTTP/1.1 upgrade, after which the connection carries HTTP/2 with the roles swapped.
+`TunnelHandshake` is the codec for that upgrade and nothing else:
+
+- `writeRequest` (agent): `GET <path> HTTP/1.1` with `Host`, `Connection: Upgrade`,
+  `Upgrade: microproxy-tunnel/1`, `Authorization: Bearer <token>` (left out without a token) and
+  `MicroProxy-Backend: <name>`. A field it could not send as given is an `IllegalArgumentException`.
+- `readRequest` (relay) reads the head one byte at a time up to CRLFCRLF, never through a buffering
+  reader, so the bytes after it stay in the stream; at most `maxHeadBytes` are read (431 past
+  that). `parse(byte[])` validates a head a listener has already read. Both require `GET` of the
+  exact path (404 otherwise, 405 for another method) over HTTP/1.1, CRLF line ends with no other CR,
+  LF or control character but HTAB, no obs-fold, one `Host`, no body, `microproxy-tunnel/1` in
+  `Upgrade` with the `upgrade` option in `Connection` (426 otherwise) and exactly one
+  `MicroProxy-Backend` that is a lower-case DNS label (`[a-z0-9][a-z0-9-]{0,62}`).
+  `Head.bearerToken()` gives the token; checking it is the authenticator's job. `Head.toString()`
+  prints `<redacted>` for `Authorization` and `Proxy-Authorization`, so logging a head does not
+  log the token.
+- `writeAccept` sends the `101`; `writeRefusal` sends 400, 401, 403, 404, 405, 426, 429, 431 or
+  503 built from the status alone, so a refusal (and the fixed `HttpParseException` messages) never
+  repeats the agent's token or backend.
+- `readResponse` (agent) reads the relay's head the same way, so the relay's HTTP/2 preface stays
+  in the stream. Interim `1xx` heads before it (`100`, `103` from a front end) are skipped (RFC 9110
+  section 15.2) and count toward `maxHeadBytes`; another final status is a `RefusedException`
+  carrying it, and a `101` must upgrade to exactly `microproxy-tunnel/1`.
+
+## Reverse tunnels: `TunnelListener` and `TunnelRegistry`
+
+A relay with a tunnel port (`RelayOptions.tunnelPort() >= 0`) gets a `TunnelListener` as its
+`TunnelService` (`DefaultHttpProxyServer.tunnelService`). It binds the port on the listener's address, and runs each connection on a
+virtual thread of its own: TLS as the server (`RelayOptions.tls()`, else the listener's
+`SslContextSource`; plaintext only with `allowPlaintextForTests`, otherwise the constructor
+throws), then `TunnelHandshake.readRequest`, then the `TunnelAuthenticator`. It refuses with 401
+when the authenticator returns null or throws, and with 403 when the principal's backend is not
+the one the request names. Then it answers `101` and hands the socket to `TunnelRegistry.adopt`.
+
+- **Head timeout.** Everything before the `101`, the TLS handshake included, runs under the request
+  head timeout. The read timeout is set to it, and a timer closes the socket at the deadline, so an
+  agent that sends a byte now and then is cut off too.
+- **Attempts per address.** `Attempts` keys them by `TunnelListener.key`: the IPv4 address, or
+  the IPv6 address's `/64`. It counts failures in one-minute windows, and upgrades in progress.
+  A window starts at the address's first failure. Refusals count, and so do malformed heads,
+  timeouts and failed TLS handshakes. A `429`, a `503` (the relay is stopping) and an upgrade
+  that succeeded do not count.
+  - Before it asks the authenticator, an upgrade takes one of its address's attempts
+    (`Attempt.charge`), which counts as a failure unless a `101` gives it back (`refund`).
+    Concurrent upgrades therefore see each other, and the authenticator is asked at most
+    `maxUpgradeAttemptsPerAddress` times per window for failing credentials.
+  - Once an address reaches the limit, the listener answers it `429` until the window ends.
+  - The accept loop admits at most `maxUpgradeAttemptsPerAddress` upgrades in progress per
+    address (`admit`), and closes any connection beyond that before its TLS handshake, uncounted.
+  - Entries are kept in a `LinkedHashMap` ordered by window start. Each call drops the windows
+    that ended from the front, so no call scans the table. An entry with upgrades in progress gets
+    a fresh window instead. Past `MAX_TRACKED_ADDRESSES` (16,384) the oldest entry is forgotten.
+- **Agents on the user listener.** A relay with `tunnelPort` -1 gets no `TunnelListener`, so
+  `start()` refuses it (`UnsupportedOperationException`) until agents are taken there.
+- **The carrier.** The upgraded socket becomes a `ServerConnection` to `tunnel:<backend>`, counted
+  in `server.stats.cluster(null, "tunnel:<backend>")`. Its flow context is the agent's: its
+  address, and the `agentId` as the user name.
+- **Client certificates.** With `RelayOptions.agentTrust()`, the handshake runs on a context of its
+  own (`TunnelTls.relayContext`): a key manager that asks the `SslContextSource` for the key
+  material of the handshake's SNI name, and a PKIX trust manager over the agents' CAs. After
+  `SslContextSource.configure`, `TunnelListener.configure` sets `wantClientAuth`, or
+  `needClientAuth` when `RelayOptions.agentCertificateRequired()`, on that socket's own
+  `SSLParameters`, so the user listener, which may share the source, asks for nothing. The
+  verified chain reaches the authenticator in `TunnelHello.sslSession()`;
+  `CertificateTunnelAuthenticator` reads the backend from its names.
+
+`TunnelRegistry` wraps its own `Http2Origins.forTunnels(server, keepalive, pingAckTimeout)`:
+
+- **Keys.** A tunnel's key is (`Http2Origins.TUNNEL_ISOLATION`, `tunnel:<backend>`). For that
+  isolation, `Key` keeps the authority exactly as given. Normalized as a `host:port`,
+  `tunnel:0443` would become `tunnel:443`, which is another backend's key.
+- **Adopting.** `adoptTunnel` starts `Http2UpstreamConnection` (preface and SETTINGS) on the
+  carrier. No exchange claimed the making of that connection.
+- **Streams.** `reserve` tries the tunnels with the fewest `streamCount()` first. It takes the
+  counts once before sorting, and keeps list order among equal counts. Other `Http2Origins`
+  instances keep their first-with-room order.
+- **`stream(backend, flow, log, head)`.** Calls `Http2Origins.stream` with `waitMillis` 0, and
+  calls `connectFailed` at once when it gets null. Otherwise the caller would hold a claim to make
+  a connection that never comes, and other requests for the backend would wait on it.
+  `hasAgents(backend)` tells "no agent" (503 `UH`) apart from "every agent full".
+- **`stream(backend, avoid, flow, log, head, waitMillis)`.** What a user request takes
+  (`ClientConnection.tunnelStream`). It calls `Http2Origins.tunnelStream`, which reserves a stream
+  on the least-loaded tunnel other than `avoid`'s carrier, then on `avoid`'s, and claims no
+  connection's making. When the backend has agents but all are full, it looks again after pauses
+  of 1 ms doubling to 20 ms until `waitMillis` ends, because a tunnel signals nothing when a stream
+  ends. It stops at once when the backend has no agent left. `waiting()` counts the requests in
+  that loop, for tests.
+- **`snapshot()`.** Lists the open tunnels for the admin: backend, agent id, remote address, when
+  it connected, streams, and whether it is going away.
+
+`Http2UpstreamConnection.tunnel` is set for connections of `Http2Origins.forTunnels` alone:
+
+- A tunnel is never coalesced and never closed for being idle.
+- On the timer it sends a PING once `keepaliveInterval` has passed since the last one was answered.
+- When a PING goes unanswered for `pingAckTimeout`, it closes the connection. `close` then calls
+  `origins.remove`, as a GOAWAY does, so the dead agent takes no new streams.
+- The tick runs at least every quarter of the shorter of the two durations.
+
+### The agent: `TunnelAgent` and `TunnelDialer`
+
+`TunnelAgent` is the agent's `TunnelService`. `start()` runs `AgentOptions.connections()` loops,
+each on a virtual thread: dial, upgrade, serve, wait, again. Loop `i` has a home relay,
+`i % relays`: it dials its home first, and after each failed dial the next relay in turn. While
+it serves a tunnel away from home, `returnHome` dials the home relay at the backoff's pace; once
+that works, the away tunnel gets `stopGracefully` and finishes on a thread of its own, and the
+loop serves the new one. A single shared round-robin counter would leave every tunnel on the
+relay that stayed up after another restarted.
+
+- `TunnelDialer` is the only place an agent makes a socket: TCP with the server's connect timeout,
+  then `Tls.clientHandshake` with the agent's `SSLContext` (the JVM default without one), the relay
+  host as SNI, ALPN `http/1.1` and HTTPS endpoint identification. Client certificates and dialing
+  through an outbound proxy belong here, not in the loop.
+- With `AgentOptions.clientKeyMaterial()`, `TunnelDialer` dials with `TunnelTls.agentContext`: a
+  key manager that offers that one certificate whenever the relay asks, whatever CAs the relay
+  names, and the trust of the agent's context (`SslContexts.trustManagerOf`; `AgentOptions.build`
+  refuses a context whose trust is unknown).
+- With `AgentOptions.via()` (and a relay that `noProxy()` does not match), `TunnelDialer` connects to
+  the proxy instead, with TLS to it for `https://` (`viaTrust()`, never the agent's own `trust()`),
+  writes `CONNECT host:port` with `Proxy-Authorization: Basic` from the URI's user information,
+  and reads the answer with `TunnelHandshake.readHead`, one byte at a time, so the relay's first
+  TLS byte stays in the stream. The relay's TLS is then layered on that socket. `ClientConnection`'s
+  chained-proxy `CONNECT` is tied to a client exchange, so this is a small writer of its own. A
+  non-`2xx` answer is a `ProxyRefusedException`, which `TunnelAgent` logs at `WARNING` and counts
+  as a failed dial.
+- After the `101` the socket is a `ClientConnection` like an accepted one: `DefaultHttpProxyServer.serveTunnel`
+  adds it to `connections` and runs it on the connection executor, so drains and graceful stops
+  reach it and wait for its streams. The agent's server is in reverse mode with an h2c-only
+  listener (`DefaultHttpProxyServerBootstrap.agentDefaults`), so `run()` reads the relay's HTTP/2
+  preface and `Http2Connection` serves the tunnel; `reverseProxyTarget` sends every stream to the
+  target. The client address of these connections is the relay's.
+- `open` writes the upgrade request to `OutputStream.nullOutputStream()` before it dials: a token
+  that is not `token68` is an `UnsendableException`, logged at `WARNING` as a configuration error,
+  and nothing is dialed. The backend name is checked at startup (`DefaultHttpProxyServer.checkTunnels`,
+  with `TunnelHandshake.isBackendName`, which allows no `_` where `TunnelPrincipal` does), and so
+  is PROXY protocol on the listener, which the tunnels never carry.
+- Waits: after a failure (a refused upgrade included) or a tunnel that closed, the loop waits
+  `backoff.delay(failures)`. A tunnel open longer than `HEALTHY_AFTER` (10 s) resets the count to 1;
+  a shorter one counts up, so a relay that accepts and closes is not dialed in a busy loop.
+- `stop(drain)` stops the loops, closes sockets still dialing, sends GOAWAY on every tunnel
+  (`ClientConnection.stopGracefully`) and closes what is left at the earliest deadline any call
+  set. `stopAccepting()` stops the loops and leaves the tunnels open.
+- The tunnel's idleness is `Http2Connection`'s: its idle timer counts any frame, PINGs included,
+  so a relay's keepalive keeps a tunnel open, and a relay that goes silent gets GOAWAY after the
+  idle timeout and the tunnel is dialed again.
+- That timer skips connections with open streams, and does nothing with no idle timeout, so
+  each tunnel also gets `ClientConnection.keepTunnelAlive` and then `Http2Connection.keepalive`:
+  after `TunnelAgent.KEEPALIVE` (30 s) with no frame from the relay, the tick sends one PING
+  (`Http2Endpoint.ping`), and after `PING_ACK_TIMEOUT` (10 s) more it closes the connection.
+
+## A relay's user requests
+
+A relay (`withRelay`) serves its users as a reverse proxy does: `DefaultHttpProxyServer.reverseProxy`
+is `RELAY_ORIGIN` (`http://relay.invalid`, never connected to) and `keepHostHeader` is on, so every
+check of reverse mode applies unchanged to its user requests. They are made origin-form
+(`reverseProxyTarget`), keeping the user's `Host`; `proxyToTunnel` gives one without a `Host` the
+backend's name, so the agent never sees `tunnel:<backend>` as `:authority`. `CONNECT` is refused
+with 400, so MITM never engages: `DefaultHttpProxyServer.mitmManager` is null, and the admin's
+`mitm` feature false. There is no CONNECT-UDP (`connectUdpTemplate` is null; a relay that sets
+`withManInTheMiddle` or `withConnectUdp` logs a warning). HTTP/3 is served in the `REVERSE` role,
+without datagrams, next to the TLS listener only, and TCP responses advertise it in `Alt-Svc`.
+The admin's `reverse_proxy` feature stays false.
+
+`handleFilteredRequest` sends them to `proxyToTunnel` instead of the upstream. It sets
+`Exchange.tunnelBackend` to `RelayOptions.defaultBackend()`, or answers 502 (`NoRoute`) when that
+is null. `proxyRequest` then differs only in how it gets its connection:
+
+- No HTTP/3, pooled, per-client or HTTP/2-origin connection, and no chained-proxy route: the next
+  hop is the agent, as an origin.
+- In the attempt loop, `tunnelStream` asks `TunnelRegistry.stream`, waiting up to the connect
+  timeout (at least a second) while every agent is at its `SETTINGS_MAX_CONCURRENT_STREAMS`. With
+  no stream, `noTunnelStream` answers 503 `UH` (`NoTunnelAgent`) when the backend has no agent,
+  else 503 `UO` (`NoConnectionAvailable`, counted as the cluster's `cx_pool_overflow`).
+- A stream the agent left unprocessed (`REFUSED_STREAM`, or above a GOAWAY's last stream id) is
+  sent again once, preferring another tunnel. A stream that fails after the agent may have seen
+  it, such as one whose tunnel dropped, is answered 502 and not sent again.
+- A streamed request body is read through a `ReplayableBody`, which keeps a copy of the bytes
+  read, up to `TUNNEL_REPLAY_LIMIT` (64 KiB), so `Exchange.bodyReplayable()` holds and the request
+  may go again. On the retry the attempt loop calls `rewind()`: reads return the copy, then the
+  rest from the user. It also drops `Expect: 100-continue` once the user has begun sending. The
+  copy is dropped past the limit, and when filters read the body piece by piece (`next()`), since
+  they have seen those pieces. `send` lets a streamed body go again only when it is still kept
+  after relaying: on the exchange's thread, or for a `RequestPump` once its thread has ended
+  (`endedReplayable`). A pump stopped in a read from the user for 100 ms is not waited for, and
+  the request is answered 502.
+- A WebSocket for an agent without `SETTINGS_ENABLE_CONNECT_PROTOCOL` is answered 502 rather than
+  tried on another connection, since the tunnel is the only way to the backend.
+
 ## Notes for later
 
 - CONNECT-UDP to an upstream MASQUE proxy (HTTP/3 chained proxies).

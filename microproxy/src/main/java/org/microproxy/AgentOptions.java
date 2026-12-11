@@ -1,12 +1,16 @@
 package org.microproxy;
 
 import java.net.URI;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.function.Supplier;
 import javax.net.ssl.SSLContext;
+import org.microproxy.tls.SslContexts;
 
 /**
  * Makes the proxy an agent for reverse tunnels ({@link HttpProxyServerBootstrap#withAgent}): it
@@ -16,7 +20,8 @@ import javax.net.ssl.SSLContext;
  * {@link #target()} and nowhere else, with the agent's filters, scripts, cache and logs.
  *
  * <p>The agent keeps {@link #connections()} tunnels open, spread over its {@link #relays()}, and
- * opens a new one after each that closes or fails, waiting as its {@link #backoff()} says.
+ * opens a new one after each that closes or fails, waiting as its {@link #backoff()} says. It
+ * dials them directly, or through an outbound proxy with {@code CONNECT} ({@link #via()}).
  *
  * <pre>{@code
  * MicroProxy.bootstrap()
@@ -30,7 +35,9 @@ import javax.net.ssl.SSLContext;
  * }</pre>
  *
  * <p>Starting fails without a target (here or {@link HttpProxyServerBootstrap#withReverseProxy}),
- * when the two differ, without the {@code http2-codec} module, and with SOCKS or transparent mode.
+ * when the two differ, without the {@code http2-codec} module, with SOCKS or transparent mode,
+ * with PROXY protocol on the listener, with a backend name that has {@code _}, and with an {@code
+ * h2c://} target while HTTP/2 to servers is off ({@code withHttp2Upstream(false)}).
  *
  * <p>Instances are immutable and thread-safe.
  */
@@ -44,6 +51,10 @@ public final class AgentOptions {
     private final SSLContext trust;
     private final RetryBackoff backoff;
     private final boolean allowPlaintextForTests;
+    private final KeyMaterial clientKeyMaterial;
+    private final URI via;
+    private final NoProxyRules noProxy;
+    private final SSLContext viaTrust;
 
     private AgentOptions(Builder b) {
         relays = b.relays;
@@ -54,6 +65,10 @@ public final class AgentOptions {
         trust = b.trust;
         backoff = b.backoff;
         allowPlaintextForTests = b.allowPlaintextForTests;
+        clientKeyMaterial = b.clientKeyMaterial;
+        via = b.via;
+        noProxy = b.noProxy;
+        viaTrust = b.viaTrust;
     }
 
     /**
@@ -81,6 +96,10 @@ public final class AgentOptions {
         b.trust = trust;
         b.backoff = backoff;
         b.allowPlaintextForTests = allowPlaintextForTests;
+        b.clientKeyMaterial = clientKeyMaterial;
+        b.via = via;
+        b.noProxy = noProxy;
+        b.viaTrust = viaTrust;
         return b;
     }
 
@@ -134,8 +153,9 @@ public final class AgentOptions {
     /**
      * How long the agent waits before it opens a tunnel again after one closed or failed
      * (default {@code RetryBackoff.exponentialWithJitter(1 s, 30 s)}). Failures in a row count up
-     * and a tunnel that opens starts the count again; the policy's budget does not apply, since an
-     * agent never gives up.
+     * (a refused upgrade, 401 or 403 included, and a tunnel that closes within 10 seconds of
+     * opening) and a tunnel that stayed open longer starts the count again; the policy's budget
+     * does not apply, since an agent never gives up.
      *
      * @return the reconnect backoff
      */
@@ -148,12 +168,77 @@ public final class AgentOptions {
         return allowPlaintextForTests;
     }
 
+    /**
+     * The client certificate the agent presents to its relays, or null (the default) when it
+     * presents none beyond what its {@link #trust()} context's own key manager may present.
+     *
+     * @return the certificate chain and private key, or null
+     */
+    public KeyMaterial clientKeyMaterial() {
+        return clientKeyMaterial;
+    }
+
+    /**
+     * The outbound proxy the agent reaches its relays through, with {@code CONNECT}: {@code
+     * http://[user:password@]host[:port]} or {@code https://...} (TLS to the proxy too). The
+     * tunnel's own TLS runs inside the {@code CONNECT} tunnel, end to end with the relay, so the
+     * proxy sees neither the token nor the requests. Null (the default) dials relays directly.
+     *
+     * @return the proxy's URI, credentials included, or null
+     */
+    public URI via() {
+        return via;
+    }
+
+    /**
+     * The relays dialed directly although {@link #via()} names a proxy: those whose host and port
+     * these rules match ({@code NO_PROXY} syntax).
+     *
+     * @return the bypass rules, never null ({@link NoProxyRules#none()} by default)
+     */
+    public NoProxyRules noProxy() {
+        return noProxy;
+    }
+
+    /**
+     * The TLS context for an {@code https://} {@linkplain #via() proxy}, or null for the JVM's
+     * default. It is not the {@link #trust()} the relay is checked with: the proxy gets no client
+     * certificate of the agent's.
+     *
+     * @return the proxy's TLS context, or null
+     */
+    public SSLContext viaTrust() {
+        return viaTrust;
+    }
+
     @Override
     public String toString() {
         return "AgentOptions[relays=" + relays + ", backend=" + backend + ", target=" + target
                 + ", connections=" + connections + ", token=" + (token == null ? "none" : "set")
                 + ", trust=" + (trust == null ? "default" : trust.getProtocol()) + ", backoff=" + backoff
-                + ", allowPlaintextForTests=" + allowPlaintextForTests + "]";
+                + ", allowPlaintextForTests=" + allowPlaintextForTests
+                + (clientKeyMaterial == null ? "" : ", clientCertificate="
+                        + clientKeyMaterial.chain().get(0).getSubjectX500Principal().getName())
+                + ", via=" + (via == null ? "direct" : redacted(via))
+                + ", noProxy=" + (noProxy.isEmpty() ? "none" : "set") + "]";
+    }
+
+    /** {@code uri} with its user information, if any, replaced by {@code ***}. */
+    private static String redacted(URI uri) {
+        String text = uri.toString();
+        return uri.getRawUserInfo() == null ? text : text.replace(uri.getRawUserInfo() + "@", "***@");
+    }
+
+    /** The user name of {@code proxy}'s user information, percent-decoded; null without any. */
+    private static String proxyUser(URI proxy) {
+        String info = proxy.getRawUserInfo();
+        if (info == null) return null;
+        int colon = info.indexOf(':');
+        return percentDecode(colon >= 0 ? info.substring(0, colon) : info);
+    }
+
+    private static String percentDecode(String s) {
+        return URLDecoder.decode(s.replace("+", "%2B"), StandardCharsets.UTF_8);
     }
 
     /** Builds {@link AgentOptions}. */
@@ -167,14 +252,19 @@ public final class AgentOptions {
         private RetryBackoff backoff = RetryBackoff.exponentialWithJitter(
                 java.time.Duration.ofSeconds(1), java.time.Duration.ofSeconds(30));
         private boolean allowPlaintextForTests;
+        private KeyMaterial clientKeyMaterial;
+        private URI via;
+        private NoProxyRules noProxy = NoProxyRules.none();
+        private SSLContext viaTrust;
 
         private Builder() {}
 
         /**
          * The relays the agent dials (required), replacing earlier ones: each an absolute {@code
-         * https} URI with a host, and without user information, a query or a fragment. A path
-         * other than empty or {@code /} must be one a relay accepts as its tunnel path (see
-         * {@link RelayOptions.Builder#tunnelPath}). The agent's tunnels are spread over them.
+         * https} URI with a host, a port of 1 to 65535 if any, and without user information, a
+         * query or a fragment. A path other than empty or {@code /} must be one a relay accepts as
+         * its tunnel path (see {@link RelayOptions.Builder#tunnelPath}). The agent's tunnels are
+         * spread over them.
          *
          * @param relays the relays, at least one
          * @return this builder
@@ -204,7 +294,9 @@ public final class AgentOptions {
          * The backend the agent serves (required), which the relay's authenticator checks its
          * credentials against.
          *
-         * @param backend a backend name (see {@link TunnelPrincipal})
+         * @param backend a backend name (see {@link TunnelPrincipal}); an agent's goes in the
+         *     upgrade's {@code MicroProxy-Backend} header, which takes no {@code _}, so a name with
+         *     one is accepted here and refused when the agent starts
          * @return this builder
          * @throws IllegalArgumentException if the name is not a valid backend name
          */
@@ -214,9 +306,10 @@ public final class AgentOptions {
         }
 
         /**
-         * Where the agent sends the requests that come down its tunnels: an {@code http} or
-         * {@code https} backend. Null (the default) takes {@link
-         * HttpProxyServerBootstrap#withReverseProxy}'s; starting fails when neither is set.
+         * Where the agent sends the requests that come down its tunnels: an {@code http}, {@code
+         * https} or {@code h2c} (HTTP/2 with prior knowledge, such as a cleartext gRPC server)
+         * backend. Null (the default) takes {@link HttpProxyServerBootstrap#withReverseProxy}'s;
+         * starting fails when neither is set.
          *
          * @param target the backend's address, or null
          * @return this builder
@@ -224,7 +317,8 @@ public final class AgentOptions {
          */
         public Builder target(ReverseProxyMode target) {
             if (target != null && target.rawTcp()) {
-                throw new IllegalArgumentException("an agent's target is an http:// or https:// backend, not " + target);
+                throw new IllegalArgumentException("an agent's target is an http://, https:// or h2c:// backend, not "
+                        + target);
             }
             this.target = target;
             return this;
@@ -300,11 +394,138 @@ public final class AgentOptions {
         }
 
         /**
+         * The client certificate the agent presents to its relays (none by default), for a relay
+         * that authenticates agents by certificate ({@link RelayOptions.Builder#agentTrust},
+         * {@link CertificateTunnelAuthenticator}). The agent presents it whenever a relay asks for
+         * a certificate, whichever CAs the relay says it trusts, provided its key type is one the
+         * handshake allows; the key manager of the {@link #trust} context, if any, is then not
+         * used. The relay's certificate is still checked with {@link #trust}'s trust:
+         * the JDK's default trust store, or that of a context made by {@link SslContexts} or {@link
+         * org.microproxy.tls.CertificateAuthority#clientContext()}, whose trust can be read; a
+         * context of another kind cannot be combined with this (put the key in its key manager
+         * instead). Without {@link #trust}, a JVM default context the application set ({@link
+         * SSLContext#setDefault}) counts as such a context: unless {@link SslContexts} made it,
+         * the agent refuses to start rather than check relays with the trust store instead.
+         *
+         * @param keyMaterial the certificate chain, the agent's certificate first, and its
+         *     private key; or null for none
+         * @return this builder
+         */
+        public Builder clientKeyMaterial(KeyMaterial keyMaterial) {
+            this.clientKeyMaterial = keyMaterial;
+            return this;
+        }
+
+        /**
+         * Reaches the relays through an outbound HTTP proxy, which the agent asks for a tunnel to
+         * each relay with {@code CONNECT host:port}; null (the default) dials them directly. The
+         * agent's TLS to the relay, and the upgrade, run inside that tunnel, so the relay's
+         * certificate is checked as on a direct dial. A proxy that refuses ({@code 407} included)
+         * counts as a failed dial: the agent waits as its {@link #backoff} says and tries again.
+         *
+         * <p>This proxy is the agent's own, for its tunnels only; {@link
+         * HttpProxyServerBootstrap#withChainProxyManager} and the {@code upstream_proxy} settings
+         * are for the requests the agent forwards to its target. See {@link #viaEnvironment()} for
+         * {@code HTTPS_PROXY}.
+         *
+         * @param proxy {@code http://[user:password@]host[:port]} (default port 80) or {@code
+         *     https://...} (TLS to the proxy, default port 443), with no path but {@code /}, query
+         *     or fragment; percent-encoded user information is decoded and sent as {@code
+         *     Proxy-Authorization: Basic}; or null
+         * @return this builder
+         * @throws IllegalArgumentException if the URI is not such a URI, its port is not 1 to
+         *     65535, or its user name has a {@code :}, which Basic credentials cannot carry
+         */
+        public Builder via(URI proxy) {
+            if (proxy != null) checkVia(proxy);
+            this.via = proxy;
+            return this;
+        }
+
+        /**
+         * The relays dialed directly although {@link #via} names a proxy: those whose host and
+         * port {@code rules} match (default {@link NoProxyRules#none()}).
+         *
+         * @param rules the bypass rules, or null for none
+         * @return this builder
+         */
+        public Builder noProxy(NoProxyRules rules) {
+            this.noProxy = rules == null ? NoProxyRules.none() : rules;
+            return this;
+        }
+
+        /**
+         * The TLS context for an {@code https://} {@linkplain #via proxy}: its trust decides which
+         * proxy certificates are accepted. Null (the default) is the JVM's default.
+         *
+         * @param trust the TLS context, or null
+         * @return this builder
+         */
+        public Builder viaTrust(SSLContext trust) {
+            this.viaTrust = trust;
+            return this;
+        }
+
+        /**
+         * Takes {@link #via} and {@link #noProxy} from the process's environment: {@link
+         * #viaEnvironment(Map) viaEnvironment(System.getenv())}. Without this call the agent
+         * ignores {@code HTTPS_PROXY} and {@code NO_PROXY}.
+         *
+         * @return this builder
+         * @throws IllegalArgumentException if the proxy variable is not an {@code http://} or
+         *     {@code https://} proxy (see {@link #via})
+         */
+        public Builder viaEnvironment() {
+            return viaEnvironment(System.getenv());
+        }
+
+        /**
+         * Takes {@link #via} and {@link #noProxy} from {@code env}, as curl does for an {@code
+         * https} URL: the proxy from {@code https_proxy}, else {@code HTTPS_PROXY}, a value
+         * without a scheme being {@code http://}; the bypass rules from {@code no_proxy}, else
+         * {@code NO_PROXY}. Every relay is reached with {@code CONNECT}, so the same variables
+         * apply to an {@code http://} test relay. Without a proxy variable the agent dials
+         * directly. Both settings are replaced, and read now, not at each dial.
+         *
+         * @param env the environment variables
+         * @return this builder
+         * @throws IllegalArgumentException if the proxy variable is not an {@code http://} or
+         *     {@code https://} proxy (see {@link #via})
+         */
+        public Builder viaEnvironment(Map<String, String> env) {
+            Objects.requireNonNull(env, "env");
+            String proxy = firstSet(env, "https_proxy", "HTTPS_PROXY");
+            NoProxyRules rules = NoProxyRules.parse(firstSet(env, "no_proxy", "NO_PROXY"));
+            URI uri = null;
+            if (proxy != null) {
+                try {
+                    uri = new URI(proxy.contains("://") ? proxy : "http://" + proxy);
+                } catch (java.net.URISyntaxException e) {
+                    // Neither the input nor the exception, whose message repeats it: it may carry a password.
+                    throw new IllegalArgumentException("HTTPS_PROXY is not a URI: " + e.getReason()
+                            + (e.getIndex() >= 0 ? " at index " + e.getIndex() : ""));
+                }
+            }
+            via(uri);
+            noProxy = rules;
+            return this;
+        }
+
+        private static String firstSet(Map<String, String> env, String... names) {
+            for (String name : names) {
+                String v = env.get(name);
+                if (v != null && !v.isBlank()) return v.strip();
+            }
+            return null;
+        }
+
+        /**
          * Builds the options.
          *
          * @return the options
-         * @throws IllegalStateException if no relay or backend was given, or a relay is {@code
-         *     http://} without {@link #allowPlaintextForTests}
+         * @throws IllegalStateException if no relay or backend was given, a relay is {@code
+         *     http://} without {@link #allowPlaintextForTests}, or a {@link #clientKeyMaterial}
+         *     comes with a {@link #trust} context whose trust cannot be read
          */
         public AgentOptions build() {
             if (relays.isEmpty()) throw new IllegalStateException("an agent needs a relay (AgentOptions.Builder.relays)");
@@ -317,7 +538,41 @@ public final class AgentOptions {
                     }
                 }
             }
+            if (clientKeyMaterial != null && trust != null && SslContexts.trustManagerOf(trust) == null) {
+                throw new IllegalStateException("a client certificate (AgentOptions.Builder.clientKeyMaterial) is combined"
+                        + " with the trust of the agent's TLS context (AgentOptions.Builder.trust), which can be read only from"
+                        + " contexts SslContexts makes; use one of those, or put the key in the context's own key manager");
+            }
             return new AgentOptions(this);
+        }
+
+        private static void checkVia(URI proxy) {
+            String scheme = proxy.getScheme() == null ? "" : proxy.getScheme().toLowerCase(Locale.ROOT);
+            // (The message never repeats the URI: it may carry a password.)
+            if (!scheme.equals("http") && !scheme.equals("https")) {
+                throw new IllegalArgumentException("an agent reaches its relays through an http:// or https:// proxy"
+                        + " (CONNECT), not " + (scheme.isEmpty() ? "one without a scheme" : scheme + "://"));
+            }
+            if (proxy.getHost() == null || proxy.getHost().isEmpty()) {
+                throw new IllegalArgumentException("the agent's proxy URI has no host");
+            }
+            String path = proxy.getRawPath();
+            if ((path != null && !path.isEmpty() && !path.equals("/")) || proxy.getRawQuery() != null
+                    || proxy.getRawFragment() != null) {
+                throw new IllegalArgumentException("the agent's proxy URI has a path, query or fragment");
+            }
+            if (!portInRange(proxy.getPort())) {
+                throw new IllegalArgumentException("the agent's proxy port is not 1 to 65535: " + proxy.getPort());
+            }
+            if (proxy.getRawUserInfo() != null && proxyUser(proxy).indexOf(':') >= 0) {
+                throw new IllegalArgumentException("the agent's proxy user name has a ':', which Basic credentials"
+                        + " cannot carry");
+            }
+        }
+
+        /** Whether a URI's {@code port} is none ({@code -1}) or one a socket can connect to. */
+        private static boolean portInRange(int port) {
+            return port == -1 || (port >= 1 && port <= 65535);
         }
 
         private static URI checkRelay(URI relay) {
@@ -334,6 +589,9 @@ public final class AgentOptions {
             }
             if (relay.getRawQuery() != null || relay.getRawFragment() != null) {
                 throw new IllegalArgumentException("the relay " + relay + " has a query or fragment");
+            }
+            if (!portInRange(relay.getPort())) {
+                throw new IllegalArgumentException("the relay " + relay + " has a port that is not 1 to 65535");
             }
             String path = relay.getRawPath();
             if (path != null && !path.isEmpty() && !path.equals("/")) {

@@ -30,7 +30,9 @@ These make the pages predictable for readers and for AI coding agents:
 
 - **One H1 per page**, the page's title, followed by a **1-3 sentence summary** of what the page
   covers and when to use it. The first sentence of that summary becomes the page's line in
-  `llms.txt`, so make it stand on its own.
+  `llms.txt`, so make it stand on its own. A page about something not yet released keeps the
+  summary as it will read once released, and adds a paragraph starting with `**Status:**` before
+  its first `##` heading; `llms.txt` appends that paragraph's first sentence to the page's line.
 - **Stable, descriptive headings.** Anchors come from heading text (GitHub's rules, which the site
   uses too), and other pages link to them: do not rename a heading without updating its links
   (`mkdocs build --strict` fails on a broken anchor). Prefer a heading to a bold run-in paragraph

@@ -46,6 +46,7 @@ import org.microproxy.extras.RequestMirror;
 import org.microproxy.extras.ResponseCompressor;
 import org.microproxy.extras.ServerReplay;
 import org.microproxy.extras.StickyCookie;
+import org.microproxy.impl.TunnelSettings;
 import org.microproxy.simd.Simd;
 import org.microproxy.stats.StatsRegistry;
 import org.microproxy.stats.StatsdSink;
@@ -83,9 +84,11 @@ public final class Launcher {
                                            URIs over plain HTTP, :scheme https on h2c) instead of
                                            opening TLS to the server for them, which
                                            --originate-tls (the default) does
-              --mode <mode>                regular, transparent, socks5 or
-                                           reverse:<scheme>://<host>[:<port>] (scheme http, https
-                                           or tcp; default https)
+              --mode <mode>                regular, transparent, socks5,
+                                           reverse:<scheme>://<host>[:<port>] (scheme http, https,
+                                           h2c (HTTP/2 with prior knowledge) or tcp; default https),
+                                           relay (a reverse-tunnel relay) or agent:<uri>[,<uri>...]
+                                           (an agent dialing those relays)
               --socks                      also serve SOCKS5 and SOCKS4(a) clients on the listener,
                                            told apart by their first byte
               --reverse <spec>             reverse proxy to one upstream: [scheme://]host[:port]
@@ -96,6 +99,23 @@ public final class Launcher {
               --path-with-escaped-slashes <action>  for paths with %2F or %5C: keep (default),
                                            reject (400), redirect (307 to the unescaped path) or
                                            unescape (and forward)
+              --tunnel-port <port>         with --mode relay (required in this version), the port
+                                           agents connect on (0 = any free port)
+              --tunnel-path <path>         with --mode relay, the path agents upgrade at (default
+                                           /.well-known/microproxy-tunnel)
+              --tunnel-tokens <file>       with --mode relay, the agents' backend=token entries
+              --tunnel-default-backend <name>  with --mode relay, the backend of user requests
+                                           routing gives none (default: answer 502)
+              --tunnel-backend <name>      with --mode agent:, the backend the agent serves
+              --tunnel-to <spec>           with --mode agent:, where the agent sends requests:
+                                           [scheme://]host[:port] (scheme http, https or h2c)
+              --tunnel-connections <n>     with --mode agent:, tunnels kept open (default 2)
+              --tunnel-token <token>       with --mode agent:, the bearer token it sends (visible
+                                           to other local users; prefer the next two)
+              --tunnel-token-file <file>   the same, read from the file's first line for each tunnel
+              --tunnel-token-env <name>    the same, read from this environment variable
+              --tunnel-allow-plaintext     for tests only: let a relay take agents without TLS, and
+                                           an agent dial http:// relays, sending tokens in the clear
               --idle-timeout <seconds>     idle connection timeout (default 70, 0 = none)
               --connect-timeout <millis>   outbound connect timeout (default 40000)
               --socket-upstream-receive-buffer <bytes>  SO_RCVBUF of connections to servers and
@@ -663,6 +683,8 @@ public final class Launcher {
         boolean keepServing = false;
         String healthCheckPath = null;
         boolean healthCheckPassThrough = false;
+        // The tunnel mode and settings of --config and of the flags, applied together at the end.
+        TunnelSettings.Sources tunnel = new TunnelSettings.Sources();
         if (queue.contains("--config")) {
             List<String> all = List.copyOf(queue);
             int i = all.indexOf("--config");
@@ -671,7 +693,7 @@ public final class Launcher {
             if (!java.nio.file.Files.isRegularFile(config)) {
                 throw new IllegalArgumentException("--config file not found: " + config.toAbsolutePath());
             }
-            bootstrap = MicroProxy.bootstrapFromFile(config);
+            bootstrap = tunnel.load(config);
         }
         while (!queue.isEmpty()) {
             String arg = queue.poll();
@@ -698,10 +720,23 @@ public final class Launcher {
                 case "--no-originate-tls" -> bootstrap.withTlsOrigination(false);
                 case "--mode" -> {
                     String mode = value(queue, arg);
-                    bootstrap.withReverseProxy(ReverseProxyMode.parseMode(mode));
-                    if (mode.strip().equals("transparent")) bootstrap.withTransparent(true);
-                    bootstrap.withSocksServer(mode.strip().equals("socks5"));
+                    tunnel.mode(mode);
+                    if (TunnelSettings.isTunnelMode(mode)) {
+                        // relay or agent:<uri>[,<uri>...]: configured once every --tunnel-* flag is read.
+                        bootstrap.withReverseProxy((ReverseProxyMode) null);
+                        bootstrap.withSocksServer(false);
+                    } else {
+                        bootstrap.withReverseProxy(ReverseProxyMode.parseMode(mode));
+                        if (mode.strip().equals("transparent")) bootstrap.withTransparent(true);
+                        bootstrap.withSocksServer(mode.strip().equals("socks5"));
+                        bootstrap.withRelay(null).withAgent(null);
+                    }
                 }
+                case "--tunnel-port", "--tunnel-path", "--tunnel-tokens", "--tunnel-default-backend",
+                        "--tunnel-backend", "--tunnel-to", "--tunnel-connections", "--tunnel-token",
+                        "--tunnel-token-file", "--tunnel-token-env" ->
+                        tunnel.set(arg.substring(2).replace('-', '_'), value(queue, arg));
+                case "--tunnel-allow-plaintext" -> tunnel.set("tunnel_allow_plaintext", "true");
                 case "--socks" -> bootstrap.withSocksDetection(true);
                 case "--reverse" -> {
                     bootstrap.withReverseProxy(ReverseProxyMode.parse(value(queue, arg)));
@@ -990,6 +1025,7 @@ public final class Launcher {
                 throw new IllegalArgumentException(e.getMessage(), e);
             }
         }
+        tunnel.apply(bootstrap, console::println);
         if (healthCheckPath != null) {
             bootstrap.withHealthCheckPath(healthCheckPath, healthCheckPassThrough);
         } else if (healthCheckPassThrough) {

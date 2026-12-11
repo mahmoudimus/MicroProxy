@@ -67,7 +67,7 @@ See [Transparent mode](../guides/transparent-mode.md), [Reverse proxy](../guides
 
 | Flag | Meaning | Property |
 |---|---|---|
-| `--mode <mode>` | regular, transparent, socks5 or reverse:<scheme>://<host>[:<port>] (scheme http, https or tcp; default https) | `mode` |
+| `--mode <mode>` | regular, transparent, socks5, reverse:<scheme>://<host>[:<port>] (scheme http, https, h2c (HTTP/2 with prior knowledge) or tcp; default https), relay (a reverse-tunnel relay) or agent:<uri>[,<uri>...] (a reverse-tunnel agent dialing those relays; see [Reverse tunnels](#reverse-tunnels)) | `mode` |
 | `--transparent` | do not add Via / strip hop-by-hop headers, and route TLS that arrives without CONNECT by its SNI | `transparent` |
 | `--transparent-tls-port <port>` | port SNI-routed TLS and QUIC go to (default 443) | `transparent_tls_port` |
 | `--allow-requests-to-origin-server` | accept origin-form requests, routed by Host (for transparent HTTP) | `allow_requests_to_origin_server` |
@@ -80,6 +80,50 @@ See [Transparent mode](../guides/transparent-mode.md), [Reverse proxy](../guides
 | `--socks` | also serve SOCKS5 and SOCKS4(a) clients on the listener, told apart by their first byte | `socks` |
 | `--no-originate-tls` | refuse https:// requests sent without CONNECT (absolute URIs over plain HTTP, :scheme https on h2c) instead of opening TLS to the server for them, which --originate-tls (the default) does | `originate_tls=false` |
 | `--originate-tls` | fetch `https://` requests sent without CONNECT over TLS the proxy opens to the server (the default; overrides `originate_tls=false` from `--config`) | `originate_tls=true` |
+
+## Reverse tunnels
+
+A relay (`--mode relay`) takes tunnels from agents and sends its users' requests down them; an
+agent (`--mode agent:https://relay.example.com`) runs next to a backend that accepts no inbound
+connections, dials out to one or more relays (comma-separated) and serves the requests that come
+down its tunnels to `--tunnel-to`, as a reverse proxy would. Both modes are being built in [issue
+#94](https://github.com/mahmoudimus/MicroProxy/issues/94). A `--tunnel-*` flag needs the mode it
+belongs to, given here or in the `--config` file, and replaces that file's setting of the same
+name; the file's other tunnel settings are kept. The file and the flags are checked together, so
+a shared file can leave a required setting, such as `--tunnel-tokens` or `--tunnel-backend`, to
+each host's command line. A token flag replaces the file's token, however the file gives it. A
+`--mode` replaces the file's mode; one of the other role, or a mode that is not a tunnel mode,
+drops the file's tunnel settings too. In this version agents connect only on a relay's tunnel
+port, so a relay needs `--tunnel-port` and its agents' relay URIs name that port.
+
+```bash
+# The relay: users on its TLS listener, agents on its tunnel port at /.well-known/microproxy-tunnel.
+java -jar microproxy.jar --server --port 443 --listener-keystore relay.p12 \
+    --mode relay --tunnel-port 8443 --tunnel-tokens tunnel-tokens --tunnel-default-backend notebooks
+# The agent, next to the backend.
+java -jar microproxy.jar --mode agent:https://relay.example.com:8443 --tunnel-backend notebooks \
+    --tunnel-to http://localhost:8080 --tunnel-token-file notebooks.token
+```
+
+| Flag | Meaning | Property |
+|---|---|---|
+| `--tunnel-port <port>` | with --mode relay (required in this version: agents cannot yet connect on the listener, so a relay without a tunnel port does not start), the port agents connect on, with the listener's TLS (0 = any free port) | `tunnel_port` |
+| `--tunnel-path <path>` | with --mode relay, the path agents upgrade at (default /.well-known/microproxy-tunnel); in normal form: no `.` or `..` segments, upper-case percent-encodings | `tunnel_path` |
+| `--tunnel-tokens <file>` | with --mode relay (required), the agents' tokens: `backend=token` entries, one per line or comma-separated, `#` comments; several tokens per backend for rotation, a token for one backend only | `tunnel_tokens` |
+| `--tunnel-default-backend <name>` | with --mode relay, the backend of user requests that routing gives none (default: answer 502) | `tunnel_default_backend` |
+| `--tunnel-backend <name>` | with --mode agent: (required), the backend the agent serves: 1 to 63 of a-z, 0-9 and `-`, starting with a letter or digit (no `_`, which a relay's token file allows: `MicroProxy-Backend` does not carry it) | `tunnel_backend` |
+| `--tunnel-to <spec>` | with --mode agent:, where the agent sends the requests from its tunnels: [scheme://]host[:port], scheme http, https or h2c (HTTP/2 with prior knowledge, which needs HTTP/2 to servers on: no `--no-http2-upstream`) (default https; tcp is refused); without it, the upstream of a `--reverse` given after `--mode` | `tunnel_to` |
+| `--tunnel-connections <n>` | with --mode agent:, how many tunnels the agent keeps open, spread over its relays (1 to 64, default 2) | `tunnel_connections` |
+| `--tunnel-token <token>` | with --mode agent:, the bearer token the agent sends; prints a warning, since other users of the machine can read a command line (`ps`); prefer the next two | `tunnel_token` |
+| `--tunnel-token-file <file>` | the same, read from the file's first line for each tunnel the agent opens, so the file can change without a restart | `tunnel_token_file` |
+| `--tunnel-token-env <name>` | the same, read from this environment variable | `tunnel_token_env` |
+| `--tunnel-allow-plaintext` | for tests only: let a relay take agents without TLS, and an agent dial `http://` relays, which sends the tokens in the clear | `tunnel_allow_plaintext` |
+
+Only one of `--tunnel-token`, `--tunnel-token-file` and `--tunnel-token-env` may be given. A
+token is an RFC 6750 bearer token (letters, digits and `-._~+/`, then any `=` padding), as the
+relay's token file takes; errors name the file or variable and never quote the token. The admin
+API's `/server_info` and `/config_dump` show the values of the `--tunnel-token*` flags as `[redacted]`,
+the argument after the flag whatever it starts with.
 
 ## Upstreams and routing
 

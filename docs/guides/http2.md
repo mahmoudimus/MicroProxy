@@ -255,8 +255,8 @@ section 3.4) is served as HTTP/2. The first bytes are compared without consuming
 HTTP/1 request is told apart by its first byte or two, so HTTP/1 clients are unaffected. Its
 streams are proxy requests: `:scheme` and `:authority` name the target, so any authority is valid
 (the `421` check applies only to intercepted sessions), and they reach servers as HTTP/1.1 (HTTP/2
-to servers needs TLS). A `:scheme https` stream, a secure WebSocket's extended `CONNECT`
-included, is fetched over TLS the proxy opens to the server ([TLS
+to servers needs TLS, or a reverse proxy's `h2c://` upstream, below). A `:scheme https` stream, a
+secure WebSocket's extended `CONNECT` included, is fetched over TLS the proxy opens to the server ([TLS
 origination](forward-proxy.md#tls-origination-https-uris-without-connect)), and may use HTTP/2 or HTTP/3 there.
 `Upgrade: h2c` (deprecated by RFC 9113) is ignored, as
 before: the request is answered in HTTP/1.1. The same limits as for intercepted HTTP/2 apply.
@@ -275,6 +275,26 @@ that are not HTTP/2. The admin API's `/listeners` shows the listener as `h2c` al
 ```bash
 java -jar microproxy-starlark-all.jar --port 8080 --mode reverse:https://grpc.example.com --http2-cleartext-only
 ```
+
+### h2c to a reverse proxy's upstream
+
+A reverse proxy's `h2c://` upstream (`--mode reverse:h2c://host[:port]`, port 80 by default) is
+spoken to in HTTP/2 with prior knowledge over plain TCP: the proxy sends the preface on a new
+connection, shares it between exchanges up to the upstream's `SETTINGS_MAX_CONCURRENT_STREAMS`,
+and sends `:scheme http`. With the shared pool on, its connections count against
+`withMaxConnectionsPerHost` and `withMaxConnections` as an `http://` upstream's do: when every
+allowed connection is full, a request waits for a place, then gets `503`. Traces and OpenTelemetry
+CLIENT spans report the attempt as not TLS (`url.full` is `http://`). There is no fallback to
+HTTP/1.1: an upstream that does not answer with HTTP/2 fails the request with `502`, and a
+WebSocket needs the upstream's extended `CONNECT`. With the h2c-only listener, cleartext gRPC goes
+through end to end:
+
+```bash
+java -jar microproxy-starlark-all.jar --port 8080 --mode reverse:h2c://127.0.0.1:50051 --http2-cleartext-only
+```
+
+`ReverseProxyH2cTest` runs grpcio's client and server (above) this way when Python has grpcio.
+See [Reverse proxy mode](reverse-proxy.md#reverse-proxy-mode).
 
 ## CONNECT and WebSockets
 

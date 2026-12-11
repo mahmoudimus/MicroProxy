@@ -117,7 +117,7 @@ are exchanges of their own, with the context they carry.
 | attribute | on | value |
 |---|---|---|
 | `http.request.method` (`_OTHER` and `http.request.method_original` for others) | all | the method |
-| `url.full` | CLIENT; SERVER for absolute-form (proxy) requests | the URL; a CLIENT span's scheme is `https` when the proxy speaks TLS to the server itself (an `https://` URI a client asked for without `CONNECT`, an intercepted session's server, a reverse proxy's `https://` upstream, HTTP/2 and HTTP/3), on any port, and `http` otherwise |
+| `url.full` | CLIENT; SERVER for absolute-form (proxy) requests | the URL; a CLIENT span's scheme is `https` when the proxy speaks TLS to the server itself (an `https://` URI a client asked for without `CONNECT`, an intercepted session's server, a reverse proxy's `https://` upstream, HTTP/2 except to a reverse proxy's `h2c://` upstream, and HTTP/3), on any port, and `http` otherwise |
 | `url.scheme`, `url.path`, `url.query` | SERVER | the request target |
 | `server.address`, `server.port` | all | the target (CLIENT: the server the attempt was for) |
 | `client.address`, `client.port` | SERVER, INTERNAL | the client (the PROXY protocol's source, when there was one) |

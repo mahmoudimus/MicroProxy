@@ -121,6 +121,11 @@ final class ClientConnection implements Runnable {
     private static final AtomicLong IDS = new AtomicLong();
     /** How long to wait for a server's 100 (Continue) before sending the body anyway. */
     private static final int CONTINUE_TIMEOUT_MS = 1000;
+    /**
+     * The most bytes of a relay's streamed user request body kept to send it again on another
+     * tunnel when an agent leaves its stream unprocessed ({@link ReplayableBody}).
+     */
+    static final int TUNNEL_REPLAY_LIMIT = 64 * 1024;
     private static final HttpFilters NOOP = HttpFiltersAdapter.NOOP_FILTER;
 
     /** Whether a filters class overrides either WebSocket frame callback. */
@@ -585,7 +590,8 @@ final class ClientConnection implements Runnable {
         final String originalUri;
         /**
          * The request body, as the client sends it (after the pieces read ahead for the retry
-         * policy, if it turned out too large to send again: {@link Retries#readAhead}).
+         * policy, if it turned out too large to send again: {@link Retries#readAhead}; a relay's
+         * kept to go again: {@link ReplayableBody}).
          */
         MessageBody body;
         final boolean clientKeepAlive;
@@ -612,6 +618,8 @@ final class ClientConnection implements Runnable {
         boolean ended;
         /** The connect timeout for this exchange, once asked; -1 before. */
         int connectTimeoutMillis = -1;
+        /** The backend a relay's user request goes to, down one of its agents' tunnels; null otherwise. */
+        String tunnelBackend;
         /** The upstream TLS handshake timeout for this exchange, once asked; null before. */
         java.time.Duration tlsHandshakeTimeout;
         /** Whether TLS connections made for the exchange offer HTTP/2 (ALPN {@code h2}). */
@@ -840,6 +848,12 @@ final class ClientConnection implements Runnable {
             }
         }
 
+        /** Whether the request can be sent again, its body (if any) with it: kept whole so far. */
+        boolean bodyReplayable() {
+            return request instanceof FullHttpRequest || !body.hasBody()
+                    || body instanceof ReplayableBody kept && kept.replayable();
+        }
+
         /** How many of the exchange's streams {@code proxy}, a chained HTTP/2 proxy, left unprocessed. */
         int unprocessedStreams(ChainedProxy proxy) {
             return unprocessedStreams == null ? 0 : unprocessedStreams.getOrDefault(proxy, 0);
@@ -982,6 +996,11 @@ final class ClientConnection implements Runnable {
     private volatile StreamServerConnections streamConnections;
     /** The HTTP/2 connection this client switched to, once it has. */
     private volatile Http2Connection http2;
+    /** For an agent's tunnel ({@link #keepTunnelAlive}): when to PING the relay, and to give up on it; 0 for never. */
+    private volatile long tunnelKeepaliveNanos;
+    private volatile long tunnelPingAckNanos;
+    /** Whether this connection is an agent's tunnel to its relay ({@link #keepTunnelAlive}). */
+    private volatile boolean agentTunnel;
     /** The HTTP/3 connection this client is, for a client of the HTTP/3 listener; else null. */
     private volatile Http3Connection http3;
     /** Whether this client may have HTTP/2 connections to servers of its own ({@link #http2Owner}). */
@@ -1226,6 +1245,31 @@ final class ClientConnection implements Runnable {
     }
 
     /**
+     * Makes this connection, an agent's tunnel ({@link TunnelAgent}) that has not started yet,
+     * watch its relay: its HTTP/2 connection sends a PING after {@code interval} without a frame
+     * from the relay and closes when {@code ackTimeout} more passes without one ({@link
+     * Http2Connection#keepalive}). It is then an {@link #agentTunnel}.
+     */
+    void keepTunnelAlive(java.time.Duration interval, java.time.Duration ackTimeout) {
+        tunnelPingAckNanos = ackTimeout.toNanos();
+        tunnelKeepaliveNanos = interval.toNanos();
+        agentTunnel = true;
+    }
+
+    /**
+     * Whether this connection is an agent's tunnel to its relay ({@link #keepTunnelAlive}). The
+     * limits meant for the agent's own clients leave it alone: the lifetime limits ({@code
+     * max_requests_per_connection}, {@code max_connection_duration}) and the overload actions
+     * that retire a connection ({@code disable_http_keepalive}) or shorten its idle timeout
+     * ({@code reduce_timeouts}). The tunnel is the relay's only way to the agent's backend, as the
+     * relay's side of it is ({@link Http2UpstreamConnection#tunnel}): retiring it would leave the
+     * relay's users with {@code 503} until the agent dials again.
+     */
+    boolean agentTunnel() {
+        return agentTunnel;
+    }
+
+    /**
      * Tells the connection to go away because the proxy drains, once: an idle HTTP/1 connection
      * closes now and a busy one after its exchange in progress; an HTTP/2 or HTTP/3 one is sent
      * GOAWAY and closes once its streams have finished.
@@ -1307,9 +1351,12 @@ final class ClientConnection implements Runnable {
         return drained.get();
     }
 
-    /** Whether the lifetime limits apply: to a connection a listener accepted, not one inside another's stream or flow. */
+    /**
+     * Whether the lifetime limits apply: to a connection a listener accepted, not one inside
+     * another's stream or flow, nor an agent's tunnel ({@link #agentTunnel}).
+     */
     private boolean hasLifetimeLimits() {
-        return owner == this && pinnedServer == null;
+        return owner == this && pinnedServer == null && !agentTunnel;
     }
 
     /** The {@code max_requests_per_connection} of this connection when it speaks HTTP {@code version}; 0 for none. */
@@ -2572,10 +2619,13 @@ final class ClientConnection implements Runnable {
         }
 
         if (server.reverseProxy != null && mitmHostAndPort == null && !redirected(ex)) {
+            // A relay's go down the tunnels of their backend.
+            if (server.relay != null) return proxyToTunnel(ex);
             // Every request goes to the one upstream, unless a filter pointed it at an absolute URI
             // of its own (as in an intercepted session, below); its TLS is set up as an
             // intercepted server's.
-            return proxyRequest(ex, server.reverseProxy.hostAndPort(), server.reverseProxy.tls());
+            return proxyRequest(ex, server.reverseProxy.hostAndPort(), server.reverseProxy.tls(),
+                    server.reverseProxy.h2c());
         }
 
         if (mitmHostAndPort == null
@@ -2725,17 +2775,30 @@ final class ClientConnection implements Runnable {
      *     https://} URI
      */
     private boolean proxyRequest(Exchange ex, String hostAndPort, boolean tls) throws IOException {
+        return proxyRequest(ex, hostAndPort, tls, false);
+    }
+
+    /**
+     * Proxies a request as {@link #proxyRequest(Exchange, String, boolean)} does, or, with {@code
+     * priorKnowledge} (a reverse proxy's {@code h2c://} upstream), on HTTP/2 with prior knowledge
+     * over plain TCP: no negotiation, and no HTTP/1.1 if the server does not speak HTTP/2.
+     */
+    private boolean proxyRequest(Exchange ex, String hostAndPort, boolean tls, boolean priorKnowledge)
+            throws IOException {
         try {
-            return proxyRequestHoldingSlots(ex, hostAndPort, tls);
+            return proxyRequestHoldingSlots(ex, hostAndPort, tls, priorKnowledge);
         } finally {
             releaseUpstreamSlots(ex);
         }
     }
 
     /** Proxies a request as {@link #proxyRequest} says, taking the circuit breaker slots it needs on {@code ex}. */
-    private boolean proxyRequestHoldingSlots(Exchange ex, String hostAndPort, boolean tls) throws IOException {
+    private boolean proxyRequestHoldingSlots(Exchange ex, String hostAndPort, boolean tls, boolean priorKnowledge)
+            throws IOException {
         // (A reverse proxy's upstream says whether it is reached over TLS, whatever the client's scheme.)
         Mode mode = tls || ex.channel.secureWebSocket() && server.reverseProxy == null ? Mode.TLS : Mode.PLAIN;
+        // (HTTP/2 to servers is on: a proxy with an h2c:// upstream does not start without it.)
+        priorKnowledge &= mode == Mode.PLAIN && server.http2Origins != null;
         if (mode == Mode.TLS && mitmHostAndPort == null && server.mitmManager != null) {
             // TLS to an https:// URI (or a reverse proxy's upstream) outside an intercepted
             // session: the manager's server trust applies, as it does to intercepted requests.
@@ -2748,14 +2811,19 @@ final class ClientConnection implements Runnable {
             // proxy their requests (the proxy request is the session's server's).
             key += "|proxy";
         }
+        // (An h2c:// upstream's connections are HTTP/2's alone: none for HTTP/1.1 is kept under its key.)
+        if (priorKnowledge) key += "|h2c";
         boolean webSocket = ProxyUtils.isSwitchingToWebSocketProtocol(ex.request);
         if (webSocket || "websocket".equals(ex.channel.tunnelProtocol())) ex.kind = FlowRecord.Kind.WEBSOCKET;
+        // (An h2c:// upstream's connections count against the shared pool's limits, as other
+        // connections to the host do; being HTTP/2's from their first byte, none is ever idle in it.)
         boolean pooled = !webSocket && !ex.proxyForm && usesPool(mode);
         // Concurrent exchanges (HTTP/2 streams) never share an HTTP/1.1 server connection: each
         // takes an idle one of the client's for the exchange, or makes one.
         boolean multiplexed = ex.channel.multiplexed();
-        // HTTP/2 to the server is negotiated on TLS; WebSockets additionally need RFC 8441.
-        boolean http2 = server.http2Origins != null && mode == Mode.TLS
+        // HTTP/2 to the server is negotiated on TLS, or known (an h2c:// upstream); WebSockets
+        // additionally need RFC 8441.
+        boolean http2 = priorKnowledge || server.http2Origins != null && mode == Mode.TLS
                 && (mitmHostAndPort == null || sessionAllowsHttp2Upstream());
         ex.offerHttp2 = http2;
         ex.upstreamTls = mode == Mode.TLS;
@@ -2769,7 +2837,8 @@ final class ClientConnection implements Runnable {
         ServerConnection conn = http3 && server.http3Origins.http3Port(hostAndPort) >= 0 && directRoute(ex, hostAndPort)
                 ? http3Stream(ex, hostAndPort) : null;
         // Per-request leases always come fresh from the pool; otherwise reuse this client's own.
-        if (conn == null) {
+        // (A relay's request takes a new tunnel stream, below.)
+        if (conn == null && ex.tunnelBackend == null) {
             conn = pooled && leasesPerRequest(mode) ? null
                     : multiplexed ? takeStreamConnection(key, ex, hostAndPort) : serverConnections.get(key);
         }
@@ -2794,6 +2863,9 @@ final class ClientConnection implements Runnable {
         boolean nextHopOrigin;
         if (conn != null) {
             nextHopOrigin = conn.nextHopIsOrigin();
+        } else if (ex.tunnelBackend != null) {
+            // The agent serves it as the backend's origin; no chained proxy is on the way.
+            nextHopOrigin = true;
         } else {
             route = routeFor(ex, hostAndPort);
             if (route == null) {
@@ -2826,7 +2898,7 @@ final class ClientConnection implements Runnable {
             }
         }
 
-        if (ex.policy.resolveBeforeProxyToServerRequest() && conn == null && via == null
+        if (ex.policy.resolveBeforeProxyToServerRequest() && conn == null && via == null && ex.tunnelBackend == null
                 && route.getFirst() == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION) {
             // LittleProxy resolves the server before proxyToServerRequest, and answers 502 without
             // calling it when the name does not resolve.
@@ -2860,12 +2932,14 @@ final class ClientConnection implements Runnable {
             }
             return respondFailure(ex, new ProxyFailure.NoConnectionAvailable(hostAndPort), false);
         }
-        boolean replayable = ex.request instanceof FullHttpRequest || !ex.body.hasBody();
+        boolean replayable = ex.bodyReplayable();
         ex.retries = webSocket || ex.forwarding != null ? null : Retries.forRequest(ex.retryPolicy, ex.request, ex.body);
         // A request a coalesced HTTP/2 connection answered 421 goes again on one of its own.
         boolean coalesce = true;
         // The retry policy sends the request again: after its backoff.
         boolean retrying = false;
+        // The stream a relay's tunnel left unprocessed: the request goes again, on another tunnel if it can.
+        ServerConnection unprocessed = null;
         for (int attempt = 0; ; attempt++) {
             if (retrying) {
                 retrying = false;
@@ -2879,6 +2953,15 @@ final class ClientConnection implements Runnable {
                 }
             }
             Http2Origins.Key http2Key = null;
+            if (conn == null && ex.tunnelBackend != null) {
+                // The backend is the upstream its circuit breakers count: max_pending_requests while
+                // the request waits for a stream, max_requests while it is in progress (503 UO).
+                if (chargeUpstream(ex, null, hostAndPort, true, true) != null) {
+                    return respondFailure(ex, new ProxyFailure.NoConnectionAvailable(hostAndPort), false);
+                }
+                conn = tunnelStream(ex, unprocessed);
+                if (conn == null) return respondFailure(ex, noTunnelStream(ex, hostAndPort), false);
+            }
             if (conn == null) {
                 if (route == null) {
                     route = routeFor(ex, hostAndPort);
@@ -2933,8 +3016,11 @@ final class ClientConnection implements Runnable {
                     try {
                         // (A plain proxy request needs a way to the session's server itself: a
                         // tunnel through an HTTP chained proxy, which would take it for its own.)
-                        conn = pooled ? lease(hostAndPort, ex, route, mode)
-                                : connect(hostAndPort, ex, route, ex.proxyForm && mode == Mode.PLAIN ? Mode.TUNNEL : mode);
+                        // (So does HTTP/2 with prior knowledge, which a chained HTTP proxy would
+                        // take for requests of its own.)
+                        conn = pooled ? lease(hostAndPort, ex, route, mode, priorKnowledge)
+                                : connect(hostAndPort, ex, route, ex.proxyForm && mode == Mode.PLAIN || priorKnowledge
+                                        ? Mode.TUNNEL : mode);
                     } catch (SharedConnectionPool.PoolExhaustedException e) {
                         LOG.log(Level.DEBUG, ex.log + e.getMessage());
                         server.stats.cluster(route.getFirst(), hostAndPort).cxPoolOverflow.inc();
@@ -2958,9 +3044,14 @@ final class ClientConnection implements Runnable {
                         }
                         return respondFailure(ex, failure, false);
                     }
+                    if (priorKnowledge && !conn.multiplexed()) {
+                        // HTTP/2 with prior knowledge: the connection is HTTP/2's from its first byte.
+                        conn.http2 = true;
+                        conn.priorKnowledge = true;
+                    }
                     if (conn.http2) {
-                        // The server chose HTTP/2: the connection is shared from now on, and this
-                        // exchange takes its first stream.
+                        // The server chose HTTP/2 (or is known to speak it): the connection is
+                        // shared from now on, and this exchange takes its first stream.
                         reported = true;
                         ServerConnection carrier = conn;
                         try {
@@ -2991,6 +3082,19 @@ final class ClientConnection implements Runnable {
                 }
             }
             releasePending(ex);
+            if (webSocket && ex.tunnelBackend != null && !conn.supportsWebSockets()) {
+                // The tunnel is the only way to the backend.
+                conn.close();
+                return respondFailure(ex, new ProxyFailure.BadServerResponse(hostAndPort, new IOException(
+                        "the agent takes no WebSockets (SETTINGS_ENABLE_CONNECT_PROTOCOL)")), false);
+            }
+            if (webSocket && priorKnowledge && conn.multiplexed() && !conn.supportsWebSockets()) {
+                // An h2c:// upstream gets the WebSocket as an extended CONNECT stream or not at
+                // all: HTTP/1.1 is never tried on it.
+                conn.close();
+                return respondFailure(ex, new ProxyFailure.BadServerResponse(hostAndPort, new IOException(
+                        "the h2c upstream does not enable extended CONNECT (RFC 8441) for WebSockets")), false);
+            }
             if (webSocket && conn.multiplexed() && !conn.supportsWebSockets()) {
                 // Keep the HTTP/2 (or HTTP/3) connection for ordinary requests. This WebSocket
                 // needs a separate HTTP/1.1 connection when the origin does not advertise
@@ -3004,16 +3108,18 @@ final class ClientConnection implements Runnable {
             }
             try {
                 // Reused connections may have been closed by the server while idle: retry those
-                // (a few times, since a pool can hold several stale ones; the retry policy's
-                // retries are not among them, nor do these count against it).
+                // (a few times, since a pool can hold several stale ones; a relay's, once; the retry
+                // policy's retries are not among them, nor do these count against it).
                 int policyRetries = ex.retries == null ? 0 : ex.retries.retried();
-                return exchange(ex, conn, attempt - policyRetries < 3 && conn.used && replayable);
+                return exchange(ex, conn, attempt - policyRetries < (ex.tunnelBackend != null ? 1 : 3)
+                        && conn.used && replayable);
             } catch (RetryAttempt e) {
                 conn = null;
                 route = null;
                 retrying = true;
             } catch (StaleConnection e) {
                 conn.cluster.rqRetry.inc();
+                unprocessed = conn;
                 if (e.getCause() instanceof Misdirected) {
                     LOG.log(Level.DEBUG, ex.log + "retrying on a connection of its own after 421 on " + conn);
                     server.stats.http2Upstream.misdirectedRetry.inc();
@@ -3021,6 +3127,11 @@ final class ClientConnection implements Runnable {
                 } else {
                     LOG.log(Level.DEBUG, ex.log + "retrying on a new connection after stale " + conn);
                     conn.closedByServer = true;
+                    if (ex.body instanceof ReplayableBody kept) {
+                        // The body goes again from its start; a user already sending it needs no 100 (Continue).
+                        if (kept.started()) ex.request.headers().remove(HttpHeaderNames.EXPECT);
+                        kept.rewind();
+                    }
                     if (conn instanceof Http2UpstreamStream stream && stream.toProxy()) {
                         // The chained proxy did not process it: after too many, the next route.
                         ex.unprocessedStream(conn.chainedProxy);
@@ -3031,6 +3142,75 @@ final class ClientConnection implements Runnable {
                 route = null;
             }
         }
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // A relay's user requests
+    // ---------------------------------------------------------------------------------------
+
+    /**
+     * Sends a relay's user request down a tunnel of its backend, as a reverse proxy sends its
+     * requests to its upstream: in origin-form, with the user's {@code Host} (the backend's name
+     * when it has none), for the agent to serve as the backend's origin. A streamed body is kept,
+     * up to {@link #TUNNEL_REPLAY_LIMIT} bytes, to go again with the request. The backend is
+     * {@link org.microproxy.RelayOptions#defaultBackend()}; without one, the request is answered
+     * {@code 502} ({@link ProxyFailure.NoRoute}).
+     */
+    private boolean proxyToTunnel(Exchange ex) throws IOException {
+        String backend = server.relay.defaultBackend();
+        if (backend == null) return respondFailure(ex, new ProxyFailure.NoRoute(null), false);
+        ex.tunnelBackend = backend;
+        String host = ex.request.headers().get(HttpHeaderNames.HOST);
+        if (host == null || host.isBlank()) {
+            // (HTTP/1.0, or HTTP/2 or HTTP/3 without :authority.) The agent gets a valid authority.
+            ex.request.headers().set(HttpHeaderNames.HOST, backend);
+        }
+        if (!(ex.request instanceof FullHttpRequest) && ex.body.hasBody() && ex.channel.tunnelProtocol() == null) {
+            // Kept, so that a stream an agent leaves unprocessed can go again with it.
+            ex.body = new ReplayableBody(ex.body, TUNNEL_REPLAY_LIMIT);
+        }
+        return proxyRequest(ex, TunnelRegistry.hostAndPort(backend), false);
+    }
+
+    /**
+     * A stream down a tunnel of {@code ex}'s backend, on the agent with the fewest streams, waiting
+     * up to the connect timeout (at least a second, as for a stream to an HTTP/2 server) while
+     * every agent of the backend is at its SETTINGS_MAX_CONCURRENT_STREAMS; null if there is none
+     * ({@link #noTunnelStream} says why).
+     *
+     * @param unprocessed the stream a tunnel left unprocessed, which the request is sent again
+     *     for: its tunnel is used only if no other has room; null on the first attempt
+     */
+    private ServerConnection tunnelStream(Exchange ex, ServerConnection unprocessed) {
+        TunnelRegistry tunnels = server.tunnels;
+        if (tunnels == null) return null;
+        ServerConnection avoid = unprocessed instanceof Http2UpstreamStream stream ? stream.carrier() : null;
+        try {
+            ServerConnection stream = tunnels.stream(ex.tunnelBackend, avoid, ex.flow, ex.log,
+                    ProxyUtils.isHEAD(ex.request), Math.max(1000, connectTimeoutMillis(ex)));
+            if (stream != null && LOG.isLoggable(Level.DEBUG)) {
+                LOG.log(Level.DEBUG, ex.log + "new stream on a tunnel of " + ex.tunnelBackend
+                        + (avoid != null ? " (again, after an unprocessed one)" : ""));
+            }
+            return stream;
+        } catch (IOException e) {
+            LOG.log(Level.DEBUG, ex.log + "no tunnel stream to " + ex.tunnelBackend + ": " + e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * Why a relay's request got no tunnel stream: its backend has no agent connected ({@code 503},
+     * {@code UH}), or every agent stayed at its SETTINGS_MAX_CONCURRENT_STREAMS ({@code 503},
+     * {@code UO}).
+     */
+    private ProxyFailure noTunnelStream(Exchange ex, String hostAndPort) {
+        TunnelRegistry tunnels = server.tunnels;
+        if (tunnels == null || !tunnels.hasAgents(ex.tunnelBackend)) {
+            return new ProxyFailure.NoTunnelAgent(ex.tunnelBackend);
+        }
+        server.stats.cluster(null, hostAndPort).cxPoolOverflow.inc();
+        return new ProxyFailure.NoConnectionAvailable(hostAndPort);
     }
 
     /** Whether {@code ex}'s request to {@code hostAndPort} goes straight to the server, through no chained proxy. */
@@ -3317,13 +3497,15 @@ final class ClientConnection implements Runnable {
     }
 
     /**
-     * Whether the proxy speaks TLS to the server of {@code ex} on {@code conn}: a stream of an HTTP/2
-     * or HTTP/3 connection always does, and an HTTP/1.1 connection when the exchange's mode is TLS
-     * (an {@code https} origin, an intercepted session, a reverse proxy's {@code https://} upstream),
-     * whether or not it goes through a chained proxy.
+     * Whether the proxy speaks TLS to the server of {@code ex} on {@code conn}: a stream of an HTTP/3
+     * connection always does, one of an HTTP/2 connection unless it has prior knowledge over plain
+     * TCP (a reverse proxy's {@code h2c://} upstream), and an HTTP/1.1 connection when the
+     * exchange's mode is TLS (an {@code https} origin, an intercepted session, a reverse proxy's
+     * {@code https://} upstream), whether or not it goes through a chained proxy.
      */
     private static boolean upstreamTls(Exchange ex, ServerConnection conn) {
-        return ex.upstreamTls || conn instanceof Http2UpstreamStream || conn instanceof Http3UpstreamStream;
+        return ex.upstreamTls || conn instanceof Http3UpstreamStream
+                || conn instanceof Http2UpstreamStream stream && !stream.carrier().priorKnowledge;
     }
 
     /** The protocol {@code conn} speaks to the server. */
@@ -3394,8 +3576,8 @@ final class ClientConnection implements Runnable {
                     // client, which is waiting for a 100 (Continue). Servers that ignore Expect
                     // never answer, so after a short wait the proxy continues on their behalf.
                     // (No body has been read yet: a 421 on a coalesced stream may go again.)
-                    early = awaitServerData(conn, CONTINUE_TIMEOUT_MS) ? readResponseHead(ex, conn, true, false, true)
-                            : null;
+                    early = awaitServerData(conn, CONTINUE_TIMEOUT_MS)
+                            ? readResponseHead(ex, conn, true, retryAllowed, true) : null;
                     if (early == null || early.status().code() == 100) {
                         writeToClient(ex.channel::writeContinue);
                         early = null;
@@ -3408,7 +3590,8 @@ final class ClientConnection implements Runnable {
                     } catch (ServerWriteFailure e) {
                         // The server may have answered early (e.g. 413) and stopped reading.
                         LOG.log(Level.DEBUG, ex.log + "server stopped reading the request body", e);
-                        early = readResponseHead(ex, conn, false, false, false);
+                        // (Unprocessed, it may go again when the relay kept its body: ReplayableBody.)
+                        early = readResponseHead(ex, conn, false, retryAllowed && ex.bodyReplayable(), false);
                     }
                 }
                 if (early != null) {
@@ -3425,11 +3608,18 @@ final class ClientConnection implements Runnable {
             }
             if (response == null) {
                 filters.proxyToServerRequestSent();
+                boolean again = retryAllowed && (pump != null || ex.bodyReplayable());
                 long perTry = ex.retries != null ? ex.retries.perTryTimeoutNanos() : 0;
                 // (Never 0, which means none.)
                 ex.perTryDeadline = perTry > 0 ? (System.nanoTime() + perTry) | 1 : 0;
                 try {
-                    response = readResponseHead(ex, conn, false, retryAllowed, retryAllowed);
+                    response = readResponseHead(ex, conn, false, again, again);
+                } catch (StaleConnection e) {
+                    // A body still being relayed goes again only once its relay has ended with all of it kept.
+                    if (pump != null && !pump.endedReplayable()) {
+                        throw new ServerFailure("read from server failed", e.getCause());
+                    }
+                    throw e;
                 } finally {
                     ex.perTryDeadline = 0;
                 }
@@ -3583,6 +3773,8 @@ final class ClientConnection implements Runnable {
      * too; a server that stops reading only ends the relay, and its response decides the rest.
      */
     private final class RequestPump {
+        /** How long {@link #endedReplayable()} waits for a relay that waits for the client. */
+        private static final long REPLAY_WAIT_NANOS = TimeUnit.MILLISECONDS.toNanos(100);
         private final Exchange ex;
         private final ServerConnection conn;
         private final Thread thread;
@@ -3616,6 +3808,35 @@ final class ClientConnection implements Runnable {
 
         boolean clientFailed() {
             return failure instanceof ClientFailure;
+        }
+
+        /**
+         * Whether the relay has ended (or ends, the server having left the stream unprocessed: its
+         * writes fail at once) with the request body still {@linkplain Exchange#bodyReplayable()
+         * replayable}, so it may go again. A relay that waits for more of the body from the client
+         * for {@link #REPLAY_WAIT_NANOS} is not waited for further.
+         */
+        boolean endedReplayable() {
+            long waitingSince = 0;
+            while (!done) {
+                if (ex.body instanceof ReplayableBody kept && kept.reading()) {
+                    long now = System.nanoTime();
+                    if (waitingSince == 0) {
+                        waitingSince = now;
+                    } else if (now - waitingSince >= REPLAY_WAIT_NANOS) {
+                        return false;
+                    }
+                } else {
+                    waitingSince = 0;
+                }
+                try {
+                    thread.join(java.time.Duration.ofMillis(1));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return false;
+                }
+            }
+            return !clientFailed() && ex.bodyReplayable();
         }
 
         /**
@@ -5880,6 +6101,7 @@ final class ClientConnection implements Runnable {
             }
         }
         Http2Connection h2 = new Http2Connection(server, this, socket, received, flowContext, logPrefix, target);
+        if (tunnelKeepaliveNanos > 0) h2.keepalive(tunnelKeepaliveNanos, tunnelPingAckNanos);
         http2 = h2;
         if (closed) return;
         try {
@@ -6274,13 +6496,29 @@ final class ClientConnection implements Runnable {
      */
     private ServerConnection lease(String hostAndPort, Exchange ex, List<ChainedProxy> route, Mode mode,
             int priorFailures, IOException prior, boolean reserved) throws IOException {
+        return lease(hostAndPort, ex, route, mode, priorFailures, prior, reserved, false);
+    }
+
+    /**
+     * Leases as {@link #lease(String, Exchange, List, Mode)} does, or, with {@code priorKnowledge}
+     * (a reverse proxy's {@code h2c://} upstream, {@code mode} plain), a connection for HTTP/2 with
+     * prior knowledge: made as a tunnel (through an HTTP chained proxy, a {@code CONNECT}), and
+     * pooled apart from HTTP/1.1 connections, though the per-host limit counts them all.
+     */
+    private ServerConnection lease(String hostAndPort, Exchange ex, List<ChainedProxy> route, Mode mode,
+            boolean priorKnowledge) throws IOException {
+        return lease(hostAndPort, ex, route, mode, 0, null, false, priorKnowledge);
+    }
+
+    private ServerConnection lease(String hostAndPort, Exchange ex, List<ChainedProxy> route, Mode mode,
+            int priorFailures, IOException prior, boolean reserved, boolean priorKnowledge) throws IOException {
         // A pooled connection to an upstream outlier detection ejected is not reused either.
         List<ChainedProxy> healthy = healthyRoute(route, hostAndPort);
         if (healthy == null && !reserved) throw new OutlierDetector.Ejected(hostAndPort);
         if (healthy != null) route = healthy;
         String hostKey = mode + "|" + hostAndPort;
         // (The TLS identity keeps connections apart, but the per-host limit counts them all.)
-        String managerKey = mitmPoolKey(mode) + tlsIdentityKey(ex, mode, hostAndPort);
+        String managerKey = mitmPoolKey(mode) + tlsIdentityKey(ex, mode, hostAndPort) + (priorKnowledge ? "|h2c" : "");
         ServerConnection conn = reserved ? null : server.pool.acquire(
                 hostKey + "|" + routeKey(route.getFirst()) + managerKey, hostKey, Math.max(1000, server.getConnectTimeout()));
         if (conn != null) {
@@ -6292,7 +6530,8 @@ final class ClientConnection implements Runnable {
                     leased::serverSslSession);
         } else {
             try {
-                conn = connect(hostAndPort, ex, route, mode, via, priorFailures, prior);
+                conn = connect(hostAndPort, ex, route, priorKnowledge ? Mode.TUNNEL : mode, via, priorFailures,
+                        prior);
             } catch (IOException | RuntimeException e) {
                 server.pool.cancel(hostKey);
                 throw e;
@@ -6412,7 +6651,7 @@ final class ClientConnection implements Runnable {
             String hostAndPort, Exchange ex) throws IOException {
         ChainedProxy actual = carrier.chainedProxy == null ? ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION
                 : carrier.chainedProxy;
-        LOG.log(Level.DEBUG, ex.log + "HTTP/2 to " + hostAndPort + " (ALPN h2)");
+        LOG.log(Level.DEBUG, ex.log + "HTTP/2 to " + hostAndPort + (carrier.priorKnowledge ? " (prior knowledge)" : " (ALPN h2)"));
         return server.http2Origins.adopt(carrier, lookupKey, http2Key(ex, mode, hostAndPort, actual), http2Owner(mode, via),
                 ex.flow, hostAndPort, ex.log, ProxyUtils.isHEAD(ex.request));
     }
@@ -6696,10 +6935,13 @@ final class ClientConnection implements Runnable {
      * Counts {@code status} as the result of {@code ex}'s attempt with the upstream through {@code
      * proxy} (null for none) to {@code hostAndPort}, for outlier detection ({@link
      * OutlierDetector#result}); the request's routes are what {@code max_ejection_percent} applies to.
+     * A relay's user requests ({@link Exchange#tunnelBackend}) are not counted.
      */
     private void outlierResult(Exchange ex, ChainedProxy proxy, String hostAndPort, int status) {
         OutlierDetector outliers = server.outlierDetector;
-        if (outliers == null || via != null || hostAndPort == null) return;
+        // (A relay's backend is no upstream outlier detection could eject: its agents' tunnels are
+        // the only way to it, so the request's results are not counted.)
+        if (outliers == null || via != null || hostAndPort == null || ex.tunnelBackend != null) return;
         outliers.result(proxy, hostAndPort, status, () -> routeFor(ex, hostAndPort));
     }
 
