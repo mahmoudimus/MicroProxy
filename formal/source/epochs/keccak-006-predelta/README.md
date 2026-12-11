@@ -45,7 +45,7 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `quic/src/test/.../connection/Pair.java` | `530179f1…` | `71971b75…` | server validates the path from its preferred address (bytes and datagrams per endpoint address) |
 | `quic/.../quic/connection/RemoteCidQueue.java` | `61fe0df2…` | `35aea7ee…` | server validates the path from its preferred address (unused IDs, for spent probe IDs) |
 | `formal/crypto/NativeSampling.dfy` | `c6c9eebf…` | `5b317ae3…` | NativeSampling ghost source traces (declared releases) |
-| `formal/crypto/NativeJdkHash.dfy` | `464bd262…` | `d818c981…` | provider-call ghost trace axioms (public lengths) |
+| `formal/crypto/NativeJdkHash.dfy` | `464bd262…` | `c14bfafa…` | provider-call ghost trace axioms (public lengths) |
 | `formal/crypto/native_sampling_domain.dfy` | `86a51509…` | `b98afbcb…` | binds NativeSampling's ghost trace results |
 | `formal/crypto/native_kem_checks.py` | `7c0bedc9…` | `87b49f48…` | short-sampler control anchor follows the new binding |
 | `formal/crypto/native_codec_checks.py` | `ad980f9c…` | `dfa3070e…` | Feed control anchors follow the trace packets and signature |

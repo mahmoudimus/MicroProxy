@@ -120,7 +120,10 @@ with `O:smt.case_split=0`), measured on the base commit and on this change:
 
 Feed's per-iteration step is split into three opaque parts (`FeedHead`, `FeedAcceptFirst`,
 `FeedAcceptSecond`), each revealed only where it is matched; a first version with the step as one
-function ran out of resources at 50M.
+function ran out of resources at 50M. `HashTrace` and `ExpandTrace` are opaque so that callers carry
+the provider axiom without unfolding the canonical encoder: with transparent definitions the slowest
+`NativeMlKem.Decaps` assertion batch took 30.1s against the 30s limit (14.3M RU, base 9.2M); opaque, the
+batch maximum is 7.5M-10.9M RU across two runs, and the summed Decaps RU is within 5% of the base.
 
 ## Replay
 

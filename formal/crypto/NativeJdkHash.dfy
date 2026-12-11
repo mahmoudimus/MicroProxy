@@ -21,9 +21,10 @@ module NativeJdkHash {
   import T = NativeTypes
   import H = JdkHash
   import O = SourceObservationVocabulary
-  ghost function HashTrace(length: int): seq<int>
+  // Opaque: callers carry the axiom without unfolding the canonical encoder.
+  opaque ghost function HashTrace(length: int): seq<int>
   { O.Encode(O.ProviderCall(1,1700,1,32,0,length,32)) }
-  ghost function ExpandTrace(length: int): seq<int>
+  opaque ghost function ExpandTrace(length: int): seq<int>
   { O.Encode(O.ProviderCall(1,1700,2,64,0,length,64)) }
   method {:extern "io.github.mahmoudimus.verifiedcrypto.native_kem_hash", "sha3_256"} {:axiom}
     Hash(input: array<bv8>) returns(output: array<bv8>, ghost trace: seq<int>)
