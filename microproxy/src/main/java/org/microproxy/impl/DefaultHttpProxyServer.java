@@ -322,11 +322,15 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                     + " use the microproxy-starlark -all jar, which bundles it");
         }
         if (b.reverseProxy != null && b.reverseProxy.h2c() && !b.offersHttp2Upstream()) {
-            // HTTP/2 with prior knowledge or nothing: never HTTP/1.1 to an h2c:// upstream.
+            // HTTP/2 with prior knowledge or nothing: never HTTP/1.1 to an h2c:// upstream. An agent's
+            // target is its reverse proxy upstream (agentDefaults), but is set as the agent's.
+            String upstream = b.agent != null
+                    ? "an agent's h2c:// target (AgentOptions.Builder.target, --tunnel-to, tunnel_to)"
+                    : "an h2c:// reverse proxy upstream";
             throw new IllegalStateException(Http2Support.available()
-                    ? "an h2c:// reverse proxy upstream is spoken to in HTTP/2 only, so HTTP/2 to servers"
+                    ? upstream + " is spoken to in HTTP/2 only, so HTTP/2 to servers"
                             + " (withHttp2Upstream, --http2-upstream, http2_upstream) cannot be off"
-                    : "an h2c:// reverse proxy upstream needs the http2-codec module (io.github.mahmoudimus:http2-codec)"
+                    : upstream + " needs the http2-codec module (io.github.mahmoudimus:http2-codec)"
                             + " on the class path; add its jar to the class path or use the microproxy-starlark -all"
                             + " jar, which bundles it");
         }
@@ -552,7 +556,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                         + " differs from the reverse proxy upstream " + b.reverseProxy + "; set one of them");
             }
             if (target.rawTcp()) {
-                throw new IllegalStateException("an agent's target is an http:// or https:// backend, not " + target);
+                throw new IllegalStateException("an agent's target is an http://, https:// or h2c:// backend, not "
+                        + target);
             }
             if (b.sslContextSource != null) {
                 throw new IllegalStateException("an agent (withAgent) serves its tunnels inside the TLS it dials, so its"

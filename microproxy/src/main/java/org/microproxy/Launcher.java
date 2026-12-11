@@ -108,7 +108,7 @@ public final class Launcher {
                                            routing gives none (default: answer 502)
               --tunnel-backend <name>      with --mode agent:, the backend the agent serves
               --tunnel-to <spec>           with --mode agent:, where the agent sends requests:
-                                           [scheme://]host[:port] (scheme http or https)
+                                           [scheme://]host[:port] (scheme http, https or h2c)
               --tunnel-connections <n>     with --mode agent:, tunnels kept open (default 2)
               --tunnel-token <token>       with --mode agent:, the bearer token it sends (visible
                                            to other local users; prefer the next two)

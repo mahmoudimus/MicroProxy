@@ -81,7 +81,10 @@ class AgentOptionsTest {
         assertThrows(IllegalArgumentException.class, () -> b.connections(65));
         assertThrows(IllegalArgumentException.class, () -> b.backoff(RetryBackoff.none()));
         assertThrows(NullPointerException.class, () -> b.backoff(null));
-        assertThrows(IllegalArgumentException.class, () -> b.target(ReverseProxyMode.parse("tcp://localhost:5432")));
+        String tcp = assertThrows(IllegalArgumentException.class,
+                () -> b.target(ReverseProxyMode.parse("tcp://localhost:5432"))).getMessage();
+        assertEquals("an agent's target is an http://, https:// or h2c:// backend, not reverse:tcp://localhost:5432",
+                tcp);
         assertThrows(IllegalArgumentException.class, () -> b.relays(List.of()));
         for (String bad : new String[] {"relay.example.com", "ftp://relay.example.com", "https:///path",
                 "https://relay.example.com/?x=1", "https://relay.example.com/#x"}) {

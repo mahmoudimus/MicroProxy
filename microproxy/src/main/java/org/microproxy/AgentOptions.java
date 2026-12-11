@@ -36,7 +36,8 @@ import org.microproxy.tls.SslContexts;
  *
  * <p>Starting fails without a target (here or {@link HttpProxyServerBootstrap#withReverseProxy}),
  * when the two differ, without the {@code http2-codec} module, with SOCKS or transparent mode,
- * with PROXY protocol on the listener, and with a backend name that has {@code _}.
+ * with PROXY protocol on the listener, with a backend name that has {@code _}, and with an {@code
+ * h2c://} target while HTTP/2 to servers is off ({@code withHttp2Upstream(false)}).
  *
  * <p>Instances are immutable and thread-safe.
  */
@@ -305,9 +306,10 @@ public final class AgentOptions {
         }
 
         /**
-         * Where the agent sends the requests that come down its tunnels: an {@code http} or
-         * {@code https} backend. Null (the default) takes {@link
-         * HttpProxyServerBootstrap#withReverseProxy}'s; starting fails when neither is set.
+         * Where the agent sends the requests that come down its tunnels: an {@code http}, {@code
+         * https} or {@code h2c} (HTTP/2 with prior knowledge, such as a cleartext gRPC server)
+         * backend. Null (the default) takes {@link HttpProxyServerBootstrap#withReverseProxy}'s;
+         * starting fails when neither is set.
          *
          * @param target the backend's address, or null
          * @return this builder
@@ -315,7 +317,8 @@ public final class AgentOptions {
          */
         public Builder target(ReverseProxyMode target) {
             if (target != null && target.rawTcp()) {
-                throw new IllegalArgumentException("an agent's target is an http:// or https:// backend, not " + target);
+                throw new IllegalArgumentException("an agent's target is an http://, https:// or h2c:// backend, not "
+                        + target);
             }
             this.target = target;
             return this;

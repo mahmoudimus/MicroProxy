@@ -1692,6 +1692,20 @@ class LauncherTest {
     }
 
     @Test
+    void anAgentTakesAnH2cTarget() throws IOException {
+        AgentOptions agent = BootstrapView.agent(parse("--mode", "agent:https://relay.example.com", "--tunnel-backend",
+                "grpc", "--tunnel-to", "h2c://127.0.0.1:50051").bootstrap());
+        assertEquals(new ReverseProxyMode("h2c", "127.0.0.1", 50051), agent.target());
+        // It speaks HTTP/2 only to that target, so HTTP/2 to servers cannot be off; the error says
+        // it is the agent's target.
+        HttpProxyServerBootstrap off = parse("--mode", "agent:https://relay.example.com", "--tunnel-backend", "grpc",
+                "--tunnel-to", "h2c://127.0.0.1:50051", "--no-http2-upstream").bootstrap();
+        String e = assertThrows(IllegalStateException.class, off::start).getMessage();
+        assertTrue(e.startsWith("an agent's h2c:// target (AgentOptions.Builder.target, --tunnel-to, tunnel_to) is"
+                + " spoken to in HTTP/2 only"), e);
+    }
+
+    @Test
     void agentTokenFromTheEnvironment() throws IOException {
         // An environment variable that is set to a bearer-token-shaped value (a path is one).
         String home = System.getenv("HOME");

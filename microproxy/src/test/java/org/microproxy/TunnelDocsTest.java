@@ -21,8 +21,8 @@ import org.microproxy.tls.CertificateAuthority;
 /**
  * Fails when the reverse-tunnel parts of the CLI and properties references, or of {@code --help},
  * promise what the relay and the agent do not do: the relay example in {@code cli.md} must start,
- * and the rules the references give for {@code --tunnel-port} and {@code --tunnel-backend} must
- * be the ones the code applies.
+ * and the rules the references give for {@code --tunnel-port}, {@code --tunnel-backend} and {@code
+ * --tunnel-to} must be the ones the code applies.
  */
 class TunnelDocsTest {
 
@@ -144,5 +144,15 @@ class TunnelDocsTest {
         String cli = row(lines("reference/cli.md"), "| `--tunnel-backend ");
         assertTrue(cli.contains("1 to 63 of a-z, 0-9 and `-`"), cli);
         assertFalse(cli.contains("`_`, starting"), cli);
+    }
+
+    @Test
+    void theReferencesListH2cAmongTheAgentsTargets() throws IOException {
+        String cli = row(lines("reference/cli.md"), "| `--tunnel-to ");
+        assertTrue(cli.contains("scheme http, https or h2c"), cli);
+        String property = row(lines("reference/properties.md"), "| `tunnel_to` ");
+        assertTrue(property.contains("`http`, `https` or `h2c`"), property);
+        String help = helpEntry("--tunnel-to");
+        assertTrue(help.contains("scheme http, https or h2c"), help);
     }
 }
