@@ -21,7 +21,8 @@ import org.microproxy.tls.CertificateAuthority;
 /**
  * Fails when the reverse-tunnel parts of the CLI and properties references, or of {@code --help},
  * promise what the relay and the agent do not do: the relay example in {@code cli.md} must start,
- * and what the references say of {@code --tunnel-port} must be what the relay needs.
+ * and the rules the references give for {@code --tunnel-port} and {@code --tunnel-backend} must
+ * be the ones the code applies.
  */
 class TunnelDocsTest {
 
@@ -135,5 +136,13 @@ class TunnelDocsTest {
         assertFalse(property.endsWith("| the listener |"), property);
         String help = helpEntry("--tunnel-port");
         assertTrue(help.contains("required"), help);
+    }
+
+    @Test
+    void theReferencesGiveTheAgentsBackendRule() throws IOException {
+        // MicroProxy-Backend, which carries the agent's backend, takes no '_'.
+        String cli = row(lines("reference/cli.md"), "| `--tunnel-backend ");
+        assertTrue(cli.contains("1 to 63 of a-z, 0-9 and `-`"), cli);
+        assertFalse(cli.contains("`_`, starting"), cli);
     }
 }

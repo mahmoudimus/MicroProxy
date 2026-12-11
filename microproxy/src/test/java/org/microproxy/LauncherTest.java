@@ -1631,8 +1631,8 @@ class LauncherTest {
         String relay = "agent:https://relay.example.com";
         String invalid = assertThrows(IllegalArgumentException.class,
                 () -> parse("--mode", relay, "--tunnel-backend", "Note books")).getMessage();
-        assertEquals("--tunnel-backend: \"Note books\" is not a backend name (1 to 63 of a-z, 0-9, '-' and '_',"
-                + " starting with a letter or digit)", invalid);
+        assertEquals("--tunnel-backend: \"Note books\" is not an agent's backend name (1 to 63 of a-z, 0-9 and"
+                + " '-', starting with a letter or digit)", invalid);
         assertEquals("--mode agent:<uri> needs --tunnel-backend, the name of the backend the agent serves",
                 assertThrows(IllegalArgumentException.class, () -> parse("--mode", relay)).getMessage());
         assertEquals("--tunnel-backend needs --mode agent:<uri>", assertThrows(IllegalArgumentException.class,
@@ -1670,6 +1670,25 @@ class LauncherTest {
         assertEquals("--tunnel-token-env: the environment variable " + unset + " is not set", assertThrows(
                 IllegalArgumentException.class, () -> parse("--mode", relay, "--tunnel-backend", "b",
                         "--tunnel-token-env", unset)).getMessage());
+    }
+
+    @Test
+    void anAgentsBackendHasNoUnderscore(@TempDir Path dir) throws IOException {
+        // MicroProxy-Backend, which carries it, takes no '_', so the agent would not start with one.
+        String flag = assertThrows(IllegalArgumentException.class, () -> parse("--mode",
+                "agent:https://relay.example.com", "--tunnel-backend", "note_books", "--tunnel-to",
+                "http://127.0.0.1:8080")).getMessage();
+        assertEquals("--tunnel-backend: \"note_books\" is not an agent's backend name (1 to 63 of a-z, 0-9 and '-',"
+                + " starting with a letter or digit)", flag);
+        Path config = file(dir, "agent.properties",
+                "mode=agent:https://relay.example.com\ntunnel_backend=note_books\ntunnel_to=http://127.0.0.1:8080\n");
+        String property = assertThrows(IllegalArgumentException.class, () -> parse("--config", config.toString()))
+                .getMessage();
+        assertTrue(property.startsWith("tunnel_backend: \"note_books\" is not an agent's backend name"), property);
+        // A relay's backends follow its token file's rule, which allows '_'.
+        Path tokens = file(dir, "tunnel-tokens", "note_books=tok1");
+        assertEquals("note_books", BootstrapView.relay(parse("--mode", "relay", "--tunnel-tokens", tokens.toString(),
+                "--tunnel-default-backend", "note_books").bootstrap()).defaultBackend());
     }
 
     @Test
@@ -1734,7 +1753,7 @@ class LauncherTest {
         badBackend.putAll(agentProps);
         badBackend.setProperty("tunnel_backend", "UPPER");
         assertTrue(assertThrows(IllegalArgumentException.class, () -> BootstrapView.fromProperties(badBackend))
-                .getMessage().startsWith("tunnel_backend: \"UPPER\" is not a backend name"));
+                .getMessage().startsWith("tunnel_backend: \"UPPER\" is not an agent's backend name"));
     }
 
     @Test
