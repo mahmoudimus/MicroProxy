@@ -41,7 +41,7 @@ codecs, coalescing, ACK generation, retransmission, Initial padding and DPLPMTUD
 
 | Gap | Role | Level | Status | Detail |
 |---|---|---|---|---|
-| `rfc9000.handshake.crypto-buffering` | both | MUST | `unverified` | No connection test drives out-of-order CRYPTO frames past the 16 KiB bound |
+| `rfc9000.handshake.crypto-buffering` | both | MUST | `unverified` | No connection test drives out-of-order CRYPTO frames past the 16 KiB bound (`TransportConfig` `cryptoBufferSize`, checked in `Connection.readCrypto`) |
 | `rfc9000.packets.spin-bit` | both | MAY | `unverified` | Only the header codec is tested |
 
 ## Version negotiation (RFC 9000, 9368, 9369)
@@ -116,7 +116,7 @@ These are tested on the in-memory pair, on loopback, and against aioquic where i
 | Gap | Role | Level | Status | Detail |
 |---|---|---|---|---|
 | `migration.preferred-address.fallback` | client | MUST | `unverified` | No test of an unreachable or late-validating preferred address |
-| `migration.preferred-address.runner` | both | promised-optional | `unsupported` | The adapter exits 127 for `connectionmigration`; no trace shows the path and connection ID change |
+| `migration.preferred-address.runner` | server | promised-optional | `unsupported` | The runner sends `connectionmigration` only to the server, and the adapter exits 127; no trace shows the path and connection ID change |
 
 ## DATAGRAM (RFC 9221)
 
@@ -146,14 +146,18 @@ reliable delivery behavior is complete.
 ## Interop runner cases
 
 One `runner.<case>` row exists for each of the 22 functional cases of the
-[QUIC Interop Runner](https://github.com/quic-interop/quic-interop-runner). The `supported` cases
+[QUIC Interop Runner](https://github.com/quic-interop/quic-interop-runner), except
+`connectionmigration`, which has a row per role: the runner sends `connectionmigration` to the
+server and `transfer` to the client. The `supported` cases
 passed in both roles in the
 [2026-10-28 local run](https://github.com/mahmoudimus/MicroProxy/blob/main/quic-interop/results/2026-10-28.json):
 handshake, transfer, chacha20, retry, resumption, zerortt, keyupdate, http3 and ipv6 against
 aioquic, and handshake and transfer against quic-go. http3 and ipv6 are outside the baseline.
 
-`unsupported`: `v2` and `connectionmigration` (the adapter exits 127) and `ecn`. `unverified`,
-because the 2026-10-28 image never ran them: multiplexing, longrtt, amplificationlimit, blackhole,
+`unsupported`: `v2` (the adapter exits 127 in both roles), the server role of
+`connectionmigration` (the adapter exits 127) and `ecn`. `unverified`, because the 2026-10-28
+image never ran them: the client role of `connectionmigration` (the client gets `transfer` and
+follows the server's preferred address by default), multiplexing, longrtt, amplificationlimit, blackhole,
 handshakeloss, transferloss, handshakecorruption, transfercorruption, rebind-port and rebind-addr.
 The complete functional matrix is #116's F7. These are local runs of the upstream runner, not
 results from the public interop service. The

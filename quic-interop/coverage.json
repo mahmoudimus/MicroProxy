@@ -184,7 +184,7 @@
       "id": "migration.preferred-address.runner",
       "standard": "RFC9000",
       "standard_section": "9.6",
-      "role": "both",
+      "role": "server",
       "requirement_level": "promised-optional",
       "implementation": [
         "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#supports",
@@ -196,7 +196,7 @@
       ],
       "status": "unsupported",
       "issue": 116,
-      "notes": "The adapter exits 127 for connectionmigration; no packet trace shows the path and connection ID change against an independent peer (aioquic's client ignores the preferred address). Issue #116 F3."
+      "notes": "The runner sends TESTCASE=connectionmigration only to the server, and the adapter exits 127 for it; no packet trace shows the path and connection ID change against an independent peer (aioquic's client ignores the preferred address). The client receives TESTCASE=transfer (runner.connectionmigration.client). Issue #116 F3."
     },
     {
       "id": "migration.preferred-address.server",
@@ -697,7 +697,6 @@
       "role": "both",
       "requirement_level": "MUST",
       "implementation": [
-        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#CRYPTO_SIZE_BOUND",
         "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#readCrypto",
         "quic/src/main/java/io/github/mahmoudimus/quic/connection/TransportConfig.java#cryptoBufferSize"
       ],
@@ -708,7 +707,7 @@
       ],
       "status": "unverified",
       "issue": 116,
-      "notes": "Out-of-order CRYPTO data beyond 16 KiB per level is CRYPTO_BUFFER_EXCEEDED. The tests cover fragmented handshakes and the TLS message bound; no connection test drives out-of-order CRYPTO frames past the connection bound."
+      "notes": "Connection.readCrypto answers CRYPTO data ending more than TransportConfig cryptoBufferSize (default 16 KiB) past the bytes already read at that level with CRYPTO_BUFFER_EXCEEDED. The tests cover fragmented handshakes and the TLS message bound; no connection test drives out-of-order CRYPTO frames past the connection bound."
     },
     {
       "id": "rfc9000.handshake.transport-parameters",
@@ -782,7 +781,8 @@
         "quic/src/main/java/io/github/mahmoudimus/quic/ConnectionDriver.java#INBOUND_CAPACITY",
         "quic/src/main/java/io/github/mahmoudimus/quic/connection/DatagramState.java#SIZE_BOUND",
         "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#MAX_EARLY_1RTT_PACKETS",
-        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#CRYPTO_SIZE_BOUND"
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#readCrypto",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/TransportConfig.java#cryptoBufferSize"
       ],
       "tests": [
         "quic/src/test/java/io/github/mahmoudimus/quic/connection/AssemblerTest.java#boundedChunksDuplicateFlood",
@@ -794,7 +794,7 @@
       ],
       "status": "supported",
       "issue": null,
-      "notes": "Bounds on reassembly pieces, queued datagrams, early 1-RTT packets, CRYPTO buffering and packet tracking."
+      "notes": "Bounds on reassembly pieces, queued datagrams, early 1-RTT packets, CRYPTO buffering and packet tracking. No connection test exceeds the CRYPTO bound (rfc9000.handshake.crypto-buffering)."
     },
     {
       "id": "rfc9000.packets.coalescing",
@@ -1818,10 +1818,29 @@
       "notes": "Passed both roles against aioquic. Measured 2026-10-28 with image sha256:823b3748...a59cdf (source f18f94f0, PR #114), see quic-interop/results/2026-10-28.json; current main is not re-measured."
     },
     {
-      "id": "runner.connectionmigration",
+      "id": "runner.connectionmigration.client",
       "standard": "RFC9000",
       "standard_section": "9.6",
-      "role": "both",
+      "role": "client",
+      "requirement_level": "promised-optional",
+      "implementation": [
+        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#supports",
+        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#execute",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/ClientConfig.java#preferredAddress"
+      ],
+      "tests": [
+        "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#endpointTransfersParallelFilesOverRealUdp",
+        "quic/src/test/java/io/github/mahmoudimus/quic/MigrationLoopbackTest.java#clientMovesToThePreferredAddress"
+      ],
+      "status": "unverified",
+      "issue": 116,
+      "notes": "Runner sends TESTCASE=transfer to the client, which the adapter accepts. The peer server advertises a preferred address, and the client follows it: ClientConfig preferredAddress defaults to true and the adapter does not change it. Not measured on the 2026-10-28 image (aioquic as the server never answers a path probe, see quic/README.md, so that pairing is not expected to pass); the runner requires a trace-observed path and connection ID change. Issue #116 F3."
+    },
+    {
+      "id": "runner.connectionmigration.server",
+      "standard": "RFC9000",
+      "standard_section": "9.6",
+      "role": "server",
       "requirement_level": "promised-optional",
       "implementation": [
         "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#supports",
@@ -1833,7 +1852,7 @@
       ],
       "status": "unsupported",
       "issue": 116,
-      "notes": "The adapter exits 127 in both roles (see migration.preferred-address.runner). Issue #116 F3."
+      "notes": "The runner sends TESTCASE=connectionmigration only to the server, and the adapter exits 127 for it (see migration.preferred-address.runner). Issue #116 F3."
     },
     {
       "id": "runner.ecn",
