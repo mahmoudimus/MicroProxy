@@ -168,6 +168,23 @@ jobs:
       - name: Build sources and Javadoc for Maven Central
         run: mvn --batch-mode -Pcentral -Dgpg.skip=true -DskipTests verify
 
+  workflow-lint:
+    # Workflow and action files may call programs but not contain them: no interpreter heredocs,
+    # no `python -c` / `node -e` programs, no interpreter shells, no duplicate keys. Logic lives in
+    # scripts (scripts/ci/workflow.py), which this job also tests.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v6.0.0
+        with:
+          python-version: '3.13'
+      - name: Install the pinned lint tools
+        run: python -m pip install -r scripts/ci/requirements.txt
+      - name: Test the workflow helper and the lint
+        run: python -m unittest discover -s scripts/ci -p 'test_*.py' -v
+      - name: Lint every workflow and action
+        run: python scripts/ci/lint_workflows.py
+
   docs:
     # The documentation site: MkDocs with the mkdocs-terminal theme (pinned in docs/requirements.txt) in strict mode, so a
     # broken link or anchor fails; the links of the Markdown outside docs/; and llms.txt, which the

@@ -1,0 +1,2 @@
+# Workflow lint tooling (scripts/ci), for CI and local runs only. Pinned; update deliberately.
+PyYAML==6.0.3
