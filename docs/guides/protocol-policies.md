@@ -279,7 +279,8 @@ Details:
 
 - The limits count per client connection the listeners accepted. A connection inside another's
   stream (the TLS session the proxy intercepts inside an HTTP/2 `CONNECT` stream) or the QUIC
-  inside a CONNECT-UDP flow has none of its own.
+  inside a CONNECT-UDP flow has none of its own, and neither has a
+  [reverse-tunnel agent](reverse-tunnels.md#agent)'s tunnel to its relay.
 - A SOCKS connection, a transparent TLS connection and a raw TCP reverse proxy's connection carry
   a tunnel (or a session the proxy intercepts) under HTTP/1's policy: `max_connection_duration`
   ends them as it ends an HTTP/1 `CONNECT` tunnel, after `drain_timeout`, and their made-up

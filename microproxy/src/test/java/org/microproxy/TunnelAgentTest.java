@@ -3,6 +3,7 @@ package org.microproxy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.sun.net.httpserver.HttpServer;
@@ -22,6 +23,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.IntUnaryOperator;
 import javax.net.ssl.ExtendedSSLSession;
 import javax.net.ssl.SNIHostName;
@@ -32,6 +34,9 @@ import javax.net.ssl.SSLServerSocket;
 import javax.net.ssl.SSLSocket;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.microproxy.OverloadManager.Timer;
+import org.microproxy.OverloadManager.Trigger;
+import org.microproxy.impl.OverloadProbe;
 import org.microproxy.impl.TunnelProbe;
 import org.microproxy.tls.CertificateAuthority;
 
@@ -197,7 +202,119 @@ class TunnelAgentTest {
         return c;
     }
 
+    /** A client of the agent's own listener (h2c), the one its client connection limits are for. */
+    private H2TestClient listenerClient(HttpProxyServer agent) throws IOException {
+        H2TestClient c = H2TestClient.cleartext(agent.getListenAddress(), "agent.test").handshake();
+        closeAfter.add(c);
+        return c;
+    }
+
+    /** Sends GET requests on streams {@code first}, {@code first + 2}, ..., {@code last}, and checks each is served. */
+    private static void assertServes(H2TestClient h2, int first, int last) throws IOException {
+        for (int id = first; id <= last; id += 2) {
+            h2.get(id, "/" + id);
+            H2TestClient.Response r = h2.response(id);
+            assertNull(r.reset(), "stream " + id + " was reset");
+            assertEquals(200, r.status(), "stream " + id);
+        }
+    }
+
+    private static void assertNoGoAway(H2TestClient h2) {
+        assertTrue(h2.pending.stream().noneMatch(f -> f instanceof Frame.GoAway), "the tunnel got GOAWAY: " + h2.pending);
+    }
+
     // ---- tests ------------------------------------------------------------------------------------
+
+    // The agent's client connection limits are for its own listener's clients: a tunnel is the
+    // relay's only way to the backend, and one retired leaves the relay's users with 503 until the
+    // agent dials again. Each test shows the limit acting on the listener, then the tunnel unharmed.
+
+    @Test
+    void maxRequestsPerConnectionRetiresTheAgentsListenerConnectionsButNotItsTunnel() throws Exception {
+        HttpServer origin = origin(TestSupport.echo());
+        FakeRelay relay = relay();
+        HttpProxyServer agent = start(MicroProxy.bootstrap().withMaxRequestsPerConnection(1)
+                .withAgent(agent(origin, relay).connections(1).build()));
+        H2TestClient h2 = relayClient(relay.next());
+
+        H2TestClient local = listenerClient(agent);
+        assertServes(local, 1, 1);
+        assertEquals(1, local.awaitGoAway().lastStreamId(), "the listener's connection: its first request is its last");
+
+        assertServes(h2, 1, 7);
+        assertNoGoAway(h2);
+        assertEquals(1, relay.dialNanos.size());
+    }
+
+    @Test
+    void maxConnectionDurationRetiresTheAgentsListenerConnectionsButNotItsTunnel() throws Exception {
+        HttpServer origin = origin(TestSupport.echo());
+        FakeRelay relay = relay();
+        HttpProxyServer agent = start(MicroProxy.bootstrap().withMaxConnectionDuration(Duration.ofMillis(300))
+                .withAgent(agent(origin, relay).connections(1).build()));
+        H2TestClient h2 = relayClient(relay.next());
+        assertServes(h2, 1, 1);
+
+        // A listener connection made after the tunnel served a request goes away once its
+        // duration is up: by then the tunnel, older, is past that duration too.
+        H2TestClient local = listenerClient(agent);
+        assertNotNull(local.awaitGoAway());
+
+        assertServes(h2, 3, 5);
+        assertNoGoAway(h2);
+        assertEquals(1, relay.dialNanos.size());
+    }
+
+    @Test
+    void disableHttpKeepaliveRetiresTheAgentsListenerConnectionsButNotItsTunnel() throws Exception {
+        HttpServer origin = origin(TestSupport.echo());
+        FakeRelay relay = relay();
+        AtomicReference<Double> pressure = new AtomicReference<>(0.0);
+        HttpProxyServer agent = start(MicroProxy.bootstrap()
+                .withOverloadManager(OverloadManager.builder().monitor("test.fake", pressure::get)
+                        .action(OverloadAction.DISABLE_HTTP_KEEPALIVE, Trigger.threshold(0.8)).build())
+                .withAgent(agent(origin, relay).connections(1).build()));
+        H2TestClient h2 = relayClient(relay.next());
+        pressure.set(1.0);
+        OverloadProbe.refresh(agent);
+
+        H2TestClient local = listenerClient(agent);
+        assertServes(local, 1, 1);
+        assertEquals(1, local.awaitGoAway().lastStreamId(), "the listener's connection: its request is its last");
+
+        assertServes(h2, 1, 7);
+        assertNoGoAway(h2);
+        assertEquals(1, relay.dialNanos.size());
+    }
+
+    @Test
+    void reduceTimeoutsShortensTheAgentsListenerIdleTimeoutButNotItsTunnels() throws Exception {
+        HttpServer origin = origin(TestSupport.echo());
+        FakeRelay relay = relay();
+        AtomicReference<Double> pressure = new AtomicReference<>(0.0);
+        HttpProxyServer agent = start(MicroProxy.bootstrap().withIdleConnectionTimeout(Duration.ofSeconds(30))
+                .withOverloadManager(OverloadManager.builder().monitor("test.fake", pressure::get)
+                        .action(OverloadAction.REDUCE_TIMEOUTS, Trigger.threshold(0.8))
+                        .timerMinimum(Timer.IDLE_CONNECTION, Duration.ofMillis(300)).build())
+                .withAgent(agent(origin, relay).connections(1).build()));
+        H2TestClient h2 = relayClient(relay.next());
+        pressure.set(1.0);
+        OverloadProbe.refresh(agent);
+        assertServes(h2, 1, 1);
+
+        // A listener connection idle after the tunnel's last stream gets GOAWAY at the reduced
+        // idle timeout, not 30 s.
+        H2TestClient local = listenerClient(agent);
+        assertServes(local, 1, 1);
+        assertNotNull(local.awaitGoAway());
+        // The tunnel has been idle longer. Its idle check runs at most a second apart: two seconds
+        // more is the window in which the reduced timeout would have sent it GOAWAY.
+        Thread.sleep(2_000);
+
+        assertServes(h2, 3, 3);
+        assertNoGoAway(h2);
+        assertEquals(1, relay.dialNanos.size());
+    }
 
     @Test
     void aStreamFromTheRelayReachesTheTarget() throws Exception {

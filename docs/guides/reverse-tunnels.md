@@ -303,6 +303,15 @@ with no frame from the relay, it sends a PING. If no frame arrives within 10 mor
 closes the tunnel and dials again. A relay that pings more often than every 30 seconds (the
 relay's default is 20 s) never gets one of these PINGs.
 
+**Client connection limits.** The agent's limits on client connections are for its own
+listener's clients, not for its tunnels: `max_requests_per_connection` and
+`max_connection_duration` ([protocol policies](protocol-policies.md)) never retire a tunnel, the
+[overload manager](overload-manager.md)'s `disable_http_keepalive` sends it no GOAWAY, and
+`reduce_timeouts` leaves its idle timeout as configured. A tunnel is the relay's only way to the
+backend: one retired would leave the relay's users with `503` until the agent dialed again. The
+requests on a tunnel still get the per-request limits, `stop_accepting_requests` and the reduced
+`stream_idle_timeout` included.
+
 **Stopping.** `stop()` sends GOAWAY on every tunnel, so the relay sends it no new streams, and
 lets the streams in flight finish for up to the drain time (`withDrainTime`, default 10 s). The
 agent then stops dialing and closes what is left. `drain(...)` and the admin's
