@@ -56,8 +56,10 @@ class TunnelAgentViaProxyTest {
     // ---- a fake CONNECT proxy ---------------------------------------------------------------------
 
     /**
-     * A proxy that reads each {@code CONNECT} head, records it, answers {@link #reply}, and, when
-     * that ends in a {@code 2xx}, connects to the target and copies bytes both ways.
+     * A proxy that reads each {@code CONNECT} head, records it, answers {@link #reply} (before it
+     * reads the head when {@link #speaksFirst}, as an SSH server does), and, when that ends in a
+     * {@code 2xx}, connects to the target and copies bytes both ways. After any other answer it
+     * holds the connection open, as a real proxy or server may, until the agent closes it.
      */
     static final class FakeConnectProxy implements AutoCloseable {
         final ServerSocket server;
@@ -65,6 +67,7 @@ class TunnelAgentViaProxyTest {
         final AtomicInteger connections = new AtomicInteger();
         final List<Socket> sockets = new CopyOnWriteArrayList<>();
         volatile String reply = "HTTP/1.1 200 Connection established\r\n\r\n";
+        volatile boolean speaksFirst;
 
         FakeConnectProxy(SSLContext tls) throws IOException {
             server = tls == null ? new ServerSocket(0, 50, TestSupport.LOOPBACK)
@@ -93,15 +96,15 @@ class TunnelAgentViaProxyTest {
         private void handle(Socket s) {
             try {
                 s.setSoTimeout(10_000);
+                String answer = reply;
+                boolean first = speaksFirst;
+                if (first) write(s, answer);
                 String head = readHead(s.getInputStream());
                 heads.add(head);
-                String answer = reply;
-                s.getOutputStream().write(answer.getBytes(StandardCharsets.ISO_8859_1));
-                s.getOutputStream().flush();
+                if (!first) write(s, answer);
                 String[] finalHead = answer.split("\r\n\r\n");
                 if (!finalHead[finalHead.length - 1].matches("HTTP/1\\.[01] 2\\d\\d(?s).*")) {
-                    s.close();
-                    return;
+                    return; // held open; closed with the proxy
                 }
                 String target = head.substring("CONNECT ".length(), head.indexOf(' ', "CONNECT ".length()));
                 int colon = target.lastIndexOf(':');
@@ -113,6 +116,11 @@ class TunnelAgentViaProxyTest {
             } catch (IOException | RuntimeException e) {
                 closeQuietly(s);
             }
+        }
+
+        private static void write(Socket s, String text) throws IOException {
+            s.getOutputStream().write(text.getBytes(StandardCharsets.ISO_8859_1));
+            s.getOutputStream().flush();
         }
 
         private static void copy(Socket from, Socket to) {
@@ -200,6 +208,35 @@ class TunnelAgentViaProxyTest {
         assertEquals("body", TestSupport.echoedBody(r.text()));
     }
 
+    /** The agent's log records, while the test runs. */
+    private List<java.util.logging.LogRecord> agentLog() {
+        java.util.logging.Logger logger = java.util.logging.Logger.getLogger("org.microproxy.impl.TunnelAgent");
+        List<java.util.logging.LogRecord> records = new CopyOnWriteArrayList<>();
+        java.util.logging.Handler handler = new java.util.logging.Handler() {
+            @Override
+            public void publish(java.util.logging.LogRecord record) {
+                records.add(record);
+            }
+
+            @Override
+            public void flush() {}
+
+            @Override
+            public void close() {}
+        };
+        logger.addHandler(handler);
+        closeAfter.add(() -> logger.removeHandler(handler));
+        return records;
+    }
+
+    /** The {@code WARNING}s in {@code log} about {@code relay}, formatted. */
+    private static List<String> warnings(List<java.util.logging.LogRecord> log, FakeRelay relay) {
+        String about = "relay " + relay.uri() + ":";
+        return log.stream().filter(r -> r.getLevel() == java.util.logging.Level.WARNING)
+                .map(r -> new java.util.logging.SimpleFormatter().formatMessage(r))
+                .filter(w -> w.contains(about)).toList();
+    }
+
     private static String basic(String user, String password) {
         return "Basic " + Base64.getEncoder().encodeToString((user + ":" + password).getBytes(StandardCharsets.UTF_8));
     }
@@ -258,6 +295,7 @@ class TunnelAgentViaProxyTest {
         URI via = URI.create("http://127.0.0.1:" + forward.getListenAddress().getPort());
         List<Integer> failures = new CopyOnWriteArrayList<>();
         List<Long> waitsAt = new CopyOnWriteArrayList<>();
+        List<java.util.logging.LogRecord> log = agentLog();
         Duration wait = Duration.ofMillis(300);
         start(TunnelProbe.recordingBackoff(MicroProxy.bootstrap().withAgent(agent(origin, relay).via(via).build()),
                 failures, n -> {
@@ -279,6 +317,12 @@ class TunnelAgentViaProxyTest {
         long connects = flows.records.stream().filter(r -> isConnectTo(r, authority)).count();
         assertTrue(connects <= failures.size() + 1, connects + " CONNECTs for " + failures.size() + " failures");
         assertEquals(0, relay.dialNanos.size(), "the relay was never reached");
+        // Each was the proxy's refusal, logged at WARNING with the hint, and not some later TLS failure.
+        List<String> warnings = warnings(log, relay);
+        assertTrue(warnings.size() >= 3, warnings.toString());
+        String expected = "answered CONNECT " + authority + " with status 407 (check the credentials in the agent's"
+                + " proxy URI)";
+        assertTrue(warnings.stream().allMatch(w -> w.endsWith(expected)), warnings.toString());
     }
 
     // ---- what the agent sends, and the proxy's answers --------------------------------------------
@@ -331,11 +375,19 @@ class TunnelAgentViaProxyTest {
     @Test
     void aRefusalOrAnAnswerThatIsNotHttpIsAFailedDial() throws Exception {
         HttpServer origin = origin();
-        for (String reply : List.of("HTTP/1.1 403 Forbidden\r\nContent-Length: 9\r\n\r\nForbidden",
-                "SSH-2.0-OpenSSH_9.6\r\n\r\n", "HTTP/1.1 101 Switching Protocols\r\nUpgrade: x\r\n\r\n")) {
+        List<java.util.logging.LogRecord> log = agentLog();
+        // reply, whether it comes before the CONNECT (an SSH server speaks first, one line, and waits), what is logged
+        List<List<String>> cases = List.of(
+                List.of("HTTP/1.1 403 Forbidden\r\nContent-Length: 9\r\n\r\nForbidden", "", " with status 403"),
+                List.of("SSH-2.0-OpenSSH_9.6\r\n", "first", ": the proxy did not answer CONNECT with an HTTP/1 status"
+                        + " line (check that the agent's proxy URI names an HTTP proxy)"),
+                List.of("HTTP/1.1 101 Switching Protocols\r\nUpgrade: x\r\n\r\n", "", " with status 101"));
+        for (List<String> c : cases) {
+            String reply = c.get(0);
             FakeRelay relay = relay();
             FakeConnectProxy proxy = proxy(null);
             proxy.reply = reply;
+            proxy.speaksFirst = c.get(1).equals("first");
             List<Integer> failures = new CopyOnWriteArrayList<>();
             HttpProxyServer agent = start(TunnelProbe.recordingBackoff(MicroProxy.bootstrap().withAgent(
                     agent(origin, relay).via(proxy.uri("http", null)).build()), failures, n -> Duration.ofMillis(20),
@@ -343,6 +395,11 @@ class TunnelAgentViaProxyTest {
             TestSupport.eventually("two failed dials for " + reply, () -> failures.size() >= 2);
             assertEquals(List.of(1, 2), failures.subList(0, 2), reply);
             assertEquals(0, relay.dialNanos.size(), reply);
+            // The proxy's answer, not a TLS failure after it, is what failed each dial.
+            List<String> warnings = warnings(log, relay);
+            assertTrue(warnings.size() >= 2, reply + ": " + warnings);
+            String expected = "CONNECT localhost:" + relay.server.getLocalPort() + c.get(2);
+            assertTrue(warnings.stream().allMatch(w -> w.endsWith(expected)), reply + ": " + warnings);
             agent.abort();
         }
     }
@@ -428,9 +485,43 @@ class TunnelAgentViaProxyTest {
         assertEquals(o.via(), copy.via());
         assertSame(o.noProxy(), copy.noProxy());
         assertSame(o.viaTrust(), copy.viaTrust());
+        // A port a socket cannot connect to is refused now, not at every dial.
+        for (String bad : List.of("http://agent:hunter2@proxy.corp:99999", "http://agent:hunter2@proxy.corp:65536",
+                "https://agent:hunter2@proxy.corp:0")) {
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> b.via(URI.create(bad)), bad);
+            assertFalse(e.getMessage().contains("hunter2"), e.getMessage());
+            assertTrue(e.getMessage().contains("port"), e.getMessage());
+            assertThrows(IllegalArgumentException.class,
+                    () -> AgentOptions.builder().viaEnvironment(Map.of("HTTPS_PROXY", bad)), bad);
+        }
+        assertEquals(65535, AgentOptions.builder().relay(URI.create("https://relay.example.com:1")).backend("notebooks")
+                .via(URI.create("http://proxy.corp:65535")).build().via().getPort());
+        for (String bad : List.of("https://relay.example.com:99999", "https://relay.example.com:0")) {
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                    () -> AgentOptions.builder().relay(URI.create(bad)), bad);
+            assertTrue(e.getMessage().contains("port"), e.getMessage());
+        }
         AgentOptions cleared = o.toBuilder().via(null).noProxy(null).build();
         assertNull(cleared.via());
         assertTrue(cleared.noProxy().isEmpty());
         assertTrue(cleared.toString().contains("via=direct"), cleared.toString());
+    }
+
+    @Test
+    void anEnvironmentProxyThatIsNotAUriIsNotRepeatedInTheError() {
+        // Passwords that are not percent-encoded: a space, and a % that starts no escape.
+        for (String value : List.of("http://agent:hunter 2@proxy.corp:3128", "http://agent:100%off@proxy.corp:3128")) {
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                    () -> AgentOptions.builder().viaEnvironment(Map.of("HTTPS_PROXY", value)), value);
+            // Neither the message nor a cause (printed as "Caused by:" with the stack trace) has the password.
+            for (Throwable t = e; t != null; t = t.getCause()) {
+                assertFalse(String.valueOf(t.getMessage()).contains("hunter") || String.valueOf(t.getMessage())
+                        .contains("100%off"), t.toString());
+            }
+            java.io.StringWriter trace = new java.io.StringWriter();
+            e.printStackTrace(new java.io.PrintWriter(trace));
+            assertFalse(trace.toString().contains("hunter 2") || trace.toString().contains("100%off"), trace.toString());
+            assertTrue(e.getMessage().startsWith("HTTPS_PROXY is not a URI: "), e.getMessage());
+        }
     }
 }
