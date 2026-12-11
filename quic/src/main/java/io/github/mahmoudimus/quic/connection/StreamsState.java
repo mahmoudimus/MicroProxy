@@ -365,6 +365,12 @@ public final class StreamsState {
         }
         long limit = writeLimit();
         Send stream = sendForWriteOrFinish(id);
+        if (stream.stoppedReset) {
+            throw new StreamException(StreamException.Kind.STOPPED, stream.stopReason);
+        }
+        if (!stream.isWritable()) {
+            throw new StreamException(StreamException.Kind.CLOSED_STREAM);
+        }
         if (stream.stopReason >= 0) {
             throw new StreamException(StreamException.Kind.STOPPED, stream.stopReason);
         }
@@ -823,11 +829,16 @@ public final class StreamsState {
             return;
         }
         Send stream = sendSlot(id);
+        if (stream.state == SendState.RESET_SENT) {
+            return; // RFC 9000 section 3.5: ignore STOP_SENDING in Reset Sent
+        }
         if (stream.tryStop(frame.errorCode())) {
             events.addLast(new StreamEvent.Stopped(id, frame.errorCode()));
         }
         if (stream.state == SendState.READY || stream.state == SendState.SEND) {
-            stream.stoppedReset = true;
+            if (stream.isWritable()) {
+                stream.stoppedReset = true;
+            }
             resetSend(id, stream, frame.errorCode(), 0, retransmits);
         }
     }

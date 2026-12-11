@@ -28,6 +28,7 @@ import io.github.mahmoudimus.quic.packet.PacketHeader;
 import io.github.mahmoudimus.quic.packet.PacketNumber;
 import io.github.mahmoudimus.quic.packet.PacketType;
 import io.github.mahmoudimus.quic.packet.ProtectedPacket;
+import io.github.mahmoudimus.quic.packet.UnsupportedVersionException;
 import io.github.mahmoudimus.quic.tls.TestCerts;
 import io.github.mahmoudimus.quic.tls.TlsAlert;
 import io.github.mahmoudimus.quic.tls.TlsConfig;
@@ -198,8 +199,15 @@ class ConnectionTest {
         EndpointConfig zeroLength = EndpointConfig.builder().cidLength(0).build();
         Endpoint client = new Endpoint(zeroLength, null, true);
         Connection conn = client.connect(0, Pair.clientConfig(), Pair.address(7890), "localhost");
-        // A Version Negotiation packet for a reserved version, with an empty Destination Connection ID
-        byte[] vn = HexFormat.of().parseHex("8000000000" + "00" + "0400000000" + "0a1a2a3a");
+        // RFC 9000 sections 6.2 & 17.2.1: a VN whose SCID does not echo the Initial DCID is discarded
+        byte[] spoofed = HexFormat.of().parseHex("8000000000" + "00" + "0400000000" + "0a1a2a3a");
+        conn.handleDatagram(0, Pair.address(7890), 0, ByteBuffer.wrap(spoofed));
+        assertFalse(conn.isClosed(), "VN with mismatched SCID must be discarded");
+        assertNull(conn.closeReason());
+
+        // A Version Negotiation packet for a reserved version, echoing Initial DCID and empty SCID
+        byte[] vn = new UnsupportedVersionException(QuicVersion.V1.wireValue(), conn.remoteCid().toByteArray(),
+                new byte[0]).versionNegotiation(0x0a1a2a3a);
         Endpoint.DatagramEvent e = client.handle(0, Pair.address(7890), 0, ByteBuffer.wrap(vn));
         assertEquals(conn, assertInstanceOf(Endpoint.DatagramEvent.Deliver.class, e).connection());
         conn.handleDatagram(0, Pair.address(7890), 0, ByteBuffer.wrap(vn));
@@ -212,7 +220,8 @@ class ConnectionTest {
         EndpointConfig zeroLength = EndpointConfig.builder().cidLength(0).build();
         Endpoint client = new Endpoint(zeroLength, null, true);
         Connection conn = client.connect(0, Pair.clientConfig(), Pair.address(7890), "localhost");
-        byte[] vn = HexFormat.of().parseHex("8000000000" + "00" + "0400000000" + "00000001");
+        byte[] vn = new UnsupportedVersionException(QuicVersion.V1.wireValue(), conn.remoteCid().toByteArray(),
+                new byte[0]).versionNegotiation(QuicVersion.V1.wireValue());
         conn.handleDatagram(0, Pair.address(7890), 0, ByteBuffer.wrap(vn));
         assertFalse(conn.isClosed());
     }
@@ -1694,11 +1703,21 @@ class ConnectionTest {
             assertTrue(server.receivedPackets() > receivedBefore, suite + " still accepts valid packets at the limit");
             assertFalse(server.isClosed());
 
-            // Failure limit+1: exceeds integrity limit -> immediate close with AEAD_LIMIT_REACHED
+            // Build a valid 1-RTT packet to verify no further packets are processed after AEAD_LIMIT_REACHED
+            ByteBuffer validTemplate = ByteBuffer.allocate(Pair.DEFAULT_MTU);
+            PacketBuilder validPb = new PacketBuilder(validTemplate, Pair.DEFAULT_MTU);
+            long validPn = client.recovery().nextPacketNumber(SpaceId.DATA);
+            ByteBuffer validOut = validPb.begin(
+                    new PacketHeader.Short(false, client.keyPhase(), client.remoteCid(), validPn, 4), tx);
+            validOut.put((byte) 0x01); // PING
+            validPb.finish(64);
+            ByteBuffer validRaw = validPb.datagram();
+
+            // Failure limit+1: exceeds integrity limit -> immediate close sending CONNECTION_CLOSE(0x0f)
             ByteBuffer finalForged = ByteBuffer.allocate(raw.remaining()).put(raw.duplicate()).flip();
             server.handleDatagram(pair.time, pair.client.address, 0, finalForged);
             assertTrue(server.isClosed(), suite + " closed past integrity limit");
-            assertTrue(server.isDrained(), suite + " immediately drained on AEAD_LIMIT_REACHED");
+            assertFalse(server.isDrained(), suite + " enters closing state to send CONNECTION_CLOSE(0x0f)");
             ConnectionError reason = server.closeReason();
             assertNotNull(reason);
             assertEquals(ConnectionError.Kind.TRANSPORT_ERROR, reason.kind(), reason.toString());
@@ -1707,11 +1726,26 @@ class ConnectionTest {
             assertNotNull(lost);
             assertEquals(QuicException.AEAD_LIMIT_REACHED, lost.reason().code());
 
-            // Subsequent packets are ignored once drained
+            // Subsequent valid or forged packets are ignored while in State.CLOSED (RFC 9001 s6.6)
             long receivedAfter = server.receivedPackets();
-            client.ping();
-            pair.driveClient();
-            pair.server.drive(pair.time);
+            server.handleDatagram(pair.time, pair.client.address, 0,
+                    ByteBuffer.allocate(validRaw.remaining()).put(validRaw.duplicate()).flip());
+            server.handleDatagram(pair.time, pair.client.address, 0,
+                    ByteBuffer.allocate(raw.remaining()).put(raw.duplicate()).flip());
+            assertEquals(receivedAfter, server.receivedPackets(),
+                    suite + " must not process packets after AEAD_LIMIT_REACHED");
+
+            // Peer receives CONNECTION_CLOSE(AEAD_LIMIT_REACHED) and server drains at close timer
+            long serverDatagramsBefore = pair.datagramsFromServer;
+            pair.drive();
+            assertTrue(pair.datagramsFromServer > serverDatagramsBefore,
+                    suite + " server transmitted CONNECTION_CLOSE(AEAD_LIMIT_REACHED)");
+            assertTrue(client.isClosed(), suite + " client received CONNECTION_CLOSE(AEAD_LIMIT_REACHED)");
+            ConnectionError seen = client.closeReason();
+            assertNotNull(seen, suite + " client closeReason populated");
+            assertEquals(ConnectionError.Kind.CONNECTION_CLOSED, seen.kind(), seen.toString());
+            assertEquals(QuicException.AEAD_LIMIT_REACHED, seen.code(), seen.toString());
+            assertTrue(server.isDrained(), suite + " server drained after close timer");
             assertEquals(receivedAfter, server.receivedPackets(), "no more packets processed after AEAD_LIMIT_REACHED");
         }
     }

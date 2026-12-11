@@ -197,6 +197,93 @@ class StreamLifecycleTest {
         assertTrue(pending.resetStream.isEmpty());
     }
 
+    @Test
+    void stopSendingAfterLocalResetOrFinishKeepsClosedStreamConsistent() throws Exception {
+        StreamsState s = client();
+        Retransmits pending = new Retransmits();
+
+        // Case 1: locally reset stream (RESET_SENT) ignores STOP_SENDING per RFC 9000 s3.5
+        StreamId resetId = s.open(Dir.UNI);
+        s.write(resetId, data("abc"), pending);
+        s.reset(resetId, 111, pending);
+        assertEquals(SendState.RESET_SENT, s.sendState(resetId));
+        assertEquals(StreamException.Kind.CLOSED_STREAM, kind(() -> s.write(resetId, data("x"), pending)));
+        assertEquals(StreamException.Kind.CLOSED_STREAM, kind(() -> s.finish(resetId)));
+        assertEquals(-1, s.stopped(resetId));
+        assertEquals(List.of(new Frame.ResetStream(resetId.value(), 111, 3)), control(s, pending));
+
+        s.receivedStopSending(new Frame.StopSending(resetId.value(), 999), pending);
+        assertNull(s.poll(), "STOP_SENDING in RESET_SENT emits no Stopped event");
+        assertTrue(pending.resetStream.isEmpty(), "STOP_SENDING in RESET_SENT queues no RESET_STREAM");
+        assertEquals(StreamException.Kind.CLOSED_STREAM, kind(() -> s.write(resetId, data("x"), pending)));
+        assertEquals(StreamException.Kind.CLOSED_STREAM, kind(() -> s.finish(resetId)));
+        assertEquals(-1, s.stopped(resetId));
+
+        s.resetAcked(resetId);
+        assertNull(s.sendState(resetId));
+        assertEquals(StreamException.Kind.CLOSED_STREAM, kind(() -> s.write(resetId, data("x"), pending)));
+        assertEquals(StreamException.Kind.CLOSED_STREAM, kind(() -> s.finish(resetId)));
+        assertEquals(StreamException.Kind.CLOSED_STREAM, kind(() -> s.stopped(resetId)));
+
+        // Case 2: locally finished + transmitted stream (DATA_SENT) stays CLOSED_STREAM on write/finish
+        StreamId finId = s.open(Dir.UNI);
+        s.write(finId, data("bye"), pending);
+        s.finish(finId);
+        List<StreamMeta> sent = s.writeStreamFrames(ByteBuffer.allocate(1200), 1200, true);
+        assertEquals(SendState.DATA_SENT, s.sendState(finId));
+        assertEquals(StreamException.Kind.CLOSED_STREAM, kind(() -> s.write(finId, data("x"), pending)));
+        assertEquals(StreamException.Kind.CLOSED_STREAM, kind(() -> s.finish(finId)));
+
+        s.receivedStopSending(new Frame.StopSending(finId.value(), 999), pending);
+        assertEquals(new StreamEvent.Stopped(finId, 999), s.poll());
+        assertEquals(SendState.DATA_SENT, s.sendState(finId));
+        assertTrue(pending.resetStream.isEmpty());
+        assertEquals(StreamException.Kind.CLOSED_STREAM, kind(() -> s.write(finId, data("x"), pending)));
+        assertEquals(StreamException.Kind.CLOSED_STREAM, kind(() -> s.finish(finId)));
+
+        s.receivedAckOf(sent.get(0));
+        assertEquals(new StreamEvent.Finished(finId), s.poll());
+        assertNull(s.sendState(finId));
+        assertEquals(StreamException.Kind.CLOSED_STREAM, kind(() -> s.write(finId, data("x"), pending)));
+        assertEquals(StreamException.Kind.CLOSED_STREAM, kind(() -> s.finish(finId)));
+        assertEquals(StreamException.Kind.CLOSED_STREAM, kind(() -> s.stopped(finId)));
+
+        // Case 3: locally finished before FIN is transmitted (READY) queues RESET_STREAM per RFC 9000 s3.5
+        // while keeping write/finish consistently CLOSED_STREAM before and after ACK
+        StreamId pendingFinId = s.open(Dir.BI);
+        s.write(pendingFinId, data("hi"), pending);
+        s.finish(pendingFinId);
+        assertEquals(SendState.READY, s.sendState(pendingFinId));
+        assertEquals(StreamException.Kind.CLOSED_STREAM, kind(() -> s.write(pendingFinId, data("x"), pending)));
+        assertEquals(StreamException.Kind.CLOSED_STREAM, kind(() -> s.finish(pendingFinId)));
+
+        s.receivedStopSending(new Frame.StopSending(pendingFinId.value(), 555), pending);
+        assertEquals(new StreamEvent.Stopped(pendingFinId, 555), s.poll());
+        assertEquals(SendState.RESET_SENT, s.sendState(pendingFinId));
+        assertEquals(List.of(new Frame.ResetStream(pendingFinId.value(), 555, 2)), control(s, pending));
+        assertEquals(StreamException.Kind.CLOSED_STREAM, kind(() -> s.write(pendingFinId, data("x"), pending)));
+        assertEquals(StreamException.Kind.CLOSED_STREAM, kind(() -> s.finish(pendingFinId)));
+
+        s.resetAcked(pendingFinId);
+        assertNull(s.sendState(pendingFinId));
+        assertEquals(StreamException.Kind.CLOSED_STREAM, kind(() -> s.write(pendingFinId, data("x"), pending)));
+        assertEquals(StreamException.Kind.CLOSED_STREAM, kind(() -> s.finish(pendingFinId)));
+        assertEquals(StreamException.Kind.CLOSED_STREAM, kind(() -> s.stopped(pendingFinId)));
+
+        // Case 4: exhausted connection send window (limit == 0) still reports CLOSED_STREAM, not STOPPED or BLOCKED
+        StreamsState tight = new StreamsState(Side.CLIENT, 4, 4, 1 << 20, 4 * WINDOW, WINDOW);
+        tight.setParams(TransportParameters.builder().initialMaxStreamsUni(2)
+                .initialMaxData(3).initialMaxStreamDataUni(WINDOW).build());
+        Retransmits tightPending = new Retransmits();
+        StreamId tightId = tight.open(Dir.UNI);
+        assertEquals(3, tight.write(tightId, data("bye"), tightPending));
+        tight.finish(tightId);
+        tight.writeStreamFrames(ByteBuffer.allocate(1200), 1200, true);
+        tight.receivedStopSending(new Frame.StopSending(tightId.value(), 888), tightPending);
+        assertEquals(StreamException.Kind.CLOSED_STREAM, kind(() -> tight.write(tightId, data("x"), tightPending)));
+        assertFalse(tightPending.dataBlocked, "closed stream must not queue DATA_BLOCKED");
+    }
+
     // ---- receive side ----
 
     @Test

@@ -17,6 +17,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.mahmoudimus.quic.ConnectionId;
 import io.github.mahmoudimus.quic.congestion.RttEstimator;
+import io.github.mahmoudimus.quic.packet.PacketType;
+import io.github.mahmoudimus.quic.packet.ProtectedPacket;
 import java.io.ByteArrayOutputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -1184,5 +1186,56 @@ class MigrationTest {
         assertEquals(newAddr, server.remoteAddress(), "server migrated to client's rebound port");
         pair.driveUntil(() -> server.path().isValidated());
         assertTrue(server.path().isValidated());
+    }
+
+    @Test
+    void handshakePtoInEstablishedBeforeConfirmationCapsAtTwoDatagrams() throws Exception {
+        // RFC 9002 section 6.2.4: a single PTO expiry emits at most two datagrams. When a client's
+        // Handshake PTO fires in State.ESTABLISHED before HANDSHAKE_DONE with ack-eliciting packets
+        // in flight, it splits the 2-datagram budget into 1 Handshake + 1 padded 1-RTT probe.
+        Pair pair = pair();
+        Connection client = pair.beginConnect(Pair.clientConfig());
+        pair.driveClient();
+        pair.time += pair.latency;
+        pair.driveServer();
+        pair.time += pair.latency;
+        pair.client.drive(pair.time);
+        assertTrue(client.isEstablished());
+        assertFalse(client.isHandshakeConfirmed());
+        assertNotNull(client.recovery().space(SpaceId.HANDSHAKE).keys());
+
+        // Send a 1-RTT request so ack-eliciting packets are in flight and drop server replies
+        StreamId req = client.openStream(Dir.BI);
+        client.write(req, ByteBuffer.wrap("GET /".getBytes(java.nio.charset.StandardCharsets.US_ASCII)));
+        client.finish(req);
+        pair.dropFromServer = d -> true;
+        pair.driveClient();
+        while (client.streamsState().canSendStreamData()) {
+            long t = client.pollTimeout();
+            if (t != NanoClock.NONE && t > pair.time) {
+                pair.time = t;
+            }
+            pair.driveClient();
+        }
+        assertEquals(0, client.pollTransmit(pair.time, 16).size(), "no unsent packets before PTO");
+        assertEquals(0, client.recovery().probeTimeouts());
+
+        long pto = client.pollTimeout();
+        assertNotEquals(NanoClock.NONE, pto);
+        pair.time = pto;
+        client.handleTimeout(pair.time);
+        assertEquals(1, client.recovery().probeTimeouts(), "single Handshake PTO fired");
+
+        List<Transmit> probes = client.pollTransmit(pair.time, 16);
+        assertEquals(2, probes.size(), "Handshake PTO before confirmation must emit exactly 2 datagrams");
+        int cidLen = EndpointConfig.defaults().cidLength();
+        ProtectedPacket first = ProtectedPacket.parse(probes.get(0).datagram().duplicate(), cidLen);
+        assertEquals(PacketType.HANDSHAKE, first.type());
+        assertEquals(probes.get(0).datagram().remaining(), first.end(), "Handshake probe in its own datagram");
+        ProtectedPacket second = ProtectedPacket.parse(probes.get(1).datagram().duplicate(), cidLen);
+        assertEquals(PacketType.ONE_RTT, second.type());
+        assertTrue(probes.get(1).datagram().remaining() >= Connection.MIN_INITIAL_SIZE,
+                "1-RTT PTO probe must be padded to at least 1200 bytes");
+        assertEquals(0, client.pollTransmit(pair.time, 16).size(), "no third datagram queued");
     }
 }

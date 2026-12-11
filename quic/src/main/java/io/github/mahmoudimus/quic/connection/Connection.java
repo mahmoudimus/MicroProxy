@@ -332,6 +332,7 @@ public final class Connection {
     private Keys nextKeys;
     private long keyUpdates;
     private long authenticationFailures;
+    private boolean aeadLimitReached;
 
     private ConnectionError error;
     private boolean errorReported;
@@ -825,8 +826,8 @@ public final class Connection {
      */
     public void handleDatagram(long now, InetSocketAddress local, InetSocketAddress from, int ecn,
             ByteBuffer datagram) {
-        if (state == State.DRAINED) {
-            return;
+        if (state == State.DRAINED || aeadLimitReached) {
+            return; // RFC 9001 section 6.6: do not process any more packets after AEAD_LIMIT_REACHED
         }
         if (!from.equals(recovery.path().remote())) {
             // Only a server that allows migration follows its peer, and only after the handshake;
@@ -845,7 +846,7 @@ public final class Connection {
         rxLength = length;
         ByteBuffer in = datagram.duplicate();
         ConnectionId first = null;
-        while (in.hasRemaining() && state != State.DRAINED) {
+        while (in.hasRemaining() && state != State.DRAINED && !aeadLimitReached) {
             int start = in.position();
             ProtectedPacket packet;
             try {
@@ -2067,6 +2068,9 @@ public final class Connection {
         if (vnTriggeredAttempt) {
             return; // RFC 9368 section 4: an attempt Version Negotiation caused ignores any more
         }
+        if (!vn.sourceId().equals(initialDcid) || !vn.destinationId().equals(handshakeCid)) {
+            return; // RFC 9000 sections 6.2 & 17.2.1: VN must echo Initial DCID and SCID
+        }
         if (vn.versions().contains(originalVersion.wireValue())) {
             return; // RFC 9000 section 6.2: ignore one listing our version
         }
@@ -2093,8 +2097,9 @@ public final class Connection {
                     case VERSION_MISMATCH -> state = State.DRAINING;
                     case TRANSPORT_ERROR -> {
                         if (result.code() == QuicException.AEAD_LIMIT_REACHED) {
-                            state = State.DRAINED;
-                        } else if (!isClosed()) {
+                            aeadLimitReached = true;
+                        }
+                        if (!isClosed()) {
                             closeReason = new Close(false, result.code(), result.frameType(), result.reason());
                             state = State.CLOSED;
                         }
@@ -2340,14 +2345,21 @@ public final class Connection {
                 case KEEP_ALIVE -> ping();
                 case LOSS_DETECTION -> {
                     long lostBefore = recovery.lostPackets();
-                    int handshakeProbesBefore = recovery.space(SpaceId.HANDSHAKE).lossProbes();
+                    PacketSpace handshake = recovery.space(SpaceId.HANDSHAKE);
+                    int handshakeProbesBefore = handshake.lossProbes();
                     recovery.onLossDetectionTimeout(now, listener);
+                    int handshakeAdded = handshake.lossProbes() - handshakeProbesBefore;
                     if (side.isClient() && !handshakeConfirmed && state == State.ESTABLISHED
                             && recovery.space(SpaceId.DATA).keys() != null
-                            && recovery.space(SpaceId.HANDSHAKE).lossProbes() > handshakeProbesBefore) {
+                            && handshakeAdded > 0) {
                         // RFC 9002 section 6.2.4: the server may have already discarded Handshake
-                        // keys (RFC 9001 section 4.9.2); also send a non-probing 1-RTT probe so a
-                        // NAT port rebinding before HANDSHAKE_DONE does not deadlock on Handshake PTOs
+                        // keys (RFC 9001 section 4.9.2); split the 2-probe budget into 1 Handshake
+                        // probe and 1 non-probing 1-RTT probe so a NAT port rebinding before
+                        // HANDSHAKE_DONE does not deadlock on Handshake PTOs without exceeding the
+                        // two-datagram ceiling per PTO
+                        if (handshakeAdded > 1) {
+                            handshake.lossProbes = handshakeProbesBefore + 1;
+                        }
                         PacketSpace data = recovery.space(SpaceId.DATA);
                         data.lossProbes = (int) Math.min((long) data.lossProbes + 1, Integer.MAX_VALUE);
                         data.setPingPending(true);

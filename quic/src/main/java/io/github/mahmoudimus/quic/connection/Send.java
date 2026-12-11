@@ -64,14 +64,17 @@ final class Send {
     }
 
     void finish() throws StreamException {
-        if (stopReason >= 0) {
+        if (stoppedReset) {
             throw new StreamException(StreamException.Kind.STOPPED, stopReason);
-        } else if (isWritable()) {
-            finished = true;
-            finPending = true;
-        } else {
+        }
+        if (!isWritable()) {
             throw new StreamException(StreamException.Kind.CLOSED_STREAM);
         }
+        if (stopReason >= 0) {
+            throw new StreamException(StreamException.Kind.STOPPED, stopReason);
+        }
+        finished = true;
+        finPending = true;
     }
 
     /**
@@ -80,11 +83,14 @@ final class Send {
      * @return {bytes, whole chunks consumed}
      */
     long[] write(Source source, long limit) throws StreamException {
-        if (stopReason >= 0) {
+        if (stoppedReset) {
             throw new StreamException(StreamException.Kind.STOPPED, stopReason);
         }
         if (!isWritable()) {
             throw new StreamException(StreamException.Kind.CLOSED_STREAM);
+        }
+        if (stopReason >= 0) {
+            throw new StreamException(StreamException.Kind.STOPPED, stopReason);
         }
         long budget = maxData - pending.offset();
         if (budget == 0) {

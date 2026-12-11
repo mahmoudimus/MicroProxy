@@ -658,17 +658,14 @@ class CompatibleVersionNegotiationTest {
         assertFalse(acceptedRetryCid.equals(first.initialDcid));
         // Second valid v1 Retry (signed against the current remoteCid) must be discarded
         ConnectionId secondScid = ConnectionId.of(new byte[] {1, 3, 5, 7, 9, 11, 13, 15});
-        PacketHeader.Retry second = PacketHeader.Retry.create(QuicVersion.V1, first.clientCid, secondScid,
-                new byte[] {4, 5, 6}, acceptedRetryCid);
-        ByteBuffer buf = ByteBuffer.allocate(128);
-        second.encode(buf);
-        buf.flip();
-        deliverToClient(pair, buf);
+        deliverToClient(pair, retryToClient(QuicVersion.V1, first.clientCid, secondScid,
+                new byte[] {4, 5, 6}, acceptedRetryCid));
         assertEquals(acceptedRetryCid, client.remoteCid(), "second Retry must be discarded");
         pair.drive();
         assertTrue(client.isHandshakeConfirmed());
 
-        // Retry arriving after an authenticated Initial packet is discarded
+        // Retry arriving after an authenticated Initial packet is discarded (signed against
+        // serverCid so verifyRetry(remoteCids.active()) passes and totalAuthedPackets > 0 guards it)
         Pair plainPair = new Pair();
         FirstFlight plainFirst = recordFirstFlight(plainPair);
         Connection plainClient = plainPair.beginConnect(Pair.clientConfig());
@@ -676,8 +673,12 @@ class CompatibleVersionNegotiationTest {
         plainPair.dropFromServer = d -> serverDatagrams[0]++ > 0;
         plainPair.driveUntil(() -> plainClient.receivedPackets() > 0);
         ConnectionId serverCid = plainClient.remoteCid();
-        deliverToClient(plainPair, retryToClient(QuicVersion.V1, plainFirst, secondScid, new byte[] {4, 5, 6}));
+        assertFalse(serverCid.equals(plainFirst.initialDcid), "client adopted server Initial SCID");
+        deliverToClient(plainPair, retryToClient(QuicVersion.V1, plainFirst.clientCid, secondScid,
+                new byte[] {4, 5, 6}, serverCid));
         assertEquals(serverCid, plainClient.remoteCid(), "Retry after authenticated packet must be discarded");
+        deliverToClient(plainPair, retryToClient(QuicVersion.V1, plainFirst, secondScid, new byte[] {4, 5, 6}));
+        assertEquals(serverCid, plainClient.remoteCid(), "Retry signed with initialDcid also discarded");
         plainPair.dropFromServer = d -> false;
         plainPair.drive();
         assertTrue(plainClient.isHandshakeConfirmed());
@@ -733,6 +734,39 @@ class CompatibleVersionNegotiationTest {
                 versionNegotiation(first, 0x0a1a2a3a, QuicVersion.V2));
         assertFalse(client.isClosed());
         assertNull(client.closeReason());
+    }
+
+    @Test
+    void versionNegotiationWithMismatchedConnectionIdsIsDiscarded() {
+        // RFC 9000 sections 6.2 & 17.2.1: a client MUST discard a Version Negotiation packet whose
+        // Source CID does not echo its Initial DCID or whose Destination CID does not echo its SCID.
+        Pair pair = new Pair();
+        FirstFlight first = recordFirstFlight(pair);
+        Connection client = pair.beginConnect(Pair.clientConfig());
+        pair.driveClient();
+
+        // Bogus SCID (matching DCID so Endpoint routes to the client connection)
+        byte[] bogusScid = new byte[] {(byte) 0xde, (byte) 0xad, (byte) 0xbe, (byte) 0xef, 1, 2, 3, 4};
+        assertFalse(ConnectionId.of(bogusScid).equals(first.initialDcid));
+        ByteBuffer wrongScidVn = ByteBuffer.wrap(new UnsupportedVersionException(0x0a0a0a0a, bogusScid,
+                first.clientCid.toByteArray()).versionNegotiation(0x0a1a2a3a, QuicVersion.V2.wireValue()));
+        deliverToClient(pair, wrongScidVn);
+        assertFalse(client.isClosed(), "VN with bogus SCID must be discarded: " + client.closeReason());
+        assertNull(client.closeReason());
+        assertEquals(List.of(), client.versionNegotiationVersions());
+
+        // Bogus DCID (matching SCID, delivered directly to the connection)
+        byte[] bogusDcid = new byte[] {(byte) 0xfe, (byte) 0xed, (byte) 0xfa, (byte) 0xce, 1, 2, 3, 4};
+        assertFalse(ConnectionId.of(bogusDcid).equals(first.clientCid));
+        ByteBuffer wrongDcidVn = ByteBuffer.wrap(new UnsupportedVersionException(0x0a0a0a0a,
+                first.initialDcid.toByteArray(), bogusDcid).versionNegotiation(0x0a1a2a3a, QuicVersion.V2.wireValue()));
+        client.handleDatagram(pair.time, pair.server.address, 0, wrongDcidVn);
+        assertFalse(client.isClosed(), "VN with bogus DCID must be discarded: " + client.closeReason());
+        assertNull(client.closeReason());
+        assertEquals(List.of(), client.versionNegotiationVersions());
+
+        pair.drive();
+        assertTrue(client.isHandshakeConfirmed(), String.valueOf(client.closeReason()));
     }
 
     // ---------------------------------------------------------------------------------------
@@ -929,8 +963,13 @@ class CompatibleVersionNegotiationTest {
     private static ByteBuffer retryToClient(QuicVersion version, FirstFlight first, ConnectionId serverCid,
             byte[] token) {
         assertNotNull(first.initialDcid, "the client's first Initial was seen");
-        PacketHeader.Retry retry = PacketHeader.Retry.create(version, first.clientCid, serverCid, token,
-                first.initialDcid);
+        return retryToClient(version, first.clientCid, serverCid, token, first.initialDcid);
+    }
+
+    /** A Retry packet in {@code version} signed against {@code originalDcid}. */
+    private static ByteBuffer retryToClient(QuicVersion version, ConnectionId clientCid, ConnectionId serverCid,
+            byte[] token, ConnectionId originalDcid) {
+        PacketHeader.Retry retry = PacketHeader.Retry.create(version, clientCid, serverCid, token, originalDcid);
         ByteBuffer out = ByteBuffer.allocate(64 + token.length + 2 * ConnectionId.MAX_LENGTH);
         retry.encode(out);
         return out.flip();
