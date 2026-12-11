@@ -189,6 +189,33 @@ When a request cannot be sent:
 | The tunnel drops while the request is in flight. | `502` (before the response began), or the user's connection is reset (after). The request is not sent again, since the agent may have processed it. |
 | A WebSocket for an agent that does not announce `SETTINGS_ENABLE_CONNECT_PROTOCOL`. | `502`. |
 
+### Limits and upstream resilience
+
+A relay applies the proxy's limits to its users as any listener does: the
+[overload manager](overload-manager.md), the downstream connection limits, the request head and
+header limits, [path normalization](reverse-proxy.md#path-normalization), and filters such as
+[rate limiting](rate-limiting.md) and [external authorization](external-authorization.md). The
+tunnel port is not a user listener: agents connecting on it are bounded by the relay's own
+per-address limit on upgrade attempts, not by the downstream connection limits or the overload
+manager's connection actions.
+
+Each backend is an upstream of its own, named `tunnel:<backend>`, for the
+[upstream resilience](upstream-resilience.md) features:
+
+- **Circuit breakers.** A request waiting for a stream counts against the backend's
+  `max_pending_requests`, and a request in progress against its `max_requests`. Over either, the
+  request is answered `503`, flag `UO`, at once. Every backend takes the `default` thresholds: a
+  `circuit_breakers` entry names a `host:port`, which a backend is not. `max_connections` does not
+  apply, since the relay makes no connections to a backend.
+- **Retry policy.** A request the policy retries goes again on a new stream, on whichever agent
+  has the fewest open streams then, after the policy's backoff. These retries are apart from the
+  one resend of a stream an agent left unprocessed.
+- **Outlier detection** does not count a relay's requests, and never ejects a backend: its agents'
+  tunnels are the only way to it.
+- **Upstream connection limits** (`upstream_max_requests_per_connection`,
+  `upstream_max_connection_duration`) never retire a tunnel. A tunnel is the agent's connection,
+  which the relay could not make again.
+
 ## Agent
 
 An agent runs next to the backend and needs no inbound port. Start it with `withAgent`, giving

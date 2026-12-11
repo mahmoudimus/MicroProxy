@@ -20,7 +20,8 @@ import java.util.concurrent.atomic.AtomicInteger;
  * seconds), so a test can keep streams open on it. A test can also have it refuse streams ({@link
  * #refuseStreams}, or {@link #refuseStreamsAfterBody} once their body is read) or answer one with
  * {@code GOAWAY} ({@link #goAwayOnStreams}), as an agent that leaves them unprocessed, or drop its
- * connections ({@link #kill()}). The request bodies it answered are kept ({@link #bodies()}).
+ * connections ({@link #kill()}), or answer streams with an error status ({@link #failStreams}). The
+ * request bodies it answered are kept ({@link #bodies()}).
  */
 public final class TunnelTestAgent implements AutoCloseable {
 
@@ -33,6 +34,8 @@ public final class TunnelTestAgent implements AutoCloseable {
     private final AtomicInteger refuse = new AtomicInteger();
     private final AtomicInteger goAway = new AtomicInteger();
     private final AtomicInteger refuseAfterBody = new AtomicInteger();
+    private final AtomicInteger fail = new AtomicInteger();
+    private volatile int failStatus = 503;
     private final List<String> requests = new CopyOnWriteArrayList<>();
     private final List<String> bodies = new CopyOnWriteArrayList<>();
 
@@ -77,7 +80,8 @@ public final class TunnelTestAgent implements AutoCloseable {
         }
         bodies.add(received);
         byte[] body = (name + " " + stream.header(":method") + " " + path).getBytes(StandardCharsets.UTF_8);
-        stream.respond(200, false, "content-type", "text/plain", "content-length", Integer.toString(body.length),
+        int status = fail.getAndUpdate(n -> Math.max(0, n - 1)) > 0 ? failStatus : 200;
+        stream.respond(status, false, "content-type", "text/plain", "content-length", Integer.toString(body.length),
                 "x-tunnel-authority", String.valueOf(authority));
         stream.data(body, true);
     }
@@ -145,6 +149,12 @@ public final class TunnelTestAgent implements AutoCloseable {
      */
     public void goAwayOnStreams(int n) {
         goAway.set(n);
+    }
+
+    /** Answers the next {@code n} streams, processed, with {@code status} instead of {@code 200}. */
+    public void failStreams(int n, int status) {
+        failStatus = status;
+        fail.set(n);
     }
 
     /** Whether it advertises SETTINGS_ENABLE_CONNECT_PROTOCOL (on by default); set before {@link #serve}. */

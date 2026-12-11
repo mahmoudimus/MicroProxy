@@ -6,6 +6,9 @@ and per chained proxy, and to read what they did from the stats and the access l
 sections set Envoy's retry policy for failed requests and its outlier detection, which takes an
 upstream that keeps failing out of service for a while.
 
+On a [reverse-tunnel relay](reverse-tunnels.md#limits-and-upstream-resilience), each backend is an
+upstream for the circuit breakers and the retry policy; outlier detection does not apply to it.
+
 ## Circuit breakers
 
 A circuit breaker limits what the proxy has in use with one upstream at once. Over a limit, the
