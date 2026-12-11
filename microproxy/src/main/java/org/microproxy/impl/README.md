@@ -1145,7 +1145,9 @@ those header routes read) and, when a path prefix decided, sets the URI to the n
 404 (`UnknownBackend`) for a host-suffix or header name that is not in
 `RelayOptions.knownBackends()` and has no agent (`TunnelRegistry.hasAgents`), and 400
 (`BadRequest`) for a path whose route depends on escaped slashes or for two backends in a routing
-header. `proxyRequest` then differs only in how it gets its connection:
+header. The HTTP cache answers before routing, from entries keyed on the URL, so
+`checkTunnels` refuses a header route together with a cache (`withHttpCache` or an `HttpCache`
+among the filters). `proxyRequest` then differs only in how it gets its connection:
 
 - No HTTP/3, pooled, per-client or HTTP/2-origin connection, and no chained-proxy route: the next
   hop is the agent, as an origin.

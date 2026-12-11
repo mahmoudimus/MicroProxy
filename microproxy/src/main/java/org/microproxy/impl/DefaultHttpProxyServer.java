@@ -453,6 +453,13 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
      * What a relay or an agent needs (withRelay, withAgent), checked before anything starts: one
      * role, the http2-codec module that carries the tunnels, and no listener mode that conflicts.
      */
+    /** Whether {@code b} caches responses: {@code withHttpCache}, or an HTTP cache among its filters. */
+    private static boolean caches(DefaultHttpProxyServerBootstrap b) {
+        if (b.httpCache != null || b.filtersSource instanceof org.microproxy.cache.HttpCache) return true;
+        return b.filtersSource instanceof HttpFiltersChain chain
+                && chain.sources().stream().anyMatch(org.microproxy.cache.HttpCache.class::isInstance);
+    }
+
     private static void checkTunnels(DefaultHttpProxyServerBootstrap b) {
         if (b.relay == null && b.agent == null) return;
         if (b.relay != null && b.agent != null) {
@@ -473,6 +480,14 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             if (b.reverseProxy != null) {
                 throw new IllegalStateException("a relay (withRelay) sends requests down its agents' tunnels, not to a"
                         + " reverse proxy upstream (withReverseProxy " + b.reverseProxy + ")");
+            }
+            if (relay.routes().stream().anyMatch(RelayOptions.Route.Header.class::isInstance) && caches(b)) {
+                // The cache keys its entries on the request's URL (Host and path), which host and path
+                // routes route by; a header route picks a backend the key does not name.
+                throw new IllegalStateException("a relay's header route (RelayOptions.Route.header, --tunnel-routes"
+                        + " header) picks a backend that the HTTP cache (withHttpCache, --cache-dir, --cache-memory)"
+                        + " does not key its entries on, so it would answer requests routed to one backend with"
+                        + " another's responses; drop the cache or the header route");
             }
             if (relay.tunnelPort() < 0 && relay.tls() != null) {
                 throw new IllegalStateException("RelayOptions.tls is the TLS of a separate tunnel port"

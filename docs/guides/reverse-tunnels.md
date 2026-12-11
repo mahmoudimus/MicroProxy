@@ -381,6 +381,13 @@ With a header route, a user's own header counts too, unless a filter removes it 
 request without the header, or with an empty one, goes on to the next route; one with two backends
 in it is answered `400`. Without a header route, the header picks nothing.
 
+**Header routes and the HTTP cache.** The [HTTP cache](caching.md) keys its entries on the
+request's URL, its `Host` and path. Host and path routes route by those, so a cached response only
+answers requests for the backend that sent it. A header picks a backend the key does not name, so a
+relay with a header route does not start with a cache (`withHttpCache`, `--cache-dir`,
+`--cache-memory`, or an `HttpCache` among its filters). A cached response is served before routing:
+while a backend's agents are away, its fresh entries still answer.
+
 **What the agent sees.** The relay removes `MicroProxy-Backend`, with or without a header route, and
 every header a header route reads, before the request goes down a tunnel. An agent never learns how
 its requests were routed, and a user cannot pass a routing header on to a backend.

@@ -22,6 +22,9 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.microproxy.AgentOptions;
+import org.microproxy.HttpFiltersChain;
+import org.microproxy.HttpFiltersSource;
+import org.microproxy.HttpFiltersSourceAdapter;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.HttpProxyServerBootstrap;
 import org.microproxy.MicroProxy;
@@ -196,6 +199,30 @@ class TunnelBootstrapTest {
         // No idle timeout: nothing to stay below.
         assertThrows(UnsupportedOperationException.class, () -> tlsProxy()
                 .withIdleConnectionTimeout(Duration.ZERO).withRelay(relay().build()).start());
+    }
+
+    @Test
+    void aRelayWithAHeaderRouteTakesNoHttpCache() {
+        // The cache keys its entries on the URL, which does not name the backend a header picks:
+        // it would answer requests routed to one backend with another's responses.
+        String e = refused(tlsProxy().withHttpCache(org.microproxy.cache.HttpCache.builder().build())
+                .withRelay(relay().route(RelayOptions.Route.header()).defaultBackend("notebooks").build()));
+        assertTrue(e.contains("header route") && e.contains("withHttpCache"), e);
+        assertTrue(e.contains("--cache-dir") && e.contains("--tunnel-routes"), "names the flags too: " + e);
+        // A cache among the filters is a cache too, and any header route counts.
+        HttpFiltersSource cacheAmongFilters = HttpFiltersChain.of(new HttpFiltersSourceAdapter() {},
+                org.microproxy.cache.HttpCache.builder().build());
+        assertTrue(refused(tlsProxy().withFiltersSource(cacheAmongFilters)
+                .withRelay(relay().route(RelayOptions.Route.hostSuffix(".relay.test"))
+                        .route(RelayOptions.Route.header("X-Team")).build())).contains("header route"));
+        // Host and path routes route by what the cache keys on: such a relay passes the checks.
+        assertThrows(UnsupportedOperationException.class, () -> tlsProxy()
+                .withHttpCache(org.microproxy.cache.HttpCache.builder().build())
+                .withRelay(relay().route(RelayOptions.Route.hostSuffix(".relay.test"))
+                        .route(RelayOptions.Route.pathPrefix("/nb/", "notebooks", true)).build()).start());
+        // And a header route without a cache does too.
+        assertThrows(UnsupportedOperationException.class, () -> tlsProxy().withFiltersSource(
+                new HttpFiltersSourceAdapter() {}).withRelay(relay().route(RelayOptions.Route.header()).build()).start());
     }
 
     @Test
