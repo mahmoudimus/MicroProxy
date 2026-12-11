@@ -119,6 +119,30 @@ final class Http2UpstreamConnection extends Http2Endpoint {
         }
     }
 
+    /**
+     * The peer ended a stream or the connection on its own: it reset the stream, sent GOAWAY with
+     * an error and went away, or the connection under the stream was reset or closed. What the
+     * exchange to a chained proxy types as {@code RESET} or {@code CLOSED}. Never made for an end
+     * the proxy itself caused (it cancelled the stream, closed the connection, a timeout).
+     */
+    static final class PeerEnded extends IOException {
+        /** How the peer ended it: by resetting, or by closing. */
+        enum Kind { RESET, CLOSED }
+
+        final Kind kind;
+        /** The HTTP/2 error code the peer gave (RST_STREAM, GOAWAY), or null. */
+        final ErrorCode code;
+
+        PeerEnded(Kind kind, ErrorCode code, String message, Throwable cause) {
+            super(message, cause);
+            this.kind = kind;
+            this.code = code;
+        }
+    }
+
+    /** What the peer's GOAWAY said, when it was an error: it explains the connection's end. */
+    private volatile ErrorCode goAwayError;
+
     /** The server connection the HTTP/2 connection runs over: its socket, pool slot and trackers. */
     final ServerConnection carrier;
     /** The key {@link Http2Origins} keeps the connection under: the authority it was made for, and its isolation. */
@@ -433,8 +457,30 @@ final class Http2UpstreamConnection extends Http2Endpoint {
             LOG.log(Level.WARNING, logPrefix + "unexpected error on the HTTP/2 connection to the server", e);
             failure = new IOException(e);
         } finally {
-            close(failure != null ? failure : new EOFException("the server closed the HTTP/2 connection"));
+            close(peerEnded(failure != null ? failure : new EOFException("the server closed the HTTP/2 connection")));
         }
+    }
+
+    /**
+     * What the reading of frames failing with {@code failure} means for the streams: the peer
+     * closing the connection ({@link EOFException}) or resetting it ({@link java.net.SocketException}),
+     * unless the connection is closing already (the failure is then the socket we closed), is a
+     * {@link PeerEnded}. A GOAWAY with an error before it is its reason. Other failures (a timeout,
+     * a protocol error) are as they were.
+     */
+    private IOException peerEnded(IOException failure) {
+        if (closing.get()) return failure;
+        ErrorCode goAway = goAwayError;
+        String why = goAway != null ? " after GOAWAY (" + goAway + ")" : "";
+        if (failure instanceof EOFException) {
+            return new PeerEnded(goAway != null ? PeerEnded.Kind.RESET : PeerEnded.Kind.CLOSED, goAway,
+                    "the " + peer() + " closed the HTTP/2 connection" + why, failure);
+        }
+        if (failure instanceof java.net.SocketException) {
+            return new PeerEnded(PeerEnded.Kind.RESET, goAway,
+                    "the HTTP/2 connection to the " + peer() + " was reset" + why + ": " + failure.getMessage(), failure);
+        }
+        return failure;
     }
 
     private void readFrames() throws IOException {
@@ -695,7 +741,15 @@ final class Http2UpstreamConnection extends Http2Endpoint {
             }
             return;
         }
-        if (!s.finalHead) throw Http2Exception.streamError(id, ErrorCode.PROTOCOL_ERROR, "DATA before the response head");
+        if (!s.finalHead) {
+            // A chained proxy ending a CONNECT's stream before it answered: the end, with no answer.
+            if (endStream && data.length == 0 && toProxy && s.tunnel && s.heads.isEmpty() && !s.remoteClosed) {
+                s.remoteClosed = true;
+                s.changed.signalAll();
+                return;
+            }
+            throw Http2Exception.streamError(id, ErrorCode.PROTOCOL_ERROR, "DATA before the response head");
+        }
         if (s.remoteClosed) throw Http2Exception.streamError(id, ErrorCode.STREAM_CLOSED, "DATA after END_STREAM");
         if (!s.bodyless) Http2Headers.checkContentLength(id, s.declaredLength, s.received + data.length, endStream);
         // Padding is never read: it is credited back with the data. So is what an interceptor
@@ -742,7 +796,8 @@ final class Http2UpstreamConnection extends Http2Endpoint {
             // REFUSED_STREAM: not processed at all, so it may be retried (RFC 9113 section 8.7).
             IOException cause = rst.error() == ErrorCode.REFUSED_STREAM
                     ? new Unprocessed("the server refused stream " + id)
-                    : new IOException("the server reset stream " + id + " (" + rst.error() + ")");
+                    : new PeerEnded(PeerEnded.Kind.RESET, rst.error(),
+                            "the " + peer() + " reset stream " + id + " (" + rst.error() + ")", null);
             s.markReset(cause);
             forget(s);
             windowOpened.signalAll();
@@ -782,6 +837,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
         int last = goAway.lastStreamId();
         int unprocessed = 0;
         boolean idle;
+        if (goAway.error() != ErrorCode.NO_ERROR) goAwayError = goAway.error();
         stateLock.lock();
         try {
             goingAway = true;
