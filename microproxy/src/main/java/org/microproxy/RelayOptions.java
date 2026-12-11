@@ -1,6 +1,9 @@
 package org.microproxy;
 
+import java.security.cert.X509Certificate;
 import java.time.Duration;
+import java.util.Collection;
+import java.util.List;
 import java.util.Objects;
 import java.util.regex.Pattern;
 
@@ -50,6 +53,10 @@ import java.util.regex.Pattern;
  *         .start();
  * }</pre>
  *
+ * <p>Agents authenticate with a bearer token ({@link TunnelTokens}), a TLS client certificate on
+ * the tunnel port ({@link Builder#agentTrust}, {@link CertificateTunnelAuthenticator}), either
+ * ({@link TunnelAuthenticator#anyOf}), or whatever an embedder's authenticator checks.
+ *
  * <p>Starting fails when the relay has no TLS for its agents (neither {@link Builder#tls} nor the
  * listener's {@link HttpProxyServerBootstrap#withSslContextSource}) unless {@link
  * Builder#allowPlaintextForTests} is set, when the {@link #keepaliveInterval()} is not below the
@@ -79,6 +86,7 @@ public final class RelayOptions {
     private final Duration pingAckTimeout;
     private final int maxUpgradeAttemptsPerAddress;
     private final String defaultBackend;
+    private final List<X509Certificate> agentTrust;
 
     private RelayOptions(Builder b) {
         tunnelPort = b.tunnelPort;
@@ -90,6 +98,7 @@ public final class RelayOptions {
         pingAckTimeout = b.pingAckTimeout;
         maxUpgradeAttemptsPerAddress = b.maxUpgradeAttemptsPerAddress;
         defaultBackend = b.defaultBackend;
+        agentTrust = b.agentTrust;
     }
 
     /**
@@ -117,6 +126,7 @@ public final class RelayOptions {
         b.pingAckTimeout = pingAckTimeout;
         b.maxUpgradeAttemptsPerAddress = maxUpgradeAttemptsPerAddress;
         b.defaultBackend = defaultBackend;
+        b.agentTrust = agentTrust;
         return b;
     }
 
@@ -190,6 +200,29 @@ public final class RelayOptions {
     }
 
     /**
+     * The CA certificates that agents' client certificates are verified against; empty (the
+     * default) when the relay asks agents for no certificate. See {@link Builder#agentTrust}.
+     *
+     * @return the trusted CA certificates, unmodifiable
+     */
+    public List<X509Certificate> agentTrust() {
+        return agentTrust;
+    }
+
+    /**
+     * Whether the tunnel port refuses, at the TLS handshake, an agent without a valid client
+     * certificate ({@code needClientAuth}) rather than only asking for one ({@code
+     * wantClientAuth}): when it has {@link #agentTrust()} and the authenticator accepts nothing
+     * but certificates (a {@link CertificateTunnelAuthenticator}, or an {@link
+     * TunnelAuthenticator#anyOf} of only those).
+     *
+     * @return whether a client certificate is required
+     */
+    public boolean agentCertificateRequired() {
+        return !agentTrust.isEmpty() && AnyTunnelAuthenticator.certificatesOnly(authenticator);
+    }
+
+    /**
      * Checks a tunnel path (see {@link Builder#tunnelPath}).
      *
      * @param path the path
@@ -232,7 +265,9 @@ public final class RelayOptions {
                 + ", authenticator=" + authenticator + ", allowPlaintextForTests=" + allowPlaintextForTests
                 + ", keepaliveInterval=" + keepaliveInterval + ", pingAckTimeout=" + pingAckTimeout
                 + ", maxUpgradeAttemptsPerAddress=" + maxUpgradeAttemptsPerAddress
-                + ", defaultBackend=" + defaultBackend + "]";
+                + ", defaultBackend=" + defaultBackend
+                + (agentTrust.isEmpty() ? "" : ", agentTrust=" + agentTrust.stream()
+                        .map(c -> c.getSubjectX500Principal().getName()).toList()) + "]";
     }
 
     /** Builds {@link RelayOptions}. */
@@ -246,6 +281,7 @@ public final class RelayOptions {
         private Duration pingAckTimeout = Duration.ofSeconds(10);
         private int maxUpgradeAttemptsPerAddress = 10;
         private String defaultBackend;
+        private List<X509Certificate> agentTrust = List.of();
 
         private Builder() {}
 
@@ -371,15 +407,55 @@ public final class RelayOptions {
         }
 
         /**
+         * The CA certificates agents' client certificates must chain to; none (the default) asks
+         * agents for no certificate. With some, the {@linkplain #tunnelPort tunnel port} asks each
+         * agent for a client certificate in the TLS handshake and verifies it against these CAs
+         * (PKIX: the chain, validity dates, and an extended key usage, when present, that allows
+         * {@code clientAuth}; revocation is not checked). An agent that presents a certificate
+         * that does not verify fails the handshake; one that presents none goes on to the
+         * authenticator, unless the authenticator accepts only certificates ({@link
+         * RelayOptions#agentCertificateRequired()}), when it fails the handshake too. The verified
+         * certificate is in {@link TunnelHello#sslSession()}, for {@link
+         * CertificateTunnelAuthenticator} or an authenticator of the embedder's.
+         *
+         * <p>This applies to the tunnel port's own TLS only: the proxy's user listener asks its
+         * clients for no certificate because of it. It needs a tunnel port, and TLS for it whose
+         * {@link SslContextSource#getKeyMaterial} gives its certificate and key ({@link
+         * org.microproxy.tls.KeyStoreSslContextSource} and {@link
+         * org.microproxy.tls.SelfSignedSslContextSource} do): the relay builds the tunnel port's
+         * TLS context from them and these CAs.
+         *
+         * @param anchors the trusted CA certificates; empty for none
+         * @return this builder
+         * @throws NullPointerException if the collection or a certificate is null
+         */
+        public Builder agentTrust(Collection<? extends X509Certificate> anchors) {
+            agentTrust = List.copyOf(anchors);
+            return this;
+        }
+
+        /**
          * Builds the options.
          *
          * @return the options
-         * @throws IllegalStateException if no {@link #authenticator} was given
+         * @throws IllegalStateException if no {@link #authenticator} was given; if {@link
+         *     #agentTrust} is given without a {@link #tunnelPort}; or if the authenticator is or
+         *     includes a {@link
+         *     CertificateTunnelAuthenticator} without {@link #agentTrust}, which would leave it no
+         *     verified certificate to accept
          */
         public RelayOptions build() {
             if (authenticator == null) {
                 throw new IllegalStateException("a relay needs a TunnelAuthenticator (RelayOptions.Builder.authenticator),"
                         + " such as TunnelTokens");
+            }
+            if (!agentTrust.isEmpty() && tunnelPort < 0) {
+                throw new IllegalStateException("agents' client certificates (RelayOptions.Builder.agentTrust) are asked"
+                        + " for on a tunnel port of their own (RelayOptions.Builder.tunnelPort), never on the user listener");
+            }
+            if (agentTrust.isEmpty() && AnyTunnelAuthenticator.usesCertificates(authenticator)) {
+                throw new IllegalStateException("a CertificateTunnelAuthenticator accepts certificates the relay verified;"
+                        + " give RelayOptions.Builder.agentTrust the CAs that issue the agents' certificates");
             }
             return new RelayOptions(this);
         }
