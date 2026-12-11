@@ -5,8 +5,10 @@ description: >-
   plugin and dependency again. setup-java's `cache: maven` has no such fallback, and its one key per pom set is
   shared by every job: the first job to finish saves only what it used, and every other job then restores that
   exactly and never saves its own. Here each job keeps its own. MicroProxy's own artifacts are not cached: a job
-  builds them. It also makes Maven retry downloads that Central refuses (HTTP 429/503) ten times, ten seconds apart
-  at first, instead of three: a job whose cache misses still downloads, and Central rate-limits the runners.
+  builds them. It also makes Maven retry downloads that Central refuses (HTTP 429/503) six times instead of three,
+  waiting 10 s longer before each (210 s in all): a job whose cache misses still downloads, and Central rate-limits
+  the runners. Maven 3.10 (Resolver 2) reads these settings as aether.transport.http.*; Maven 3.9 (Resolver 1.9),
+  which some jobs still run, reads aether.connector.http.*. Both are set, since each ignores the other's names.
 runs:
   using: composite
   steps:
@@ -23,6 +25,9 @@ runs:
     - name: Retry downloads Central refuses
       shell: bash
       run: >-
-        echo "MAVEN_ARGS=${MAVEN_ARGS:+$MAVEN_ARGS }-Daether.connector.http.retryHandler.count=10
+        echo "MAVEN_ARGS=${MAVEN_ARGS:+$MAVEN_ARGS }-Daether.transport.http.retryHandler.count=6
+        -Daether.transport.http.retryHandler.interval=10000
+        -Daether.transport.http.retryHandler.serviceUnavailable=429,503
+        -Daether.connector.http.retryHandler.count=6
         -Daether.connector.http.retryHandler.interval=10000
         -Daether.connector.http.retryHandler.serviceUnavailable=429,503" >> "$GITHUB_ENV"
