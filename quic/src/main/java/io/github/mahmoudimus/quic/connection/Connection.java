@@ -194,6 +194,8 @@ public final class Connection {
     private List<Integer> negotiationVersions = List.of();
     /** Whether a client learned that the server kept its version: a CRYPTO frame in it, or Handshake keys. */
     private boolean versionSettled;
+    /** Whether a client sent {@code version_information} of its own (not a profile's). */
+    private boolean sentVersionInformation;
     /** Long header packets in a version the client could not move to, dropped. */
     private long otherVersionDrops;
     /** How a client connected, for a restart after Version Negotiation; null on a server. */
@@ -441,7 +443,12 @@ public final class Connection {
                 offered.add(v.wireValue());
             }
         }
-        if (config.transportParameterProfile == null && !offered.isEmpty()) {
+        // RFC 9369 section 4: an endpoint that supports version 2 sends version_information; RFC 9368
+        // section 4: the server's Chosen Version must be one the client listed, so an attempt
+        // Version Negotiation caused lists its own
+        boolean sendVersionInformation = config.transportParameterProfile == null
+                && (!offered.isEmpty() || version == QuicVersion.V2 || negotiated != null);
+        if (sendVersionInformation) {
             // RFC 9368 section 3: every version the first flight is compatible with, the chosen one
             // included, in the client's order of preference (servers such as aioquic take the first
             // they support)
@@ -460,8 +467,10 @@ public final class Connection {
                 : local.encode();
         String name = serverName != null ? serverName : config.tls.serverName();
         String key = cacheKey(name, remote);
-        SessionTicket ticket = cache != null ? cache.tickets().take(key) : null;
-        byte[] token = cache != null ? cache.tokens().take(key) : null;
+        // RFC 9369 section 5: only a ticket or token of this attempt's version
+        String versionKey = cacheKey(key, version);
+        SessionTicket ticket = cache != null ? cache.tickets().take(versionKey) : null;
+        byte[] token = cache != null ? cache.tokens().take(versionKey) : null;
         TlsSession tls = TlsSession.client(config.tls, name, params, ticket);
         Connection c = new Connection(Side.CLIENT, now, transport, endpointConfig, version, tls, remote,
                 initialDcid, localCid, initialDcid, true, token != null ? token : EMPTY, allowMtud, random, null);
@@ -475,6 +484,7 @@ public final class Connection {
         }
         c.clientConfig = config;
         c.serverName = serverName;
+        c.sentVersionInformation = sendVersionInformation;
         if (negotiated != null) {
             c.vnTriggeredAttempt = true;
             c.negotiationVersions = List.copyOf(negotiated);
@@ -495,6 +505,14 @@ public final class Connection {
         }
         String name = serverName.toLowerCase(Locale.ROOT);
         return name.endsWith(".") ? name.substring(0, name.length() - 1) : name;
+    }
+
+    /**
+     * The cache key for a server's tickets and tokens of one QUIC version (RFC 9369 section 5):
+     * {@code key} itself for version 1, else {@code key} and the version number, apart.
+     */
+    static String cacheKey(String key, QuicVersion version) {
+        return version == QuicVersion.V1 ? key : key + " v" + Integer.toHexString(version.wireValue());
     }
 
     /** The ticket a client offered, whose transport parameters 0-RTT uses. */
@@ -1285,7 +1303,7 @@ public final class Connection {
                         ByteBuffer token = t.token();
                         byte[] copy = new byte[token.remaining()];
                         token.get(copy);
-                        sessionCache.tokens().put(cacheKey, copy);
+                        sessionCache.tokens().put(cacheKey(cacheKey, version), copy);
                     }
                 }
                 case Frame.Datagram d -> {
@@ -1472,7 +1490,7 @@ public final class Connection {
         }
         for (SessionTicket t; (t = tls.pollNewTicket()) != null; ) {
             if (sessionCache != null) {
-                sessionCache.tickets().put(cacheKey, t);
+                sessionCache.tickets().put(cacheKey(cacheKey, version), t);
             }
         }
         if (!handshakeDataReady && tls.negotiatedAlpn() != null) {
@@ -1799,11 +1817,12 @@ public final class Connection {
 
     /**
      * Checks the server's authenticated {@code version_information} (RFC 9368 section 4) on a
-     * client that took part in version negotiation: it offered versions, the server switched, or a
-     * Version Negotiation packet caused this attempt.
+     * client that took part in version negotiation: it sent {@code version_information} of its
+     * own (RFC 9369 section 4 for version 2), offered versions, the server switched, or a Version
+     * Negotiation packet caused this attempt.
      */
     private void checkVersionInformation(VersionInformation info) throws QuicException {
-        if (offeredVersions.isEmpty() && !versionSwitched && !vnTriggeredAttempt) {
+        if (!sentVersionInformation && offeredVersions.isEmpty() && !versionSwitched && !vnTriggeredAttempt) {
             return;
         }
         List<Integer> available;
@@ -1828,11 +1847,15 @@ public final class Connection {
             available = info.availableVersions();
         }
         if (vnTriggeredAttempt) {
+            if (available.isEmpty()) {
+                throw versionNegotiationError("the server's available versions are empty after Version Negotiation");
+            }
             // Downgrade prevention: the version the client would have picked from the server's
-            // available versions must be the one the Version Negotiation packet led to
+            // available versions plus the Negotiated Version must be the one the Version
+            // Negotiation packet led to (a server may leave out a version it is removing, section 3)
             QuicVersion pick = null;
             for (QuicVersion v : versionPreference) {
-                if (available.contains(v.wireValue())) {
+                if (v == version || available.contains(v.wireValue())) {
                     pick = v;
                     break;
                 }
@@ -2329,7 +2352,8 @@ public final class Connection {
             case INITIAL -> new PacketHeader.Initial(version, dcid, handshakeCid,
                     side.isClient() ? token : EMPTY, pn, pnLength);
             case HANDSHAKE -> new PacketHeader.Handshake(version, dcid, handshakeCid, pn, pnLength);
-            case DATA -> zeroRtt ? new PacketHeader.ZeroRtt(version, dcid, handshakeCid, pn, pnLength)
+            // RFC 9369 section 4.1: 0-RTT stays in the original version, whose keys it has
+            case DATA -> zeroRtt ? new PacketHeader.ZeroRtt(originalVersion, dcid, handshakeCid, pn, pnLength)
                     : new PacketHeader.Short(spinEnabled ? spin : random.nextBoolean(), keyPhase, dcid, pn, pnLength);
         };
         OpenPacket p = new OpenPacket();
