@@ -335,9 +335,18 @@ sends each user request to the backend's tunnel with the fewest open streams tha
 
 **Health checks.** An agent can check its target with `AgentOptions.Builder.healthCheck(path,
 interval, timeout, unhealthyThreshold, healthyThreshold)`. Every `interval` it sends `GET path` to
-the target, over HTTP/1.1 to an `http://` or `https://` target and over HTTP/2 with prior
-knowledge to an `h2c://` one. TLS to an `https://` target uses the MITM manager's
-`serverSslContext(host, port)` when the agent has one, and the JVM's default otherwise. A `2xx` answer within
+the target the way the agent's own requests go there. It takes the route the chained proxy manager
+gives that request, if the agent has one: an HTTP chained proxy gets an `http://` target's request
+in absolute form and a `CONNECT` for the others, a SOCKS one a tunnel, and a route that fails falls
+over to the next. Otherwise it connects directly, resolving the target with the agent's server
+resolver (`withServerResolver`, DNSSEC) and binding its local address. A PROXY protocol header goes
+first where the agent's requests send one (`withSendProxyProtocol`). An `h2c://` target gets
+HTTP/2 with prior knowledge. TLS to an `https://` target uses the MITM manager's
+`serverSslContext(host, port)` when the agent has one, and the JVM's default otherwise; it offers
+ALPN `h2` and `http/1.1` when HTTP/2 to servers is on (`withHttp2Upstream`, on for agents) and
+nothing otherwise, and speaks HTTP/2 if the target chooses `h2`, so an HTTP/2-only target such as a
+gRPC server is checked over HTTP/2. Anything else gets HTTP/1.1. The probe does not pass through
+the agent's filters, and it does not count in its stats or access log. A `2xx` answer within
 `timeout` passes. Anything else fails: another status, an error, or no answer in time. A target
 starts healthy. After `unhealthyThreshold` failures in a row it is unhealthy, and after
 `healthyThreshold` passes in a row healthy again. The changes are logged at `WARNING` and `INFO`.

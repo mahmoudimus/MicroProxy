@@ -65,9 +65,11 @@ public final class AgentOptions {
 
     /**
      * How an agent checks its target ({@link Builder#healthCheck}): every {@code interval} it
-     * sends {@code GET path} to the target, as its tunnels' requests go (HTTP/1.1 to an {@code
-     * http} or {@code https} target, HTTP/2 with prior knowledge to an {@code h2c} one), and a
-     * {@code 2xx} answer within {@code timeout} passes. A target starts healthy; {@code
+     * sends {@code GET path} to the target, by the route its tunnels' requests take (the chained
+     * proxy manager's, else directly with the proxy's server resolver), HTTP/2 with prior
+     * knowledge to an {@code h2c} target, HTTP/2 to an {@code https} one that chooses ALPN {@code
+     * h2} (offered when HTTP/2 to servers is on), and HTTP/1.1 otherwise; a {@code 2xx} answer
+     * within {@code timeout} passes. The probe does not go through the proxy's filters. A target starts healthy; {@code
      * unhealthyThreshold} failures in a row (an error, another status, or no answer in time) make
      * it unhealthy, and {@code healthyThreshold} passes in a row healthy again.
      *

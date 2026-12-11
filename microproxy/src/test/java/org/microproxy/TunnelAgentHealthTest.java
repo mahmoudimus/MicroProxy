@@ -2,6 +2,7 @@ package org.microproxy;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.sun.net.httpserver.HttpServer;
@@ -20,7 +21,9 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.microproxy.TunnelAgentTest.Dial;
 import org.microproxy.TunnelAgentTest.FakeRelay;
+import org.microproxy.impl.TunnelHealthProbe;
 import org.microproxy.tls.CertificateAuthority;
+import org.microproxy.tls.CertificateAuthorityMitmManager;
 
 /**
  * An agent's health checks of its target ({@link AgentOptions#healthCheck()}) as its relay sees
@@ -230,5 +233,52 @@ class TunnelAgentHealthTest {
         // The target stops: connections to it are refused, which fails the checks.
         origin.stop(0);
         awaitLimit(h2, 0);
+    }
+
+    // ---- an https target that speaks HTTP/2 alone (a gRPC server, say) ------------------------------
+
+    /** An https target that accepts ALPN {@code h2} alone, answering 200 "ok" over HTTP/2. */
+    private H2TestOrigin h2OnlyOrigin() throws IOException {
+        H2TestOrigin origin = new H2TestOrigin(Http2UpstreamTest.originContext(),
+                s -> s.respond(200, true, "content-type", "text/plain"));
+        closeAfter.add(origin);
+        return origin;
+    }
+
+    /** A reverse proxy to {@code origin} that trusts it, as an agent of it is. */
+    private HttpProxyServer reverseProxyTo(H2TestOrigin origin, boolean http2Upstream) {
+        return start(MicroProxy.bootstrap().withPort(0).withReverseProxy("https://localhost:" + origin.port())
+                .withManInTheMiddle(new CertificateAuthorityMitmManager(Http2UpstreamTest.proxyCa,
+                        Http2UpstreamTest.originCa.clientContext()))
+                .withHttp2Upstream(http2Upstream));
+    }
+
+    private static int statusThrough(HttpProxyServer proxy) {
+        return TestSupport.get(java.net.http.HttpClient.newHttpClient(),
+                "http://127.0.0.1:" + proxy.getListenAddress().getPort() + "/healthz").statusCode();
+    }
+
+    @Test
+    void theProbeOfAnHttp2OnlyTlsTargetSpeaksHttp2AsTheAgentsRequestsDo() throws Exception {
+        H2TestOrigin origin = h2OnlyOrigin();
+        HttpProxyServer proxy = reverseProxyTo(origin, true);
+        assertEquals(200, statusThrough(proxy), "the proxy's own request reaches the target over HTTP/2");
+        ReverseProxyMode target = ReverseProxyMode.parse("https://localhost:" + origin.port());
+        assertEquals(200, TunnelHealthProbe.probe(proxy, target, "/healthz", Duration.ofSeconds(5)),
+                "the probe passes as the requests do");
+        assertEquals(List.of("h2", "http/1.1"), origin.offeredAlpn.get(origin.offeredAlpn.size() - 1),
+                "the probe offers what the proxy's requests offer");
+    }
+
+    @Test
+    void withoutHttp2ToServersTheProbeOfAnHttp2OnlyTargetFailsAsTheAgentsRequestsDo() throws Exception {
+        H2TestOrigin origin = h2OnlyOrigin();
+        HttpProxyServer proxy = reverseProxyTo(origin, false);
+        assertTrue(statusThrough(proxy) >= 500, "the proxy's own request cannot reach an HTTP/2-only target");
+        ReverseProxyMode target = ReverseProxyMode.parse("https://localhost:" + origin.port());
+        assertThrows(IOException.class, () -> TunnelHealthProbe.probe(proxy, target, "/healthz", Duration.ofSeconds(5)),
+                "nor can the probe");
+        assertTrue(origin.offeredAlpn.stream().noneMatch(offered -> offered.contains("h2")),
+                origin.offeredAlpn.toString());
     }
 }
