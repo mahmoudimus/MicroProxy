@@ -27,12 +27,28 @@ import java.util.Set;
 public final class Retransmits {
 
     /**
-     * A RESET_STREAM to send.
+     * A RESET_STREAM or RESET_STREAM_AT to send. Waiting to be sent, it stands for the stream's
+     * current reset, whose Reliable Size is read when the packet is built; attached to a sent
+     * packet, it records the Reliable Size that packet carried, 0 for RESET_STREAM, so that only an
+     * acknowledgement of the current one completes the reset
+     * (draft-ietf-quic-reliable-stream-reset-11 section 5.2).
      *
      * @param id the stream
      * @param errorCode the application error code
+     * @param reliableSize the Reliable Size sent, 0 for RESET_STREAM
      */
-    public record PendingReset(StreamId id, long errorCode) {}
+    public record PendingReset(StreamId id, long errorCode, long reliableSize) {
+
+        /**
+         * A RESET_STREAM.
+         *
+         * @param id the stream
+         * @param errorCode the application error code
+         */
+        public PendingReset(StreamId id, long errorCode) {
+            this(id, errorCode, 0);
+        }
+    }
 
     /** The most RETIRE_CONNECTION_ID frames that may wait to be sent: ten times quinn's CID window. */
     static final long MAX_PENDING_RETIRED_CIDS = RemoteCidQueue.DEFAULT_LIMIT * 10L;
@@ -45,7 +61,7 @@ public final class Retransmits {
     public final boolean[] maxStreamId = new boolean[2];
     /** Whether a STREAMS_BLOCKED is needed, indexed by {@link Dir#ordinal()}. */
     public final boolean[] streamsBlocked = new boolean[2];
-    /** RESET_STREAM frames to send. */
+    /** RESET_STREAM and RESET_STREAM_AT frames to send. */
     public final List<PendingReset> resetStream = new ArrayList<>();
     /** STOP_SENDING frames to send. */
     public final List<Frame.StopSending> stopSending = new ArrayList<>();

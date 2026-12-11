@@ -131,6 +131,12 @@ unbounded Java/TLS security proof. A fresh modeled epoch assumes fresh actual ke
 Generic crypto/I/O failure may consume a sequence without closing; key-policy rejection closes
 the connection. The model preserves that distinction.
 
+`formal/tla/PartialReset.tla` is a second bounded model, of a QUIC stream reset with
+RESET_STREAM_AT over a lossy, reordering and duplicating network: the receiver reports the reset
+only after the reliable prefix, and the sender releases the stream only once the receiver holds
+that prefix. Three deliberately unsafe modes and a witness configuration are expected to fail. It
+covers streams of 2 and 3 bytes and makes no liveness claim.
+
 ## Connection to the implementation
 
 The formal runner invokes production classes through test fixtures, recording budget/cache

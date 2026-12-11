@@ -77,11 +77,13 @@ RFC 9368 support is partial: clients can follow an offered compatible v1/v2 swit
 and validate the server's chosen version. Full client/server conformance and the
 runner's negotiation case remain unverified. Direct v2 alone does not establish
 the extension. Reliable stream resets with partial delivery
-(draft-ietf-quic-reliable-stream-reset-11) are partial: the `RESET_STREAM_AT` frame (0x24) and
-the empty `reset_stream_at` transport parameter (0x1d) are encoded, decoded and validated, but
-reliable-prefix delivery, retransmission and a sending API are not implemented, so the
-transport configuration never advertises the parameter. The captured Firefox 159 client profile
-sends it anyway, as Firefox does. See the [completion roadmap](../docs/project/2026-10-28-quic-crypto-assurance-design.md).
+(draft-ietf-quic-reliable-stream-reset-11) are implemented but off by default: the `RESET_STREAM_AT`
+frame (0x24) and the empty `reset_stream_at` transport parameter (0x1d) are encoded, decoded and
+validated; `TransportConfig.Builder.resetStreamAt(true)` advertises the parameter, and
+`QuicStream.resetAt(errorCode, reliableSize)` (`Connection.resetStreamAt`) sends the frame to a
+peer that advertised it. The captured Firefox 159 client profile sends the parameter whatever the
+configuration says, as Firefox does. No independent peer has been run against it yet. See the
+[completion roadmap](../docs/project/2026-10-28-quic-crypto-assurance-design.md).
 
 The [QUIC feature matrix](../docs/reference/quic-feature-matrix.md) summarizes support per
 area, and its ledger, [`quic-interop/coverage.json`](../quic-interop/coverage.json), lists each
@@ -124,14 +126,29 @@ requirement of the baseline with its role, status, tests and the issue that owns
   the whole packet with `FRAME_ENCODING_ERROR` (RFC 9000 section 12.4) in every packet type,
   before any of its frames apply, as before the frame type existed. The draft names no other
   error.
-- A connection that advertised it takes a RESET_STREAM_AT as a RESET_STREAM when no unread byte
-  below the Reliable Size is left: a Reliable Size of 0 or at most what the application has read,
-  a stream the application stopped reading, or one already reset, whose larger Reliable Size is
-  ignored (draft section 5.2). When every byte of the stream has arrived, the frame leaves the data
-  readable (RFC 9000 section 3.2). A reliable prefix still to deliver is not supported and closes
-  the connection with `INTERNAL_ERROR`, after the checks the draft requires: a changed Final Size
-  is a `FINAL_SIZE_ERROR`, one beyond the flow control limits a `FLOW_CONTROL_ERROR`, and an error
-  code other than an earlier RESET_STREAM_AT's, in either frame, a `STREAM_STATE_ERROR`.
+- A connection that advertised it delivers the reliable prefix before the reset (draft section 5):
+  the stream keeps taking data below the smallest Reliable Size received (a larger one is
+  ignored, section 5.2), ordered reads stop there, and only then does a read fail with the reset's
+  error code; the stream is in `SIZE_KNOWN`, then `DATA_RECVD` once the prefix has arrived
+  (section 5.3). The frame takes effect at once, as a RESET_STREAM does, when no unread byte below
+  the Reliable Size is left: a Reliable Size of 0 or at most what the application has read, a
+  stream the application stopped reading, or one already reset. A RESET_STREAM drops a prefix
+  still pending. When every byte of the stream has arrived before the frame, the data stays
+  readable to its end (RFC 9000 section 3.2). A changed Final Size is a `FINAL_SIZE_ERROR`, one
+  beyond the flow control limits a `FLOW_CONTROL_ERROR`, and an error code other than an earlier
+  RESET_STREAM_AT's, in either frame, a `STREAM_STATE_ERROR`. The Final Size counts against
+  connection flow control when the frame arrives; the credit for bytes never read is returned when
+  the reset takes effect, so a stream's credit is its final size.
+- Sending (`StreamsState.resetAt`): the data before the Reliable Size is kept, sent, retransmitted
+  when lost and held until acknowledged; the rest is released and never sent again, and no FIN
+  follows the prefix. The sending part is in `DATA_SENT` and is released (`DATA_RECVD`) once a
+  frame carrying the current Reliable Size and the whole prefix are acknowledged; the
+  acknowledgement of an earlier frame with a larger size does not count. A lost frame is sent again
+  with the current size. Calling it again lowers the Reliable Size; a larger size, a changed error
+  code or a size above the bytes written is an `IllegalArgumentException` that changes nothing.
+  A Reliable Size of 0, a peer that did not advertise the parameter, or a peer that sent
+  STOP_SENDING (section 5.4) gets a RESET_STREAM instead; so does the stream of a client whose
+  0-RTT the server rejected without the parameter.
 
 ## TLS 1.3 handshake
 
@@ -509,7 +526,7 @@ try (QuicClient client = QuicClient.create(clientConfig);
 | `QuicServer` | `bind(address, ServerConfig[, EndpointConfig[, DatagramFilter]])` (and a socket at each preferred address), `unbound(local, ServerConfig, EndpointConfig, DatagramFilter, DatagramSink)` (no socket), `accept()` (blocks until a handshake completes), `receive(from, datagram)`, `inject(from, datagram[, ServerConfig])`, `send(datagram, to)`, `knows(from, datagram)`, `localAddress()`, `observe(Observer)`, `endpointStats()`, `close()` |
 | `QuicClient` | `create(ClientConfig[, bindAddress, EndpointConfig])`, `connect(remote[, serverName, timeout[, SessionCache]])`, `connectEarly(remote, serverName, timeout[, SessionCache])` (returns at once when it can send 0-RTT data), `sessionCache()`, `observe(Observer)`, `endpointStats()`, `close()` |
 | `QuicConnection` | `openBidirectionalStream()`, `openUnidirectionalStream()` (block while the peer's stream limit is reached), `acceptStream()`, `sendDatagram`, `receiveDatagram([timeout])`, `maxDatagramSize()`, `updateKeys()`, `close(code, reason)`, `awaitClosed(timeout)`, `closeReason()`, `alpn()`, `serverName()`, `peerCertificates()`, `cipherSuite()`, `keyExchangeGroup()`, `version()`, `initialDestinationId()`, `remoteAddress()`, `localAddress()`, `migrate(local or DatagramChannel)` (probes, then switches), `rebind(local)` (switches at once), `stats()`, `isResumed()`, `isZeroRtt()`, `earlyDataAccepted()`, `isHandshakeComplete()`, `awaitHandshake(timeout)` |
-| `QuicStream` | `getInputStream()` (blocks for data, -1 at the FIN), `getOutputStream()` (blocks on flow control and the send window; `close()` is the FIN), `reset(code)`, `stopSending(code)`, `awaitStopped()` (the peer's STOP_SENDING code, for a writer that is not writing), `peerDone()` (whether the peer's FIN, RESET_STREAM or STOP_SENDING has arrived, read or not: for a thread reading another stream), `close()` (FIN, and STOP_SENDING if unread), `receivedEarlyData()` |
+| `QuicStream` | `getInputStream()` (blocks for data, -1 at the FIN), `getOutputStream()` (blocks on flow control and the send window; `close()` is the FIN), `reset(code)`, `resetAt(code, reliableSize)` (RESET_STREAM_AT: the peer reads the first `reliableSize` bytes, then the reset; RESET_STREAM to a peer without `reset_stream_at`), `stopSending(code)`, `awaitStopped()` (the peer's STOP_SENDING code, for a writer that is not writing), `peerDone()` (whether the peer's FIN, RESET_STREAM or STOP_SENDING has arrived, read or not: for a thread reading another stream), `close()` (FIN, and STOP_SENDING if unread), `receivedEarlyData()` |
 | `...connection.SessionCache` | A client's session tickets (`ClientSessionStore`) and NEW_TOKEN tokens (`TokenStore`, `TokenMemoryCache` after quinn's), by server name: `memory()`, `none()` |
 | `QuicConnectionException`, `QuicStreamException` | `IOException`s: the connection ended (with its `ConnectionError`), or the peer reset or stopped the stream (with its code) |
 | `...connection.Connection` | sans-I/O: `handleDatagram(now, [local,] remote, ecn, bytes)`, `pollTransmit(now, maxDatagrams)` (`Transmit`s: datagram, destination, source), `handleTimeout(now)`, `pollTimeout()`, `pollEvent()`, `pollEndpointEvent()`; `probePath(now, local)`, `rebind(now, local)`, `path()`; stream, datagram and close calls |

@@ -138,10 +138,14 @@ round-robin among equals (`streams.priority.sans-io`).
 
 ## Reliable stream reset (draft -11)
 
-Nothing of the draft is implemented. Its rows (`reset-stream-at.api`, `.frame`,
-`.reliable-delivery`, `.transport-parameter` and `.zero-rtt-memory`) are `unsupported`,
-`promised-optional` and owned by #116. The transport parameter stays unadvertised until the
-reliable delivery behavior is complete.
+Supported, off by default: the RESET_STREAM_AT frame and the `reset_stream_at` parameter, their
+memory for 0-RTT, reliable delivery of the prefix (the sender keeps and retransmits it, the
+receiver reads it before the reset) and the application API `QuicStream.resetAt(errorCode,
+reliableSize)`. `TransportConfig.Builder.resetStreamAt(true)` advertises the parameter; the
+Firefox 159 client profile always sends it. Rows: `reset-stream-at.api`, `.frame`,
+`.reliable-delivery`, `.transport-parameter`, `.zero-rtt-memory`, all `promised-optional`. The
+evidence is the module's own tests, in memory and over loopback UDP; no independent peer has run
+against it yet (#116 F7).
 
 ## Interop runner cases
 

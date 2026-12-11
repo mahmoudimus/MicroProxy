@@ -8,14 +8,15 @@
     "commit": "b80932f387b69b50276fd6a4d87bd65a6156955b",
     "tree": "8231287a8a3b1c1ccb13a20c5bdfc4cd26169909"
   },
-  "reason": "Declared changes to keccak-006-pinned paths made after the 0.10.0 release. keccak-006 still seals the 0.10.0 bytes of these paths; the next release epoch absorbs them. (1) HKDF array entry points snapshot caller arrays in verified Dafny (CopyInput/ExtractArrays/ExpandArrays/LabelInfoArray) and the bridge calls the generated array entries instead of cloning in handwritten Java. (2) NativeShake methods return ghost source traces (SourceTrace events) proved equal to functions of public values; the callers in NativeMlKem, native_shake_domain and ShakeOwnership bind the new ghost results. The traces are ghost-only: the delivered verifiedcrypto Java is byte-identical. (3) The QUIC TLS default key-exchange groups put secp256r1 last (X25519, secp384r1, secp256r1); DefaultGroupOrderTest is new. (4) Epic #116 F5 (T7): the RESET_STREAM_AT frame (0x24) and the empty reset_stream_at transport parameter (0x1d) of draft-ietf-quic-reliable-stream-reset-11 are encoded, decoded and validated (Frame, FrameType, FrameDecoder, TransportParameters), remembered for 0-RTT, TransportConfig has a package-private, default-off advertisement switch for tests. Review fixes: a connection accepts RESET_STREAM_AT only if the transport parameters it sent carried reset_stream_at (a browser profile's fixed bytes included), and to one that did not, FrameDecoder treats 0x24 as an unknown frame type, rejecting the whole packet with FRAME_ENCODING_ERROR in every packet type (Connection, FrameDecoder); StreamsState.receivedResetAt and Recv check the Final Size, flow control and an unchanged error code (FINAL_SIZE_ERROR, FLOW_CONTROL_ERROR, STREAM_STATE_ERROR) before the INTERNAL_ERROR for an undelivered reliable prefix, ignore a Reliable Size increase, and take the frame as RESET_STREAM when no unread byte below the Reliable Size is left. FrameTest gains the new frame in its every-type round trip; ResetStreamAtFrameTest, ResetStreamAtParameterTest, ResetStreamAtNegotiationTest and the TestTickets helper are new.",
+  "reason": "Declared changes to keccak-006-pinned paths made after the 0.10.0 release. keccak-006 still seals the 0.10.0 bytes of these paths; the next release epoch absorbs them. (1) HKDF array entry points snapshot caller arrays in verified Dafny (CopyInput/ExtractArrays/ExpandArrays/LabelInfoArray) and the bridge calls the generated array entries instead of cloning in handwritten Java. (2) NativeShake methods return ghost source traces (SourceTrace events) proved equal to functions of public values; the callers in NativeMlKem, native_shake_domain and ShakeOwnership bind the new ghost results. The traces are ghost-only: the delivered verifiedcrypto Java is byte-identical. (3) The QUIC TLS default key-exchange groups put secp256r1 last (X25519, secp384r1, secp256r1); DefaultGroupOrderTest is new. (4) Epic #116 F5 (T7): the RESET_STREAM_AT frame (0x24) and the empty reset_stream_at transport parameter (0x1d) of draft-ietf-quic-reliable-stream-reset-11 are encoded, decoded and validated (Frame, FrameType, FrameDecoder, TransportParameters), remembered for 0-RTT, TransportConfig has a package-private, default-off advertisement switch for tests. Review fixes: a connection accepts RESET_STREAM_AT only if the transport parameters it sent carried reset_stream_at (a browser profile's fixed bytes included), and to one that did not, FrameDecoder treats 0x24 as an unknown frame type, rejecting the whole packet with FRAME_ENCODING_ERROR in every packet type (Connection, FrameDecoder); StreamsState.receivedResetAt and Recv check the Final Size, flow control and an unchanged error code (FINAL_SIZE_ERROR, FLOW_CONTROL_ERROR, STREAM_STATE_ERROR) before the INTERNAL_ERROR for an undelivered reliable prefix, ignore a Reliable Size increase, and take the frame as RESET_STREAM when no unread byte below the Reliable Size is left. FrameTest gains the new frame in its every-type round trip; ResetStreamAtFrameTest, ResetStreamAtParameterTest, ResetStreamAtNegotiationTest and the TestTickets helper are new. (5) Reliable stream reset delivery (#116 F6, draft-ietf-quic-reliable-stream-reset-11 section 5): StreamsState.resetAt, Send and SendBuffer.truncate keep, send and retransmit the data below the Reliable Size, release the rest, allow only a smaller later size, and fall back to RESET_STREAM when the peer did not advertise reset_stream_at or sent STOP_SENDING; Retransmits.PendingReset carries the Reliable Size and Recovery passes it to StreamsState.resetAcked, which releases the stream only when a frame with the current size and the whole prefix are acknowledged. StreamsState.receivedResetAt, Recv and Chunks deliver the prefix before the reset, keep the smallest Reliable Size and count the final size against flow control, replacing the earlier INTERNAL_ERROR; Connection.read returns the prefix before the reset and gains resetStreamAt; TransportConfig.Builder.resetStreamAt is public; QuicStream gains resetAt; SendState and RecvState document the new transitions. Pair gains frame duplication; ResetStreamAtNegotiationTest expects the prefix instead of INTERNAL_ERROR; PartialResetTest and PartialResetLoopbackTest are new.",
   "verified_by": [
     "formal-security.yml dafny-hkdf-source-traces: verifies the current Hkdf.dfy units and controls, checks the committed generated VerifiedHkdf/__default.java, and runs the JDK 21/25 HKDF runtime suites",
     "ci.yml test: runs HkdfArrayInputTest with the full quic test suite",
     "formal-security.yml dafny-shake-source-traces: verifies NativeShake, its two-run trace harness and every changed caller (NativeMlKem composition included), requires a fresh translation to equal the committed verifiedcrypto Java byte for byte, runs secrecy controls, and runs the resolved-AST coverage checker with its single-mutation controls",
     "formal-security.yml dafny-shake-api, dafny-kem-composition, dafny-native-codec-sampling: unchanged current-source checks of the same files",
     "ci.yml test: runs DefaultGroupOrderTest and the full quic and microproxy suites on JDK 21 and 25 against the reordered TlsConfig",
-    "ci.yml test: runs ResetStreamAtFrameTest, ResetStreamAtParameterTest, ResetStreamAtNegotiationTest, FrameTest, StreamLifecycleTest, StreamsStateTest, DecoderFuzzTest, FirefoxInitialPacketsTest, TransportParametersTest, TransportParameterProfileTest, ZeroRttTest and the full quic suite on JDK 21 and 25 against the F5 frame, parameter, negotiation and reset-receipt changes"
+    "ci.yml test: runs ResetStreamAtFrameTest, ResetStreamAtParameterTest, ResetStreamAtNegotiationTest, FrameTest, StreamLifecycleTest, StreamsStateTest, DecoderFuzzTest, FirefoxInitialPacketsTest, TransportParametersTest, TransportParameterProfileTest, ZeroRttTest and the full quic suite on JDK 21 and 25 against the F5 frame, parameter, negotiation and reset-receipt changes",
+    "ci.yml test: runs PartialResetTest, PartialResetLoopbackTest, ResetStreamAtNegotiationTest, SendBufferTest, StreamsStateTest, StreamLifecycleTest and the full quic suite on JDK 21 and 25 against the F6 partial-reset delivery changes"
   ],
   "paths": {
     "formal/crypto/NativeMlKem.dfy": {
@@ -38,21 +39,53 @@
       "release": "3ed874d01c9479e6bfc99c9e3f3001e16ad4987007484e5c197594745f840e4a",
       "current": "53f0b631a1c579f2a2a27830c0070de0d54d7c9fda0b82fcdc1302b48e67da26"
     },
+    "quic/src/main/java/io/github/mahmoudimus/quic/QuicStream.java": {
+      "release": "69a570d356ead78f5f3a0103dc9527a2c414d62a375c214764dbe56ad8015c05",
+      "current": "5f5ef0c7764e2e651ecced789011b443d42327187fcec202e9fd409423caa246"
+    },
+    "quic/src/main/java/io/github/mahmoudimus/quic/connection/Chunks.java": {
+      "release": "ec805e35cd676aa6448a600fdc407e95e80ff973a163bc784cf993ea916e939b",
+      "current": "f0b92ca8c2f9c78a79863c7f49da3a799923c1666465ea410b6fb0213258cf94"
+    },
     "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java": {
       "release": "4e25d6b802b83a92cb87135757ba489f26735d6783b3760b1e333841df79d175",
-      "current": "d1469a1cc0efe34727281c15e99348186a903aaac05eb6eb22f21b3175d959e3"
+      "current": "08a7a0a59284bd0ada10b67f9f4e717de5c0a5927a1761b52af56cc59bf99670"
+    },
+    "quic/src/main/java/io/github/mahmoudimus/quic/connection/Recovery.java": {
+      "release": "ac28058f17f9e1a5cc923cfc1da454c28dcc91455c137131ef71a2f1fd4f0f46",
+      "current": "542964e1a114ddb1df4a43d0f64dae814960305e20aa48288381abf7623e3520"
     },
     "quic/src/main/java/io/github/mahmoudimus/quic/connection/Recv.java": {
       "release": "93aaebca58f64e946499589fc1aed996983f6dfe98ae43589189be6565f839e6",
-      "current": "12a07579bbe3005d37718d934ae187a3eb7953790885cba9c0f8941ed014341e"
+      "current": "4b1c288dffa311fdf5d5a8b998c7dae6e3bbe30818314f8135abb71c4f109b27"
+    },
+    "quic/src/main/java/io/github/mahmoudimus/quic/connection/RecvState.java": {
+      "release": "a75e89e0acd3c171fa5c239f0271afd5a26d680df7e7ea83d156ad374241a192",
+      "current": "40b94f690f8ce262ac055595c08c80164c185d133f2057c608f8313c4a10c127"
+    },
+    "quic/src/main/java/io/github/mahmoudimus/quic/connection/Retransmits.java": {
+      "release": "089c250565e315a732457ce5338478a9ae315e659f5d83c78678003d6e6a70f6",
+      "current": "a717525a3f82cf936dcfc9c3374c0b7180771de1399f237ba6b653951d95d794"
+    },
+    "quic/src/main/java/io/github/mahmoudimus/quic/connection/Send.java": {
+      "release": "19b766cc32fabe292b74a5da220cba139bb904c46a8418f8044872232735384c",
+      "current": "e979c32096e521133a98ddab0e1f90488771e7186c9ed3936877d9a2626d76af"
+    },
+    "quic/src/main/java/io/github/mahmoudimus/quic/connection/SendBuffer.java": {
+      "release": "2eacb1bba390343c3615fd0b5f7543c075482c00cf7af5d40c7c7bcbe903ee9d",
+      "current": "1c90748888bab1e53094270580fd2a673b8ba63687f26a5127cd68a38482c235"
+    },
+    "quic/src/main/java/io/github/mahmoudimus/quic/connection/SendState.java": {
+      "release": "adf05284362811a3c37a1a5949e088e139779e0ab47930a97e52b44d0104457d",
+      "current": "683e1fc171cf5ba0ebbc248a3b5dd5b24b0ccc7d9f50b3992ceabafabd5a5473"
     },
     "quic/src/main/java/io/github/mahmoudimus/quic/connection/StreamsState.java": {
       "release": "590546f6a5250ebf5e4718873a07c07d9e31aea2c98b2c7b3bb742349b92eeda",
-      "current": "ab39937dcb12f4b73204feb4698999d6f901cb294b01a516ef59688080717d5b"
+      "current": "b8283bfd9b48aebc2cb533eba1a1b61d87adbbe2222862b659e616fd71ec2d98"
     },
     "quic/src/main/java/io/github/mahmoudimus/quic/connection/TransportConfig.java": {
       "release": "55d2aaa2bd45d3990a1017aaaf26d08d058bfe6f820a4d3017747cd9a41f8667",
-      "current": "c66a1ca0d0cc6788fe26b9f6ae59f8fcd4a122693f786d068ccb029b09970007"
+      "current": "45aeb25213e3a32b6f119d2db5c81749504971db8dba0ba2e034f9e7405d1b26"
     },
     "quic/src/main/java/io/github/mahmoudimus/quic/frame/Frame.java": {
       "release": "3c05d2e3d1544ddf7a0966adb50eaff5efaefd00381d15d2e63fa753e8e1d664",
@@ -86,9 +119,21 @@
       "release": null,
       "current": "36da90751e388ac643689edece6b3e9c1efa54150ee9bfdbc452c8ea1e608da3"
     },
+    "quic/src/test/java/io/github/mahmoudimus/quic/PartialResetLoopbackTest.java": {
+      "release": null,
+      "current": "25c3a7d2d0067e2ea858f7618619111afd5c826b5371a5733afdd622262c6a45"
+    },
+    "quic/src/test/java/io/github/mahmoudimus/quic/connection/Pair.java": {
+      "release": "530179f1313434b57522edd78dc39d9b9172effe4ad8fd3111a911f354e99676",
+      "current": "40f5c6b69c1b0d9948d2d5c61b2ae9fe1cebc6d64b55a2bbda06210191abef0f"
+    },
+    "quic/src/test/java/io/github/mahmoudimus/quic/connection/PartialResetTest.java": {
+      "release": null,
+      "current": "5c8fa33651abb8a4bce95aca8c00c9dcffbc3d8a104b8a7866bb687a20343b08"
+    },
     "quic/src/test/java/io/github/mahmoudimus/quic/connection/ResetStreamAtNegotiationTest.java": {
       "release": null,
-      "current": "94d6a0d31fa660b9b42565ab94b9d6c235cf6830e626b211c19e585db4c57cc9"
+      "current": "f67739920ab6cd3c071e325404712b00ec2bfb9c0532f995dd159d7593d62884"
     },
     "quic/src/test/java/io/github/mahmoudimus/quic/frame/FrameTest.java": {
       "release": "3cec267d422a77c4d8925114770029cdeaaccc80fd4111ed223163e21d5160d6",

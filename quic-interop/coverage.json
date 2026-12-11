@@ -247,11 +247,21 @@
       "standard_section": "5, 6",
       "role": "both",
       "requirement_level": "promised-optional",
-      "implementation": [],
-      "tests": [],
-      "status": "unsupported",
-      "issue": 116,
-      "notes": "No QuicStream.resetAt(errorCode, reliableSize) application API. Issue #116 F6."
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/QuicStream.java#resetAt",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#resetStreamAt",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/StreamsState.java#resetAt"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/PartialResetLoopbackTest.java#concurrentReaderGetsThePrefixThenTheReset",
+        "quic/src/test/java/io/github/mahmoudimus/quic/PartialResetLoopbackTest.java#resetAtWhileAWriterIsBlockedDeliversThePrefix",
+        "quic/src/test/java/io/github/mahmoudimus/quic/PartialResetLoopbackTest.java#rejectedResetAtLeavesTheStreamWorking",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/PartialResetTest.java#reliableSizeAboveTheBytesWrittenIsRejectedAndChangesNothing",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/PartialResetTest.java#largerReliableSizeOrChangedErrorCodeIsRejectedAndChangesNothing"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "QuicStream.resetAt(errorCode, reliableSize) and Connection.resetStreamAt; rejected arguments change nothing. A peer without reset_stream_at, or one that sent STOP_SENDING, gets RESET_STREAM. Issue #116 F6."
     },
     {
       "id": "reset-stream-at.frame",
@@ -259,11 +269,19 @@
       "standard_section": "4",
       "role": "both",
       "requirement_level": "promised-optional",
-      "implementation": [],
-      "tests": [],
-      "status": "unsupported",
-      "issue": 116,
-      "notes": "No RESET_STREAM_AT frame (type 0x24) codec, packet-type rule or size checks. Issue #116 F5."
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/frame/Frame.java#ResetStreamAt",
+        "quic/src/main/java/io/github/mahmoudimus/quic/frame/FrameDecoder.java#decodeAll"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/frame/ResetStreamAtFrameTest.java#wireFormat",
+        "quic/src/test/java/io/github/mahmoudimus/quic/frame/ResetStreamAtFrameTest.java#reliableSizeAboveFinalSizeIsFrameEncodingError",
+        "quic/src/test/java/io/github/mahmoudimus/quic/frame/ResetStreamAtFrameTest.java#allowedOnlyInTheApplicationDataSpace",
+        "quic/src/test/java/io/github/mahmoudimus/quic/frame/ResetStreamAtFrameTest.java#unadvertisedItIsAnUnknownFrameTypeInEveryPacketType"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Frame 0x24 codec; Reliable Size above Final Size is FRAME_ENCODING_ERROR; 0-RTT and 1-RTT only; unknown type to a receiver that did not advertise reset_stream_at. Issue #116 F5."
     },
     {
       "id": "reset-stream-at.reliable-delivery",
@@ -271,11 +289,28 @@
       "standard_section": "5, 5.1, 5.2, 5.3, 5.4",
       "role": "both",
       "requirement_level": "promised-optional",
-      "implementation": [],
-      "tests": [],
-      "status": "unsupported",
-      "issue": 116,
-      "notes": "No retained-prefix retransmission or delivery up to the reliable size; ordinary RESET_STREAM discards the stream. Issue #116 F6."
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/StreamsState.java#receivedResetAt",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Recv.java#resetAt",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Chunks.java#next",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/SendBuffer.java#truncate",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/StreamsState.java#resetAcked",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/StreamsState.java#writeControlFrames"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/PartialResetTest.java#thePrefixSurvivesLossOfTheStreamFramesSentBeforeTheReset",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/PartialResetTest.java#aResetBeforeTheMissingPrefixIsNotTheEndOfTheStream",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/PartialResetTest.java#prefixesSurviveLossReorderingAndDuplication",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/PartialResetTest.java#onlyTheCurrentReliableSizesAcknowledgementCompletesTheReset",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/PartialResetTest.java#theSmallestReliableSizeCounts",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/PartialResetTest.java#changedFinalSizeOrErrorCodeIsAConnectionError",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/PartialResetTest.java#finThenResetAtSendsThePrefixWithoutTheFin",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/PartialResetTest.java#afterStopSendingTheReliableSizeIsZero",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/PartialResetTest.java#connectionCreditForAResetStreamIsItsFinalSize"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Sender keeps, retransmits and completes the prefix below the current Reliable Size; receiver reads it before the reset, keeps the smallest size, and counts the final size against flow control. Tested between in-memory endpoints and over loopback UDP; no independent peer run yet (F7). Issue #116 F6."
     },
     {
       "id": "reset-stream-at.transport-parameter",
@@ -283,11 +318,19 @@
       "standard_section": "3",
       "role": "both",
       "requirement_level": "promised-optional",
-      "implementation": [],
-      "tests": [],
-      "status": "unsupported",
-      "issue": 116,
-      "notes": "No reset_stream_at transport parameter (0x1d); it stays unadvertised until reset-stream-at.reliable-delivery is complete. Issue #116 F5."
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/params/TransportParameters.java#resetStreamAt",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/TransportConfig.java#resetStreamAt"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/params/ResetStreamAtParameterTest.java#emptyValueRoundTrips",
+        "quic/src/test/java/io/github/mahmoudimus/quic/params/ResetStreamAtParameterTest.java#nonEmptyValueIsTransportParameterError",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ResetStreamAtNegotiationTest.java#defaultConfigurationNeverAdvertisesIt",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/PartialResetTest.java#withoutThePeersParameterItIsResetStream"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Empty 0x1d parameter; a value is TRANSPORT_PARAMETER_ERROR. Advertised only with TransportConfig.Builder.resetStreamAt(true), off by default; the Firefox 159 profile sends it. Issue #116 F5/F6."
     },
     {
       "id": "reset-stream-at.zero-rtt-memory",
@@ -295,11 +338,19 @@
       "standard_section": "3",
       "role": "both",
       "requirement_level": "promised-optional",
-      "implementation": [],
-      "tests": [],
-      "status": "unsupported",
-      "issue": 116,
-      "notes": "Remembered reset_stream_at for 0-RTT is not stored or validated. Issue #116 F5."
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/params/TransportParameters.java#allowsResumptionFrom",
+        "quic/src/main/java/io/github/mahmoudimus/quic/params/TransportParameters.java#validateResumptionFrom"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/params/ResetStreamAtParameterTest.java#serverAcceptingZeroRttMayNotWithdrawIt",
+        "quic/src/test/java/io/github/mahmoudimus/quic/params/ResetStreamAtParameterTest.java#clientRejectsAcceptedZeroRttThatDroppedIt",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ResetStreamAtNegotiationTest.java#serverThatWithdrawsItRejectsZeroRtt",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/PartialResetTest.java#zeroRttRejectionByAServerWithoutTheParameterFallsBackToResetStream"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Both sides remember reset_stream_at for 0-RTT; a server accepting 0-RTT may not withdraw it. Issue #116 F5."
     },
     {
       "id": "rfc9000.address-validation.amplification",

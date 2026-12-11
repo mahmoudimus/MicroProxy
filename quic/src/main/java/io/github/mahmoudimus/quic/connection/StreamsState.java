@@ -114,6 +114,11 @@ public final class StreamsState {
     /** The {@code maxData} a DATA_BLOCKED was last queued for, or -1. */
     long dataBlockedLimit = -1;
     private boolean connectionClosed;
+    /**
+     * Whether the peer advertised {@code reset_stream_at}, so that RESET_STREAM_AT may be sent
+     * (draft-ietf-quic-reliable-stream-reset-11 section 3).
+     */
+    private boolean peerResetStreamAt;
 
     /**
      * The stream state of a new connection.
@@ -153,6 +158,7 @@ public final class StreamsState {
         initialMaxStreamDataBidiRemote = params.initialMaxStreamDataBidiRemote();
         max[Dir.BI.ordinal()] = params.initialMaxStreamsBidi();
         max[Dir.UNI.ordinal()] = params.initialMaxStreamsUni();
+        peerResetStreamAt = params.resetStreamAt();
         receivedMaxData(params.initialMaxData());
         for (Map.Entry<StreamId, Send> e : send.entrySet()) {
             StreamId id = e.getKey();
@@ -407,23 +413,81 @@ public final class StreamsState {
     }
 
     /**
-     * Abandons sending on a stream (RESET_STREAM). Unsent and unacknowledged data is discarded.
+     * Abandons sending on a stream (RESET_STREAM). Unsent and unacknowledged data is discarded. On a
+     * stream reset with a reliable prefix ({@link #resetAt}) this lowers the Reliable Size to 0.
      *
      * @param id the stream
      * @param errorCode the application error code
      * @param retransmits where to queue the RESET_STREAM
-     * @throws StreamException {@code CLOSED_STREAM} if the stream was already reset or is gone
+     * @throws StreamException {@code CLOSED_STREAM} if the stream was already reset without a
+     *     reliable prefix or is gone
+     * @throws IllegalArgumentException as for {@link #resetAt}
      */
     public void reset(StreamId id, long errorCode, Retransmits retransmits) throws StreamException {
+        resetAt(id, errorCode, 0, retransmits);
+    }
+
+    /**
+     * Abandons sending on a stream but still delivers its first {@code reliableSize} bytes
+     * (RESET_STREAM_AT, draft-ietf-quic-reliable-stream-reset-11 section 5): data before that
+     * offset is sent, retransmitted when lost and kept until acknowledged; the rest is released and
+     * never sent again. The stream is released once a frame carrying the current Reliable Size and
+     * all data before it are acknowledged.
+     *
+     * <p>Called again, it lowers the Reliable Size of the earlier reset; the error code must not
+     * change and the Reliable Size must not grow (section 5.2). A Reliable Size of 0 is a
+     * RESET_STREAM. RESET_STREAM is sent instead when the peer did not advertise {@code
+     * reset_stream_at} (section 3), or when it sent STOP_SENDING, since it will not read the data
+     * (section 5.4).
+     *
+     * <p>Rejected arguments change nothing.
+     *
+     * @param id the stream
+     * @param errorCode the application error code
+     * @param reliableSize the bytes to deliver, at most those written so far
+     * @param retransmits where to queue the frame
+     * @return true if a reliable prefix is kept (RESET_STREAM_AT), false for RESET_STREAM
+     * @throws StreamException {@code CLOSED_STREAM} if the stream was already reset without a
+     *     reliable prefix, or is gone
+     * @throws IllegalArgumentException if the error code is not a varint, or {@code reliableSize} is
+     *     negative, above the bytes written or above an earlier reset's, or if the error code
+     *     differs from an earlier reset's
+     */
+    public boolean resetAt(StreamId id, long errorCode, long reliableSize, Retransmits retransmits)
+            throws StreamException {
         Send stream = sendFor(id);
-        if (stream.isReset()) {
+        if (stream.isReset() && !stream.retainsPrefix()) {
             throw new StreamException(StreamException.Kind.CLOSED_STREAM);
         }
+        if (errorCode < 0 || errorCode > VarInt.MAX) {
+            throw new IllegalArgumentException("error code " + errorCode + " is not a varint");
+        }
+        long limit = stream.isReset() ? stream.reliableSize : stream.offset();
+        if (reliableSize < 0 || reliableSize > limit) {
+            throw new IllegalArgumentException("reliable size " + reliableSize + " outside 0.." + limit
+                    + (stream.isReset() ? ", the earlier reset's" : ", the bytes written"));
+        }
+        if (stream.isReset() && errorCode != stream.resetErrorCode) {
+            throw new IllegalArgumentException("error code " + errorCode + " differs from the earlier reset's "
+                    + stream.resetErrorCode);
+        }
+        long reliable = peerResetStreamAt && stream.stopReason < 0 ? reliableSize : 0;
+        if (stream.isReset() && reliable == stream.reliableSize) {
+            return true; // the same reset again
+        }
         // Release the send window held by data that will not be sent; the peer issues new
-        // connection credit from the final size in the RESET_STREAM
-        bufferedData -= stream.pending.buffered();
-        stream.reset();
-        retransmits.resetStream.add(new Retransmits.PendingReset(id, errorCode));
+        // connection credit from the final size in the frame
+        long buffered = stream.pending.buffered();
+        stream.reset(errorCode, reliable);
+        bufferedData -= buffered - stream.pending.buffered();
+        boolean queued = false;
+        for (Retransmits.PendingReset r : retransmits.resetStream) {
+            queued |= r.id().equals(id);
+        }
+        if (!queued) {
+            retransmits.resetStream.add(new Retransmits.PendingReset(id, errorCode));
+        }
+        return reliable > 0;
     }
 
     /**
@@ -632,18 +696,18 @@ public final class StreamsState {
 
     /**
      * Processes a RESET_STREAM_AT frame (draft-ietf-quic-reliable-stream-reset-11), which only a
-     * receiver that advertised {@code reset_stream_at} gets. It takes effect as RESET_STREAM does
-     * when no unread byte below its Reliable Size remains: the Reliable Size is at most what the
-     * application already read, the application stopped reading, or the stream was already reset
-     * (a larger Reliable Size than before is ignored, section 5.2). With every byte of the stream
-     * received it is ignored, so all of it stays readable (RFC 9000 section 3.2). Otherwise the
-     * reliable prefix would have to be delivered first, which is not implemented: after the final
-     * size, flow control and error code checks pass, it fails with {@code INTERNAL_ERROR}.
+     * receiver that advertised {@code reset_stream_at} gets. The smallest Reliable Size received
+     * counts; a larger one is ignored (section 5.2). It takes effect as RESET_STREAM does when no
+     * unread byte below that size remains: the Reliable Size is 0 or at most what the application
+     * already read in order, the application stopped reading, or the stream was already reset.
+     * With every byte of the stream received it is ignored, so all of it stays readable (RFC 9000
+     * section 3.2). Otherwise the stream goes on taking the reliable prefix's data, reads stop at
+     * the Reliable Size, and only then is the reset reported, with the frame's error code (section
+     * 5); the final size counts against connection flow control at once, as a RESET_STREAM's does.
      *
      * @param frame the frame
      * @return true if a MAX_DATA should be queued
-     * @throws QuicException as for {@link #receivedReset}, and {@code INTERNAL_ERROR} for a reliable
-     *     prefix still to deliver
+     * @throws QuicException as for {@link #receivedReset}
      */
     public boolean receivedResetAt(Frame.ResetStreamAt frame) throws QuicException {
         StreamId id = new StreamId(frame.streamId());
@@ -653,14 +717,18 @@ public final class StreamsState {
             return false; // the stream is closed
         }
         Recv rs = recvFor(id);
-        if (!rs.stopped && !rs.resetReceived && frame.reliableSize() > rs.assembler.bytesRead()) {
+        long reliable = rs.reliableSize >= 0 ? Math.min(rs.reliableSize, frame.reliableSize()) : frame.reliableSize();
+        boolean unread = reliable > 0 && (!rs.assembler.isOrdered() || reliable > rs.assembler.bytesRead());
+        if (!rs.stopped && !rs.resetReceived && unread) {
             rs.checkReset(frame.errorCode(), frame.finalSize(), true, dataRecvd, localMaxData);
             rs.recordResetAt(frame.errorCode());
-            if (rs.state() == RecvState.DATA_RECVD) {
+            if (rs.reliableSize < 0 && rs.state() == RecvState.DATA_RECVD) {
                 return false; // every byte, the reliable prefix included, is here to read
             }
-            throw new QuicException(QuicException.INTERNAL_ERROR,
-                    "RESET_STREAM_AT with an undelivered Reliable Size is not supported");
+            dataRecvd = saturatingAdd(dataRecvd, rs.resetAt(frame.errorCode(), frame.finalSize(), reliable));
+            // A reader waiting for data may now have the whole prefix, and learn of the reset
+            events.addLast(new StreamEvent.Readable(id));
+            return false;
         }
         return applyReset(id, rs, frame.errorCode(), frame.finalSize(), true);
     }
@@ -812,9 +880,30 @@ public final class StreamsState {
      * @param id the stream
      */
     public void resetAcked(StreamId id) {
+        resetAcked(id, 0);
+    }
+
+    /**
+     * Records that the peer acknowledged a RESET_STREAM or RESET_STREAM_AT. A frame carrying the
+     * stream's current Reliable Size completes the reset once the data before it is acknowledged
+     * too (draft-ietf-quic-reliable-stream-reset-11 section 5.3), which releases the stream; one
+     * carrying a larger, earlier Reliable Size does not.
+     *
+     * @param id the stream
+     * @param reliableSize the Reliable Size the frame carried, 0 for RESET_STREAM
+     */
+    public void resetAcked(StreamId id, long reliableSize) {
         Send s = send.get(id);
-        if (s != null && s.isReset()) {
-            s.state = SendState.RESET_RECVD;
+        if (s != null && s.isReset() && s.reliableSize == reliableSize) {
+            s.resetFrameAcked = true;
+            releaseIfResetDone(id, s);
+        }
+    }
+
+    /** Releases a reset stream once its frame and its reliable prefix are acknowledged. */
+    private void releaseIfResetDone(StreamId id, Send s) {
+        if (s.resetFrameAcked && s.pending.isFullyAcked()) {
+            s.state = s.retainsPrefix() ? SendState.DATA_RECVD : SendState.RESET_RECVD;
             send.remove(id);
             streamFreed(id, true);
         }
@@ -828,12 +917,16 @@ public final class StreamsState {
      */
     public void receivedAckOf(StreamMeta frame) {
         Send stream = send.get(frame.id());
-        if (stream == null || stream.isReset()) {
+        if (stream == null || (stream.isReset() && !stream.retainsPrefix())) {
             return; // reset streams were accounted for at the reset
         }
         long buffered = stream.pending.buffered();
         boolean finished = stream.ack(frame);
         bufferedData -= buffered - stream.pending.buffered();
+        if (stream.isReset()) {
+            releaseIfResetDone(frame.id(), stream);
+            return;
+        }
         if (!finished) {
             return;
         }
@@ -850,13 +943,16 @@ public final class StreamsState {
      */
     public void retransmit(StreamMeta frame) {
         Send stream = send.get(frame.id());
-        if (stream == null || stream.isReset()) {
+        if (stream == null || (stream.isReset() && !stream.retainsPrefix())) {
             return;
+        }
+        if (stream.isReset() && frame.start() >= stream.pending.offset()) {
+            return; // past the reliable prefix: not sent again (draft-ietf-quic-reliable-stream-reset-11 section 5)
         }
         if (!stream.isPending()) {
             pending.pushPending(frame.id(), stream.priority);
         }
-        stream.finPending |= frame.fin();
+        stream.finPending |= frame.fin() && !stream.isReset();
         stream.pending.retransmit(frame.start(), frame.end());
     }
 
@@ -877,7 +973,7 @@ public final class StreamsState {
             StreamId id = e.getKey();
             if (id.initiator() == side && e.getValue() != null) {
                 long limit = id.dir() == Dir.BI ? params.initialMaxStreamDataBidiRemote() : params.initialMaxStreamDataUni();
-                fits &= e.getValue().pending.offset() <= limit;
+                fits &= e.getValue().finalSize() <= limit;
             }
         }
         if (!fits) {
@@ -891,9 +987,17 @@ public final class StreamsState {
         max[Dir.BI.ordinal()] = params.initialMaxStreamsBidi();
         max[Dir.UNI.ordinal()] = params.initialMaxStreamsUni();
         maxData = params.initialMaxData();
+        peerResetStreamAt = params.resetStreamAt();
         for (Map.Entry<StreamId, Send> e : send.entrySet()) {
-            if (e.getKey().initiator() == side && e.getValue() != null) {
-                e.getValue().maxData = maxSendData(e.getKey());
+            Send s = e.getValue();
+            if (e.getKey().initiator() == side && s != null) {
+                s.maxData = maxSendData(e.getKey());
+                if (s.retainsPrefix() && !peerResetStreamAt) {
+                    // The server withdrew reset_stream_at with 0-RTT: only RESET_STREAM may follow
+                    long buffered = s.pending.buffered();
+                    s.reset(s.resetErrorCode, 0);
+                    bufferedData -= buffered - s.pending.buffered();
+                }
             }
         }
         retransmitAllForZeroRtt();
@@ -988,7 +1092,7 @@ public final class StreamsState {
         // Reset streams may linger in the queue but never produce STREAM frames
         for (PendingStreamsQueue.Entry e : pending.entries()) {
             Send s = send.get(e.id());
-            if (s != null && !s.isReset()) {
+            if (s != null && (!s.isReset() || s.isPending())) {
                 return true;
             }
         }
@@ -1056,15 +1160,26 @@ public final class StreamsState {
      * @param maxSize the position the frames must stay below
      */
     public void writeControlFrames(ByteBuffer buf, Retransmits retransmits, Retransmits sent, int maxSize) {
-        // RESET_STREAM
+        // RESET_STREAM and RESET_STREAM_AT, with the current Reliable Size; none once the stream is
+        // released or a frame with that size was acknowledged
         while (buf.position() + 25 < maxSize && !retransmits.resetStream.isEmpty()) {
-            Retransmits.PendingReset r = retransmits.resetStream.remove(retransmits.resetStream.size() - 1);
+            int last = retransmits.resetStream.size() - 1;
+            Retransmits.PendingReset r = retransmits.resetStream.get(last);
             Send stream = send.get(r.id());
-            if (stream == null) {
+            if (stream == null || stream.resetFrameAcked) {
+                retransmits.resetStream.remove(last);
                 continue;
             }
-            sent.resetStream.add(r);
-            new Frame.ResetStream(r.id().value(), r.errorCode(), stream.offset()).encode(buf);
+            long reliable = stream.reliableSize;
+            Frame frame = reliable > 0
+                    ? new Frame.ResetStreamAt(r.id().value(), r.errorCode(), stream.finalSize(), reliable)
+                    : new Frame.ResetStream(r.id().value(), r.errorCode(), stream.finalSize());
+            if (buf.position() + frame.encodedLength() >= maxSize) {
+                break;
+            }
+            retransmits.resetStream.remove(last);
+            sent.resetStream.add(new Retransmits.PendingReset(r.id(), r.errorCode(), reliable));
+            frame.encode(buf);
         }
         // STOP_SENDING, even for streams already released: the peer may still be sending
         while (buf.position() + 17 < maxSize && !retransmits.stopSending.isEmpty()) {
@@ -1164,13 +1279,14 @@ public final class StreamsState {
             }
             StreamId id = entry.id();
             Send stream = send.get(id);
-            if (stream == null || stream.isReset()) {
-                // Released after an acknowledged reset, or reset: no STREAM frames
+            if (stream == null || (stream.isReset() && !stream.isPending())) {
+                // Released after an acknowledged reset, or reset with no reliable prefix left to send
                 continue;
             }
             int room = maxBufSize - buf.position() - 1 - VarInt.size(id.value());
             SendBuffer.Transmit t = stream.pending.pollTransmit(room);
-            boolean fin = t.end() == stream.pending.offset() && stream.finished;
+            // A reset stream's final size is in the reset frame; its prefix ends with no FIN
+            boolean fin = !stream.isReset() && t.end() == stream.pending.offset() && stream.finished;
             if (fin) {
                 stream.finPending = false;
             }
@@ -1182,9 +1298,10 @@ public final class StreamsState {
                     pending.reinsertPending(id, stream.priority);
                 }
             }
+            // A reset stream stays in its state until the reset completes
             if (fin) {
                 stream.state = SendState.DATA_SENT;
-            } else if (stream.state == SendState.READY) {
+            } else if (stream.state == SendState.READY && !stream.isReset()) {
                 stream.state = SendState.SEND;
             }
             StreamMeta meta = new StreamMeta(id, t.start(), t.end(), fin);

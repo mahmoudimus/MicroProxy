@@ -36,19 +36,30 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `formal/source/ShakeOwnership.dfy` | `3ed874d0…` | `53f0b631…` | binds NativeShake's ghost trace results |
 | `quic/.../quic/tls/TlsConfig.java` | `dc173c40…` | `5e547008…` | secp256r1 last in the default groups |
 | `quic/src/test/.../DefaultGroupOrderTest.java` | absent | `9f5e44b0…` | secp256r1 last in the default groups |
-| `quic/.../connection/Connection.java` | `4e25d6b8…` | `d1469a1c…` | RESET_STREAM_AT (#116 F5) |
-| `quic/.../connection/Recv.java` | `93aaebca…` | `12a07579…` | RESET_STREAM_AT (#116 F5) |
-| `quic/.../connection/StreamsState.java` | `590546f6…` | `ab39937d…` | RESET_STREAM_AT (#116 F5) |
-| `quic/.../connection/TransportConfig.java` | `55d2aaa2…` | `c66a1ca0…` | RESET_STREAM_AT (#116 F5) |
+| `quic/.../connection/Connection.java` | `4e25d6b8…` | `08a7a0a5…` | RESET_STREAM_AT (#116 F5); reliable stream reset delivery (#116 F6) |
+| `quic/.../connection/Recv.java` | `93aaebca…` | `4b1c288d…` | RESET_STREAM_AT (#116 F5); reliable stream reset delivery (#116 F6) |
+| `quic/.../connection/StreamsState.java` | `590546f6…` | `b8283bfd…` | RESET_STREAM_AT (#116 F5); reliable stream reset delivery (#116 F6) |
+| `quic/.../connection/TransportConfig.java` | `55d2aaa2…` | `45aeb252…` | RESET_STREAM_AT (#116 F5); reliable stream reset delivery (#116 F6) |
 | `quic/.../frame/Frame.java` | `3c05d2e3…` | `e492c1c2…` | RESET_STREAM_AT (#116 F5) |
 | `quic/.../frame/FrameDecoder.java` | `eeae54c8…` | `3e3bc9c8…` | RESET_STREAM_AT (#116 F5) |
 | `quic/.../frame/FrameType.java` | `c16eea93…` | `23d8f895…` | RESET_STREAM_AT (#116 F5) |
 | `quic/.../params/TransportParameters.java` | `619a1cdc…` | `cedda91d…` | RESET_STREAM_AT (#116 F5) |
-| `quic/src/test/.../ResetStreamAtNegotiationTest.java` | absent | `94d6a0d3…` | RESET_STREAM_AT (#116 F5) |
+| `quic/src/test/.../ResetStreamAtNegotiationTest.java` | absent | `f6773992…` | RESET_STREAM_AT (#116 F5); reliable stream reset delivery (#116 F6) |
 | `quic/src/test/.../FrameTest.java` | `3cec267d…` | `91715c64…` | RESET_STREAM_AT (#116 F5) |
 | `quic/src/test/.../ResetStreamAtFrameTest.java` | absent | `f6d87ce8…` | RESET_STREAM_AT (#116 F5) |
 | `quic/src/test/.../ResetStreamAtParameterTest.java` | absent | `81ed47d0…` | RESET_STREAM_AT (#116 F5) |
 | `quic/src/test/.../TestTickets.java` | absent | `90bd8b17…` | RESET_STREAM_AT (#116 F5) |
+| `quic/.../quic/QuicStream.java` | `69a570d3…` | `5f5ef0c7…` | reliable stream reset delivery (#116 F6) |
+| `quic/.../connection/Chunks.java` | `ec805e35…` | `f0b92ca8…` | reliable stream reset delivery (#116 F6) |
+| `quic/.../connection/Recovery.java` | `ac28058f…` | `542964e1…` | reliable stream reset delivery (#116 F6) |
+| `quic/.../connection/RecvState.java` | `a75e89e0…` | `40b94f69…` | reliable stream reset delivery (#116 F6) |
+| `quic/.../connection/Retransmits.java` | `089c2505…` | `a717525a…` | reliable stream reset delivery (#116 F6) |
+| `quic/.../connection/Send.java` | `19b766cc…` | `e979c320…` | reliable stream reset delivery (#116 F6) |
+| `quic/.../connection/SendBuffer.java` | `2eacb1bb…` | `1c907488…` | reliable stream reset delivery (#116 F6) |
+| `quic/.../connection/SendState.java` | `adf05284…` | `683e1fc1…` | reliable stream reset delivery (#116 F6) |
+| `quic/src/test/.../PartialResetLoopbackTest.java` | absent | `25c3a7d2…` | reliable stream reset delivery (#116 F6) |
+| `quic/src/test/.../Pair.java` | `530179f1…` | `40f5c6b6…` | reliable stream reset delivery (#116 F6) |
+| `quic/src/test/.../PartialResetTest.java` | absent | `5c8fa336…` | reliable stream reset delivery (#116 F6) |
 
 The NativeShake traces are ghost-only: `dafny-shake-source-traces` requires a fresh translation to
 equal the committed `verifiedcrypto` Java byte for byte, so no delivered class changes.

@@ -12,7 +12,10 @@ final class Recv {
     final Assembler assembler = new Assembler();
     /** The MAX_STREAM_DATA most recently sent, or the initial window. */
     long sentMaxStreamData;
-    /** The highest offset received. */
+    /**
+     * The highest offset received; from a RESET_STREAM_AT that is waiting for its prefix to be read
+     * on, the final size, which the connection's flow control then counts in full.
+     */
     long end;
     boolean stopped;
     /** The final size, or -1 while unknown. */
@@ -25,6 +28,12 @@ final class Recv {
      * reset must repeat (draft-ietf-quic-reliable-stream-reset-11 section 5.2); -1 before one.
      */
     long resetAtErrorCode = -1;
+    /**
+     * The smallest Reliable Size of the RESET_STREAM_AT frames received while the application had
+     * not read that far: reads stop there, and then the reset is reported
+     * (draft-ietf-quic-reliable-stream-reset-11 sections 5.2 and 5.3); -1 while none is pending.
+     */
+    long reliableSize = -1;
     /** Offsets received, to tell {@link RecvState#DATA_RECVD} from {@link RecvState#SIZE_KNOWN}. */
     private final RangeSet received = new RangeSet();
 
@@ -161,6 +170,56 @@ final class Recv {
     }
 
     /**
+     * Records a RESET_STREAM_AT whose reliable prefix the application has not read yet, after the
+     * frame passed {@link #checkReset}: the final size and error code become fixed, the stream keeps
+     * taking the prefix's data, and the smallest Reliable Size received stays (a larger one is
+     * ignored, draft-ietf-quic-reliable-stream-reset-11 section 5.2). The bytes past it are never
+     * read; their connection credit is returned when the reset takes effect ({@link
+     * #completeResetAt}).
+     *
+     * @param errorCode the frame's error code
+     * @param finalOffset the frame's final size
+     * @param reliable the frame's Reliable Size
+     * @return the bytes of the final size beyond the highest offset received, newly counted
+     *     against connection flow control
+     */
+    long resetAt(long errorCode, long finalOffset, long reliable) {
+        long newBytes = finalOffset - end;
+        end = finalOffset;
+        finalSize = finalOffset;
+        resetErrorCode = errorCode;
+        reliableSize = reliableSize < 0 ? reliable : Math.min(reliableSize, reliable);
+        return newBytes;
+    }
+
+    /**
+     * Whether the application has read a pending RESET_STREAM_AT's whole reliable prefix: in order,
+     * up to the Reliable Size; unordered, every byte below it received and nothing left buffered.
+     */
+    boolean prefixRead() {
+        if (assembler.isOrdered()) {
+            return assembler.bytesRead() >= reliableSize;
+        }
+        RangeSet.Range first = received.peekMin();
+        boolean all = reliableSize == 0 || (first != null && first.start() == 0 && first.end() >= reliableSize);
+        return all && assembler.chunkCount() == 0;
+    }
+
+    /**
+     * Makes a pending RESET_STREAM_AT take effect once its prefix was read: the stream is reset from
+     * now on.
+     *
+     * @return the connection credit for the bytes that will never be read, the final size less
+     *     those read
+     */
+    long completeResetAt() {
+        resetReceived = true;
+        long unread = finalSize - assembler.bytesRead();
+        assembler.clear();
+        return unread;
+    }
+
+    /**
      * Processes RESET_STREAM, or a RESET_STREAM_AT that takes effect as one.
      *
      * @param resetAt whether the frame is a RESET_STREAM_AT
@@ -203,7 +262,11 @@ final class Recv {
         return newBytes;
     }
 
-    /** The RFC 9000 receive state while the stream is tracked. */
+    /**
+     * The RFC 9000 receive state while the stream is tracked. A pending RESET_STREAM_AT acts as a
+     * FIN at its Reliable Size: {@link RecvState#SIZE_KNOWN} until every byte before it arrived,
+     * then {@link RecvState#DATA_RECVD} (draft-ietf-quic-reliable-stream-reset-11 section 5.3).
+     */
     RecvState state() {
         if (resetReceived) {
             return RecvState.RESET_RECVD;
@@ -211,8 +274,9 @@ final class Recv {
         if (finalSize < 0) {
             return RecvState.RECV;
         }
+        long needed = reliableSize >= 0 ? reliableSize : finalSize;
         RangeSet.Range first = received.peekMin();
-        boolean complete = finalSize == 0 || (first != null && first.start() == 0 && first.end() >= finalSize);
+        boolean complete = needed == 0 || (first != null && first.start() == 0 && first.end() >= needed);
         return complete ? RecvState.DATA_RECVD : RecvState.SIZE_KNOWN;
     }
 }

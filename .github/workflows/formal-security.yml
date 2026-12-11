@@ -15,7 +15,7 @@ permissions:
 env:
   # SHA-256 of formal/source/epochs/keccak-006-predelta/pre-release.json, the reviewed pre-release delta. Both the
   # keccak-004 historical preparation and the keccak-006 current-epoch gate run on the view it materializes.
-  KECCAK_PREDELTA_SHA256: ca1e7f424eeb54bc0ad5d46bf25df767cf03a8b1895f8cb26edaa80b8094f5fa
+  KECCAK_PREDELTA_SHA256: e372fc2bae8ce65dfd6c4be83dc2ec346b2ed02dad30f4d32358e721d267e8b6
 
 jobs:
   keccak-current-epoch:
