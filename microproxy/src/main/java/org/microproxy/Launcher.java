@@ -244,7 +244,7 @@ public final class Launcher {
                                            (Envoy's fault filter; DI response flag)
               --fault-abort <percent>:<status>  answer that percentage of requests with status
                                            instead of forwarding them (FI response flag)
-              --fault-header-control       let the x-envoy-fault-* request headers choose faults
+              --fault-header-control       let the x-envoy-fault-* request headers add faults
               --cache-dir <dir>            cache responses on disk (RFC 9111); survives restarts
               --cache-size <MB>            disk cache limit (default 1024)
               --cache-memory <MB>          cache responses in memory instead

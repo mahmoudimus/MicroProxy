@@ -79,8 +79,8 @@ replay](../guides/addons.md)), and so are `--mitm` and its CA options.
 | `max_connections_per_host` / `max_total_connections` | pool limits | `10` / `200` |
 | `max_concurrent_per_client` | exchanges each client IP may run at once; more get `429` (see [Concurrency limiting](../guides/concurrency-limiting.md)) | off |
 | `fault_delay` | `<percent>:<millis>`: delay that percentage of requests by that many milliseconds, with the `DI` flag (see [Fault injection](../guides/fault-injection.md)) | off |
-| `fault_abort` | `<percent>:<status>`: answer that percentage of requests with that status (200 to 599) instead of forwarding them, with the `FI` flag | off |
-| `fault_header_control` | let the `x-envoy-fault-*` request headers choose a request's faults | `false` |
+| `fault_abort` | `<percent>:<status>`: answer that percentage of requests with that status (200 to 599) instead of forwarding them, with the `FI` flag (never a `CONNECT` with a 2xx) | off |
+| `fault_header_control` | let the `x-envoy-fault-*` request headers add faults to a request, never remove the configured ones | `false` |
 | `pool_idle_timeout` | seconds before idle pooled connections close | none |
 | `upstream_max_requests_per_connection` | **not enforced yet** ([#93](https://github.com/mahmoudimus/MicroProxy/issues/93)): requests a connection to a server or chained proxy may carry before it is retired (`0` = no limit; see [connection, stream and header limits](../guides/protocol-policies.md#connection-stream-and-header-limits)) | `0` |
 | `upstream_max_connection_duration` | **not enforced yet** ([#93](https://github.com/mahmoudimus/MicroProxy/issues/93)): milliseconds a connection to a server or chained proxy lives before it is retired (`0` = no limit) | `0` |

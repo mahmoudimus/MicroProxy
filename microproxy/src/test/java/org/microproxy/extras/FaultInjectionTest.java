@@ -12,6 +12,7 @@ import static org.microproxy.TestSupport.eventually;
 import static org.microproxy.TestSupport.get;
 
 import com.sun.net.httpserver.HttpServer;
+import java.net.Socket;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -79,15 +80,23 @@ class FaultInjectionTest {
     record Outcome(org.microproxy.http.HttpResponse answer, EnumSet<ResponseFlag> flags, String details, long millis) {}
 
     private static HttpRequest request(Map<String, String> headers) {
-        HttpRequest request = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "http://origin.test/api/x");
+        return request(HttpMethod.GET, "http://origin.test/api/x", headers);
+    }
+
+    private static HttpRequest request(HttpMethod method, String uri, Map<String, String> headers) {
+        HttpRequest request = new DefaultHttpRequest(HttpVersion.HTTP_1_1, method, uri);
         headers.forEach((name, value) -> request.headers().set(name, value));
         return request;
     }
 
     /** Runs a request's head through {@code faults} and ends its exchange. */
     private static Outcome run(FaultInjection faults, Map<String, String> headers) {
+        return run(faults, request(headers));
+    }
+
+    /** Runs {@code request}'s head through {@code faults} and ends its exchange. */
+    private static Outcome run(FaultInjection faults, HttpRequest request) {
         RecordingFlow flow = new RecordingFlow();
-        HttpRequest request = request(headers);
         HttpFilters filters = faults.filterRequest(request, flow);
         if (filters == null) return new Outcome(null, flow.responseFlags(), null, 0);
         long start = System.nanoTime();
@@ -125,6 +134,23 @@ class FaultInjectionTest {
         assertEquals(204, answer.status().code());
         assertEquals(0, answer.content().length);
         assertNull(answer.headers().get("content-type"));
+    }
+
+    @Test
+    void anAbortWith205HasNoBodyAndAZeroContentLength() {
+        // RFC 9110 section 15.3.6: no content in a 205, and an HTTP/1 client needs the length to frame it.
+        FullHttpResponse answer = assertInstanceOf(FullHttpResponse.class,
+                run(FaultInjection.builder().abort(100, 205).build()).answer());
+        assertEquals(205, answer.status().code());
+        assertEquals(0, answer.content().length);
+        assertNull(answer.headers().get("content-type"));
+        assertEquals("0", answer.headers().get("content-length"));
+
+        FullHttpResponse chosen = assertInstanceOf(FullHttpResponse.class, run(
+                FaultInjection.builder().headerControl(true).build(),
+                Map.of(FaultInjection.ABORT_REQUEST, "205")).answer());
+        assertEquals(205, chosen.status().code());
+        assertEquals(0, chosen.content().length, "a header-chosen 205 has no body either");
     }
 
     @Test
@@ -249,26 +275,103 @@ class FaultInjectionTest {
     }
 
     @Test
-    void aHeaderPercentageIsCappedByTheConfiguredOne() {
-        // Configured: 10% abort with 503. The header asks for 100% with 429: still ~10%, as 429.
+    void headerControlCannotTurnOffTheConfiguredFaults() {
+        // Configured: every request delayed 150 ms and aborted 503. Headers asking for no fault, a 0%
+        // fault or another status change none of that: they only add faults.
+        FaultInjection faults = FaultInjection.builder().delay(100, Duration.ofMillis(150)).abort(100, 503)
+                .headerControl(true).build();
+        List<Map<String, String>> optOuts = List.of(
+                Map.of(FaultInjection.ABORT_REQUEST, "503", FaultInjection.ABORT_REQUEST_PERCENTAGE, "0",
+                        FaultInjection.DELAY_REQUEST, "0"),
+                Map.of(FaultInjection.DELAY_REQUEST, "5000", FaultInjection.DELAY_REQUEST_PERCENTAGE, "0"),
+                Map.of(FaultInjection.ABORT_REQUEST, "418"),
+                Map.of(FaultInjection.DELAY_REQUEST, "1", FaultInjection.ABORT_REQUEST, "200",
+                        FaultInjection.ABORT_REQUEST_PERCENTAGE, "100"));
+        for (Map<String, String> headers : optOuts) {
+            Outcome o = run(faults, headers);
+            assertNotNull(o.answer(), headers.toString());
+            assertEquals(503, o.answer().status().code(), "the configured status wins: " + headers);
+            assertTrue(o.millis() >= 150, "waited only " + o.millis() + " ms: " + headers);
+            assertTrue(o.millis() < 5000, "a 0% header delay never fires: " + o.millis() + " ms");
+            assertEquals(EnumSet.of(ResponseFlag.DELAY_INJECTED, ResponseFlag.FAULT_INJECTED), o.flags(),
+                    headers.toString());
+        }
+        assertEquals(optOuts.size(), faults.abortsInjected());
+        assertEquals(optOuts.size(), faults.delaysInjected());
+    }
+
+    @Test
+    void headerFaultsAddToTheConfiguredOnes() {
+        // Configured: 10% aborted with 503. The header asks for 429 on every request: every request
+        // is aborted, ~10% with the configured 503 (drawn first), the rest with 429.
         FaultInjection faults = FaultInjection.builder().abort(10, 503).headerControl(true)
                 .random(new Random(1)).build();
         Map<String, String> headers = Map.of(FaultInjection.ABORT_REQUEST, "429",
                 FaultInjection.ABORT_REQUEST_PERCENTAGE, "100");
-        int aborted = 0;
+        int configured = 0;
         for (int i = 0; i < 1000; i++) {
             Outcome o = run(faults, headers);
-            if (o.answer() != null) {
-                assertEquals(429, o.answer().status().code());
-                aborted++;
-            }
+            assertNotNull(o.answer(), "request " + i);
+            int code = o.answer().status().code();
+            assertTrue(code == 503 || code == 429, "request " + i + ": " + code);
+            if (code == 503) configured++;
+            assertEquals(EnumSet.of(ResponseFlag.FAULT_INJECTED), o.flags());
         }
         // n = 1000, p = 0.1: mean 100, sd 9.49; 100 +- 5 sd.
-        assertTrue(aborted >= 53 && aborted <= 147, aborted + " of 1000 aborted");
+        assertTrue(configured >= 53 && configured <= 147, configured + " of 1000 got the configured 503");
+        assertEquals(1000, faults.abortsInjected());
+
+        // A header percentage applies to the header's fault alone (not capped by the configured one).
+        int headerOnly = countAborts(FaultInjection.builder().abort(1, 503).headerControl(true)
+                .random(new Random(2)).build(), Map.of(FaultInjection.ABORT_REQUEST, "429",
+                        FaultInjection.ABORT_REQUEST_PERCENTAGE, "50"));
+        // n = 1000, p = 1 - 0.99 * 0.5 = 0.505: mean 505, sd 15.81; 505 +- 5 sd.
+        assertTrue(headerOnly >= 426 && headerOnly <= 584, headerOnly + " of 1000 aborted");
+
+        // Both delays drawn: the request waits the longer one, once.
+        FaultInjection delays = FaultInjection.builder().delay(100, Duration.ofMillis(50)).headerControl(true).build();
+        Outcome longer = run(delays, Map.of(FaultInjection.DELAY_REQUEST, "200"));
+        assertTrue(longer.millis() >= 200, "waited only " + longer.millis() + " ms");
+        assertTrue(longer.millis() < 2000, "waited " + longer.millis() + " ms, not the longer delay once");
+        assertEquals(1, delays.delaysInjected());
 
         // Requests without the headers get the configured fault.
         FaultInjection always = FaultInjection.builder().abort(100, 503).headerControl(true).build();
         assertEquals(503, run(always).answer().status().code());
+    }
+
+    // --- CONNECT -------------------------------------------------------------------------------
+
+    @Test
+    void aConnectIsNeverAbortedWithA2xxButCanBeDelayedOrAbortedWithAnError() {
+        HttpRequest connect = request(HttpMethod.CONNECT, "origin.test:443", Map.of());
+        // A 2xx to a CONNECT opens a tunnel (RFC 9110 section 9.3.6): no such abort.
+        FaultInjection ok = FaultInjection.builder().abort(100, 200).build();
+        Outcome none = run(ok, connect);
+        assertNull(none.answer());
+        assertEquals(EnumSet.noneOf(ResponseFlag.class), none.flags());
+        assertEquals(0, ok.abortsInjected());
+        assertEquals(0, ok.activeFaults());
+        assertEquals(200, run(ok).answer().status().code(), "other methods still get it");
+
+        // An error status still aborts a CONNECT.
+        assertEquals(503, run(FaultInjection.builder().abort(100, 503).build(), connect).answer().status().code());
+
+        // The delay still applies, without the 2xx abort.
+        FaultInjection both = FaultInjection.builder().delay(100, Duration.ofMillis(50)).abort(100, 299).build();
+        Outcome delayed = run(both, connect);
+        assertNull(delayed.answer());
+        assertTrue(delayed.millis() >= 50, "waited only " + delayed.millis() + " ms");
+        assertEquals(EnumSet.of(ResponseFlag.DELAY_INJECTED), delayed.flags());
+
+        // Nor can a header choose one; it can choose an error.
+        FaultInjection headers = FaultInjection.builder().headerControl(true).build();
+        HttpRequest connect204 = request(HttpMethod.CONNECT, "origin.test:443",
+                Map.of(FaultInjection.ABORT_REQUEST, "204"));
+        assertNull(run(headers, connect204).answer());
+        HttpRequest connect429 = request(HttpMethod.CONNECT, "origin.test:443",
+                Map.of(FaultInjection.ABORT_REQUEST, "429"));
+        assertEquals(429, run(headers, connect429).answer().status().code());
     }
 
     // --- active faults -------------------------------------------------------------------------
@@ -398,6 +501,46 @@ class FaultInjectionTest {
         assertNotNull(registry.get("fault.active_faults"));
         eventually("downstream_rq_response_flag.FI to count the abort", () -> registry.metrics().stream()
                 .anyMatch(m -> m.name().endsWith(".downstream_rq_response_flag.FI") && ((Counter) m).value() == 1));
+    }
+
+    @Test
+    void throughAProxyAConnectWithA2xxAbortOpensItsTunnel() throws Exception {
+        try (TestSupport.RawServer echo = TestSupport.rawServer(s -> s.getInputStream().transferTo(s.getOutputStream()))) {
+            FaultInjection faults = FaultInjection.builder().abort(100, 200).build();
+            HttpProxyServer proxy = proxy(faults, StatsRegistry.create(), new CopyOnWriteArrayList<>());
+            try (Socket s = new Socket(TestSupport.LOOPBACK, proxy.getListenAddress().getPort())) {
+                s.setSoTimeout(10_000);
+                String target = "127.0.0.1:" + echo.port();
+                TestSupport.write(s.getOutputStream(), "CONNECT " + target + " HTTP/1.1\r\nHost: " + target + "\r\n\r\n");
+                String head = TestSupport.readUntil(s.getInputStream(), "\r\n\r\n");
+                assertTrue(head.startsWith("HTTP/1.1 200"), head);
+                // The tunnel carries the client's bytes to the server, not a fault body or a 400.
+                TestSupport.write(s.getOutputStream(), "\u0016\u0003\u0001ping");
+                assertEquals("\u0016\u0003\u0001ping",
+                        new String(s.getInputStream().readNBytes(7), StandardCharsets.ISO_8859_1));
+            }
+            assertEquals(0, faults.abortsInjected());
+        }
+    }
+
+    @Test
+    void throughAProxyA205AbortHasNoBodyAndTheConnectionStaysUsable() throws Exception {
+        HttpServer origin = origin(new AtomicInteger());
+        HttpProxyServer proxy = proxy(FaultInjection.builder().abort(100, 205).build(), StatsRegistry.create(),
+                new CopyOnWriteArrayList<>());
+        String url = TestSupport.url(origin, "/");
+        try (Socket s = new Socket(TestSupport.LOOPBACK, proxy.getListenAddress().getPort())) {
+            s.setSoTimeout(10_000);
+            String get = "GET " + url + " HTTP/1.1\r\nHost: x\r\n\r\n";
+            TestSupport.write(s.getOutputStream(), get);
+            String first = TestSupport.readUntil(s.getInputStream(), "\r\n\r\n");
+            assertTrue(first.startsWith("HTTP/1.1 205"), first);
+            assertTrue(first.toLowerCase(java.util.Locale.ROOT).contains("content-length: 0\r\n"), first);
+            // The next bytes are the next response, not "fault filter abort".
+            TestSupport.write(s.getOutputStream(), get);
+            String second = TestSupport.readUntil(s.getInputStream(), "\r\n\r\n");
+            assertTrue(second.startsWith("HTTP/1.1 205"), second);
+        }
     }
 
     @Test
