@@ -121,9 +121,12 @@ public final class CertificateBuilder {
     public X509Certificate sign(PrivateKey signingKey) throws GeneralSecurityException {
         if (publicKey == null) throw new IllegalStateException("publicKey not set");
         boolean ec = signingKey.getAlgorithm().equals("EC");
-        String jcaAlgorithm = ec ? "SHA256withECDSA" : "SHA256withRSA";
+        // P-384 keys sign with SHA-384; other EC keys (existing P-256 CAs) keep SHA-256
+        boolean sha384 = ec && signingKey instanceof java.security.interfaces.ECKey ek
+                && ek.getParams().getOrder().bitLength() > 256;
+        String jcaAlgorithm = ec ? (sha384 ? "SHA384withECDSA" : "SHA256withECDSA") : "SHA256withRSA";
         byte[] algorithmId = ec
-                ? Der.sequence(Der.oid("1.2.840.10045.4.3.2"))
+                ? Der.sequence(Der.oid(sha384 ? "1.2.840.10045.4.3.3" : "1.2.840.10045.4.3.2"))
                 : Der.sequence(Der.oid("1.2.840.113549.1.1.11"), Der.nullValue());
 
         byte[] subjectName = name(subjectCommonName, subjectOrganization);
