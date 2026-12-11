@@ -58,7 +58,7 @@ public sealed class CodecMethodCoverageRewriter : Rewriter {
     new Root { Name = name, Id = id, IsMethod = false, Untraced = untraced, Ins = ins, Outs = new[] { value }, TraceFn = trace, Public = pub, Released = None };
 
   static readonly Root[] Roots = {
-    new Root { Name = "Wipe", Id = 1, IsMethod = true, Untraced = true, Ins = new[] { "a:" + AI }, Outs = None, TraceFn = "WipeTrace", Public = None, Released = None },
+    new Root { Name = "Wipe", Id = 1, IsMethod = true, Untraced = true, Ins = new[] { "a:" + AI }, Outs = None, TraceFn = "WipeTrace", Public = new[] { "length" }, Released = None },
     Fun("Width", 2, new[] { "d:" + I }, "bool", "WidthTrace", new[] { "d" }),
     Fun("Pow2", 3, new[] { "d:" + I }, I, "Pow2Trace", new[] { "d" }, true),
     Fun("GroupWords", 4, new[] { "d:" + I }, I, "GroupWordsTrace", new[] { "d" }),
@@ -697,9 +697,12 @@ public sealed class CodecMethodCoverageRewriter : Rewriter {
         Err("CMC002", tf.Tok, "trace function " + r.TraceFn + " must be a concrete, read-free, non-generic ghost function returning seq<int>");
         continue;
       }
-      foreach (var p in tf.Ins)
-        if (p.IsGhost || (TypeSig(p.Type) != "int" && TypeSig(p.Type) != "NativeTypes.I" && TypeSig(p.Type) != "nat"))
+      foreach (var p in tf.Ins) {
+        if (r.Untraced && !r.Public.Contains(p.Name))
+          Err("CMC015", p.Tok, r.Name + ": trace function " + r.TraceFn + " takes the non-public parameter " + p.Name);
+        else if (p.IsGhost || (TypeSig(p.Type) != "int" && TypeSig(p.Type) != "NativeTypes.I" && TypeSig(p.Type) != "nat"))
           Err("CMC002", p.Tok, "trace function " + r.TraceFn + " takes a non-scalar parameter " + Formal(p));
+      }
       r.Trace = tf;
       byTraceFn[tf] = r;
     }
@@ -808,21 +811,20 @@ public sealed class CodecMethodCoverageRewriter : Rewriter {
   // only the root's public formals, array lengths, and calls to the explicitly
   // released declassification functions.
   void CheckPublicEnsures(Root r) {
+    var tfn = r.Trace;
+    // Every trace-function parameter must be a declared public value of the root (Wipe: its array length).
+    foreach (var p in tfn.Ins)
+      if (r.Untraced && !r.Public.Contains(p.Name))
+        Err("CMC015", p.Tok, r.Name + ": trace function " + r.TraceFn + " takes the non-public parameter " + p.Name);
     if (r.Untraced) return;
-    IEnumerable<Expression> ensures = r.IsMethod ? r.M.Ens.Select(e => e.E) : r.Fn.Ens.Select(e => e.E);
-    var formals = r.IsMethod ? r.M.Ins : r.Fn.Ins;
+    IEnumerable<Expression> ensures = r.M.Ens.Select(e => e.E);
+    var formals = r.M.Ins;
     int found = 0;
     foreach (var raw in ensures) {
       var e = Strip(raw);
       if (e is not BinaryExpr eq || (eq.ResolvedOp != BinaryExpr.ResolvedOpcode.SeqEq && eq.ResolvedOp != BinaryExpr.ResolvedOpcode.EqCommon)) continue;
       var lhs = Strip(eq.E0);
-      bool isTrace;
-      if (r.IsMethod) {
-        isTrace = lhs is IdentifierExpr id && id.Var.IsGhost && id.Var.Name == "trace" && r.M.Outs.Any(o => ReferenceEquals(o, id.Var));
-      } else {
-        isTrace = lhs is MemberSelectExpr ms && ms.MemberName == "1" && Strip(ms.Obj) is FunctionCallExpr c && ReferenceEquals(c.Function, r.Fn) &&
-          c.Args.Count == formals.Count && c.Args.Select((a, i) => ReferenceEquals(AsVar(a), formals[i])).All(x => x);
-      }
+      bool isTrace = lhs is IdentifierExpr id && id.Var.IsGhost && id.Var.Name == "trace" && r.M.Outs.Any(o => ReferenceEquals(o, id.Var));
       if (!isTrace) continue;
       found++;
       var rhs = Strip(eq.E1);
@@ -832,17 +834,44 @@ public sealed class CodecMethodCoverageRewriter : Rewriter {
       }
       foreach (var arg in call.Args) CheckPublicArg(r, arg, formals);
     }
-    if (found != 1) Err("CMC015", r.IsMethod ? r.M.Tok : r.Fn.Tok, r.Name + ": expected exactly one ensures clause publishing the trace as " + r.TraceFn + "(public arguments)");
+    if (found != 1) Err("CMC015", r.M.Tok, r.Name + ": expected exactly one ensures clause publishing the trace as " + r.TraceFn + "(public arguments)");
+  }
+
+  static bool CallOf(Expression e, string fullName, int arity, out FunctionCallExpr call) {
+    call = Strip(e) as FunctionCallExpr;
+    return call != null && call.Function != null && call.Function.FullName == fullName && call.Args.Count == arity;
+  }
+
+  // The only admitted declassification forms, compared structurally after resolution:
+  //   IsCanonical:                 FirstInvalid(T.Ints(a))
+  //   Decode, DecodeAndDecompress: DecodeFirstInvalid(T.Bytes(b), d)   (d optionally widened to int)
+  bool ApprovedReleased(Root r, FunctionCallExpr fc, IList<Formal> formals) {
+    Formal Named(Expression e) => AsVar(e) is Formal f && formals.Contains(f) ? f : null;
+    if (fc.Function == null || fc.Function.FullName != CodecModule + "._default." + fc.Function.Name || !r.Released.Contains(fc.Function.Name)) return false;
+    if (r.Name == "IsCanonical")
+      return fc.Function.Name == "FirstInvalid" && fc.Args.Count == 1 && CallOf(fc.Args[0], "NativeTypes._default.Ints", 1, out var ints) &&
+             Named(ints.Args[0]) is Formal fa && fa.Name == "a";
+    if (r.Name == "Decode" || r.Name == "DecodeAndDecompress") {
+      if (fc.Function.Name != "DecodeFirstInvalid" || fc.Args.Count != 2 || !CallOf(fc.Args[0], "NativeTypes._default.Bytes", 1, out var bytes) ||
+          Named(bytes.Args[0]) is not Formal fb || fb.Name != "b") return false;
+      var d = Strip(fc.Args[1]);
+      if (d is ConversionExpr cv && TypeSig(cv.Type) == "int") d = Strip(cv.E);
+      return Named(d) is Formal fd && fd.Name == "d";
+    }
+    return false;
   }
 
   void CheckPublicArg(Root r, Expression e, IList<Formal> formals) {
     e = Strip(e);
-    if (e is FunctionCallExpr fc && fc.Function != null && r.Released.Contains(fc.Function.Name) &&
-        fc.Function.FullName == CodecModule + "._default." + fc.Function.Name) return; // declassified, named in the root table
+    if (e is FunctionCallExpr fc && fc.Function != null && r.Released.Contains(fc.Function.Name)) {
+      if (!ApprovedReleased(r, fc, formals))
+        Err("CMC015", e.Tok, r.Name + ": released call is not in its exact approved form");
+      return;
+    }
     if (e is MemberSelectExpr ms && ms.MemberName == "Length" && AsVar(ms.Obj) is Formal lf && formals.Contains(lf)) return;
-    if (e is IdentifierExpr id && id.Var is Formal f && formals.Contains(f)) {
-      if (!r.Public.Contains(f.Name))
-        Err("CMC015", e.Tok, r.Name + ": the published trace mentions the non-public formal " + f.Name);
+    if (e is IdentifierExpr id) {
+      if (!(id.Var is Formal f && formals.Contains(f) && r.Public.Contains(f.Name)))
+        Err("CMC015", e.Tok, r.Name + ": the published trace mentions the non-public variable " + id.Var.Name);
       return;
     }
     foreach (var sub in e.SubExpressions) CheckPublicArg(r, sub, formals);
@@ -1853,6 +1882,7 @@ public sealed class CodecMethodCoverageRewriter : Rewriter {
     var formals = callee.IsMethod ? callee.M.Ins : callee.Fn.Ins;
     if (leafCall.Args.Count != tf.Ins.Count) return false;
     for (int i = 0; i < tf.Ins.Count; i++) {
+      if (!callee.Public.Contains(tf.Ins[i].Name)) return false;
       int at = formals.FindIndex(x => x.Name == tf.Ins[i].Name);
       if (at < 0 && callee.Name == "Wipe" && tf.Ins[i].Name == "length") {
         // WipeTrace(length): the length of the (single) array argument.

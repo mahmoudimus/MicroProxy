@@ -66,6 +66,21 @@ CONTROLS = [
          '    ensures trace == ST.Read(14,1,if b.Length > 0 then b[0] as int else 0) + DecodeTrace(d,b.Length,DecodeFirstInvalid(T.Bytes(b),d as int))\n'),
         ('    trace := ST.Call(1,2,1) + WidthTrace(d) + ST.Branch(2,!Width(d));\n    if !Width(d)',
          '    trace := ST.Read(14,1,if b.Length > 0 then b[0] as int else 0) + ST.Call(1,2,1) + WidthTrace(d) + ST.Branch(2,!Width(d));\n    if !Width(d)')]),
+    ('compress-and-encode-prefix-read-of-coefficient', 'CheckCompressAndEncode', 'CompressAndEncode', [
+        ('    ensures trace == CompressAndEncodeTrace(d)\n',
+         '    ensures trace == ST.Read(14,0,(f[0] as int)%256) + CompressAndEncodeTrace(d)\n'),
+        ('    trace := ST.Branch(1,d == 12);\n    if d == 12 {',
+         '    trace := ST.Read(14,0,(f[0] as int)%256) + ST.Branch(1,d == 12);\n    if d == 12 {')]),
+    ('is-canonical-prefix-read-of-coefficient', 'CheckIsCanonical', 'IsCanonical', [
+        ('    ensures trace == IsCanonicalTrace(FirstInvalid(T.Ints(a)))\n',
+         '    ensures trace == ST.Read(14,0,a[0] as int) + IsCanonicalTrace(FirstInvalid(T.Ints(a)))\n'),
+        ('    trace := ST.LoopBound(1,0) + ST.LoopBound(2,256);\n    ghost var prefix := trace;\n    ghost var f := T.Ints(a);',
+         '    trace := ST.Read(14,0,a[0] as int) + ST.LoopBound(1,0) + ST.LoopBound(2,256);\n    ghost var prefix := trace;\n    ghost var f := T.Ints(a);')]),
+    ('decode-and-decompress-prefix-read-of-first-byte', 'CheckDecodeAndDecompress', 'DecodeAndDecompress', [
+        ('    ensures trace == DecodeAndDecompressTrace(d,b.Length,DecodeFirstInvalid(T.Bytes(b),d as int))\n',
+         '    ensures trace == ST.Read(14,1,if b.Length > 0 then b[0] as int else 0) + DecodeAndDecompressTrace(d,b.Length,DecodeFirstInvalid(T.Bytes(b),d as int))\n'),
+        ('    trace := ST.Call(1,25,2) + rawTrace + ST.Branch(2,!raw.Decoded?);',
+         '    trace := ST.Read(14,1,if b.Length > 0 then b[0] as int else 0) + ST.Call(1,25,2) + rawTrace + ST.Branch(2,!raw.Decoded?);')]),
 ]
 
 
@@ -117,10 +132,21 @@ def generated_identity(dafny, out, root):
     return {'files': len(a), 'tree_sha256': hashlib.sha256(json.dumps(sorted(a.items())).encode()).hexdigest()}
 
 
+def failed_at_two_run_assertion(harness_text, check, output, harness_path):
+    """The mutant must break exactly the `assert t1 == t2;` of its Check method: the only failure reported
+    is `assertion might not hold` at that line."""
+    lines = harness_text.splitlines()
+    start = next(i for i, l in enumerate(lines) if re.match(r'\s*method ' + check + r'\(', l))
+    target = next(i + 1 for i in range(start, len(lines)) if lines[i].strip() == 'assert t1 == t2;')
+    errors = re.findall(r'NativeCodecTraceHarness\.dfy\((\d+),\d+\): Error: (.*)', output)
+    return bool(errors) and all(int(n) == target and m.startswith('assertion might not hold') for n, m in errors)
+
+
 def controls(dafny, z3, cores, out, root):
     results = []
     source = (root / 'formal/crypto/NativeCodec.dfy').read_text()
     harness = 'formal/source/codec/NativeCodecTraceHarness.dfy'
+    harness_text = (root / harness).read_text()
     for name, check, method, edits in CONTROLS:
         mutant = source
         for old, new in edits:
@@ -139,9 +165,9 @@ def controls(dafny, z3, cores, out, root):
                           '--cores', str(cores), '--solver-path', z3, *FLAGS], out / (name + '-body.log'), work)
         if code != 0:
             raise SystemExit('control mutant body does not verify: ' + name + '\n' + body[-2000:])
-        code, text = run([dafny, 'verify', harness, '--filter-symbol', 'NativeCodecTraceHarness.' + check,
+        code, text = run([dafny, 'verify', harness, '--filter-symbol', 'NativeCodecTraceHarness.' + check + '.',
                           '--cores', str(cores), '--solver-path', z3, *FLAGS], out / (name + '-verify.log'), work)
-        failed = code != 0 and 'assertion might not hold' in text
+        failed = failed_at_two_run_assertion(harness_text, check, text, work / harness)
         results.append({'control': name, 'check': check, 'body_verified': True, 'exit': code,
                         'failed_as_intended': failed})
         shutil.rmtree(work)
@@ -155,7 +181,7 @@ METHOD_ROOTS = {'NativeCodec.' + n for n in (
     'PublicMod', 'Compress', 'DecompressionScale', 'Decompress', 'GroupValue', 'EncodeTenByte', 'EncodeTwelveByte',
     'DecodeTenWord', 'DecodeTwelveWord', 'EncodedByte', 'Encode', 'ByteGroup', 'DecodedWord', 'IsCanonical', 'Decode',
     'CompressAndEncode', 'DecodeAndDecompress')}
-MIN_CONTROLS = 48
+MIN_CONTROLS = 53
 
 
 def coverage(dafny, dotnet_args, out, root):

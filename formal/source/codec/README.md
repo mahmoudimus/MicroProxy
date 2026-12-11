@@ -12,7 +12,7 @@ traces are ghost-only, so the delivered `verifiedcrypto` Java is byte-identical.
 | --- | --- |
 | `NativeCodecTraceHarness.dfy` | Two-run harness: each traced method on two inputs with equal public values and arbitrary contents; proves `t1 == t2`. |
 | `checker/` | `CodecMethodCoverage`, a Dafny resolved-AST plugin: every recorded event must match an executed operation, branch, call, loop bound or allocation, in order; each root's published trace must mention only public formals plus the named released functions. Error codes `CMC001`-`CMC015`. See its README. |
-| `controls/` | 48 single-mutation controls the checker must reject for their stated reason. |
+| `controls/` | 53 single-mutation controls the checker must reject for their stated reason. |
 | `replay.py` | The current-source replay (verification, Java identity, secrecy controls, checker, controls). |
 
 ## Roots and trace conventions
@@ -51,8 +51,15 @@ The tuple form `function F(..): (T, ghost seq<int>)` was built and measured for 
 An untraced root keeps its value-only signature and body. A caller records `Call(site,id,arity)` and
 then the root's public trace function applied to its public arguments; the checker derives that function
 from the root's own body (its operations, array reads, branches, if-expressions, calls to other helpers),
-path by path, and rejects any difference. The proof that the traces are functions of public values only
-is then by type (the trace functions take no array parameter) and by `CMC015`.
+path by path, and rejects any difference. What is enforced (`CMC015`): every parameter of an untraced root's trace function must be one of the
+root's declared public formals (`Wipe`: `length`, the array length), and call sites bind trace arguments
+to the actual arguments of those formals only. For a traced method, the published `trace ==
+<Name>Trace(args)` may mention only the method's declared public input formals, array lengths of input
+formals, and the one approved released call per root (`FirstInvalid(T.Ints(a))` for `IsCanonical`,
+`DecodeFirstInvalid(T.Bytes(b), d)` for `Decode` and `DecodeAndDecompress`); output formals, other
+variables and any other argument of a released call are rejected. Nothing proves that an untraced
+helper's derived trace is a function of public values beyond this binding: the helper's own body is the
+only source of its events.
 
 ## Declassification (released information)
 
@@ -97,9 +104,10 @@ python -I -B formal/source/codec/replay.py --dafny DAFNY --z3 Z3 --cores 4 --out
 
 It verifies NativeCodec, the harness, `native_codec_domain`, `NativeSampling`, `native_sampling_domain`
 and the NativeMlKem composition with the project's flags, requires a fresh translation of
-`NativeMlKem.dfy` to equal the committed `verifiedcrypto` tree, and runs four secrecy controls. Each adds a
-content-dependent branch or read to one traced method and its postcondition, checks that the method still
-verifies, and requires the harness to fail. Last, it builds the checker, runs it on the real source and
+`NativeMlKem.dfy` to equal the committed `verifiedcrypto` tree, and runs seven secrecy controls (Compress, Decompress, Encode, CompressAndEncode, IsCanonical, Decode,
+DecodeAndDecompress). Each adds a content-dependent branch or read to one traced method and its
+postcondition, checks that the method still verifies, and requires the harness to fail at exactly the
+`assert t1 == t2` of that method's Check method (no other assertion may fail). Last, it builds the checker, runs it on the real source and
 runs its controls. `OUT/report.json` records the result with `qualification: false`. Pass
 `--dotnet-arg=-p:...` for an offline targeting-pack root.
 

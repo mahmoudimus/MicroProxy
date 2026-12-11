@@ -32,10 +32,13 @@ adapted from `../../shake/checker/ShakeMethodCoverage.cs`. On `formal/crypto/Nat
   `LoopCheck(false,end)` after the loop (only ghost statements may intervene).
 - Returns: only a bare `return;`, last in its block, after the initial packet. It may sit inside a loop
   (`IsCanonical`'s declassified exit); no marker may be recorded across a `return`.
-- Public-only ensures (`CMC015`): each traced method must publish `trace == <Name>Trace(args)` whose
-  arguments mention only the root's declared public formals, array lengths, and the explicitly released
-  functions (`FirstInvalid` for `IsCanonical`, `DecodeFirstInvalid` for `Decode` and
-  `DecodeAndDecompress`). A trace argument that reads a coefficient or byte is rejected.
+- Public-only traces (`CMC015`): each traced method must publish `trace == <Name>Trace(args)` whose
+  arguments mention only the root's declared public input formals, array lengths of input formals, and
+  the one approved released call per root, compared structurally (`FirstInvalid(T.Ints(a))` for
+  `IsCanonical`; `DecodeFirstInvalid(T.Bytes(b), d)` for `Decode` and `DecodeAndDecompress`). Output
+  formals, other variables and any other argument inside a released call are rejected. For `Wipe` and the
+  untraced functions every trace-function parameter must be a declared public formal of that root
+  (`Wipe`: `length`), and call-site binding uses only those.
 - No hidden ghost writes to the trace; unknown statement or expression forms, extra executable members and
   internal checker faults (`CMC999`) all reject.
 
