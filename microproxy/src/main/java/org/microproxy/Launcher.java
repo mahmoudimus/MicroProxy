@@ -82,6 +82,12 @@ public final class Launcher {
                                            told apart by their first byte
               --reverse <spec>             reverse proxy to one upstream: [scheme://]host[:port]
               --keep-host-header           in reverse mode, keep the client's Host
+              --normalize-path             remove dot segments from request paths (/a/../b is /b)
+                                           before routing, filters and scripts see them
+              --merge-slashes              merge runs of slashes in request paths (//a//b is /a/b)
+              --path-with-escaped-slashes <action>  for paths with %2F or %5C: keep (default),
+                                           reject (400), redirect (307 to the unescaped path) or
+                                           unescape (and forward)
               --idle-timeout <seconds>     idle connection timeout (default 70, 0 = none)
               --connect-timeout <millis>   outbound connect timeout (default 40000)
               --socket-upstream-receive-buffer <bytes>  SO_RCVBUF of connections to servers and
@@ -566,6 +572,10 @@ public final class Launcher {
                     bootstrap.withSocksServer(false);
                 }
                 case "--keep-host-header" -> bootstrap.withKeepHostHeader(true);
+                case "--normalize-path" -> bootstrap.withNormalizePath(true);
+                case "--merge-slashes" -> bootstrap.withMergeSlashes(true);
+                case "--path-with-escaped-slashes" ->
+                        bootstrap.withPathWithEscapedSlashesAction(PathWithEscapedSlashesAction.parse(value(queue, arg)));
                 case "--idle-timeout" -> bootstrap.withIdleConnectionTimeout(intValue(queue, arg));
                 case "--connect-timeout" -> bootstrap.withConnectTimeout(intValue(queue, arg));
                 case "--socket-upstream-receive-buffer" -> bootstrap.withUpstreamReceiveBufferSize(intValue(queue, arg));

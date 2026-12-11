@@ -47,6 +47,14 @@ against CR/LF injection; and `Host` is replaced by the absolute-form authority. 
 plain-text body never echoes the request ([Failure responses](guides/filters.md#failure-responses)).
 `withLittleProxyCompatibility()` does not relax any of this.
 
+The parser does not rewrite request paths. A filter or script that allows or refuses requests by
+path prefix can be passed with `/a/../admin`, `//admin` or `/admin%2Fx` when the server resolves
+those to the protected path. `--normalize-path`, `--merge-slashes` and `--path-with-escaped-slashes
+reject` (Envoy's `normalize_path`, `merge_slashes` and `path_with_escaped_slashes_action`) rewrite
+or refuse such paths before the health check, routing, authentication, filters and scripts see
+them. All three are off by default, as in Envoy; see [Path
+normalization](guides/reverse-proxy.md#path-normalization).
+
 A request with both `Transfer-Encoding` and `Content-Length` is the classic request smuggling
 vector: two hops that frame it differently disagree on where the next request starts. RFC 9112
 section 6.1 lets a server reject it, which MicroProxy does (`400`), as LittleProxy does through

@@ -31,6 +31,7 @@ as it did; trackers, filters, scripts (`ctx.failure`, `ctx.response_flags`,
 | the proxy authenticator refused the client (`407`) | `UAEX` | `auth_rejected` |
 | a filter aborted the exchange (returned `null`) | `LR` | `filter_aborted` |
 | `425 Too Early` for a request in 0-RTT data | none | `too_early` |
+| [path normalization](../guides/reverse-proxy.md#path-normalization) refused the request (`400`) or redirected it (`307`) | none | `path_normalization_failed` |
 | served from the cache, or by a filter's short-circuit, or from a replay | none | `cache`, `filter`, `replay` |
 | the server's response, relayed | none | `via_upstream` |
 | a transparent QUIC flow | none (`UAEX` when the authenticator refused it) | `quic_relayed`, `quic_dropped`, `quic_streams` |

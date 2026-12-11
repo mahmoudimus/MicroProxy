@@ -37,6 +37,7 @@ import org.microproxy.RetryBackoff;
 import org.microproxy.ReverseProxyMode;
 import org.microproxy.ScriptCallObserver;
 import org.microproxy.NoProxyRules;
+import org.microproxy.PathWithEscapedSlashesAction;
 import org.microproxy.ServerConnectionPoolType;
 import org.microproxy.UpstreamProxyManager;
 import org.microproxy.SslContextSource;
@@ -92,6 +93,10 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     /** The fixed upstream in reverse proxy mode; null for a forward proxy. */
     ReverseProxyMode reverseProxy;
     boolean keepHostHeader;
+    /** Path normalization: Envoy's normalize_path, merge_slashes and path_with_escaped_slashes_action. */
+    boolean normalizePath;
+    boolean mergeSlashes;
+    PathWithEscapedSlashesAction pathWithEscapedSlashesAction = PathWithEscapedSlashesAction.KEEP_UNCHANGED;
     /** The listener serves SOCKS clients only ({@code socks5} mode) / besides HTTP ones. */
     boolean socksServer;
     boolean socksDetection;
@@ -216,6 +221,9 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         c.allowHosts = allowHosts;
         c.reverseProxy = reverseProxy;
         c.keepHostHeader = keepHostHeader;
+        c.normalizePath = normalizePath;
+        c.mergeSlashes = mergeSlashes;
+        c.pathWithEscapedSlashesAction = pathWithEscapedSlashesAction;
         c.socksServer = socksServer;
         c.socksDetection = socksDetection;
         c.idleConnectionTimeout = idleConnectionTimeout;
@@ -338,6 +346,11 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         }
         if (p.containsKey("socks")) withSocksDetection(bool(p, "socks"));
         if (p.containsKey("keep_host_header")) withKeepHostHeader(bool(p, "keep_host_header"));
+        if (p.containsKey("normalize_path")) withNormalizePath(bool(p, "normalize_path"));
+        if (p.containsKey("merge_slashes")) withMergeSlashes(bool(p, "merge_slashes"));
+        if (p.containsKey("path_with_escaped_slashes_action")) {
+            withPathWithEscapedSlashesAction(PathWithEscapedSlashesAction.parse(p.getProperty("path_with_escaped_slashes_action")));
+        }
         if (p.containsKey("idle_connection_timeout")) {
             withIdleConnectionTimeout(Integer.parseInt(p.getProperty("idle_connection_timeout").strip()));
         }
@@ -888,6 +901,24 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     @Override
     public HttpProxyServerBootstrap withKeepHostHeader(boolean keep) {
         this.keepHostHeader = keep;
+        return this;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withNormalizePath(boolean normalize) {
+        this.normalizePath = normalize;
+        return this;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withMergeSlashes(boolean merge) {
+        this.mergeSlashes = merge;
+        return this;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withPathWithEscapedSlashesAction(PathWithEscapedSlashesAction action) {
+        this.pathWithEscapedSlashesAction = Objects.requireNonNull(action, "action");
         return this;
     }
 

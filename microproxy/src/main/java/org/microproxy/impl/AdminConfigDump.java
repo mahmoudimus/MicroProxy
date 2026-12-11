@@ -47,6 +47,11 @@ final class AdminConfigDump {
         boot.put("mode", b.reverseProxy != null ? "reverse" : b.socksServer ? "socks5" : b.transparent ? "transparent" : "regular");
         boot.put("reverse_proxy", b.reverseProxy == null ? null : b.reverseProxy.toString());
         boot.put("keep_host_header", b.keepHostHeader);
+        Map<String, Object> pathNormalization = new LinkedHashMap<>();
+        pathNormalization.put("normalize_path", b.normalizePath);
+        pathNormalization.put("merge_slashes", b.mergeSlashes);
+        pathNormalization.put("path_with_escaped_slashes_action", b.pathWithEscapedSlashesAction.shortName());
+        boot.put("path_normalization", pathNormalization);
         boot.put("transparent", b.transparent);
         boot.put("transparent_tls_port", b.transparentTlsPort);
         boot.put("transparent_quic_port", b.transparentQuicPort < 0 ? null : b.transparentQuicPort);
