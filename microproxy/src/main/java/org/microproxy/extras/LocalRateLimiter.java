@@ -2,8 +2,12 @@ package org.microproxy.extras;
 
 import java.lang.System.Logger.Level;
 import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
@@ -75,7 +79,9 @@ import org.microproxy.stats.StatsSource;
  * <p>At most {@link Builder#maxKeys} keys are tracked. When a new key would pass that, the
  * buckets that are full again are dropped (a dropped key that comes back gets the full bucket it
  * would have had), then, if that is not enough, the least recently used ones. A key dropped while
- * its bucket was not full starts again with a full one.
+ * its bucket was not full starts again with a full one. A key longer than 64 characters is kept as
+ * its SHA-256 digest, so each tracked key takes a bounded amount of memory however long the header
+ * or host it comes from.
  *
  * <p>The limiter only reads request heads ({@link SelectiveFilters}), so bodies keep the proxy's
  * fast path. This is a request-rate limit, unrelated to {@code withThrottling}, which limits
@@ -87,6 +93,12 @@ public final class LocalRateLimiter implements HttpFiltersSource, StatsSource {
 
     /** Envoy's response code details for a request its local rate limit refused. */
     static final String DETAILS = "local_rate_limited";
+
+    /** The longest key kept as it is; longer ones are kept as their digest ({@link #storedKey}). */
+    static final int MAX_KEY_CHARS = 64;
+
+    /** Starts the stored form of a key that is a digest; never the start of a key kept as it is. */
+    private static final char DIGEST_MARK = '#';
 
     private final long maxTokens;
     private final long tokensPerFill;
@@ -303,9 +315,56 @@ public final class LocalRateLimiter implements HttpFiltersSource, StatsSource {
         return responseHeaders;
     }
 
+    /**
+     * Starts a builder with this limiter's settings, to build a limiter that differs in some of
+     * them (as the launcher's {@code --local-rate-limit-shadow} does for a limiter from {@code
+     * --config}). The new limiter shares no keys or counts with this one.
+     *
+     * @return a new builder with this limiter's settings
+     */
+    public Builder toBuilder() {
+        Builder b = new Builder();
+        b.maxTokens = maxTokens;
+        b.tokensPerFill = tokensPerFill;
+        b.fillInterval = Duration.ofNanos(fillNanos);
+        b.key = keyFunction;
+        b.when = when;
+        b.shadow = shadow;
+        b.responseHeaders = responseHeaders;
+        b.status = status.code();
+        b.maxKeys = maxKeys;
+        b.clock = clock;
+        return b;
+    }
+
     /** {@return the number of keys tracked now} */
     int trackedKeys() {
         return buckets.size();
+    }
+
+    /** {@return the characters of the keys tracked now, as stored} */
+    long trackedKeyChars() {
+        long chars = 0;
+        for (String key : buckets.keySet()) chars += key.length();
+        return chars;
+    }
+
+    /**
+     * The form {@code key} is tracked in: itself when it has at most {@link #MAX_KEY_CHARS}
+     * characters, otherwise {@code #} and the base64url SHA-256 digest of its UTF-8 bytes (44
+     * characters). A short key that starts with {@code #} is hashed too, so no key kept as it is can
+     * be spelled like the digest of another.
+     */
+    static String storedKey(String key) {
+        if (key.length() <= MAX_KEY_CHARS && (key.isEmpty() || key.charAt(0) != DIGEST_MARK)) return key;
+        MessageDigest sha256;
+        try {
+            sha256 = MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("every Java platform has SHA-256", e);
+        }
+        byte[] digest = sha256.digest(key.getBytes(StandardCharsets.UTF_8));
+        return DIGEST_MARK + Base64.getUrlEncoder().withoutPadding().encodeToString(digest);
     }
 
     @Override
@@ -368,7 +427,8 @@ public final class LocalRateLimiter implements HttpFiltersSource, StatsSource {
         long tokens;
         /** When the bucket last gained tokens (or was created): fills come every interval after. */
         long lastFill;
-        volatile long lastUsed;
+        /** When a request last took from it; read only under the bucket's lock, as it moves. */
+        long lastUsed;
         /** Taken out of the map: callers that still hold it must look the key up again. */
         boolean removed;
 
@@ -393,8 +453,9 @@ public final class LocalRateLimiter implements HttpFiltersSource, StatsSource {
         b.lastFill += fills * fillNanos;
     }
 
-    /** Takes a token for {@code key}, or reports that there is none. */
-    Decision take(String key) {
+    /** Takes a token for {@code requestKey}, or reports that there is none. */
+    Decision take(String requestKey) {
+        String key = storedKey(requestKey);
         while (true) {
             long now = clock.getAsLong();
             Bucket b = bucketFor(key, now);
@@ -420,16 +481,21 @@ public final class LocalRateLimiter implements HttpFiltersSource, StatsSource {
         return b != null ? b : created;
     }
 
+    /** A bucket that was not full, and when it was last used when eviction looked at it. */
+    private record Candidate(Bucket bucket, long lastUsed) {}
+
     /**
      * Brings the map below {@link #maxKeys} with room to spare, so that eviction runs once per
      * many new keys: first by dropping the buckets that are full again (they are what a new
-     * bucket would be), then the least recently used.
+     * bucket would be), then the least recently used. The order is that of each bucket's {@code
+     * lastUsed} as read under its lock: requests keep moving the live values, and a sort on them
+     * would break its comparator's contract.
      */
     private void evict(long now) {
         synchronized (evictionLock) {
             if (buckets.size() < maxKeys) return;
             int target = maxKeys - Math.max(1, maxKeys / 10);
-            List<Bucket> partial = new ArrayList<>();
+            List<Candidate> partial = new ArrayList<>();
             for (Bucket b : buckets.values()) {
                 synchronized (b) {
                     if (b.removed) continue;
@@ -437,14 +503,15 @@ public final class LocalRateLimiter implements HttpFiltersSource, StatsSource {
                     if (b.tokens >= maxTokens) {
                         remove(b);
                     } else {
-                        partial.add(b);
+                        partial.add(new Candidate(b, b.lastUsed));
                     }
                 }
             }
             if (buckets.size() <= target) return;
-            partial.sort(Comparator.comparingLong(b -> b.lastUsed));
-            for (Bucket b : partial) {
+            partial.sort(Comparator.comparingLong(Candidate::lastUsed));
+            for (Candidate c : partial) {
                 if (buckets.size() <= target) break;
+                Bucket b = c.bucket();
                 synchronized (b) {
                     if (!b.removed) remove(b);
                 }
@@ -506,8 +573,15 @@ public final class LocalRateLimiter implements HttpFiltersSource, StatsSource {
                 return null;
             }
             if (key == null) return null;
+            Decision d;
+            try {
+                d = take(key);
+            } catch (RuntimeException e) {
+                // Fail open, as for a failing key function: a limiter bug must not break requests.
+                LOG.log(Level.WARNING, "local rate limiter failed; not limiting this request", e);
+                return null;
+            }
             enabled.increment();
-            Decision d = take(key);
             decision = d;
             if (d.allowed()) {
                 ok.increment();
@@ -653,7 +727,9 @@ public final class LocalRateLimiter implements HttpFiltersSource, StatsSource {
 
         /**
          * The most keys tracked at once (default 100000). Past it, buckets that are full again
-         * are dropped first, then the least recently used.
+         * are dropped first, then the least recently used. A key longer than 64 characters is
+         * tracked as its SHA-256 digest, so the keys take at most about {@code maxKeys} times 64
+         * characters.
          *
          * @param maxKeys the limit, at least 1
          * @return this builder

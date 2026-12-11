@@ -76,11 +76,29 @@ class LauncherRateLimitTest {
     void badValuesAreRefused() {
         IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
                 () -> parse("--local-rate-limit-shadow"));
-        assertEquals("--local-rate-limit-shadow needs --local-rate-limit", e.getMessage());
+        assertEquals("--local-rate-limit-shadow needs --local-rate-limit or local_rate_limit", e.getMessage());
         assertEquals("--local-rate-limit needs a value",
                 assertThrows(IllegalArgumentException.class, () -> parse("--local-rate-limit")).getMessage());
         assertThrows(IllegalArgumentException.class, () -> parse("--local-rate-limit", "10"));
         assertThrows(IllegalArgumentException.class, () -> parse("--local-rate-limit", "10/1s,key=cookie"));
+    }
+
+    @Test
+    void theShadowFlagPutsTheLimiterFromTheConfigInShadowMode(@TempDir Path dir) throws IOException {
+        Path config = dir.resolve("proxy.properties");
+        Files.writeString(config, "local_rate_limit=5/1m,key=header:x-k,burst=8,headers\n");
+        LocalRateLimiter enforcing = assertInstanceOf(LocalRateLimiter.class,
+                filters(parse("--config", config.toString())).getLast());
+        assertFalse(enforcing.shadow());
+
+        List<HttpFiltersSource> filters = filters(parse("--config", config.toString(), "--local-rate-limit-shadow"));
+        assertEquals(1, filters.stream().filter(LocalRateLimiter.class::isInstance).count(), filters.toString());
+        LocalRateLimiter shadow = assertInstanceOf(LocalRateLimiter.class, filters.getLast());
+        assertTrue(shadow.shadow(), "the flag overrides local_rate_limit_shadow, which defaults to false");
+        assertEquals(8, shadow.maxTokens(), "the other settings are the config's");
+        assertEquals(5, shadow.tokensPerFill());
+        assertEquals(Duration.ofMinutes(1), shadow.fillInterval());
+        assertTrue(shadow.responseHeaders());
     }
 
     @Test

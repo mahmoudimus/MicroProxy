@@ -2,6 +2,7 @@ package org.microproxy.extras;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -18,7 +19,10 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -259,6 +263,87 @@ class LocalRateLimiterTest {
         assertNull(send(fresh, request("/busy"), flow), "an eleventh key: the full ones go");
         assertEquals(1, fresh.trackedKeys(), "every refilled bucket was dropped, none that were not full");
         assertNotNull(send(fresh, request("/busy"), flow), "/busy kept its emptied bucket");
+    }
+
+    @Test
+    void evictionWorksWhileOtherRequestsKeepUsingTheirKeys() throws Exception {
+        // The real clock, so every take() moves its bucket's lastUsed while an eviction orders the
+        // buckets by it; a sort on the live values fails with "Comparison method violates its
+        // general contract!". Buckets that are never full again: all of them are candidates.
+        LocalRateLimiter limiter = LocalRateLimiter.builder().maxTokens(1_000_000).fillInterval(Duration.ofHours(1))
+                .maxKeys(20_000).key((request, flow) -> request.uri()).build();
+        FlowContext flow = flow("10.0.0.1");
+        int old = 19_999;
+        for (int i = 0; i < old; i++) assertNull(send(limiter, request("/old" + i), flow));
+        AtomicBoolean stop = new AtomicBoolean();
+        AtomicReference<Throwable> usersFailure = new AtomicReference<>();
+        List<Thread> users = new ArrayList<>();
+        for (int t = 0; t < 4; t++) {
+            users.add(Thread.ofPlatform().daemon().start(() -> {
+                ThreadLocalRandom random = ThreadLocalRandom.current();
+                while (!stop.get()) {
+                    try {
+                        limiter.take("/old" + random.nextInt(old));
+                    } catch (Throwable e) {
+                        usersFailure.compareAndSet(null, e);
+                    }
+                }
+            }));
+        }
+        int fresh = 100_000;
+        try {
+            for (int i = 0; i < fresh; i++) {
+                assertNull(send(limiter, request("/new" + i), flow), "a new key's bucket is full");
+            }
+        } finally {
+            stop.set(true);
+            for (Thread user : users) user.join();
+        }
+        assertNull(usersFailure.get(), () -> "take() failed: " + usersFailure.get());
+        assertEquals(old + fresh, limiter.enabledCount(), "every new key got a token; none failed open");
+        assertTrue(limiter.trackedKeys() <= 20_000, "tracked " + limiter.trackedKeys());
+    }
+
+    @Test
+    void aFailureWhileTakingATokenLetsTheRequestThroughUncounted() throws Exception {
+        AtomicBoolean broken = new AtomicBoolean();
+        LocalRateLimiter limiter = LocalRateLimiter.builder().maxTokens(1).fillInterval(Duration.ofMinutes(1))
+                .clock(() -> {
+                    if (broken.get()) throw new IllegalStateException("the clock failed");
+                    return now.get();
+                }).build();
+        FlowContext flow = flow("10.0.0.1");
+        assertNull(send(limiter, request("http://example.com/"), flow));
+        broken.set(true);
+        assertNull(send(limiter, request("http://example.com/"), flow), "the limiter fails open");
+        assertEquals(1, limiter.enabledCount(), "a request the limiter could not decide on is not counted");
+        broken.set(false);
+        assertNotNull(send(limiter, request("http://example.com/"), flow), "the bucket is still empty");
+    }
+
+    @Test
+    void longKeysAreTrackedByTheirDigestSoEachKeyTakesBoundedMemory() throws Exception {
+        LocalRateLimiter limiter = limiter(1, Duration.ofMinutes(1)).key(LocalRateLimiter.byHeader("x-api-key"))
+                .build();
+        FlowContext flow = flow("10.0.0.1");
+        String longKey = "k".repeat(16_000);
+        for (int i = 0; i < 100; i++) {
+            HttpRequest request = request("http://example.com/");
+            request.headers().set("x-api-key", longKey + i);
+            assertNull(send(limiter, request, flow), "each long key has a bucket of its own");
+            assertNotNull(send(limiter, request, flow), "and the same long key finds it again");
+        }
+        assertEquals(100, limiter.trackedKeys());
+        assertTrue(limiter.trackedKeyChars() <= 100L * LocalRateLimiter.MAX_KEY_CHARS,
+                "the map holds " + limiter.trackedKeyChars() + " key chars for 100 keys of 16000");
+
+        assertEquals("alice", LocalRateLimiter.storedKey("alice"), "short keys are kept as they are");
+        String digest = LocalRateLimiter.storedKey(longKey + 0);
+        assertTrue(digest.length() <= LocalRateLimiter.MAX_KEY_CHARS, digest);
+        assertNotEquals(digest, LocalRateLimiter.storedKey(digest), "a key spelled like a digest is hashed too");
+        HttpRequest forged = request("http://example.com/");
+        forged.headers().set("x-api-key", digest);
+        assertNull(send(limiter, forged, flow), "so it cannot share a long key's bucket");
     }
 
     @Test

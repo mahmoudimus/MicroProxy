@@ -41,7 +41,9 @@ MicroProxy.bootstrap().plusFiltersSource(limiter).start();
 - **Memory:** at most `maxKeys` keys are tracked (default 100000). When a new key would pass that,
   the buckets that are full again are dropped first (a key that comes back gets the full bucket it
   would have had), then the least recently used. A key dropped while its bucket was not full
-  starts again with a full one.
+  starts again with a full one. A key longer than 64 characters (a long header value or host) is
+  kept as its SHA-256 digest, so the tracked keys take at most about `maxKeys` x 64 characters
+  however long the keys clients send.
 
 The limiter reads request heads only, so bodies keep the fast path. A `CONNECT` is one request,
 and the requests inside an intercepted session are counted one by one.
@@ -89,8 +91,9 @@ followed by optional comma-separated options:
 | `burst=<n>` | a bucket of `n` tokens (at least `tokens`) |
 | `headers` | add the `x-ratelimit-*` headers |
 
-`--local-rate-limit-shadow` (or `local_rate_limit_shadow=true`) turns on shadow mode. A
-`--local-rate-limit` replaces a `local_rate_limit` from `--config`.
+`--local-rate-limit-shadow` (or `local_rate_limit_shadow=true`) turns on shadow mode, for the
+limiter of `--local-rate-limit` or of `local_rate_limit` from `--config`. A `--local-rate-limit`
+replaces a `local_rate_limit` from `--config`.
 
 ## Stats
 
