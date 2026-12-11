@@ -108,6 +108,28 @@ def install_dafny(args):
     print(dafny)
 
 
+def apt_installed(package):
+    result = subprocess.run(['dpkg-query', '-W', '-f=${Status}', package], text=True, capture_output=True)
+    return result.returncode == 0 and result.stdout.strip() == 'install ok installed'
+
+
+def apt_install(args):
+    """Install Debian packages that are not installed yet. A failing index does not stop the install.
+
+    `apt-get update` exits non-zero when any configured repository fails, including third-party ones the
+    runner image adds (packages.microsoft.com has answered 403). The packages come from Ubuntu's archive, so
+    the install runs on the indexes that did update and fails only if a package cannot be installed.
+    """
+    missing = [p for p in args.packages if not apt_installed(p)]
+    if not missing:
+        print('already installed: ' + ' '.join(args.packages))
+        return
+    update = subprocess.run(['sudo', 'apt-get', 'update'])
+    if update.returncode:
+        print(f'::warning::apt-get update exited {update.returncode}; installing from the indexes that updated')
+    subprocess.run(['sudo', 'apt-get', 'install', '--yes', *missing], check=True)
+
+
 def delivery_module():
     return load_pinned(Path.cwd() / 'formal/crypto/delivery.py', None, 'ci_delivery_module')
 
@@ -210,6 +232,10 @@ def main(argv=None):
     c.add_argument('--toolchain-sha256')
     c.add_argument('--github-env', help='also export the launcher path as this variable')
     c.set_defaults(run=install_dafny)
+
+    c = commands.add_parser('apt-install', help=apt_install.__doc__.split('\n')[0])
+    c.add_argument('packages', nargs='+')
+    c.set_defaults(run=apt_install)
 
     c = commands.add_parser('delivery-jar', help='print the quic library jar path')
     c.set_defaults(run=delivery_jar)

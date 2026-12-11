@@ -178,7 +178,7 @@ jobs:
           predelta-sha256: ${{ env.KECCAK_PREDELTA_SHA256 }}
       - name: Historical - Install Dafny's Linux globalization dependency
         working-directory: ${{ env.CRYPTO_HISTORICAL_ROOT }}
-        run: sudo apt-get update && sudo apt-get install --yes libicu74
+        run: python -I -B "$GITHUB_WORKSPACE/scripts/ci/workflow.py" apt-install libicu74
       - name: Historical - Prepare pinned tools and actual canonical Java classes
         working-directory: ${{ env.CRYPTO_HISTORICAL_ROOT }}
         run: |
@@ -225,7 +225,7 @@ jobs:
           predelta-sha256: ${{ env.KECCAK_PREDELTA_SHA256 }}
       - name: Historical - Install Dafny's Linux globalization dependency
         working-directory: ${{ env.CRYPTO_HISTORICAL_ROOT }}
-        run: sudo apt-get update && sudo apt-get install --yes libicu74
+        run: python -I -B "$GITHUB_WORKSPACE/scripts/ci/workflow.py" apt-install libicu74
       - name: Historical - Prepare pinned tools and a fresh evidence directory
         working-directory: ${{ env.CRYPTO_HISTORICAL_ROOT }}
         run: |
@@ -288,7 +288,7 @@ jobs:
             --dafny-cache "$RUNNER_TEMP/hkdf-dafny" --packs "$RUNNER_TEMP/hkdf-offline-net6"
       - name: Install the qualified JDK archives and Linux dependency
         run: |
-          sudo apt-get update && sudo apt-get install --yes libicu74
+          python -I -B "$GITHUB_WORKSPACE/scripts/ci/workflow.py" apt-install libicu74
           bash scripts/security/install_select_jdks.sh
           JAVA_HOME="$SELECT_JDK21" mvn -B org.apache.maven.plugins:maven-dependency-plugin:3.8.1:get \
             -Dartifact=org.dafny:DafnyRuntime:4.9.1
@@ -345,7 +345,7 @@ jobs:
         with:
           dotnet-version: '10.0.400'
       - name: Install Dafny's Linux globalization dependency
-        run: sudo apt-get update && sudo apt-get install --yes libicu74
+        run: python -I -B "$GITHUB_WORKSPACE/scripts/ci/workflow.py" apt-install libicu74
       - name: Install the pinned Dafny
         run: python -I -B "$GITHUB_WORKSPACE/scripts/ci/workflow.py" install-dafny --cache "$HOME/.cache/microproxy-formal" --github-env SHAKE_DAFNY
       - name: Verify traces, harness and callers; check generated Java identity; run secrecy controls
@@ -388,7 +388,7 @@ jobs:
           dotnet-version: '10.0.x'
       - name: Historical - Install Dafny's Linux globalization dependency
         working-directory: ${{ env.CRYPTO_HISTORICAL_ROOT }}
-        run: sudo apt-get update && sudo apt-get install --yes libicu74
+        run: python -I -B "$GITHUB_WORKSPACE/scripts/ci/workflow.py" apt-install libicu74
       - name: Historical - Materialize the authenticated immutable Git baseline
         working-directory: ${{ env.CRYPTO_HISTORICAL_ROOT }}
         run: |
@@ -437,7 +437,7 @@ jobs:
       - name: Historical - Install the qualified JDK archives and Linux dependency
         working-directory: ${{ env.CRYPTO_HISTORICAL_ROOT }}
         run: |
-          sudo apt-get update && sudo apt-get install --yes libicu74
+          python -I -B "$GITHUB_WORKSPACE/scripts/ci/workflow.py" apt-install libicu74
           bash scripts/security/install_select_jdks.sh
       - name: Historical - Install pinned Dafny and materialize the authenticated baseline
         working-directory: ${{ env.CRYPTO_HISTORICAL_ROOT }}
@@ -483,7 +483,7 @@ jobs:
           predelta-sha256: ${{ env.KECCAK_PREDELTA_SHA256 }}
       - name: Historical - Install Dafny's Linux globalization dependency
         working-directory: ${{ env.CRYPTO_HISTORICAL_ROOT }}
-        run: sudo apt-get update && sudo apt-get install --yes libicu74
+        run: python -I -B "$GITHUB_WORKSPACE/scripts/ci/workflow.py" apt-install libicu74
       - name: Historical - Test SHAKE API proof replay admission and diagnostics
         working-directory: ${{ env.CRYPTO_HISTORICAL_ROOT }}
         run: python -m unittest discover -s assurance/shake-api -p 'test_*.py' -v
@@ -517,7 +517,7 @@ jobs:
           dotnet-version: '10.0.x'
       - name: Historical - Install Dafny's Linux globalization dependency
         working-directory: ${{ env.CRYPTO_HISTORICAL_ROOT }}
-        run: sudo apt-get update && sudo apt-get install --yes libicu74
+        run: python -I -B "$GITHUB_WORKSPACE/scripts/ci/workflow.py" apt-install libicu74
       - name: Historical - Verify actual Dafny bodies, ownership domains and negative controls
         working-directory: ${{ env.CRYPTO_HISTORICAL_ROOT }}
         run: |
@@ -557,7 +557,7 @@ jobs:
         with:
           python-version: '3.13'
       - name: Install Dafny's Linux globalization dependency
-        run: sudo apt-get update && sudo apt-get install --yes libicu74
+        run: python -I -B "$GITHUB_WORKSPACE/scripts/ci/workflow.py" apt-install libicu74
       - name: Prepare Maven runtime and fresh output
         run: |
           mvn -q org.apache.maven.plugins:maven-dependency-plugin:3.8.1:get -Dartifact=org.dafny:DafnyRuntime:4.9.1
@@ -597,7 +597,7 @@ jobs:
         with:
           python-version: '3.13'
       - name: Install Dafny's Linux globalization dependency
-        run: sudo apt-get update && sudo apt-get install --yes libicu74
+        run: python -I -B "$GITHUB_WORKSPACE/scripts/ci/workflow.py" apt-install libicu74
       - name: Verify native array, arithmetic, cleanup and generated-code gates
         run: |
           DAFNY_CRYPTO_TOOL=$(python -I -B "$GITHUB_WORKSPACE/scripts/ci/workflow.py" install-dafny --cache "$HOME/.cache/microproxy-formal")
@@ -629,7 +629,7 @@ jobs:
         with:
           python-version: '3.13'
       - name: Install Dafny's Linux globalization dependency
-        run: sudo apt-get update && sudo apt-get install --yes libicu74
+        run: python -I -B "$GITHUB_WORKSPACE/scripts/ci/workflow.py" apt-install libicu74
       - name: Verify full KEM graph, reject controls and test both JDKs
         run: |
           DAFNY_CRYPTO_TOOL=$(python -I -B "$GITHUB_WORKSPACE/scripts/ci/workflow.py" install-dafny --cache "$HOME/.cache/microproxy-formal")
@@ -660,7 +660,7 @@ jobs:
         with:
           python-version: '3.13'
       - name: Install Dafny's Linux globalization dependency
-        run: sudo apt-get update && sudo apt-get install --yes libicu74
+        run: python -I -B "$GITHUB_WORKSPACE/scripts/ci/workflow.py" apt-install libicu74
       - name: Audit, prove polynomial algebra and test both JDKs
         run: |
           DAFNY_CRYPTO_TOOL=$(python -I -B "$GITHUB_WORKSPACE/scripts/ci/workflow.py" install-dafny --cache "$HOME/.cache/microproxy-formal")
@@ -694,7 +694,7 @@ jobs:
         with:
           python-version: '3.13'
       - name: Install Dafny's Linux globalization dependency
-        run: sudo apt-get update && sudo apt-get install --yes libicu74
+        run: python -I -B "$GITHUB_WORKSPACE/scripts/ci/workflow.py" apt-install libicu74
       - name: Verify SHAKE API, reject controls and test both JDKs
         run: python formal/crypto/shake_checks.py --output target/dafny-crypto-shake --java-home "$CRYPTO_JAVA_21" --java-home "$JAVA_HOME"
       - uses: actions/upload-artifact@v7.0.2
@@ -720,7 +720,7 @@ jobs:
         with:
           python-version: '3.13'
       - name: Install Dafny's Linux globalization dependency
-        run: sudo apt-get update && sudo apt-get install --yes libicu74
+        run: python -I -B "$GITHUB_WORKSPACE/scripts/ci/workflow.py" apt-install libicu74
       - name: Verify codecs and finite sampling, reject controls and test Java
         run: |
           DAFNY_CRYPTO_TOOL=$(python -I -B "$GITHUB_WORKSPACE/scripts/ci/workflow.py" install-dafny --cache "$HOME/.cache/microproxy-formal")
@@ -750,7 +750,7 @@ jobs:
       - name: Test primitive replay trust gates
         run: python -m unittest discover -s formal/primitives -p 'test_*.py' -v
       - name: Install Dafny's Linux globalization dependency
-        run: sudo apt-get update && sudo apt-get install --yes libicu74
+        run: python -I -B "$GITHUB_WORKSPACE/scripts/ci/workflow.py" apt-install libicu74
       - name: Verify kernels, reject controls and test generated Java
         run: python formal/primitives/run.py
       - uses: actions/upload-artifact@v7.0.2
@@ -783,7 +783,7 @@ jobs:
       - name: Test packet proof and code-bridge gates
         run: python -m unittest discover -s formal/packet -p 'test_*.py' -v
       - name: Install Dafny's Linux globalization dependency
-        run: sudo apt-get update && sudo apt-get install --yes libicu74
+        run: python -I -B "$GITHUB_WORKSPACE/scripts/ci/workflow.py" apt-install libicu74
       - name: Replay scalar proofs, negative controls and actual-class traces
         run: python formal/packet/run.py
       - uses: actions/upload-artifact@v7.0.2
@@ -812,7 +812,7 @@ jobs:
       - name: Test fail-closed HKDF replay gates
         run: python -m unittest discover -s formal/dafny -p 'test_run.py' -v
       - name: Install Dafny's Linux globalization dependency
-        run: sudo apt-get update && sudo apt-get install --yes libicu74
+        run: python -I -B "$GITHUB_WORKSPACE/scripts/ci/workflow.py" apt-install libicu74
       # Current proofs, all original controls and both JDK runtime suites use
       # the one authenticated producer in dafny-hkdf-source-traces above.
       # The old no-argument CLI has no current input/tool authority.
@@ -852,7 +852,7 @@ jobs:
           python -m unittest discover -s formal/saw -p 'test_*.py' -v
       - name: Install checksum-pinned Lean and TLC outside the checkout
         run: |
-          command -v zstd || (sudo apt-get update && sudo apt-get install --yes zstd)
+          python -I -B "$GITHUB_WORKSPACE/scripts/ci/workflow.py" apt-install zstd
           python scripts/security/install_formal_tools.py
       - name: Replay proofs, Java observations, finite models and negative controls
         run: python scripts/security/formal_check.py
