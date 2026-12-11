@@ -156,21 +156,26 @@ unchecked labels (`policy.json` `unchecked_owned_callees`; the 19 are a subset).
 owned targets or if `residual-plan.json` does not name exactly the 44 distinct labels, and derives each
 label's source-trace status from `callee-map.json`:
 
-| Set | Total | Source-traced | Partial | No source trace |
-| --- | ---: | ---: | ---: | ---: |
-| Open roots | 13 | 7 | 0 | 6 |
-| Assumed owned callees | 19 | 5 | 0 | 14 |
-| Unchecked labels | 31 | 16 | 0 | 15 |
+| Set | Total | Source-traced | Leaf, no trace function | Partial | No source trace |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Open roots | 13 | 7 | 0 | 0 | 6 |
+| Assumed owned callees | 19 | 4 | 1 | 0 | 14 |
+| Unchecked labels | 31 | 15 | 1 | 0 | 15 |
 
-Before Sampling, JdkHash and all of MlKem were registered the cross-reference was 6/0/7, 4/0/15 and
-8/1/22.
+A label is source-traced only if every Dafny root it names has a trace function (or an inline binding).
+A leaf callee has none, so a label naming one is `leaf-without-trace`, not source-traced. Each row
+records how the map binds each named root (`trace_binding`), and the inventory summarises the map's
+bindings (`callee_map_trace_bindings`: 112 `ensures`, 20 `convention`, 9 `inline`, 1 leaf). Three of the
+source-traced assumed callees (NativeCodec `Extract`, `PublicMod`, `Wipe`) are bound only by the
+`<Name>Trace` convention. Before Sampling, JdkHash and all of MlKem were registered, the cross-reference
+under the same rule was 6/0/0/7, 3/1/0/15 and 7/1/1/22.
 
 Source-traced: the five `NativeShake.Sponge` roots, `NativeMlKem.Decaps`, `VerifiedHkdf.ExpandLabel`,
-NativeCodec `Extract`/`PublicMod`/`Wipe`, `NativeSampling.IsPrefix`, `VerifiedHkdf.ValidHash` (a leaf),
+NativeCodec `Extract`/`PublicMod`/`Wipe`, `NativeSampling.IsPrefix`,
 `NativeKeccak.Permute`/`PermuteScratch`, the NativeMlKem `Decaps`/`Decrypt`/`Encaps`/`Encrypt`/
 `ExpandMatrix`/`KeyGen` labels, the Field/NTT/codec/sampling helper aggregate, `NativeShake.Sponge.*` and
-`NativeShake.Xof`. A source trace does not discharge a bytecode label; each entry in
-`residual-inventory.json` carries the step that would.
+`NativeShake.Xof`. Leaf without a trace function: `VerifiedHkdf.ValidHash`. A source trace does not
+discharge a bytecode label; each entry in `residual-inventory.json` carries the step that would.
 
 Without a source trace (21 of the 44 distinct labels): the six `HkdfBridge` roots, the `NativeHkdf` bridge
 aggregate and `JdkHmac.compute` (handwritten Java), the generated datatype constructors (`FeedResult` x5,
@@ -178,10 +183,12 @@ aggregate and `JdkHmac.compute` (handwritten Java), the generated datatype const
 in `residual-plan.json`; none is reclassified as a provider assumption.
 
 With `--classes quic/target/classes --javap javap`, the script also lists every method of the eight
-owned adapter classes (`JdkHmac`, `kem_hash`, `native_kem_hash`, `HkdfBridge`, `quic.Hkdf`,
-`tls.MlKem768`, `tls.Shake`, `PacketKey`) with its handler and `athrow` counts: 52 methods, 44 without
-any trace obligation, 17 with exception paths. The
-bytecode facts (method list, handler, exception-table and `athrow` counts) are recorded with the sha256 of
-each adapter source they came from. Without `--classes`, `--write` and `--check` reuse them only while
-every adapter source still has that hash and otherwise refuse. Method statuses are always recomputed from
+owned adapter sources (`JdkHmac`, `kem_hash`, `native_kem_hash`, `HkdfBridge`, `quic.Hkdf`,
+`tls.MlKem768`, `tls.Shake`, `PacketKey`) and of every class compiled from inside them (`Outer$*.class`,
+here `tls.MlKem768$DecapsulationKey` and `tls.MlKem768$Encapsulation`) with its handler and `athrow`
+counts. The eight owned adapter sources compile to 10 classes with 63 methods. Of these, 55 have no trace
+obligation and 20 have exception paths. The bytecode facts (method list, handler, exception-table and
+`athrow` counts) are recorded with the sha256 of each adapter source they came from and its compiled
+class list. Without `--classes`, `--write` and `--check` reuse them only while every adapter source still
+has that hash and its entry names its compiled classes, and otherwise refuse. Method statuses are always recomputed from
 the current `formal/timing` policy and evidence.

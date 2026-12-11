@@ -2,38 +2,65 @@
  "adapters": {
   "bytecode_sources": {
    "io.github.mahmoudimus.quic.Hkdf": {
+    "compiled_classes": [
+     "io.github.mahmoudimus.quic.Hkdf"
+    ],
     "path": "quic/src/main/java/io/github/mahmoudimus/quic/Hkdf.java",
     "sha256": "a2e267ce32820b3f37b475418636bdf37f0bde69c7efc20643cba57a5d67590f"
    },
    "io.github.mahmoudimus.quic.crypto.PacketKey": {
+    "compiled_classes": [
+     "io.github.mahmoudimus.quic.crypto.PacketKey"
+    ],
     "path": "quic/src/main/java/io/github/mahmoudimus/quic/crypto/PacketKey.java",
     "sha256": "120f456959c3bdd2edd5916d8e9a76e9ed63dbb0ca84f886f31e8ea0814e2c2e"
    },
    "io.github.mahmoudimus.quic.internal.verifiedhkdf.HkdfBridge": {
+    "compiled_classes": [
+     "io.github.mahmoudimus.quic.internal.verifiedhkdf.HkdfBridge"
+    ],
     "path": "quic/src/main/java/io/github/mahmoudimus/quic/internal/verifiedhkdf/HkdfBridge.java",
     "sha256": "1c2af7421f63cbff3c742adb4b7f0583d9a1fcd7d995ccf982f900ee26e71105"
    },
    "io.github.mahmoudimus.quic.tls.MlKem768": {
+    "compiled_classes": [
+     "io.github.mahmoudimus.quic.tls.MlKem768",
+     "io.github.mahmoudimus.quic.tls.MlKem768$DecapsulationKey",
+     "io.github.mahmoudimus.quic.tls.MlKem768$Encapsulation"
+    ],
     "path": "quic/src/main/java/io/github/mahmoudimus/quic/tls/MlKem768.java",
     "sha256": "135928e6645c82c249cca276909ae12ffbea07271c338fc1b701c331132391f3"
    },
    "io.github.mahmoudimus.quic.tls.Shake": {
+    "compiled_classes": [
+     "io.github.mahmoudimus.quic.tls.Shake"
+    ],
     "path": "quic/src/main/java/io/github/mahmoudimus/quic/tls/Shake.java",
     "sha256": "51fc5ae044b73232a702745c94ec1eb725f2bd3558e9d39110e2e7f0c9e6dea1"
    },
    "io.github.mahmoudimus.verifiedcrypto.JdkHmac": {
+    "compiled_classes": [
+     "io.github.mahmoudimus.verifiedcrypto.JdkHmac"
+    ],
     "path": "quic/src/main/java/io/github/mahmoudimus/verifiedcrypto/JdkHmac.java",
     "sha256": "965fedec2266f18f1f3c4c1eef8726159d4eded8123c89fc86cbb8ec3f5e9059"
    },
    "io.github.mahmoudimus.verifiedcrypto.kem_hash": {
+    "compiled_classes": [
+     "io.github.mahmoudimus.verifiedcrypto.kem_hash"
+    ],
     "path": "quic/src/main/java/io/github/mahmoudimus/verifiedcrypto/kem_hash.java",
     "sha256": "252a5094b4e224408f2a4cbdc97c803d83521d0ff66d6e80f4becaa92afe04a2"
    },
    "io.github.mahmoudimus.verifiedcrypto.native_kem_hash": {
+    "compiled_classes": [
+     "io.github.mahmoudimus.verifiedcrypto.native_kem_hash"
+    ],
     "path": "quic/src/main/java/io/github/mahmoudimus/verifiedcrypto/native_kem_hash.java",
     "sha256": "5e16490e4620a17c593ee3a81358184c65c7293d309ca80d5d374210af99e4be"
    }
   },
+  "compiled_classes": 10,
   "exception_paths": [
    "io.github.mahmoudimus.quic.Hkdf.expand:([B[BI)[B",
    "io.github.mahmoudimus.quic.crypto.PacketKey.<init>:(Lio/github/mahmoudimus/quic/CipherSuite;[B[B)V",
@@ -46,6 +73,9 @@
    "io.github.mahmoudimus.quic.tls.MlKem768.encapsulate:([BLjava/security/SecureRandom;)Lio/github/mahmoudimus/quic/tls/MlKem768$Encapsulation;",
    "io.github.mahmoudimus.quic.tls.MlKem768.encapsulate:([B[B)Lio/github/mahmoudimus/quic/tls/MlKem768$Encapsulation;",
    "io.github.mahmoudimus.quic.tls.MlKem768.success:(Lio/github/mahmoudimus/quic/internal/verifiedcrypto/KemSpec/Result;)Ljava/lang/Object;",
+   "io.github.mahmoudimus.quic.tls.MlKem768$DecapsulationKey.decapsulate:([B)[B",
+   "io.github.mahmoudimus.quic.tls.MlKem768$DecapsulationKey.fromSeed:([B)Lio/github/mahmoudimus/quic/tls/MlKem768$DecapsulationKey;",
+   "io.github.mahmoudimus.quic.tls.MlKem768$DecapsulationKey.generate:(Ljava/security/SecureRandom;)Lio/github/mahmoudimus/quic/tls/MlKem768$DecapsulationKey;",
    "io.github.mahmoudimus.quic.tls.Shake.keccak:([J)V",
    "io.github.mahmoudimus.quic.tls.Shake.update:([BII)Lio/github/mahmoudimus/quic/tls/Shake;",
    "io.github.mahmoudimus.verifiedcrypto.JdkHmac.bytes:(Ldafny/DafnySequence;)[B",
@@ -286,6 +316,83 @@
     "status": "no-trace-obligation"
    },
    {
+    "athrow": 2,
+    "exception_table": true,
+    "handlers": 2,
+    "method": "io.github.mahmoudimus.quic.tls.MlKem768$DecapsulationKey.decapsulate:([B)[B",
+    "status": "no-trace-obligation"
+   },
+   {
+    "athrow": 0,
+    "exception_table": false,
+    "handlers": 0,
+    "method": "io.github.mahmoudimus.quic.tls.MlKem768$DecapsulationKey.encapsulationKey:()[B",
+    "status": "no-trace-obligation"
+   },
+   {
+    "athrow": 2,
+    "exception_table": true,
+    "handlers": 1,
+    "method": "io.github.mahmoudimus.quic.tls.MlKem768$DecapsulationKey.fromSeed:([B)Lio/github/mahmoudimus/quic/tls/MlKem768$DecapsulationKey;",
+    "status": "no-trace-obligation"
+   },
+   {
+    "athrow": 1,
+    "exception_table": true,
+    "handlers": 1,
+    "method": "io.github.mahmoudimus.quic.tls.MlKem768$DecapsulationKey.generate:(Ljava/security/SecureRandom;)Lio/github/mahmoudimus/quic/tls/MlKem768$DecapsulationKey;",
+    "status": "no-trace-obligation"
+   },
+   {
+    "athrow": 0,
+    "exception_table": false,
+    "handlers": 0,
+    "method": "io.github.mahmoudimus.quic.tls.MlKem768$DecapsulationKey.<init>:(Lio/github/mahmoudimus/quic/internal/verifiedcrypto/NativeMlKem/SecretKey;)V",
+    "status": "no-trace-obligation"
+   },
+   {
+    "athrow": 0,
+    "exception_table": false,
+    "handlers": 0,
+    "method": "io.github.mahmoudimus.quic.tls.MlKem768$Encapsulation.ciphertext:()[B",
+    "status": "no-trace-obligation"
+   },
+   {
+    "athrow": 0,
+    "exception_table": false,
+    "handlers": 0,
+    "method": "io.github.mahmoudimus.quic.tls.MlKem768$Encapsulation.equals:(Ljava/lang/Object;)Z",
+    "status": "no-trace-obligation"
+   },
+   {
+    "athrow": 0,
+    "exception_table": false,
+    "handlers": 0,
+    "method": "io.github.mahmoudimus.quic.tls.MlKem768$Encapsulation.hashCode:()I",
+    "status": "no-trace-obligation"
+   },
+   {
+    "athrow": 0,
+    "exception_table": false,
+    "handlers": 0,
+    "method": "io.github.mahmoudimus.quic.tls.MlKem768$Encapsulation.<init>:([B[B)V",
+    "status": "no-trace-obligation"
+   },
+   {
+    "athrow": 0,
+    "exception_table": false,
+    "handlers": 0,
+    "method": "io.github.mahmoudimus.quic.tls.MlKem768$Encapsulation.sharedKey:()[B",
+    "status": "no-trace-obligation"
+   },
+   {
+    "athrow": 0,
+    "exception_table": false,
+    "handlers": 0,
+    "method": "io.github.mahmoudimus.quic.tls.MlKem768$Encapsulation.toString:()Ljava/lang/String;",
+    "status": "no-trace-obligation"
+   },
+   {
     "athrow": 0,
     "exception_table": false,
     "handlers": 0,
@@ -419,11 +526,11 @@
     "status": "no-trace-obligation"
    }
   ],
-  "methods_with_exception_paths": 17,
-  "methods_without_trace_obligation": 44,
+  "methods_with_exception_paths": 20,
+  "methods_without_trace_obligation": 55,
   "plan": {
    "exception paths": "The bytecode extractor rejects every method with an exception table, so each method with handlers below has no trace certificate. Source traces cover the Dafny failure variants (BytesResult.Failure, Decode result variants) but not Java exception paths.",
-   "facades (Hkdf, MlKem768, Shake, PacketKey)": "Disposition (2026-12-11): open, owned code; not a provider assumption. Public API facades with argument-validation throws on public lengths and, for MlKem768/PacketKey, exception handlers around provider calls. They have no trace obligation or theorem. Remaining step: add them as bytecode roots whose throws and handlers are admitted only on public conditions.",
+   "facades (Hkdf, MlKem768, Shake, PacketKey)": "Disposition (2026-12-11): open, owned code; not a provider assumption. Public API facades with argument-validation throws on public lengths and, for MlKem768/PacketKey, exception handlers around provider calls. MlKem768 includes its nested DecapsulationKey and Encapsulation classes: DecapsulationKey.decapsulate (secret key, calls NativeMlKem.Decaps), fromSeed (calls KeyGen) and generate (calls fromSeed) carry the secret-key entry paths and each has an exception path. They have no trace obligation or theorem. Remaining step: add them as bytecode roots whose throws and handlers are admitted only on public conditions.",
    "kem_hash/native_kem_hash": "Disposition (2026-12-11): open, owned code. JDK SHA3 provider shims for NativeJdkHash: the digest they call is the jdk-primitives provider assumption, but their own bodies (a MessageDigest lookup with a public-condition catch) are ours and are not folded into that assumption. Remaining step: bytecode leaf certificates that admit the handler for a public condition only."
   }
  },
@@ -434,9 +541,44 @@
   "open_roots": 13,
   "unchecked_owned_callees": 31
  },
+ "callee_map_trace_bindings": {
+  "by_binding": {
+   "convention": 20,
+   "ensures": 112,
+   "inline": 9,
+   "none": 1
+  },
+  "convention_ids": [
+   1111,
+   1301,
+   1302,
+   1303,
+   1304,
+   1305,
+   1308,
+   1309,
+   1310,
+   1311,
+   1313,
+   1315,
+   1316,
+   1317,
+   1318,
+   1319,
+   1320,
+   1323,
+   1444,
+   1446
+  ],
+  "ids": 142,
+  "leaf_ids": [
+   1802
+  ],
+  "note": "ensures: trace == F(..) is a postcondition (for NativeJdkHash an extern {:axiom}); convention: bound to its <Name>Trace / <Class>InitTrace sibling by name, checked by the component's coverage checker, not by a Dafny equation the map can see; inline: the caller trace inlines the callee observations; none: leaf callee with no trace function"
+ },
  "inputs": {
   "formal/source/callee-map/callee-map.json": "0b79c36b842c595b5d1dd279113e4b8bb44ebad432dcc28a09693242da977e8d",
-  "formal/source/callee-map/residual-plan.json": "27c6dc25f2751b20cd0a4aa4f733528080316963099b513475fbda282629d763",
+  "formal/source/callee-map/residual-plan.json": "fb79789f472eee7234a476294d9a2abee43ab897d476fdcebb28c366b550411a",
   "formal/timing/PRODUCTION-EVIDENCE.json": "07be9330dc2dc183a726f52f255c5895e3f485dab3746c304fe4fe7f367a44c5",
   "formal/timing/policy.json": "e3274326a04e4e0f65a9ac1ea3f10bf237babdb413b56ff6025fe875333cf798"
  },
@@ -450,7 +592,8 @@
    "sets": [
     "unchecked_owned_callees"
    ],
-   "source_trace": "none"
+   "source_trace": "none",
+   "trace_binding": {}
   },
   {
    "callee_map_ids": {},
@@ -463,7 +606,10 @@
    "sets": [
     "unchecked_owned_callees"
    ],
-   "source_trace": "source-traced"
+   "source_trace": "source-traced",
+   "trace_binding": {
+    "NativeKeccak._default.Permute": "uncalled-root"
+   }
   },
   {
    "callee_map_ids": {
@@ -478,7 +624,10 @@
    "sets": [
     "unchecked_owned_callees"
    ],
-   "source_trace": "source-traced"
+   "source_trace": "source-traced",
+   "trace_binding": {
+    "NativeKeccak._default.PermuteScratch": "ensures"
+   }
   },
   {
    "callee_map_ids": {
@@ -493,7 +642,10 @@
    "sets": [
     "unchecked_owned_callees"
    ],
-   "source_trace": "source-traced"
+   "source_trace": "source-traced",
+   "trace_binding": {
+    "NativeMlKem._default.Decaps": "ensures"
+   }
   },
   {
    "callee_map_ids": {
@@ -508,7 +660,10 @@
    "sets": [
     "unchecked_owned_callees"
    ],
-   "source_trace": "source-traced"
+   "source_trace": "source-traced",
+   "trace_binding": {
+    "NativeMlKem._default.Decrypt": "ensures"
+   }
   },
   {
    "callee_map_ids": {},
@@ -521,7 +676,10 @@
    "sets": [
     "unchecked_owned_callees"
    ],
-   "source_trace": "source-traced"
+   "source_trace": "source-traced",
+   "trace_binding": {
+    "NativeMlKem._default.Encaps": "uncalled-root"
+   }
   },
   {
    "callee_map_ids": {
@@ -536,7 +694,10 @@
    "sets": [
     "unchecked_owned_callees"
    ],
-   "source_trace": "source-traced"
+   "source_trace": "source-traced",
+   "trace_binding": {
+    "NativeMlKem._default.Encrypt": "ensures"
+   }
   },
   {
    "callee_map_ids": {
@@ -551,7 +712,10 @@
    "sets": [
     "unchecked_owned_callees"
    ],
-   "source_trace": "source-traced"
+   "source_trace": "source-traced",
+   "trace_binding": {
+    "NativeMlKem._default.ExpandMatrix": "ensures"
+   }
   },
   {
    "callee_map_ids": {},
@@ -567,7 +731,8 @@
    "sets": [
     "unchecked_owned_callees"
    ],
-   "source_trace": "source-traced"
+   "source_trace": "source-traced",
+   "trace_binding": {}
   },
   {
    "callee_map_ids": {
@@ -582,7 +747,10 @@
    "sets": [
     "unchecked_owned_callees"
    ],
-   "source_trace": "source-traced"
+   "source_trace": "source-traced",
+   "trace_binding": {
+    "NativeMlKem._default.KeyGen": "ensures"
+   }
   },
   {
    "callee_map_ids": {},
@@ -595,7 +763,8 @@
    "sets": [
     "unchecked_owned_callees"
    ],
-   "source_trace": "source-traced"
+   "source_trace": "source-traced",
+   "trace_binding": {}
   },
   {
    "callee_map_ids": {
@@ -610,7 +779,10 @@
    "sets": [
     "unchecked_owned_callees"
    ],
-   "source_trace": "source-traced"
+   "source_trace": "source-traced",
+   "trace_binding": {
+    "NativeShake._default.Xof": "ensures"
+   }
   },
   {
    "callee_map_ids": {
@@ -625,7 +797,10 @@
    "sets": [
     "open_roots"
    ],
-   "source_trace": "source-traced"
+   "source_trace": "source-traced",
+   "trace_binding": {
+    "NativeMlKem._default.Decaps": "ensures"
+   }
   },
   {
    "callee_map_ids": {
@@ -640,7 +815,10 @@
    "sets": [
     "open_roots"
    ],
-   "source_trace": "source-traced"
+   "source_trace": "source-traced",
+   "trace_binding": {
+    "NativeShake.Sponge.AbsorbOne": "ensures"
+   }
   },
   {
    "callee_map_ids": {
@@ -655,7 +833,10 @@
    "sets": [
     "open_roots"
    ],
-   "source_trace": "source-traced"
+   "source_trace": "source-traced",
+   "trace_binding": {
+    "NativeShake.Sponge.Next": "ensures"
+   }
   },
   {
    "callee_map_ids": {
@@ -670,7 +851,10 @@
    "sets": [
     "open_roots"
    ],
-   "source_trace": "source-traced"
+   "source_trace": "source-traced",
+   "trace_binding": {
+    "NativeShake.Sponge.Start": "ensures"
+   }
   },
   {
    "callee_map_ids": {
@@ -685,7 +869,10 @@
    "sets": [
     "open_roots"
    ],
-   "source_trace": "source-traced"
+   "source_trace": "source-traced",
+   "trace_binding": {
+    "NativeShake.Sponge.Update": "ensures"
+   }
   },
   {
    "callee_map_ids": {
@@ -700,7 +887,10 @@
    "sets": [
     "open_roots"
    ],
-   "source_trace": "source-traced"
+   "source_trace": "source-traced",
+   "trace_binding": {
+    "NativeShake.Sponge.XorByte": "ensures"
+   }
   },
   {
    "callee_map_ids": {},
@@ -711,7 +901,8 @@
    "sets": [
     "open_roots"
    ],
-   "source_trace": "none"
+   "source_trace": "none",
+   "trace_binding": {}
   },
   {
    "callee_map_ids": {},
@@ -722,7 +913,8 @@
    "sets": [
     "open_roots"
    ],
-   "source_trace": "none"
+   "source_trace": "none",
+   "trace_binding": {}
   },
   {
    "callee_map_ids": {},
@@ -733,7 +925,8 @@
    "sets": [
     "open_roots"
    ],
-   "source_trace": "none"
+   "source_trace": "none",
+   "trace_binding": {}
   },
   {
    "callee_map_ids": {},
@@ -744,7 +937,8 @@
    "sets": [
     "open_roots"
    ],
-   "source_trace": "none"
+   "source_trace": "none",
+   "trace_binding": {}
   },
   {
    "callee_map_ids": {},
@@ -755,7 +949,8 @@
    "sets": [
     "open_roots"
    ],
-   "source_trace": "none"
+   "source_trace": "none",
+   "trace_binding": {}
   },
   {
    "callee_map_ids": {},
@@ -766,7 +961,8 @@
    "sets": [
     "open_roots"
    ],
-   "source_trace": "none"
+   "source_trace": "none",
+   "trace_binding": {}
   },
   {
    "callee_map_ids": {},
@@ -779,7 +975,10 @@
    "sets": [
     "open_roots"
    ],
-   "source_trace": "source-traced"
+   "source_trace": "source-traced",
+   "trace_binding": {
+    "VerifiedHkdf._default.ExpandLabel": "uncalled-root"
+   }
   },
   {
    "callee_map_ids": {
@@ -795,7 +994,10 @@
     "assumed_owned_callees",
     "unchecked_owned_callees"
    ],
-   "source_trace": "source-traced"
+   "source_trace": "source-traced",
+   "trace_binding": {
+    "NativeCodec._default.Extract": "convention"
+   }
   },
   {
    "callee_map_ids": {
@@ -811,7 +1013,10 @@
     "assumed_owned_callees",
     "unchecked_owned_callees"
    ],
-   "source_trace": "source-traced"
+   "source_trace": "source-traced",
+   "trace_binding": {
+    "NativeCodec._default.PublicMod": "convention"
+   }
   },
   {
    "callee_map_ids": {
@@ -827,7 +1032,10 @@
     "assumed_owned_callees",
     "unchecked_owned_callees"
    ],
-   "source_trace": "source-traced"
+   "source_trace": "source-traced",
+   "trace_binding": {
+    "NativeCodec._default.Wipe": "convention"
+   }
   },
   {
    "callee_map_ids": {},
@@ -841,7 +1049,8 @@
     "assumed_owned_callees",
     "unchecked_owned_callees"
    ],
-   "source_trace": "none"
+   "source_trace": "none",
+   "trace_binding": {}
   },
   {
    "callee_map_ids": {},
@@ -855,7 +1064,8 @@
     "assumed_owned_callees",
     "unchecked_owned_callees"
    ],
-   "source_trace": "none"
+   "source_trace": "none",
+   "trace_binding": {}
   },
   {
    "callee_map_ids": {},
@@ -869,7 +1079,8 @@
     "assumed_owned_callees",
     "unchecked_owned_callees"
    ],
-   "source_trace": "none"
+   "source_trace": "none",
+   "trace_binding": {}
   },
   {
    "callee_map_ids": {},
@@ -883,7 +1094,8 @@
     "assumed_owned_callees",
     "unchecked_owned_callees"
    ],
-   "source_trace": "none"
+   "source_trace": "none",
+   "trace_binding": {}
   },
   {
    "callee_map_ids": {},
@@ -897,7 +1109,8 @@
     "assumed_owned_callees",
     "unchecked_owned_callees"
    ],
-   "source_trace": "none"
+   "source_trace": "none",
+   "trace_binding": {}
   },
   {
    "callee_map_ids": {
@@ -913,7 +1126,10 @@
     "assumed_owned_callees",
     "unchecked_owned_callees"
    ],
-   "source_trace": "source-traced"
+   "source_trace": "source-traced",
+   "trace_binding": {
+    "NativeSampling._default.IsPrefix": "ensures"
+   }
   },
   {
    "callee_map_ids": {},
@@ -925,7 +1141,8 @@
     "assumed_owned_callees",
     "unchecked_owned_callees"
    ],
-   "source_trace": "none"
+   "source_trace": "none",
+   "trace_binding": {}
   },
   {
    "callee_map_ids": {},
@@ -937,7 +1154,8 @@
     "assumed_owned_callees",
     "unchecked_owned_callees"
    ],
-   "source_trace": "none"
+   "source_trace": "none",
+   "trace_binding": {}
   },
   {
    "callee_map_ids": {},
@@ -949,7 +1167,8 @@
     "assumed_owned_callees",
     "unchecked_owned_callees"
    ],
-   "source_trace": "none"
+   "source_trace": "none",
+   "trace_binding": {}
   },
   {
    "callee_map_ids": {},
@@ -961,7 +1180,8 @@
     "assumed_owned_callees",
     "unchecked_owned_callees"
    ],
-   "source_trace": "none"
+   "source_trace": "none",
+   "trace_binding": {}
   },
   {
    "callee_map_ids": {},
@@ -973,7 +1193,8 @@
     "assumed_owned_callees",
     "unchecked_owned_callees"
    ],
-   "source_trace": "none"
+   "source_trace": "none",
+   "trace_binding": {}
   },
   {
    "callee_map_ids": {},
@@ -985,7 +1206,8 @@
     "assumed_owned_callees",
     "unchecked_owned_callees"
    ],
-   "source_trace": "none"
+   "source_trace": "none",
+   "trace_binding": {}
   },
   {
    "callee_map_ids": {},
@@ -997,7 +1219,8 @@
     "assumed_owned_callees",
     "unchecked_owned_callees"
    ],
-   "source_trace": "none"
+   "source_trace": "none",
+   "trace_binding": {}
   },
   {
    "callee_map_ids": {},
@@ -1009,7 +1232,8 @@
     "assumed_owned_callees",
     "unchecked_owned_callees"
    ],
-   "source_trace": "none"
+   "source_trace": "none",
+   "trace_binding": {}
   },
   {
    "callee_map_ids": {
@@ -1025,7 +1249,10 @@
     "assumed_owned_callees",
     "unchecked_owned_callees"
    ],
-   "source_trace": "source-traced"
+   "source_trace": "leaf-without-trace",
+   "trace_binding": {
+    "VerifiedHkdf._default.ValidHash": "none"
+   }
   },
   {
    "callee_map_ids": {},
@@ -1037,28 +1264,35 @@
     "assumed_owned_callees",
     "unchecked_owned_callees"
    ],
-   "source_trace": "none"
+   "source_trace": "none",
+   "trace_binding": {}
   }
  ],
  "qualification": false,
  "schema": "microproxy.residual-inventory/1",
  "source_trace_cross_reference": {
   "assumed_owned_callees": {
+   "leaf-without-trace": 1,
    "none": 14,
    "partial": 0,
-   "source-traced": 5,
+   "source-traced": 4,
+   "source-traced-by-convention-only": 3,
    "total": 19
   },
   "open_roots": {
+   "leaf-without-trace": 0,
    "none": 6,
    "partial": 0,
    "source-traced": 7,
+   "source-traced-by-convention-only": 0,
    "total": 13
   },
   "unchecked_owned_callees": {
+   "leaf-without-trace": 1,
    "none": 15,
    "partial": 0,
-   "source-traced": 16,
+   "source-traced": 15,
+   "source-traced-by-convention-only": 3,
    "total": 31
   }
  }

@@ -595,9 +595,11 @@ are separate claims.
   roots, 19 assumed owned callees, 31 unchecked labels).
   `formal/source/callee-map/residual_inventory.py --check` recomputes the three
   sets and cross-references them with the joint source callee map. With
-  Sampling, JdkHash and all of NativeMlKem registered, 7 of 13 roots, 5 of 19
-  assumed callees and 16 of 31 labels have source traces (before: 6, 4 and 8,
-  plus one partial label). Source traces do not discharge a bytecode label;
+  Sampling, JdkHash and all of NativeMlKem registered, 7 of 13 roots, 4 of 19
+  assumed callees and 15 of 31 labels have source traces (before: 6, 3 and 7,
+  plus one partial label). The HKDF leaf `ValidHash` is in the last two sets
+  but has no trace function, so it is not counted as source-traced. Source
+  traces do not discharge a bytecode label;
   `residual-plan.json` gives the disposition of each of the 21 labels without a
   source trace.
 - **V7 joint callee map:** all nine namespaces are registered (142 ids, 30
@@ -607,7 +609,9 @@ are separate claims.
   sampling/codec/polynomial-to-KEM, ML-KEM comparison/selection and the HKDF
   kernel are composed at the source level. The handwritten Java adapters,
   facades and protocol comparisons have no trace theorem and stay open as owned
-  code; none is recorded as a provider assumption. The KeyGen schedule release,
+  code; none is recorded as a provider assumption. The protocol comparisons'
+  reliance on `MessageDigest.isEqual` is the `jdk-primitives` assumption, now
+  listed by V7. The KeyGen schedule release,
   including the unpublished-rho rejection-limit case, is declared and proved.
   See [V7 composition status and dispositions](../docs/formal-security.md#v7-composition-status-and-dispositions-117-2026-12-11).
   V7 stays `partial` in this ledger.

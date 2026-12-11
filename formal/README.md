@@ -77,7 +77,8 @@ The handwritten Java adapters and facades (`HkdfBridge`, `JdkHmac`, `quic.Hkdf`,
 assumptions. Generated datatype constructors and the runtime type descriptor stay open under the
 compiler/runtime assumption. The per-path and per-label dispositions, the KeyGen release statement
 and the recomputed bytecode residual cross-reference (13 open roots, 7 source-traced; 19 caller
-assumptions, 5; 31 unchecked labels, 16) are in
+assumptions, 4 plus the leaf `ValidHash`, which has no trace function; 31 unchecked labels, 15 plus that
+leaf) are in
 [V7 composition status and dispositions](../docs/formal-security.md#v7-composition-status-and-dispositions-117-2026-12-11).
 
 The [obligation ledger](obligations.md) records the selected implementation route,

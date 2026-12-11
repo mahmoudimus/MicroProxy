@@ -10,15 +10,24 @@ Inputs (all in the checkout):
   formal/source/callee-map/residual-plan.json  reviewed label -> Dafny root mapping and plan
 
 For every label the source-trace status is derived, not declared:
-  source-traced  every named Dafny root is a traced root (or a leaf callee) of the joint map
-  partial        some, not all
-  none           no named Dafny root is traced, or the label is handwritten Java / runtime plumbing
+  source-traced       every named Dafny root is a traced root of the joint map (it has a trace function,
+                      or an inline trace binding)
+  leaf-without-trace  every named Dafny root is traced or a leaf callee, and at least one is a leaf: a leaf
+                      is a Call label with no trace function, so it is not counted as source-traced
+  partial             some, not all
+  none                no named Dafny root is traced, or the label is handwritten Java / runtime plumbing
+Each row also records how the callee map binds each named root's trace (ensures, convention, inline,
+none, or uncalled-root), and the inventory summarises the map's trace bindings, so labels resting on the
+`<Name>Trace` sibling convention are visible rather than folded into "source-traced".
 
 With --classes/--javap, the owned handwritten adapter classes are disassembled with the trusted
 formal/timing/bytecode_trace.py parser and every method is listed with its exception-handler and athrow
-counts. Those bytecode facts are recorded with the sha256 of each adapter source they were taken from.
-Without --classes the committed facts are reused only while every adapter source still has that hash;
-otherwise both --write and --check refuse, because the facts would be stale. Each method's status
+counts. Each adapter source compiles to its top-level class and to every nested, inner, local or anonymous
+class (`Outer$*.class`); all of them are disassembled, because a nested class (for example
+`tls.MlKem768$DecapsulationKey`) carries entry paths of its own. Those bytecode facts are recorded with the
+sha256 of each adapter source they were taken from and the list of compiled classes. Without --classes the
+committed facts are reused only while every adapter source still has that hash and the committed entry
+names its compiled classes; otherwise both --write and --check refuse, because the facts would be stale. Each method's status
 (certified, open root, assumed by callers, or no trace obligation) is always recomputed from the current
 formal/timing policy and evidence, never copied from the committed file.
 
@@ -83,26 +92,62 @@ def dafny_status(ref, traced, leaves, modules, untraced_execs):
     return 'none'
 
 
+STATUSES = ('source-traced', 'leaf-without-trace', 'partial', 'none')
+
+
 def classify(refs, traced, leaves, modules, untraced_execs):
     st = [dafny_status(r, traced, leaves, modules, untraced_execs) for r in refs]
     good = [s in ('traced', 'leaf') for s in st]
-    status = 'none' if not refs or not any(good) and 'partial' not in st else \
-        'source-traced' if all(good) else 'partial'
+    if not refs or not any(good) and 'partial' not in st:
+        status = 'none'
+    elif not all(good):
+        status = 'partial'
+    else:
+        # A leaf is a Call label with no trace function: it has no trace equation to compose.
+        status = 'leaf-without-trace' if 'leaf' in st else 'source-traced'
     return status, dict(zip(refs, st))
 
 
+def trace_bindings(cmap):
+    """How the frozen map binds each id's trace; convention-bound ids are listed."""
+    counts = {}
+    for e in cmap['ids']:
+        counts[e['trace_binding']] = counts.get(e['trace_binding'], 0) + 1
+    return {'ids': len(cmap['ids']), 'by_binding': dict(sorted(counts.items())),
+            'convention_ids': sorted(e['id'] for e in cmap['ids'] if e['trace_binding'] == 'convention'),
+            'leaf_ids': sorted(e['id'] for e in cmap['ids'] if e['kind'] == 'leaf'),
+            'note': 'ensures: trace == F(..) is a postcondition (for NativeJdkHash an extern {:axiom}); '
+                    'convention: bound to its <Name>Trace / <Class>InitTrace sibling by name, checked by the '
+                    "component's coverage checker, not by a Dafny equation the map can see; inline: the caller "
+                    'trace inlines the callee observations; none: leaf callee with no trace function'}
+
+
+def compiled_classes(classes, cls):
+    """The adapter's top-level class and every class compiled from inside it (Outer$*.class)."""
+    package, _, outer = cls.rpartition('.')
+    directory = Path(classes) / package.replace('.', '/')
+    if not (directory / (outer + '.class')).is_file():
+        raise SystemExit(f'adapter class file missing under {classes}: {cls}')
+    nested = sorted(p.name[:-len('.class')] for p in directory.glob(outer + '$*.class'))
+    return [cls] + [package + '.' + name for name in nested]
+
+
 def adapters_from_classes(root, plan, classes, javap):
-    """Bytecode facts (no statuses) for every method of the adapter classes."""
+    """Bytecode facts (no statuses) for every method of the adapter classes, nested classes included.
+
+    Returns (facts, {adapter class: [compiled classes]})."""
     sys.path.insert(0, str(root / 'formal/timing'))
     import bytecode_trace as bt
-    rows = []
-    for cls in sorted(plan['adapters']['classes']):
-        for key, m in sorted(bt.disassemble(Path(javap), Path(classes), cls).items()):
-            name, desc = key.split(':', 1)
-            rows.append({'method': cls + '.' + ('<init>' if name == cls else name) + ':' + desc,
-                         'handlers': len(m.handlers), 'exception_table': m.exception_table,
-                         'athrow': sum(1 for i in m.insns if getattr(i, 'op', None) == 'athrow')})
-    return rows
+    rows, compiled = [], {}
+    for adapter in sorted(plan['adapters']['classes']):
+        compiled[adapter] = compiled_classes(classes, adapter)
+        for cls in compiled[adapter]:
+            for key, m in sorted(bt.disassemble(Path(javap), Path(classes), cls).items()):
+                name, desc = key.split(':', 1)
+                rows.append({'method': cls + '.' + ('<init>' if name == cls else name) + ':' + desc,
+                             'handlers': len(m.handlers), 'exception_table': m.exception_table,
+                             'athrow': sum(1 for i in m.insns if getattr(i, 'op', None) == 'athrow')})
+    return rows, compiled
 
 
 def adapter_status(method, policy, assumed):
@@ -144,30 +189,47 @@ def build(root, previous, classes=None, javap=None):
     untraced_execs = {n for v in cmap['untraced_executables'].values() for n in v}
     ids = {e['root']: e['id'] for e in cmap['ids']}
 
+    binding = {e['root']: e['trace_binding'] for e in cmap['ids']}
+    binding.update({u['root']: 'uncalled-root' for u in cmap['uncalled_roots']})
     rows = []
     for label in sorted(labels):
         p = plan['labels'][label]
         status, per_ref = classify(p['dafny'], traced, leaves, modules, untraced_execs)
         rows.append({'label': label, 'sets': labels[label], 'category': p['category'], 'source_trace': status,
                      'dafny': per_ref, 'callee_map_ids': {r: ids[r] for r in p['dafny'] if r in ids},
+                     'trace_binding': {r: binding[r] for r in p['dafny'] if r in binding},
                      'plan': p['plan']})
 
     def counts(setname):
         members = [r for r in rows if setname in r['sets']]
         out = {'total': len(members)}
-        for s in ('source-traced', 'partial', 'none'):
+        for s in STATUSES:
             out[s] = sum(1 for r in members if r['source_trace'] == s)
+        out['source-traced-by-convention-only'] = sum(
+            1 for r in members if r['source_trace'] == 'source-traced' and r['trace_binding']
+            and set(r['trace_binding'].values()) == {'convention'})
         return out
 
     sources = {cls: {'path': path, 'sha256': sha(root, path)} for cls, path in sorted(plan['adapters']['classes'].items())}
     if classes:
-        facts = adapters_from_classes(root, plan, classes, javap)
+        facts, compiled = adapters_from_classes(root, plan, classes, javap)
     else:
         prev = (previous or {}).get('adapters', {})
-        if prev.get('bytecode_sources') != sources:
+        prev_sources = prev.get('bytecode_sources') or {}
+        if ({k: {f: v.get(f) for f in ('path', 'sha256')} for k, v in prev_sources.items()} != sources
+                or any(not isinstance(v.get('compiled_classes'), list) or not v['compiled_classes']
+                       for v in prev_sources.values())):
             raise Stale('adapter bytecode facts are stale or absent (adapter class list or source sha256 changed '
-                        'since they were taken); rerun with --classes and --javap')
+                        'since they were taken, or the compiled class list is missing); rerun with --classes '
+                        'and --javap')
         facts = [{k: m[k] for k in FACT_KEYS} for m in prev['methods']]
+        compiled = {k: v['compiled_classes'] for k, v in prev_sources.items()}
+    for adapter, names in compiled.items():
+        sources[adapter]['compiled_classes'] = names
+    owners = [n for names in compiled.values() for n in names]
+    stray = sorted({f['method'].split(':', 1)[0].rsplit('.', 1)[0] for f in facts} - set(owners))
+    if stray:
+        raise SystemExit('adapter methods from classes outside the compiled class list: ' + json.dumps(stray))
     methods = [dict(f, status=adapter_status(f['method'], policy, assumed)) for f in facts]
     lacking = [m['method'] for m in methods if m['status'] == 'no-trace-obligation']
     exception_paths = [m['method'] for m in methods if m['handlers'] or m['exception_table'] or m['athrow']]
@@ -181,8 +243,10 @@ def build(root, previous, classes=None, javap=None):
                                'unchecked_owned_callees': len(unchecked), 'distinct_labels': len(rows),
                                'note': 'formal/timing sets, unchanged; the 19 are recomputed from the five caller certificates'},
         'source_trace_cross_reference': {s: counts(s) for s in ('open_roots', 'assumed_owned_callees', 'unchecked_owned_callees')},
+        'callee_map_trace_bindings': trace_bindings(cmap),
         'labels': rows,
         'adapters': {'bytecode_sources': sources, 'methods': methods,
+                     'compiled_classes': len(owners),
                      'methods_without_trace_obligation': len(lacking),
                      'methods_with_exception_paths': len(exception_paths),
                      'exception_paths': exception_paths,
@@ -220,7 +284,9 @@ def main():
     fresh = run(ROOT, args.write, args.classes, args.javap)
     x = fresh['source_trace_cross_reference']
     print('RESIDUAL-INVENTORY OK: ' + ' '.join(
-        f"{k}={v['total']}(traced={v['source-traced']},partial={v['partial']},none={v['none']})" for k, v in x.items())
+        f"{k}={v['total']}(traced={v['source-traced']},leaf={v['leaf-without-trace']},partial={v['partial']},"
+        f"none={v['none']})" for k, v in x.items())
+        + f" adapter_classes={fresh['adapters']['compiled_classes']} adapter_methods={len(fresh['adapters']['methods'])}"
         + f" adapters_without_trace_obligation={fresh['adapters']['methods_without_trace_obligation']}"
         + f" adapter_exception_paths={fresh['adapters']['methods_with_exception_paths']} qualification=false")
 
