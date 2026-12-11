@@ -195,13 +195,27 @@ upgrades at that path; with no path, the agent uses `/.well-known/microproxy-tun
 `http://` relay is accepted only with `allowPlaintextForTests(true)`.
 
 **Tunnels.** The agent keeps `connections` tunnels open (default 2, at most 64), so the backend
-stays reachable while one reconnects. Each new tunnel goes to the next relay in the list, so with
-several relays the tunnels are spread over them. When a tunnel closes or a dial fails, the agent
+stays reachable while one reconnects. Tunnel `i` belongs to relay `i` modulo the number of
+relays, so with at least as many tunnels as relays each relay gets its share. When a tunnel's own
+relay cannot be reached, the tunnel goes to the next relay in the list instead. While it is
+there, the agent dials its own relay again at the backoff's pace, and once that relay answers,
+the tunnel moves back: the agent sends GOAWAY on the tunnel elsewhere, its streams finish, and
+the new tunnel takes its place. So after a relay restarts, the tunnels spread over the relays
+again. With fewer tunnels than relays, the later relays only get tunnels while the earlier ones
+are down. When a tunnel closes or a dial fails, the agent
 waits as `backoff` says (default `RetryBackoff.exponentialWithJitter(1 s, 30 s)`) and dials again.
 It never gives up. Failures in a row raise the wait up to the cap. A refused upgrade (`401` for a
 wrong token, `403`, `429`) counts as a failure, and so does a tunnel that closes within 10 seconds
 of opening. A tunnel that stayed open longer resets the count, so the wait after it is the
 shortest one. A refusal is logged at `WARNING`, with a hint about the token for `401` and `403`.
+A token that the upgrade cannot carry (it must be a `token68`: letters, digits and `-._~+/`,
+optionally ending in `=`) is logged at `WARNING` as a configuration error and counts as a
+failure; nothing is dialed with it, and the next dial asks the supplier again.
+
+**What fails at startup.** Besides a missing target and the listener settings below, an agent
+does not start with a backend name that has `_` (`TunnelPrincipal` allows it, but
+`MicroProxy-Backend` does not), or with PROXY protocol on its listener (`withAcceptProxyProtocol`):
+the relay starts each tunnel with HTTP/2, not with a PROXY header.
 
 **Serving.** On each tunnel the agent is the HTTP/2 server, and every stream the relay opens is
 served as a reverse-mode request to the target and nowhere else: `:authority` is replaced by the
@@ -222,8 +236,14 @@ of its own: `withSslContextSource` with `withAgent` fails at startup. The
 **Keepalive and idle tunnels.** A tunnel's idle timeout is the agent's
 `withIdleConnectionTimeout` (default 70 s). Every frame counts as activity, the relay's PINGs
 included, so a relay that pings more often than that keeps an idle tunnel open. When a relay goes
-silent, without closing the connection, the agent sends GOAWAY once the idle timeout passes,
-closes the tunnel and dials again.
+silent, without closing the connection, and no stream is open, the agent sends GOAWAY once the
+idle timeout passes, closes the tunnel and dials again.
+
+The agent also checks each tunnel itself, whatever the idle timeout (`Duration.ZERO` included)
+and while streams are open, for example a long poll that waits on the backend. After 30 seconds
+with no frame from the relay, it sends a PING. If no frame arrives within 10 more seconds, it
+closes the tunnel and dials again. A relay that pings more often than every 30 seconds (the
+relay's default is 20 s) never gets one of these PINGs.
 
 **Stopping.** `stop()` sends GOAWAY on every tunnel, so the relay sends it no new streams, and
 lets the streams in flight finish for up to the drain time (`withDrainTime`, default 10 s). The
