@@ -485,7 +485,7 @@ Changing the generated input boundary changes bytes that the current keccak-006
 epoch seals at their 0.10.0 release values. Until the next release epoch absorbs
 them, the changed paths are a
 [declared pre-release delta](https://github.com/mahmoudimus/MicroProxy/tree/main/formal/source/epochs/keccak-006-predelta),
-as are the NativeShake and NativeCodec trace changes below and the QUIC TLS default group order
+as are the NativeShake, NativeCodec and NativeMlKem trace changes below and the QUIC TLS default group order
 (`TlsConfig`, which puts secp256r1 last; its new bytes are established by the test suite).
 The `keccak-current-epoch` job restores exactly those paths to their pinned 0.10.0
 bytes in a detached worktree and runs the unchanged keccak-006 gate on it, so any
@@ -647,6 +647,44 @@ single-mutation controls; five secrecy controls and five release-necessity contr
 harness fail at its two-run assertion. `dafny-sampling-source-traces` runs this on the current checkout
 with the generated-Java identity check and reports `qualification: false`. It does not cover the
 remaining NativeMlKem methods, Java refinement, released-artifact qualification or physical timing.
+
+### NativeMlKem source traces
+
+Every executable `NativeMlKem` method has a ghost trace proved equal to a function of public values. That
+covers `KeyGen`, `Encaps`, `Decaps`, `DecapsFromSeed`, `Parse`, `SerializeSecret`, their 37 helpers and
+`Destroy` of both key classes. The trace of each call into Shake, Sampling, Codec or Polynomial is the
+callee's own proved trace; a call into JdkHash appends that binding's provider trace axiom. The domain is unchanged: the methods keep their original preconditions over arbitrary valid
+keys.
+
+`Decaps` computes both the real key and the implicit-rejection key unconditionally. `Select` then chooses
+between them with a mask derived from all 1088 ciphertext comparisons, without branching on the secret
+match bit. The [two-run harness](https://github.com/mahmoudimus/MicroProxy/tree/main/formal/source/mlkem)
+proves `Decaps` traces equal for independent decapsulation keys and ciphertexts of equal length. This
+includes one run that accepts and one that rejects. Two secrecy controls add a branch on the match bit, one
+to `Select` and one to `Decaps`. Each mutated method still verifies, and each control makes the harness
+fail at its two-run assertion.
+
+Only public inputs are released:
+
+- the rejection-sampling schedule of the public matrix seed rho: per matrix entry, the number of kept
+  coefficients and `Feed`'s released acceptance pattern (in `KeyGen` through rho = G(d‖3)[..32], and in
+  `Parse`/`Encaps` from the encapsulation key);
+- the first non-canonical coefficient of each encapsulation-key part, where public-key parsing stops.
+
+Noise sampling from the secret sigma (through `Cbd2`'s constant trace), the message, the decapsulation key
+and the ciphertext contents release nothing beyond lengths.
+
+The coverage checker covers all 47 roots and rejects all 48 of its single-mutation controls.
+`dafny-mlkem-source-traces` runs the following on the current checkout and reports
+`qualification: false`:
+
+- the composition;
+- the harness;
+- the generated-Java identity check;
+- seven secrecy controls;
+- the checker controls.
+
+It does not cover Java refinement, released-artifact qualification or physical timing.
 
 ### Existing bytecode trace evidence
 
