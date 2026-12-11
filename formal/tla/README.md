@@ -200,11 +200,15 @@ further VNs. `Connection.checkVersionInformation` closes a restarted attempt wit
 would have given another version (`downgraded`). F2 has since implemented the server selection and
 `version_information` rules (`ServerConfig.Builder.compatibleVersionNegotiation`,
 `Connection.selectVersion`), off by default, and per-version tickets and tokens; those have not
-been mapped to the model's actions either. By code reading, the Retry gaps in the first and third rows
-are unchanged: `handleVersionNegotiation` still checks only `totalAuthedPackets`, and
-`handleRetry` still does not compare the Retry packet's version with the connection's version
-(tracked as `partial` gaps in `quic-interop/coverage.json` under `vn.client.vn-packet` and
-`rfc9000.address-validation.retry`).
+been mapped to the model's actions either. PR #252 has since closed the Retry and Version
+Negotiation gaps in the first and third rows: `Connection.handleVersionNegotiation` now checks
+`retryReceived` alongside `totalAuthedPackets` and verifies that the packet echoes both
+`initialDcid` and `handshakeCid` (RFC 9000 sections 6.2 and 17.2.1; `vn.client.vn-packet` is
+`supported` in `quic-interop/coverage.json`), and `Connection.handleRetry` now discards any Retry
+whose `p.version()` differs from the connection's version (RFC 9000 section 17.2.5.2, RFC 9369
+section 4.1; `rfc9000.address-validation.retry` is `supported` in `quic-interop/coverage.json`),
+covered by `CompatibleVersionNegotiationTest` and `ConnectionTest`. Those rules have not been
+mapped to the model's actions either.
 
 Properties of the safe configuration:
 
@@ -445,9 +449,13 @@ no claim about the Java until F6 implements these rules and its tests map to the
 F5 and F6 have since implemented the rows marked F5 and F6. `FrameDecoder` rejects a Reliable
 Size above the Final Size with FRAME_ENCODING_ERROR. The F6 sender and receiver
 (`StreamsState.resetAt` and `receivedResetAt`, `Recv`, `Chunks.next`) are mapped action by action
-to `PartialResetDelivery.tla` in its section below; this model's actions are not remapped. The
-`STOP_SENDING` row above is unchanged (tracked as a `partial` gap in `quic-interop/coverage.json`
-under `rfc9000.streams.state-errors`).
+to `PartialResetDelivery.tla` in its section below; this model's actions are not remapped.
+PR #252 has since closed the `STOP_SENDING` row above: `StreamsState.receivedStopSending` now
+immediately transitions a stream in `Ready` or `Send` to `RESET_SENT` and queues `RESET_STREAM`
+with the peer's error code without waiting for an application `reset` call (RFC 9000 section 3.5;
+`rfc9000.streams.state-errors` is `supported` in `quic-interop/coverage.json`, covered by
+`ConnectionTest`, `StreamLifecycleTest`, `StreamsStateTest` and `PartialResetTest`), though this
+model's actions are not remapped to it.
 
 Recorded run on 2026-12-11 with OpenJDK 21.0.13 and the pinned jar (TLC2 2.19), copied from
 `report.json`:

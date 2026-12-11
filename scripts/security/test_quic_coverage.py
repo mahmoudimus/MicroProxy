@@ -989,36 +989,67 @@ class CommittedRowsFollowTheCodeTest(unittest.TestCase):
         self.assertIn('#116', predelta.group(0))
 
 
-    def java_method_body(self, rel_path: str, method_name: str) -> str:
+    def java_method_bodies(self, rel_path: str, method_name: str) -> str:
         source = (ROOT / rel_path).read_text(encoding='utf-8')
-        match = re.search(
+        matches = list(re.finditer(
             r'\n    (?:private |public |protected |static |final )*[\w<>\[\], .]+ %s\([^)]*\)'
             r'(?: throws [\w, .]+)? \{\n' % re.escape(method_name),
             source,
-        )
-        self.assertIsNotNone(match, '%s#%s not found' % (rel_path, method_name))
-        start = match.end()
-        depth, end = 1, start
-        while depth:
-            depth += {'{': 1, '}': -1}.get(source[end], 0)
-            end += 1
-        return source[start:end]
+        ))
+        self.assertTrue(matches, '%s#%s not found' % (rel_path, method_name))
+        bodies = []
+        for match in matches:
+            start = match.end()
+            depth, end = 1, start
+            while depth:
+                depth += {'{': 1, '}': -1}.get(source[end], 0)
+                end += 1
+            bodies.append(source[start:end])
+        return '\n'.join(bodies)
+
+    def java_method_body(self, rel_path: str, method_name: str) -> str:
+        return self.java_method_bodies(rel_path, method_name)
 
     def test_client_vn_packet_row_tracks_retry_guard_and_f7_blocker_count(self):
-        retry_body = self.java_method_body(CONNECTION, 'handleRetry')
         vn_body = self.java_method_body(CONNECTION, 'handleVersionNegotiation')
-        retry_increments_authed = bool(re.search(r'\btotalAuthedPackets\s*(?:\+\+|\+=)', retry_body))
-        vn_checks_retry = bool(re.search(r'\bretryReceived\b', vn_body))
+        self.assertRegex(vn_body, r'\bretryReceived\b')
+        self.assertRegex(vn_body, r'\binitialDcid\b')
+        self.assertRegex(vn_body, r'\bhandshakeCid\b')
+
+        vn_test = QUIC_TEST + 'connection/CompatibleVersionNegotiationTest.java'
+        conn_test = QUIC_TEST + 'connection/ConnectionTest.java'
+        expected_tests = (
+            conn_test + '#versionNegotiateClient',
+            conn_test + '#versionNegotiationListingOurVersionIsIgnored',
+            vn_test + '#versionNegotiationAfterValidRetryIsIgnored',
+            vn_test + '#versionNegotiationAfterProcessedInitialOrHandshakeIsIgnored',
+            vn_test + '#versionNegotiationWithMismatchedConnectionIdsIsDiscarded',
+        )
         vn_row = self.rows['vn.client.vn-packet']
+        self.assertEqual('supported', vn_row['status'], vn_row['notes'])
+        self.assertIsNone(vn_row['issue'])
+        for ref in expected_tests:
+            path, name = ref.split('#')
+            self.assertTrue(declares(path, name), ref)
+            self.assertIn(ref, vn_row['tests'])
+        self.assertNotIn('does not check retryReceived', vn_row['notes'])
+
         matrix = FEATURE_MATRIX.read_text(encoding='utf-8')
         normalized_matrix = ' '.join(matrix.split())
-        if not retry_increments_authed and not vn_checks_retry:
-            self.assertNotEqual('supported', vn_row['status'],
-                                'vn.client.vn-packet is marked supported while handleVersionNegotiation ignores retryReceived')
-            self.assertEqual(116, vn_row['issue'])
-            self.assertIn('retryReceived', vn_row['notes'])
-            self.assertIn('| `vn.client.vn-packet` | client | MUST | `partial` |', matrix)
-            self.assertNotIn('how the client handles one (`vn.client.vn-packet`)', normalized_matrix)
+        self.assertNotIn('| `vn.client.vn-packet` |', matrix)
+        self.assertIn('how the client handles one (`vn.client.vn-packet`', normalized_matrix)
+
+        counts = {
+            status: sum(1 for row in self.rows.values() if row['status'] == status)
+            for status in coverage.STATUSES
+        }
+        self.assertEqual({'supported': 108, 'partial': 2, 'unsupported': 4, 'unverified': 11}, counts)
+        self.assertIn(
+            'Current ledger totals (%d rows): %d `supported`, %d `partial`, %d `unsupported`, %d `unverified`.'
+            % (len(self.rows), counts['supported'], counts['partial'], counts['unsupported'], counts['unverified']),
+            normalized_matrix,
+        )
+
         unresolved_owned = sorted(
             row_id for row_id, row in self.rows.items()
             if row['status'] != 'supported' and row['requirement_level'] in coverage.OWNED_LEVELS
@@ -1027,13 +1058,21 @@ class CommittedRowsFollowTheCodeTest(unittest.TestCase):
             row_id for row_id, row in self.rows.items()
             if row['status'] != 'supported' and row['requirement_level'] == 'MUST'
         )
+        self.assertEqual(['vn.v2.version-information'], unresolved_must)
+        self.assertEqual(11, len(unresolved_owned))
         f7_clause = re.search(r'F7 closes only once .*?--require-resolved`\.', normalized_matrix)
         self.assertIsNotNone(f7_clause, 'F7 closure clause missing from feature matrix')
-        self.assertIn('all %d remaining `MUST` and `promised-optional` ledger gaps' % len(unresolved_owned),
-                      f7_clause.group(0))
-        for row_id in unresolved_must:
-            with self.subTest(must_gap=row_id):
-                self.assertIn('`%s`' % row_id, f7_clause.group(0))
+        self.assertIn('all 11 remaining `MUST` and `promised-optional` ledger gaps', f7_clause.group(0))
+        self.assertIn('`vn.v2.version-information`', f7_clause.group(0))
+        for closed_id in (
+            'rfc9000.address-validation.retry',
+            'rfc9000.handshake.crypto-buffering',
+            'rfc9000.streams.state-errors',
+            'rfc9001.key-update-error',
+            'rfc9001.keys.aead-limits',
+            'vn.client.vn-packet',
+        ):
+            self.assertNotIn('`%s`' % closed_id, f7_clause.group(0))
 
     def test_formal_security_predelta_names_every_verified_by_job(self):
         predelta_path = ROOT / 'formal' / 'source' / 'epochs' / 'keccak-006-predelta' / 'pre-release.json'
@@ -1051,6 +1090,8 @@ class CommittedRowsFollowTheCodeTest(unittest.TestCase):
         formal_security = (ROOT / 'docs' / 'formal-security.md').read_text(encoding='utf-8')
         predelta_para = re.search(r'\[declared pre-release delta\].*?(?:\n\n|\Z)', formal_security, re.S)
         self.assertIsNotNone(predelta_para)
+        self.assertIn('#252', predelta_para.group(0))
+        self.assertIn('(16)-(17)', predelta_para.group(0))
         for job in formal_jobs:
             with self.subTest(job=job):
                 self.assertRegex(workflow, r'(?m)^  %s:' % re.escape(job))
@@ -1085,86 +1126,231 @@ class CommittedRowsFollowTheCodeTest(unittest.TestCase):
         self.assertIn('6/6 unprivileged', amp_notes)
         self.assertIn('1/6 EACCES', amp_notes)
 
-
-    def test_stream_state_errors_row_tracks_stop_sending_reset_gap(self):
+    def test_stream_state_errors_row_tracks_stop_sending_reset_fix(self):
         streams_path = QUIC_MAIN + 'connection/StreamsState.java'
+        send_path = QUIC_MAIN + 'connection/Send.java'
         stop_body = self.java_method_body(streams_path, 'receivedStopSending')
         conn_source = (ROOT / CONNECTION).read_text(encoding='utf-8')
-        sends_reset_in_handler = bool(re.search(r'\b(?:resetStream|resetAt|reset)\s*\(|\bresetStream\b', stop_body))
-        conn_only_calls_handler = bool(re.search(
-            r'case Frame\.StopSending\s+\w+\s*->\s*streams\.receivedStopSending\(\w+\);',
-            conn_source,
-        ))
-        if not sends_reset_in_handler and conn_only_calls_handler:
-            row = self.rows['rfc9000.streams.state-errors']
-            self.assertEqual(
-                'partial', row['status'],
-                'rfc9000.streams.state-errors is marked %s while receivedStopSending sends no RESET_STREAM'
-                % row['status'],
-            )
-            self.assertEqual(116, row['issue'])
-            self.assertNotIn('STOP_SENDING solicits RESET_STREAM', row['notes'])
-            self.assertIn('RESET_STREAM', row['notes'])
-            matrix = FEATURE_MATRIX.read_text(encoding='utf-8')
-            self.assertIn('| `rfc9000.streams.state-errors` | both | MUST | `partial` |', matrix)
+        self.assertRegex(stop_body, r'\bresetSend\s*\(')
+        self.assertRegex(stop_body, r'SendState\.RESET_SENT')
+        self.assertRegex(stop_body, r'\bstoppedReset\s*=\s*true')
+        self.assertRegex(conn_source, r'case Frame\.StopSending\s+\w+\s*->\s*streams\.receivedStopSending\(\w+,\s*pending\);')
 
-    def test_retry_row_tracks_unvalidated_retry_packet_version_gap(self):
-        handle_packet_body = self.java_method_body(CONNECTION, 'handlePacket')
+        row = self.rows['rfc9000.streams.state-errors']
+        self.assertEqual('supported', row['status'], row['notes'])
+        self.assertIsNone(row['issue'])
+        for ref in (
+            streams_path + '#receivedStopSending',
+            streams_path + '#resetSend',
+            send_path + '#stoppedReset',
+        ):
+            self.assertIn(ref, row['implementation'])
+        expected_tests = (
+            QUIC_TEST + 'connection/ConnectionTest.java#stopSendingInReadyOrSendTransmitsResetStreamWithoutApplicationReset',
+            QUIC_TEST + 'connection/StreamLifecycleTest.java#stopSendingStopsWritesAndFinish',
+            QUIC_TEST + 'connection/StreamLifecycleTest.java#stopSendingInSendQueuesResetStreamWithFinalSizeAndLeavesDataSentAlone',
+            QUIC_TEST + 'connection/StreamLifecycleTest.java#stopSendingAfterLocalResetOrFinishKeepsClosedStreamConsistent',
+            QUIC_TEST + 'connection/StreamsStateTest.java#sendStopped',
+            QUIC_TEST + 'connection/PartialResetTest.java#afterStopSendingTheReliableSizeIsZero',
+        )
+        for ref in expected_tests:
+            path, name = ref.split('#')
+            self.assertTrue(declares(path, name), ref)
+            self.assertIn(ref, row['tests'])
+        self.assertNotIn('unless the application explicitly calls', row['notes'])
+
+        matrix = FEATURE_MATRIX.read_text(encoding='utf-8')
+        self.assertNotIn('| `rfc9000.streams.state-errors` |', matrix)
+        tla_readme = (ROOT / 'formal' / 'tla' / 'README.md').read_text(encoding='utf-8')
+        self.assertNotIn('`STOP_SENDING` row above is unchanged', ' '.join(tla_readme.split()))
+
+    def test_retry_row_tracks_retry_packet_version_check(self):
         retry_body = self.java_method_body(CONNECTION, 'handleRetry')
-        retry_case = re.search(r'case RETRY\s*->\s*\{([^}]*)\}', handle_packet_body, re.S)
-        self.assertIsNotNone(retry_case, 'case RETRY not found in Connection.handlePacket')
-        retry_case_checks_version = bool(re.search(r'\bversion\b', retry_case.group(1)))
-        retry_checks_version = bool(re.search(r'\bp\.version\s*\(\)', retry_body))
-        if not retry_case_checks_version and not retry_checks_version:
-            retry_row = self.rows['rfc9000.address-validation.retry']
-            self.assertEqual(
-                'partial', retry_row['status'],
-                'rfc9000.address-validation.retry is marked %s while handleRetry ignores p.version()'
-                % retry_row['status'],
-            )
-            self.assertEqual(116, retry_row['issue'])
-            self.assertIn('p.version()', retry_row['notes'])
-            matrix = FEATURE_MATRIX.read_text(encoding='utf-8')
-            self.assertIn('| `rfc9000.address-validation.retry` | both | MUST | `partial` |', matrix)
-            follow_notes = self.rows['vn.client.compatible-follow']['notes']
-            self.assertNotIn('other long headers of another version are dropped', follow_notes)
-            self.assertIn('rfc9000.address-validation.retry', follow_notes)
-            tag_notes = self.rows['rfc9001.retry.integrity-tag']['notes']
-            self.assertIn('rfc9000.address-validation.retry', tag_notes)
+        self.assertRegex(retry_body, r'\bp\.version\s*\(\)\s*!=\s*version\b')
 
-    def test_release_gate_require_resolved_blocks_all_known_must_gaps(self):
+        vn_test = QUIC_TEST + 'connection/CompatibleVersionNegotiationTest.java'
+        retry_row = self.rows['rfc9000.address-validation.retry']
+        self.assertEqual('supported', retry_row['status'], retry_row['notes'])
+        self.assertIsNone(retry_row['issue'])
+        for method in (
+            'forgedVersion2RetryWithValidV2TagIsDiscardedByVersion1Client',
+            'secondRetryAndRetryAfterInitialAreDiscarded',
+        ):
+            self.assertTrue(declares(vn_test, method), method)
+            self.assertIn('%s#%s' % (vn_test, method), retry_row['tests'])
+        self.assertNotIn('never checks p.version()', retry_row['notes'])
+
+        matrix = FEATURE_MATRIX.read_text(encoding='utf-8')
+        self.assertNotIn('| `rfc9000.address-validation.retry` |', matrix)
+        follow_notes = self.rows['vn.client.compatible-follow']['notes']
+        self.assertNotIn('bypass the long-header version check', follow_notes)
+        self.assertNotIn('partial gap', follow_notes)
+        self.assertIn('rfc9000.address-validation.retry', follow_notes)
+        tag_notes = self.rows['rfc9001.retry.integrity-tag']['notes']
+        self.assertNotIn('does not check p.version()', tag_notes)
+        self.assertNotIn('partial gap', tag_notes)
+        self.assertIn('rfc9000.address-validation.retry', tag_notes)
+        tla_readme = (ROOT / 'formal' / 'tla' / 'README.md').read_text(encoding='utf-8')
+        self.assertNotIn('Retry gaps in the first and third rows are unchanged', ' '.join(tla_readme.split()))
+
+    def test_crypto_buffering_key_update_aead_limits_and_pto_follow_post252_code(self):
+        conn_test = QUIC_TEST + 'connection/ConnectionTest.java'
+        mig_test = QUIC_TEST + 'connection/MigrationTest.java'
+        matrix = FEATURE_MATRIX.read_text(encoding='utf-8')
+
+        # rfc9000.handshake.crypto-buffering
+        crypto_row = self.rows['rfc9000.handshake.crypto-buffering']
+        self.assertEqual('supported', crypto_row['status'], crypto_row['notes'])
+        self.assertIsNone(crypto_row['issue'])
+        crypto_test_ref = conn_test + '#outOfOrderCryptoPastBufferLimitClosesWithCryptoBufferExceeded'
+        self.assertTrue(declares(conn_test, 'outOfOrderCryptoPastBufferLimitClosesWithCryptoBufferExceeded'))
+        self.assertIn(crypto_test_ref, crypto_row['tests'])
+        self.assertNotIn('no connection test', crypto_row['notes'].lower())
+        self.assertNotIn('no connection test', self.rows['rfc9000.limits.peer-driven-memory']['notes'].lower())
+        self.assertIn(crypto_test_ref, self.rows['rfc9000.limits.peer-driven-memory']['tests'])
+        self.assertNotIn('| `rfc9000.handshake.crypto-buffering` |', matrix)
+
+        # rfc9001.key-update-error
+        ku_row = self.rows['rfc9001.key-update-error']
+        self.assertEqual('supported', ku_row['status'], ku_row['notes'])
+        self.assertIsNone(ku_row['issue'])
+        ku_test_ref = conn_test + '#secondKeyUpdateBeforeFirstIsAcknowledgedClosesWithKeyUpdateError'
+        self.assertTrue(declares(conn_test, 'secondKeyUpdateBeforeFirstIsAcknowledgedClosesWithKeyUpdateError'))
+        self.assertIn(ku_test_ref, ku_row['tests'])
+        self.assertNotIn('no test', ku_row['notes'].lower())
+        self.assertNotIn('| `rfc9001.key-update-error` |', matrix)
+
+        # rfc9001.keys.aead-limits
+        finish_body = self.java_method_bodies(CONNECTION, 'finishPacket')
+        datagram_body = self.java_method_bodies(CONNECTION, 'handleDatagram')
+        self.assertRegex(finish_body, r'AEAD_LIMIT_REACHED')
+        self.assertRegex(finish_body, r'\baeadLimitReached\s*=\s*true')
+        self.assertRegex(finish_body, r'state\s*=\s*State\.CLOSED')
+        self.assertRegex(datagram_body, r'\baeadLimitReached\b')
+        aead_row = self.rows['rfc9001.keys.aead-limits']
+        self.assertEqual('supported', aead_row['status'], aead_row['notes'])
+        self.assertIsNone(aead_row['issue'])
+        for ref in (
+            CONNECTION + '#aeadLimitReached',
+            CONNECTION + '#finishPacket',
+            CONNECTION + '#handleDatagram',
+        ):
+            self.assertIn(ref, aead_row['implementation'])
+        aead_test_ref = conn_test + '#forgedPacketsPastAeadIntegrityLimitCloseWithAeadLimitReached'
+        self.assertTrue(declares(conn_test, 'forgedPacketsPastAeadIntegrityLimitCloseWithAeadLimitReached'))
+        self.assertIn(aead_test_ref, aead_row['tests'])
+        self.assertNotIn('no test', aead_row['notes'].lower())
+        self.assertNotIn('| `rfc9001.keys.aead-limits` |', matrix)
+
+        # rfc9002.pto (companion 1-RTT Handshake-PTO probe)
+        timeout_body = self.java_method_body(CONNECTION, 'handleTimeout')
+        self.assertRegex(timeout_body, r'handshakeAdded\s*>\s*1')
+        pto_row = self.rows['rfc9002.pto']
+        self.assertEqual('supported', pto_row['status'])
+        self.assertIn(CONNECTION + '#handleTimeout', pto_row['implementation'])
+        for method in (
+            'clientRebindPortBeforeHandshakeConfirmedRecoversFromHandshakePtoDeadlock',
+            'handshakePtoInEstablishedBeforeConfirmationCapsAtTwoDatagrams',
+        ):
+            self.assertTrue(declares(mig_test, method), method)
+            self.assertIn('%s#%s' % (mig_test, method), pto_row['tests'])
+
+    def test_release_gate_require_resolved_blocks_only_the_11_remaining_gaps(self):
         cov_path = ROOT / coverage.DEFAULT_COVERAGE
         digest = hashlib.sha256(cov_path.read_bytes()).hexdigest()
         gate = release.Gate({}, ROOT, require_resolved=True)
         gate.check_coverage({'path': coverage.DEFAULT_COVERAGE, 'sha256': digest}, [116])
-        expected_unresolved = sorted(
-            "unresolved: coverage row %r (%s) is %s (issue #%s)"
-            % (row['id'], row['requirement_level'], row['status'], row['issue'])
-            for row in self.rows.values()
-            if row['status'] != 'supported' and row['requirement_level'] in coverage.OWNED_LEVELS
-        )
-        self.assertEqual(expected_unresolved, sorted(gate.problems))
-        retry_body = self.java_method_body(CONNECTION, 'handleRetry')
-        vn_body = self.java_method_body(CONNECTION, 'handleVersionNegotiation')
-        handle_packet_body = self.java_method_body(CONNECTION, 'handlePacket')
-        retry_case = re.search(r'case RETRY\s*->\s*\{([^}]*)\}', handle_packet_body, re.S)
-        stop_body = self.java_method_body(QUIC_MAIN + 'connection/StreamsState.java', 'receivedStopSending')
-        conn_source = (ROOT / CONNECTION).read_text(encoding='utf-8')
-        guarded_must_gaps = []
-        if not re.search(r'\btotalAuthedPackets\s*(?:\+\+|\+=)', retry_body) and not re.search(r'\bretryReceived\b', vn_body):
-            guarded_must_gaps.append('vn.client.vn-packet')
-        if retry_case is not None and not re.search(r'\bversion\b', retry_case.group(1)) and not re.search(r'\bp\.version\s*\(\)', retry_body):
-            guarded_must_gaps.append('rfc9000.address-validation.retry')
-        if not re.search(r'\b(?:resetStream|resetAt|reset)\s*\(|\bresetStream\b', stop_body) and re.search(
-            r'case Frame\.StopSending\s+\w+\s*->\s*streams\.receivedStopSending\(\w+\);', conn_source
-        ):
-            guarded_must_gaps.append('rfc9000.streams.state-errors')
-        for must_id in guarded_must_gaps:
-            with self.subTest(must_gap=must_id):
-                self.assertIn(
-                    "unresolved: coverage row %r (MUST) is partial (issue #116)" % must_id,
-                    gate.problems,
+        expected_unresolved = sorted([
+            "unresolved: coverage row 'vn.v2.version-information' (MUST) is partial (issue #116)",
+            *(
+                "unresolved: coverage row %r (promised-optional) is unverified (issue #116)" % row_id
+                for row_id in (
+                    'runner.amplificationlimit',
+                    'runner.blackhole',
+                    'runner.handshakecorruption',
+                    'runner.handshakeloss',
+                    'runner.longrtt',
+                    'runner.multiplexing',
+                    'runner.rebind-addr',
+                    'runner.rebind-port',
+                    'runner.transfercorruption',
+                    'runner.transferloss',
                 )
+            ),
+        ])
+        self.assertEqual(11, len(expected_unresolved))
+        self.assertEqual(expected_unresolved, sorted(gate.problems))
+        self.assertEqual('partial', self.rows['vn.v2.version-information']['status'])
+        self.assertEqual(116, self.rows['vn.v2.version-information']['issue'])
+        self.assertEqual('unverified', self.rows['rfc9000.packets.spin-bit']['status'])
+        self.assertIsNone(self.rows['rfc9000.packets.spin-bit']['issue'])
+        self.assertEqual('unsupported', self.rows['streams.priority.rfc9218-scheduling']['status'])
+        self.assertEqual('partial', self.rows['ecn.sans-io']['status'])
+        for closed_id in (
+            'rfc9000.address-validation.retry',
+            'rfc9000.handshake.crypto-buffering',
+            'rfc9000.streams.state-errors',
+            'rfc9001.key-update-error',
+            'rfc9001.keys.aead-limits',
+            'vn.client.vn-packet',
+        ):
+            with self.subTest(closed=closed_id):
+                self.assertEqual('supported', self.rows[closed_id]['status'])
+                self.assertIsNone(self.rows[closed_id]['issue'])
+                self.assertFalse(any(closed_id in p for p in gate.problems), gate.problems)
+
+    def test_breaking_a_post252_test_reference_makes_check_quic_coverage_fail(self):
+        committed = coverage.load(ROOT / coverage.DEFAULT_COVERAGE)
+        post252_refs = (
+            (
+                'rfc9000.address-validation.retry',
+                QUIC_TEST + 'connection/CompatibleVersionNegotiationTest.java'
+                '#forgedVersion2RetryWithValidV2TagIsDiscardedByVersion1Client',
+            ),
+            (
+                'rfc9000.handshake.crypto-buffering',
+                QUIC_TEST + 'connection/ConnectionTest.java'
+                '#outOfOrderCryptoPastBufferLimitClosesWithCryptoBufferExceeded',
+            ),
+            (
+                'rfc9000.streams.state-errors',
+                QUIC_TEST + 'connection/ConnectionTest.java'
+                '#stopSendingInReadyOrSendTransmitsResetStreamWithoutApplicationReset',
+            ),
+            (
+                'rfc9001.key-update-error',
+                QUIC_TEST + 'connection/ConnectionTest.java'
+                '#secondKeyUpdateBeforeFirstIsAcknowledgedClosesWithKeyUpdateError',
+            ),
+            (
+                'rfc9001.keys.aead-limits',
+                QUIC_TEST + 'connection/ConnectionTest.java'
+                '#forgedPacketsPastAeadIntegrityLimitCloseWithAeadLimitReached',
+            ),
+            (
+                'vn.client.vn-packet',
+                QUIC_TEST + 'connection/CompatibleVersionNegotiationTest.java'
+                '#versionNegotiationAfterValidRetryIsIgnored',
+            ),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            for row_id, ref in post252_refs:
+                with self.subTest(row=row_id):
+                    mutated = copy.deepcopy(committed)
+                    target = next(r for r in mutated['rows'] if r['id'] == row_id)
+                    self.assertIn(ref, target['tests'])
+                    broken_ref = ref + 'Missing'
+                    target['tests'] = [broken_ref if t == ref else t for t in target['tests']]
+                    broken_path = Path(directory) / ('%s.json' % row_id)
+                    broken_path.write_text(json.dumps(mutated, indent=2) + '\n', encoding='utf-8')
+                    out = io.StringIO()
+                    with contextlib.redirect_stdout(out):
+                        rc = coverage.main(['--root', str(ROOT), '--coverage', str(broken_path)])
+                    self.assertEqual(1, rc, out.getvalue())
+                    self.assertIn(broken_ref, out.getvalue())
+                    self.assertIn('is not declared in', out.getvalue())
+                    self.assertIn(', 1 problem(s)', out.getvalue())
+
 
 if __name__ == '__main__':
     unittest.main()

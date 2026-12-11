@@ -27,25 +27,25 @@ Its `status` is one of:
 | `unverified` | Implemented, but no test or measured run shows it |
 
 A `MUST` or `promised-optional` row that is not `supported` names the issue that owns the gap.
-Until per-gap issues are opened, that issue is #116.
+Until per-gap issues are opened, that issue is #116. Current ledger totals (125 rows): 108
+`supported`, 2 `partial`, 4 `unsupported`, 11 `unverified`.
 `python3 scripts/security/check_quic_coverage.py` checks that every cited class, method and test
 exists. It does not run the tests or judge whether they prove the requirement.
 
 ## Transport (RFC 9000)
 
-Supported: stream IDs and send/receive states (except automatic `RESET_STREAM` on `STOP_SENDING`,
-below), flow control and stream limits, the connection ID lifecycle, transport parameters and
-connection ID authentication, address validation with `NEW_TOKEN` and Retry (except Retry packet
-version checking, below), path validation, idle timeout, immediate close, stateless reset, frame
-and packet codecs, coalescing, ACK generation, retransmission, Initial padding and DPLPMTUD. Rows:
-`rfc9000.*`, `migration.*`.
+Supported: stream IDs and send/receive states (including automatic `RESET_STREAM` on
+`STOP_SENDING` in `Ready` and `Send`, `rfc9000.streams.state-errors`), out-of-order CRYPTO
+buffering limits (`rfc9000.handshake.crypto-buffering`), flow control and stream limits, the
+connection ID lifecycle, transport parameters and connection ID authentication, address validation
+with `NEW_TOKEN` and Retry (including discarding wrong-version, duplicate and post-Initial Retry
+packets, `rfc9000.address-validation.retry`), path validation, idle timeout, immediate close,
+stateless reset, frame and packet codecs, coalescing, ACK generation, retransmission, Initial
+padding and DPLPMTUD. Rows: `rfc9000.*`, `migration.*`.
 
 | Gap | Role | Level | Status | Detail |
 |---|---|---|---|---|
-| `rfc9000.address-validation.retry` | both | MUST | `partial` | `Connection.handlePacket` routes `PacketType.RETRY` to `handleRetry` before the long-header version check, `handleRetry` does not check `p.version() == version`, and `ProtectedPacket.verifyRetry` verifies the Retry Integrity Tag with the packet's own version, so a v1 client accepts a forged v2 Retry carrying a valid v2 tag (RFC 9000 section 17.2.5.2, RFC 9369 section 4.1) |
-| `rfc9000.handshake.crypto-buffering` | both | MUST | `unverified` | No connection test drives out-of-order CRYPTO frames past the 16 KiB bound (`TransportConfig` `cryptoBufferSize`, checked in `Connection.readCrypto`) |
 | `rfc9000.packets.spin-bit` | both | MAY | `unverified` | Only the header codec is tested |
-| `rfc9000.streams.state-errors` | both | MUST | `partial` | `StreamsState.receivedStopSending` records `stopReason` and emits `StreamEvent.Stopped` without queuing or sending `RESET_STREAM` for a stream in `Ready` or `Send` unless the application explicitly calls `resetStream`/`reset` (RFC 9000 section 3.5); no cited test checks that `RESET_STREAM` is transmitted |
 
 ## Version negotiation (RFC 9000, 9368, 9369)
 
@@ -53,9 +53,11 @@ The ledger keeps three things apart. Client following of a compatible version is
 `vn.client.compatible-follow`. Server selection is `vn.server.selection`. The restart after an
 incompatible Version Negotiation packet is `vn.client.restart`.
 
-Supported: the server's Version Negotiation packet (`vn.server.vn-packet`) and v2's packet format
-and keys (`rfc9369.packet-format`, `rfc9369.cryptography`). A forced v2 handshake is not evidence
-of compatible negotiation.
+Supported: the server's Version Negotiation packet (`vn.server.vn-packet`), how the client handles
+one (`vn.client.vn-packet`, including CID-echo validation and discarding Version Negotiation
+packets after a valid Retry or authenticated packet) and v2's packet format and keys
+(`rfc9369.packet-format`, `rfc9369.cryptography`). A forced v2 handshake is not evidence of
+compatible negotiation.
 With `ServerConfig.Builder.compatibleVersionNegotiation` on (off by default), the server moves a
 client to a compatible version it offered (`vn.server.selection`) and sends and checks
 `version_information` (`vn.server.version-information`). Session tickets and Retry and NEW_TOKEN
@@ -69,7 +71,6 @@ leads to one new attempt in a version both sides support (`vn.client.restart`).
 
 | Gap | Role | Level | Status | Detail |
 |---|---|---|---|---|
-| `vn.client.vn-packet` | client | MUST | `partial` | `Connection.handleVersionNegotiation` checks `totalAuthedPackets` but not `retryReceived`, so a Version Negotiation packet received after a valid Retry ends or restarts the attempt instead of being discarded (RFC 9000 section 6.2); neither cited test exercises VN after a processed packet |
 | `vn.v2.version-information` | both | MUST | `partial` | RFC 9369 requires `version_information` from any v2 endpoint; a version 1 client that offers no versions, and a server with compatible version negotiation off, send none |
 
 ## TLS and packet protection (RFC 9001)
@@ -77,19 +78,20 @@ leads to one new attempt in a version both sides support (`vn.client.restart`).
 Supported: CRYPTO frames per encryption level, TLS 1.3 only, ALPN, the transport parameters
 extension, peer authentication and the local acceptance policy (`rfc9001.tls-acceptance`),
 HelloRetryRequest, session resumption, 0-RTT acceptance, rejection, configuration checks and
-anti-replay, Initial secrets and AEAD and header protection against the RFC vectors, key discard,
-key update and the Retry integrity tag computation (connection-level Retry packet version matching is tracked under `rfc9000.address-validation.retry`).
-
-| Gap | Role | Level | Status | Detail |
-|---|---|---|---|---|
-| `rfc9001.keys.aead-limits` | both | MUST | `partial` | The integrity limit (`AEAD_LIMIT_REACHED`) has no test |
-| `rfc9001.key-update-error` | both | MUST | `unverified` | No test sends a second update before the first is acknowledged |
+anti-replay, Initial secrets and AEAD and header protection against the RFC vectors, AEAD
+confidentiality and integrity limits (`rfc9001.keys.aead-limits`, closing with
+`CONNECTION_CLOSE(AEAD_LIMIT_REACHED)` and processing no further packets), key discard, key update
+and premature-update rejection (`rfc9001.key-update-error`, `KEY_UPDATE_ERROR`), and the Retry
+integrity tag computation (`rfc9001.retry.integrity-tag`). All RFC 9001 rows (`rfc9001.*`) are
+`supported`.
 
 ## Recovery and congestion control (RFC 9002)
 
-Supported: RTT estimation, loss detection by packet and time thresholds, PTO and probes, key and
-space discard, NewReno and CUBIC (the default), persistent congestion, pacing and the
-application-limited rule. BBR is experimental and outside the baseline. Rows: `rfc9002.*`.
+Supported: RTT estimation, loss detection by packet and time thresholds, PTO and probes
+(including a companion padded 1-RTT probe capped at two datagrams per unconfirmed Handshake PTO,
+`rfc9002.pto`), key and space discard, NewReno and CUBIC (the default), persistent congestion,
+pacing and the application-limited rule. BBR is experimental and outside the baseline. Rows:
+`rfc9002.*`.
 
 ## ECN capability boundary
 
@@ -200,11 +202,9 @@ Because that baseline predates F1 to F6 and records those failures, it does not 
 `unsupported`: `ecn`. `unverified` (owned by #116 F7, awaiting a clean post-feature full matrix):
 multiplexing, longrtt, amplificationlimit, blackhole, handshakeloss, transferloss,
 handshakecorruption, transfercorruption, rebind-port and rebind-addr. F7 closes only once a
-post-feature full functional matrix passes and all 17 remaining `MUST` and `promised-optional`
-ledger gaps (seven `MUST` rows: `rfc9000.address-validation.retry`,
-`rfc9000.handshake.crypto-buffering`, `rfc9000.streams.state-errors`, `rfc9001.key-update-error`,
-`rfc9001.keys.aead-limits`, `vn.client.vn-packet` and `vn.v2.version-information`; plus the 10
-`unverified` `runner.*` rows) are resolved under `scripts/security/check_quic_release.py --require-resolved`. These are local
+post-feature full functional matrix passes and all 11 remaining `MUST` and `promised-optional`
+ledger gaps (one `MUST` row: `vn.v2.version-information`; plus the 10 `unverified` `runner.*`
+rows) are resolved under `scripts/security/check_quic_release.py --require-resolved`. These are local
 runs of the upstream runner, not results from the public interop service. The
 [endpoint guide](https://github.com/mahmoudimus/MicroProxy/blob/main/quic-interop/README.md)
 describes the adapter.
@@ -233,6 +233,11 @@ describes the adapter.
   ran `v2` in both roles on an unpublished local build of source `90563f0b`
   (`sha256:205c9f92ddacffe37a2aaaee64a4073e6cb5cb0b06e4b7998afa87c81ddab0a8`), binding every attempt
   to its container image IDs.
+- [PR #252](https://github.com/mahmoudimus/MicroProxy/pull/252) (`d250e190`) closed six `MUST`
+  ledger gaps (`rfc9000.address-validation.retry`, `rfc9000.handshake.crypto-buffering`,
+  `rfc9000.streams.state-errors`, `rfc9001.key-update-error`, `rfc9001.keys.aead-limits`,
+  `vn.client.vn-packet`) and the unconfirmed Handshake-PTO rebind deadlock, leaving
+  `vn.v2.version-information` as the only remaining `MUST` gap.
 - No post-feature release image or full post-feature functional matrix has been run or published
   yet; F7 tracks both.
 
