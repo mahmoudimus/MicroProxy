@@ -47,7 +47,7 @@ public final class CertificateAuthority {
     }
 
     /**
-     * Generates a new CA with an EC P-256 key, valid for ten years.
+     * Generates a new CA with an EC P-384 key (signed with ECDSA-SHA384), valid for ten years.
      *
      * @param commonName the certificate subject common name
      * @return the new certificate authority
@@ -216,7 +216,7 @@ public final class CertificateAuthority {
     static KeyPair newEcKeyPair() {
         try {
             KeyPairGenerator generator = KeyPairGenerator.getInstance("EC");
-            generator.initialize(new ECGenParameterSpec("secp256r1"));
+            generator.initialize(new ECGenParameterSpec("secp384r1"));
             return generator.generateKeyPair();
         } catch (GeneralSecurityException e) {
             throw new IllegalStateException(e);

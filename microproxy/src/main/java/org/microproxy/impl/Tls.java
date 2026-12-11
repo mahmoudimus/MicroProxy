@@ -24,6 +24,7 @@ import javax.net.ssl.SSLHandshakeException;
 import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSocket;
 import org.microproxy.ProxyFailure;
+import org.microproxy.tls.NamedGroups;
 import org.microproxy.tls.SslContexts;
 
 /** Layers TLS over already-connected sockets. */
@@ -90,6 +91,7 @@ final class Tls {
         try {
             socket.setUseClientMode(true);
             pinProtocols(socket, protocols);
+            p256Last(socket, context);
             SSLParameters params = socket.getSSLParameters();
             SNIHostName sni = sniName(serverName);
             params.setServerNames(sni == null ? List.of() : List.of(sni));
@@ -141,6 +143,7 @@ final class Tls {
         try {
             socket.setUseClientMode(false);
             pinProtocols(socket, protocols);
+            p256Last(socket, context);
             if (needClientAuth) {
                 socket.setNeedClientAuth(true);
             }
@@ -203,6 +206,11 @@ final class Tls {
             // Not a valid SNI name (e.g. contains an underscore); send no SNI.
             return null;
         }
+    }
+
+    /** Puts P-256 last in the named groups of a non-fingerprint socket; browser profiles keep their own. */
+    private static void p256Last(SSLSocket socket, SSLContext context) {
+        if (!SslContexts.isBrowserProfile(context)) NamedGroups.p256Last(socket, context);
     }
 
     /** The host name {@code socket} sends as SNI, or null. */

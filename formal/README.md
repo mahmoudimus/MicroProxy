@@ -47,13 +47,18 @@ Input-snapshot and alias/frame contracts are proved over executable Dafny rather
 than a model of the removed Java copy helper. A reviewed, trusted resolved-AST
 adapter checks observation coverage, short-circuit paths and child-trace order;
 its correctness is not a Dafny theorem. Ghost erasure, generated classes and
-runtime behavior have separate gates and trust boundaries. Full native
-SHAKE/sponge/NTT/KEM and remaining Java-adapter trace composition are unfinished.
+runtime behavior have separate gates and trust boundaries. Native
+sampling/codec/KEM traces beyond SHAKE and remaining Java-adapter trace composition are unfinished.
 
-The HKDF array-input change is a [declared pre-release delta](source/epochs/keccak-006-predelta/README.md)
-against keccak-006: the gate checks the 0.10.0 bytes of its four paths in a
-detached view, and the HKDF source-trace job proves the new bytes. The next
-release epoch qualifies the built library and bundle that contain them.
+The HKDF array-input change, the NativeShake source traces and the QUIC TLS default
+group order are a
+[declared pre-release delta](source/epochs/keccak-006-predelta/README.md) against
+keccak-006: the gate checks the 0.10.0 bytes of their paths in a detached view, and
+the HKDF and SHAKE source-trace jobs and the test suite establish the new bytes. The next release epoch
+qualifies the built library and bundle that contain them. NativeShake's methods
+return ghost traces proved equal to functions of public values, with a two-run
+harness, a resolved-AST coverage checker and controls
+([`source/shake`](source/shake/)).
 
 The [obligation ledger](obligations.md) records the selected implementation route,
 mandatory evidence, assumptions and remaining work for issue #117. Its Python
