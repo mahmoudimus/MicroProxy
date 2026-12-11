@@ -5,6 +5,7 @@ package io.github.mahmoudimus.quic.tls;
 
 import io.github.mahmoudimus.quic.CipherSuite;
 import io.github.mahmoudimus.quic.QuicException;
+import io.github.mahmoudimus.quic.QuicVersion;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 
@@ -12,12 +13,17 @@ import java.time.Instant;
  * What a server seals into a session ticket, so that it can resume the session statelessly: the
  * resumption PSK and its suite, the age obfuscation, issue time and lifetime, whether and how much
  * early data the ticket allows, the server name and ALPN protocol of the session, the server's
- * QUIC transport parameters at the time, and a random identifier for single-use checks.
+ * QUIC transport parameters at the time, the QUIC version of the connection (null if the session
+ * named none), which alone may resume it (RFC 9369 section 5), and a random identifier for
+ * single-use checks.
+ *
+ * <p>Format 2 added the QUIC version; a format 1 ticket does not decode, so it is not resumed.
  */
 record ServerTicket(CipherSuite suite, byte[] psk, long ageAdd, Instant issued, long lifetimeSeconds,
-        long maxEarlyDataSize, String serverName, String alpn, byte[] transportParameters, byte[] id) {
+        long maxEarlyDataSize, String serverName, String alpn, byte[] transportParameters, QuicVersion quicVersion,
+        byte[] id) {
 
-    private static final int VERSION = 1;
+    private static final int VERSION = 2;
     static final int ID_LENGTH = 16;
 
     byte[] encode() {
@@ -33,6 +39,7 @@ record ServerTicket(CipherSuite suite, byte[] psk, long ageAdd, Instant issued, 
         }
         w.vector8(alpn.getBytes(StandardCharsets.ISO_8859_1));
         w.vector16(transportParameters);
+        w.u32(quicVersion != null ? quicVersion.wireValue() & 0xffffffffL : 0);
         w.bytes(id);
         return w.toByteArray();
     }
@@ -53,13 +60,15 @@ record ServerTicket(CipherSuite suite, byte[] psk, long ageAdd, Instant issued, 
             String serverName = r.u8("sni") == 1 ? new String(r.vector8(1, "sni"), StandardCharsets.US_ASCII) : null;
             String alpn = new String(r.vector8(1, "alpn"), StandardCharsets.ISO_8859_1);
             byte[] parameters = r.vector16(0, "transport parameters");
+            int wireVersion = (int) r.u32("quic version");
+            QuicVersion quicVersion = wireVersion != 0 ? QuicVersion.forWireValue(wireVersion) : null;
             byte[] id = r.bytes(ID_LENGTH, "id");
             r.expectEnd("ticket");
-            if (suite == null) {
+            if (suite == null || wireVersion != 0 && quicVersion == null) {
                 return null;
             }
             return new ServerTicket(suite, psk, ageAdd, Instant.ofEpochMilli(millis), lifetime, maxEarlyData,
-                    serverName, alpn, parameters, id);
+                    serverName, alpn, parameters, quicVersion, id);
         } catch (QuicException e) {
             return null;
         }

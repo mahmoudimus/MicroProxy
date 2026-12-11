@@ -680,24 +680,13 @@ public final class Connection {
         c.retrySrcCid = retrySrcCid;
         c.tokenValidator = tokens;
         c.newTokens = tokens != null ? config.newTokens : 0;
+        // RFC 9369 section 5: a ticket resumes only in the QUIC version it was issued in, which it seals
+        tls.quicVersion(version);
         if (selection != null) {
             c.versionSelection = selection;
-            // RFC 9369 section 5: a ticket resumes only in the QUIC version it was issued in, which
-            // the version_information sealed in it names (a ticket without one is version 1's)
-            tls.serverTransportParameters(remembered -> issuedIn(remembered) == version.wireValue(),
-                    clientParams -> c.selectVersion(clientParams, params));
+            tls.serverTransportParameters(clientParams -> c.selectVersion(clientParams, params));
         }
         return c;
-    }
-
-    /** The QUIC version a ticket was issued in, from the server transport parameters it remembers. */
-    private static int issuedIn(byte[] remembered) {
-        try {
-            VersionInformation info = TransportParameters.decode(remembered, true).versionInformation();
-            return info != null ? info.chosenVersion() : QuicVersion.V1.wireValue();
-        } catch (QuicException e) {
-            return 0; // no version: refused
-        }
     }
 
     /**
@@ -729,6 +718,7 @@ public final class Connection {
             initial.setKeys(Keys.initial(chosen, initialKeysCid, true));
             version = chosen;
             versionSwitched = true;
+            tls.quicVersion(chosen); // its tickets are the negotiated version's (RFC 9369 section 5)
         }
         List<Integer> available = new ArrayList<>();
         for (QuicVersion v : versionSelection.fullyDeployed()) {
@@ -2681,7 +2671,8 @@ public final class Connection {
                 pending.newTokens.remove(0);
                 continue;
             }
-            Frame.NewToken f = new Frame.NewToken(ByteBuffer.wrap(tokenValidator.validationToken(path.getAddress())));
+            Frame.NewToken f = new Frame.NewToken(
+                    ByteBuffer.wrap(tokenValidator.validationToken(path.getAddress(), version)));
             if (out.position() + f.encodedLength() > limit) {
                 break;
             }

@@ -294,7 +294,7 @@ public final class Endpoint {
         }
         IncomingToken incoming;
         try {
-            incoming = tokenValidator.validate(token, dcid, remote);
+            incoming = tokenValidator.validate(token, dcid, remote, version);
         } catch (QuicException e) {
             return new DatagramEvent.Response(initialClose(version, keys, scid, QuicException.INVALID_TOKEN, ""));
         }
@@ -341,7 +341,7 @@ public final class Endpoint {
         // The client's next Initial is addressed to this ID; it is looked up only through the token
         ConnectionId retryCid = config.cidLength() >= 8 ? config.cidGenerator.generateCid()
                 : ConnectionId.random(secureRandom, 8);
-        byte[] token = tokenValidator.retryToken(remote, dcid);
+        byte[] token = tokenValidator.retryToken(remote, dcid, version);
         PacketHeader.Retry retry = PacketHeader.Retry.create(version, scid, retryCid, token, dcid);
         ByteBuffer out = ByteBuffer.allocate(64 + token.length + 2 * ConnectionId.MAX_LENGTH);
         retry.encode(out);

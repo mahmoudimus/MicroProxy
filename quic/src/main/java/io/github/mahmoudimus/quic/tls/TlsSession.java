@@ -7,6 +7,7 @@ package io.github.mahmoudimus.quic.tls;
 import io.github.mahmoudimus.quic.CipherSuite;
 import io.github.mahmoudimus.quic.EncryptionLevel;
 import io.github.mahmoudimus.quic.QuicException;
+import io.github.mahmoudimus.quic.QuicVersion;
 import io.github.mahmoudimus.quic.Secrets;
 import java.nio.ByteBuffer;
 import java.security.cert.X509Certificate;
@@ -102,8 +103,8 @@ public final class TlsSession {
     private final ArrayDeque<SessionTicket> newTickets = new ArrayDeque<>();
     /** A server's check of the transport parameters a ticket remembers, before accepting 0-RTT. */
     Predicate<byte[]> earlyDataParameters;
-    /** A server's check of the transport parameters a ticket remembers, before resuming it; null for none. */
-    Predicate<byte[]> resumptionParameters;
+    /** A server's QUIC version, sealed in its tickets and required of those it resumes; null for none named. */
+    QuicVersion quicVersion;
     /** A server's choice of its transport parameters from the client's; null to send those given at creation. */
     TransportParametersSelector transportParametersSelector;
 
@@ -237,26 +238,39 @@ public final class TlsSession {
      * flight is written, for QUIC compatible version negotiation (RFC 9368, RFC 9369). Call before
      * any ClientHello is read.
      *
-     * <p>{@code resumption}, if not null, sees the transport parameters each offered ticket
-     * remembers (those this server sent when it issued the ticket) before the ticket is resumed:
-     * returning false passes the ticket over, so the handshake is a full one without 0-RTT, as RFC
-     * 9369 section 5 requires for a ticket of another QUIC version. {@code selector}, if not null,
-     * runs once the ClientHello the server answers is read and its ALPN protocol and certificate
-     * chosen, before 0-RTT is decided and anything is written (not on a ClientHello answered with
-     * a HelloRetryRequest): it returns the encoded transport parameters the server sends in
-     * EncryptedExtensions and seals in its tickets, in place of those given at creation, or throws
-     * to fail the handshake with its error.
+     * <p>{@code selector}, if not null, runs once the ClientHello the server answers is read, its
+     * offered tickets checked and its ALPN protocol and certificate chosen, before 0-RTT is decided
+     * and anything is written (not on a ClientHello answered with a HelloRetryRequest): it returns
+     * the encoded transport parameters the server sends in EncryptedExtensions and seals in its
+     * tickets, in place of those given at creation, or throws to fail the handshake with its error.
      *
-     * @param resumption accepts a ticket's remembered parameters, or null to accept any
      * @param selector chooses the server's parameters, or null to send those given at creation
      * @throws IllegalStateException on a client
      */
-    public void serverTransportParameters(Predicate<byte[]> resumption, TransportParametersSelector selector) {
+    public void serverTransportParameters(TransportParametersSelector selector) {
         if (client) {
             throw new IllegalStateException("a client sends the transport parameters it was created with");
         }
-        this.resumptionParameters = resumption;
         this.transportParametersSelector = selector;
+    }
+
+    /**
+     * Server: the QUIC version of the connection, for RFC 9369 section 5. A ticket is resumed (and
+     * its 0-RTT data accepted) only if it was issued under the version set when the ClientHello
+     * offering it is read; any other is passed over, so the handshake is a full one. Each ticket
+     * this session issues records the version set when it is sent, after the handshake. A server
+     * that moves the connection to another version sets that version from its {@linkplain
+     * #serverTransportParameters selector}, which runs after the offered tickets are checked. With
+     * none set, tickets record none and only such tickets are resumed.
+     *
+     * @param version the connection's QUIC version
+     * @throws IllegalStateException on a client
+     */
+    public void quicVersion(QuicVersion version) {
+        if (client) {
+            throw new IllegalStateException("a client's tickets are kept per version by its session cache");
+        }
+        this.quicVersion = Objects.requireNonNull(version, "version");
     }
 
     /**
