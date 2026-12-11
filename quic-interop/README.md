@@ -179,26 +179,29 @@ is an object with exactly these keys (`description` is optional):
 |---|---|
 | `schema` | `microproxy.quic-release/1` |
 | `source_commit` | 40-hex commit the image was built from and the results were run on |
-| `source_paths` | Repository-relative files or directories that make up the image; they must cover `quic/src/main`, `http3-codec/src/main`, `quic-interop/src/main`, `quic-interop/run_endpoint.sh` and `quic-interop/Dockerfile` |
+| `source_paths` | Repository-relative files or directories that make up the image; they must cover `quic-interop/Dockerfile`, `quic-interop/Dockerfile.dockerignore` and everything the Dockerfile copies: `pom.xml`, the `pom.xml` of `zstd-decoder`, `http2-codec`, `http3-codec`, `quic`, `microproxy`, `microproxy-otel`, `microproxy-starlark` and `quic-interop`, `quic/src/main`, `http3-codec/src/main`, `quic-interop/src/main` and `quic-interop/run_endpoint.sh` |
 | `source_sha256` | sha256 over `path NUL sha256(content) LF` for every file under `source_paths` at `source_commit`, sorted by path |
 | `image` | `{"reference": ..., "digest": "sha256:..."}` |
 | `standards` | Exactly the baseline revisions of the coverage ledger |
-| `tools` | `runner_commit` (40 hex) and `simulator` (image pinned by digest) |
+| `tools` | `runner_commit` (the runner the gate's functional case list comes from, `a1004d4b60a6894ea33736a555f294c663e54b22`) and `simulator` (image pinned by digest) |
 | `peers` | Peer name to image pinned by digest, for every peer the matrix names |
-| `coverage` | `{"path", "sha256"}` of the coverage ledger |
-| `results` | `{"path", "sha256"}` of each result file, in the format of [`results/`](results/) |
-| `matrix` | Required results: `case`, `role` (`client` or `server`, the endpoint's role), `peer` and `expect` (`succeeded` or `unsupported`); an `unsupported` entry also has `exit_code` 127, the owning `issue` and a `reason` |
+| `coverage` | `{"path", "sha256"}` of the coverage ledger; the path must be `quic-interop/coverage.json` |
+| `results` | `{"path", "sha256"}` of each result file, in the format of [`results/`](results/); a case named in a file's `unsupported_endpoint_cases` counts as unsupported in every role against every peer of that file's runs |
+| `matrix` | Required results: `case`, `role` (`client` or `server`, the endpoint's role), `peer` and `expect` (`succeeded` or `unsupported`); an `unsupported` entry also has `exit_code` 127, the owning `issue` and a `reason`. It lists each of the runner's 22 functional cases (`TESTCASES_QUIC`, not the measurements) in both roles against every peer of `peers`, and no other case |
 | `unresolved_issues` | Exactly the issues that own a non-`supported` coverage row |
 
-The gate fails when the checkout's files under `source_paths` (tracked, or untracked and not
-ignored) differ from `source_commit`, or `source_sha256` does not match them; when a result file
+The gate fails when the checkout's files under `source_paths` (tracked or untracked, ignored or
+not, because Docker copies ignored files too) differ from `source_commit`, or `source_sha256` does
+not match them; when the matrix lacks a functional case in a role against a pinned peer, names a
+case that is not one, or the manifest pins another runner; when a result file
 differs from its recorded sha256 or names another source commit (stale), image digest, runner,
 simulator or peer image; when a matrix entry has no recorded result, or any recorded result for it
 differs from `expect` (a failure is never accepted as unsupported, a repeat that failed is not
 hidden by one that passed, and exit 127 never satisfies a required success); when a result outside
 the matrix failed or was unsupported; when a peer or tool is missing or unpinned, or a standard
-revision is missing or wrong; and when the coverage ledger fails its checker or its unresolved
-issues differ from `unresolved_issues`. `--require-resolved` also fails while any `MUST` or
+revision is missing or wrong; and when the coverage ledger is not `quic-interop/coverage.json`,
+fails its checker or its unresolved issues differ from `unresolved_issues`.
+`--require-resolved` also fails while any `MUST` or
 `promised-optional` coverage row is not `supported`. The gate does not run the runner or ask a
 registry what an image tag points at. The 2026-10-28 results predate the current sources, so a
 manifest built from them fails with source drift.

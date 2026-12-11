@@ -15,31 +15,36 @@ Manifest keys (all required except ``description``; no other keys, no duplicate 
 - ``source_sha256``: ``source_digest`` of those paths at ``source_commit``;
 - ``image``: ``{"reference": ..., "digest": "sha256:<64 hex>"}``;
 - ``standards``: exactly the baseline revisions (``BASELINE``);
-- ``tools``: ``runner_commit`` (40 hex) and ``simulator`` (an image pinned by digest);
+- ``tools``: ``runner_commit`` (``RUNNER_COMMIT``, the runner ``FUNCTIONAL_CASES`` is taken
+  from) and ``simulator`` (an image pinned by digest);
 - ``peers``: peer name to image pinned by digest, for every peer the matrix names;
-- ``coverage``: ``{"path": ..., "sha256": ...}`` of the coverage ledger;
+- ``coverage``: ``{"path": ..., "sha256": ...}`` of the coverage ledger, whose path must be
+  ``quic-interop/coverage.json``;
 - ``results``: a non-empty list of ``{"path": ..., "sha256": ...}`` runner result files in the
   schema-1 format of ``quic-interop/results/`` (see ``parse_results``);
-- ``matrix``: the required ``{"case", "role", "peer", "expect"}`` results. ``role`` is the
-  endpoint's role (``client`` or ``server``) and ``expect`` is ``succeeded`` or ``unsupported``.
-  An ``unsupported`` entry also records ``exit_code`` 127 (the runner contract's "test case
-  not supported" exit), the ``issue`` that owns the gap and a ``reason``;
+- ``matrix``: the required ``{"case", "role", "peer", "expect"}`` results: every case of
+  ``FUNCTIONAL_CASES`` in both roles against every peer of ``peers``, and nothing else. ``role``
+  is the endpoint's role (``client`` or ``server``) and ``expect`` is ``succeeded`` or
+  ``unsupported``. An ``unsupported`` entry also records ``exit_code`` 127 (the runner
+  contract's "test case not supported" exit), the ``issue`` that owns the gap and a ``reason``;
 - ``unresolved_issues``: exactly the issues that own a non-``supported`` row of the coverage ledger.
 
 The gate fails (exit 1, one line per problem) when:
 
 - the sources drifted: ``source_sha256`` is not the digest of ``source_paths`` at
-  ``source_commit``, or the checkout's copy of those paths (tracked and untracked, not
-  ignored) differs from ``source_commit``;
+  ``source_commit``, or the checkout's copy of those paths (tracked, untracked and ignored
+  files alike, since Docker copies ignored files too) differs from ``source_commit``;
 - a result file's bytes differ from its recorded sha256, or the file was recorded for another
   source commit (stale), another image digest, another runner or simulator, or another peer image;
+- the matrix lacks a functional case in either role against a pinned peer, or names a case
+  that is not one, or the manifest pins another runner than the one those cases come from;
 - a matrix entry has no recorded result, or any recorded result for it differs from ``expect``:
   a failure is never accepted as unsupported, and a run that exits 127 is never accepted where
   success is required;
 - a recorded result outside the matrix failed or was unsupported;
 - a peer or tool is missing or not pinned by digest, or a standard revision is missing or wrong;
-- the coverage ledger fails ``check_quic_coverage.py``, differs from its recorded sha256, or its
-  unresolved issues differ from ``unresolved_issues``;
+- the coverage ledger is not ``quic-interop/coverage.json``, fails ``check_quic_coverage.py``,
+  differs from its recorded sha256, or its unresolved issues differ from ``unresolved_issues``;
 - with ``--require-resolved``: any MUST or promised-optional coverage row is not ``supported``.
 
 Usage: check_quic_release.py --manifest PATH [--root DIR] [--require-resolved]
@@ -70,9 +75,22 @@ ROLES = ('client', 'server')
 OUTCOMES = ('succeeded', 'failed', 'unsupported')
 EXPECTATIONS = ('succeeded', 'unsupported')
 UNSUPPORTED_EXIT = 127
-# What the interop image is built from (quic-interop/Dockerfile and its build-context allowlist).
-IMAGE_INPUTS = ('http3-codec/src/main', 'quic/src/main', 'quic-interop/Dockerfile',
-                'quic-interop/run_endpoint.sh', 'quic-interop/src/main')
+# What the interop image is built from: quic-interop/Dockerfile, its build-context allowlist
+# quic-interop/Dockerfile.dockerignore and every path the Dockerfile copies from that context (the
+# Maven project files the build reads and the sources of the modules the endpoint jar contains).
+IMAGE_INPUTS = ('pom.xml', 'http2-codec/pom.xml', 'http3-codec/pom.xml', 'http3-codec/src/main',
+                'microproxy/pom.xml', 'microproxy-otel/pom.xml', 'microproxy-starlark/pom.xml',
+                'quic/pom.xml', 'quic/src/main', 'quic-interop/Dockerfile',
+                'quic-interop/Dockerfile.dockerignore', 'quic-interop/pom.xml',
+                'quic-interop/run_endpoint.sh', 'quic-interop/src/main', 'zstd-decoder/pom.xml')
+# The quic-interop-runner commit whose functional test cases (TESTCASES_QUIC in testcases_quic.py;
+# not the goodput and crosstraffic measurements) a release matrix must cover. Pinning another
+# runner needs this list checked against it, so the gate rejects any other runner_commit.
+RUNNER_COMMIT = 'a1004d4b60a6894ea33736a555f294c663e54b22'
+FUNCTIONAL_CASES = ('handshake', 'transfer', 'longrtt', 'chacha20', 'multiplexing', 'retry', 'resumption',
+                    'zerortt', 'http3', 'blackhole', 'keyupdate', 'ecn', 'amplificationlimit', 'handshakeloss',
+                    'transferloss', 'handshakecorruption', 'transfercorruption', 'ipv6', 'v2', 'rebind-port',
+                    'rebind-addr', 'connectionmigration')
 
 TOP_KEYS = ('schema', 'description', 'source_commit', 'source_paths', 'source_sha256', 'image',
             'standards', 'tools', 'peers', 'coverage', 'results', 'matrix', 'unresolved_issues')
@@ -89,6 +107,8 @@ DIGEST = re.compile(r'sha256:[0-9a-f]{64}')
 PINNED = re.compile(r'[^\s@]+@sha256:[0-9a-f]{64}')
 CASE = re.compile(r'[a-z0-9][a-z0-9-]*')
 PEER = re.compile(r'[a-z0-9][a-z0-9._-]*')
+# An unsupported_endpoint_cases entry: a case name, optionally followed by its reason in parentheses.
+DECLARED = re.compile(r'(?P<case>[a-z0-9][a-z0-9-]*)(?: \(.*\S.*\))?')
 MAX_LISTED = 10
 
 
@@ -163,9 +183,11 @@ def commit_files(root: Path, commit: str, prefixes: list[str]) -> dict[str, str]
 
 
 def checkout_files(root: Path, prefixes: list[str]) -> dict[str, str]:
-    """Like ``commit_files``, for the working tree: tracked files that exist and untracked files
-    that are not ignored."""
-    listing = _git(root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard')
+    """Like ``commit_files``, for the working tree: tracked files that exist and every untracked
+    file, ignored or not. Docker reads the directory, not the index, so a file ``.gitignore``
+    matches (a keystore, build output) still goes into the image."""
+    pathspecs = [':(literal)' + prefix for prefix in prefixes]
+    listing = _git(root, 'ls-files', '-z', '--cached', '--others', '--', *pathspecs)
     files: dict[str, str] = {}
     for name in listing.split(b'\0'):
         path = name.decode('utf-8', 'surrogateescape')
@@ -220,8 +242,11 @@ def parse_results(document: Any, name: str) -> tuple[Results, list[str]]:
     """Read a runner result file in the schema-1 format of quic-interop/results/: ``schema`` 1,
     ``source_commit``, ``image_digest``, ``runner_commit``, ``peer_images`` (peer and
     ``simulator`` images pinned by digest) and ``runs``, each with one server, one client (one of
-    them ``microproxy``) and ``results`` of ``{"name", "result"}``. Other keys are allowed.
-    Returns the parsed file and its problems, each prefixed with ``name``."""
+    them ``microproxy``) and ``results`` of ``{"name", "result"}``. An optional
+    ``unsupported_endpoint_cases`` lists the cases the endpoint does not expose at all (it exits 127
+    for them before any peer is involved), each ``"<case>"`` or ``"<case> (<reason>)"``; each counts
+    as an ``unsupported`` result in every role and against every peer of the file's runs. Other keys
+    are allowed. Returns the parsed file and its problems, each prefixed with ``name``."""
     problems: list[str] = []
     parsed = Results(None, None, None, {}, [])
     if not isinstance(document, dict):
@@ -253,6 +278,8 @@ def parse_results(document: Any, name: str) -> tuple[Results, list[str]]:
     for index, run in enumerate(runs):
         run_problems.extend(_parse_run(name, index, run, images, parsed.outcomes))
     problems.extend(run_problems)
+    if 'unsupported_endpoint_cases' in document:
+        problems.extend(_declared_unsupported(name, document['unsupported_endpoint_cases'], parsed.outcomes))
     passed = document.get('passed_test_role_pairs')
     succeeded = sum(1 for outcome in parsed.outcomes if outcome.result == 'succeeded')
     # The count is only compared when every run could be read; otherwise it would repeat their problem.
@@ -296,6 +323,36 @@ def _parse_run(name: str, index: int, run: Any, images: dict[str, Any], outcomes
             continue
         seen.add(case)
         outcomes.append(Outcome(case, role, peer, value, where))
+    return problems
+
+
+def _declared_unsupported(name: str, declared: Any, outcomes: list[Outcome]) -> list[str]:
+    """Add an ``unsupported`` outcome for every ``unsupported_endpoint_cases`` entry in each role and
+    against each peer the runs recorded; a run that records the same case otherwise is a problem."""
+    where = '%s unsupported_endpoint_cases' % name
+    if not isinstance(declared, list):
+        return ['%s must be a list of "<case> (<reason>)" strings' % where]
+    pairs = sorted({(outcome.role, outcome.peer) for outcome in outcomes})
+    recorded = {(outcome.case, outcome.role, outcome.peer): outcome for outcome in outcomes}
+    problems: list[str] = []
+    seen = set()
+    for index, text in enumerate(declared):
+        match = DECLARED.fullmatch(text) if isinstance(text, str) else None
+        if match is None:
+            problems.append('%s[%d]: %r is not "<case>" or "<case> (<reason>)"' % (where, index, text))
+            continue
+        case = match.group('case')
+        if case in seen:
+            problems.append('%s: %s is listed twice' % (where, case))
+            continue
+        seen.add(case)
+        for role, peer in pairs:
+            run = recorded.get((case, role, peer))
+            if run is None:
+                outcomes.append(Outcome(case, role, peer, 'unsupported', where))
+            elif run.result != 'unsupported':
+                problems.append('%s: %s is declared unsupported, but %s records it as %s'
+                                % (where, label(case, role, peer), run.where, run.result))
     return problems
 
 
@@ -381,6 +438,9 @@ class Gate:
         commit = tools.get('runner_commit')
         if 'runner_commit' in tools and (not isinstance(commit, str) or not COMMIT.fullmatch(commit)):
             self.problem('tools: runner_commit %r is not a 40-hex commit' % (commit,))
+        elif 'runner_commit' in tools and commit != RUNNER_COMMIT:
+            self.problem('tools: runner_commit %s is not %s, the runner whose functional cases the gate requires;'
+                         ' check FUNCTIONAL_CASES against the new runner before pinning it' % (commit, RUNNER_COMMIT))
         simulator = tools.get(SIMULATOR)
         if SIMULATOR in tools and (not isinstance(simulator, str) or not PINNED.fullmatch(simulator)):
             self.problem('tools: %s %r is not pinned by digest (name@sha256:...)' % (SIMULATOR, simulator))
@@ -487,6 +547,11 @@ class Gate:
             listed = set(issues)
             if len(listed) != len(issues):
                 self.problem('unresolved_issues: an issue is listed twice')
+        if isinstance(entry, dict) and isinstance(entry.get('path'), str) \
+                and entry['path'] != coverage.DEFAULT_COVERAGE:
+            self.problem('coverage: path %r is not %s, the ledger a release is held to'
+                         % (entry['path'], coverage.DEFAULT_COVERAGE))
+            return listed
         data = self.read_bound('coverage', entry)
         if data is None:
             return listed
@@ -589,6 +654,12 @@ class Gate:
             required[key] = entry['expect']
             self.required[entry['expect']] += 1
             self.judge(key, entry['expect'], recorded.get(key, []))
+        for peer in sorted(self.peers):
+            for role in ROLES:
+                absent = [case for case in FUNCTIONAL_CASES if (case, role, peer) not in required]
+                if absent:
+                    self.problem('matrix omits %d of the %d functional case(s) as %s against %s: %s'
+                                 % (len(absent), len(FUNCTIONAL_CASES), role, peer, ', '.join(absent)))
         for key, outcomes in recorded.items():
             if key in required:
                 continue
@@ -615,6 +686,9 @@ class Gate:
             usable = False
             if 'case' in entry:
                 self.problem('%s: case %r is not a runner test case name' % (where, case))
+        elif case not in FUNCTIONAL_CASES:
+            usable = False
+            self.problem('%s: case %r is not a functional test case of runner %s' % (where, case, RUNNER_COMMIT))
         if role not in ROLES:
             usable = False
             if 'role' in entry:

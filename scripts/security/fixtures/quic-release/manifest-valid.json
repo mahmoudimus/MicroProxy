@@ -1,30 +1,16 @@
 {
   "schema": "microproxy.quic-release/1",
   "description": "Release gate fixture: every rule satisfied against the throwaway repository built from repo.json.",
-  "source_commit": "26fd419b176f205a070bcdb978961f7f025948ec",
-  "source_paths": [
-    "http3-codec/src/main",
-    "quic/src/main",
-    "quic-interop/Dockerfile",
-    "quic-interop/run_endpoint.sh",
-    "quic-interop/src/main"
-  ],
-  "source_sha256": "64db27048d5b108df674ff4cbcca40a644b8f0b8754cb7ff5b2683f72dc8a14e",
+  "source_commit": "9a8808867f2207eecbfbe165e3f7c47c84d22345",
+  "source_paths": ["pom.xml", "http2-codec/pom.xml", "http3-codec/pom.xml", "http3-codec/src/main", "microproxy/pom.xml", "microproxy-otel/pom.xml", "microproxy-starlark/pom.xml", "quic/pom.xml", "quic/src/main", "quic-interop/Dockerfile", "quic-interop/Dockerfile.dockerignore", "quic-interop/pom.xml", "quic-interop/run_endpoint.sh", "quic-interop/src/main", "zstd-decoder/pom.xml"],
+  "source_sha256": "4b74252251a9c667d39280b95ee42a02c3e172fab47987d73cab32e1bc2bbd19",
   "image": {
     "reference": "mahmoudimus/microproxy-quic-interop:fixture",
     "digest": "sha256:d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4"
   },
-  "standards": [
-    "RFC9000",
-    "RFC9001",
-    "RFC9002",
-    "RFC9368",
-    "RFC9369",
-    "RFC9221",
-    "draft-ietf-quic-reliable-stream-reset-11"
-  ],
+  "standards": ["RFC9000", "RFC9001", "RFC9002", "RFC9368", "RFC9369", "RFC9221", "draft-ietf-quic-reliable-stream-reset-11"],
   "tools": {
-    "runner_commit": "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5",
+    "runner_commit": "a1004d4b60a6894ea33736a555f294c663e54b22",
     "simulator": "martenseemann/quic-network-simulator@sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
   },
   "peers": {
@@ -36,69 +22,97 @@
     "sha256": "129fa2f1af91d807e81dfcd0eb1dc8528063fb81a3a3aa2f9c55856940263f2a"
   },
   "results": [
-    {
-      "path": "quic-interop/results/valid.json",
-      "sha256": "3079d7b496b9dee37dd9be80460912babd6e16401627cc716187691cb2467a89"
-    }
+    {"path": "quic-interop/results/valid.json", "sha256": "bd0bcd894228d6bc5ddec884f5378f4aa555ffd927ed19a4ee48c48a4393f571"}
   ],
   "matrix": [
-    {
-      "case": "handshake",
-      "role": "client",
-      "peer": "aioquic",
-      "expect": "succeeded"
-    },
-    {
-      "case": "transfer",
-      "role": "client",
-      "peer": "aioquic",
-      "expect": "succeeded"
-    },
-    {
-      "case": "v2",
-      "role": "client",
-      "peer": "aioquic",
-      "expect": "unsupported",
-      "exit_code": 127,
-      "issue": 117,
-      "reason": "The endpoint exits 127 for v2 until compatible version negotiation is complete."
-    },
-    {
-      "case": "handshake",
-      "role": "server",
-      "peer": "aioquic",
-      "expect": "succeeded"
-    },
-    {
-      "case": "transfer",
-      "role": "server",
-      "peer": "aioquic",
-      "expect": "succeeded"
-    },
-    {
-      "case": "v2",
-      "role": "server",
-      "peer": "aioquic",
-      "expect": "unsupported",
-      "exit_code": 127,
-      "issue": 117,
-      "reason": "The endpoint exits 127 for v2 until compatible version negotiation is complete."
-    },
-    {
-      "case": "handshake",
-      "role": "client",
-      "peer": "quic-go",
-      "expect": "succeeded"
-    },
-    {
-      "case": "handshake",
-      "role": "server",
-      "peer": "quic-go",
-      "expect": "succeeded"
-    }
+    {"case": "handshake", "role": "client", "peer": "aioquic", "expect": "succeeded"},
+    {"case": "transfer", "role": "client", "peer": "aioquic", "expect": "succeeded"},
+    {"case": "longrtt", "role": "client", "peer": "aioquic", "expect": "succeeded"},
+    {"case": "chacha20", "role": "client", "peer": "aioquic", "expect": "succeeded"},
+    {"case": "multiplexing", "role": "client", "peer": "aioquic", "expect": "succeeded"},
+    {"case": "retry", "role": "client", "peer": "aioquic", "expect": "succeeded"},
+    {"case": "resumption", "role": "client", "peer": "aioquic", "expect": "succeeded"},
+    {"case": "zerortt", "role": "client", "peer": "aioquic", "expect": "succeeded"},
+    {"case": "http3", "role": "client", "peer": "aioquic", "expect": "succeeded"},
+    {"case": "blackhole", "role": "client", "peer": "aioquic", "expect": "succeeded"},
+    {"case": "keyupdate", "role": "client", "peer": "aioquic", "expect": "succeeded"},
+    {"case": "ecn", "role": "client", "peer": "aioquic", "expect": "succeeded"},
+    {"case": "amplificationlimit", "role": "client", "peer": "aioquic", "expect": "succeeded"},
+    {"case": "handshakeloss", "role": "client", "peer": "aioquic", "expect": "succeeded"},
+    {"case": "transferloss", "role": "client", "peer": "aioquic", "expect": "succeeded"},
+    {"case": "handshakecorruption", "role": "client", "peer": "aioquic", "expect": "succeeded"},
+    {"case": "transfercorruption", "role": "client", "peer": "aioquic", "expect": "succeeded"},
+    {"case": "ipv6", "role": "client", "peer": "aioquic", "expect": "succeeded"},
+    {"case": "v2", "role": "client", "peer": "aioquic", "expect": "unsupported", "exit_code": 127, "issue": 117, "reason": "The endpoint exits 127 for v2 until compatible version negotiation is complete."},
+    {"case": "rebind-port", "role": "client", "peer": "aioquic", "expect": "succeeded"},
+    {"case": "rebind-addr", "role": "client", "peer": "aioquic", "expect": "succeeded"},
+    {"case": "connectionmigration", "role": "client", "peer": "aioquic", "expect": "succeeded"},
+    {"case": "handshake", "role": "server", "peer": "aioquic", "expect": "succeeded"},
+    {"case": "transfer", "role": "server", "peer": "aioquic", "expect": "succeeded"},
+    {"case": "longrtt", "role": "server", "peer": "aioquic", "expect": "succeeded"},
+    {"case": "chacha20", "role": "server", "peer": "aioquic", "expect": "succeeded"},
+    {"case": "multiplexing", "role": "server", "peer": "aioquic", "expect": "succeeded"},
+    {"case": "retry", "role": "server", "peer": "aioquic", "expect": "succeeded"},
+    {"case": "resumption", "role": "server", "peer": "aioquic", "expect": "succeeded"},
+    {"case": "zerortt", "role": "server", "peer": "aioquic", "expect": "succeeded"},
+    {"case": "http3", "role": "server", "peer": "aioquic", "expect": "succeeded"},
+    {"case": "blackhole", "role": "server", "peer": "aioquic", "expect": "succeeded"},
+    {"case": "keyupdate", "role": "server", "peer": "aioquic", "expect": "succeeded"},
+    {"case": "ecn", "role": "server", "peer": "aioquic", "expect": "succeeded"},
+    {"case": "amplificationlimit", "role": "server", "peer": "aioquic", "expect": "succeeded"},
+    {"case": "handshakeloss", "role": "server", "peer": "aioquic", "expect": "succeeded"},
+    {"case": "transferloss", "role": "server", "peer": "aioquic", "expect": "succeeded"},
+    {"case": "handshakecorruption", "role": "server", "peer": "aioquic", "expect": "succeeded"},
+    {"case": "transfercorruption", "role": "server", "peer": "aioquic", "expect": "succeeded"},
+    {"case": "ipv6", "role": "server", "peer": "aioquic", "expect": "succeeded"},
+    {"case": "v2", "role": "server", "peer": "aioquic", "expect": "unsupported", "exit_code": 127, "issue": 117, "reason": "The endpoint exits 127 for v2 until compatible version negotiation is complete."},
+    {"case": "rebind-port", "role": "server", "peer": "aioquic", "expect": "succeeded"},
+    {"case": "rebind-addr", "role": "server", "peer": "aioquic", "expect": "succeeded"},
+    {"case": "connectionmigration", "role": "server", "peer": "aioquic", "expect": "succeeded"},
+    {"case": "handshake", "role": "client", "peer": "quic-go", "expect": "succeeded"},
+    {"case": "transfer", "role": "client", "peer": "quic-go", "expect": "succeeded"},
+    {"case": "longrtt", "role": "client", "peer": "quic-go", "expect": "succeeded"},
+    {"case": "chacha20", "role": "client", "peer": "quic-go", "expect": "succeeded"},
+    {"case": "multiplexing", "role": "client", "peer": "quic-go", "expect": "succeeded"},
+    {"case": "retry", "role": "client", "peer": "quic-go", "expect": "succeeded"},
+    {"case": "resumption", "role": "client", "peer": "quic-go", "expect": "succeeded"},
+    {"case": "zerortt", "role": "client", "peer": "quic-go", "expect": "succeeded"},
+    {"case": "http3", "role": "client", "peer": "quic-go", "expect": "succeeded"},
+    {"case": "blackhole", "role": "client", "peer": "quic-go", "expect": "succeeded"},
+    {"case": "keyupdate", "role": "client", "peer": "quic-go", "expect": "succeeded"},
+    {"case": "ecn", "role": "client", "peer": "quic-go", "expect": "succeeded"},
+    {"case": "amplificationlimit", "role": "client", "peer": "quic-go", "expect": "succeeded"},
+    {"case": "handshakeloss", "role": "client", "peer": "quic-go", "expect": "succeeded"},
+    {"case": "transferloss", "role": "client", "peer": "quic-go", "expect": "succeeded"},
+    {"case": "handshakecorruption", "role": "client", "peer": "quic-go", "expect": "succeeded"},
+    {"case": "transfercorruption", "role": "client", "peer": "quic-go", "expect": "succeeded"},
+    {"case": "ipv6", "role": "client", "peer": "quic-go", "expect": "succeeded"},
+    {"case": "v2", "role": "client", "peer": "quic-go", "expect": "unsupported", "exit_code": 127, "issue": 117, "reason": "The endpoint exits 127 for v2 until compatible version negotiation is complete."},
+    {"case": "rebind-port", "role": "client", "peer": "quic-go", "expect": "succeeded"},
+    {"case": "rebind-addr", "role": "client", "peer": "quic-go", "expect": "succeeded"},
+    {"case": "connectionmigration", "role": "client", "peer": "quic-go", "expect": "succeeded"},
+    {"case": "handshake", "role": "server", "peer": "quic-go", "expect": "succeeded"},
+    {"case": "transfer", "role": "server", "peer": "quic-go", "expect": "succeeded"},
+    {"case": "longrtt", "role": "server", "peer": "quic-go", "expect": "succeeded"},
+    {"case": "chacha20", "role": "server", "peer": "quic-go", "expect": "succeeded"},
+    {"case": "multiplexing", "role": "server", "peer": "quic-go", "expect": "succeeded"},
+    {"case": "retry", "role": "server", "peer": "quic-go", "expect": "succeeded"},
+    {"case": "resumption", "role": "server", "peer": "quic-go", "expect": "succeeded"},
+    {"case": "zerortt", "role": "server", "peer": "quic-go", "expect": "succeeded"},
+    {"case": "http3", "role": "server", "peer": "quic-go", "expect": "succeeded"},
+    {"case": "blackhole", "role": "server", "peer": "quic-go", "expect": "succeeded"},
+    {"case": "keyupdate", "role": "server", "peer": "quic-go", "expect": "succeeded"},
+    {"case": "ecn", "role": "server", "peer": "quic-go", "expect": "succeeded"},
+    {"case": "amplificationlimit", "role": "server", "peer": "quic-go", "expect": "succeeded"},
+    {"case": "handshakeloss", "role": "server", "peer": "quic-go", "expect": "succeeded"},
+    {"case": "transferloss", "role": "server", "peer": "quic-go", "expect": "succeeded"},
+    {"case": "handshakecorruption", "role": "server", "peer": "quic-go", "expect": "succeeded"},
+    {"case": "transfercorruption", "role": "server", "peer": "quic-go", "expect": "succeeded"},
+    {"case": "ipv6", "role": "server", "peer": "quic-go", "expect": "succeeded"},
+    {"case": "v2", "role": "server", "peer": "quic-go", "expect": "unsupported", "exit_code": 127, "issue": 117, "reason": "The endpoint exits 127 for v2 until compatible version negotiation is complete."},
+    {"case": "rebind-port", "role": "server", "peer": "quic-go", "expect": "succeeded"},
+    {"case": "rebind-addr", "role": "server", "peer": "quic-go", "expect": "succeeded"},
+    {"case": "connectionmigration", "role": "server", "peer": "quic-go", "expect": "succeeded"}
   ],
-  "unresolved_issues": [
-    116,
-    117
-  ]
+  "unresolved_issues": [116, 117]
 }
