@@ -268,6 +268,7 @@ final class SocksHandshake {
             case ProxyFailure.TlsFailed f -> Socks.REPLY_GENERAL_FAILURE;
             case ProxyFailure.BadServerResponse f -> Socks.REPLY_GENERAL_FAILURE;
             case ProxyFailure.NoConnectionAvailable f -> Socks.REPLY_GENERAL_FAILURE;
+            case ProxyFailure.NoTunnelAgent f -> Socks.REPLY_GENERAL_FAILURE;
             case ProxyFailure.BadRequest f -> Socks.REPLY_GENERAL_FAILURE;
             case ProxyFailure.RequestTooLarge f -> Socks.REPLY_GENERAL_FAILURE;
         };

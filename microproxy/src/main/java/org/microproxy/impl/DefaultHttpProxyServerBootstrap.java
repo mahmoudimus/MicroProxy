@@ -15,6 +15,7 @@ import java.util.Objects;
 import java.util.Properties;
 import java.util.function.Consumer;
 import org.microproxy.ActivityTracker;
+import org.microproxy.AgentOptions;
 import org.microproxy.ChainedProxyManager;
 import org.microproxy.DefaultHostResolver;
 import org.microproxy.DrainStrategy;
@@ -33,6 +34,7 @@ import org.microproxy.HttpProxyServerBootstrap;
 import org.microproxy.MitmManager;
 import org.microproxy.ProxyAuthenticator;
 import org.microproxy.ProxyProtocolMode;
+import org.microproxy.RelayOptions;
 import org.microproxy.RetryBackoff;
 import org.microproxy.ReverseProxyMode;
 import org.microproxy.ScriptCallObserver;
@@ -95,6 +97,15 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     /** The listener serves SOCKS clients only ({@code socks5} mode) / besides HTTP ones. */
     boolean socksServer;
     boolean socksDetection;
+    /** The reverse-tunnel relay's options; null when the proxy is no relay. */
+    RelayOptions relay;
+    /** The reverse-tunnel agent's options; null when the proxy is no agent. */
+    AgentOptions agent;
+    /**
+     * Makes the server's {@link TunnelService} instead of the relay's or agent's own, for tests of
+     * its lifecycle; null for the real one.
+     */
+    java.util.function.Function<DefaultHttpProxyServer, TunnelService> tunnelServiceForTests;
     Duration idleConnectionTimeout = Duration.ofSeconds(70);
     int connectTimeoutMs = 40_000;
     SocketBuffers socketBuffers = SocketBuffers.UNSET;
@@ -218,6 +229,9 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         c.keepHostHeader = keepHostHeader;
         c.socksServer = socksServer;
         c.socksDetection = socksDetection;
+        c.relay = relay;
+        c.agent = agent;
+        c.tunnelServiceForTests = tunnelServiceForTests;
         c.idleConnectionTimeout = idleConnectionTimeout;
         c.connectTimeoutMs = connectTimeoutMs;
         c.socketBuffers = socketBuffers;
@@ -870,6 +884,18 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     @Override
     public HttpProxyServerBootstrap withReverseProxy(ReverseProxyMode mode) {
         this.reverseProxy = mode;
+        return this;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withRelay(RelayOptions options) {
+        this.relay = options;
+        return this;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withAgent(AgentOptions options) {
+        this.agent = options;
         return this;
     }
 

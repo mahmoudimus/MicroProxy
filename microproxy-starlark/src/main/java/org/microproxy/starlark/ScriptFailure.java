@@ -20,10 +20,10 @@ import org.microproxy.thirdparty.starlark.syntax.TypeConstructor;
  *   <li>{@code kind}: the failure in snake case ({@code "unresolved_host"}, {@code
  *       "connect_failed"}, {@code "tls_failed"}, {@code "server_timeout"}, {@code
  *       "bad_server_response"}, {@code "no_route"}, {@code "no_connection_available"}, {@code
- *       "bad_request"}, {@code "request_too_large"});
+ *       "no_tunnel_agent"}, {@code "bad_request"}, {@code "request_too_large"});
  *   <li>{@code status}: the status of the proxy's default answer;
- *   <li>{@code host}: the server's name (without the port), or {@code None} when the failure
- *       concerns no server;
+ *   <li>{@code host}: the server's name (without the port), the backend's name for {@code
+ *       no_tunnel_agent}, or {@code None} when the failure concerns no server;
  *   <li>{@code message}: the cause's message or the reason, never a stack trace.
  * </ul>
  */
@@ -62,6 +62,7 @@ public final class ScriptFailure implements Structure {
             case ProxyFailure.BadServerResponse f -> "bad_server_response";
             case ProxyFailure.NoRoute f -> "no_route";
             case ProxyFailure.NoConnectionAvailable f -> "no_connection_available";
+            case ProxyFailure.NoTunnelAgent f -> "no_tunnel_agent";
             case ProxyFailure.BadRequest f -> "bad_request";
             case ProxyFailure.RequestTooLarge f -> "request_too_large";
         };
@@ -76,6 +77,7 @@ public final class ScriptFailure implements Structure {
             case ProxyFailure.BadServerResponse f -> f.hostAndPort();
             case ProxyFailure.NoRoute f -> f.hostAndPort();
             case ProxyFailure.NoConnectionAvailable f -> f.hostAndPort();
+            case ProxyFailure.NoTunnelAgent f -> f.backend();
             case ProxyFailure.BadRequest f -> null;
             case ProxyFailure.RequestTooLarge f -> null;
         };
@@ -102,6 +104,7 @@ public final class ScriptFailure implements Structure {
             case ProxyFailure.NoRoute f -> f.hostAndPort() == null
                     ? "the request names no host" : "no route to " + f.hostAndPort();
             case ProxyFailure.NoConnectionAvailable f -> "no server connection available for " + f.hostAndPort();
+            case ProxyFailure.NoTunnelAgent f -> "no tunnel agent connected for backend " + f.backend();
             case ProxyFailure.BadRequest f -> f.reason();
             case ProxyFailure.RequestTooLarge f -> "request body larger than " + f.maxBytes() + " bytes";
         };

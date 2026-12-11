@@ -304,6 +304,33 @@ public interface HttpProxyServerBootstrap {
     }
 
     /**
+     * Runs as a relay for reverse tunnels (see {@link RelayOptions}): agents dial in and serve the
+     * backends they name, and user requests are sent down their tunnels. {@code null} (the default)
+     * is no relay. Starting fails as {@link RelayOptions} describes, and with {@link #withAgent}.
+     *
+     * @param options the relay's options, or {@code null}
+     * @return this bootstrap
+     */
+    default HttpProxyServerBootstrap withRelay(RelayOptions options) {
+        if (options == null) return this;
+        throw new UnsupportedOperationException(getClass().getName() + " does not support reverse tunnels");
+    }
+
+    /**
+     * Runs as an agent for reverse tunnels (see {@link AgentOptions}): the proxy dials out to a
+     * relay and serves the requests that come down its tunnels to one backend. {@code null} (the
+     * default) is no agent. Starting fails as {@link AgentOptions} describes, and with {@link
+     * #withRelay}.
+     *
+     * @param options the agent's options, or {@code null}
+     * @return this bootstrap
+     */
+    default HttpProxyServerBootstrap withAgent(AgentOptions options) {
+        if (options == null) return this;
+        throw new UnsupportedOperationException(getClass().getName() + " does not support reverse tunnels");
+    }
+
+    /**
      * Makes the listener a SOCKS server (mitmproxy's {@code socks5} mode): SOCKS5 (RFC 1928), and
      * SOCKS4 and 4a, with the {@code CONNECT} command only. With a {@link #withProxyAuthenticator
      * proxy authenticator}, SOCKS5 clients authenticate with a username and password (RFC 1929),

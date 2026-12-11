@@ -6689,6 +6689,8 @@ final class ClientConnection implements Runnable {
             case ProxyFailure.BadRequest f -> errorResponse(ex, f.status(), "Bad Request: " + f.reason());
             case ProxyFailure.NoConnectionAvailable f ->
                     errorResponse(ex, f.status(), "Service Unavailable: no server connection available");
+            case ProxyFailure.NoTunnelAgent f ->
+                    errorResponse(ex, f.status(), "Service Unavailable: no tunnel agent connected");
             case ProxyFailure.ServerTimeout f -> errorResponse(ex, f.status(), "Gateway Timeout");
             case ProxyFailure.RequestTooLarge f -> errorResponse(ex, f.status(), "Request Entity Too Large");
             case ProxyFailure.UnresolvedHost f -> badGateway(ex);
