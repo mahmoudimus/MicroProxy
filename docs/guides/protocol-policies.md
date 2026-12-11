@@ -139,7 +139,10 @@ requests in progress are done. The proxy enforces these already: see
 A request's filters can choose `max_stream_duration` and `stream_idle_timeout` for themselves, as
 Envoy's routes can: `HttpFilters.maxStreamDuration()` and `HttpFilters.streamIdleTimeout()`
 (`HttpFiltersBuilder.maxStreamDuration` and `.streamIdleTimeout`), where `null` keeps the
-policy's, zero turns the limit off, and the first filter of a chain that chooses wins.
+policy's, zero turns the limit off, and the first filter of a chain that chooses wins. A Starlark
+script chooses them with its `upstream_policy` hook (`max_stream_duration_ms`,
+`stream_idle_timeout_ms`; see [Per-request retries and
+limits](scripting.md#per-request-retries-and-limits)).
 
 The proxy enforces every field above: see [Connection lifetime](#connection-lifetime),
 [Request and stream timeouts](#request-and-stream-timeouts),

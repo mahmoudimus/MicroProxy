@@ -731,6 +731,18 @@ final class ClientConnection implements Runnable {
          */
         UpstreamCircuitBreakers.Slot pendingSlot;
         UpstreamCircuitBreakers.Slot requestSlot;
+        /**
+         * The {@code max_retries} slot of the retry in progress ({@link
+         * UpstreamCircuitBreakers#tryAcquireRetry}), held from the retry's decision until its attempt
+         * has an outcome (its final response head, an interim response relayed to the client, or a
+         * failure), or the exchange's end.
+         */
+        UpstreamCircuitBreakers.Slot retrySlot;
+        /**
+         * The retry policy for this exchange: its filters' ({@link HttpFilters#retryPolicy()}), else
+         * the server's; null for none. Resolved once the filters are made ({@link #retryPolicy}).
+         */
+        org.microproxy.RetryPolicy retryPolicy;
         /** The retry policy's state for this exchange ({@link Retries#forRequest}); null when no policy applies to it. */
         Retries retries;
         /** An interim ({@code 1xx}) response has been relayed to the client: no retry may follow it. */
@@ -2510,6 +2522,7 @@ final class ClientConnection implements Runnable {
 
     /** Handles a request whose filters have been created. Returns whether the client connection stays open. */
     private boolean handleFilteredRequest(Exchange ex) throws IOException {
+        ex.retryPolicy = retryPolicy(ex);
         HttpRequest request = ex.request;
         int maxBuffer = server.filtersSource.getMaximumRequestBufferSizeInBytes();
         if (maxBuffer <= 0 && !ProxyUtils.isCONNECT(request)) {
@@ -2522,10 +2535,10 @@ final class ClientConnection implements Runnable {
             }
             ex.request = full;
         }
-        if (server.retryPolicy != null && !(ex.request instanceof FullHttpRequest) && ex.body.hasBody()
-                && ex.channel.tunnelProtocol() == null && Retries.mayRetry(server.retryPolicy, ex.request)) {
+        if (ex.retryPolicy != null && !(ex.request instanceof FullHttpRequest) && ex.body.hasBody()
+                && ex.channel.tunnelProtocol() == null && Retries.mayRetry(ex.retryPolicy, ex.request)) {
             // The retry policy may send the request again, which needs its body at hand.
-            if (!readForReplay(ex, server.retryPolicy.maxReplayBytes())) return false;
+            if (!readForReplay(ex, ex.retryPolicy.maxReplayBytes())) return false;
         }
 
         HttpResponse shortCircuit = requestHook(ex.filters, ex.request, false);
@@ -2848,7 +2861,7 @@ final class ClientConnection implements Runnable {
             return respondFailure(ex, new ProxyFailure.NoConnectionAvailable(hostAndPort), false);
         }
         boolean replayable = ex.request instanceof FullHttpRequest || !ex.body.hasBody();
-        ex.retries = webSocket || ex.forwarding != null ? null : Retries.forRequest(server.retryPolicy, ex.request, ex.body);
+        ex.retries = webSocket || ex.forwarding != null ? null : Retries.forRequest(ex.retryPolicy, ex.request, ex.body);
         // A request a coalesced HTTP/2 connection answered 421 goes again on one of its own.
         boolean coalesce = true;
         // The retry policy sends the request again: after its backoff.
@@ -3079,8 +3092,22 @@ final class ClientConnection implements Runnable {
      * @return whether to send the request again
      */
     private boolean retrying(Exchange ex, ProxyStats.ClusterStats cluster, Retries.Decision decision, String why) {
+        // The retry before, if any, is over: its attempt has an outcome.
+        releaseRetry(ex);
         switch (decision) {
             case RETRY -> {
+                UpstreamCircuitBreakers.Slot slot = server.circuitBreakers.tryAcquireRetry(ex.requestSlot,
+                        ex.retries.policy().budget().orElse(null));
+                if (slot == null) {
+                    // The upstream's max_retries breaker is open, or the retry budget has no room:
+                    // the attempt's failure or response stands, as Envoy's retry overflow.
+                    LOG.log(Level.DEBUG, ex.log + "retry after " + why + " refused: max_retries or the retry budget"
+                            + " reached");
+                    cluster.rqRetryOverflow.inc();
+                    ex.flow.addResponseFlag(ResponseFlag.UPSTREAM_OVERFLOW);
+                    return false;
+                }
+                ex.retrySlot = slot;
                 cluster.rqRetry.inc();
                 if (LOG.isLoggable(Level.DEBUG)) {
                     LOG.log(Level.DEBUG, ex.log + "retry " + ex.retries.retried() + " of "
@@ -3109,7 +3136,11 @@ final class ClientConnection implements Runnable {
      * {@code upstream_rq_retry_success}.
      */
     private void retryOnStatus(Exchange ex, ServerConnection conn, HttpResponse response) throws IOException {
-        if (!retriable(ex) || ex.forwarding != null) return;
+        if (!retriable(ex) || ex.forwarding != null) {
+            // No retry can follow: the retry before, if any, is over with this head.
+            releaseRetry(ex);
+            return;
+        }
         int code = conn.responseStatus(response);
         Retries.Decision decision = ex.retries.decide(code);
         if (decision == Retries.Decision.NO && ex.retries.retried() > 0) {
@@ -3133,7 +3164,8 @@ final class ClientConnection implements Runnable {
      */
     private static void awaitPerTry(Exchange ex, ServerConnection conn) throws IOException {
         long left = ex.perTryDeadline - System.nanoTime();
-        long millis = left <= 0 ? 0 : Math.max(1, (left + 999_999) / 1_000_000);
+        // (Rounded up, without overflowing for a per-try timeout of centuries.)
+        long millis = left <= 0 ? 0 : TimeUnit.NANOSECONDS.toMillis(left - 1) + 1;
         if (millis > 0 && conn.awaitResponse((int) Math.min(Integer.MAX_VALUE, millis))) return;
         if (ex.perTryDeadline - System.nanoTime() > TimeUnit.MILLISECONDS.toNanos(10)) {
             // An HTTP/1.1 connection's own read timeout, shorter than what was left: that is the idle timeout.
@@ -3683,6 +3715,9 @@ final class ClientConnection implements Runnable {
             }
             if (code >= 100 && code < 200 && code != 101) {
                 ex.interimRelayed = true;
+                // No retry may follow it, so the retry before, if any, is over (Envoy drops its
+                // retry state on a 1xx): its max_retries slot goes back now, not when the body ends.
+                releaseRetry(ex);
                 writeToClient(() -> ex.channel.writeInformational(response));
                 continue;
             }
@@ -6698,9 +6733,18 @@ final class ClientConnection implements Runnable {
         }
     }
 
+    private static void releaseRetry(Exchange ex) {
+        UpstreamCircuitBreakers.Slot slot = ex.retrySlot;
+        if (slot != null) {
+            ex.retrySlot = null;
+            slot.release();
+        }
+    }
+
     /** Gives back every circuit breaker slot {@code ex} still holds. */
     private static void releaseUpstreamSlots(Exchange ex) {
         releasePending(ex);
+        releaseRetry(ex);
         UpstreamCircuitBreakers.Slot request = ex.requestSlot;
         if (request != null) {
             ex.requestSlot = null;
@@ -6771,6 +6815,27 @@ final class ClientConnection implements Runnable {
             ex.tlsHandshakeTimeout = own != null && own.isPositive() ? own : server.tlsHandshakeTimeout;
         }
         return ex.tlsHandshakeTimeout;
+    }
+
+    /**
+     * The retry policy for {@code ex}: its filters' ({@link HttpFilters#retryPolicy()}), which
+     * keeps the server policy's retry budget when it has none of its own, else the server's; null
+     * for none. A policy with a budget has the circuit breakers count requests from now on.
+     */
+    private org.microproxy.RetryPolicy retryPolicy(Exchange ex) {
+        org.microproxy.RetryPolicy policy = server.retryPolicy;
+        org.microproxy.RetryPolicy own = null;
+        try {
+            own = ex.filters.retryPolicy();
+        } catch (RuntimeException e) {
+            LOG.log(Level.WARNING, ex.log + "retryPolicy threw; using the server's", e);
+        }
+        if (own != null) {
+            policy = own.budget().isEmpty() && policy != null && policy.budget().isPresent()
+                    ? own.toBuilder().budget(policy.budget().get()).build() : own;
+        }
+        if (policy != null && policy.budget().isPresent()) server.circuitBreakers.countRequests();
+        return policy;
     }
 
     /**

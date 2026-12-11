@@ -285,6 +285,10 @@ public final class Launcher {
               --retry-non-idempotent       retry POST, PATCH and other non-idempotent methods too
               --retry-max-replay-bytes <n>  largest request body read ahead so it can be sent
                                            again (default 65536); larger ones are not retried
+              --retry-budget <percent>[,<min>]  Envoy's retry budget: retries in progress to an
+                                           upstream at most <percent> of its requests in
+                                           progress, always <min> (default 3); default (Envoy's
+                                           20,3), or off (the default); over it, no retry (UO)
               --outlier-detection <spec>   Envoy's outlier detection: eject an upstream (chained
                                            proxy or server) after consecutive failures:
                                            consecutive_5xx=N,base_ejection_time=ms,
@@ -836,6 +840,7 @@ public final class Launcher {
                 case "--retry-backoff" -> retryPolicy(bootstrap, b -> b.backoff(RetryPolicy.parseBackoff(value(queue, arg))));
                 case "--retry-non-idempotent" -> retryPolicy(bootstrap, b -> b.retryNonIdempotent(true));
                 case "--retry-max-replay-bytes" -> retryPolicy(bootstrap, b -> b.maxReplayBytes(intValue(queue, arg)));
+                case "--retry-budget" -> retryPolicy(bootstrap, b -> b.budget(parseRetryBudget(value(queue, arg))));
                 case "--outlier-detection" -> {
                     String spec = value(queue, arg);
                     bootstrap.withOutlierDetection(spec.strip().equalsIgnoreCase("off") ? null : OutlierDetection.parse(spec));
@@ -1352,6 +1357,12 @@ public final class Launcher {
         CircuitBreakers breakers = bootstrap.getCircuitBreakers();
         bootstrap.withCircuitBreakers(proxy ? breakers.forChainedProxy(hostAndPort, thresholds)
                 : breakers.forHost(hostAndPort, thresholds));
+    }
+
+    /** {@code --retry-budget}: {@code off} (or {@code none}) for none, else as {@link RetryPolicy.Budget#parse} reads it. */
+    private static RetryPolicy.Budget parseRetryBudget(String spec) {
+        String s = spec.strip();
+        return s.equalsIgnoreCase("off") || s.equalsIgnoreCase("none") ? null : RetryPolicy.Budget.parse(s);
     }
 
     /** Changes the retry policy set so far (or a new one) with {@code change}: {@code --retry-on} and the flags beside it. */

@@ -1643,6 +1643,12 @@ public interface HttpProxyServerBootstrap {
      * connection, a stream an HTTP/2 or HTTP/3 server did not process, the next route of a {@link
      * ChainedProxyManager}).
      *
+     * <p>A retry also needs room under the upstream's {@code max_retries} circuit breaker ({@link
+     * #withCircuitBreakers}), or, for a policy with a {@link RetryPolicy#budget() retry budget},
+     * which overrides {@code max_retries} as in Envoy, in that budget; one refused is not sent,
+     * and the attempt's answer gets the {@code UO} response flag. A request's filters can choose
+     * a policy of their own ({@link HttpFilters#retryPolicy()}).
+     *
      * @param retryPolicy the policy, or null for none
      * @return this bootstrap
      */

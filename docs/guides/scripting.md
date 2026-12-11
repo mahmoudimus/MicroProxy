@@ -77,6 +77,7 @@ stats](../observability/metrics.md#script-stats).
 | HTTP | `on_request`, `on_response`, `buffer_request`, `buffer_response` | [Running a script](#running-a-script) |
 | Routing and interception | `upstream`, `allow_mitm`, `on_client_hello` | [Deciding by the ClientHello](#deciding-by-the-clienthello) |
 | Failures | `on_failure` | [Answering failures](#answering-failures) |
+| Retries and limits | `upstream_policy` | [Per-request retries and limits](#per-request-retries-and-limits) |
 | Authentication | `authenticate` | [Authenticating clients](#authenticating-clients) |
 | WebSockets | `on_websocket_frame`, `on_websocket_message` | [WebSocket examples](#websocket-examples), [WebSocket message examples](#websocket-message-examples) |
 | HTTP/2 and HTTP/3 frames | `on_frame` | [HTTP/2 and HTTP/3 frames](#frames) |
@@ -116,6 +117,32 @@ def on_failure(req, failure, ctx):
                         content_type="application/json")
     return None  # the FailureResponder's answer, or the proxy's default
 ```
+
+## Per-request retries and limits
+
+`upstream_policy` sets what Envoy sets per route: the request's [retry
+policy](upstream-resilience.md#retry-policy), and its [max_stream_duration](protocol-policies.md#max_stream_duration)
+and `stream_idle_timeout`. It runs once per request, before `on_request`, with the request as the
+client sent it:
+
+```python
+def upstream_policy(req, ctx):
+    if req.path.startswith("/api/"):
+        # Idempotent API calls: retry 5xx and resets twice, two seconds per try.
+        return {"retry_on": "5xx,reset", "num_retries": 2, "per_try_timeout_ms": 2000,
+                "max_stream_duration_ms": 10000}
+    if req.path.startswith("/events/"):
+        # Server-sent events: never retried, no duration limit.
+        return {"retry_on": "", "max_stream_duration_ms": 0}
+    return None  # the proxy's settings
+```
+
+A dict with a retry key replaces the proxy's retry policy for that request, from Envoy's defaults
+(one retry, a 25 ms to 250 ms backoff) and keeping the proxy's [retry
+budget](upstream-resilience.md#retry-budget); `"retry_on": ""` turns retries off. Only idempotent
+methods are retried, and only while the body is replayable, whatever the dict says. A key the
+proxy does not know, or a value of the wrong kind, fails the hook: the failure is logged, and the
+request goes on with the proxy's settings.
 
 ## Authenticating clients
 

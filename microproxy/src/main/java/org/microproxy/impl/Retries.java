@@ -98,9 +98,9 @@ final class Retries {
         return retried;
     }
 
-    /** The per-try timeout in nanoseconds; 0 for none. */
+    /** The per-try timeout in nanoseconds, {@link Long#MAX_VALUE} for one too long to count in them; 0 for none. */
     long perTryTimeoutNanos() {
-        return policy.perTryTimeout().map(java.time.Duration::toNanos).orElse(0L);
+        return policy.perTryTimeout().map(ByteReader::nanos).orElse(0L);
     }
 
     /**

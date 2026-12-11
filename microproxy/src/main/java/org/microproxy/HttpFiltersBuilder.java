@@ -80,6 +80,7 @@ public final class HttpFiltersBuilder {
     private MitmServerHandshake mitmServerHandshake;
     private Duration maxStreamDuration;
     private Duration streamIdleTimeout;
+    private RetryPolicy retryPolicy;
 
     HttpFiltersBuilder() {}
 
@@ -330,6 +331,18 @@ public final class HttpFiltersBuilder {
     }
 
     /**
+     * The retry policy for these requests, instead of the server's (see {@link
+     * HttpFilters#retryPolicy()}).
+     *
+     * @param policy the requests' retry policy; one that names no condition retries nothing
+     * @return this builder
+     */
+    public HttpFiltersBuilder retryPolicy(RetryPolicy policy) {
+        this.retryPolicy = Objects.requireNonNull(policy);
+        return this;
+    }
+
+    /**
      * Buffer request bodies up to {@code maxBytes}, so {@link #onRequest} gets the whole request.
      *
      * @param maxBytes the maximum number of body bytes
@@ -437,6 +450,7 @@ public final class HttpFiltersBuilder {
         private final MitmServerHandshake mitmServerHandshake;
         private final Duration maxStreamDuration;
         private final Duration streamIdleTimeout;
+        private final RetryPolicy retryPolicy;
         /** The logger's filters for one exchange, once bound by {@link #filterRequest}. */
         private final SelectiveFilters logged;
         /** Whether these filters belong to one exchange (made by {@link #filterRequest}). */
@@ -467,6 +481,7 @@ public final class HttpFiltersBuilder {
             mitmServerHandshake = b.mitmServerHandshake;
             maxStreamDuration = b.maxStreamDuration;
             streamIdleTimeout = b.streamIdleTimeout;
+            retryPolicy = b.retryPolicy;
             logged = null;
             bound = false;
             unlogged = logger == null ? this : new Built(this, null);
@@ -496,6 +511,7 @@ public final class HttpFiltersBuilder {
             mitmServerHandshake = base.mitmServerHandshake;
             maxStreamDuration = base.maxStreamDuration;
             streamIdleTimeout = base.streamIdleTimeout;
+            retryPolicy = base.retryPolicy;
             this.logged = logged;
             bound = true;
             unlogged = this;
@@ -688,6 +704,11 @@ public final class HttpFiltersBuilder {
         @Override
         public Duration streamIdleTimeout() {
             return streamIdleTimeout;
+        }
+
+        @Override
+        public RetryPolicy retryPolicy() {
+            return retryPolicy;
         }
     }
 }

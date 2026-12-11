@@ -11,6 +11,7 @@ import java.util.function.BiFunction;
 import org.microproxy.ChainedProxy;
 import org.microproxy.ChainedProxyAdapter;
 import org.microproxy.CircuitBreakers;
+import org.microproxy.RetryPolicy;
 
 /**
  * The proxy's {@link CircuitBreakers} at work: what each upstream has in use now, by resource,
@@ -25,6 +26,11 @@ import org.microproxy.CircuitBreakers;
  * <p>A breaker is open while its resource is at its limit. Which upstreams' breakers are open is
  * summed per cluster stats name ({@link OpenCounts}), for the {@code circuit_breakers.default.*_open}
  * gauges, which are as bounded as the clusters are.
+ *
+ * <p>A retry holds a {@link Resource#RETRIES} slot of the upstream its request is charged to
+ * ({@link #tryAcquireRetry}), which a retry budget ({@link RetryPolicy.Budget}) weighs against
+ * that upstream's requests in progress. Breakers that are all off count nothing, until a retry
+ * budget needs the counts ({@link #countRequests()}).
  */
 final class UpstreamCircuitBreakers {
 
@@ -100,8 +106,10 @@ final class UpstreamCircuitBreakers {
     static final Slot NONE = new Slot(null, null, null);
 
     private final CircuitBreakers config;
-    /** No upstream has a limit: nothing is counted. */
+    /** No upstream has a limit: nothing is counted, unless {@link #counting}. */
     private final boolean off;
+    /** What is in use is counted even with no limits, for retry budgets ({@link #countRequests()}). */
+    private volatile boolean counting;
     private final OpenCounts open;
     /** The cluster stats name of an upstream, for {@link #open}. */
     private final BiFunction<ChainedProxy, String, String> clusterName;
@@ -133,7 +141,7 @@ final class UpstreamCircuitBreakers {
      *     upstream's breaker for it is open
      */
     Slot tryAcquire(Resource resource, ChainedProxy proxy, String hostAndPort) {
-        if (off) return NONE;
+        if (off && !counting) return NONE;
         ChainedProxy via = proxy == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION ? null : proxy;
         String key = key(via, hostAndPort);
         boolean[] admitted = new boolean[1];
@@ -166,6 +174,60 @@ final class UpstreamCircuitBreakers {
         Slot slot = tryAcquire(resource, proxy, hostAndPort);
         if (slot != null && held != null) held.release();
         return slot;
+    }
+
+    /**
+     * Counts what upstreams use from now on even when no breaker limits anything, so that a retry
+     * budget can weigh a retry against the requests in progress ({@link #tryAcquireRetry}). Slots
+     * taken before were not counted and release nothing, so until those exchanges end an
+     * upstream's requests in progress read low, and a budget is stricter than it says (its
+     * minimum still holds). Idempotent.
+     */
+    void countRequests() {
+        counting = true;
+    }
+
+    /** Whether what upstreams use is counted ({@link #countRequests()}, or a breaker limits something). */
+    boolean counts() {
+        return !off || counting;
+    }
+
+    /**
+     * Takes a {@link Resource#RETRIES} slot of the upstream that {@code request}, a {@link
+     * Resource#REQUESTS} slot, is charged to: refused, without {@code budget}, when that
+     * upstream's {@code max_retries} breaker is open, or, with it, when its retries in progress
+     * have reached {@link RetryPolicy.Budget#maxRetries(long) what the budget allows} for its
+     * requests in progress. A budget replaces {@code max_retries}, as Envoy's {@code retry_budget}
+     * overrides the retry circuit breaker; the retries it admits still count, so a retry without
+     * one sees them.
+     *
+     * @param request the retrying request's slot; null or uncounted ({@link #NONE}) admits the
+     *     retry without counting it
+     * @param budget the retry budget, or null for none
+     * @return the slot to release once the retry is over, or null when it is refused
+     */
+    Slot tryAcquireRetry(Slot request, RetryPolicy.Budget budget) {
+        if (request == null || request.breakers != this || request.resource != Resource.REQUESTS
+                || request.released.get()) {
+            return NONE;
+        }
+        boolean[] admitted = new boolean[1];
+        boolean[] present = new boolean[1];
+        upstreams.computeIfPresent(request.key, (k, u) -> {
+            present[0] = true;
+            int i = Resource.RETRIES.ordinal();
+            int max = Resource.RETRIES.max(u.thresholds);
+            long limit = budget == null ? max : budget.maxRetries(u.inUse[Resource.REQUESTS.ordinal()]);
+            if (u.inUse[i] >= limit) return u;
+            // (The gauge says max_retries is reached when the count gets to it, budget or not; it
+            // stays open past it, and closes when the count falls back under it: release.)
+            if (++u.inUse[i] == max) open.add(u.cluster, Resource.RETRIES, 1);
+            admitted[0] = true;
+            return u;
+        });
+        // (The request's slot keeps its upstream's entry; were it gone, there would be nothing to weigh against.)
+        if (!present[0]) return NONE;
+        return admitted[0] ? new Slot(this, request.key, Resource.RETRIES) : null;
     }
 
     private void release(String key, Resource resource) {
