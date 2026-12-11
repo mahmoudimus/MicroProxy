@@ -332,6 +332,7 @@ public final class Connection {
     private Keys nextKeys;
     private long keyUpdates;
     private long authenticationFailures;
+    private boolean aeadLimitReached;
 
     private ConnectionError error;
     private boolean errorReported;
@@ -825,8 +826,8 @@ public final class Connection {
      */
     public void handleDatagram(long now, InetSocketAddress local, InetSocketAddress from, int ecn,
             ByteBuffer datagram) {
-        if (state == State.DRAINED) {
-            return;
+        if (state == State.DRAINED || aeadLimitReached) {
+            return; // RFC 9001 section 6.6: do not process any more packets after AEAD_LIMIT_REACHED
         }
         if (!from.equals(recovery.path().remote())) {
             // Only a server that allows migration follows its peer, and only after the handshake;
@@ -845,7 +846,7 @@ public final class Connection {
         rxLength = length;
         ByteBuffer in = datagram.duplicate();
         ConnectionId first = null;
-        while (in.hasRemaining() && state != State.DRAINED) {
+        while (in.hasRemaining() && state != State.DRAINED && !aeadLimitReached) {
             int start = in.position();
             ProtectedPacket packet;
             try {
@@ -1480,7 +1481,7 @@ public final class Connection {
                 case Frame.DataBlocked d -> {}
                 case Frame.StreamDataBlocked d -> streams.receivedStreamDataBlocked(d);
                 case Frame.StreamsBlocked b -> streams.receivedStreamsBlocked(b);
-                case Frame.StopSending s -> streams.receivedStopSending(s);
+                case Frame.StopSending s -> streams.receivedStopSending(s, pending);
                 case Frame.RetireConnectionId r -> {
                     LocalCidState.Retirement retirement = localCids.onRetireConnectionId(r.sequence(),
                             header.destinationId(), peerParams.activeConnectionIdLimit());
@@ -2021,6 +2022,10 @@ public final class Connection {
     }
 
     private void handleRetry(long now, ProtectedPacket p) {
+        if (p.version() != version) {
+            otherVersionDrops++;
+            return; // RFC 9000 section 17.2.5.2, RFC 9369 section 4.1: discard Retry of another version
+        }
         if (side.isServer() || state != State.HANDSHAKE || retryReceived || totalAuthedPackets > 0) {
             return;
         }
@@ -2057,11 +2062,14 @@ public final class Connection {
     }
 
     private void handleVersionNegotiation(long now, PacketHeader.VersionNegotiation vn) {
-        if (side.isServer() || state != State.HANDSHAKE || totalAuthedPackets > 0) {
+        if (side.isServer() || state != State.HANDSHAKE || retryReceived || totalAuthedPackets > 0) {
             return;
         }
         if (vnTriggeredAttempt) {
             return; // RFC 9368 section 4: an attempt Version Negotiation caused ignores any more
+        }
+        if (!vn.sourceId().equals(initialDcid) || !vn.destinationId().equals(handshakeCid)) {
+            return; // RFC 9000 sections 6.2 & 17.2.1: VN must echo Initial DCID and SCID
         }
         if (vn.versions().contains(originalVersion.wireValue())) {
             return; // RFC 9000 section 6.2: ignore one listing our version
@@ -2089,8 +2097,9 @@ public final class Connection {
                     case VERSION_MISMATCH -> state = State.DRAINING;
                     case TRANSPORT_ERROR -> {
                         if (result.code() == QuicException.AEAD_LIMIT_REACHED) {
-                            state = State.DRAINED;
-                        } else if (!isClosed()) {
+                            aeadLimitReached = true;
+                        }
+                        if (!isClosed()) {
                             closeReason = new Close(false, result.code(), result.frameType(), result.reason());
                             state = State.CLOSED;
                         }
@@ -2336,7 +2345,25 @@ public final class Connection {
                 case KEEP_ALIVE -> ping();
                 case LOSS_DETECTION -> {
                     long lostBefore = recovery.lostPackets();
+                    PacketSpace handshake = recovery.space(SpaceId.HANDSHAKE);
+                    int handshakeProbesBefore = handshake.lossProbes();
                     recovery.onLossDetectionTimeout(now, listener);
+                    int handshakeAdded = handshake.lossProbes() - handshakeProbesBefore;
+                    if (side.isClient() && !handshakeConfirmed && state == State.ESTABLISHED
+                            && recovery.space(SpaceId.DATA).keys() != null
+                            && handshakeAdded > 0) {
+                        // RFC 9002 section 6.2.4: the server may have already discarded Handshake
+                        // keys (RFC 9001 section 4.9.2); split the 2-probe budget into 1 Handshake
+                        // probe and 1 non-probing 1-RTT probe so a NAT port rebinding before
+                        // HANDSHAKE_DONE does not deadlock on Handshake PTOs without exceeding the
+                        // two-datagram ceiling per PTO
+                        if (handshakeAdded > 1) {
+                            handshake.lossProbes = handshakeProbesBefore + 1;
+                        }
+                        PacketSpace data = recovery.space(SpaceId.DATA);
+                        data.lossProbes = (int) Math.min((long) data.lossProbes + 1, Integer.MAX_VALUE);
+                        data.setPingPending(true);
+                    }
                     if (config.qlog != null && recovery.lostPackets() != lostBefore) {
                         qlog(now, "recovery:packet_lost", "{\"count\":" + (recovery.lostPackets() - lostBefore) + "}");
                     }
@@ -2698,8 +2725,9 @@ public final class Connection {
                 continue;
             }
             if (open != null) {
-                if (limit - (currentFrames.position() + PacketKey.TAG_LENGTH) < MIN_PACKET_SPACE) {
-                    break; // no room to coalesce another packet
+                if ((id == SpaceId.DATA && open.space == SpaceId.HANDSHAKE && !handshakeConfirmed && probe)
+                        || limit - (currentFrames.position() + PacketKey.TAG_LENGTH) < MIN_PACKET_SPACE) {
+                    break; // no room to coalesce another packet, or send unconfirmed 1-RTT PTO probe separately
                 }
                 used = finish(now, builder, open, 0);
                 lastNumber = open.number;
@@ -2733,6 +2761,9 @@ public final class Connection {
             }
             if (open.pathFrames) {
                 padDatagram = true; // RFC 9000 section 8.2.1, within the anti-amplification limit
+            }
+            if (id == SpaceId.DATA && side.isClient() && !handshakeConfirmed && probe) {
+                padDatagram = true; // give a server that migrated to a rebound port anti-amplification budget
             }
             if (id == SpaceId.DATA) {
                 break; // a short header packet ends the datagram
@@ -3802,6 +3833,11 @@ public final class Connection {
     /** Retires the local IDs below {@code v} and issues replacements, as a test hook. */
     void rotateLocalCid(long v, long now) {
         issueCids(now, localCids.assignRetireSeq(v));
+    }
+
+    /** Seeds the authentication failure counter, as a test hook for the AEAD integrity limit. */
+    void setAuthenticationFailuresForTest(long count) {
+        authenticationFailures = count;
     }
 
     LocalCidState localCidState() {

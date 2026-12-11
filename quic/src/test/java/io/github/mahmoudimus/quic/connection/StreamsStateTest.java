@@ -233,8 +233,10 @@ class StreamsStateTest {
         Retransmits pending = new Retransmits();
         StreamId id = server.open(Dir.UNI);
 
-        server.receivedStopSending(new Frame.StopSending(id.value(), 0));
+        server.receivedStopSending(new Frame.StopSending(id.value(), 0), pending);
         assertTrue(server.events.contains(new StreamEvent.Stopped(id, 0)));
+        assertEquals(SendState.RESET_SENT, server.sendState(id));
+        assertEquals(List.of(new Retransmits.PendingReset(id, 0)), pending.resetStream);
         server.events.clear();
 
         StreamException e = assertThrows(StreamException.class,
@@ -242,12 +244,12 @@ class StreamsStateTest {
         assertEquals(StreamException.Kind.STOPPED, e.kind());
         assertEquals(0, e.errorCode());
 
-        server.reset(id, 0, pending);
-        assertEquals(StreamException.Kind.CLOSED_STREAM, kind(() -> server.write(id, ByteBuffer.allocate(0), pending)));
+        assertEquals(StreamException.Kind.CLOSED_STREAM, kind(() -> server.reset(id, 0, pending)));
 
         // A duplicate frame changes nothing
-        server.receivedStopSending(new Frame.StopSending(id.value(), 0));
+        server.receivedStopSending(new Frame.StopSending(id.value(), 0), pending);
         assertTrue(server.events.isEmpty());
+        assertEquals(1, pending.resetStream.size());
     }
 
     @Test

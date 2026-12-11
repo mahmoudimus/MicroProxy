@@ -437,15 +437,28 @@ class PartialResetTest {
 
     @Test
     void afterStopSendingTheReliableSizeIsZero() throws Exception {
-        // Section 5.4: the peer said it will not read the data
+        // Section 5.4 & RFC 9000 section 3.5: in Ready/Send, STOP_SENDING immediately resets with
+        // Reliable Size 0 (RESET_STREAM) even when the peer advertised reset_stream_at.
         StreamsState s = sender(true);
         Retransmits pending = new Retransmits();
-        StreamId id = s.open(Dir.BI);
-        s.write(id, ByteBuffer.wrap(DATA), pending);
-        s.receivedStopSending(new Frame.StopSending(id.value(), 3));
-        assertEquals(new StreamEvent.Stopped(id, 3), s.poll());
-        assertFalse(s.resetAt(id, 7, 4, pending));
-        assertEquals(List.of(new Frame.ResetStream(id.value(), 7, 10)), control(s, pending, new Retransmits()));
+        StreamId ready = s.open(Dir.BI);
+        s.write(ready, ByteBuffer.wrap(DATA), pending);
+        s.receivedStopSending(new Frame.StopSending(ready.value(), 3), pending);
+        assertEquals(new StreamEvent.Stopped(ready, 3), s.poll());
+        assertEquals(SendState.RESET_SENT, s.sendState(ready));
+        assertEquals(List.of(new Frame.ResetStream(ready.value(), 3, 10)), control(s, pending, new Retransmits()));
+
+        // In Data Sent (after FIN was sent), STOP_SENDING defers reset; a later resetAt still uses
+        // Reliable Size 0 (RESET_STREAM) because the peer said it will not read the data.
+        StreamId dataSent = s.open(Dir.BI);
+        s.write(dataSent, ByteBuffer.wrap(DATA), pending);
+        s.finish(dataSent);
+        s.writeStreamFrames(ByteBuffer.allocate(1200), 1200, true);
+        assertEquals(SendState.DATA_SENT, s.sendState(dataSent));
+        s.receivedStopSending(new Frame.StopSending(dataSent.value(), 3), pending);
+        assertEquals(new StreamEvent.Stopped(dataSent, 3), s.poll());
+        assertFalse(s.resetAt(dataSent, 7, 4, pending));
+        assertEquals(List.of(new Frame.ResetStream(dataSent.value(), 7, 10)), control(s, pending, new Retransmits()));
     }
 
     @Test

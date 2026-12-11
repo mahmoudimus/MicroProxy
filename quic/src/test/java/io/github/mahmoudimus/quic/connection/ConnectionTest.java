@@ -13,12 +13,22 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.github.mahmoudimus.quic.CipherSuite;
 import io.github.mahmoudimus.quic.QuicException;
 import io.github.mahmoudimus.quic.QuicVersion;
+import io.github.mahmoudimus.quic.crypto.DirectionalKeys;
+import io.github.mahmoudimus.quic.crypto.Keys;
+import io.github.mahmoudimus.quic.crypto.PacketKey;
+import io.github.mahmoudimus.quic.frame.Frame;
+import io.github.mahmoudimus.quic.frame.FrameDecoder;
+import io.github.mahmoudimus.quic.packet.Packet;
+import io.github.mahmoudimus.quic.packet.PacketBuilder;
 import io.github.mahmoudimus.quic.packet.PacketDecodeException;
 import io.github.mahmoudimus.quic.packet.PacketHeader;
+import io.github.mahmoudimus.quic.packet.PacketNumber;
 import io.github.mahmoudimus.quic.packet.PacketType;
 import io.github.mahmoudimus.quic.packet.ProtectedPacket;
+import io.github.mahmoudimus.quic.packet.UnsupportedVersionException;
 import io.github.mahmoudimus.quic.tls.TestCerts;
 import io.github.mahmoudimus.quic.tls.TlsAlert;
 import io.github.mahmoudimus.quic.tls.TlsConfig;
@@ -189,8 +199,15 @@ class ConnectionTest {
         EndpointConfig zeroLength = EndpointConfig.builder().cidLength(0).build();
         Endpoint client = new Endpoint(zeroLength, null, true);
         Connection conn = client.connect(0, Pair.clientConfig(), Pair.address(7890), "localhost");
-        // A Version Negotiation packet for a reserved version, with an empty Destination Connection ID
-        byte[] vn = HexFormat.of().parseHex("8000000000" + "00" + "0400000000" + "0a1a2a3a");
+        // RFC 9000 sections 6.2 & 17.2.1: a VN whose SCID does not echo the Initial DCID is discarded
+        byte[] spoofed = HexFormat.of().parseHex("8000000000" + "00" + "0400000000" + "0a1a2a3a");
+        conn.handleDatagram(0, Pair.address(7890), 0, ByteBuffer.wrap(spoofed));
+        assertFalse(conn.isClosed(), "VN with mismatched SCID must be discarded");
+        assertNull(conn.closeReason());
+
+        // A Version Negotiation packet for a reserved version, echoing Initial DCID and empty SCID
+        byte[] vn = new UnsupportedVersionException(QuicVersion.V1.wireValue(), conn.remoteCid().toByteArray(),
+                new byte[0]).versionNegotiation(0x0a1a2a3a);
         Endpoint.DatagramEvent e = client.handle(0, Pair.address(7890), 0, ByteBuffer.wrap(vn));
         assertEquals(conn, assertInstanceOf(Endpoint.DatagramEvent.Deliver.class, e).connection());
         conn.handleDatagram(0, Pair.address(7890), 0, ByteBuffer.wrap(vn));
@@ -203,7 +220,8 @@ class ConnectionTest {
         EndpointConfig zeroLength = EndpointConfig.builder().cidLength(0).build();
         Endpoint client = new Endpoint(zeroLength, null, true);
         Connection conn = client.connect(0, Pair.clientConfig(), Pair.address(7890), "localhost");
-        byte[] vn = HexFormat.of().parseHex("8000000000" + "00" + "0400000000" + "00000001");
+        byte[] vn = new UnsupportedVersionException(QuicVersion.V1.wireValue(), conn.remoteCid().toByteArray(),
+                new byte[0]).versionNegotiation(QuicVersion.V1.wireValue());
         conn.handleDatagram(0, Pair.address(7890), 0, ByteBuffer.wrap(vn));
         assertFalse(conn.isClosed());
     }
@@ -1436,5 +1454,299 @@ class ConnectionTest {
             assertFalse(client.recovery().isAppLimited());
         }
         assertFalse(client.recovery().isAppLimited(), "blocked by the window");
+    }
+
+    /** Sends frames in a 1-RTT packet protected with {@code keys} and {@code keyPhase}. */
+    private static void injectOneRtt(Pair pair, Connection from, Connection to, DirectionalKeys keys, boolean keyPhase,
+            long pn, Frame... frames) {
+        ByteBuffer buf = ByteBuffer.allocate(Pair.DEFAULT_MTU);
+        PacketBuilder builder = new PacketBuilder(buf, Pair.DEFAULT_MTU);
+        int pnLen = PacketNumber.encodedLength(pn, from.recovery().space(SpaceId.DATA).largestAckedPacket());
+        ByteBuffer out = builder.begin(new PacketHeader.Short(false, keyPhase, from.remoteCid(), pn, pnLen), keys);
+        for (Frame f : frames) {
+            f.encode(out);
+        }
+        builder.finish();
+        to.handleDatagram(pair.time, pair.client.address, 0, builder.datagram());
+    }
+
+    @Test
+    void stopSendingInReadyOrSendTransmitsResetStreamWithoutApplicationReset() throws Exception {
+        // RFC 9000 section 3.5: receiving STOP_SENDING in Ready or Send MUST transmit RESET_STREAM
+        // with the peer's error code without waiting for the application to call reset().
+        Pair pair = new Pair();
+        Connection[] c = connected(pair);
+        Connection client = c[0];
+        Connection server = c[1];
+
+        // Case 1: Send state (client sent STREAM data, did not finish or reset)
+        StreamId sSend = client.openStream(Dir.UNI);
+        client.write(sSend, ByteBuffer.wrap(MSG));
+        pair.drive();
+        assertEquals(SendState.SEND, client.sendState(sSend));
+        assertEquals(sSend, server.acceptStream(Dir.UNI));
+        Pair.drainEvents(client);
+
+        // Capture the client's 1-RTT response packet before the server consumes it
+        List<ByteBuffer> captured = new ArrayList<>();
+        pair.dropFromClient = d -> {
+            captured.add(ByteBuffer.allocate(d.remaining()).put(d.duplicate()).flip());
+            return false;
+        };
+        server.stopSending(sSend, 42);
+        pair.drive();
+        pair.dropFromClient = d -> false;
+
+        assertNull(server.recvState(sSend), "server received RESET_STREAM and freed receive state");
+        assertNull(client.sendState(sSend), "client RESET_STREAM was acknowledged and send state released");
+        assertEquals(new ConnectionEvent.Stream(new StreamEvent.Stopped(sSend, 42)),
+                Pair.nextEvent(client, ConnectionEvent.Stream.class));
+        assertEquals(42, client.stopped(sSend));
+        StreamException writeErr = assertThrows(StreamException.class, () -> client.write(sSend, ByteBuffer.wrap(MSG)));
+        assertEquals(StreamException.Kind.STOPPED, writeErr.kind());
+        assertEquals(42, writeErr.errorCode());
+        StreamException finishErr = assertThrows(StreamException.class, () -> client.finish(sSend));
+        assertEquals(StreamException.Kind.STOPPED, finishErr.kind());
+        assertEquals(42, finishErr.errorCode());
+
+        // Verify the wire frame sent by client carried RESET_STREAM(sSend, 42, MSG.length)
+        boolean sawResetStream = false;
+        DirectionalKeys serverRx = server.recovery().space(SpaceId.DATA).keys().remote();
+        for (ByteBuffer d : captured) {
+            ByteBuffer copy = ByteBuffer.allocate(d.remaining()).put(d.duplicate()).flip();
+            ProtectedPacket pp = ProtectedPacket.parse(copy, EndpointConfig.defaults().cidLength());
+            if (pp.type() == PacketType.ONE_RTT) {
+                Packet dec = pp.unprotect(serverRx, -1);
+                if (dec != null) {
+                    for (Frame f : FrameDecoder.decodeAll(dec.payload(), PacketType.ONE_RTT)) {
+                        if (f instanceof Frame.ResetStream r && r.streamId() == sSend.value()
+                                && r.errorCode() == 42 && r.finalSize() == MSG.length) {
+                            sawResetStream = true;
+                        }
+                    }
+                }
+            }
+        }
+        assertTrue(sawResetStream, "client must transmit RESET_STREAM with peer's STOP_SENDING error code");
+
+        // Case 2: Ready state (client sends STOP_SENDING on a fresh bidi stream before server sends)
+        StreamId sReady = client.openStream(Dir.BI);
+        client.stopSending(sReady, 77);
+        pair.drive();
+        assertNull(client.recvState(sReady), "server transmitted RESET_STREAM from Ready and client freed recv state");
+        assertNull(server.sendState(sReady), "server RESET_STREAM acknowledged and send state released");
+        assertEquals(sReady, server.acceptStream(Dir.BI));
+        assertEquals(77, server.stopped(sReady));
+        StreamException readyWrite = assertThrows(StreamException.class,
+                () -> server.write(sReady, ByteBuffer.wrap(MSG)));
+        assertEquals(StreamException.Kind.STOPPED, readyWrite.kind());
+        assertEquals(77, readyWrite.errorCode());
+        assertEquals(0, server.sendStreams(), "sendStreams stayed balanced after pre-accept STOP_SENDING reset");
+    }
+
+    @Test
+    void outOfOrderCryptoPastBufferLimitClosesWithCryptoBufferExceeded() {
+        // RFC 9000 section 7.5: out-of-order CRYPTO data past cryptoBufferSize closes with
+        // CRYPTO_BUFFER_EXCEEDED; right at the bound stays open.
+        int bound = 512;
+        TransportConfig limited = TransportConfig.builder().cryptoBufferSize(bound).build();
+
+        // In 1-RTT (established connection): right at the bound stays alive, 1 byte past closes
+        Pair pair = new Pair(EndpointConfig.defaults(), Pair.serverConfig(limited), EndpointConfig.defaults());
+        Connection[] c = connected(pair);
+        Connection client = c[0];
+        Connection server = c[1];
+        assertEquals(0, server.recovery().space(SpaceId.DATA).cryptoStream().bytesRead());
+        DirectionalKeys tx = client.recovery().space(SpaceId.DATA).keys().local();
+
+        long pn1 = client.recovery().nextPacketNumber(SpaceId.DATA);
+        injectOneRtt(pair, client, server, tx, client.keyPhase(), pn1,
+                new Frame.Crypto(bound - 4, ByteBuffer.wrap(new byte[4])));
+        assertFalse(server.isClosed(), "out-of-order CRYPTO ending right at cryptoBufferSize stays alive");
+
+        long pn2 = client.recovery().nextPacketNumber(SpaceId.DATA);
+        injectOneRtt(pair, client, server, tx, client.keyPhase(), pn2,
+                new Frame.Crypto(bound, ByteBuffer.wrap(new byte[1])));
+        ConnectionError reason = server.closeReason();
+        assertNotNull(reason, "server closed when out-of-order CRYPTO exceeded cryptoBufferSize");
+        assertEquals(ConnectionError.Kind.TRANSPORT_ERROR, reason.kind(), reason.toString());
+        assertEquals(QuicException.CRYPTO_BUFFER_EXCEEDED, reason.code(), reason.toString());
+        pair.drive();
+        ConnectionError seen = client.closeReason();
+        assertNotNull(seen, "client received CONNECTION_CLOSE");
+        assertEquals(ConnectionError.Kind.CONNECTION_CLOSED, seen.kind(), seen.toString());
+        assertEquals(QuicException.CRYPTO_BUFFER_EXCEEDED, seen.code(), seen.toString());
+
+        // During the handshake (Handshake encryption level): right at bound stays alive, past closes
+        Pair hsPair = new Pair(EndpointConfig.defaults(), Pair.serverConfig(limited), EndpointConfig.defaults());
+        Connection hsClient = hsPair.beginConnect(Pair.clientConfig());
+        hsPair.driveClient();
+        hsPair.driveServer();
+        hsPair.client.drive(hsPair.time); // client now has Handshake keys; Finished not delivered yet
+        Connection hsServer = hsPair.serverConnection();
+        assertTrue(hsServer.isHandshaking());
+        assertEquals(0, hsServer.recovery().space(SpaceId.HANDSHAKE).cryptoStream().bytesRead());
+        DirectionalKeys hsTx = hsClient.recovery().space(SpaceId.HANDSHAKE).keys().local();
+
+        long hpn1 = hsClient.recovery().nextPacketNumber(SpaceId.HANDSHAKE);
+        ByteBuffer b1 = ByteBuffer.allocate(Pair.DEFAULT_MTU);
+        PacketBuilder pb1 = new PacketBuilder(b1, Pair.DEFAULT_MTU);
+        ByteBuffer out1 = pb1.begin(new PacketHeader.Handshake(hsClient.version(), hsClient.remoteCid(),
+                hsClient.handshakeCid(), hpn1, 2), hsTx);
+        new Frame.Crypto(bound - 1, ByteBuffer.wrap(new byte[1])).encode(out1);
+        pb1.finish();
+        hsServer.handleDatagram(hsPair.time, hsPair.client.address, 0, pb1.datagram());
+        assertFalse(hsServer.isClosed(), "Handshake CRYPTO right at bound stays alive");
+
+        long hpn2 = hsClient.recovery().nextPacketNumber(SpaceId.HANDSHAKE);
+        ByteBuffer b2 = ByteBuffer.allocate(Pair.DEFAULT_MTU);
+        PacketBuilder pb2 = new PacketBuilder(b2, Pair.DEFAULT_MTU);
+        ByteBuffer out2 = pb2.begin(new PacketHeader.Handshake(hsClient.version(), hsClient.remoteCid(),
+                hsClient.handshakeCid(), hpn2, 2), hsTx);
+        new Frame.Crypto(bound, ByteBuffer.wrap(new byte[1])).encode(out2);
+        pb2.finish();
+        hsServer.handleDatagram(hsPair.time, hsPair.client.address, 0, pb2.datagram());
+        ConnectionError hsReason = hsServer.closeReason();
+        assertNotNull(hsReason, "server closed during handshake on CRYPTO_BUFFER_EXCEEDED");
+        assertEquals(ConnectionError.Kind.TRANSPORT_ERROR, hsReason.kind(), hsReason.toString());
+        assertEquals(QuicException.CRYPTO_BUFFER_EXCEEDED, hsReason.code(), hsReason.toString());
+    }
+
+    @Test
+    void secondKeyUpdateBeforeFirstIsAcknowledgedClosesWithKeyUpdateError() {
+        // RFC 9001 section 6.7: a peer MUST NOT initiate a subsequent key update before the
+        // previous one is acknowledged; receiving one closes with KEY_UPDATE_ERROR.
+        byte[][] clientSecret0 = new byte[1][];
+        KeyLog log = (label, random, secret) -> {
+            if ("CLIENT_TRAFFIC_SECRET_0".equals(label)) {
+                clientSecret0[0] = secret.clone();
+            }
+        };
+        Pair pair = new Pair();
+        Connection client = pair.connect(Pair.clientConfig(TransportConfig.builder().keyLog(log).build()));
+        Connection server = pair.serverConnection();
+        Pair.assertConnected(client, server);
+        pair.drive();
+        assertNotNull(clientSecret0[0], "captured CLIENT_TRAFFIC_SECRET_0");
+
+        CipherSuite suite = client.tlsSession().cipherSuite();
+        QuicVersion v = client.version();
+        var headerKey = client.recovery().space(SpaceId.DATA).keys().local().header();
+        byte[] secret1 = Keys.nextSecret(suite, clientSecret0[0], v);
+        byte[] secret2 = Keys.nextSecret(suite, secret1, v);
+        DirectionalKeys gen1 = new DirectionalKeys(headerKey, PacketKey.fromSecret(suite, secret1, v));
+        DirectionalKeys gen2 = new DirectionalKeys(headerKey, PacketKey.fromSecret(suite, secret2, v));
+
+        // First key update from client (key phase true): accepted by server, not yet acked by server
+        long pn1 = client.recovery().nextPacketNumber(SpaceId.DATA);
+        injectOneRtt(pair, client, server, gen1, true, pn1, new Frame.Ping());
+        assertFalse(server.isClosed(), "first key update is valid");
+        assertEquals(1, server.keyUpdates());
+        assertTrue(server.keyPhase());
+
+        // Second key update from client (key phase false) before server sends any packet in gen 1
+        long pn2 = client.recovery().nextPacketNumber(SpaceId.DATA);
+        injectOneRtt(pair, client, server, gen2, false, pn2, new Frame.Ping());
+        ConnectionError reason = server.closeReason();
+        assertNotNull(reason, "server closed on premature second key update");
+        assertEquals(ConnectionError.Kind.TRANSPORT_ERROR, reason.kind(), reason.toString());
+        assertEquals(QuicException.KEY_UPDATE_ERROR, reason.code(), reason.toString());
+        pair.drive();
+        ConnectionError seen = client.closeReason();
+        assertNotNull(seen, "client received CONNECTION_CLOSE(KEY_UPDATE_ERROR)");
+        assertEquals(ConnectionError.Kind.CONNECTION_CLOSED, seen.kind(), seen.toString());
+        assertEquals(QuicException.KEY_UPDATE_ERROR, seen.code(), seen.toString());
+    }
+
+    @Test
+    void forgedPacketsPastAeadIntegrityLimitCloseWithAeadLimitReached() throws Exception {
+        // RFC 9001 section 6.6 & Appendix B: exceeding the AEAD integrity limit closes immediately
+        // with AEAD_LIMIT_REACHED; staying at or below the limit keeps the connection alive.
+        for (CipherSuite suite : new CipherSuite[] {CipherSuite.TLS_AES_128_GCM_SHA256,
+                CipherSuite.TLS_CHACHA20_POLY1305_SHA256}) {
+            Pair pair = new Pair();
+            TlsConfig tls = TlsConfig.builder().serverName("localhost")
+                    .trustManager(TestCerts.CA.trustManager()).alpnProtocols(Pair.ALPN)
+                    .cipherSuites(suite).build();
+            Connection client = pair.connect(ClientConfig.builder(tls).build());
+            Connection server = pair.serverConnection();
+            Pair.assertConnected(client, server);
+            pair.drive();
+            Pair.drainEvents(server);
+
+            long limit = server.recovery().space(SpaceId.DATA).keys().local().packet().integrityLimit();
+            long expectedLimit = suite.aes() ? PacketKey.AES_GCM_INTEGRITY_LIMIT
+                    : PacketKey.CHACHA20_POLY1305_INTEGRITY_LIMIT;
+            assertEquals(expectedLimit, limit, suite.toString());
+            server.setAuthenticationFailuresForTest(limit - 2);
+
+            // Build a real 1-RTT packet and corrupt its authentication tag to forge an invalid packet
+            DirectionalKeys tx = client.recovery().space(SpaceId.DATA).keys().local();
+            ByteBuffer forgedTemplate = ByteBuffer.allocate(Pair.DEFAULT_MTU);
+            PacketBuilder pb = new PacketBuilder(forgedTemplate, Pair.DEFAULT_MTU);
+            long pn = client.recovery().nextPacketNumber(SpaceId.DATA);
+            ByteBuffer out = pb.begin(new PacketHeader.Short(false, client.keyPhase(), client.remoteCid(), pn, 4), tx);
+            out.put((byte) 0x01); // PING
+            pb.finish(64);
+            ByteBuffer raw = pb.datagram();
+            raw.put(raw.limit() - 1, (byte) (raw.get(raw.limit() - 1) ^ 0xff));
+
+            // Failures limit-1 and limit: connection stays alive and still processes valid packets
+            for (int i = 0; i < 2; i++) {
+                ByteBuffer copy = ByteBuffer.allocate(raw.remaining()).put(raw.duplicate()).flip();
+                server.handleDatagram(pair.time, pair.client.address, 0, copy);
+                assertFalse(server.isClosed(), suite + " must stay alive at failure " + (limit - 1 + i));
+            }
+            long receivedBefore = server.receivedPackets();
+            client.ping();
+            pair.drive();
+            assertTrue(server.receivedPackets() > receivedBefore, suite + " still accepts valid packets at the limit");
+            assertFalse(server.isClosed());
+
+            // Build a valid 1-RTT packet to verify no further packets are processed after AEAD_LIMIT_REACHED
+            ByteBuffer validTemplate = ByteBuffer.allocate(Pair.DEFAULT_MTU);
+            PacketBuilder validPb = new PacketBuilder(validTemplate, Pair.DEFAULT_MTU);
+            long validPn = client.recovery().nextPacketNumber(SpaceId.DATA);
+            ByteBuffer validOut = validPb.begin(
+                    new PacketHeader.Short(false, client.keyPhase(), client.remoteCid(), validPn, 4), tx);
+            validOut.put((byte) 0x01); // PING
+            validPb.finish(64);
+            ByteBuffer validRaw = validPb.datagram();
+
+            // Failure limit+1: exceeds integrity limit -> immediate close sending CONNECTION_CLOSE(0x0f)
+            ByteBuffer finalForged = ByteBuffer.allocate(raw.remaining()).put(raw.duplicate()).flip();
+            server.handleDatagram(pair.time, pair.client.address, 0, finalForged);
+            assertTrue(server.isClosed(), suite + " closed past integrity limit");
+            assertFalse(server.isDrained(), suite + " enters closing state to send CONNECTION_CLOSE(0x0f)");
+            ConnectionError reason = server.closeReason();
+            assertNotNull(reason);
+            assertEquals(ConnectionError.Kind.TRANSPORT_ERROR, reason.kind(), reason.toString());
+            assertEquals(QuicException.AEAD_LIMIT_REACHED, reason.code(), reason.toString());
+            ConnectionEvent.ConnectionLost lost = Pair.nextEvent(server, ConnectionEvent.ConnectionLost.class);
+            assertNotNull(lost);
+            assertEquals(QuicException.AEAD_LIMIT_REACHED, lost.reason().code());
+
+            // Subsequent valid or forged packets are ignored while in State.CLOSED (RFC 9001 s6.6)
+            long receivedAfter = server.receivedPackets();
+            server.handleDatagram(pair.time, pair.client.address, 0,
+                    ByteBuffer.allocate(validRaw.remaining()).put(validRaw.duplicate()).flip());
+            server.handleDatagram(pair.time, pair.client.address, 0,
+                    ByteBuffer.allocate(raw.remaining()).put(raw.duplicate()).flip());
+            assertEquals(receivedAfter, server.receivedPackets(),
+                    suite + " must not process packets after AEAD_LIMIT_REACHED");
+
+            // Peer receives CONNECTION_CLOSE(AEAD_LIMIT_REACHED) and server drains at close timer
+            long serverDatagramsBefore = pair.datagramsFromServer;
+            pair.drive();
+            assertTrue(pair.datagramsFromServer > serverDatagramsBefore,
+                    suite + " server transmitted CONNECTION_CLOSE(AEAD_LIMIT_REACHED)");
+            assertTrue(client.isClosed(), suite + " client received CONNECTION_CLOSE(AEAD_LIMIT_REACHED)");
+            ConnectionError seen = client.closeReason();
+            assertNotNull(seen, suite + " client closeReason populated");
+            assertEquals(ConnectionError.Kind.CONNECTION_CLOSED, seen.kind(), seen.toString());
+            assertEquals(QuicException.AEAD_LIMIT_REACHED, seen.code(), seen.toString());
+            assertTrue(server.isDrained(), suite + " server drained after close timer");
+            assertEquals(receivedAfter, server.receivedPackets(), "no more packets processed after AEAD_LIMIT_REACHED");
+        }
     }
 }
