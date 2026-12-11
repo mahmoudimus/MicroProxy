@@ -74,6 +74,9 @@ See [Transparent mode](../guides/transparent-mode.md), [Reverse proxy](../guides
 | `--allow-chunked-length` | accept HTTP/1.1 requests with both Transfer-Encoding and Content-Length (the Content-Length is dropped and the connection closes after the response) | `allow_chunked_length` |
 | `--reverse <spec>` | reverse proxy to one upstream: [scheme://]host[:port] | `mode=reverse:...` |
 | `--keep-host-header` | in reverse mode, keep the client's Host | `keep_host_header` |
+| `--normalize-path` | remove dot segments from request paths (`/a/../b` is `/b`) before the health check, routing, filters and scripts see them ([Path normalization](../guides/reverse-proxy.md#path-normalization)) | `normalize_path` |
+| `--merge-slashes` | merge runs of slashes in request paths (`//a//b` is `/a/b`) | `merge_slashes` |
+| `--path-with-escaped-slashes <action>` | for paths with `%2F` or `%5C`: `keep` (default), `reject` (`400`), `redirect` (`307` to the unescaped path) or `unescape` (and forward) | `path_with_escaped_slashes_action` |
 | `--socks` | also serve SOCKS5 and SOCKS4(a) clients on the listener, told apart by their first byte | `socks` |
 | `--no-originate-tls` | refuse https:// requests sent without CONNECT (absolute URIs over plain HTTP, :scheme https on h2c) instead of opening TLS to the server for them, which --originate-tls (the default) does | `originate_tls=false` |
 | `--originate-tls` | fetch `https://` requests sent without CONNECT over TLS the proxy opens to the server (the default; overrides `originate_tls=false` from `--config`) | `originate_tls=true` |

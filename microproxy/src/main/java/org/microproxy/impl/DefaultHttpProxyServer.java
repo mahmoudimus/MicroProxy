@@ -81,6 +81,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     /** The fixed upstream in reverse proxy mode; null for a forward proxy. */
     final ReverseProxyMode reverseProxy;
     final boolean keepHostHeader;
+    /** Normalizes request paths before anything routes on them; null when it would change nothing. */
+    final PathNormalizer pathNormalizer;
     /** Whether the listener serves SOCKS clients only / SOCKS clients besides HTTP ones. */
     final boolean socksServer;
     final boolean socksDetection;
@@ -332,6 +334,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         this.quicHosts = TcpHosts.of(b.quicHosts);
         this.reverseProxy = b.reverseProxy;
         this.keepHostHeader = b.keepHostHeader;
+        this.pathNormalizer = PathNormalizer.of(b.normalizePath, b.mergeSlashes, b.pathWithEscapedSlashesAction);
         if ((b.socksServer || b.socksDetection) && (b.reverseProxy != null || b.sslContextSource != null)) {
             throw new IllegalStateException("SOCKS clients are served neither by a reverse proxy nor on a TLS listener");
         }

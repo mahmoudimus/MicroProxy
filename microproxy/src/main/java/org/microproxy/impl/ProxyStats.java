@@ -327,6 +327,8 @@ final class ProxyStats {
         final Counter rqHeadersWithUnderscoresDropped;
         final Counter rqHeadersWithUnderscoresRejected;
         final Counter rqTooManyHeaders;
+        final Counter rqFailedPathNormalization;
+        final Counter rqRedirectedWithNormalizedPath;
         /** {@code downstream_rq_response_flag.<flag>}, by flag ordinal, made on first use. */
         private final AtomicReferenceArray<Counter> rqFlags = new AtomicReferenceArray<>(FLAGS.length);
         final Counter cxTotal;
@@ -379,6 +381,10 @@ final class ProxyStats {
                     "Requests answered 400 because a header name contains an underscore");
             rqTooManyHeaders = registry.counter(prefix + "downstream_rq_too_many_headers",
                     "Requests answered 431 because they have more than max_headers_count headers");
+            rqFailedPathNormalization = registry.counter(prefix + "downstream_rq_failed_path_normalization",
+                    "Requests answered 400 by path normalization");
+            rqRedirectedWithNormalizedPath = registry.counter(prefix + "downstream_rq_redirected_with_normalized_path",
+                    "Requests answered 307 with their path's escaped slashes unescaped");
             cxTotal = registry.counter(prefix + "downstream_cx_total", "Client connections");
             cxActive = registry.gauge(prefix + "downstream_cx_active", "Client connections open");
             cxHttp1 = registry.counter(prefix + "downstream_cx_http1_total", "Client connections that carried HTTP/1");

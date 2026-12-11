@@ -384,6 +384,51 @@ public interface HttpProxyServerBootstrap {
     }
 
     /**
+     * Removes dot segments from request paths ({@code /a/../admin} becomes {@code /admin}), as
+     * RFC 3986 section 5.2.4 and Envoy's {@code normalize_path} do, before the health check,
+     * reverse-mode routing, authentication, filters and scripts see the request, so a rule on a
+     * path prefix cannot be passed with {@code ..}. Segments of {@code %2E} count as dots; the
+     * query is left alone; a request target that is neither origin-form, absolute-form nor {@code
+     * *} is answered {@code 400}. Applies to every request but {@code CONNECT}, on HTTP/1, HTTP/2
+     * and HTTP/3. Trackers' {@code requestReceivedFromClient} still sees the path as sent. Off by
+     * default, as in Envoy.
+     *
+     * @param normalize whether to normalize request paths
+     * @return this bootstrap
+     */
+    default HttpProxyServerBootstrap withNormalizePath(boolean normalize) {
+        if (!normalize) return this;
+        throw new UnsupportedOperationException(getClass().getName() + " does not support path normalization");
+    }
+
+    /**
+     * Merges runs of slashes in request paths ({@code //a///b} becomes {@code /a/b}), as Envoy's
+     * {@code merge_slashes}, at the same point as {@link #withNormalizePath} and after it. Off by
+     * default, as in Envoy.
+     *
+     * @param merge whether to merge slashes
+     * @return this bootstrap
+     */
+    default HttpProxyServerBootstrap withMergeSlashes(boolean merge) {
+        if (!merge) return this;
+        throw new UnsupportedOperationException(getClass().getName() + " does not support path normalization");
+    }
+
+    /**
+     * What to do with a request whose path holds {@code %2F} or {@code %5C} (Envoy's {@code
+     * path_with_escaped_slashes_action}), before {@link #withNormalizePath}: keep it (the default,
+     * as Envoy's), answer {@code 400}, answer {@code 307} with the unescaped path, or unescape it
+     * and forward the request.
+     *
+     * @param action the action
+     * @return this bootstrap
+     */
+    default HttpProxyServerBootstrap withPathWithEscapedSlashesAction(PathWithEscapedSlashesAction action) {
+        if (action == PathWithEscapedSlashesAction.KEEP_UNCHANGED) return this;
+        throw new UnsupportedOperationException(getClass().getName() + " does not support path normalization");
+    }
+
+    /**
      * Sets the maximum idle time for client and server connections.
      *
      * @param idleConnectionTimeoutInSeconds the maximum idle time in seconds

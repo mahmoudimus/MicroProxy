@@ -1610,6 +1610,9 @@ final class ClientConnection implements Runnable {
             keepAlive = false;
             markDrained();
         }
+        // Before the health check, routing, authentication, filters and scripts see the path (the
+        // trackers' snapshot above keeps it as sent), and before the exchange keeps its URI.
+        PathNormalizer.Result pathResult = normalizePath(request);
         Exchange ex = new Exchange(channel, request, body, keepAlive,
                 server.policy(channel.flowContext().getHttpVersion().majorVersion()));
         ex.trace = trace;
@@ -1620,6 +1623,9 @@ final class ClientConnection implements Runnable {
         implicitConnect = false;
         socksConnect = 0;
         if (ex.kind == FlowRecord.Kind.HTTP1) cxCarries(1);
+        if (pathResult != null && pathResult.verdict() != PathNormalizer.Verdict.FORWARD) {
+            return answerPathNormalization(ex, pathResult);
+        }
         if (server.healthCheckPath != null && !ex.implicit && ex.socks == 0 && mitmHostAndPort == null
                 && isHealthCheck(request)) {
             HttpResponse answer = server.healthCheckResponse();
@@ -1685,6 +1691,46 @@ final class ClientConnection implements Runnable {
             throw e;
         } finally {
             endExchange(ex);
+            recordExchange(ex);
+        }
+    }
+
+    /**
+     * Normalizes the path of {@code request} (not a {@code CONNECT}) when the proxy is configured
+     * to, setting its normalized URI unless it is refused.
+     *
+     * @return the outcome, or null when paths are left alone
+     */
+    private PathNormalizer.Result normalizePath(HttpRequest request) {
+        if (server.pathNormalizer == null || ProxyUtils.isCONNECT(request)) return null;
+        PathNormalizer.Result result = server.pathNormalizer.normalize(request.uri());
+        if (result.verdict() != PathNormalizer.Verdict.REJECT && !result.uri().equals(request.uri())) {
+            request.setUri(result.uri());
+        }
+        return result;
+    }
+
+    /**
+     * Answers a request that path normalization refused ({@code 400}) or redirects ({@code 307}
+     * to its unescaped path), before authentication and the filters, as Envoy does.
+     */
+    private boolean answerPathNormalization(Exchange ex, PathNormalizer.Result result) throws IOException {
+        HttpResponse answer;
+        if (result.verdict() == PathNormalizer.Verdict.REDIRECT) {
+            server.stats.http.rqRedirectedWithNormalizedPath.inc();
+            answer = ProxyUtils.createFullHttpResponse(HttpVersion.HTTP_1_1,
+                    HttpResponseStatus.valueOf(307, "Temporary Redirect"), null);
+            answer.headers().set(HttpHeaderNames.LOCATION, result.location());
+        } else {
+            server.stats.http.rqFailedPathNormalization.inc();
+            answer = errorResponse(ex, HttpResponseStatus.BAD_REQUEST, "Bad Request: path normalization failed");
+        }
+        ex.flow.setResponseCodeDetails("path_normalization_failed");
+        requestStarted(ex);
+        try {
+            return respondDirect(ex, answer, false, ResponseSource.PROXY);
+        } finally {
+            // Answered before its filters were made: no exchangeEnded, but a record.
             recordExchange(ex);
         }
     }

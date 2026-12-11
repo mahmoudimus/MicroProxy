@@ -41,6 +41,9 @@ replay](../guides/addons.md)), and so are `--mitm` and its CA options.
 | `mode` | `regular`, `transparent`, `socks5` (see [SOCKS5 mode](../guides/socks.md#socks5-mode)), or `reverse:<scheme>://<host>[:<port>]` with `http`, `https` or `tcp` (see [Reverse proxy mode](../guides/reverse-proxy.md#reverse-proxy-mode)) | `regular` |
 | `socks` | also serve SOCKS5 and SOCKS4(a) clients on the regular listener, told apart by their first byte | `false` |
 | `keep_host_header` | in reverse mode, keep the client's `Host` | `false` |
+| `normalize_path` | remove dot segments from request paths (RFC 3986; `/a/../b` is `/b`) before the health check, routing, authentication, filters and scripts see them (see [Path normalization](../guides/reverse-proxy.md#path-normalization)) | `false` |
+| `merge_slashes` | merge runs of slashes in request paths (`//a//b` is `/a/b`) | `false` |
+| `path_with_escaped_slashes_action` | for request paths holding `%2F` or `%5C`: `keep`, `reject` (`400`), `redirect` (`307` to the unescaped path) or `unescape` (and forward); Envoy's names (`keep_unchanged`, `reject_request`, `unescape_and_redirect`, `unescape_and_forward`) work too | `keep` |
 | `ignore_hosts` / `allow_hosts` | comma-separated regular expressions for `host:port` names (CONNECT target, SNI) whose TLS is tunnelled untouched / the only ones intercepted (see [Ignoring and allowing hosts](../guides/mitm.md#ignoring-and-allowing-hosts)) | none |
 | `tcp_hosts` | comma-separated regular expressions for host names (CONNECT target, SNI) relayed as raw TCP even when they look like HTTP (see [Raw TCP streams](../guides/tcp-hooks.md#raw-tcp-streams)) | none |
 | `quic_hosts` | comma-separated regular expressions for host names (server, SNI) whose intercepted QUIC is relayed stream by stream, even HTTP/3 (see [QUIC stream hooks](../guides/quic-hooks.md)) | none |
