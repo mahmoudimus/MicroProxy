@@ -304,6 +304,15 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                     + " (io.github.mahmoudimus:http2-codec) on the class path; add its jar to the class path or"
                     + " use the microproxy-starlark -all jar, which bundles it");
         }
+        if (b.reverseProxy != null && b.reverseProxy.h2c() && !b.offersHttp2Upstream()) {
+            // HTTP/2 with prior knowledge or nothing: never HTTP/1.1 to an h2c:// upstream.
+            throw new IllegalStateException(Http2Support.available()
+                    ? "an h2c:// reverse proxy upstream is spoken to in HTTP/2 only, so HTTP/2 to servers"
+                            + " (withHttp2Upstream, --http2-upstream, http2_upstream) cannot be off"
+                    : "an h2c:// reverse proxy upstream needs the http2-codec module (io.github.mahmoudimus:http2-codec)"
+                            + " on the class path; add its jar to the class path or use the microproxy-starlark -all"
+                            + " jar, which bundles it");
+        }
         if ((b.http3 || b.http3Upstream || b.transparentQuicPort >= 0) && !Http3Support.available()) {
             throw new IllegalStateException(Http3Support.MISSING);
         }

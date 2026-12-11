@@ -31,7 +31,8 @@ import org.microproxy.tls.CertificateAuthority;
 /**
  * grpcio, the gRPC library of Python, as both ends of a call through the proxy: its server ({@code
  * interop/grpc_server.py}) and its client ({@code interop/grpc_client.py}), which reaches the
- * server through the proxy as a forward proxy, with {@code CONNECT}. The interpreter is {@code
+ * server through the proxy as a forward proxy, with {@code CONNECT} (or, in cleartext, reaches the
+ * proxy itself as a reverse proxy's client: {@link #callPlaintext}). The interpreter is {@code
  * -Dgrpc.interop.python}, else {@code $GRPC_INTEROP_PYTHON}, else {@code python3}; tests that need
  * it are skipped when it lacks grpcio, unless {@code -Dgrpc.interop.required=true}.
  */
@@ -94,12 +95,29 @@ public final class GrpcPeers {
      * proxy at {@code proxy}, to the server at {@code target} ({@code host:port}, as the client
      * asks the proxy for it), trusting {@code ca}. Returns what each case saw, by name.
      */
-    @SuppressWarnings("unchecked")
     public static Map<String, Map<String, Object>> call(Path dir, InetSocketAddress proxy, String target, Path ca,
             String... cases) throws Exception {
         assumeAvailable();
-        List<String> cmd = new ArrayList<>(List.of(python, AioquicPeers.script(dir, "grpc_client.py").toString(),
-                "--proxy", "127.0.0.1:" + proxy.getPort(), "--target", target, "--ca", ca.toString()));
+        return runClient(dir, List.of("--proxy", "127.0.0.1:" + proxy.getPort(), "--target", target, "--ca",
+                ca.toString()), cases);
+    }
+
+    /**
+     * Runs the grpcio client's {@code cases} (all of them when none are named) against {@code
+     * target} ({@code host:port}) itself, in HTTP/2 with prior knowledge over plain TCP: no proxy
+     * and no TLS, as a client of a reverse proxy with an h2c listener. Returns what each case saw.
+     */
+    public static Map<String, Map<String, Object>> callPlaintext(Path dir, String target, String... cases)
+            throws Exception {
+        assumeAvailable();
+        return runClient(dir, List.of("--plaintext", "--target", target), cases);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Map<String, Object>> runClient(Path dir, List<String> args, String... cases)
+            throws Exception {
+        List<String> cmd = new ArrayList<>(List.of(python, AioquicPeers.script(dir, "grpc_client.py").toString()));
+        cmd.addAll(args);
         if (cases.length > 0) cmd.addAll(List.of("--cases", String.join(",", cases)));
         Process p = process(cmd).redirectErrorStream(true).start();
         StringBuilder output = new StringBuilder();
@@ -214,6 +232,16 @@ public final class GrpcPeers {
          * 127.0.0.1} that {@code ca} issues, written to {@code dir}.
          */
         public Server(Path dir, CertificateAuthority ca) throws Exception {
+            this(dir, tls(dir, ca));
+        }
+
+        /** Starts the server on loopback in HTTP/2 with prior knowledge ({@code h2c}) over plain TCP. */
+        public static Server insecure(Path dir) throws Exception {
+            return new Server(dir, List.of("--insecure"));
+        }
+
+        /** Writes a certificate for {@code localhost} and {@code 127.0.0.1} that {@code ca} issues, and its key. */
+        private static List<String> tls(Path dir, CertificateAuthority ca) throws Exception {
             assumeAvailable();
             KeyPairGenerator g = KeyPairGenerator.getInstance("EC");
             g.initialize(new ECGenParameterSpec("secp256r1"));
@@ -221,9 +249,14 @@ public final class GrpcPeers {
             X509Certificate leaf = ca.issue(keys.getPublic(), List.of("localhost", "127.0.0.1"));
             Path certificate = AioquicPeers.certificates(dir.resolve("grpc-server.pem"), leaf, ca.getCertificate());
             Path key = AioquicPeers.privateKey(dir.resolve("grpc-server-key.pem"), keys.getPrivate());
-            process = process(List.of(python, AioquicPeers.script(dir, "grpc_server.py").toString(), "--certificate",
-                    certificate.toString(), "--private-key", key.toString()))
-                    .redirectError(ProcessBuilder.Redirect.INHERIT).start();
+            return List.of("--certificate", certificate.toString(), "--private-key", key.toString());
+        }
+
+        private Server(Path dir, List<String> args) throws Exception {
+            assumeAvailable();
+            List<String> cmd = new ArrayList<>(List.of(python, AioquicPeers.script(dir, "grpc_server.py").toString()));
+            cmd.addAll(args);
+            process = process(cmd).redirectError(ProcessBuilder.Redirect.INHERIT).start();
             Thread.ofVirtual().start(() -> {
                 try (BufferedReader r = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
                     for (String line; (line = r.readLine()) != null; ) add(line);

@@ -125,7 +125,8 @@ final class Http2UpstreamStream extends ServerConnection implements StreamSocket
 
     @Override
     void writeRequestHead(HttpRequest request, boolean bodyFollows, boolean trailersAccepted) throws IOException {
-        List<HeaderField> fields = requestFields(request, hostAndPort, trailersAccepted);
+        List<HeaderField> fields = requestFields(request, hostAndPort, trailersAccepted,
+                !connection.toProxy && connection.carrier.priorKnowledge);
         if (ProxyUtils.isCONNECT(request)) {
             // A tunnel through the server: the stream stays open for the tunnel's bytes.
             connection.open(state, fields, false);
@@ -399,15 +400,26 @@ final class Http2UpstreamStream extends ServerConnection implements StreamSocket
      * dropped.
      */
     static List<HeaderField> requestFields(HttpRequest request, String hostAndPort, boolean trailersAccepted) {
+        return requestFields(request, hostAndPort, trailersAccepted, false);
+    }
+
+    /**
+     * The header list for {@code request}, as {@link #requestFields(HttpRequest, String, boolean)}
+     * has it, or with {@code cleartext} (a server spoken to with prior knowledge over plain TCP)
+     * {@code :scheme http} for an origin-form request, and the authority without port 80.
+     */
+    static List<HeaderField> requestFields(HttpRequest request, String hostAndPort, boolean trailersAccepted,
+            boolean cleartext) {
         String uri = request.uri();
         String path = ProxyUtils.isAbsoluteUri(uri) ? ProxyUtils.stripHost(uri) : uri;
         if (path.isEmpty()) path = "/";
         String authority = ProxyUtils.isCONNECT(request) ? uri : request.headers().get(HttpHeaderNames.HOST);
-        if (authority == null || authority.isBlank()) authority = defaultPortless(hostAndPort);
+        if (authority == null || authority.isBlank()) authority = defaultPortless(hostAndPort, cleartext);
         authority = authority.strip();
         String method = request.method().name();
         // (Plain-HTTP proxy requests: the client takes the server for its proxy.)
-        String scheme = uri.regionMatches(true, 0, "http://", 0, 7) || uri.regionMatches(true, 0, "ws://", 0, 5)
+        String scheme = cleartext && !ProxyUtils.isAbsoluteUri(uri)
+                || uri.regionMatches(true, 0, "http://", 0, 7) || uri.regionMatches(true, 0, "ws://", 0, 5)
                 ? "http" : "https";
         List<Map.Entry<String, String>> entries = request.headers().entries();
         List<HeaderField> fields;
@@ -431,8 +443,9 @@ final class Http2UpstreamStream extends ServerConnection implements StreamSocket
         return fields;
     }
 
-    private static String defaultPortless(String hostAndPort) {
-        return hostAndPort.endsWith(":443") ? hostAndPort.substring(0, hostAndPort.length() - 4) : hostAndPort;
+    private static String defaultPortless(String hostAndPort, boolean cleartext) {
+        String port = cleartext ? ":80" : ":443";
+        return hostAndPort.endsWith(port) ? hostAndPort.substring(0, hostAndPort.length() - port.length()) : hostAndPort;
     }
 
     private static List<HeaderField> trailerFields(HttpHeaders trailers) {

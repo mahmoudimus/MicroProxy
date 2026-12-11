@@ -17,6 +17,9 @@ The service interop.Interop, with generic handlers on raw bytes, so no generated
 Stdout gets "LISTENING <port>" once bound, then one line per event: "CALL <method> ...",
 "WAIT remaining=<seconds|none>", "WAIT_ENDED active=<bool>", "HOLD remaining=<seconds|none>" and
 "HOLD_ENDED active=<bool>". It runs until stdin closes.
+
+It serves TLS with --certificate and --private-key, or, with --insecure, HTTP/2 with prior
+knowledge (h2c) over plain TCP.
 """
 
 import argparse
@@ -170,9 +173,12 @@ def hold(request, context):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--certificate", required=True)
-    parser.add_argument("--private-key", required=True)
+    parser.add_argument("--certificate")
+    parser.add_argument("--private-key")
+    parser.add_argument("--insecure", action="store_true", help="h2c over plain TCP instead of TLS")
     args = parser.parse_args()
+    if not args.insecure and not (args.certificate and args.private_key):
+        parser.error("--certificate and --private-key are required without --insecure")
 
     handlers = {
         "Echo": grpc.unary_unary_rpc_method_handler(echo),
@@ -187,9 +193,12 @@ def main():
         ("grpc.max_send_message_length", MAX_MESSAGE),
         ("grpc.max_receive_message_length", MAX_MESSAGE)])
     server.add_generic_rpc_handlers((grpc.method_handlers_generic_handler("interop.Interop", handlers),))
-    with open(args.private_key, "rb") as k, open(args.certificate, "rb") as c:
-        credentials = grpc.ssl_server_credentials([(k.read(), c.read())])
-    port = server.add_secure_port("127.0.0.1:0", credentials)
+    if args.insecure:
+        port = server.add_insecure_port("127.0.0.1:0")
+    else:
+        with open(args.private_key, "rb") as k, open(args.certificate, "rb") as c:
+            credentials = grpc.ssl_server_credentials([(k.read(), c.read())])
+        port = server.add_secure_port("127.0.0.1:0", credentials)
     server.start()
     emit("LISTENING %d" % port)
     sys.stdin.read()
