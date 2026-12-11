@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.microproxy.FullFlowContext;
 import org.microproxy.frames.FrameDirection;
@@ -26,6 +27,10 @@ import org.microproxy.frames.FrameDirection;
  * <p>A GOAWAY from the server stops new streams, and fails those it did not process with {@link
  * Unprocessed}, which the exchange logic retries on another connection. The connection closes when
  * it has been idle for the QUIC idle timeout, or when the proxy stops.
+ *
+ * <p>The upstream limits ({@link UpstreamConnectionLimits}) retire it after its last allowed
+ * stream, or at its maximum age: it opens no new streams, and closes once those it has are done, or
+ * at the drain timeout.
  *
  * <p>A connection made for a request that is safe to replay may still be handshaking, sending
  * 0-RTT data ({@link Http3Origins}): only such requests take a stream before the handshake
@@ -55,8 +60,24 @@ final class Http3UpstreamConnection extends Http3Endpoint {
     /** The proxy closed the connection ({@link #shutdown}), rather than the server or the transport. */
     private volatile boolean closedLocally;
 
+    /** When the connection was made ({@link System#nanoTime()}), for the upstream max_connection_duration. */
+    private final long openedAt = System.nanoTime();
+
     // Guarded by stateLock.
     private final Map<Long, Http3UpstreamStream> streams = new HashMap<>();
+    /** Streams being opened ({@link #open}), not in {@link #streams} yet. */
+    private int opening;
+    /** Streams taken over the connection's life, against the upstream max_requests_per_connection. */
+    private int streamsTaken;
+    /** Why the upstream limits retired the connection, or null while it takes new streams. */
+    private UpstreamConnectionLimits.Reason retired;
+
+    /** Retires the connection at the upstream max_connection_duration; null without one. */
+    private volatile ScheduledFuture<?> lifetime;
+    /** Closes the retired connection at the upstream drain timeout; null until it is retired. */
+    private volatile ScheduledFuture<?> drain;
+    /** The retired connection is being closed, by one of the ways it may be. */
+    private final AtomicBoolean retiredClosing = new AtomicBoolean();
     private final AtomicBoolean shutDown = new AtomicBoolean();
 
     Http3UpstreamConnection(DefaultHttpProxyServer server, Http3Origins origins, QuicConnection quic, String key,
@@ -90,16 +111,94 @@ final class Http3UpstreamConnection extends Http3Endpoint {
     void begin() throws IOException {
         start();
         Thread.ofVirtual().name(server.name + "-h3-upstream-" + hostAndPort).start(this::acceptStreams);
+        UpstreamConnectionLimits limits = server.upstreamLimits;
+        if (limits.maxDurationNanos() > 0) {
+            lifetime = UpstreamConnectionLimits.schedule(() -> retire(UpstreamConnectionLimits.Reason.MAX_DURATION),
+                    limits.untilExpiry(openedAt, System.nanoTime()));
+            if (closed) lifetime.cancel(false);
+        }
     }
 
-    /** Whether new streams may be opened: not after GOAWAY, nor once the connection has ended. */
+    /**
+     * Whether new streams may be opened: not after GOAWAY, nor once the connection has ended or the
+     * upstream limits retired it.
+     */
     boolean usable() {
         if (closed) return false;
         stateLock.lock();
         try {
-            return peerGoAway < 0;
+            return peerGoAway < 0 && retired == null;
         } finally {
             stateLock.unlock();
+        }
+    }
+
+    /** Whether the upstream limits retired the connection: an exchange it refused goes to a new one. */
+    boolean retired() {
+        stateLock.lock();
+        try {
+            return retired != null;
+        } finally {
+            stateLock.unlock();
+        }
+    }
+
+    /**
+     * Retires the connection for {@code reason} (the upstream limits), unless it is retired or going
+     * away already: it opens no new streams, and closes once its streams are done, or at the drain
+     * timeout.
+     */
+    void retire(UpstreamConnectionLimits.Reason reason) {
+        stateLock.lock();
+        try {
+            if (closed || peerGoAway >= 0 || retired != null) return;
+            retired = reason;
+        } finally {
+            stateLock.unlock();
+        }
+        retired(reason);
+    }
+
+    /** The connection was just retired: counted, no longer offered, closed now if it has no streams, else in time. */
+    private void retired(UpstreamConnectionLimits.Reason reason) {
+        reason.count(cluster);
+        origins.remove(this);
+        boolean idle;
+        stateLock.lock();
+        try {
+            idle = streams.isEmpty() && opening == 0;
+        } finally {
+            stateLock.unlock();
+        }
+        LOG.log(Level.DEBUG, logPrefix + "retired (" + reason + ")" + (idle ? "" : ", waiting for its streams"));
+        if (idle) {
+            if (retiredClosing.compareAndSet(false, true)) {
+                Thread.ofVirtual().start(() -> shutdown("retired (" + reason + ")"));
+            }
+            return;
+        }
+        long drainNanos = server.upstreamLimits.drainNanos();
+        if (drainNanos > 0) {
+            drain = UpstreamConnectionLimits.schedule(() -> {
+                if (!closed && retiredClosing.compareAndSet(false, true)) {
+                    shutdown("drain timeout after it was retired (" + reason + ")");
+                }
+            }, drainNanos);
+            if (closed) drain.cancel(false);
+        }
+    }
+
+    /** Closes a retired connection whose streams are all done; holds no lock. */
+    private void closeIfRetiredAndIdle() {
+        UpstreamConnectionLimits.Reason reason;
+        stateLock.lock();
+        try {
+            reason = streams.isEmpty() && opening == 0 ? retired : null;
+        } finally {
+            stateLock.unlock();
+        }
+        if (reason != null && !closed && retiredClosing.compareAndSet(false, true)) {
+            shutdown("retired (" + reason + "), its streams done");
         }
     }
 
@@ -117,22 +216,67 @@ final class Http3UpstreamConnection extends Http3Endpoint {
                 && !quic.awaitHandshake(server.http3Options.upstreamHandshakeTimeout())) {
             throw new Unprocessed("the QUIC handshake with " + hostAndPort + " is not complete");
         }
-        QuicStream s = quic.openBidirectionalStream();
-        FullFlowContext context = new FullFlowContext(flow, hostAndPort, null, remote);
-        Http3UpstreamStream stream = new Http3UpstreamStream(this, s, context, log, headRequest);
+        take();
+        boolean opened = false;
+        try {
+            QuicStream s = quic.openBidirectionalStream();
+            FullFlowContext context = new FullFlowContext(flow, hostAndPort, null, remote);
+            Http3UpstreamStream stream = new Http3UpstreamStream(this, s, context, log, headRequest);
+            stateLock.lock();
+            try {
+                if (peerGoAway >= 0 && s.id() >= peerGoAway) {
+                    stream.abandon();
+                    throw new Unprocessed("GOAWAY from " + hostAndPort);
+                }
+                streams.put(s.id(), stream);
+                opening--;
+                opened = true;
+            } finally {
+                stateLock.unlock();
+            }
+            stats.streamsActive.inc();
+            stream.startReading(server.name + "-h3-upstream-" + s.id());
+            return stream;
+        } finally {
+            if (!opened) {
+                stateLock.lock();
+                try {
+                    opening--;
+                } finally {
+                    stateLock.unlock();
+                }
+                closeIfRetiredAndIdle();
+            }
+        }
+    }
+
+    /**
+     * Takes one of the streams the upstream limits allow, before it is opened: the one that
+     * reaches max_requests_per_connection retires the connection, and none is taken on one past
+     * max_connection_duration, which is retired instead.
+     *
+     * @throws Unprocessed if the connection is retired (now or before)
+     */
+    private void take() throws Unprocessed {
+        UpstreamConnectionLimits limits = server.upstreamLimits;
+        UpstreamConnectionLimits.Reason retiring = null;
+        boolean refused = false;
         stateLock.lock();
         try {
-            if (peerGoAway >= 0 && s.id() >= peerGoAway) {
-                stream.abandon();
-                throw new Unprocessed("GOAWAY from " + hostAndPort);
+            if (retired != null) {
+                refused = true;
+            } else if (limits.expired(openedAt, System.nanoTime())) {
+                retiring = retired = UpstreamConnectionLimits.Reason.MAX_DURATION;
+                refused = true;
+            } else {
+                opening++;
+                if (limits.exhausted(++streamsTaken)) retiring = retired = UpstreamConnectionLimits.Reason.MAX_REQUESTS;
             }
-            streams.put(s.id(), stream);
         } finally {
             stateLock.unlock();
         }
-        stats.streamsActive.inc();
-        stream.startReading(server.name + "-h3-upstream-" + s.id());
-        return stream;
+        if (retiring != null) retired(retiring);
+        if (refused) throw new Unprocessed("the HTTP/3 connection to " + hostAndPort + " is retired");
     }
 
     /** A stream's exchange is over. */
@@ -143,6 +287,7 @@ final class Http3UpstreamConnection extends Http3Endpoint {
         } finally {
             stateLock.unlock();
         }
+        closeIfRetiredAndIdle();
     }
 
     @Override
@@ -172,6 +317,9 @@ final class Http3UpstreamConnection extends Http3Endpoint {
     void closed() {
         super.closed();
         if (!shutDown.compareAndSet(false, true)) return;
+        for (ScheduledFuture<?> timer : new ScheduledFuture<?>[] {lifetime, drain}) {
+            if (timer != null) timer.cancel(false);
+        }
         long counted = countedAt;
         if (counted != 0) {
             // QUIC counts its datagrams' bytes itself, once, as the connection ends.

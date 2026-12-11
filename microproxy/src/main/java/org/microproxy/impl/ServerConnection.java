@@ -27,6 +27,8 @@ import org.microproxy.http.HttpResponse;
  */
 class ServerConnection {
 
+    private static final System.Logger LOG = System.getLogger(ServerConnection.class.getName());
+
     /** Key in the owning client's connection map. */
     volatile String key;
     final String hostAndPort;
@@ -103,6 +105,18 @@ class ServerConnection {
     long countedAt;
     /** The server ended the connection: it counts as closed remotely. */
     volatile boolean closedByServer;
+    /**
+     * When the connection was made ({@link System#nanoTime()}): its age, for the upstream {@code
+     * max_connection_duration} ({@link UpstreamConnectionLimits}), with or without metrics.
+     */
+    final long openedAt = System.nanoTime();
+    /**
+     * Exchanges the connection has carried to their end, kept for the next: for the upstream {@code
+     * max_requests_per_connection}. Only the thread of the exchange that has the connection counts.
+     */
+    volatile int requests;
+    /** The upstream limits retired the connection: it is closed, never reused ({@link #retireIfDue}). */
+    private final AtomicBoolean retired = new AtomicBoolean();
 
     private final AtomicBoolean closed = new AtomicBoolean();
     private final Trackers trackers;
@@ -321,6 +335,36 @@ class ServerConnection {
 
     boolean isOpen() {
         return !closed.get() && !socket.isClosed();
+    }
+
+    /**
+     * The exchange on this connection is over and the connection would be kept: counts the
+     * request, then answers whether the upstream limits retire the connection instead ({@link
+     * #retireIfDue}). Only for a connection of its own, not a stream of a multiplexed one.
+     */
+    boolean exchangeEnded(UpstreamConnectionLimits limits) {
+        requests++;
+        return retireIfDue(limits);
+    }
+
+    /**
+     * Whether the upstream limits retire this connection now, for the requests it has carried or
+     * its age: then it must be closed rather than reused or pooled. The first time, it counts in its
+     * cluster's {@code upstream_cx_max_requests} or {@code upstream_cx_max_duration_reached}. A
+     * stream of a multiplexed connection, or the connection an HTTP/2 connection runs over, is
+     * never retired here: the HTTP/2 or HTTP/3 connection is ({@link Http2UpstreamConnection}).
+     */
+    boolean retireIfDue(UpstreamConnectionLimits limits) {
+        if (retired.get()) return true;
+        if (multiplexed() || http2 || !limits.any()) return false;
+        UpstreamConnectionLimits.Reason reason = limits.due(requests, openedAt, System.nanoTime());
+        if (reason == null) return false;
+        if (retired.compareAndSet(false, true)) {
+            reason.count(cluster);
+            LOG.log(System.Logger.Level.DEBUG, this + ": retired after " + requests + " requests ("
+                    + reason + ")");
+        }
+        return true;
     }
 
     /**

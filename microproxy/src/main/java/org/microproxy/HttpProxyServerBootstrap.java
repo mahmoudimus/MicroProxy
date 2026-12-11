@@ -1497,7 +1497,11 @@ public interface HttpProxyServerBootstrap {
      * cluster's {@code max_requests_per_connection} in Envoy). Zero, the default, for no limit.
      * Counts {@code upstream_cx_max_requests}.
      *
-     * <p>Not enforced yet: epic #93's task T1b enforces it.
+     * <p>An HTTP/1.1 connection is closed, rather than kept or pooled, when its last request's
+     * response is complete. An HTTP/2 or HTTP/3 connection is retired as its last stream is
+     * started: new exchanges go to a new connection, and it closes once its streams are done, or
+     * at {@link #withUpstreamDrainTimeout the drain timeout}. Every stream counts, a CONNECT
+     * tunnel's to a chained proxy included.
      *
      * @param max the most requests per upstream connection; zero for no limit
      * @return this bootstrap
@@ -1512,7 +1516,10 @@ public interface HttpProxyServerBootstrap {
      * max_connection_duration} in Envoy). Zero, the default, for no limit. Counts {@code
      * upstream_cx_max_duration_reached}.
      *
-     * <p>Not enforced yet: epic #93's task T1b enforces it.
+     * <p>An HTTP/2 or HTTP/3 connection is retired when it reaches the age, idle or not. An
+     * HTTP/1.1 connection carries one request at a time: one in progress at that age ends first,
+     * and the connection is closed then, or when it is next taken for a request; the shared pool
+     * also closes those it holds idle. A tunnel that is not intercepted is not cut.
      *
      * @param duration the longest an upstream connection may live; zero for no limit
      * @return this bootstrap
@@ -1524,12 +1531,13 @@ public interface HttpProxyServerBootstrap {
     /**
      * How long a retired connection to a server or chained proxy ({@link
      * #withUpstreamMaxRequestsPerConnection}, {@link #withUpstreamMaxConnectionDuration}) may keep
-     * its requests in progress before it is closed anyway; default 5 seconds, as Envoy's {@code
-     * drain_timeout}.
+     * its requests in progress before it is closed anyway, failing them; default 5 seconds, as
+     * Envoy's {@code drain_timeout}. It applies to HTTP/2 and HTTP/3 connections, whose streams in
+     * progress may outlive the request that retired them; an HTTP/1.1 connection is retired only
+     * between requests.
      *
-     * <p>Not enforced yet: epic #93's task T1b enforces it.
-     *
-     * @param timeout the drain timeout; zero does not wait for requests in progress
+     * @param timeout the drain timeout; zero for none: a retired connection waits for its requests
+     *     in progress however long they take
      * @return this bootstrap
      */
     default HttpProxyServerBootstrap withUpstreamDrainTimeout(Duration timeout) {

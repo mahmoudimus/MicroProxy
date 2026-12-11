@@ -94,7 +94,8 @@ Upstream connections have limits of their own, set on the bootstrap only:
 `withUpstreamMaxConnectionDuration` (`--upstream-max-connection-duration`;
 `upstream_cx_max_duration_reached`) and `withUpstreamDrainTimeout` (`--upstream-drain-timeout`,
 5 seconds). A connection past them is retired: it takes no new request and closes once its
-requests in progress are done.
+requests in progress are done. The proxy enforces these already: see
+[upstream connection limits](forward-proxy.md#upstream-connection-limits).
 
 A request's filters can choose `max_stream_duration` and `stream_idle_timeout` for themselves, as
 Envoy's routes can: `HttpFilters.maxStreamDuration()` and `HttpFilters.streamIdleTimeout()`
@@ -102,7 +103,7 @@ Envoy's routes can: `HttpFilters.maxStreamDuration()` and `HttpFilters.streamIdl
 policy's, zero turns the limit off, and the first filter of a chain that chooses wins.
 
 !!! warning "Not enforced yet"
-    These fields, the upstream limits included, are accepted, checked and shown by
+    These fields (not the upstream limits, which are enforced) are accepted, checked and shown by
     `/config_dump` now, and their stats are registered at zero; the proxy enforces each as the
     work of [#93](https://github.com/mahmoudimus/MicroProxy/issues/93) lands. Until then they do
     not change how traffic is handled: no request is refused, no header is dropped and no

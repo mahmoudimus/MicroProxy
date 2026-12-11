@@ -2167,6 +2167,11 @@ final class ClientConnection implements Runnable {
         if (conn != null && !conn.isOpen()) {
             serverConnections.remove(key, conn);
             conn = null;
+        } else if (conn != null && conn.retireIfDue(server.upstreamLimits)) {
+            // Past the upstream max_connection_duration while it waited for this request.
+            serverConnections.remove(key, conn);
+            conn.close();
+            conn = null;
         }
         List<ChainedProxy> route = null;
         boolean nextHopOrigin;
@@ -2992,10 +2997,18 @@ final class ClientConnection implements Runnable {
         reuse(ex, conn);
     }
 
-    /** The exchange is done with {@code conn}, which is reusable: back to whoever keeps it. */
+    /**
+     * The exchange is done with {@code conn}, which is reusable: back to whoever keeps it, unless
+     * the upstream limits retire it (its requests, or its age), when it is closed instead.
+     */
     private void reuse(Exchange ex, ServerConnection conn) {
         conn.exchangeDone();
         conn.inExchange = false;
+        if (conn.exchangeEnded(server.upstreamLimits)) {
+            // (Closing it takes it from whoever keeps it, and from the pool's count.)
+            conn.close();
+            return;
+        }
         if (conn.perRequestLease) {
             serverConnections.remove(conn.key, conn);
             conn.pool.release(conn);
@@ -4526,7 +4539,8 @@ final class ClientConnection implements Runnable {
             ServerConnection idle = ex.channel.multiplexed() ? takeStreamConnection(key, ex, hop.proxy)
                     : serverConnections.remove(key);
             // (Not one that hands an HTTP chained proxy its requests: the CONNECT is the proxy's.)
-            if (idle != null && idle.isOpen() && !idle.inExchange && idle.nextHopIsOrigin()) {
+            if (idle != null && idle.isOpen() && !idle.inExchange && idle.nextHopIsOrigin()
+                    && !idle.retireIfDue(server.upstreamLimits)) {
                 idle.flowContext = new FullFlowContext(ex.flow, hop.proxy, idle.chainedProxy, idle.remoteAddress,
                         idle::serverSslSession);
                 // It has waited, and may have been closed meanwhile: the CONNECT may be sent again.

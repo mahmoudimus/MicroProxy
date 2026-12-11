@@ -91,9 +91,9 @@ See [Chained proxies](../guides/chained-proxies.md), [DNSSEC](../guides/dnssec.m
 | `--dnssec` | resolve server names with DNSSEC validation | `dnssec` |
 | `--dnssec-resolver <spec>` | DoH URL or comma-separated resolver IPs for --dnssec | `dnssec_resolver` |
 | `--shared-pool` | share server connections between clients | `use_shared_server_connection_pool` |
-| `--upstream-max-requests-per-connection <n>` | **not enforced yet** ([#93](https://github.com/mahmoudimus/MicroProxy/issues/93)): requests a connection to a server or chained proxy may carry before it is retired (default 0 = no limit; see [connection, stream and header limits](../guides/protocol-policies.md#connection-stream-and-header-limits)) | `upstream_max_requests_per_connection` |
-| `--upstream-max-connection-duration <millis>` | **not enforced yet** ([#93](https://github.com/mahmoudimus/MicroProxy/issues/93)): longest a connection to a server or chained proxy lives before it is retired (default 0 = no limit) | `upstream_max_connection_duration` |
-| `--upstream-drain-timeout <millis>` | **not enforced yet** ([#93](https://github.com/mahmoudimus/MicroProxy/issues/93)): how long a retired upstream connection keeps its requests in progress (default 5000) | `upstream_drain_timeout` |
+| `--upstream-max-requests-per-connection <n>` | requests a connection to a server or chained proxy may carry before it is retired: it takes no new request and closes once its requests in progress are done (default 0 = no limit; see [upstream connection limits](../guides/forward-proxy.md#upstream-connection-limits)) | `upstream_max_requests_per_connection` |
+| `--upstream-max-connection-duration <millis>` | longest a connection to a server or chained proxy lives before it is retired, as above (default 0 = no limit) | `upstream_max_connection_duration` |
+| `--upstream-drain-timeout <millis>` | how long a retired HTTP/2 or HTTP/3 connection to a server keeps its requests in progress before it closes with them (default 5000; 0 = until they are done) | `upstream_drain_timeout` |
 | `--accept-proxy-protocol` | require a PROXY protocol header on inbound connections | `allow_proxy_protocol` |
 | `--proxy-protocol-mode <mode>` | `off`, `required` or `optional` (a header is read if one comes; any client can then claim any address) | `allow_proxy_protocol` |
 | `--proxy-protocol-trusted-sources <list>` | IP addresses or CIDR ranges whose PROXY headers count | `proxy_protocol_trusted_sources` |
