@@ -253,11 +253,13 @@ class InteropEndpointTest {
 
     /**
      * Both roles of the runner's connectionmigration case through the adapter: the client follows
-     * the preferred address the server advertises, and the transfer completes there.
+     * the preferred address the server advertises, and the transfer completes there. The runner
+     * starts its client with {@code transfer} for this case, so both client testcases follow it.
      */
-    @Test
+    @ParameterizedTest
+    @ValueSource(strings = {"connectionmigration", "transfer"})
     @Timeout(60)
-    void connectionMigrationClientMovesToTheServersPreferredAddress() throws Exception {
+    void connectionMigrationClientMovesToTheServersPreferredAddress(String clientTestcase) throws Exception {
         Path www = Files.createDirectory(temporary.resolve("www"));
         byte[] file = data(44, 2_000_123);
         Files.write(www.resolve("file"), file);
@@ -273,7 +275,7 @@ class InteropEndpointTest {
             });
             accept(server);
             int port = server.server.localAddress().getPort();
-            Map<String, String> clientEnv = environment("connectionmigration", www);
+            Map<String, String> clientEnv = environment(clientTestcase, www);
             clientEnv.put("REQUESTS", "https://localhost:" + port + "/file");
             assertEquals(0, InteropEndpoint.execute(clientEnv));
             assertArrayEquals(file, Files.readAllBytes(Path.of(clientEnv.get("DOWNLOADS")).resolve("file")));
