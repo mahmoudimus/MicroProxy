@@ -33,6 +33,7 @@ RESULT_FILES = {
     'results-valid.json': 'quic-interop/results/valid.json',
     'results-stale.json': 'quic-interop/results/stale.json',
     'results-failed-unsupported.json': 'quic-interop/results/failed-unsupported.json',
+    'results-missing.json': 'quic-interop/results/missing.json',
 }
 FIXED_DATE = '2026-01-01T00:00:00+0000'
 GIT_ENV = {
@@ -48,6 +49,28 @@ def fixture(name: str):
 
 def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def set_result(document, run, case, result):
+    """Set ``case`` in the run named ``run`` of a result document to ``result``, appending it if absent,
+    and keep ``passed_test_role_pairs`` consistent."""
+    entries = next(r for r in document['runs'] if r['name'] == run)['results']
+    entry = next((e for e in entries if e['name'] == case), None)
+    if entry is None:
+        entries.append({'name': case, 'result': result})
+    else:
+        entry['result'] = result
+    document['passed_test_role_pairs'] = sum(1 for r in document['runs'] for e in r['results']
+                                             if e['result'] == 'succeeded')
+    return document
+
+
+def declare_unsupported(document, case, reason):
+    """Move ``case`` out of every run into ``unsupported_endpoint_cases``, the committed results' shape."""
+    for run in document['runs']:
+        run['results'] = [e for e in run['results'] if e['name'] != case]
+    document.setdefault('unsupported_endpoint_cases', []).append('%s (%s)' % (case, reason))
+    return document
 
 
 class FixtureRepo:
@@ -102,7 +125,11 @@ class RepoTestCase(unittest.TestCase):
         return self.check(manifest, require_resolved)
 
     def entry(self, manifest, case, role, peer):
-        return next(e for e in manifest['matrix'] if (e['case'], e['role'], e['peer']) == (case, role, peer))
+        return manifest['matrix'][self.index(manifest, case, role, peer)]
+
+    def index(self, manifest, case, role, peer):
+        return next(i for i, e in enumerate(manifest['matrix'])
+                    if (e['case'], e['role'], e['peer']) == (case, role, peer))
 
     def bind(self, manifest, name, document, index=0):
         """Write a result document into the repository and bind manifest results[index] to it."""
@@ -217,17 +244,31 @@ class ManifestRuleTest(RepoTestCase):
 
     def test_runner_and_simulator_must_match_the_results(self):
         other = 'martenseemann/quic-network-simulator@sha256:' + '0' * 64
-        self.assertEqual(['quic-interop/results/valid.json: runner_commit %s is not the manifest runner_commit %s'
-                          % ('e5' * 20, '1' * 40),
+        self.assertEqual(['tools: runner_commit %s is not %s, the runner whose functional cases the gate requires;'
+                          ' check FUNCTIONAL_CASES against the new runner before pinning it'
+                          % ('1' * 40, release.RUNNER_COMMIT),
+                          'quic-interop/results/valid.json: runner_commit %s is not the manifest runner_commit %s'
+                          % (release.RUNNER_COMMIT, '1' * 40),
                           'quic-interop/results/valid.json: simulator image %s is not the manifest %s'
                           % (self.valid['tools']['simulator'], other)],
                          self.changed(lambda m: m['tools'].update(runner_commit='1' * 40, simulator=other)))
 
+    def test_runner_commit_is_the_one_the_case_list_comes_from(self):
+        # A different runner may have other functional cases, so completeness cannot be judged for it.
+        def other_runner(m):
+            m['tools']['runner_commit'] = 'e5' * 20
+            document = fixture('results-valid.json')
+            document['runner_commit'] = 'e5' * 20
+            self.bind(m, 'other-runner', document)
+        self.assertEqual(['tools: runner_commit %s is not %s, the runner whose functional cases the gate requires;'
+                          ' check FUNCTIONAL_CASES against the new runner before pinning it'
+                          % ('e5' * 20, release.RUNNER_COMMIT)], self.changed(other_runner))
+
     def test_missing_peer(self):
         problems = self.changed(lambda m: m['peers'].pop('quic-go'))
-        self.assertEqual(["matrix[6]: peer 'quic-go' has no pinned image in peers",
-                          "matrix[7]: peer 'quic-go' has no pinned image in peers"],
-                         [p for p in problems if p.startswith('matrix')])
+        matrix = [p for p in problems if p.startswith('matrix')]
+        self.assertEqual(["matrix[%d]: peer 'quic-go' has no pinned image in peers" % i for i in range(44, 88)],
+                         matrix)
         self.assertIn("quic-interop/results/valid.json: peer 'quic-go' has no pinned image in the manifest peers",
                       problems)
 
@@ -263,10 +304,16 @@ class ManifestRuleTest(RepoTestCase):
         problems = self.changed(lambda m: m['source_paths'].remove('quic-interop/Dockerfile'))
         self.assertIn('source_paths does not cover quic-interop/Dockerfile, an input of the interop image', problems)
 
+    def test_source_paths_must_cover_the_build_files_and_the_context_allowlist(self):
+        # The Dockerfile copies every pom.xml and builds with them; the allowlist decides what it can copy.
+        for path in ('pom.xml', 'quic/pom.xml', 'zstd-decoder/pom.xml', 'quic-interop/Dockerfile.dockerignore'):
+            with self.subTest(path=path):
+                problems = self.changed(lambda m: m['source_paths'].remove(path))
+                self.assertIn('source_paths does not cover %s, an input of the interop image' % path, problems)
+
     def test_a_parent_directory_covers_the_image_inputs(self):
         def widen(m):
-            m['source_paths'] = ['http3-codec', 'quic', 'quic-interop/Dockerfile', 'quic-interop/run_endpoint.sh',
-                                 'quic-interop/src']
+            m['source_paths'] = [p for p in m['source_paths'] if not p.startswith('quic/')] + ['quic']
         problems = self.changed(widen)
         # The digest now also covers quic/src/test, so it no longer matches; nothing else fails.
         self.assertEqual(1, len(problems), problems)
@@ -313,11 +360,27 @@ class ManifestRuleTest(RepoTestCase):
         ledger = fixture('coverage.json')
         ledger['rows'][1]['tests'] = []
         data = (json.dumps(ledger, indent=2) + '\n').encode('utf-8')
-        (self.repo.root / 'quic-interop/scratch-coverage.json').write_bytes(data)
-        problems = self.changed(lambda m: m.update(coverage={'path': 'quic-interop/scratch-coverage.json',
-                                                             'sha256': sha256(data)}))
-        self.assertEqual(["coverage: quic-interop/scratch-coverage.json: row 'fixture.rfc9000.handshake': a"
+        target = self.repo.root / 'quic-interop/coverage.json'
+        original = target.read_bytes()
+        self.addCleanup(target.write_bytes, original)
+        target.write_bytes(data)
+        problems = self.changed(lambda m: m['coverage'].update(sha256=sha256(data)))
+        self.assertEqual(["coverage: quic-interop/coverage.json: row 'fixture.rfc9000.handshake': a"
                           ' supported row needs at least one test'], problems)
+
+    def test_coverage_path_is_pinned_to_the_ledger(self):
+        # A copy without the open #116 row would otherwise hide it from unresolved_issues and
+        # --require-resolved: only the #117 row would be reported.
+        ledger = fixture('coverage.json')
+        ledger['rows'] = [row for row in ledger['rows'] if row['issue'] != 116]
+        data = (json.dumps(ledger, indent=2) + '\n').encode('utf-8')
+        (self.repo.root / 'quic-interop/release-ledger.json').write_bytes(data)
+
+        def substitute(m):
+            m['coverage'] = {'path': 'quic-interop/release-ledger.json', 'sha256': sha256(data)}
+            m['unresolved_issues'] = [117]
+        self.assertEqual(["coverage: path 'quic-interop/release-ledger.json' is not quic-interop/coverage.json, the"
+                          ' ledger a release is held to'], self.changed(substitute, require_resolved=True))
 
     def test_unresolved_issues_must_match_the_coverage_ledger(self):
         self.assertEqual(['unresolved_issues lists #999, but no non-supported coverage row names it'],
@@ -327,28 +390,32 @@ class ManifestRuleTest(RepoTestCase):
                           ' fixture.reset.reset-stream-at'], problems)
 
     def test_expected_unsupported_issue_must_be_unresolved(self):
+        v2 = self.index(self.valid, 'v2', 'client', 'aioquic')
+
         def other_issue(m):
             m['unresolved_issues'].append(118)
             self.entry(m, 'v2', 'client', 'aioquic')['issue'] = 118
         problems = self.changed(other_issue)
         self.assertEqual(['unresolved_issues lists #118, but no non-supported coverage row names it'], problems)
         problems = self.changed(lambda m: self.entry(m, 'v2', 'client', 'aioquic').update(issue=4242))
-        self.assertEqual(['matrix[2]: issue #4242 is not in unresolved_issues'], problems)
+        self.assertEqual(['matrix[%d]: issue #4242 is not in unresolved_issues' % v2], problems)
 
     def test_expected_unsupported_must_record_exit_127(self):
+        v2 = self.index(self.valid, 'v2', 'client', 'aioquic')
         for code in (126, 1, '127', True, None):
             with self.subTest(code=code):
                 problems = self.changed(lambda m: self.entry(m, 'v2', 'client', 'aioquic').update(exit_code=code))
-                self.assertEqual(['matrix[2]: exit_code %r: an expected-unsupported case exits 127' % (code,)],
+                self.assertEqual(['matrix[%d]: exit_code %r: an expected-unsupported case exits 127' % (v2, code)],
                                  problems)
 
     def test_expected_unsupported_must_be_explicit(self):
+        v2 = self.index(self.valid, 'v2', 'client', 'aioquic')
         for key in release.UNSUPPORTED_KEYS:
             with self.subTest(key=key):
                 problems = self.changed(lambda m: self.entry(m, 'v2', 'client', 'aioquic').pop(key))
-                self.assertEqual(['matrix[2]: missing %r' % key], problems)
+                self.assertEqual(['matrix[%d]: missing %r' % (v2, key)], problems)
         problems = self.changed(lambda m: self.entry(m, 'v2', 'client', 'aioquic').update(reason=' '))
-        self.assertEqual(['matrix[2]: reason must be a non-empty string'], problems)
+        self.assertEqual(['matrix[%d]: reason must be a non-empty string' % v2], problems)
 
     def test_a_required_success_carries_no_exit_code(self):
         problems = self.changed(lambda m: self.entry(m, 'handshake', 'client', 'aioquic').update(exit_code=127))
@@ -365,49 +432,114 @@ class ManifestRuleTest(RepoTestCase):
                          self.changed(require_v2))
 
     def test_unsupported_result_outside_the_matrix(self):
-        self.assertEqual(["quic-interop/results/valid.json run 'aioquic_server': v2 as server against aioquic was"
+        self.assertEqual(['matrix omits 1 of the 22 functional case(s) as server against aioquic: v2',
+                          "quic-interop/results/valid.json run 'aioquic_server': v2 as server against aioquic was"
                           ' unsupported (exit 127) without an expected-unsupported matrix entry'],
                          self.changed(lambda m: m['matrix'].remove(self.entry(m, 'v2', 'server', 'aioquic'))))
 
     def test_extra_successes_outside_the_matrix_are_allowed(self):
-        self.assertEqual([], self.changed(lambda m: m['matrix'].remove(self.entry(m, 'transfer', 'client',
-                                                                                  'aioquic'))))
+        # A measurement is not a functional case; its success outside the matrix is recorded, not required.
+        def add_measurement(m):
+            self.bind(m, 'goodput', set_result(fixture('results-valid.json'), 'aioquic_client', 'goodput',
+                                               'succeeded'))
+        self.assertEqual([], self.changed(add_measurement))
 
     def test_failure_outside_the_matrix(self):
         def add_failure(m):
-            document = fixture('results-valid.json')
-            document['runs'][0]['results'].append({'abbr': 'M', 'name': 'multiplexing', 'result': 'failed'})
-            self.bind(m, 'extra-failure', document)
-        self.assertEqual(["quic-interop/results/scratch-extra-failure.json run 'aioquic_client': multiplexing as"
+            self.bind(m, 'extra-failure', set_result(fixture('results-valid.json'), 'aioquic_client', 'goodput',
+                                                     'failed'))
+        self.assertEqual(["quic-interop/results/scratch-extra-failure.json run 'aioquic_client': goodput as"
                           ' client against aioquic failed and is not in the matrix'], self.changed(add_failure))
 
     def test_required_success_failed(self):
         def fail_handshake(m):
-            document = fixture('results-valid.json')
-            document['runs'][3]['results'][0]['result'] = 'failed'
-            document['passed_test_role_pairs'] = 5
-            self.bind(m, 'handshake-failed', document)
+            self.bind(m, 'handshake-failed', set_result(fixture('results-valid.json'), 'quic_go_server',
+                                                        'handshake', 'failed'))
         self.assertEqual(["quic-interop/results/scratch-handshake-failed.json run 'quic_go_server': handshake as"
                           ' server against quic-go failed'], self.changed(fail_handshake))
 
     def test_unexpected_success_of_an_expected_unsupported_case(self):
         def pass_v2(m):
-            document = fixture('results-valid.json')
-            document['runs'][1]['results'][2]['result'] = 'succeeded'
-            document['passed_test_role_pairs'] = 7
-            self.bind(m, 'v2-passed', document)
+            self.bind(m, 'v2-passed', set_result(fixture('results-valid.json'), 'aioquic_server', 'v2',
+                                                 'succeeded'))
         self.assertEqual(["quic-interop/results/scratch-v2-passed.json run 'aioquic_server': v2 as server against"
                           ' aioquic succeeded, but the matrix expects unsupported; update the matrix and the'
                           ' coverage ledger'], self.changed(pass_v2))
 
     def test_a_failed_repeat_is_not_hidden_by_a_passing_one(self):
         def repeat(m):
-            document = fixture('results-valid.json')
-            document['runs'][0]['results'][1]['result'] = 'failed'
-            document['passed_test_role_pairs'] = 5
-            self.bind(m, 'repeat-failed', document, index=1)
+            self.bind(m, 'repeat-failed', set_result(fixture('results-valid.json'), 'aioquic_client', 'transfer',
+                                                     'failed'), index=1)
         self.assertEqual(["quic-interop/results/scratch-repeat-failed.json run 'aioquic_client': transfer as client"
                           ' against aioquic failed'], self.changed(repeat))
+
+    # the matrix must be complete
+
+    def test_matrix_must_list_every_functional_case(self):
+        # Leaving out a case that was never run must not make it disappear from the gate.
+        def drop_case(m):
+            m['matrix'].remove(self.entry(m, 'transfer', 'server', 'quic-go'))
+            self.bind(m, 'no-transfer', fixture('results-missing.json'))
+        self.assertEqual(['matrix omits 1 of the 22 functional case(s) as server against quic-go: transfer'],
+                         self.changed(drop_case))
+
+    def test_matrix_must_cover_both_roles_against_each_peer(self):
+        def client_only(m):
+            m['matrix'] = [e for e in m['matrix'] if (e['role'], e['peer']) != ('server', 'quic-go')]
+            document = fixture('results-valid.json')
+            document['runs'] = [r for r in document['runs'] if r['name'] != 'quic_go_server']
+            self.bind(m, 'client-only', set_result(document, 'quic_go_client', 'handshake', 'succeeded'))
+        self.assertEqual(['matrix omits 22 of the 22 functional case(s) as server against quic-go: %s'
+                          % ', '.join(release.FUNCTIONAL_CASES)], self.changed(client_only))
+
+    def test_every_pinned_peer_must_be_tested(self):
+        self.assertEqual(['matrix omits 22 of the 22 functional case(s) as %s against ngtcp2: %s'
+                          % (role, ', '.join(release.FUNCTIONAL_CASES)) for role in release.ROLES],
+                         self.changed(lambda m: m['peers'].update(ngtcp2='ngtcp2/ngtcp2-interop@sha256:' + '5' * 64)))
+
+    def test_matrix_names_only_functional_cases(self):
+        def add_measurement(m):
+            m['matrix'].append({'case': 'goodput', 'role': 'client', 'peer': 'aioquic', 'expect': 'succeeded'})
+        self.assertEqual(["matrix[88]: case 'goodput' is not a functional test case of runner %s"
+                          % release.RUNNER_COMMIT], self.changed(add_measurement))
+
+    def test_functional_cases_are_the_pinned_runners(self):
+        self.assertEqual(22, len(release.FUNCTIONAL_CASES))
+        self.assertEqual(len(release.FUNCTIONAL_CASES), len(set(release.FUNCTIONAL_CASES)))
+        self.assertEqual(release.RUNNER_COMMIT, self.valid['tools']['runner_commit'])
+        for measurement in ('goodput', 'crosstraffic'):
+            self.assertNotIn(measurement, release.FUNCTIONAL_CASES)
+
+    # results in the shape of the committed result file
+
+    def test_declared_unsupported_cases_satisfy_expected_unsupported(self):
+        # quic-interop/results/2026-10-28.json keeps v2 out of runs and names it in unsupported_endpoint_cases.
+        def committed_shape(m):
+            self.bind(m, 'declared', declare_unsupported(fixture('results-valid.json'), 'v2', 'not exposed'))
+        self.assertEqual([], self.changed(committed_shape))
+
+    def test_declared_unsupported_case_outside_the_matrix_fails(self):
+        def committed_shape(m):
+            m['matrix'] = [e for e in m['matrix'] if e['case'] != 'v2' or e['peer'] != 'aioquic']
+            self.bind(m, 'declared', declare_unsupported(fixture('results-valid.json'), 'v2', 'not exposed'))
+        problems = self.changed(committed_shape)
+        self.assertEqual(['matrix omits 1 of the 22 functional case(s) as %s against aioquic: v2' % role
+                          for role in release.ROLES],
+                         problems[:2])
+        self.assertEqual(['quic-interop/results/scratch-declared.json unsupported_endpoint_cases: v2 as %s against'
+                          ' aioquic was unsupported (exit 127) without an expected-unsupported matrix entry' % role
+                          for role in release.ROLES], problems[2:])
+
+    def test_declared_unsupported_case_never_satisfies_a_required_success(self):
+        def require_v2(m):
+            entry = self.entry(m, 'v2', 'client', 'quic-go')
+            for key in release.UNSUPPORTED_KEYS:
+                entry.pop(key)
+            entry['expect'] = 'succeeded'
+            self.bind(m, 'declared', declare_unsupported(fixture('results-valid.json'), 'v2', 'not exposed'))
+        self.assertEqual(['quic-interop/results/scratch-declared.json unsupported_endpoint_cases: v2 as client'
+                          ' against quic-go was unsupported (exit 127), but the matrix requires it to succeed'],
+                         self.changed(require_v2))
 
     def test_result_file_listed_twice(self):
         self.assertEqual(['results[1]: quic-interop/results/valid.json is listed twice'],
@@ -450,11 +582,19 @@ class ResultFileTest(unittest.TestCase):
     def test_committed_result_file_parses(self):
         parsed, problems = release.parse_results(release.loads(COMMITTED_RESULTS.read_bytes()), 'committed')
         self.assertEqual([], problems)
-        self.assertEqual(22, len(parsed.outcomes))
-        self.assertEqual({'succeeded'}, {outcome.result for outcome in parsed.outcomes})
+        # 22 succeeded results in runs, and v2 and connectionmigration from unsupported_endpoint_cases in
+        # each of the 4 role/peer pairs the runs name.
+        succeeded = [outcome for outcome in parsed.outcomes if outcome.result == 'succeeded']
+        unsupported = [outcome for outcome in parsed.outcomes if outcome.result == 'unsupported']
+        self.assertEqual(22, len(succeeded))
+        self.assertEqual(30, len(parsed.outcomes))
+        self.assertEqual({(case, role, peer) for case in ('v2', 'connectionmigration') for role in release.ROLES
+                          for peer in ('aioquic', 'quic-go')},
+                         {(outcome.case, outcome.role, outcome.peer) for outcome in unsupported})
+        self.assertEqual({'committed unsupported_endpoint_cases'}, {outcome.where for outcome in unsupported})
         self.assertEqual({'aioquic', 'quic-go'}, {outcome.peer for outcome in parsed.outcomes})
-        self.assertEqual(11, sum(1 for outcome in parsed.outcomes if outcome.role == 'client'))
-        self.assertEqual(11, sum(1 for outcome in parsed.outcomes if outcome.role == 'server'))
+        self.assertEqual(11, sum(1 for outcome in succeeded if outcome.role == 'client'))
+        self.assertEqual(11, sum(1 for outcome in succeeded if outcome.role == 'server'))
         self.assertEqual('f18f94f04ead7b4f1692e64b6333d1eca160b4b0', parsed.source_commit)
         self.assertIn(release.Outcome('zerortt', 'server', 'aioquic', 'succeeded', "committed run 'aioquic_server'"),
                       parsed.outcomes)
@@ -462,7 +602,7 @@ class ResultFileTest(unittest.TestCase):
     def test_valid_fixture_parses(self):
         parsed, problems = release.parse_results(self.document, 'r.json')
         self.assertEqual([], problems)
-        self.assertEqual(8, len(parsed.outcomes))
+        self.assertEqual(88, len(parsed.outcomes))
 
     def test_schema_must_be_the_integer_one(self):
         for bad in ('1', 2, True, None):
@@ -499,9 +639,43 @@ class ResultFileTest(unittest.TestCase):
                          self.problems(lambda d: d['runs'][0]['results'].append(dict(d['runs'][0]['results'][0]))))
 
     def test_passed_count_must_match(self):
-        self.assertEqual(['r.json: passed_test_role_pairs 7 is not the 6 succeeded result(s) in runs'],
+        self.assertEqual(['r.json: passed_test_role_pairs 7 is not the 84 succeeded result(s) in runs'],
                          self.problems(lambda d: d.update(passed_test_role_pairs=7)))
         self.assertEqual([], self.problems(lambda d: d.pop('passed_test_role_pairs')))
+
+    def test_declared_unsupported_cases_apply_to_every_run(self):
+        document = declare_unsupported(self.document, 'v2', 'adapter case not exposed; client support is partial')
+        document = declare_unsupported(document, 'connectionmigration', 'preferred-address setup absent')
+        document['passed_test_role_pairs'] -= 4
+        parsed, problems = release.parse_results(document, 'r.json')
+        self.assertEqual([], problems)
+        self.assertEqual({(case, role, peer, 'unsupported', 'r.json unsupported_endpoint_cases')
+                          for case in ('v2', 'connectionmigration') for role in release.ROLES
+                          for peer in ('aioquic', 'quic-go')},
+                         {(o.case, o.role, o.peer, o.result, o.where) for o in parsed.outcomes
+                          if o.case in ('v2', 'connectionmigration')})
+
+    def test_declared_unsupported_cases_are_checked(self):
+        self.assertEqual(['r.json unsupported_endpoint_cases must be a list of "<case> (<reason>)" strings'],
+                         self.problems(lambda d: d.update(unsupported_endpoint_cases='v2')))
+        for bad in ('V2', 'v2 ()', 'v2(reason)', 'v2 (reason', 7, ''):
+            with self.subTest(entry=bad):
+                self.assertEqual(['r.json unsupported_endpoint_cases[0]: %r is not "<case>" or "<case> (<reason>)"'
+                                  % (bad,)], self.problems(lambda d: d.update(unsupported_endpoint_cases=[bad])))
+        self.assertEqual(['r.json unsupported_endpoint_cases: v2 is listed twice'],
+                         self.problems(lambda d: d.update(unsupported_endpoint_cases=['v2 (a)', 'v2'])))
+
+    def test_declared_unsupported_case_recorded_otherwise_in_a_run(self):
+        # The fixture runs record handshake as succeeded everywhere; declaring it unsupported contradicts them.
+        problems = self.problems(lambda d: d.update(unsupported_endpoint_cases=['handshake (claimed)']))
+        self.assertEqual(['r.json unsupported_endpoint_cases: handshake as %s against %s is declared unsupported,'
+                          " but r.json run '%s' records it as succeeded" % (role, peer, run)
+                          for role, peer, run in (('client', 'aioquic', 'aioquic_client'),
+                                                  ('client', 'quic-go', 'quic_go_client'),
+                                                  ('server', 'aioquic', 'aioquic_server'),
+                                                  ('server', 'quic-go', 'quic_go_server'))], problems)
+        # A run that records the declared case as unsupported agrees with it.
+        self.assertEqual([], self.problems(lambda d: d.update(unsupported_endpoint_cases=['v2'])))
 
     def test_not_an_object(self):
         self.assertEqual(['r.json: a result file must be a JSON object'], release.parse_results([], 'r.json')[1])
@@ -536,9 +710,29 @@ class CheckoutDriftTest(unittest.TestCase):
         (self.repo.root / 'quic-interop/Dockerfile').unlink()
         self.assertIn('(quic-interop/Dockerfile)', self.drift())
 
-    def test_ignored_and_unrelated_files_are_not_drift(self):
-        self.repo.write('.gitignore', 'target/\n')
+    def test_edited_build_file_is_drift(self):
+        # The image build reads every pom.xml; a changed dependency or plugin version changes the image.
+        for path in ('pom.xml', 'quic/pom.xml', 'quic-interop/Dockerfile.dockerignore'):
+            with self.subTest(path=path):
+                target = self.repo.root / path
+                original = target.read_bytes()
+                target.write_bytes(original + b'<!-- changed -->\n')
+                try:
+                    self.assertIn('in 1 file(s) under source_paths (%s)' % path, self.drift())
+                finally:
+                    target.write_bytes(original)
+
+    def test_ignored_source_is_drift(self):
+        # Docker copies what the context allowlist admits, whatever .gitignore says.
+        self.repo.write('.gitignore', '*.jks\ntarget/\n')
+        self.repo.write('quic/src/main/resources/trust.jks', 'keystore')
         self.repo.write('quic/src/main/target/Generated.class', 'x')
+        self.assertIn('in 2 file(s) under source_paths (quic/src/main/resources/trust.jks,'
+                      ' quic/src/main/target/Generated.class)', self.drift())
+
+    def test_ignored_and_unrelated_files_outside_the_source_paths_are_not_drift(self):
+        self.repo.write('.gitignore', 'target/\n')
+        self.repo.write('quic/target/classes/Generated.class', 'x')
         self.repo.write('docs/notes.md', 'outside the source paths\n')
         self.repo.write('quic/src/test/java/fixture/quic/MoreTest.java', 'class MoreTest {}\n')
         self.assertEqual([], release.check(self.manifest, self.repo.root))
@@ -549,6 +743,40 @@ class CheckoutDriftTest(unittest.TestCase):
         self.assertEqual(files, release.checkout_files(self.repo.root, self.manifest['source_paths']))
         self.assertEqual(sha256(b"# Stands in for the interop image's Dockerfile.\nFROM scratch\n"),
                          files['quic-interop/Dockerfile'])
+
+
+class ImageInputsTest(unittest.TestCase):
+    """IMAGE_INPUTS must name exactly what quic-interop/Dockerfile copies from its build context, the
+    paths quic-interop/Dockerfile.dockerignore admits, and those two files."""
+
+    def copied(self):
+        sources = set()
+        lines = (ROOT / 'quic-interop' / 'Dockerfile').read_text(encoding='utf-8').splitlines()
+        for line in lines:
+            words = line.split()
+            if not words or words[0] != 'COPY' or any(word.startswith('--from=') for word in words):
+                continue
+            arguments = [word for word in words[1:] if not word.startswith('--')]
+            sources.update(arguments[:-1])
+        return sources
+
+    def admitted(self):
+        admitted = set()
+        lines = (ROOT / 'quic-interop' / 'Dockerfile.dockerignore').read_text(encoding='utf-8').splitlines()
+        for line in lines:
+            if line.startswith('!') and not line.endswith('/'):
+                admitted.add(line[1:].removesuffix('/**'))
+        return admitted
+
+    def test_image_inputs_are_what_the_dockerfile_copies(self):
+        copied = self.copied()
+        self.assertIn('quic/pom.xml', copied)
+        self.assertEqual(copied | {'quic-interop/Dockerfile', 'quic-interop/Dockerfile.dockerignore'},
+                         set(release.IMAGE_INPUTS))
+
+    def test_image_inputs_are_what_the_context_admits(self):
+        self.assertEqual(self.admitted() | {'quic-interop/Dockerfile', 'quic-interop/Dockerfile.dockerignore'},
+                         set(release.IMAGE_INPUTS))
 
 
 class CommandTest(unittest.TestCase):
@@ -569,7 +797,7 @@ class CommandTest(unittest.TestCase):
     def test_valid_manifest_exits_zero(self):
         rc, out = self.run_main('--manifest', str(FIXTURES / 'manifest-valid.json'))
         self.assertEqual(0, rc, out)
-        self.assertEqual('quic release: 8 required result(s) (6 succeeded, 2 expected unsupported), 8 recorded'
+        self.assertEqual('quic release: 88 required result(s) (84 succeeded, 4 expected unsupported), 88 recorded'
                          ' result(s), 0 problem(s)\n', out)
 
     def test_every_negative_manifest_exits_one(self):
