@@ -166,8 +166,9 @@ Users reach the relay on its listeners as configured: HTTP/1.1, HTTP/2, TLS, and
 TLS listener (`withSslContextSource`, `withHttp3`). The relay serves them as a
 [reverse proxy](reverse-proxy.md) serves its clients, with the agent in place of the upstream:
 
-- **One backend.** Every request goes to `RelayOptions.defaultBackend`. Without one, requests are
-  answered `502` (`NR`). Routing by host, path or hook is [planned](#routing).
+- **Routing.** Each request goes to the backend its host, path prefix or a header picks, or to
+  `RelayOptions.defaultBackend`; without one, a request no route matches is answered `502` (`NR`).
+  See [Routing](#routing).
 - **Origin-form, `Host` kept.** A request reaches the agent in origin-form with the user's `Host`
   (the HTTP/2 `:authority`). A request without one (HTTP/1.0, or HTTP/2 or HTTP/3 without
   `:authority`) gets the backend's name, such as `notebooks`. An absolute-form request (`GET http://other.example/ HTTP/1.1`) goes
@@ -183,6 +184,8 @@ When a request cannot be sent:
 
 | Case | Answer |
 |---|---|
+| A route named a backend the relay does not know (see [Routing](#routing)). | `404`, flag `NR`, details `proxy_failure:unknown_backend`. |
+| The path's route depends on an escaped slash or backslash. | `400`, flag `DPE`. |
 | The backend has no agent connected. | `503`, flag `UH`, details `proxy_failure:no_tunnel_agent`. |
 | Every agent is at its `SETTINGS_MAX_CONCURRENT_STREAMS`. | The request waits for a stream up to the connect timeout (`withConnectTimeout`, at least one second). It is then answered `503`, flag `UO`, if none came. |
 | An agent refuses the stream (`REFUSED_STREAM`), or sends `GOAWAY` below it. | The agent did not process it, so the relay sends it again once, on another agent when there is one. A request body goes again too: the relay keeps up to 64 KiB of it. A request whose body is past 64 KiB by then is answered `502`, as is one from an HTTP/2 or HTTP/3 user still sending its body, which the relay does not wait for. |
@@ -353,7 +356,82 @@ AgentOptions.builder()
 
 ## Routing
 
-Planned.
+A relay picks the backend of each user request with its routes (`RelayOptions.Builder.route`), tried
+in order; the first that matches decides. A request no route matches goes to
+`RelayOptions.defaultBackend`, or is answered `502` (`NR`) when there is none. Without routes, every
+request goes to the default backend.
+
+```java
+MicroProxy.bootstrap()
+        .withPort(8080)
+        .withRelay(RelayOptions.builder()
+                .tunnelPort(8443)
+                .tls(() -> ca.serverContext("relay.example.com"))
+                .authenticator(TunnelTokens.fromFile(Path.of("tunnel-tokens")))
+                .route(RelayOptions.Route.header())                             // MicroProxy-Backend
+                .route(RelayOptions.Route.hostSuffix(".relay.example.com"))     // <backend>.relay.example.com
+                .route(RelayOptions.Route.host("grafana.example.com", "grafana"))
+                .route(RelayOptions.Route.pathPrefix("/nb/", "notebooks", true)) // /nb/tree -> /tree
+                .defaultBackend("notebooks")
+                .build())
+        .start();
+```
+
+On the command line, `--tunnel-routes` (property `tunnel_routes`) gives the same routes as text,
+separated by commas or spaces: `header,host-suffix:.relay.example.com,host:grafana.example.com=grafana,path-strip:/nb/=notebooks`.
+
+| Route | Text | Matches |
+|---|---|---|
+| `Route.hostSuffix(".relay.example.com")` | `host-suffix:.relay.example.com` | A host of one label before the suffix, which is the backend: `notebooks.relay.example.com` goes to `notebooks`. `a.b.relay.example.com`, or a label that is not a backend name, does not match. |
+| `Route.host(host, backend)` | `host:<host>=<backend>` | That host only. |
+| `Route.pathPrefix(prefix, backend)` | `path:<prefix>=<backend>` | The prefix and the paths below it, by whole segments: `/nb/` (the same as `/nb`) matches `/nb`, `/nb/` and `/nb/tree`, not `/nbx`. |
+| `Route.pathPrefix(prefix, backend, true)` | `path-strip:<prefix>=<backend>` | The same, and the agent gets the path without the prefix: `/nb/tree?x=1` becomes `/tree?x=1`, `/nb` becomes `/`. |
+| `Route.header()` | `header` | A request with a `MicroProxy-Backend` header: the backend it names, in lower case. |
+| `Route.header(name)` | `header:<name>` | The same, with another header. |
+
+**Hosts.** The host is the request's `Host` (`:authority` over HTTP/2 and HTTP/3), compared without
+its port or a final dot and in lower case.
+
+**Paths are normalized before matching**, as [URL rules](addons.md#filter-expressions) normalize them: escapes of
+unreserved characters are decoded and dot segments removed. So `/nb/../admin` and `/nb/%2e%2e/admin`
+are `/admin`, never under `/nb`. A request that a path prefix decided reaches the agent with that
+normalized path and its query, so the backend gets the path routing saw. Escaped slashes and
+backslashes (`%2F`, `%5C`) stay escaped, so `/nb%2F..` is under no prefix. A request whose route
+would change if those, or a raw backslash, were slashes, such as `/x%2F..%2Fnb/secret`, is answered
+`400`: its backend might read them as separators. This normalization moves to the shared path
+normalization of [issue #93](https://github.com/mahmoudimus/MicroProxy/issues/93) (item 10) once
+that lands.
+
+**The header is the routing hook.** Routes run after the request's `clientToProxyRequest` filters
+and scripts' `on_request`, so a filter or script that sets `MicroProxy-Backend` picks the backend:
+
+```python
+def on_request(req, ctx):
+    req.headers.remove("MicroProxy-Backend")   # the script alone decides
+    if req.path.startswith("/ops/"):
+        req.headers["MicroProxy-Backend"] = "grafana"
+    return None
+```
+
+With a header route, a user's own header counts too, unless a filter removes it first, as above. A
+request without the header, or with an empty one, goes on to the next route; one with two backends
+in it is answered `400`. Without a header route, the header picks nothing.
+
+**What the agent sees.** The relay removes `MicroProxy-Backend`, with or without a header route, and
+every header a header route reads, before the request goes down a tunnel. An agent never learns how
+its requests were routed, and a user cannot pass a routing header on to a backend.
+
+**Which backends users reach.** A route can only send a request to a backend:
+
+- that a host or path route, or `defaultBackend`, names;
+- that the token file has tokens for (`TunnelTokens`, also inside `TunnelAuthenticator.anyOf`);
+- that `RelayOptions.Builder.backends(...)` declares, for agents that present client certificates;
+- or that has an agent connected now.
+
+A host suffix or header that names any other backend is answered `404` (`NR`,
+`proxy_failure:unknown_backend`), and the answer does not echo the name. A backend the relay knows
+whose agents are all away is answered `503` (`UH`). Each tunnel serves the one backend its agent
+authenticated for, so no route can send one backend's requests to another's agent.
 
 ## Several agents and draining
 

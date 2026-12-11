@@ -25,6 +25,7 @@ as it did; trackers, filters, scripts (`ctx.failure`, `ctx.response_flags`,
 | the retry policy would have retried, but the upstream's `max_retries` circuit breaker or the [retry budget](../guides/upstream-resilience.md#retry-budget) had no room: the attempt's answer stands | `UO`, with that answer's flags | as that answer (`via_upstream` for a relayed response) |
 | a relay's backend had no tunnel agent connected (`NoTunnelAgent`, `503`) | `UH` | `proxy_failure:no_tunnel_agent` |
 | [outlier detection](../guides/upstream-resilience.md#outlier-detection) has ejected every route of the request, such as the server it goes straight to (`NoHealthyUpstream`) | `UH` | `proxy_failure:no_healthy_upstream` |
+| a relay's route named a backend it does not know (`UnknownBackend`, `404`) | `NR` | `proxy_failure:unknown_backend` |
 | a refused or malformed request (`BadRequest`), or one too large (`RequestTooLarge`) | `DPE` | `proxy_failure:bad_request`, `proxy_failure:request_too_large`, `downstream_protocol_error` |
 | a request head over `max_headers_count` (`431`) | `DPE` | `http1.too_many_headers`, `http2.too_many_headers`, `http3.too_many_headers` |
 | a request head over its size limit, `max_request_headers_kb` or the protocol's own (`431`) | `DPE` | `http1.headers_too_large`, `http2.headers_too_large`, `http3.headers_too_large` |

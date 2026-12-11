@@ -347,6 +347,18 @@ class FailureResponderTest {
     }
 
     @Test
+    void anUnknownBackendIs404WithNoRoute() {
+        ProxyFailure.UnknownBackend failure = new ProxyFailure.UnknownBackend("nobody");
+        assertEquals(HttpResponseStatus.NOT_FOUND, failure.status());
+        assertEquals("nobody", failure.backend());
+        FailureProbe.Recorded recorded = FailureProbe.record(failure);
+        assertEquals(java.util.Set.of(ResponseFlag.NO_ROUTE_FOUND), recorded.flags());
+        assertEquals("proxy_failure:unknown_backend", recorded.details());
+        assertEquals(FailureProbe.socksReply(new ProxyFailure.NoConnectionAvailable("h:1")),
+                FailureProbe.socksReply(failure));
+    }
+
+    @Test
     void responseStartedBeforeAFailureIsNotAnsweredAgain() throws Exception {
         try (TestSupport.RawServer truncated = TestSupport.rawServer(s -> {
             readUntil(s.getInputStream(), "\r\n\r\n");

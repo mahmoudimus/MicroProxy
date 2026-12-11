@@ -1148,9 +1148,17 @@ with 400, so MITM never engages: `DefaultHttpProxyServer.mitmManager` is null, a
 without datagrams, next to the TLS listener only, and TCP responses advertise it in `Alt-Svc`.
 The admin's `reverse_proxy` feature stays false.
 
-`handleFilteredRequest` sends them to `proxyToTunnel` instead of the upstream. It sets
-`Exchange.tunnelBackend` to `RelayOptions.defaultBackend()`, or answers 502 (`NoRoute`) when that
-is null. `proxyRequest` then differs only in how it gets its connection:
+`handleFilteredRequest` sends them to `proxyToTunnel` instead of the upstream, after the
+`clientToProxyRequest` filters. It asks `DefaultHttpProxyServer.tunnelRouter` (`TunnelRouter`,
+built from `RelayOptions.routes()`) for the backend: the first route that matches, else
+`RelayOptions.defaultBackend()`. The router removes the routing headers (`MicroProxy-Backend` and
+those header routes read) and, when a path prefix decided, sets the URI to the normalized path
+(`FlowFilter.normalizedPath`, prefix stripped if asked) and query. `proxyToTunnel` sets
+`Exchange.tunnelBackend`, or answers 502 (`NoRoute`) when nothing matched and there is no default,
+404 (`UnknownBackend`) for a host-suffix or header name that is not in
+`RelayOptions.knownBackends()` and has no agent (`TunnelRegistry.hasAgents`), and 400
+(`BadRequest`) for a path whose route depends on escaped slashes or for two backends in a routing
+header. `proxyRequest` then differs only in how it gets its connection:
 
 - No HTTP/3, pooled, per-client or HTTP/2-origin connection, and no chained-proxy route: the next
   hop is the agent, as an origin.

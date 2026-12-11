@@ -304,6 +304,7 @@ final class ClientFlowContext extends FlowContext {
             case ProxyFailure.NoConnectionAvailable f -> addResponseFlag(ResponseFlag.UPSTREAM_OVERFLOW);
             case ProxyFailure.NoTunnelAgent f -> addResponseFlag(ResponseFlag.NO_HEALTHY_UPSTREAM);
             case ProxyFailure.NoHealthyUpstream f -> addResponseFlag(ResponseFlag.NO_HEALTHY_UPSTREAM);
+            case ProxyFailure.UnknownBackend f -> addResponseFlag(ResponseFlag.NO_ROUTE_FOUND);
             case ProxyFailure.BadRequest f -> addResponseFlag(ResponseFlag.DOWNSTREAM_PROTOCOL_ERROR);
             case ProxyFailure.RequestTooLarge f -> addResponseFlag(ResponseFlag.DOWNSTREAM_PROTOCOL_ERROR);
         }
@@ -321,6 +322,7 @@ final class ClientFlowContext extends FlowContext {
             case ProxyFailure.NoConnectionAvailable f -> "no_connection_available";
             case ProxyFailure.NoTunnelAgent f -> "no_tunnel_agent";
             case ProxyFailure.NoHealthyUpstream f -> "no_healthy_upstream";
+            case ProxyFailure.UnknownBackend f -> "unknown_backend";
             case ProxyFailure.BadRequest f -> "bad_request";
             case ProxyFailure.RequestTooLarge f -> "request_too_large";
         };

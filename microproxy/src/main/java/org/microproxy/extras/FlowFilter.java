@@ -701,6 +701,21 @@ public final class FlowFilter {
                 + removeDotSegments(rest.substring(0, pathEnd)) + rest.substring(pathEnd));
     }
 
+    /**
+     * A URL path as URL rules see it, the path part of {@link #normalizedUrl}: escapes of
+     * unreserved characters decoded and the others in upper-case hex, dot segments ({@code /./},
+     * {@code /x/../}, escaped or not) removed as in RFC 3986 section 5.2.4, and control and
+     * non-ASCII characters the client sent raw escaped. Escaped {@code /} and {@code \}, {@code ;}
+     * parameters and empty segments are left alone. A relay matches its path-prefix routes
+     * against it ({@link org.microproxy.RelayOptions.Route#pathPrefix}).
+     *
+     * @param path a path, without the query
+     * @return the normalized path
+     */
+    public static String normalizedPath(String path) {
+        return escapeRaw(removeDotSegments(decodeUnreserved(path)));
+    }
+
     /** {@code s} with ASCII letters in lower case; raw bytes above {@code 0x7F} are left for escaping. */
     private static String asciiLowerCase(String s) {
         StringBuilder sb = null;
