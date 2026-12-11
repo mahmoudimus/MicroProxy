@@ -78,6 +78,14 @@ replay](../guides/addons.md)), and so are `--mitm` and its CA options.
 | `server_connection_pool_type` | pool implementation (`CONCURRENT_MAP`) | `CONCURRENT_MAP` |
 | `max_connections_per_host` / `max_total_connections` | pool limits | `10` / `200` |
 | `max_concurrent_per_client` | exchanges each client IP may run at once; more get `429` (see [Concurrency limiting](../guides/concurrency-limiting.md)) | off |
+| `ext_authz` | URL of an HTTP authorization service asked about each request: a `200` lets it through, any other answer is the client's (see [External authorization](../guides/external-authorization.md)) | off |
+| `ext_authz_timeout` | milliseconds to wait for the service's answer before a `403` | `200` |
+| `ext_authz_failure_mode_allow` | let requests through when the service times out or fails | `false` |
+| `ext_authz_allowed_headers` | client request headers sent to the service, comma-separated | none |
+| `ext_authz_allowed_upstream_headers` | headers of a `200` answer set on the request, comma-separated | none |
+| `ext_authz_cache_key_headers` | cache answers keyed by these request headers alone (needs `ext_authz_cache_ttl`) | none |
+| `ext_authz_cache_ttl` | milliseconds a cached answer is used | `0` (no cache) |
+| `ext_authz_cache_max_entries` | answers cached at most | `10000` |
 | `pool_idle_timeout` | seconds before idle pooled connections close | none |
 | `upstream_max_requests_per_connection` | **not enforced yet** ([#93](https://github.com/mahmoudimus/MicroProxy/issues/93)): requests a connection to a server or chained proxy may carry before it is retired (`0` = no limit; see [connection, stream and header limits](../guides/protocol-policies.md#connection-stream-and-header-limits)) | `0` |
 | `upstream_max_connection_duration` | **not enforced yet** ([#93](https://github.com/mahmoudimus/MicroProxy/issues/93)): milliseconds a connection to a server or chained proxy lives before it is retired (`0` = no limit) | `0` |

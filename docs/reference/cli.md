@@ -78,7 +78,7 @@ See [Transparent mode](../guides/transparent-mode.md), [Reverse proxy](../guides
 
 ## Upstreams and routing
 
-See [Chained proxies](../guides/chained-proxies.md), [DNSSEC](../guides/dnssec.md), [Forward proxy](../guides/forward-proxy.md), [Concurrency limiting](../guides/concurrency-limiting.md).
+See [Chained proxies](../guides/chained-proxies.md), [DNSSEC](../guides/dnssec.md), [Forward proxy](../guides/forward-proxy.md), [Concurrency limiting](../guides/concurrency-limiting.md), [External authorization](../guides/external-authorization.md).
 
 | Flag | Meaning | Property |
 |---|---|---|
@@ -100,6 +100,14 @@ See [Chained proxies](../guides/chained-proxies.md), [DNSSEC](../guides/dnssec.m
 | `--send-proxy-protocol` | send a PROXY protocol v1 header upstream | `send_proxy_protocol` |
 | `--throttle <read> <write>` | global server bandwidth limits in bytes/s | `throttle_read_bytes_per_second`, `throttle_write_bytes_per_second` |
 | `--max-concurrent-per-client <n>` | exchanges each client IP may run at once; more get 429 (CONNECT tunnels count while open) | `max_concurrent_per_client` |
+| `--ext-authz <url>` | ask an HTTP authorization service about each request: a 200 lets it through, any other answer is the client's ([External authorization](../guides/external-authorization.md)) | `ext_authz` |
+| `--ext-authz-timeout <millis>` | longest wait for the service's answer before a 403 (default 200) | `ext_authz_timeout` |
+| `--ext-authz-failure-mode-allow` | let requests through when the service times out or fails | `ext_authz_failure_mode_allow` |
+| `--ext-authz-allowed-headers <names>` | client request headers sent to the service, comma-separated (default none) | `ext_authz_allowed_headers` |
+| `--ext-authz-allowed-upstream-headers <names>` | headers of a 200 answer set on the request, comma-separated (default none) | `ext_authz_allowed_upstream_headers` |
+| `--ext-authz-cache-key-headers <names>` | cache answers keyed by these request headers alone (needs `--ext-authz-cache-ttl`) | `ext_authz_cache_key_headers` |
+| `--ext-authz-cache-ttl <millis>` | how long a cached answer is used (default 0 = no cache) | `ext_authz_cache_ttl` |
+| `--ext-authz-cache-max-entries <n>` | answers cached at most (default 10000) | `ext_authz_cache_max_entries` |
 | `--strip-tracing-headers` | remove traceparent, tracestate, baggage, B3 and other tracing headers from requests sent upstream | `strip_tracing_headers` |
 | `--strip-request-headers <list>` | also remove these comma-separated request headers | `strip_request_headers` |
 

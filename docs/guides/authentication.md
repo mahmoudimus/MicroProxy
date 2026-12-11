@@ -4,6 +4,8 @@ Make clients authenticate to the proxy with Basic credentials, Bearer tokens or 
 own, per connection or per request. Use this page to protect a proxy that other machines can reach;
 SOCKS5 clients authenticate the same way ([SOCKS](socks.md#authentication)), and a Starlark script
 can be the authenticator ([Authenticating clients](scripting.md#authenticating-clients)).
+To let an HTTP service decide on each request after it is authenticated, see [External
+authorization](external-authorization.md).
 
 `withProxyAuthenticator` makes clients authenticate. A `ProxyAuthenticator` that only implements
 `authenticate(user, password)` checks `Proxy-Authorization: Basic` and answers failures with

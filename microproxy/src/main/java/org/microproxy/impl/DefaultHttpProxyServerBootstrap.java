@@ -49,6 +49,7 @@ import org.microproxy.cache.MemoryCacheStore;
 import org.microproxy.dns.DnssecHostResolver;
 import org.microproxy.extras.ActivityLogger;
 import org.microproxy.extras.ConcurrencyLimiter;
+import org.microproxy.extras.ExternalAuthorization;
 import org.microproxy.extras.HttpLogger;
 import org.microproxy.extras.LogFormat;
 import org.microproxy.frames.FrameInterceptor;
@@ -601,6 +602,20 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
             if (n <= 0) throw new IllegalArgumentException("max_concurrent_per_client must be positive: " + n);
             // Before the other filters, so they do no work for refused requests.
             withFiltersSource(HttpFiltersChain.of(ConcurrencyLimiter.builder().permits(n).build(), filtersSource));
+        }
+        if (p.containsKey("ext_authz")) {
+            ExternalAuthorization.Builder authz = ExternalAuthorization.builder().set("service", p.getProperty("ext_authz"));
+            for (String name : ExternalAuthorization.Builder.SETTINGS) {
+                if (p.containsKey("ext_authz_" + name)) authz.set(name, p.getProperty("ext_authz_" + name));
+            }
+            // After a concurrency limiter, before the other filters, so they do no work for refused requests.
+            withFiltersSource(authz.build().placeIn(filtersSource));
+        } else {
+            for (String name : ExternalAuthorization.Builder.SETTINGS) {
+                if (p.containsKey("ext_authz_" + name)) {
+                    throw new IllegalArgumentException("ext_authz_" + name + " needs ext_authz");
+                }
+            }
         }
         if (p.containsKey("log_http")) {
             String level = p.getProperty("log_http").strip();

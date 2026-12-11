@@ -41,7 +41,7 @@ public enum ResponseFlag {
     FAULT_INJECTED("FI", "FaultInjected"),
     /** {@code RL}: the request was refused by a rate or concurrency limit. */
     RATE_LIMITED("RL", "RateLimited"),
-    /** {@code UAEX}: the client was refused by the proxy authenticator. */
+    /** {@code UAEX}: the client was refused by the proxy authenticator or an external authorization service. */
     UNAUTHORIZED_EXTERNAL_SERVICE("UAEX", "UnauthorizedExternalService"),
     /** {@code RLSE}: the rate-limit service failed. Not set by the proxy. */
     RATE_LIMIT_SERVICE_ERROR("RLSE", "RateLimitServiceError"),
