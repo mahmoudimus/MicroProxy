@@ -116,7 +116,8 @@ class AdminTest {
         assertEquals(200, index.statusCode());
         assertEquals("text/plain; charset=utf-8", contentType(index));
         for (String path : List.of("/stats", "/stats/prometheus", "/ready", "/server_info", "/listeners", "/clusters",
-                "/config_dump", "/logging", "/healthcheck/fail", "/healthcheck/ok", "/drain_listeners", "/quitquitquit")) {
+                "/config_dump", "/logging", "/healthcheck/fail", "/healthcheck/ok", "/drain_listeners", "/quitquitquit",
+                "/tunnels")) {
             assertTrue(index.body().contains("  " + path + ": "), path + " in " + index.body());
         }
         assertEquals(index.body(), get("/help").body());
@@ -142,6 +143,8 @@ class AdminTest {
         types.put("/clusters", "text/plain; charset=utf-8");
         types.put("/clusters?format=json", "application/json");
         types.put("/config_dump", "application/json");
+        types.put("/tunnels", "text/plain; charset=utf-8");
+        types.put("/tunnels?format=json", "application/json");
         types.put("/logging", "text/plain; charset=utf-8");
         for (Map.Entry<String, String> e : types.entrySet()) {
             HttpResponse<String> r = get(e.getKey());

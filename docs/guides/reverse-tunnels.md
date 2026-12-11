@@ -438,7 +438,39 @@ Planned.
 
 ## Observability
 
-Planned.
+A relay and an agent keep stats per backend under `reverse_tunnel.<backend>.*`, tagged
+`microproxy_tunnel_backend` (see [Stats and metrics names](../reference/stats.md#socks-tunnels-and-websockets)).
+They are not `tunnel.<backend>.*`: `tunnel.*` counts CONNECT and other byte tunnels, and its second
+part is their kind.
+
+| stat | on | meaning |
+|---|---|---|
+| `cx_active`, `cx_total` | relay, agent | tunnels open now, and opened |
+| `rq_active`, `rq_total` | relay | streams open now on the backend's tunnels, and user requests sent down them; a request sent again on another agent counts again |
+| `no_agent` | relay | user requests answered `503` with the `UH` flag because the backend had no agent |
+| `reconnects` | agent | tunnels opened again after an earlier one closed or failed |
+
+Backends are bounded as clusters are: at most `--stats-max-clusters` (100 by default) have stats of
+their own, and past that a new backend counts in `reverse_tunnel.other.*`, or with
+`--stats-cluster-lru` takes the stats of the backend used least recently. The gauges are read
+from the tunnels when the stats are shown.
+
+The relay's admin listener lists the connected agents with `/tunnels` (`?format=json` for JSON),
+by backend, oldest first: each agent's identity (for a token, its source and entry number, such
+as `tunnel-tokens#1`; for a certificate, its subject), the address it connected from,
+when it connected and its age in seconds, the streams open on its tunnel, the requests sent down
+it, and whether it is going away (it sent GOAWAY, or is closing):
+
+```
+notebooks::tunnel-tokens#1::203.0.113.7:51234::age_seconds=3612.5::active_streams=2::requests=1840
+notebooks::tunnel-tokens#2::198.51.100.4:40112::age_seconds=12.031::active_streams=0::requests=3::going_away
+```
+
+`/listeners` shows the tunnel port as `<name>_tunnel`, and `/config_dump` shows the relay's
+settings (`relay`: tunnel port and address, path, authenticator by class, agents' CAs, default
+backend, keepalive) or the agent's (`agent`: relays, backend, target, connections, backoff,
+outbound proxy), with tokens, the agent's client key and proxy credentials `[redacted]`. See [Admin
+endpoints](../reference/admin-api.md).
 
 ## Configuration
 

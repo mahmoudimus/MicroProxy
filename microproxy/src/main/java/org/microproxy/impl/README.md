@@ -1061,7 +1061,14 @@ the one the request names. Then it answers `101` and hands the socket to `Tunnel
   ends. It stops at once when the backend has no agent left. `waiting()` counts the requests in
   that loop, for tests.
 - **`snapshot()`.** Lists the open tunnels for the admin: backend, agent id, remote address, when
-  it connected, streams, and whether it is going away.
+  it connected, streams, whether it is going away, and the streams handed out on it (`requests`).
+  The admin's `/tunnels` shows it, and `/listeners` the tunnel port as `<name>_tunnel`.
+- **Stats.** `reverse_tunnel.<backend>.*` (`ProtocolStats.ReverseTunnelStats`, bounded by
+  `ProtocolStats.ReverseTunnels` as clusters are). `adopt` counts `cx_total`; `stream` counts
+  `rq_total` for each stream it hands out and `no_agent` when it hands out none and the backend
+  has no agent, which is when `ClientConnection.noTunnelStream` answers 503 `UH`, so
+  `ClientConnection` counts nothing itself. `cx_active` and `rq_active` are gauges read from the
+  open tunnels. `TunnelAgent` counts `cx_total` and `reconnects` on the agent.
 
 `Http2UpstreamConnection.tunnel` is set for connections of `Http2Origins.forTunnels` alone:
 

@@ -48,6 +48,10 @@ import org.microproxy.AgentOptions;
  * Http2Connection#keepalive}).
  *
  * <p>Stopping sends GOAWAY on every tunnel, whose streams in flight finish, and dials no more.
+ *
+ * <p>It counts the agent's {@code reverse_tunnel.<backend>.*} stats ({@link
+ * ProtocolStats.ReverseTunnelStats}): {@code cx_active} (the tunnels it serves now), {@code
+ * cx_total} and {@code reconnects}.
  */
 final class TunnelAgent implements TunnelService {
 
@@ -97,6 +101,8 @@ final class TunnelAgent implements TunnelService {
     private final Set<Socket> dialingSockets = ConcurrentHashMap.newKeySet();
     /** The tunnels being served. */
     private final Set<ClientConnection> tunnels = ConcurrentHashMap.newKeySet();
+    /** The agent's {@code reverse_tunnel.<backend>.*} stats. */
+    private final ProtocolStats.ReverseTunnelStats stats;
 
     TunnelAgent(DefaultHttpProxyServer server, AgentOptions options) {
         this(server, options, options.backoff()::delay, HEALTHY_AFTER, KEEPALIVE, PING_ACK_TIMEOUT);
@@ -118,6 +124,19 @@ final class TunnelAgent implements TunnelService {
         this.pingAckTimeout = Objects.requireNonNull(pingAckTimeout, "pingAckTimeout");
         this.dialer = new TunnelDialer(options);
         this.relays = options.relays().stream().map(TunnelDialer.Relay::of).toList();
+        // One backend: every tunnel it serves counts in that backend's stats.
+        server.stats.reverseTunnels.agent(new ProtocolStats.ReverseTunnels.Live() {
+            @Override
+            public long tunnels(ProtocolStats.ReverseTunnelStats counted) {
+                return tunnels.size();
+            }
+
+            @Override
+            public long streams(ProtocolStats.ReverseTunnelStats counted) {
+                return 0; // not counted by the agent
+            }
+        });
+        this.stats = server.stats.reverseTunnels.backend(options.backend());
     }
 
     @Override
@@ -219,12 +238,16 @@ final class TunnelAgent implements TunnelService {
     private void dialLoop(int home) {
         int failures = 0;
         int next = home;
+        // Whether the loop has opened a tunnel: each one it opens after that is a reconnect.
+        boolean opened = false;
         while (dialing()) {
             TunnelDialer.Relay relay = relays.get(next);
             long openedNanos = 0;
             try {
                 Socket socket = open(relay);
                 openedNanos = System.nanoTime();
+                if (opened) stats.reconnects.inc();
+                opened = true;
                 serve(relay, socket, home);
             } catch (TunnelHandshake.RefusedException e) {
                 LOG.log(Level.WARNING, "{0} relay {1} refused the tunnel for backend {2} with status {3}{4}",
@@ -353,6 +376,7 @@ final class TunnelAgent implements TunnelService {
             }
             Future<?> run = server.serveTunnel(connection);
             if (run == null) return;
+            stats.cxTotal.inc();
             LOG.log(Level.INFO, "{0} tunnel to relay {1} open for backend {2}", server.name, relay, options.backend());
             TunnelDialer.Relay homeRelay = relays.get(home);
             Socket back = relay == homeRelay ? null : returnHome(run, homeRelay);

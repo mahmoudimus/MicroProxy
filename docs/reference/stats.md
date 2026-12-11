@@ -6,8 +6,9 @@ statsd](../observability/metrics.md) explains how to turn metrics on, how names 
 labels, and how clusters are chosen.
 
 `<name>` is the proxy's name (`--name`, `withName`), `<address>` the listener's address
-(`0.0.0.0_8080`), and `<cluster>` the cluster ([Clusters and
-cardinality](../observability/metrics.md#clusters-and-cardinality)).
+(`0.0.0.0_8080`), `<cluster>` the cluster ([Clusters and
+cardinality](../observability/metrics.md#clusters-and-cardinality)), and `<backend>` a reverse
+tunnel's backend, bounded as clusters are (`--stats-max-clusters`; past it, `other`).
 
 ## HTTP, listener, cluster and server stats
 
@@ -153,6 +154,10 @@ its packets in plain fields of its own (`QuicConnection.stats()`, see the
 | `tunnel.active` | gauge | tunnels open |
 | `tunnel.<kind>.total` | counter | tunnels opened by kind (`microproxy_tunnel_kind`): `h1_connect`, `h2_connect`, `h3_connect`, `socks`, `forwarded` (through a chained proxy, or a session's server), `raw` (TLS relayed undecrypted, `tcp://` reverse proxying, other upgrades) |
 | `tunnel.rx_bytes_total`, `tx_bytes_total`, `tunnel.duration_ms` | counter, histogram | bytes from / to clients and how long tunnels were open, counted when they close |
+| `reverse_tunnel.<backend>.cx_active`, `cx_total` | gauge, counter | [reverse tunnels](../guides/reverse-tunnels.md#observability) open / opened, by backend (`microproxy_tunnel_backend`): on a relay, the agents' tunnels it took over; on an agent, the tunnels it serves |
+| `reverse_tunnel.<backend>.rq_active`, `rq_total` | gauge, counter | on a relay: streams open on the backend's tunnels / user requests sent down them (one per stream, so a request sent again after an agent left it unprocessed counts twice) |
+| `reverse_tunnel.<backend>.no_agent` | counter | on a relay: user requests answered `503` (`UH`) because the backend had no agent connected; a backend whose agents are all full answers `503` (`UO`) and counts in the cluster's `upstream_cx_pool_overflow` instead |
+| `reverse_tunnel.<backend>.reconnects` | counter | on an agent: tunnels opened again after an earlier one of the same connection closed or failed |
 | `websocket.sessions_active`, `sessions_total` | gauge, counter | WebSocket sessions open / opened |
 | `websocket.frames_rx`, `frames_tx`, `messages_rx`, `messages_tx` | counter | frames read and written, and messages joined for and sent after the message hook, of the sessions whose frames are parsed (those with frame or message hooks) |
 | `websocket.deflate_bytes_saved` | counter | bytes permessage-deflate saved on what the proxy compressed again |

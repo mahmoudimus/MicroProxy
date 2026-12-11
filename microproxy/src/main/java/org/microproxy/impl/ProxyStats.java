@@ -67,6 +67,8 @@ final class ProxyStats {
     final ProtocolStats.SocksStats socks;
     final ProtocolStats.MasqueStats masque;
     final ProtocolStats.TunnelStats tunnel;
+    /** {@code reverse_tunnel.<backend>.*}: a relay's or an agent's reverse tunnels, by backend. */
+    final ProtocolStats.ReverseTunnels reverseTunnels;
     final ProtocolStats.WebSocketStats webSocket;
     final ProtocolStats.QuicMessageStats quicMessages;
     final ProtocolStats.Hooks hooks;
@@ -96,6 +98,7 @@ final class ProxyStats {
         this.socks = new ProtocolStats.SocksStats(registry);
         this.masque = new ProtocolStats.MasqueStats(registry);
         this.tunnel = new ProtocolStats.TunnelStats(registry);
+        this.reverseTunnels = new ProtocolStats.ReverseTunnels(registry);
         this.webSocket = new ProtocolStats.WebSocketStats(registry);
         this.quicMessages = new ProtocolStats.QuicMessageStats(registry);
         this.hooks = new ProtocolStats.Hooks(registry);
@@ -232,7 +235,7 @@ final class ProxyStats {
      */
     static final java.util.Set<String> RESERVED_PREFIXES = java.util.Set.of("cache", "cluster", "connection_pool",
             "hooks", "http", "http2", "http3", "listener", "listener_manager", "masque", "proxy_proto", "quic",
-            "quic_transparent", "script", "server", "socks", "tls_inspector", "tunnel", "websocket");
+            "quic_transparent", "reverse_tunnel", "script", "server", "socks", "tls_inspector", "tunnel", "websocket");
 
     private static final java.util.regex.Pattern STATS_PREFIX =
             java.util.regex.Pattern.compile("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)*");
