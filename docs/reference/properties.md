@@ -98,6 +98,8 @@ replay](../guides/addons.md)), and so are `--mitm` and its CA options.
 | `fault_delay` | `<percent>:<millis>`: delay that percentage of requests by that many milliseconds, with the `DI` flag (see [Fault injection](../guides/fault-injection.md)) | off |
 | `fault_abort` | `<percent>:<status>`: answer that percentage of requests with that status (200 to 599) instead of forwarding them, with the `FI` flag (never a `CONNECT` with a 2xx) | off |
 | `fault_header_control` | let the `x-envoy-fault-*` request headers add faults to a request, never remove the configured ones | `false` |
+| `compress_responses` | compress text responses the server sent uncompressed with `br`, `gzip` or `deflate`, as they stream (see [Response compression](../guides/compression.md)) | `false` |
+| `compress_responses_min_length` | the smallest `Content-Length` compressed; needs `compress_responses=true` | `30` |
 | `pool_idle_timeout` | seconds before idle pooled connections close | none |
 | `upstream_max_requests_per_connection` | requests a connection to a server or chained proxy may carry before it is retired (`0` = no limit; see [upstream connection limits](../guides/forward-proxy.md#upstream-connection-limits)) | `0` |
 | `upstream_max_connection_duration` | milliseconds a connection to a server or chained proxy lives before it is retired (`0` = no limit) | `0` |

@@ -39,6 +39,7 @@ import org.microproxy.extras.MapRemote;
 import org.microproxy.extras.ModifyBody;
 import org.microproxy.extras.ModifyHeaders;
 import org.microproxy.extras.RecordedExchange;
+import org.microproxy.extras.ResponseCompressor;
 import org.microproxy.extras.ServerReplay;
 import org.microproxy.extras.StickyCookie;
 import org.microproxy.simd.Simd;
@@ -292,6 +293,10 @@ public final class Launcher {
               --fault-abort <percent>:<status>  answer that percentage of requests with status
                                            instead of forwarding them (FI response flag)
               --fault-header-control       let the x-envoy-fault-* request headers add faults
+              --compress-responses [min-length]  compress text responses the server sent
+                                           uncompressed, as br, gzip or deflate (the best the
+                                           client accepts), as they stream; bodies of at least
+                                           min-length bytes (default 30)
               --cache-dir <dir>            cache responses on disk (RFC 9111); survives restarts
               --cache-size <MB>            disk cache limit (default 1024)
               --cache-memory <MB>          cache responses in memory instead
@@ -578,6 +583,7 @@ public final class Launcher {
         String faultDelay = null;
         String faultAbort = null;
         boolean faultHeaderControl = false;
+        int compressMinLength = -1;
         int http2MaxStreams = 0;
         boolean http2Coalesce = false;
         int http3MaxStreams = 0;
@@ -810,6 +816,12 @@ public final class Launcher {
                 case "--fault-delay" -> faultDelay = value(queue, arg);
                 case "--fault-abort" -> faultAbort = value(queue, arg);
                 case "--fault-header-control" -> faultHeaderControl = true;
+                case "--compress-responses" -> {
+                    // The length is optional: a number right after the flag.
+                    String next = queue.peekFirst();
+                    compressMinLength = next != null && next.strip().matches("\\d{1,9}")
+                            ? Integer.parseInt(queue.pollFirst().strip()) : ResponseCompressor.DEFAULT_MIN_CONTENT_LENGTH;
+                }
                 case "--cache-dir" -> cacheDir = Path.of(value(queue, arg));
                 case "--cache-size" -> cacheSizeMb = longValue(queue, arg);
                 case "--cache-memory" -> cacheMemoryMb = longValue(queue, arg);
@@ -1132,6 +1144,9 @@ public final class Launcher {
         } else if (keepServing || clientReplayConcurrency != 1) {
             throw new IllegalArgumentException("--keepserving and --client-replay-concurrency need --client-replay");
         }
+        // Last among the filters, after scripts and addons too, so it compresses finished bodies.
+        bootstrap.withFiltersSource(withCompressorLast(bootstrap.getFiltersSource(), compressMinLength < 0 ? null
+                : ResponseCompressor.builder().minContentLength(compressMinLength).build()));
         // For the admin's /server_info, which redacts the secrets among them.
         bootstrap.withCommandLineOptions(List.of(args));
         return new Parsed(bootstrap, List.copyOf(resources), plan);
@@ -1440,6 +1455,25 @@ public final class Launcher {
             }
         }
         sources.add(at, faults.build());
+        return HttpFiltersChain.of(sources.toArray(HttpFiltersSource[]::new));
+    }
+
+    /**
+     * {@code source} with its response compressor moved last, or with {@code replacement} last in
+     * place of any it has; {@code source} itself when it has none and there is no replacement.
+     */
+    private static HttpFiltersSource withCompressorLast(HttpFiltersSource source, ResponseCompressor replacement) {
+        List<HttpFiltersSource> sources = source instanceof HttpFiltersChain chain
+                ? new ArrayList<>(chain.sources()) : new ArrayList<>(List.of(source));
+        ResponseCompressor compressor = replacement;
+        for (int i = sources.size() - 1; i >= 0; i--) {
+            if (sources.get(i) instanceof ResponseCompressor existing) {
+                sources.remove(i);
+                if (compressor == null) compressor = existing;
+            }
+        }
+        if (compressor == null) return source;
+        sources.add(compressor);
         return HttpFiltersChain.of(sources.toArray(HttpFiltersSource[]::new));
     }
 

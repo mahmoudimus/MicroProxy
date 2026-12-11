@@ -56,6 +56,7 @@ import org.microproxy.extras.ActivityLogger;
 import org.microproxy.extras.ConcurrencyLimiter;
 import org.microproxy.extras.HttpLogger;
 import org.microproxy.extras.LogFormat;
+import org.microproxy.extras.ResponseCompressor;
 import org.microproxy.frames.FrameInterceptor;
 import org.microproxy.quic.QuicFraming;
 import org.microproxy.quic.QuicInterceptor;
@@ -708,6 +709,16 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
             HttpLogger logger = builder.build();
             // First among the filters, so it sees requests as clients sent them.
             withFiltersSource(HttpFiltersChain.of(logger, filtersSource));
+        }
+        if (bool(p, "compress_responses")) {
+            ResponseCompressor.Builder compressor = ResponseCompressor.builder();
+            if (p.containsKey("compress_responses_min_length")) {
+                compressor.minContentLength(Integer.parseInt(p.getProperty("compress_responses_min_length").strip()));
+            }
+            // After the other filters from this file, so it compresses bodies they have finished with.
+            plusFiltersSource(compressor.build());
+        } else if (p.containsKey("compress_responses_min_length")) {
+            throw new IllegalArgumentException("compress_responses_min_length needs compress_responses=true");
         }
         if (p.containsKey("cache_dir") || p.containsKey("cache_memory_mb") || bool(p, "offline")) {
             HttpCache.Builder cache = HttpCache.builder().offline(bool(p, "offline"));

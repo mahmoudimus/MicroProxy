@@ -120,6 +120,7 @@ See [Chained proxies](../guides/chained-proxies.md), [DNSSEC](../guides/dnssec.m
 | `--fault-delay <percent>:<millis>` | delay that percentage of requests by that many milliseconds before forwarding them, with the `DI` flag (see [Fault injection](../guides/fault-injection.md)) | `fault_delay` |
 | `--fault-abort <percent>:<status>` | answer that percentage of requests with that status (200 to 599) instead of forwarding them, with the `FI` flag (never a `CONNECT` with a 2xx) | `fault_abort` |
 | `--fault-header-control` | let the `x-envoy-fault-*` request headers add faults to a request, never remove the configured ones (off by default: any client could then delay or fail its requests) | `fault_header_control` |
+| `--compress-responses [min-length]` | compress text responses the server sent uncompressed with br, gzip or deflate (the best the client accepts), as they stream; only bodies of at least min-length bytes (default 30). See [Response compression](../guides/compression.md) | `compress_responses`, `compress_responses_min_length` |
 | `--strip-tracing-headers` | remove traceparent, tracestate, baggage, B3 and other tracing headers from requests sent upstream | `strip_tracing_headers` |
 | `--strip-request-headers <list>` | also remove these comma-separated request headers | `strip_request_headers` |
 
