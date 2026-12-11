@@ -47,6 +47,12 @@ against CR/LF injection; and `Host` is replaced by the absolute-form authority. 
 plain-text body never echoes the request ([Failure responses](guides/filters.md#failure-responses)).
 `withLittleProxyCompatibility()` does not relax any of this.
 
+Every client protocol limits request heads the same way ([Header limits](guides/protocol-policies.md#header-limits)):
+at most 100 header fields (`max_headers_count`, Envoy's default; none for HTTP/1 with
+`withLittleProxyCompatibility()`), and, when `max_request_headers_kb` is set, one size limit in
+KiB for HTTP/1, HTTP/2 and HTTP/3. A head over either is answered `431`. The same count limits
+servers' response heads, which are answered `502` with `UPE` when over it.
+
 A request with both `Transfer-Encoding` and `Content-Length` is the classic request smuggling
 vector: two hops that frame it differently disagree on where the next request starts. RFC 9112
 section 6.1 lets a server reject it, which MicroProxy does (`400`), as LittleProxy does through

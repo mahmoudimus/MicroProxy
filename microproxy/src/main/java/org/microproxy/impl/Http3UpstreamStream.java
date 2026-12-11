@@ -1,5 +1,6 @@
 package org.microproxy.impl;
 
+import io.github.mahmoudimus.http3.HeaderField;
 import io.github.mahmoudimus.http3.Http3ErrorCode;
 import io.github.mahmoudimus.http3.Http3Exception;
 import io.github.mahmoudimus.http3.Http3Headers;
@@ -239,6 +240,12 @@ final class Http3UpstreamStream extends ServerConnection {
     HttpResponse readResponse(HttpCodec.Limits limits) throws IOException {
         Http3StreamReader.Head head = reader.takeHead();
         if (head == null) throw new IOException("no response head on stream " + id);
+        int max = limits.maxHeadersCount();
+        if (head.fields() != null && HttpCodec.tooManyFields(head.fields(), HeaderField::name, max)) {
+            // Envoy's max_headers_count holds for responses too: 502, UPE. (The exchange's
+            // failure closes the stream.)
+            throw new HttpParseException(HttpResponseStatus.BAD_GATEWAY, "more than " + max + " header fields");
+        }
         ResponseHeaders response;
         try {
             response = Http3Headers.toResponse(id, head.fields());

@@ -304,7 +304,10 @@ final class Http1ClientChannel implements ClientChannel {
         long started = requestHeadStartedNanos != 0 ? requestHeadStartedNanos : System.nanoTime();
         try {
             in.beginRequestHeadDeadline(socket, server.policy(1).requestHeadTimeout(), started);
-            return HttpCodec.readRequest(in, server.limits);
+            return HttpCodec.readRequest(in, server.limits(1));
+        } catch (HttpParseException e) {
+            if (HttpCodec.tooManyHeadersDetails(1).equals(e.details())) server.stats.http.rqTooManyHeaders.inc();
+            throw e;
         } finally {
             in.endRequestHeadDeadline();
             requestHeadStartedNanos = 0;
@@ -366,7 +369,7 @@ final class Http1ClientChannel implements ClientChannel {
             flowContext.chunkedWithContentLength();
             server.stats.http.rqChunkedLength.inc();
         }
-        return new HttpCodec.BodyReader(in, framing, server.limits);
+        return new HttpCodec.BodyReader(in, framing, server.limits(1));
     }
 
     @Override

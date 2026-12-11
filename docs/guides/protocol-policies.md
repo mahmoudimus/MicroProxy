@@ -80,13 +80,50 @@ properties key with the same name as the policy field:
 | `requestTimeout` / `request_timeout` (`withRequestTimeout`, `--request-timeout`) | how long a whole request, head and body, may take to arrive; `408` after (`downstream_rq_timeout`) | zero, no limit | none |
 | `streamIdleTimeout` / `stream_idle_timeout` (`withStreamIdleTimeout`, `--stream-idle-timeout`) | how long an HTTP/2 or HTTP/3 stream may go without a frame (`downstream_rq_idle_timeout`, `SI`); zero for no limit | unset: the idle connection timeout | 5 minutes |
 | `maxStreamDuration` / `max_stream_duration` (`withMaxStreamDuration`, `--max-stream-duration`) | how long a whole exchange may take, response included (`downstream_rq_max_duration_reached`) | zero, no limit | none |
-| `maxHeadersCount` / `max_headers_count` (`withMaxHeadersCount`, `--max-headers-count`) | header fields a request may have; `431` over (`downstream_rq_too_many_headers`); a server's response with more gets `502` | 100 | 100 |
-| `maxRequestHeadersKb` / `max_request_headers_kb` (`withMaxRequestHeadersKb`, `--max-request-headers-kb`) | the size of a request head in KiB, 1 to 8192, one limit for every protocol; `431` over | unset: `withMaxHeaderSize` for HTTP/1 and `Http2Options.maxHeaderListSize` for HTTP/2 | 60 KiB |
+| `maxHeadersCount` / `max_headers_count` (`withMaxHeadersCount`, `--max-headers-count`) | header fields a request head may have; `431` over (`downstream_rq_too_many_headers`); a server's response with more gets `502` ([Header limits](#header-limits)) | 100 | 100 |
+| `maxRequestHeadersKb` / `max_request_headers_kb` (`withMaxRequestHeadersKb`, `--max-request-headers-kb`) | the size of a request head in KiB, 1 to 8192, one limit for every protocol; `431` over ([Header limits](#header-limits)) | unset: `withMaxHeaderSize` for HTTP/1, `Http2Options.maxHeaderListSize` for HTTP/2 and `Http3Options.maxFieldSectionSize` for HTTP/3 | 60 KiB |
 | `headersWithUnderscoresAction` / `headers_with_underscores_action` (`withHeadersWithUnderscoresAction`, `--headers-with-underscores`) | request headers with an underscore in the name: `ALLOW`, `DROP_HEADER` (`downstream_rq_headers_with_underscores_dropped`) or `REJECT_REQUEST`, `400` (`_rejected`) | `ALLOW` | `ALLOW` |
 
 `max_headers_count` is the one limit on by default: Envoy's value, which protects without
 refusing what a client that works through Envoy sends. The others are off, or left to the limits
 MicroProxy already had, so that upgrading changes nothing for existing users.
+
+### Header limits
+
+`max_headers_count` and `max_request_headers_kb` are enforced on every client protocol:
+
+- **`max_headers_count`** counts a request head's header fields: each field line of an HTTP/1
+  head (a folded line continues its field), each field of an HTTP/2 or HTTP/3 field section but
+  the pseudo-header fields (`:method`, `:path`, ...), so that one value means the same on every
+  protocol. A repeated name counts each time it appears, as does each `cookie` field HTTP/2 and
+  HTTP/3 clients split their cookies into. The request after the limit is answered `431` with the `DPE` flag and
+  the details `http1.too_many_headers` (or `http2.`, `http3.`), counted in
+  `downstream_rq_too_many_headers`; trailers are not counted.
+- **The same count limits servers' responses**: a response head from an HTTP/1, HTTP/2 or HTTP/3
+  server with more fields than HTTP/1 clients' `max_headers_count` (the value for every protocol,
+  unless `onHttp1` sets its own) fails the exchange, which the client gets as `502` with `UPE`
+  (`proxy_failure:bad_server_response`), as Envoy does. The framing the proxy adds to an HTTP/2 or
+  HTTP/3 response that has no `content-length` is not counted.
+- **`max_request_headers_kb`**, when set, is the size limit of every protocol's request heads,
+  each measured as its protocol measures it: HTTP/1's field lines with their line ends (the request
+  line has its own limit, `withMaxInitialLineLength`), HTTP/2's header list and HTTP/3's field
+  section (names and values plus 32 bytes per field, pseudo-header fields included). It replaces
+  the defaults those limits are derived from, and HTTP/2 and HTTP/3 advertise it in their SETTINGS
+  (`SETTINGS_MAX_HEADER_LIST_SIZE`, `SETTINGS_MAX_FIELD_SECTION_SIZE`). A protocol's own setting,
+  set explicitly, still wins for that protocol: `withMaxHeaderSize` for HTTP/1,
+  `Http2Options.maxHeaderListSize` and `Http3Options.maxFieldSectionSize`. A larger head is
+  answered `431` (`DPE`, `http1.headers_too_large`, ...); servers' responses keep
+  `withMaxHeaderSize`.
+
+HTTP/2 and HTTP/3 answer the one stream, and the connection goes on; HTTP/1 closes the connection
+after its `431`. An HTTP/2 stream refused while the client is still sending its body
+is answered first, then reset with `NO_ERROR` (RFC 9113 section 8.1); Envoy resets such a stream
+instead. The header block is decoded all the same, so HPACK and QPACK stay in step with the
+client.
+
+An origin that sends many `Set-Cookie` fields can reach 100; raise the limit for every protocol
+(`--max-headers-count 200`, `max_headers_count=200`) or turn it off with 0. With
+`--littleproxy-compat`, HTTP/1 has no count limit, and so neither do servers' responses.
 
 Upstream connections have limits of their own, set on the bootstrap only:
 `withUpstreamMaxRequestsPerConnection` (`--upstream-max-requests-per-connection`,
@@ -106,8 +143,9 @@ policy's, zero turns the limit off, and the first filter of a chain that chooses
     `/config_dump` now, and their stats are registered at zero; the proxy enforces each as the
     work of [#93](https://github.com/mahmoudimus/MicroProxy/issues/93) lands. Until then they do
     not change how traffic is handled: no request is refused, no header is dropped and no
-    connection is closed for them. Do not rely on `headers_with_underscores_action` or
-    `max_headers_count` to protect a server yet.
+    connection is closed for them. Do not rely on `headers_with_underscores_action` to protect a
+    server yet. `max_headers_count` and `max_request_headers_kb` are enforced
+    ([Header limits](#header-limits)).
 
 ## Which policy applies
 

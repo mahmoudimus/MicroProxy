@@ -471,11 +471,11 @@ public final class ProtocolPolicy {
 
     /**
      * How many header fields a request head may have; zero for no limit (Envoy's {@code
-     * max_headers_count}). More are answered {@code 431}, counting {@code
-     * downstream_rq_too_many_headers}; a server's response with more is answered {@code 502}. The
-     * default is 100, as Envoy's; LittleProxy's preset has no limit.
-     *
-     * <p>Not enforced yet: epic #93's task T2a enforces it.
+     * max_headers_count}). HTTP/2 and HTTP/3 pseudo-header fields are not counted. More are
+     * answered {@code 431}, counting {@code downstream_rq_too_many_headers}. HTTP/1's value also
+     * limits servers' response heads, of any protocol: a response with more fails its exchange
+     * ({@code 502}, {@code UPE}). The default is 100, as Envoy's; LittleProxy's preset has no
+     * limit.
      *
      * @return the field's value, or empty when this policy leaves it unset
      */
@@ -485,12 +485,14 @@ public final class ProtocolPolicy {
 
     /**
      * The largest request head, in KiB, from 1 to 8192, the same for HTTP/1, HTTP/2 and HTTP/3
-     * (Envoy's {@code max_request_headers_kb}); a larger head is answered {@code 431}. Left unset
-     * by the presets, so that the protocols' own limits ({@link
-     * HttpProxyServerBootstrap#withMaxHeaderSize}, {@link Http2Options#maxHeaderListSize()}) keep
-     * applying; Envoy's default is 60 KiB.
-     *
-     * <p>Not enforced yet: epic #93's task T2a enforces it.
+     * (Envoy's {@code max_request_headers_kb}), each measuring it as it does: HTTP/1 its field
+     * lines with their line ends, HTTP/2 and HTTP/3 their header list (names and values plus 32
+     * bytes per field). A larger head is answered {@code 431}. When set, it replaces the defaults
+     * of the protocols' own limits, and HTTP/2 and HTTP/3 advertise it in their SETTINGS; those
+     * limits set explicitly ({@link HttpProxyServerBootstrap#withMaxHeaderSize}, {@link
+     * Http2Options#maxHeaderListSize()}, {@link Http3Options#maxFieldSectionSize()}) still win for
+     * their protocol. Left unset by the presets, so that those limits keep applying as before;
+     * Envoy's default is 60 KiB.
      *
      * @return the field's value, or empty when this policy leaves it unset
      */

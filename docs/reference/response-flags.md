@@ -17,12 +17,14 @@ as it did; trackers, filters, scripts (`ctx.failure`, `ctx.response_flags`,
 | the server's name did not resolve (`UnresolvedHost`) | `DF` | `proxy_failure:unresolved_host` |
 | TLS with the server or a chained proxy failed (`TlsFailed`) | `UF`, and `%UPSTREAM_TRANSPORT_FAILURE_REASON%` (`TlsFailed.reason()`: `certificate_revoked: ...`) | `proxy_failure:tls_failed` |
 | the server did not answer in time (`ServerTimeout`) | `UT` | `proxy_failure:server_timeout` (`upstream_response_timeout` mid-response) |
-| a malformed response (`BadServerResponse`) | `UPE` | `proxy_failure:bad_server_response` |
+| a malformed response (`BadServerResponse`), one whose head has more fields than `max_headers_count` included | `UPE` | `proxy_failure:bad_server_response` |
 | the server closed before its response head was complete | `UC` | `proxy_failure:bad_server_response` |
 | the server reset or closed mid-response | `UR` | `upstream_reset_after_response_started` |
 | nowhere to send it (`NoRoute`) | `NR` | `proxy_failure:no_route` |
 | the shared pool was exhausted (`NoConnectionAvailable`) | `UO` | `proxy_failure:no_connection_available` |
 | a refused or malformed request (`BadRequest`), or one too large (`RequestTooLarge`) | `DPE` | `proxy_failure:bad_request`, `proxy_failure:request_too_large`, `downstream_protocol_error` |
+| a request head over `max_headers_count` (`431`) | `DPE` | `http1.too_many_headers`, `http2.too_many_headers`, `http3.too_many_headers` |
+| a request head over its size limit, `max_request_headers_kb` or the protocol's own (`431`) | `DPE` | `http1.headers_too_large`, `http2.headers_too_large`, `http3.headers_too_large` |
 | the client left before the response was complete | `DC` | `downstream_remote_disconnect` |
 | the client reset its HTTP/2 or HTTP/3 stream | `DR` | `downstream_remote_reset` |
 | a `ConcurrencyLimiter` refused it | `RL` | `concurrency_limited` |

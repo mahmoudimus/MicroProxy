@@ -114,8 +114,9 @@ public final class Http2Options {
     }
 
     /**
-     * SETTINGS_MAX_HEADER_LIST_SIZE, or 0 for the default: the proxy's {@code max_header_size}
-     * plus {@code max_initial_line_length}, the same room an HTTP/1 request head has.
+     * SETTINGS_MAX_HEADER_LIST_SIZE, or 0 for the default: {@code max_request_headers_kb} when
+     * HTTP/2's policy sets it, otherwise the proxy's {@code max_header_size} plus {@code
+     * max_initial_line_length}, the same room an HTTP/1 request head has.
      *
      * @return the maximum header list size in bytes, or zero to derive it from HTTP/1 limits
      */
@@ -274,8 +275,10 @@ public final class Http2Options {
 
         /**
          * The largest request header section, counted as HTTP/2 counts it (names and values plus 32
-         * octets per field); larger requests have their stream reset. 0 (the default) derives it
-         * from the HTTP/1 limits: {@code withMaxHeaderSize} plus {@code withMaxInitialLineLength}.
+         * octets per field); larger requests are answered {@code 431} on their stream. 0 (the
+         * default) takes {@code max_request_headers_kb} when HTTP/2's policy sets it, otherwise
+         * derives it from the HTTP/1 limits: {@code withMaxHeaderSize} plus {@code
+         * withMaxInitialLineLength}.
          *
          * @param bytes the maximum header list size, or zero to derive it from HTTP/1 limits
          * @return this builder

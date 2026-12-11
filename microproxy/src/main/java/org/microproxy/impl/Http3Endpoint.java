@@ -141,6 +141,7 @@ abstract class Http3Endpoint {
                 : new Http3Frames(server.frameInterceptor, server.stats.hooks.frameInterceptor);
         this.maxFieldSectionSize = profile != null && profile.maxFieldSectionSize() > 0 ? profile.maxFieldSectionSize()
                 : options.maxFieldSectionSize() > 0 ? options.maxFieldSectionSize()
+                : role == Http3StreamValidator.Role.SERVER ? server.requestFieldSectionSize(3)
                 : server.limits.maxHeaderSize() + server.limits.maxInitialLineLength();
         this.maxFramePayload = (int) Math.min(Integer.MAX_VALUE - 8, Math.max(64 * 1024, maxFieldSectionSize + 4096));
         this.limits = new int[] {options.maxUnknownFrames(), options.maxUnknownStreams(), options.maxRapidResets()};

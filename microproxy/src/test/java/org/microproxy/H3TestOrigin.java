@@ -51,6 +51,8 @@ import org.microproxy.tls.CertificateAuthority;
  *       body), with the request's trailers sent back as trailers;
  *   <li>{@code /bytes/<n>}: {@code n} bytes;
  *   <li>{@code /trailers}: a body and the trailer {@code x-checksum: 42};
+ *   <li>{@code /fields/<n>}: {@code hello over h3}, in a response head of {@code n} fields (at
+ *       least 3) besides {@code :status};
  *   <li>{@code /goaway}: {@code ok}, then GOAWAY on the connection;
  *   <li>{@code /too-early}: {@code 425} to a request that arrived as 0-RTT data, else {@code
  *       after the handshake}.
@@ -355,6 +357,13 @@ final class H3TestOrigin implements AutoCloseable {
                     return;
                 }
                 out = "after the handshake".getBytes(StandardCharsets.US_ASCII);
+            } else if (path.startsWith("/fields/")) {
+                // A response head of exactly that many fields (but :status), content-length included.
+                int n = Integer.parseInt(path.substring("/fields/".length()));
+                List<HeaderField> extra = new ArrayList<>();
+                for (int i = 3; i < n; i++) extra.add(new HeaderField("x-field-" + i, "v"));
+                respond(s, "200", HELLO, List.of(), extra);
+                return;
             } else if (path.equals("/trailers")) {
                 out = "with trailers".getBytes(StandardCharsets.US_ASCII);
                 responseTrailers = List.of(new HeaderField("x-checksum", "42"));
@@ -436,10 +445,17 @@ final class H3TestOrigin implements AutoCloseable {
         }
 
         void respond(QuicStream s, String status, byte[] body, List<HeaderField> trailers) throws IOException {
+            respond(s, status, body, trailers, List.of());
+        }
+
+        /** Answers with {@code extra} fields after the usual ones. */
+        void respond(QuicStream s, String status, byte[] body, List<HeaderField> trailers, List<HeaderField> extra)
+                throws IOException {
             QpackEncoder encoder = new QpackEncoder();
             List<HeaderField> head = new ArrayList<>(List.of(new HeaderField(":status", status),
                     new HeaderField("x-origin-protocol", "h3"), new HeaderField("server", "h3-test-origin")));
             if (trailers.isEmpty()) head.add(new HeaderField("content-length", Integer.toString(body.length)));
+            head.addAll(extra);
             try (OutputStream out = s.getOutputStream()) {
                 Http3FrameWriter w = new Http3FrameWriter(out);
                 w.writeHeaders(encoder.encode(s.id(), head));

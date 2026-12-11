@@ -108,6 +108,8 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     InetSocketAddress localAddress;
     int maxInitialLineLength = 8192;
     int maxHeaderSize = 16384;
+    /** {@link #withMaxHeaderSize} was called: {@code max_request_headers_kb} does not replace it. */
+    boolean maxHeaderSizeSet;
     int maxChunkSize = 16384;
     boolean allowRequestToOriginServer;
     /** Fetch clients' own {@code https://} requests over TLS (forward proxy). */
@@ -235,6 +237,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         c.localAddress = localAddress;
         c.maxInitialLineLength = maxInitialLineLength;
         c.maxHeaderSize = maxHeaderSize;
+        c.maxHeaderSizeSet = maxHeaderSizeSet;
         c.maxChunkSize = maxChunkSize;
         c.allowRequestToOriginServer = allowRequestToOriginServer;
         c.tlsOrigination = tlsOrigination;
@@ -1368,6 +1371,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     @Override
     public HttpProxyServerBootstrap withMaxHeaderSize(int maxHeaderSize) {
         this.maxHeaderSize = positive(maxHeaderSize);
+        this.maxHeaderSizeSet = true;
         return this;
     }
 

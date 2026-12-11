@@ -1527,7 +1527,7 @@ final class ClientConnection implements Runnable {
                     LOG.log(Level.DEBUG, logPrefix + "bad request from client: " + e.getMessage());
                 }
                 flowContext.addResponseFlag(ResponseFlag.DOWNSTREAM_PROTOCOL_ERROR);
-                flowContext.setResponseCodeDetails("downstream_protocol_error");
+                flowContext.setResponseCodeDetails(e.details() != null ? e.details() : "downstream_protocol_error");
                 http1.reject(e.status());
                 recordRejected(flowContext, FlowRecord.Kind.HTTP1, null, e.status());
                 return;

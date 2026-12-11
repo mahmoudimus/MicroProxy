@@ -95,7 +95,14 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     final BufferPool relayBuffers = new BufferPool(65536, 64);
     final HostResolver serverResolver;
     final InetSocketAddress localAddress;
+    /**
+     * The limits servers' responses are read with: {@code withMaxHeaderSize} and HTTP/1 clients'
+     * {@code max_headers_count} (the one every protocol has, unless HTTP/1's policy overrides it).
+     * Clients' request heads have their own: {@link #limits(int)}.
+     */
     final HttpCodec.Limits limits;
+    /** The limits of clients' request heads, by HTTP major version (index 0 unused). */
+    private final HttpCodec.Limits[] requestLimits;
     final boolean allowRequestsToOriginServer;
     /** Whether clients' own {@code https://} requests are fetched over TLS, or refused. */
     final boolean tlsOrigination;
@@ -335,7 +342,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         this.failureResponder = b.failureResponder;
         this.serverResolver = b.serverResolver;
         this.localAddress = b.localAddress;
-        this.limits = new HttpCodec.Limits(b.maxInitialLineLength, b.maxHeaderSize, b.maxChunkSize);
+        this.limits = new HttpCodec.Limits(b.maxInitialLineLength, b.maxHeaderSize, b.maxChunkSize,
+                b.effectivePolicy(1).maxHeadersCount().orElse(0));
         this.allowRequestsToOriginServer = b.allowRequestToOriginServer;
         this.tlsOrigination = b.tlsOrigination;
         this.proxyAlias = Objects.requireNonNullElseGet(b.proxyAlias, ProxyUtils::getHostName);
@@ -357,6 +365,14 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         this.tlsHandshakeTimeout = b.tlsHandshakeTimeout;
         this.policies = new EffectivePolicy[] {null, EffectivePolicy.of(b.effectivePolicy(1)),
                 EffectivePolicy.of(b.effectivePolicy(2)), EffectivePolicy.of(b.effectivePolicy(3))};
+        this.requestLimits = new HttpCodec.Limits[4];
+        for (int version = 1; version <= 3; version++) {
+            // max_request_headers_kb replaces the default header size, not a withMaxHeaderSize.
+            int kib = policies[version].maxRequestHeadersKb();
+            requestLimits[version] = new HttpCodec.Limits(b.maxInitialLineLength,
+                    kib > 0 && !b.maxHeaderSizeSet ? kib * 1024 : b.maxHeaderSize, b.maxChunkSize,
+                    policies[version].maxHeadersCount());
+        }
         this.chainedProxyBackoff = b.chainedProxyBackoff;
         this.strippedRequestHeaders = b.strippedRequestHeaders.values().toArray(String[]::new);
         this.stripsTracingHeaders = b.strippedRequestHeaders.containsKey("traceparent");
@@ -606,6 +622,28 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     /** The policy of clients that speak HTTP major version {@code version} (1, 2 or 3). */
     EffectivePolicy policy(int version) {
         return policies[version >= 1 && version <= 3 ? version : 1];
+    }
+
+    /**
+     * The limits request heads of clients that speak HTTP major version {@code version} (1, 2 or
+     * 3) are held to: the size limit (HTTP/1's; {@code max_request_headers_kb} when set, unless
+     * {@code withMaxHeaderSize} was) and {@code max_headers_count}.
+     */
+    HttpCodec.Limits limits(int version) {
+        return requestLimits[version >= 1 && version <= 3 ? version : 1];
+    }
+
+    /**
+     * The largest HTTP/2 header list or HTTP/3 field section, as those protocols count it, that
+     * clients that speak HTTP major version {@code version} may send when {@link
+     * org.microproxy.Http2Options#maxHeaderListSize()} or {@link
+     * org.microproxy.Http3Options#maxFieldSectionSize()} is left 0: {@code
+     * max_request_headers_kb} when set, otherwise {@code withMaxHeaderSize} plus {@code
+     * withMaxInitialLineLength}, the room an HTTP/1 request head has.
+     */
+    long requestFieldSectionSize(int version) {
+        int kib = policy(version).maxRequestHeadersKb();
+        return kib > 0 ? kib * 1024L : (long) limits.maxHeaderSize() + limits.maxInitialLineLength();
     }
 
     @Override

@@ -348,7 +348,8 @@ buffers of a client's request bodies, and of a server's responses.
 | Open streams per connection | 100 | the stream is refused (`REFUSED_STREAM`); clients retry | `maxConcurrentStreams` |
 | Request bytes buffered per stream | 256 KiB (its flow-control window) | stream reset `FLOW_CONTROL_ERROR` | `initialWindowSize` |
 | Request bytes buffered per connection | 1 MiB (the connection window) | `GOAWAY FLOW_CONTROL_ERROR` | `connectionWindowSize` |
-| Request header list (names and values plus 32 per field) | `max_header_size` + `max_initial_line_length` (24 KiB) | stream reset | `maxHeaderListSize` |
+| Request header list (names and values plus 32 per field) | `max_request_headers_kb` if set, else `max_header_size` + `max_initial_line_length` (24 KiB) | `431` on the stream (the connection goes on) | `maxHeaderListSize` |
+| Request header fields, pseudo-header fields not counted | 100 (`max_headers_count`) | `431` on the stream (the connection goes on) | [`max_headers_count`](protocol-policies.md#header-limits) |
 | Encoded header block (with CONTINUATION frames) | 64 KiB, or the header list limit plus 4 KiB if larger | `GOAWAY ENHANCE_YOUR_CALM` | |
 | CONTINUATION frames per header block | 128 | `GOAWAY ENHANCE_YOUR_CALM` | |
 | HPACK dynamic table / frame size | 4096 / 16384 bytes | `GOAWAY COMPRESSION_ERROR` / `FRAME_SIZE_ERROR` | |
