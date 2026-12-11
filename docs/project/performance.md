@@ -332,8 +332,25 @@ to fill (rate times round-trip time), and the per-reader memory you can afford: 
 per socket, so the readers a container can hold is its memory limit over what each holds. On
 Linux, the kernel doubles the value for its bookkeeping and caps it at `net.core.rmem_max` and
 `net.core.wmem_max`. QUIC and HTTP/3 are unaffected: they use UDP, whose datagram buffers are
-sized separately. These options have not been through the memory scenario, so this page has no
-measured sizes to recommend; run it with `--attack-cgroup-sockets include` and your own values.
+sized separately.
+
+A fixed size can also *raise* memory. Autotuning grows a buffer only as far as the connection needs,
+so a fixed size above what it would have reached costs more, and Linux's doubling makes that easy
+to do. On one Linux 7.3 machine (20 CPUs, `tcp_rmem` maximum 32 MiB, `rmem_max`/`wmem_max`
+16 MiB), the memory scenario's slow readers (200 readers, 16 MB each at 8 KB/s, 40 s) had the
+proxy's TCP sockets peak at these sizes, as summed by `ss -tm` every 500 ms over two runs each
+([`socket_buffer_sample.py`](https://github.com/mahmoudimus/MicroProxy/blob/main/loadtest/competitors/socket_buffer_sample.py)):
+
+| Upstream receive and client send buffer | Peak socket memory | Per reader | Against unset |
+|---|---|---|---|
+| unset (autotuning) | 81.0 MiB | 415 KiB | |
+| 65536 (the kernel keeps 128 KiB) | 43.1 MiB | 221 KiB | -46.8% |
+| 262144 (the kernel keeps 512 KiB) | 131.2 MiB | 672 KiB | +62.0% |
+
+The autotuned baseline there is far below the 2.6 to 2.9 MB a reader held on the campaign's
+machine, so the sizes that help depend on the kernel and the link. These were not cgroup
+measurements and did not check throughput; before relying on a size, run the memory scenario
+with `--attack-cgroup-sockets include` and the rate sweep on the deployment's own kernel.
 
 ### Slowloris past a request head timeout
 
