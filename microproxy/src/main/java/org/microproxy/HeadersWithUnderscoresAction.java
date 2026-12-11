@@ -7,16 +7,22 @@ package org.microproxy;
  * ({@link ProtocolPolicy#headersWithUnderscoresAction()}), as Envoy's {@code
  * headers_with_underscores_action}, whose default is {@link #ALLOW} too.
  *
- * <p>Not enforced yet: epic #93's task T2b makes the proxy act on it, counting {@code
- * downstream_rq_headers_with_underscores_dropped} and {@code
- * downstream_rq_headers_with_underscores_rejected}.
+ * <p>The proxy applies it to every client request, over HTTP/1, HTTP/2 and HTTP/3, before the
+ * trackers, the proxy authenticator and the filters see the request, counting {@code
+ * downstream_rq_headers_with_underscores_dropped} (per field removed) and {@code
+ * downstream_rq_headers_with_underscores_rejected} (per request refused). HTTP/2 and HTTP/3
+ * pseudo-headers are never affected, and request trailers are not checked.
  */
 public enum HeadersWithUnderscoresAction {
     /** Such headers pass as any other. The default. */
     ALLOW,
-    /** Such headers are removed from the request before the filters see it. */
+    /** Such headers are removed from the request before the trackers and the filters see it. */
     DROP_HEADER,
-    /** A request with such a header is answered {@code 400 Bad Request}. */
+    /**
+     * A request with such a header is answered {@code 400 Bad Request}, with the {@code DPE}
+     * response flag and the details {@code unexpected_underscore}; over HTTP/1 the connection then
+     * closes.
+     */
     REJECT_REQUEST;
 
     /**

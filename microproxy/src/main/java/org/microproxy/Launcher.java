@@ -117,7 +117,6 @@ public final class Launcher {
                                            not enforced yet (#93): accepted, changes nothing
               --headers-with-underscores <action>  request headers whose names contain an
                                            underscore: allow (default), drop or reject (400)
-                                           not enforced yet (#93): accepted, changes nothing
               --tls-handshake-timeout <millis>  longest TLS handshake (default 10000, 0 = none)
               --tls-protocols <list>       TLS versions allowed on every TLS connection
                                            (default TLSv1.3,TLSv1.2; "" = JDK defaults)
@@ -139,9 +138,9 @@ public final class Launcher {
                                            max_connection_duration, drain_timeout,
                                            request_timeout, stream_idle_timeout,
                                            max_stream_duration, max_headers_count,
-                                           max_request_headers_kb,
-                                           headers_with_underscores_action (allow, drop_header,
-                                           reject_request); the limits are not enforced yet (#93)
+                                           max_request_headers_kb, which are not enforced yet
+                                           (#93), and headers_with_underscores_action (allow,
+                                           drop_header, reject_request)
               --http1-policy <field=value,...>  the same for HTTP/1.x clients only, which also
                                            take allow_chunked_length
               --http2-policy <field=value,...>  the same for HTTP/2 clients only

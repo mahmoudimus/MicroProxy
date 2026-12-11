@@ -70,6 +70,32 @@ sends until the client closes too, for at most 2 seconds (less if the idle timeo
 and 1 MiB. Closing outright would reset the connection, and a reset can discard the response at
 the client before it is read.
 
+### Header names with underscores
+
+RFC 9110 allows `_` in a header name, but some servers and frameworks read `X_Forwarded_For` as
+`X-Forwarded-For`: CGI (RFC 3875) and the interfaces modelled on it turn both into
+`HTTP_X_FORWARDED_FOR`. A client can then send a header that a rule in the proxy, matching the
+hyphenated name, never sees as such. `headers_with_underscores_action`, Envoy's setting of that
+name, decides what happens to request headers whose names contain an underscore:
+
+| Value | What happens | Counter |
+|---|---|---|
+| `allow` (default, as in Envoy) | they pass as any other header | none |
+| `drop_header` (`drop`) | each such field is removed | `http.<name>.downstream_rq_headers_with_underscores_dropped`, one per field |
+| `reject_request` (`reject`) | the request is answered `400 Bad Request` (flag `DPE`, details `unexpected_underscore`); over HTTP/1 the connection closes | `http.<name>.downstream_rq_headers_with_underscores_rejected`, one per request |
+
+It applies to every client request over HTTP/1, HTTP/2 and HTTP/3, intercepted ones included,
+before anything else sees the request: trackers, the access log, the proxy authenticator, the
+health check, filters and scripts get it with the fields already removed. A refused request
+reaches none of them; only its access-log record (`ActivityTracker.flowEnded`) is made. HTTP/2 and HTTP/3 pseudo-headers are never affected;
+request trailers and response headers are not checked. Envoy resets an HTTP/2 stream it refuses
+for this; MicroProxy answers `400` on every protocol, and an HTTP/2 or HTTP/3 connection carries
+on with its other streams. Set it with `--headers-with-underscores
+<allow|drop|reject>`, `headers_with_underscores_action` in a properties file,
+`withHeadersWithUnderscoresAction` on the bootstrap, or per protocol through a
+[protocol policy](guides/protocol-policies.md#connection-stream-and-header-limits)
+(`--http1-policy headers_with_underscores_action=reject_request`).
+
 ## Denial of service
 
 Every input has a bound, and a peer that exceeds it loses its stream or connection, not the proxy:

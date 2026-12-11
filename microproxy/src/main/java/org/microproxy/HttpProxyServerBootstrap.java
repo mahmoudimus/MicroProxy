@@ -515,8 +515,6 @@ public interface HttpProxyServerBootstrap {
      * HeadersWithUnderscoresAction#REJECT_REQUEST}. A protocol policy may override it ({@link
      * ProtocolPolicy.Builder#headersWithUnderscoresAction}).
      *
-     * <p>Not enforced yet: epic #93's task T2b enforces it.
-     *
      * @param action what is done with such headers
      * @return this bootstrap
      */

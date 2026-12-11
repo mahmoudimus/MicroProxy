@@ -503,8 +503,6 @@ public final class ProtocolPolicy {
      * HeadersWithUnderscoresAction}); {@link HeadersWithUnderscoresAction#ALLOW} by default, as in
      * Envoy.
      *
-     * <p>Not enforced yet: epic #93's task T2b enforces it.
-     *
      * @return the field's value, or empty when this policy leaves it unset
      */
     public Optional<HeadersWithUnderscoresAction> headersWithUnderscoresAction() {
