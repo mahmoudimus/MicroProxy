@@ -646,9 +646,9 @@ public final class QuicConnection implements AutoCloseable {
      *     a client's switches to a path it probed or rebound to
      * @param natRebindings of the migrations, a server's to a new port of the client's address
      * @param strayDatagrams datagrams from an address the connection takes no packets from (a
-     *     server's before its handshake ends or with migration disabled, and at its original
-     *     address once it moved to its preferred one; a client's from anywhere but its server, the
-     *     server's preferred address it moved to, and the path it probes), which were dropped
+     *     server's before its handshake ends or with migration disabled; a client's from anywhere
+     *     but its server's original and preferred addresses and the path it probes), which were
+     *     dropped
      * @param pathValidations PATH_CHALLENGE frames from the peer, each answered
      * @param pathValidationFailures validations of a new path that got no PATH_RESPONSE in time: a
      *     server's of its client's new address (it went back to the previous path) or of the path
