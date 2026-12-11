@@ -169,7 +169,8 @@ TLS listener (`withSslContextSource`, `withHttp3`). The relay serves them as a
 - **One backend.** Every request goes to `RelayOptions.defaultBackend`. Without one, requests are
   answered `502` (`NR`). Routing by host, path or hook is [planned](#routing).
 - **Origin-form, `Host` kept.** A request reaches the agent in origin-form with the user's `Host`
-  (the HTTP/2 `:authority`). An absolute-form request (`GET http://other.example/ HTTP/1.1`) goes
+  (the HTTP/2 `:authority`). A request without one (HTTP/1.0, or HTTP/2 or HTTP/3 without
+  `:authority`) gets the backend's name, such as `notebooks`. An absolute-form request (`GET http://other.example/ HTTP/1.1`) goes
   down the tunnel too; the relay never connects to the host it names.
 - **No proxy features.** `CONNECT` is answered `400`, so the relay intercepts nothing, and it serves
   no CONNECT-UDP: `withManInTheMiddle` and `withConnectUdp` have no effect on a relay, which logs a
@@ -184,7 +185,7 @@ When a request cannot be sent:
 |---|---|
 | The backend has no agent connected. | `503`, flag `UH`, details `proxy_failure:no_tunnel_agent`. |
 | Every agent is at its `SETTINGS_MAX_CONCURRENT_STREAMS`. | The request waits for a stream up to the connect timeout (`withConnectTimeout`, at least one second). It is then answered `503`, flag `UO`, if none came. |
-| An agent refuses the stream (`REFUSED_STREAM`), or sends `GOAWAY` below it. | The agent did not process it, so the relay sends it again once, on another agent when there is one. |
+| An agent refuses the stream (`REFUSED_STREAM`), or sends `GOAWAY` below it. | The agent did not process it, so the relay sends it again once, on another agent when there is one. A request body goes again too: the relay keeps up to 64 KiB of it. A request whose body is past 64 KiB by then is answered `502`, as is one from an HTTP/2 or HTTP/3 user still sending its body, which the relay does not wait for. |
 | The tunnel drops while the request is in flight. | `502` (before the response began), or the user's connection is reset (after). The request is not sent again, since the agent may have processed it. |
 | A WebSocket for an agent that does not announce `SETTINGS_ENABLE_CONNECT_PROTOCOL`. | `502`. |
 

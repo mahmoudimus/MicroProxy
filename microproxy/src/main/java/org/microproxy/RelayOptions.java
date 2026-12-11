@@ -26,14 +26,17 @@ import java.util.regex.Pattern;
  *
  * <p>The relay serves its users as a {@linkplain HttpProxyServerBootstrap#withReverseProxy reverse
  * proxy} does, on its listeners as configured (HTTP/1, HTTP/2, HTTP/3 next to a TLS listener):
- * requests go to the agent in origin-form with the user's {@code Host}, {@code CONNECT} is refused
+ * requests go to the agent in origin-form with the user's {@code Host} (the backend's name when the
+ * request has none), {@code CONNECT} is refused
  * with {@code 400}, and neither MITM nor CONNECT-UDP is served, even when set. Each request takes a
  * stream on the backend's agent with the fewest streams. While every agent is at its
  * SETTINGS_MAX_CONCURRENT_STREAMS, the request waits up to the {@linkplain
  * HttpProxyServerBootstrap#withConnectTimeout connect timeout} (at least a second) for a stream,
  * then is answered {@code 503} ({@link ProxyFailure.NoConnectionAvailable}, flag {@code UO}). A
  * stream the agent left unprocessed ({@code REFUSED_STREAM}, or above a {@code GOAWAY}'s last
- * stream id) is sent again once, on another agent when there is one; a request in flight on a
+ * stream id) is sent again once, on another agent when there is one, with its body: the relay keeps
+ * up to 64 KiB of a body for that, and answers {@code 502} when more had been sent, or when an
+ * HTTP/2 or HTTP/3 user is still sending it. A request in flight on a
  * tunnel that drops is answered {@code 502}. Agents connect on a {@linkplain Builder#tunnelPort
  * tunnel port} of their own: a relay without one does not start yet.
  *
