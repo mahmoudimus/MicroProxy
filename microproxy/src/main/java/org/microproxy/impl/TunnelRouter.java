@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Predicate;
 import org.microproxy.RelayOptions;
@@ -68,6 +69,8 @@ final class TunnelRouter {
     private final List<Route> routes;
     private final String defaultBackend;
     private final Set<String> known;
+    private final Map<String, RelayOptions.Access> backendAccess;
+    private final RelayOptions.Access defaultAccess;
     /** The headers removed from every request: those routes read, and {@code MicroProxy-Backend}. */
     private final List<String> routingHeaders;
     private final boolean pathRoutes;
@@ -76,6 +79,9 @@ final class TunnelRouter {
         this.routes = options.routes();
         this.defaultBackend = options.defaultBackend();
         this.known = options.knownBackends();
+        this.backendAccess = options.backendAccess();
+        this.defaultAccess = options.userAuthenticator() != null
+                ? RelayOptions.Access.AUTHENTICATED : RelayOptions.Access.PUBLIC;
         Set<String> headers = new LinkedHashSet<>();
         headers.add(Route.BACKEND_HEADER.toLowerCase(Locale.ROOT));
         boolean paths = false;
@@ -85,6 +91,11 @@ final class TunnelRouter {
         }
         this.routingHeaders = List.copyOf(headers);
         this.pathRoutes = paths;
+    }
+
+    /** The effective access rule for {@code backend}: its own, else the relay's default. */
+    RelayOptions.Access access(String backend) {
+        return backendAccess.getOrDefault(backend, defaultAccess);
     }
 
     /**

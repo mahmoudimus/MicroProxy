@@ -667,6 +667,59 @@ openssl x509 -req -in agent.csr -CA ca.pem -CAkey ca.key -CAcreateserial \
 In Java, `org.microproxy.tls.CertificateBuilder` has `addSubjectAltNameUri` and
 `extendedKeyUsage(false, true)` for such certificates.
 
+### Per-backend user access
+
+A relay can enforce access rules per backend, as inverting-proxy's `endUser` does, while leaving
+public backends open without credentials. Configure a user authenticator with
+`RelayOptions.Builder.userAuthenticator(ProxyAuthenticator)` and per-backend rules with
+`RelayOptions.Builder.backend(name).access(...)`:
+
+```java
+MicroProxy.bootstrap()
+        .withPort(8080)
+        .withRelay(RelayOptions.builder()
+                .tunnelPort(8443)
+                .tls(new KeyStoreSslContextSource(Path.of("relay.p12"), password))
+                .authenticator(TunnelTokens.fromFile(Path.of("tunnel-tokens")))
+                .route(RelayOptions.Route.hostSuffix(".relay.example.com"))
+                .userAuthenticator(OriginBasicAuthenticator.ofUsers("Relay",
+                        Map.of("alice", "alice-pw", "bob", "bob-pw")))
+                .backend("docs").access(RelayOptions.Access.PUBLIC)
+                .backend("notebooks").access(RelayOptions.Access.users(Set.of("alice")))
+                .build())
+        .start();
+```
+
+- **Rules.** `Access.PUBLIC` needs no credentials and never invokes `userAuthenticator`.
+  `Access.AUTHENTICATED` allows any user accepted by `userAuthenticator` (or named by a
+  `clientToProxyRequest` filter or script) and is the default for unlisted backends whenever
+  `userAuthenticator` is set. `Access.users(...)` allows only the named users (exact,
+  case-sensitive match). Any backend named with `backend(name)` is also a known backend for routing.
+- **Origin-style `401` and `403`.** Because access rules depend on the routed backend,
+  `userAuthenticator` runs after routing (with `FlowContext.tunnelBackend()` already set) on both
+  HTTP requests and `CONNECT`. Missing or invalid credentials answer `401 Unauthorized` with
+  `WWW-Authenticate` (never `407`), using `OriginBasicAuthenticator` for HTTP Basic in
+  `Authorization`, a custom `AuthResult.reject(HttpResponse)` for Bearer tokens or other schemes,
+  or a default `401` Basic challenge when `AuthResult.reject()` carries no response. An
+  authenticated user who is not listed for the backend gets `403 Forbidden`. Refused requests never
+  open a tunnel stream or reach the agent's origin.
+- **Per-request isolation and identity.** Every non-public request is checked independently (never
+  cached across HTTP/1.1 keep-alive requests or HTTP/2 and HTTP/3 streams). The accepted user name
+  is recorded on the exchange's `ClientDetails`, so `MicroProxy-User` (see
+  [User identity](#user-identity)) and `%MP_USER%` receive it; a `403` refusal also records the
+  denied user in `%MP_USER%` with flag `UAEX` and details `access_denied`.
+- **Filters, scripts, and global `withProxyAuthenticator`.** Without `userAuthenticator`, a
+  `clientToProxyRequest` filter or script that sets `ClientDetails.setUserName(...)` satisfies
+  `Access.AUTHENTICATED` and `Access.users(...)` (unauthenticated requests to those backends get
+  `401`, wrong users `403`). Setting `withProxyAuthenticator` alone on a relay still authenticates
+  every backend globally before routing with proxy-style `407`, and cannot be combined with
+  `userAuthenticator` or `backend(...).access(...)`. A relay with `userAuthenticator` or non-public
+  backend access rules also refuses to start with an HTTP cache, which would otherwise answer
+  before routing and access checks.
+
+Per-backend access rules and `userAuthenticator` are API options in this version. There are no
+command-line flags or properties for them yet.
+
 ## User identity
 
 The relay tells the agent who the user is in `MicroProxy-User`, as inverting-proxy's
@@ -827,7 +880,8 @@ notebooks::tunnel-tokens#2::198.51.100.4:40112::age_seconds=12.031::active_strea
 
 `/listeners` shows the tunnel port as `<name>_tunnel`, and `/config_dump` shows the relay's
 settings (`relay`: tunnel port and address, whether agents may use the user listener, path,
-authenticator by class, agents' CAs, default backend, routes, declared backends, keepalive) or the
+authenticator by class, agents' CAs, default backend, routes, declared backends, user authenticator
+by class, per-backend access rules, keepalive) or the
 agent's (`agent`: relays, backend, target, connections, backoff, outbound proxy, health check, user
 forwarding, `Authorization` stripping, TCP ports and host), with tokens, the agent's client key and
 proxy credentials `[redacted]`. See [Admin endpoints](../reference/admin-api.md).

@@ -5,6 +5,8 @@ public final class HttpHeaderNames {
 
     /** The {@code Accept-Encoding} header field name. */
     public static final String ACCEPT_ENCODING = "Accept-Encoding";
+    /** The {@code Authorization} header field name. */
+    public static final String AUTHORIZATION = "Authorization";
     /** The {@code Connection} header field name. */
     public static final String CONNECTION = "Connection";
     /** The {@code Content-Encoding} header field name. */
@@ -45,6 +47,8 @@ public final class HttpHeaderNames {
     public static final String USER_AGENT = "User-Agent";
     /** The {@code Via} header field name. */
     public static final String VIA = "Via";
+    /** The {@code WWW-Authenticate} header field name. */
+    public static final String WWW_AUTHENTICATE = "WWW-Authenticate";
 
     /**
      * Distributed tracing headers: W3C Trace Context and Baggage, B3 (single and multiple header

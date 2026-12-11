@@ -311,4 +311,25 @@ class TunnelRouterTest {
         assertNull(TunnelRouter.host(""));
         assertNull(TunnelRouter.host(null));
     }
+
+    @Test
+    void perBackendAccessRulesAndKnownBackends() {
+        TunnelRouter plain = router(RelayOptions.builder().authenticator(TOKENS)
+                .route(Route.hostSuffix(".relay.test"))
+                .backend("restricted").access(RelayOptions.Access.users("alice")));
+        assertEquals(new TunnelRouter.Backend("restricted"), route(plain, request("/", "restricted.relay.test")),
+                "a backend with an access rule is known even without a token or agent");
+        assertEquals(RelayOptions.Access.users("alice"), plain.access("restricted"));
+        assertEquals(RelayOptions.Access.PUBLIC, plain.access("nb"),
+                "without userAuthenticator, unlisted backends default to PUBLIC");
+
+        TunnelRouter withAuth = router(RelayOptions.builder().authenticator(TOKENS)
+                .userAuthenticator((u, pw) -> false)
+                .backend("docs").access(RelayOptions.Access.PUBLIC)
+                .backend("nb").access(RelayOptions.Access.users("alice", "bob")));
+        assertEquals(RelayOptions.Access.PUBLIC, withAuth.access("docs"));
+        assertEquals(RelayOptions.Access.users("alice", "bob"), withAuth.access("nb"));
+        assertEquals(RelayOptions.Access.AUTHENTICATED, withAuth.access("grafana"),
+                "with userAuthenticator, unlisted backends default to AUTHENTICATED");
+    }
 }

@@ -533,6 +533,21 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                 throw new IllegalStateException("a relay (withRelay) sends requests down its agents' tunnels, not to a"
                         + " reverse proxy upstream (withReverseProxy " + b.reverseProxy + ")");
             }
+            if (b.proxyAuthenticator != null
+                    && (relay.userAuthenticator() != null || !relay.backendAccess().isEmpty())) {
+                throw new IllegalStateException("a relay's per-backend user authentication or access rules"
+                        + " (RelayOptions.Builder.userAuthenticator, RelayOptions.Builder.backend) cannot be combined"
+                        + " with withProxyAuthenticator, which challenges every backend before routing with 407;"
+                        + " use RelayOptions.Builder.userAuthenticator alone for per-backend authentication");
+            }
+            boolean restrictedAccess = relay.userAuthenticator() != null
+                    || relay.backendAccess().values().stream().anyMatch(a -> !(a instanceof RelayOptions.Access.Public));
+            if (restrictedAccess && caches(b)) {
+                throw new IllegalStateException("a relay's per-backend user authentication or access rules run after"
+                        + " routing, while the HTTP cache (withHttpCache, --cache-dir, --cache-memory) answers before"
+                        + " routing and would serve cached responses without checking access; drop the cache or"
+                        + " authenticate every request before routing with withProxyAuthenticator");
+            }
             if (relay.routes().stream().anyMatch(RelayOptions.Route.Header.class::isInstance) && caches(b)) {
                 // The cache keys its entries on the request's URL (Host and path), which host and path
                 // routes route by; a header route picks a backend the key does not name.
