@@ -2,6 +2,7 @@
   "schema": 1,
   "date": "2026-12-11",
   "scope": "Local upstream-runner execution of connectionmigration only, Linux amd64 containers on a Linux host. Not a public-service result or security proof.",
+  "case_scope": ["connectionmigration"],
   "source_commit": "6fe56b67e6016c069ab964822c8cd1756f755f62",
   "image": "mahmoudimus/microproxy-quic-interop:6fe56b67e601",
   "image_id": "sha256:471e0a8a6cbff4d50dc985b7f96d3a20862f035f9f4063bb3a75495da6d7b9ba",
