@@ -131,6 +131,22 @@ unbounded Java/TLS security proof. A fresh modeled epoch assumes fresh actual ke
 Generic crypto/I/O failure may consume a sequence without closing; key-policy rejection closes
 the connection. The model preserves that distinction.
 
+`formal/tla/VersionSelection.tla` is a bounded model of the QUIC version-negotiation
+design (RFC 9368 and RFC 9369): an on-path attacker forges Version Negotiation packets,
+Retry packets and long-header versions against TLS-authenticated Version Information.
+It models the design planned for issue #116, not the Java: most of the server-side rules are not
+implemented yet. The safe configuration must pass. Configurations that drop the client's
+Chosen Version check or its Available Versions validation must produce named counterexamples.
+Mutation cases delete one client or server rule at a time from a copy of the model (the
+Version Negotiation and Retry guards, the compatible-switch check, the server's Chosen Version
+check) and must make the safe configuration fail with a named counterexample. The model notes
+name the one client check that no property depends on because another check implies it.
+The model also records an RFC 9368 limitation. A forced incompatible negotiation goes undetected
+when the server could have parsed the Original Version. A client that offers only QUIC v1 and v2,
+as MicroProxy's does, is not exposed to it. The
+[model notes](https://github.com/mahmoudimus/MicroProxy/blob/main/formal/tla/README.md) give the
+attacker, mapping and limits.
+
 ## Connection to the implementation
 
 The formal runner invokes production classes through test fixtures, recording budget/cache
@@ -149,6 +165,8 @@ From the repository root, with JDK 21+, Maven, Python 3.11+ and zstd:
 python3 -m unittest discover -s scripts/security -p 'test_formal_tools.py' -v
 python3 scripts/security/install_formal_tools.py
 python3 scripts/security/formal_check.py
+python3 -m unittest discover -s scripts/security -p 'test_quic_models.py' -v
+python3 scripts/security/check_quic_models.py
 ```
 
 Tools are cached outside the checkout; evidence is in `target/formal-security/`. CI repeats the

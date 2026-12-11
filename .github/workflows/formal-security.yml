@@ -835,7 +835,8 @@ jobs:
 
   formal-security:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # The QUIC protocol models and their mutation cases took 3 to 10 minutes on a development host
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: ./.github/actions/maven-cache
@@ -856,6 +857,10 @@ jobs:
           python scripts/security/install_formal_tools.py
       - name: Replay proofs, Java observations, finite models and negative controls
         run: python scripts/security/formal_check.py
+      - name: Replay the bounded QUIC protocol models and their negative controls
+        run: |
+          python -I -B -m unittest discover -s scripts/security -p 'test_quic_models.py' -v
+          python scripts/security/check_quic_models.py
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
@@ -865,4 +870,6 @@ jobs:
             target/formal-security/report.json
             target/formal-security/observations/*.jsonl
             target/formal-security/JavaObservations.lean
+            target/formal-security/quic-models/*.log
+            target/formal-security/quic-models/report.json
           if-no-files-found: ignore

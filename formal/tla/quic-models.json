@@ -1,0 +1,114 @@
+{
+  "schema": "microproxy.quic-models/1",
+  "scope": "Bounded TLC models of the intended QUIC protocol design, not extractions of or refinement proofs for the Java code. See formal/tla/README.md for each model's mapping, attacker, abstractions and limits.",
+  "cases": [
+    {
+      "module": "formal/tla/VersionSelection.tla",
+      "config": "formal/tla/VersionSelection-safe.cfg",
+      "expect": "pass",
+      "min_distinct_states": 1600000
+    },
+    {
+      "module": "formal/tla/VersionSelection.tla",
+      "config": "formal/tla/VersionSelection-weak.cfg",
+      "expect": "counterexample",
+      "invariant": "ChosenIsAuthenticated"
+    },
+    {
+      "module": "formal/tla/VersionSelection.tla",
+      "config": "formal/tla/VersionSelection-weak-vn.cfg",
+      "expect": "counterexample",
+      "invariant": "VnChoiceAuthentic"
+    },
+    {
+      "module": "formal/tla/VersionSelection.tla",
+      "config": "formal/tla/VersionSelection-forced-vn.cfg",
+      "expect": "counterexample",
+      "invariant": "ClientRankNoDowngrade"
+    },
+    {
+      "module": "formal/tla/VersionSelection.tla",
+      "config": "formal/tla/VersionSelection-witness.cfg",
+      "expect": "counterexample",
+      "invariant": "NoCoverageWitness"
+    },
+    {
+      "name": "VersionSelection-mutant-vn-lists-original",
+      "module": "formal/tla/VersionSelection.tla",
+      "config": "formal/tla/VersionSelection-safe.cfg",
+      "expect": "counterexample",
+      "invariant": "VnNeedsEarlyForgery",
+      "mutation": [
+        {
+          "replace": "/\\ ~cGotPacket /\\ ~cActedOnVn /\\ original \\notin m.vs",
+          "with": "/\\ ~cGotPacket /\\ ~cActedOnVn"
+        }
+      ]
+    },
+    {
+      "name": "VersionSelection-mutant-vn-after-packet",
+      "module": "formal/tla/VersionSelection.tla",
+      "config": "formal/tla/VersionSelection-safe.cfg",
+      "expect": "counterexample",
+      "invariant": "VnNeedsEarlyForgery",
+      "mutation": [
+        {
+          "replace": "/\\ ~cGotPacket /\\ ~cActedOnVn /\\ original \\notin m.vs",
+          "with": "/\\ ~cActedOnVn /\\ original \\notin m.vs"
+        }
+      ]
+    },
+    {
+      "name": "VersionSelection-mutant-vn-twice",
+      "module": "formal/tla/VersionSelection.tla",
+      "config": "formal/tla/VersionSelection-safe.cfg",
+      "expect": "counterexample",
+      "invariant": "TypeOK",
+      "mutation": [
+        {
+          "replace": "/\\ ~cGotPacket /\\ ~cActedOnVn /\\ original \\notin m.vs",
+          "with": "/\\ ~cGotPacket /\\ original \\notin m.vs"
+        }
+      ]
+    },
+    {
+      "name": "VersionSelection-mutant-retry-any-version",
+      "module": "formal/tla/VersionSelection.tla",
+      "config": "formal/tla/VersionSelection-safe.cfg",
+      "expect": "counterexample",
+      "invariant": "RetryAnswersOwnFlight",
+      "mutation": [
+        {
+          "replace": "/\\ ~cGotPacket /\\ m.ver = cChosen",
+          "with": "/\\ ~cGotPacket"
+        }
+      ]
+    },
+    {
+      "name": "VersionSelection-mutant-switch-unoffered",
+      "module": "formal/tla/VersionSelection.tla",
+      "config": "formal/tla/VersionSelection-safe.cfg",
+      "expect": "counterexample",
+      "invariant": "TypeOK",
+      "mutation": [
+        {
+          "replace": "m.ver # cActive /\\ ~cSwitched /\\ m.ver \\in cOffer /\\ Compat(cChosen, m.ver)",
+          "with": "m.ver # cActive /\\ ~cSwitched"
+        }
+      ]
+    },
+    {
+      "name": "VersionSelection-mutant-server-no-chosen-check",
+      "module": "formal/tla/VersionSelection.tla",
+      "config": "formal/tla/VersionSelection-safe.cfg",
+      "expect": "counterexample",
+      "invariant": "NoDowngrade",
+      "mutation": [
+        {
+          "replace": "IF m.chosen # m.ver\n",
+          "with": "IF {w \\in m.vs \\cap deployed : Compat(m.ver, w)} = {}\n"
+        }
+      ]
+    }
+  ]
+}
