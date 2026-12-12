@@ -175,7 +175,7 @@ public final class QuicClient implements AutoCloseable {
      */
     public QuicConnection connectEarly(InetSocketAddress remote, String serverName, Duration timeout,
             SessionCache cache) throws IOException {
-        ConnectionDriver connection = driver.connect(config, remote, serverName, cache);
+        ConnectionDriver connection = driver.connect(config, remote, serverName, cache, true);
         return awaitConnected(connection, timeout, true);
     }
 

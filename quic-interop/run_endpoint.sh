@@ -13,7 +13,8 @@ if [[ $ROLE == server && $TESTCASE == keyupdate ]]; then exit 127; fi
 if [[ ${MICROPROXY_INTEROP_SKIP_SETUP:-0} != 1 ]]; then
   /setup.sh
   if [[ $ROLE == client ]]; then
-    /wait-for-it.sh sim:57832 -s -t 30
+    echo "Waiting up to 30s for sim:57832" >&2
+    timeout 30 bash -c 'until (echo -n >/dev/tcp/sim/57832) >/dev/null 2>&1; do sleep 0.02; done'
   fi
 fi
 echo "MicroProxy QUIC interop revision ${MICROPROXY_SOURCE_REVISION:-working-tree}"

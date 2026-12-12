@@ -330,8 +330,9 @@ public final class ServerConfig {
 
         /**
          * Turns compatible version negotiation on or off (off by default, which keeps every
-         * connection in the version of the client's first Initial and sends no {@code
-         * version_information}).
+         * connection in the version of the client's first Initial; when the endpoint supports
+         * version 2, as {@link EndpointConfig#defaults()} does, the server still validates the
+         * client's {@code version_information} and sends its own per RFC 9369 section 4).
          *
          * <p>On, each connection sends {@code version_information} (RFC 9368 section 3; RFC 9369
          * section 4 asks it of every endpoint with version 2) naming the version it chose and the

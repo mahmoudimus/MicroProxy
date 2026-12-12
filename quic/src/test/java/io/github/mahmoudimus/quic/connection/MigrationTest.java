@@ -17,6 +17,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.mahmoudimus.quic.ConnectionId;
 import io.github.mahmoudimus.quic.congestion.RttEstimator;
+import io.github.mahmoudimus.quic.crypto.Keys;
+import io.github.mahmoudimus.quic.frame.Frame;
+import io.github.mahmoudimus.quic.frame.FrameDecoder;
+import io.github.mahmoudimus.quic.packet.Packet;
+import io.github.mahmoudimus.quic.packet.PacketBuilder;
+import io.github.mahmoudimus.quic.packet.PacketHeader;
+import io.github.mahmoudimus.quic.packet.PacketNumber;
 import io.github.mahmoudimus.quic.packet.PacketType;
 import io.github.mahmoudimus.quic.packet.ProtectedPacket;
 import java.io.ByteArrayOutputStream;
@@ -1237,5 +1244,107 @@ class MigrationTest {
         assertTrue(probes.get(1).datagram().remaining() >= Connection.MIN_INITIAL_SIZE,
                 "1-RTT PTO probe must be padded to at least 1200 bytes");
         assertEquals(0, client.pollTransmit(pair.time, 16).size(), "no third datagram queued");
+    }
+
+    @Test
+    void multipleDistinctPathChallengesInOneBatchAreAllEchoedWithoutOverwriting() throws Exception {
+        Pair pair = new Pair();
+        Connection client = pair.connect();
+        Connection server = pair.serverConnection();
+        pair.drive();
+
+        Keys serverKeys = server.recovery().space(SpaceId.DATA).keys();
+        long[] tokens = {0x0cedce309c5d8344L, 0xa02c72b295817040L, 0x07babaec15b0a5abL};
+        for (long token : tokens) {
+            long pn = server.recovery().nextPacketNumber(SpaceId.DATA);
+            int pnLen = PacketNumber.encodedLength(pn, server.recovery().space(SpaceId.DATA).largestAckedPacket());
+            PacketBuilder builder = new PacketBuilder(ByteBuffer.allocate(128), 128);
+            ByteBuffer frames = builder.begin(
+                    new PacketHeader.Short(false, server.keyPhase(), server.remoteCid(), pn, pnLen),
+                    serverKeys.local());
+            new Frame.PathChallenge(token).encode(frames);
+            builder.finish();
+            client.handleDatagram(pair.time, pair.server.address, 0, builder.datagram());
+        }
+
+        List<Transmit> replies = client.pollTransmit(pair.time, 16);
+        assertFalse(replies.isEmpty(), "client must emit PATH_RESPONSE packet");
+        List<Long> echoed = new ArrayList<>();
+        int cidLen = EndpointConfig.defaults().cidLength();
+        for (Transmit tx : replies) {
+            ProtectedPacket pp = ProtectedPacket.parse(tx.datagram().duplicate(), cidLen);
+            Packet pkt = pp.unprotect(serverKeys.remote(), server.recovery().space(SpaceId.DATA).rxPacket());
+            assertNotNull(pkt);
+            for (Frame f : FrameDecoder.decodeAll(pkt.payload(), PacketType.ONE_RTT, false)) {
+                if (f instanceof Frame.PathResponse pr) {
+                    echoed.add(pr.data());
+                }
+            }
+        }
+        assertEquals(List.of(tokens[0], tokens[1], tokens[2]), echoed,
+                "every distinct PATH_CHALLENGE token in a receive batch must be echoed in FIFO order");
+
+        // Off-path multi-challenge stuffing in a single small datagram must not exceed 3x amplification.
+        InetSocketAddress spoofed = new InetSocketAddress(InetAddress.getByName("198.51.100.99"), 54321);
+        long pn = server.recovery().nextPacketNumber(SpaceId.DATA);
+        int pnLen = PacketNumber.encodedLength(pn, server.recovery().space(SpaceId.DATA).largestAckedPacket());
+        PacketBuilder stuffed = new PacketBuilder(ByteBuffer.allocate(128), 128);
+        ByteBuffer frames = stuffed.begin(
+                new PacketHeader.Short(false, server.keyPhase(), server.remoteCid(), pn, pnLen),
+                serverKeys.local());
+        new Frame.PathChallenge(0x1111111111111111L).encode(frames);
+        new Frame.PathChallenge(0x2222222222222222L).encode(frames);
+        new Frame.PathChallenge(0x3333333333333333L).encode(frames);
+        stuffed.finish();
+        ByteBuffer raw = stuffed.datagram();
+        int inboundBytes = raw.remaining();
+        client.handleDatagram(pair.time, spoofed, 0, raw);
+        // Client ignores off-path packets from unknown server addresses; test server side off-path probing:
+        Keys clientKeys = client.recovery().space(SpaceId.DATA).keys();
+        long cpn = client.recovery().nextPacketNumber(SpaceId.DATA);
+        int cpnLen = PacketNumber.encodedLength(cpn, client.recovery().space(SpaceId.DATA).largestAckedPacket());
+        PacketBuilder clientProbe = new PacketBuilder(ByteBuffer.allocate(128), 128);
+        ByteBuffer cframes = clientProbe.begin(
+                new PacketHeader.Short(false, client.keyPhase(), client.remoteCid(), cpn, cpnLen),
+                clientKeys.local());
+        new Frame.PathChallenge(0x1111111111111111L).encode(cframes);
+        new Frame.PathChallenge(0x2222222222222222L).encode(cframes);
+        new Frame.PathChallenge(0x3333333333333333L).encode(cframes);
+        clientProbe.finish();
+        ByteBuffer probeDgram = clientProbe.datagram();
+        int probeLen = probeDgram.remaining();
+        server.handleDatagram(pair.time, spoofed, 0, probeDgram);
+        List<Transmit> serverReplies = server.pollTransmit(pair.time, 16);
+        int offPathBytes = serverReplies.stream()
+                .filter(t -> t.destination().equals(spoofed))
+                .mapToInt(t -> t.datagram().remaining())
+                .sum();
+        assertTrue(offPathBytes > 0 && offPathBytes <= 3 * probeLen,
+                "off-path PATH_RESPONSE bytes (" + offPathBytes + ") must not exceed 3x inbound (" + (3 * probeLen) + ")");
+        assertTrue(inboundBytes > 0);
+
+        // Stuffing > MAX_PATH_RESPONSES distinct challenges in a single off-path datagram must transfer
+        // the datagram's byte credit across FIFO eviction rather than zeroing it out.
+        InetSocketAddress spoofed2 = new InetSocketAddress(InetAddress.getByName("198.51.100.100"), 54322);
+        long cpn2 = client.recovery().nextPacketNumber(SpaceId.DATA);
+        int cpnLen2 = PacketNumber.encodedLength(cpn2, client.recovery().space(SpaceId.DATA).largestAckedPacket());
+        PacketBuilder bigProbe = new PacketBuilder(ByteBuffer.allocate(600), 600);
+        ByteBuffer bframes = bigProbe.begin(
+                new PacketHeader.Short(false, client.keyPhase(), client.remoteCid(), cpn2, cpnLen2),
+                clientKeys.local());
+        for (int i = 0; i < PathResponses.MAX_PATH_RESPONSES + 4; i++) {
+            new Frame.PathChallenge(0x5000L + i).encode(bframes);
+        }
+        bigProbe.finish();
+        ByteBuffer bigDgram = bigProbe.datagram();
+        int bigLen = bigDgram.remaining();
+        server.handleDatagram(pair.time, spoofed2, 0, bigDgram);
+        List<Transmit> bigReplies = server.pollTransmit(pair.time, 16);
+        int bigReplyBytes = bigReplies.stream()
+                .filter(t -> t.destination().equals(spoofed2))
+                .mapToInt(t -> t.datagram().remaining())
+                .sum();
+        assertTrue(bigReplyBytes > 0 && bigReplyBytes <= 3 * bigLen,
+                "evicted single-packet credit must still emit bounded response (" + bigReplyBytes + " vs " + (3 * bigLen) + ")");
     }
 }

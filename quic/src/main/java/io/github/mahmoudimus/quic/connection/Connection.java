@@ -506,11 +506,13 @@ public final class Connection {
                 offered.add(v.wireValue());
             }
         }
-        // RFC 9369 section 4: an endpoint that supports version 2 sends version_information; RFC 9368
-        // section 4: the server's Chosen Version must be one the client listed, so an attempt
-        // Version Negotiation caused lists its own
+        // RFC 9369 section 4: any endpoint that supports version 2 sends, processes and validates
+        // version_information even when version negotiation was not used; RFC 9368 section 4: the
+        // server's Chosen Version must be one the client listed, so an attempt Version Negotiation
+        // caused lists its own. Profiled clients keep their captured transport parameter bytes.
         boolean sendVersionInformation = config.transportParameterProfile == null
-                && (!offered.isEmpty() || version == QuicVersion.V2 || negotiated != null);
+                && (endpointConfig.supportedVersions.contains(QuicVersion.V2)
+                        || !offered.isEmpty() || version == QuicVersion.V2 || negotiated != null);
         if (sendVersionInformation) {
             // RFC 9368 section 3: every version the first flight is compatible with, the chosen one
             // included, in the client's order of preference (servers such as aioquic take the first
@@ -645,7 +647,32 @@ public final class Connection {
             ConnectionId originalDcid, ConnectionId retrySrcCid, boolean addressValidated, byte[] token,
             boolean allowMtud, RandomGenerator random, TokenValidator tokens, ConnectionId preferredCid) {
         return server(now, config, endpointConfig, remote, version, dcid, clientScid, localCid, originalDcid,
-                retrySrcCid, addressValidated, token, allowMtud, random, tokens, preferredCid, null);
+                retrySrcCid, addressValidated, token, allowMtud, random, tokens, preferredCid, null,
+                defaultVersionSelection(config, endpointConfig, version));
+    }
+
+    /**
+     * A server's {@code version_information} and version selection: when {@link
+     * ServerConfig#compatibleVersionNegotiation()} is on, it prefers {@link
+     * EndpointConfig#supportedVersions()} in order; when off on an endpoint that supports version 2
+     * (RFC 9369 section 4), it keeps the client's Initial version while still validating the
+     * client's {@code version_information} and sending its own. Returns null for a version-1-only
+     * endpoint with compatible negotiation off.
+     */
+    static VersionSelection defaultVersionSelection(ServerConfig config, EndpointConfig endpointConfig,
+            QuicVersion version) {
+        boolean negotiate = config.compatibleVersionNegotiation;
+        if (!negotiate && !endpointConfig.supportedVersions.contains(QuicVersion.V2) && version != QuicVersion.V2) {
+            return null;
+        }
+        List<QuicVersion> deployed = new ArrayList<>();
+        for (QuicVersion v : config.fullyDeployedVersions != null ? config.fullyDeployedVersions
+                : endpointConfig.supportedVersions) {
+            if (endpointConfig.supportedVersions.contains(v)) {
+                deployed.add(v);
+            }
+        }
+        return new VersionSelection(negotiate ? endpointConfig.supportedVersions : List.of(version), deployed);
     }
 
     /**
@@ -2548,21 +2575,44 @@ public final class Connection {
                     pr.remote, pr.local));
         }
         PathData path = recovery.path();
+        List<PathResponses.PathResponse> deferredProbeResponses = null;
         while (out.size() < maxDatagrams) {
-            PathResponses.PathResponse r = pathResponses.popOffPath(path.remote(), path.local());
-            if (r == null) {
+            PathResponses.PathResponse first = pathResponses.popOffPath(path.remote(), path.local());
+            if (first == null) {
                 break;
             }
-            if (pr != null && side.isServer() && r.on(pr.remote, pr.local)) {
-                continue; // the probed path's, left by pollServerProbe: no unused connection ID of the client's for it
-            }
-            // RFC 9000 section 8.2.2: padded to 1200 bytes, unless that would amplify
-            int size = (int) Math.min(MIN_INITIAL_SIZE, 3L * r.received());
-            if (size < min1rttDatagram()) {
+            List<PathResponses.PathResponse> batch = new ArrayList<>();
+            batch.add(first);
+            batch.addAll(pathResponses.popAllOnPath(first.remote(), first.local()));
+            if (pr != null && side.isServer() && first.on(pr.remote, pr.local)) {
+                // Keep the probed path's responses queued until the client supplies an unused CID for pollServerProbe
+                if (deferredProbeResponses == null) {
+                    deferredProbeResponses = new ArrayList<>();
+                }
+                deferredProbeResponses.addAll(batch);
                 continue;
             }
-            out.add(pathTransmit(buildPathPacket(remoteCids.active(), size, f -> new Frame.PathResponse(r.token()).encode(f)),
-                    r.remote(), r.local()));
+            long receivedBytes = 0;
+            for (PathResponses.PathResponse item : batch) {
+                receivedBytes += item.received();
+            }
+            // RFC 9000 section 8.2.2: padded to 1200 bytes, unless that would amplify
+            ConnectionId dcid = remoteCids.active();
+            int size = (int) Math.min(MIN_INITIAL_SIZE, 3L * receivedBytes);
+            if (size < min1rttDatagram(dcid)) {
+                continue;
+            }
+            out.add(pathTransmit(buildPathPacket(dcid, size, f -> {
+                for (int i = 0; i < batch.size() && f.remaining() >= 9; i++) {
+                    new Frame.PathResponse(batch.get(i).token()).encode(f);
+                }
+            }), first.remote(), first.local()));
+        }
+        if (deferredProbeResponses != null) {
+            for (PathResponses.PathResponse deferred : deferredProbeResponses) {
+                pathResponses.push(deferred.packet(), deferred.token(), deferred.remote(),
+                        deferred.local(), deferred.received());
+            }
         }
     }
 
@@ -2585,14 +2635,18 @@ public final class Connection {
         }
         long budget = pr.validated ? MIN_INITIAL_SIZE : Math.max(0, 3 * pr.received - pr.sent);
         boolean challenge = pr.pending && budget >= MIN_INITIAL_SIZE;
-        PathResponses.PathResponse r = pathResponses.popOnPath(pr.remote, pr.local);
         int size = (int) Math.min(MIN_INITIAL_SIZE, budget);
-        if (!challenge && (r == null || size < min1rttDatagram())) {
+        if (!challenge && (size < min1rttDatagram(pr.cid) || !pathResponses.hasOnPath(pr.remote, pr.local))) {
             return;
         }
         pr.pending &= !challenge;
+        int reserve = challenge ? 9 : 0;
         ByteBuffer d = buildPathPacket(pr.cid, size, f -> {
-            if (r != null) {
+            while (f.remaining() - reserve >= 9) {
+                PathResponses.PathResponse r = pathResponses.popOnPath(pr.remote, pr.local);
+                if (r == null) {
+                    break;
+                }
                 new Frame.PathResponse(r.token()).encode(f);
             }
             if (challenge) {
@@ -2615,7 +2669,11 @@ public final class Connection {
      * (or a small ACK) and the tag, which is what an unvalidated path may be limited to.
      */
     private int min1rttDatagram() {
-        return 1 + remoteCids.active().length() + 4 + 9 + PacketKey.TAG_LENGTH;
+        return min1rttDatagram(remoteCids.active());
+    }
+
+    private int min1rttDatagram(ConnectionId dcid) {
+        return 1 + dcid.length() + 4 + 9 + PacketKey.TAG_LENGTH;
     }
 
     /** A 1-RTT packet of path validation frames, alone in a datagram padded to {@code size}; not tracked. */
@@ -2985,14 +3043,15 @@ public final class Connection {
             p.ackEliciting = true;
             p.pathFrames = true;
         }
-        // PATH_RESPONSE on the current path
-        if (out.position() + 9 <= limit && !p.zeroRtt) {
+        // PATH_RESPONSE on the current path (echo every queued token in FIFO order)
+        while (out.position() + 9 <= limit && !p.zeroRtt) {
             PathResponses.PathResponse r = pathResponses.popOnPath(path.remote(), path.local());
-            if (r != null) {
-                new Frame.PathResponse(r.token()).encode(out);
-                p.ackEliciting = true;
-                p.pathFrames = true;
+            if (r == null) {
+                break;
             }
+            new Frame.PathResponse(r.token()).encode(out);
+            p.ackEliciting = true;
+            p.pathFrames = true;
         }
         // DATAGRAM
         while (out.position() + DatagramState.SIZE_BOUND < limit && datagrams.write(out, limit)) {

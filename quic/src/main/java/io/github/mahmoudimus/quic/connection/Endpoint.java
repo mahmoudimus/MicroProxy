@@ -115,10 +115,10 @@ public final class Endpoint {
     private long connectionsRefused;
     private long versionNegotiationRestarts;
     /**
-     * What {@code version_information} a server connection in each version sends, or null for
-     * none (the default). Package-private, for tests that play a server sending a chosen {@code
-     * version_information}; a server with {@link ServerConfig.Builder#compatibleVersionNegotiation}
-     * on ignores it and sends its own.
+     * Test override for what {@code version_information} a server connection in each version sends
+     * when {@link ServerConfig.Builder#compatibleVersionNegotiation} is off; null in production so
+     * {@link Connection#defaultVersionSelection} applies RFC 9369 section 4 when version 2 is
+     * supported.
      */
     Function<QuicVersion, VersionInformation> serverVersionInformation;
 
@@ -319,7 +319,9 @@ public final class Endpoint {
         // A preferred address comes with a connection ID of its own (RFC 9000 section 9.6)
         ConnectionId preferredCid = (accept.preferredIpv4 != null || accept.preferredIpv6 != null)
                 && config.cidLength() > 0 ? newCid() : null;
-        Connection.VersionSelection selection = accept.compatibleVersionNegotiation ? versionSelection(accept) : null;
+        Connection.VersionSelection selection = accept.compatibleVersionNegotiation || serverVersionInformation == null
+                ? versionSelection(accept, version)
+                : null;
         Connection conn = Connection.server(now, accept, config, remote, version, dcid, scid, localCid,
                 incoming.originalDestinationId(), incoming.retrySourceId(), incoming.validated(), token, allowMtud,
                 random.split(), tokenValidator, preferredCid,
@@ -336,18 +338,12 @@ public final class Endpoint {
     }
 
     /**
-     * A server's compatible version negotiation: this endpoint's versions in order of preference,
-     * and the configuration's Fully Deployed Versions it supports (all it supports by default).
+     * A server's version selection and {@code version_information} parameters (RFC 9368 / RFC 9369
+     * section 4): negotiates compatibly when enabled, or validates and sends {@code
+     * version_information} keeping the client's version when version 2 is supported.
      */
-    private Connection.VersionSelection versionSelection(ServerConfig accept) {
-        List<QuicVersion> deployed = new ArrayList<>();
-        for (QuicVersion v : accept.fullyDeployedVersions != null ? accept.fullyDeployedVersions
-                : config.supportedVersions) {
-            if (config.supportedVersions.contains(v)) {
-                deployed.add(v);
-            }
-        }
-        return new Connection.VersionSelection(config.supportedVersions, deployed);
+    private Connection.VersionSelection versionSelection(ServerConfig accept, QuicVersion version) {
+        return Connection.defaultVersionSelection(accept, config, version);
     }
 
     private ByteBuffer retry(QuicVersion version, InetSocketAddress remote, ConnectionId dcid, ConnectionId scid) {
