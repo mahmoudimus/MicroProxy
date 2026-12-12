@@ -20,7 +20,7 @@ defaults are Envoy's, but the breakers are off until you set them (see below):
 |---|---|---|
 | `max_connections` | connections open to the upstream, idle ones included: TCP connections (whatever they carry: HTTP/1.1, an HTTP/2 connection's streams, a `CONNECT` tunnel), and each tunnel or request stream through an HTTP/2 chained proxy. A request that needs a new connection is refused; one that finds an idle connection (its client's, or a pooled one) is not | `1024` |
 | `max_pending_requests` | requests and `CONNECT`s waiting for a connection: connecting, waiting for a pooled connection (`--shared-pool` with its per-host limit), or for a stream on an HTTP/2 connection being made | `1024` |
-| `max_requests` | requests in progress to the upstream, from the moment the proxy starts looking for a connection until the response is relayed (`CONNECT` tunnels count as connections, not requests) | `1024` |
+| `max_requests` | requests in progress to the upstream, from the moment the proxy starts looking for a connection until the response is relayed (direct and chained-proxy `CONNECT` tunnels count as connections, not requests; [reverse-tunnel `CONNECT`s](reverse-tunnels.md#limits-and-upstream-resilience) hold a `max_requests` slot for the tunnel's lifetime) | `1024` |
 | `max_retries` | retries in progress to the upstream, for the [retry policy](#retry-policy): a retry counts from when it is decided until its attempt has an outcome (its final response head, an interim `1xx` relayed to the client, or a failure), or the request ends. A retry it refuses is not sent: the attempt's answer stands, with `UO`. A policy with a [retry budget](#retry-budget) is limited by the budget instead | `3` |
 
 An upstream is:
@@ -28,7 +28,12 @@ An upstream is:
 - the destination `host:port` for requests and tunnels that go straight to the server (each port
   of a host is an upstream of its own);
 - the chained proxy, by its address, for everything that goes through it, whatever the
-  destination: a proxy's thresholds cover all the traffic sent through it.
+  destination: a proxy's thresholds cover all the traffic sent through it;
+- a [reverse-tunnel](reverse-tunnels.md#limits-and-upstream-resilience) backend, under the
+  synthetic cluster `tunnel:<backend>`: every backend inherits the default thresholds (per-host
+  entries require `host:port`, so per-backend custom thresholds are not configurable via
+  `forHost` or `--circuit-breakers-for`), `max_connections` does not apply, and both HTTP
+  requests and relayed `CONNECT` tunnels share `max_pending_requests` and `max_requests`.
 
 A request counts against the upstream it is sent to. When a route lists several chained proxies
 (or a chained proxy and the direct connection), one whose `max_connections`,
