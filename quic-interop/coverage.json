@@ -99,7 +99,8 @@
         "quic/src/test/java/io/github/mahmoudimus/quic/EcnLoopbackTest.java#ffmSocketBindConflictThrowsBindExceptionAndCloseWakesBlockedReceiver",
         "quic/src/test/java/io/github/mahmoudimus/quic/EcnLoopbackTest.java#liveQuicLoopbackMarksEct0AndValidatesAckEcnOverIpv4AndIpv6",
         "quic/src/test/java/io/github/mahmoudimus/quic/EcnLoopbackTest.java#liveUdpRelayInjectingCeTriggersCongestionEventWithoutLoss",
-        "quic/src/test/java/io/github/mahmoudimus/quic/EcnLoopbackTest.java#datagramFilterHoldAndInjectPreservesClientToServerEcn"
+        "quic/src/test/java/io/github/mahmoudimus/quic/EcnLoopbackTest.java#datagramFilterHoldAndInjectPreservesClientToServerEcn",
+        "quic/src/test/java/io/github/mahmoudimus/quic/EcnLoopbackTest.java#manyConcurrentEcnEndpointsDoNotPinVirtualThreadCarriers"
       ],
       "status": "supported",
       "issue": null,

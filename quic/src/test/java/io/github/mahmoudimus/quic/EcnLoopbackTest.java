@@ -24,8 +24,13 @@ import java.nio.channels.ClosedChannelException;
 import java.nio.channels.DatagramChannel;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -136,7 +141,7 @@ class EcnLoopbackTest {
         CountDownLatch entered = new CountDownLatch(1);
         CountDownLatch exited = new CountDownLatch(1);
         AtomicReference<Throwable> thrown = new AtomicReference<>();
-        Thread.ofVirtual().start(() -> {
+        Thread.ofPlatform().daemon().start(() -> {
             entered.countDown();
             try {
                 closing.receive();
@@ -208,7 +213,7 @@ class EcnLoopbackTest {
             this.sock = EcnDatagramSocket.open(new InetSocketAddress("127.0.0.1", 0), 2 << 20, new boolean[1]);
             this.clientToServerEcn = c2s;
             this.serverToClientEcn = s2c;
-            this.thread = Thread.ofVirtual().name("ecn-udp-relay").start(() -> {
+            this.thread = Thread.ofPlatform().daemon().name("ecn-udp-relay").start(() -> {
                 InetSocketAddress clientAddr = null;
                 while (sock.isOpen()) {
                     try {
@@ -460,6 +465,57 @@ class EcnLoopbackTest {
             byte[] payload = LoopbackTest.data(88, 32 * 1024);
             assertArrayEquals(LoopbackTest.sha256().digest(payload), LoopbackTest.echo(c, payload));
             assertTrue(c.connection().recovery().sendingEcn());
+        }
+    }
+
+    @Test
+    void manyConcurrentEcnEndpointsDoNotPinVirtualThreadCarriers() throws Exception {
+        // 16 simultaneous EcnDatagramSocket receivers (4 servers + 12 clients) exceed a 4-vCPU
+        // virtual-thread carrier pool by 4x; all connections must handshake and echo without starvation.
+        TransportConfig transport = LoopbackTest.fastTransport();
+        List<EchoServer> servers = new ArrayList<>();
+        List<QuicClient> clients = new ArrayList<>();
+        try {
+            for (int i = 0; i < 4; i++) {
+                servers.add(new EchoServer(
+                        QuicServer.bind(new InetSocketAddress("127.0.0.1", 0), LoopbackTest.serverConfig(transport))));
+            }
+            for (int i = 0; i < 12; i++) {
+                clients.add(QuicClient.create(
+                        LoopbackTest.clientConfig(transport),
+                        new InetSocketAddress("127.0.0.1", 0),
+                        EndpointConfig.defaults()));
+            }
+            try (ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor()) {
+                List<Future<?>> futures = new ArrayList<>();
+                for (int i = 0; i < clients.size(); i++) {
+                    int idx = i;
+                    EchoServer target = servers.get(idx % servers.size());
+                    QuicClient client = clients.get(idx);
+                    futures.add(pool.submit(() -> {
+                        try (QuicConnection c = client.connect(target.address(), "localhost", Duration.ofSeconds(10))) {
+                            assertTrue(c.driver().endpoint().isEcnSocketActive());
+                            byte[] payload = LoopbackTest.data(100L + idx, 16 * 1024);
+                            assertArrayEquals(LoopbackTest.sha256().digest(payload), LoopbackTest.echo(c, payload));
+                            assertTrue(c.connection().recovery().sendingEcn());
+                        }
+                        return null;
+                    }));
+                }
+                for (Future<?> f : futures) {
+                    f.get(30, TimeUnit.SECONDS);
+                }
+            }
+            for (EchoServer srv : servers) {
+                assertTrue(srv.errors().isEmpty(), "server errors: " + srv.errors());
+            }
+        } finally {
+            for (QuicClient cl : clients) {
+                cl.close();
+            }
+            for (EchoServer srv : servers) {
+                srv.close();
+            }
         }
     }
 }

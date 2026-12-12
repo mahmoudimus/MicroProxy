@@ -18,7 +18,6 @@ import java.nio.channels.ClosedChannelException;
 import java.nio.channels.UnsupportedAddressTypeException;
 import java.util.Locale;
 import java.util.Optional;
-import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
@@ -66,7 +65,6 @@ final class EcnDatagramSocket implements AutoCloseable {
     private static final int F_SETFD = 2;
     private static final int FD_CLOEXEC = 1;
     private static final short POLLIN = 1;
-    private static final short POLLOUT = 4;
 
     private static final int EINTR = 4;
     private static final int EAGAIN;
@@ -432,7 +430,6 @@ final class EcnDatagramSocket implements AutoCloseable {
     private final Object sendIov;
     private final Object sendMsg;
     private final Object sendCmsg;
-    private final Object sendPollFds;
     private final Object closeCap;
     private final Object wakeByte;
 
@@ -460,8 +457,6 @@ final class EcnDatagramSocket implements AutoCloseable {
         this.sendIov = alloc(arena, IOVEC_SIZE, 8);
         this.sendMsg = alloc(arena, MSGHDR_SIZE, 8);
         this.sendCmsg = alloc(arena, CMSG_SPACE_INT, 8);
-        this.sendPollFds = alloc(arena, POLLFD_SIZE * 2L, 8);
-        initPollFds(this.sendPollFds, fd, POLLOUT, wakeReadFd);
 
         this.closeCap = alloc(arena, CAPTURE_STATE_BYTES, 8);
         this.wakeByte = alloc(arena, 1, 1);
@@ -646,9 +641,10 @@ final class EcnDatagramSocket implements AutoCloseable {
     }
 
     /**
-     * Blocks until a datagram arrives (returning a fresh heap {@link ByteBuffer}, sender, and ECN
-     * codepoint {@code 0..3}) or the socket is closed (throwing {@link ClosedChannelException}).
-     * Only called by the socket's single receiver thread.
+     * Blocks in native {@code poll()} until a datagram arrives (returning a fresh heap
+     * {@link ByteBuffer}, sender, and ECN codepoint {@code 0..3}) or the socket is closed (throwing
+     * {@link ClosedChannelException}). Run on a dedicated daemon platform thread by
+     * {@link EndpointDriver} so virtual-thread carriers are never pinned.
      */
     Received receive() throws IOException {
         if (!beginOp()) {
@@ -683,14 +679,19 @@ final class EcnDatagramSocket implements AutoCloseable {
                     throw errnoException("recvmsg", err, localAddress);
                 }
 
-                // Wait in poll() using ManagedBlocker so virtual-thread carriers are compensated.
-                PollBlocker blocker = new PollBlocker(recvCap, recvPollFds, -1);
-                ForkJoinPool.managedBlock(blocker);
+                setShort(recvPollFds, 6, (short) 0);
+                setShort(recvPollFds, POLLFD_SIZE + 6, (short) 0);
+                int prc = IS_MAC
+                        ? (int) SYS_POLL.invoke(recvCap, recvPollFds, 2, -1)
+                        : (int) SYS_POLL.invoke(recvCap, recvPollFds, 2L, -1);
                 if (!isOpen()) {
                     throw new ClosedChannelException();
                 }
-                if (blocker.rc < 0 && blocker.errno != EINTR) {
-                    throw errnoException("poll", blocker.errno, localAddress);
+                if (prc < 0) {
+                    int perr = getErrno(recvCap);
+                    if (perr != EINTR) {
+                        throw errnoException("poll", perr, localAddress);
+                    }
                 }
             }
         } catch (IOException e) {
@@ -787,6 +788,7 @@ final class EcnDatagramSocket implements AutoCloseable {
                     }
                 }
 
+                int eagainRetries = 0;
                 try {
                     while (true) {
                         if (!isOpen()) {
@@ -802,16 +804,15 @@ final class EcnDatagramSocket implements AutoCloseable {
                             continue;
                         }
                         if (err == EAGAIN) {
-                            PollBlocker blocker = new PollBlocker(sendCap, sendPollFds, 50);
-                            ForkJoinPool.managedBlock(blocker);
-                            if (!isOpen()) {
-                                throw new ClosedChannelException();
-                            }
-                            if (blocker.rc < 0 && blocker.errno == EINTR) {
-                                continue;
-                            }
-                            if (blocker.rc <= 0) {
+                            if (++eagainRetries > 100) {
                                 return; // drop on persistent kernel send-buffer saturation
+                            }
+                            try {
+                                // Unmounts virtual-thread callers cleanly without pinning a carrier.
+                                Thread.sleep(0, 500_000);
+                            } catch (InterruptedException ie) {
+                                Thread.currentThread().interrupt();
+                                return;
                             }
                             continue;
                         }
@@ -949,47 +950,6 @@ final class EcnDatagramSocket implements AutoCloseable {
             off += aligned;
         }
         return 0;
-    }
-
-    private static final class PollBlocker implements ForkJoinPool.ManagedBlocker {
-        private final Object cap;
-        private final Object pollFds;
-        private final int timeoutMs;
-        private boolean done;
-        int rc;
-        int errno;
-
-        PollBlocker(Object cap, Object pollFds, int timeoutMs) {
-            this.cap = cap;
-            this.pollFds = pollFds;
-            this.timeoutMs = timeoutMs;
-        }
-
-        @Override
-        public boolean block() {
-            if (!done) {
-                try {
-                    setShort(pollFds, 6, (short) 0);
-                    setShort(pollFds, POLLFD_SIZE + 6, (short) 0);
-                    rc = IS_MAC
-                            ? (int) SYS_POLL.invoke(cap, pollFds, 2, timeoutMs)
-                            : (int) SYS_POLL.invoke(cap, pollFds, 2L, timeoutMs);
-                    if (rc < 0) {
-                        errno = getErrno(cap);
-                    }
-                } catch (Throwable t) {
-                    rc = -1;
-                    errno = EINTR;
-                }
-                done = true;
-            }
-            return true;
-        }
-
-        @Override
-        public boolean isReleasable() {
-            return done;
-        }
     }
 
     private static void initPollFds(Object pollFds, int sockFd, short sockEvents, int wakeFd) throws Throwable {

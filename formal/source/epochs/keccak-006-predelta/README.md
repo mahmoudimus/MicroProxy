@@ -68,7 +68,7 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `quic/src/test/.../ResetStreamAtFrameTest.java` | absent | `f6d87ce8…` | RESET_STREAM_AT (#116 F5) |
 | `quic/src/test/.../ResetStreamAtParameterTest.java` | absent | `81ed47d0…` | RESET_STREAM_AT (#116 F5) |
 | `quic/src/test/.../TestTickets.java` | absent | `90bd8b17…` | RESET_STREAM_AT (#116 F5) |
-| `quic/.../quic/EndpointDriver.java` | `744e2fbb…` | `a97e236c…` | compatible version negotiation (#116 F1); FFM UDP ECN socket and QUIC ECN recovery (#257) |
+| `quic/.../quic/EndpointDriver.java` | `744e2fbb…` | `858fe001…` | compatible version negotiation (#116 F1); FFM UDP ECN socket and QUIC ECN recovery (#257) |
 | `quic/.../quic/QuicClient.java` | `5185846f…` | `e87a4d2a…` | compatible version negotiation (#116 F1) |
 | `quic/.../connection/ClientConfig.java` | `7f0d08b3…` | `f626aa4d…` | compatible version negotiation (#116 F1) |
 | `quic/.../connection/Endpoint.java` | `15012012…` | `6adc8b1d…` | compatible version negotiation (#116 F1); server compatible version negotiation (#116 F2); tickets and tokens per QUIC version (#116 F2 review); FFM UDP ECN socket and QUIC ECN recovery (#257) |
@@ -102,11 +102,11 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `quic/src/test/.../ConnectionTest.java` | `cc6f4632…` | `ff1cc681…` | close #116 MUST gaps and Handshake-PTO rebind deadlock; review fixes for #116 MUST gaps |
 | `quic/src/test/.../StreamLifecycleTest.java` | `2d422efc…` | `108f1271…` | close #116 MUST gaps and Handshake-PTO rebind deadlock; review fixes for #116 MUST gaps |
 | `quic/.../quic/ConnectionDriver.java` | `28e9633d…` | `8e686419…` | FFM UDP ECN socket and QUIC ECN recovery (#257) |
-| `quic/.../quic/EcnDatagramSocket.java` | absent | `4c4e114d…` | FFM UDP ECN socket and QUIC ECN recovery (#257) |
+| `quic/.../quic/EcnDatagramSocket.java` | absent | `135c5da6…` | FFM UDP ECN socket and QUIC ECN recovery (#257) |
 | `quic/.../connection/PathData.java` | `9433897d…` | `70049566…` | FFM UDP ECN socket and QUIC ECN recovery (#257) |
 | `quic/.../connection/SentPacket.java` | `c165a731…` | `416c5040…` | FFM UDP ECN socket and QUIC ECN recovery (#257) |
 | `quic/.../connection/Transmit.java` | `2ad1d3c2…` | `b67de65b…` | FFM UDP ECN socket and QUIC ECN recovery (#257) |
-| `quic/src/test/.../EcnLoopbackTest.java` | absent | `2581df6f…` | FFM UDP ECN socket and QUIC ECN recovery (#257) |
+| `quic/src/test/.../EcnLoopbackTest.java` | absent | `11c4069d…` | FFM UDP ECN socket and QUIC ECN recovery (#257) |
 | `quic/src/test/.../EcnTest.java` | absent | `40ec88ae…` | FFM UDP ECN socket and QUIC ECN recovery (#257) |
 
 The NativeShake traces are ghost-only: `dafny-shake-source-traces` requires a fresh translation to

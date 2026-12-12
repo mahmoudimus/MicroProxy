@@ -57,7 +57,7 @@ final class EndpointDriver implements AutoCloseable {
 
     final NanoClock clock = NanoClock.system();
 
-    /** One UDP socket of the endpoint and the virtual thread that receives from it. */
+    /** One UDP socket of the endpoint and the thread that receives from it. */
     final class Socket {
         final DatagramChannel channel;
         final EcnDatagramSocket ecnSocket;
@@ -104,7 +104,12 @@ final class EndpointDriver implements AutoCloseable {
         }
 
         void start() {
-            receiver = Thread.ofVirtual().name(name + "-recv-" + address.getPort()).start(() -> receiveLoop(this));
+            String threadName = name + "-recv-" + address.getPort();
+            // EcnDatagramSocket.receive() blocks in native FFM poll(), which would pin a virtual-thread
+            // carrier on low-core runners; dedicate a daemon platform thread to FFM sockets instead.
+            receiver = ecnSocket != null
+                    ? Thread.ofPlatform().daemon().name(threadName).start(() -> receiveLoop(this))
+                    : Thread.ofVirtual().name(threadName).start(() -> receiveLoop(this));
         }
 
         void close() {

@@ -90,11 +90,11 @@
     },
     "quic/src/main/java/io/github/mahmoudimus/quic/EcnDatagramSocket.java": {
       "release": null,
-      "current": "4c4e114dc1f7e65f4a2bb6cbb06e9284f40918fbc486bd8120e84a51b9421d25"
+      "current": "135c5da6707d073f95ad7f6548735a6e5b46b6b00602f7bc784eafa02d4e922a"
     },
     "quic/src/main/java/io/github/mahmoudimus/quic/EndpointDriver.java": {
       "release": "744e2fbb5aad6062d1bb422929be8d67b9241bdd18602d1237efe36d9ae16a61",
-      "current": "a97e236c65efcf289a98b7986a0afd882a66756ef15958777c0714c3815154de"
+      "current": "858fe001f5703a9a65e4eb1a53e936eb1f6393f44a764a9ce75fd6a226a20fa1"
     },
     "quic/src/main/java/io/github/mahmoudimus/quic/QuicClient.java": {
       "release": "5185846f05011ac3b16e12f110efebfc61a1de725ebc3d9c82626c0f294a8f0e",
@@ -250,7 +250,7 @@
     },
     "quic/src/test/java/io/github/mahmoudimus/quic/EcnLoopbackTest.java": {
       "release": null,
-      "current": "2581df6fb5425c5c44a40bb168b0c71ede2321dd89319a6064e6c25aba2c71f7"
+      "current": "11c4069de963100944a820aa0aa94b51ab26681afa5ed75aca7ff8a9fbc03804"
     },
     "quic/src/test/java/io/github/mahmoudimus/quic/HkdfArrayInputTest.java": {
       "release": null,
