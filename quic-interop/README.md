@@ -90,7 +90,7 @@ Two post-feature case-scoped manifests record the new adapter cases on unpublish
 local images: [2026-12-11 connectionmigration](results/2026-12-11-connectionmigration.json)
 (`b73a432f`) and [2026-12-11 v2](results/2026-12-11-v2.json) (`90563f0b`). None of the
 2026-12-11 manifests is a published image or F7 release closure; a full post-feature
-functional matrix remains open under #116 F7. An attempt disturbed by another runner on the same host is
+functional matrix remains open under #258 (split from #116 F7). An attempt disturbed by another runner on the same host is
 recorded as `invalid` (the runner's own label is kept in `runner_result`) and is
 not counted as a pass, failure or unsupported case. `test_result_manifests.py`
 checks every manifest in `results/` against the 2026-10-28 keys and types, and

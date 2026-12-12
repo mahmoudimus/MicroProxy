@@ -1,6 +1,6 @@
 {
   "schema": "microproxy.quic-coverage/1",
-  "description": "QUIC requirement coverage ledger for issue #116 (F0), checked by scripts/security/check_quic_coverage.py. Section- and feature-level inventory of RFC 9000, 9001, 9002, 9368, 9369, 9221 and draft-ietf-quic-reliable-stream-reset-11 (rechecked 2026-12-11 on datatracker: revision 11 of 2026-09-06, RFC Editor queue, no RFC number; frame 0x24, transport parameter 0x1d), plus the QUIC Interop Runner functional cases. Provenance: PR #114 merged on 2026-10-30 (merge commit 67777e80); the published runner results of 2026-10-28 used source f18f94f0 and image mahmoudimus/microproxy-quic-interop:f18f94f04ead, digest sha256:823b3748071eb3f653357e9b476a3ec254fb7f3d95bb0cabd1951432efa59cdf, which is still :latest on 2026-12-11. Unpublished local 2026-12-11 runner records: quic-interop/results/2026-12-11-baseline.json (pre-feature full functional matrix at 92c49ef2), 2026-12-11-connectionmigration.json (source b73a432f) and 2026-12-11-v2.json (source 90563f0b); a post-feature full functional matrix and release image remain open under F7. Gaps point at #116 until per-gap issues exist. Human-readable summary: docs/reference/quic-feature-matrix.md.",
+  "description": "QUIC requirement coverage ledger for issue #116 (F0), checked by scripts/security/check_quic_coverage.py. Section- and feature-level inventory of RFC 9000, 9001, 9002, 9368, 9369, 9221 and draft-ietf-quic-reliable-stream-reset-11 (rechecked 2026-12-11 on datatracker: revision 11 of 2026-09-06, RFC Editor queue, no RFC number; frame 0x24, transport parameter 0x1d), plus the QUIC Interop Runner functional cases. Provenance: PR #114 merged on 2026-10-30 (merge commit 67777e80); the published runner results of 2026-10-28 used source f18f94f0 and image mahmoudimus/microproxy-quic-interop:f18f94f04ead, digest sha256:823b3748071eb3f653357e9b476a3ec254fb7f3d95bb0cabd1951432efa59cdf, which is still :latest on 2026-12-11. Unpublished local 2026-12-11 runner records: quic-interop/results/2026-12-11-baseline.json (pre-feature full functional matrix at 92c49ef2), 2026-12-11-connectionmigration.json (source b73a432f) and 2026-12-11-v2.json (source 90563f0b); a post-feature full functional matrix and release image remain open under #258 (F7, split from #116), and the ECN socket capability boundary is tracked in #257. Human-readable summary: docs/reference/quic-feature-matrix.md.",
   "rows": [
     {
       "id": "ecn.sans-io",
@@ -21,7 +21,7 @@
         "quic/src/test/java/io/github/mahmoudimus/quic/congestion/CubicTest.java#ecnEventsAreNotUndone"
       ],
       "status": "partial",
-      "issue": 116,
+      "issue": 257,
       "notes": "ECN counts, ACK_ECN, validation and the RFC 9002 section 7.1 congestion response exist in the sans-I/O layer and are unit tested. They never run over UDP: the socket drivers pass ECN 0 and nothing marks packets (ecn.socket-marking, ecn.socket-reading)."
     },
     {
@@ -39,8 +39,8 @@
       ],
       "tests": [],
       "status": "unsupported",
-      "issue": 116,
-      "notes": "Not implemented: the Connection constructor calls recovery.setSendingEcn(false) and EndpointDriver sets no IP_TOS. The JDK can mark: on 2026-12-11, JDK 21 DatagramChannel with StandardSocketOptions.IP_TOS 1, 2 and 3 sent IPv4 and IPv6 loopback datagrams that a Linux receiver read back as ECN 1, 2 and 3 (other platforms unchecked). IP_TOS applies to a whole socket, which an endpoint shares among its connections, so a path whose ECN validation fails cannot stop marking alone. Decision: optional send-side marking is a separate issue (#116 until it exists); it needs no new dependency."
+      "issue": 257,
+      "notes": "Not implemented: the Connection constructor calls recovery.setSendingEcn(false) and EndpointDriver sets no IP_TOS. The JDK can mark: on 2026-12-11, JDK 21 DatagramChannel with StandardSocketOptions.IP_TOS 1, 2 and 3 sent IPv4 and IPv6 loopback datagrams that a Linux receiver read back as ECN 1, 2 and 3 (other platforms unchecked). IP_TOS applies to a whole socket, which an endpoint shares among its connections, so a path whose ECN validation fails cannot stop marking alone. Decision: optional send-side marking is a separate issue (#257); it needs no new dependency."
     },
     {
       "id": "ecn.socket-reading",
@@ -55,8 +55,8 @@
       ],
       "tests": [],
       "status": "unsupported",
-      "issue": 116,
-      "notes": "DatagramChannel.receive returns only the source address, not the IP ECN field, so EndpointDriver.route and ConnectionDriver.loop pass ECN 0 and no counts are reported (RFC 9000 section 13.4.1 requires feedback only when the marks are accessible). Decision: reading needs a native or FFM socket transport, which is a separate reviewed issue (#116 until it exists), not an implied new dependency."
+      "issue": 257,
+      "notes": "DatagramChannel.receive returns only the source address, not the IP ECN field, so EndpointDriver.route and ConnectionDriver.loop pass ECN 0 and no counts are reported (RFC 9000 section 13.4.1 requires feedback only when the marks are accessible). Decision: reading needs a native or FFM socket transport, which is a separate reviewed issue (#257), not an implied new dependency."
     },
     {
       "id": "migration.client.disable-active-migration",
@@ -1863,8 +1863,8 @@
         "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#endpointTransfersParallelFilesOverRealUdp"
       ],
       "status": "unverified",
-      "issue": 116,
-      "notes": "Runner sends TESTCASE=transfer. Not measured on the 2026-10-28 image. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server passed against aioquic and quic-go, while the client failed against quic-go (6/6 unprivileged: 5/6 QuicConnectionException timed out and 1/6 EACCES; 4/6 root diagnostic, all QuicConnectionException timed out) and failed unprivileged against aioquic due to the 0600 download-mode defect (passed root diagnostic). No post-feature full matrix yet; issue #116 F7."
+      "issue": 258,
+      "notes": "Runner sends TESTCASE=transfer. Not measured on the 2026-10-28 image. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server passed against aioquic and quic-go, while the client failed against quic-go (6/6 unprivileged: 5/6 QuicConnectionException timed out and 1/6 EACCES; 4/6 root diagnostic, all QuicConnectionException timed out) and failed unprivileged against aioquic due to the 0600 download-mode defect (passed root diagnostic). No post-feature full matrix yet; issue #258 (split from #116 F7)."
     },
     {
       "id": "runner.blackhole",
@@ -1880,8 +1880,8 @@
         "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#endpointTransfersParallelFilesOverRealUdp"
       ],
       "status": "unverified",
-      "issue": 116,
-      "notes": "Runner sends TESTCASE=transfer. Not measured on the 2026-10-28 image. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server passed against quic-go (6/6) and against aioquic on locked reruns (5/5 after one concurrent-runner invalid attempt); the client failed unprivileged due to the 0600 download-mode defect (later fixed in EndpointFiles) and passed root diagnostic against both peers. No post-feature full matrix yet; issue #116 F7."
+      "issue": 258,
+      "notes": "Runner sends TESTCASE=transfer. Not measured on the 2026-10-28 image. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server passed against quic-go (6/6) and against aioquic on locked reruns (5/5 after one concurrent-runner invalid attempt); the client failed unprivileged due to the 0600 download-mode defect (later fixed in EndpointFiles) and passed root diagnostic against both peers. No post-feature full matrix yet; issue #258 (split from #116 F7)."
     },
     {
       "id": "runner.chacha20",
@@ -1955,7 +1955,7 @@
       ],
       "tests": [],
       "status": "unsupported",
-      "issue": 116,
+      "issue": 257,
       "notes": "The adapter does not accept TESTCASE=ecn (exit 127), and the socket layer neither marks nor reads ECN (ecn.socket-marking, ecn.socket-reading)."
     },
     {
@@ -1989,8 +1989,8 @@
         "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#endpointTransfersParallelFilesOverRealUdp"
       ],
       "status": "unverified",
-      "issue": 116,
-      "notes": "Runner sends TESTCASE=multiconnect. Not measured on the 2026-10-28 image. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server passed against aioquic and quic-go; the client failed unprivileged due to the 0600 download-mode defect (later fixed in EndpointFiles) and passed root diagnostic against both peers. No post-feature full matrix yet; issue #116 F7."
+      "issue": 258,
+      "notes": "Runner sends TESTCASE=multiconnect. Not measured on the 2026-10-28 image. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server passed against aioquic and quic-go; the client failed unprivileged due to the 0600 download-mode defect (later fixed in EndpointFiles) and passed root diagnostic against both peers. No post-feature full matrix yet; issue #258 (split from #116 F7)."
     },
     {
       "id": "runner.handshakeloss",
@@ -2006,8 +2006,8 @@
         "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#endpointTransfersParallelFilesOverRealUdp"
       ],
       "status": "unverified",
-      "issue": 116,
-      "notes": "Runner sends TESTCASE=multiconnect. Not measured on the 2026-10-28 image. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server passed against aioquic and quic-go; the client failed unprivileged due to the 0600 download-mode defect (later fixed in EndpointFiles) and passed root diagnostic against both peers. No post-feature full matrix yet; issue #116 F7."
+      "issue": 258,
+      "notes": "Runner sends TESTCASE=multiconnect. Not measured on the 2026-10-28 image. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server passed against aioquic and quic-go; the client failed unprivileged due to the 0600 download-mode defect (later fixed in EndpointFiles) and passed root diagnostic against both peers. No post-feature full matrix yet; issue #258 (split from #116 F7)."
     },
     {
       "id": "runner.http3",
@@ -2075,8 +2075,8 @@
         "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#endpointTransfersParallelFilesOverRealUdp"
       ],
       "status": "unverified",
-      "issue": 116,
-      "notes": "Runner sends TESTCASE=handshake. Not measured on the 2026-10-28 image. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server passed against aioquic and quic-go; the client failed unprivileged due to the 0600 download-mode defect (later fixed in EndpointFiles) and passed root diagnostic against both peers. No post-feature full matrix yet; issue #116 F7."
+      "issue": 258,
+      "notes": "Runner sends TESTCASE=handshake. Not measured on the 2026-10-28 image. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server passed against aioquic and quic-go; the client failed unprivileged due to the 0600 download-mode defect (later fixed in EndpointFiles) and passed root diagnostic against both peers. No post-feature full matrix yet; issue #258 (split from #116 F7)."
     },
     {
       "id": "runner.multiplexing",
@@ -2092,8 +2092,8 @@
         "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#endpointTransfersParallelFilesOverRealUdp"
       ],
       "status": "unverified",
-      "issue": 116,
-      "notes": "Runner sends TESTCASE=transfer. Passed only in the superseded 2026-10-28 bringup run; not measured on the 2026-10-28 image. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server passed against aioquic and quic-go; the client failed unprivileged due to the 0600 download-mode defect (later fixed in EndpointFiles) and passed root diagnostic against both peers. No post-feature full matrix yet; issue #116 F7."
+      "issue": 258,
+      "notes": "Runner sends TESTCASE=transfer. Passed only in the superseded 2026-10-28 bringup run; not measured on the 2026-10-28 image. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server passed against aioquic and quic-go; the client failed unprivileged due to the 0600 download-mode defect (later fixed in EndpointFiles) and passed root diagnostic against both peers. No post-feature full matrix yet; issue #258 (split from #116 F7)."
     },
     {
       "id": "runner.rebind-addr",
@@ -2109,8 +2109,8 @@
         "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#endpointTransfersParallelFilesOverRealUdp"
       ],
       "status": "unverified",
-      "issue": 116,
-      "notes": "Runner sends TESTCASE=transfer. Passed only in the superseded 2026-10-28 bringup run; not measured on the 2026-10-28 image. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server failed intermittently (5/6 against quic-go, 3/6 against aioquic), and the client failed unprivileged due to the 0600 download-mode defect and 1/6 root diagnostic against quic-go (trace check 'Expected exactly 1 handshake. Got: 2'; passed root diagnostic against aioquic). No post-feature full matrix yet; issue #116 F7."
+      "issue": 258,
+      "notes": "Runner sends TESTCASE=transfer. Passed only in the superseded 2026-10-28 bringup run; not measured on the 2026-10-28 image. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server failed intermittently (5/6 against quic-go, 3/6 against aioquic), and the client failed unprivileged due to the 0600 download-mode defect and 1/6 root diagnostic against quic-go (trace check 'Expected exactly 1 handshake. Got: 2'; passed root diagnostic against aioquic). No post-feature full matrix yet; issue #258 (split from #116 F7)."
     },
     {
       "id": "runner.rebind-port",
@@ -2126,8 +2126,8 @@
         "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#endpointTransfersParallelFilesOverRealUdp"
       ],
       "status": "unverified",
-      "issue": 116,
-      "notes": "Runner sends TESTCASE=transfer. Passed only in the superseded 2026-10-28 bringup run; not measured on the 2026-10-28 image. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server failed (6/6 against quic-go, 4/6 against aioquic), and the client failed unprivileged due to the 0600 download-mode defect (passed root diagnostic 6/6 against quic-go and against aioquic). No post-feature full matrix yet; issue #116 F7."
+      "issue": 258,
+      "notes": "Runner sends TESTCASE=transfer. Passed only in the superseded 2026-10-28 bringup run; not measured on the 2026-10-28 image. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server failed (6/6 against quic-go, 4/6 against aioquic), and the client failed unprivileged due to the 0600 download-mode defect (passed root diagnostic 6/6 against quic-go and against aioquic). No post-feature full matrix yet; issue #258 (split from #116 F7)."
     },
     {
       "id": "runner.resumption",
@@ -2194,8 +2194,8 @@
         "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#endpointTransfersParallelFilesOverRealUdp"
       ],
       "status": "unverified",
-      "issue": 116,
-      "notes": "Runner sends TESTCASE=transfer. Not measured on the 2026-10-28 image. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server passed against aioquic and quic-go; the client failed unprivileged due to the 0600 download-mode defect (later fixed in EndpointFiles) and passed root diagnostic against both peers. No post-feature full matrix yet; issue #116 F7."
+      "issue": 258,
+      "notes": "Runner sends TESTCASE=transfer. Not measured on the 2026-10-28 image. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server passed against aioquic and quic-go; the client failed unprivileged due to the 0600 download-mode defect (later fixed in EndpointFiles) and passed root diagnostic against both peers. No post-feature full matrix yet; issue #258 (split from #116 F7)."
     },
     {
       "id": "runner.transferloss",
@@ -2211,8 +2211,8 @@
         "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#endpointTransfersParallelFilesOverRealUdp"
       ],
       "status": "unverified",
-      "issue": 116,
-      "notes": "Runner sends TESTCASE=transfer. Not measured on the 2026-10-28 image. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server passed against aioquic and quic-go; the client failed unprivileged due to the 0600 download-mode defect (later fixed in EndpointFiles) and passed root diagnostic against both peers. No post-feature full matrix yet; issue #116 F7."
+      "issue": 258,
+      "notes": "Runner sends TESTCASE=transfer. Not measured on the 2026-10-28 image. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server passed against aioquic and quic-go; the client failed unprivileged due to the 0600 download-mode defect (later fixed in EndpointFiles) and passed root diagnostic against both peers. No post-feature full matrix yet; issue #258 (split from #116 F7)."
     },
     {
       "id": "runner.v2",
@@ -2562,8 +2562,8 @@
         "quic/src/test/java/io/github/mahmoudimus/quic/connection/CompatibleVersionNegotiationTest.java#clientWithoutCompatibleVersionsSendsNoVersionInformation"
       ],
       "status": "partial",
-      "issue": 116,
-      "notes": "An endpoint that supports v2 must send, process and validate version_information. The client sends it, and checks the server's, when it starts in v2, offers versions (ClientConfig.Builder.compatibleVersions, or a transport parameter profile that offers versions) or restarts after Version Negotiation. A version 1 client with none of these sends none, although v2 is in EndpointConfig.supportedVersions by default. The server sends it only with ServerConfig.Builder.compatibleVersionNegotiation on. Issue #116 F1/F2."
+      "issue": 258,
+      "notes": "An endpoint that supports v2 must send, process and validate version_information. The client sends it, and checks the server's, when it starts in v2, offers versions (ClientConfig.Builder.compatibleVersions, or a transport parameter profile that offers versions) or restarts after Version Negotiation. A version 1 client with none of these sends none, although v2 is in EndpointConfig.supportedVersions by default. The server sends it only with ServerConfig.Builder.compatibleVersionNegotiation on. Issue #258 (split from #116 F1/F2)."
     }
   ]
 }
