@@ -107,6 +107,12 @@ interval, or one garbage collection, after the pressure changes).
 the requests equal to the scale, as Envoy's do: at a scale of 0.25, one request in four is refused
 or closes its connection.
 
+On a [reverse-tunnel relay](reverse-tunnels.md#limits-and-upstream-resilience), agents
+connecting on a dedicated `--tunnel-port` bypass downstream connection limits, user lifetime
+limits, and overload connection actions. When `--tunnel-same-listener` is used, an agent
+connection is subject to the user listener's limits and overload actions until its upgrade
+head is accepted, then releases its downstream slot and becomes exempt from them.
+
 On a [reverse-tunnel agent](reverse-tunnels.md#agent), `disable_http_keepalive` and the
 `idle_connection` timer of `reduce_timeouts` leave the tunnels to the relay alone, which the
 relay could not open again; the requests on them still get the other actions.

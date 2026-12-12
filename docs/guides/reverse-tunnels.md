@@ -8,10 +8,12 @@ a reversed HTTP/2 connection instead of HTTP polling. Use this page to run a rel
 serving a backend that MicroProxy can reach directly is described in
 [Reverse proxy](reverse-proxy.md).
 
-**Status:** in development, tracked in
-[issue #94](https://github.com/mahmoudimus/MicroProxy/issues/94). Nothing on this page is in a
-release yet. A section that says *Planned.* describes a part that is not built;
-[Status by phase](#status-by-phase) lists what each phase delivers.
+**Status:** Phases 1 through 4 (tunnel core, routing, multi-agent draining, authentication, user
+identity, per-backend access, observability, and TCP) are built on `main` (delivered under
+[issue #94](https://github.com/mahmoudimus/MicroProxy/issues/94)); Phases 5 and 6 (QUIC
+transport and inverting-proxy compatibility) are tracked in
+[issue #253](https://github.com/mahmoudimus/MicroProxy/issues/253). See
+[Status by phase](#status-by-phase).
 
 ## Protocol
 
@@ -531,7 +533,8 @@ HTTP/2 with prior knowledge. TLS to an `https://` target uses the MITM manager's
 ALPN `h2` and `http/1.1` when HTTP/2 to servers is on (`withHttp2Upstream`, on for agents) and
 nothing otherwise, and speaks HTTP/2 if the target chooses `h2`, so an HTTP/2-only target such as a
 gRPC server is checked over HTTP/2. Anything else gets HTTP/1.1. The probe does not pass through
-the agent's filters, and it does not count in its stats or access log. A `2xx` answer within
+the agent's filters, does not count in its stats or access log, and bypasses
+[circuit breakers and outlier detection](upstream-resilience.md). A `2xx` answer within
 `timeout` passes. Anything else fails: another status, an error, or no answer in time. A target
 starts healthy. After `unhealthyThreshold` failures in a row it is unhealthy, and after
 `healthyThreshold` passes in a row healthy again. The changes are logged at `WARNING` and `INFO`.
@@ -752,15 +755,21 @@ The relay tells the agent who the user is in `MicroProxy-User`, as inverting-pro
   user sent: in any case (`microproxy-user` from HTTP/2 or HTTP/3), every copy of it, and the
   `MicroProxy_User` spelling, which CGI-style servers read as the same variable
   (`HTTP_MICROPROXY_USER`). The field is removed from request trailers too.
-- **The relay sets it.** As the request goes down a tunnel, after the filters, the relay sets
+- **The relay sets it.** Before `proxyToServerRequest` filters run, the relay sets
   `MicroProxy-User` to the user it authenticated: `ClientDetails.getUserName()` of the request's
   flow. Each request starts with the name the `ProxyAuthenticator` accepted for it (on HTTP/2 and
   HTTP/3, for the stream itself), or with none without an authenticator, and a filter or script
   may set another for that request alone. A name set for one request never goes with a later
   request on the same connection, nor with another stream, so a filter that authenticates
   requests one by one (from a cookie, say) sets the name on each. Without a user the field is not
-  sent. A filter cannot set the field directly, in `proxyToServerRequest` either: the relay
-  replaces whatever it holds after the filters' last request hook.
+  sent. A filter cannot forge or alter the field in `proxyToServerRequest` either: the relay
+  re-applies it from `ClientDetails.getUserName()` after `proxyToServerRequest` completes.
+- **Request mirroring on a relay.** Because [`RequestMirror`](mirroring.md) copies requests in
+  `proxyToServerRequest` after the relay attaches `MicroProxy-User` (and only strips hop-by-hop
+  headers, not `Authorization` or `MicroProxy-User`), mirrored copies receive both the relay-set
+  `MicroProxy-User` header and any client `Authorization` header. Keep the mirror target on a
+  trusted network, or exclude sensitive requests with `RequestMirror.Builder.when(...)` or
+  `req.mirror = False`.
 - **Names outside ASCII.** A name with characters outside ASCII (`Łukasz`, `José`) goes as its
   UTF-8 bytes, as inverting-proxy's does; the backend should decode the field as UTF-8. A name
   with control characters, or with leading or trailing whitespace, is not sent.
@@ -854,8 +863,10 @@ the tunnels from the relay take one.
 **Hooks and logs.** On the agent the connection is a `CONNECT` tunnel like any other: its
 filters see the request, and its [TCP hooks](tcp-hooks.md) (`withTcpInterceptor`) see the bytes
 with the agent's host and port as the server. On the relay,
-the user's `CONNECT` passes the relay's authentication, filters and limits; the relay's own TCP
-hooks see it with the server `<backend>:<port>`. With [tracing](../observability/opentelemetry.md)
+the user's `CONNECT` passes the relay's authentication, filters and limits (including
+`tunnel:<backend>`'s `max_pending_requests` and `max_requests` circuit-breaker slots, held for
+the tunnel's lifetime; see [Limits and upstream resilience](#limits-and-upstream-resilience));
+the relay's own TCP hooks see it with the server `<backend>:<port>`. With [tracing](../observability/opentelemetry.md)
 on, the relay's `CONNECT` stream carries the relay's `traceparent`: the agent's tunnel span is a
 child of the relay's, which is a child of the user's, so one trace runs from the user through the
 relay and the agent to the server. The relay's `CONNECT` stream carries none of the user's other
@@ -984,7 +995,7 @@ tunnel_tcp_ports=5432,22
 
 ## Security
 
-Planned. The design commits to these properties:
+The relay and agent enforce these properties:
 
 - **Credentials** travel only inside TLS. The relay refuses an upgrade without TLS, unless a flag
   meant for tests allows it.
@@ -999,21 +1010,24 @@ Planned. The design commits to these properties:
 
 ## Status by phase
 
-- **Phase 1, tunnel core:** planned. The upgrade handshake and the role swap, one backend, token
+- **Phase 1, tunnel core:** built. The upgrade handshake and the role swap, one backend, token
   authentication, the agent forwarding through reverse mode, and reconnects.
 
-- **Phase 2, routing and several agents:** planned. Routing by host, path and hook, several agents
+- **Phase 2, routing and several agents:** built. Routing by host, path and hook, several agents
   per backend, draining on agent shutdown and while the backend is unhealthy, stats and the admin
   listing.
 
-- **Phase 3, authentication:** planned. TLS client certificates, user identity forwarding,
+- **Phase 3, authentication:** built. TLS client certificates, user identity forwarding,
   per-backend access rules, external authorization.
 
 - **Phase 4, TCP:** built. TCP through the tunnel to allow-listed ports (see [TCP](#tcp)).
 
-- **Phase 5, QUIC transport:** planned. A tunnel ALPN in which the relay opens bidirectional
-  streams carrying HTTP/3 framing, since HTTP/3 forbids server-initiated request streams.
+- **Phase 5, QUIC transport:** planned (tracked in
+  [issue #253](https://github.com/mahmoudimus/MicroProxy/issues/253)). A tunnel ALPN in which
+  the relay opens bidirectional streams carrying HTTP/3 framing, since HTTP/3 forbids
+  server-initiated request streams.
 
-- **Phase 6, inverting-proxy compatibility:** optional, and last. The relay speaks
+- **Phase 6, inverting-proxy compatibility:** optional, planned (tracked in
+  [issue #253](https://github.com/mahmoudimus/MicroProxy/issues/253)). The relay speaks
   inverting-proxy's agent protocol, authenticated, so its existing agents can use a MicroProxy
   relay.

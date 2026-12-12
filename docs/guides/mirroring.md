@@ -33,6 +33,9 @@ requests to copy, `0` to `100` (default `100`). It sets the bootstrap's mirror
   on a connection of its own (`Connection: close`), in origin form (`POST /upload?x=1 HTTP/1.1`).
   Hop-by-hop headers (`Connection` and the headers it names, `Keep-Alive`, `Proxy-Connection`,
   `Proxy-Authorization`, `TE`, `Trailer`, `Upgrade`, `Expect`, `HTTP2-Settings`) are not copied.
+  End-to-end headers such as `Authorization` and, on a
+  [reverse-tunnel relay](reverse-tunnels.md#user-identity), the relay-set `MicroProxy-User`
+  header are copied.
 - **At once.** The copy starts when the proxy is about to contact the server, before it connects,
   and its head goes to the mirror straight away. A request without a body is complete then, so it
   is copied whether or not the server can be reached, as Envoy starts its shadow request on its
@@ -125,11 +128,12 @@ With metrics on, the proxy registers the mirror's stats under `mirror` (a second
 ## Limits
 
 - The target is plain HTTP/1.1 (`http://`); a TLS or HTTP/2 mirror is not supported yet.
-- **Intercepted HTTPS is mirrored in cleartext.** With [interception](mitm.md) on, the requests
-  inside a decrypted session are copied like any other, over plain HTTP: their `Cookie` and
-  `Authorization` headers and their bodies cross the network to the mirror unencrypted. Keep the
-  mirror on a trusted network (loopback, or the same host), or keep such requests from it with
-  `when(...)` or a per-request `SKIP` (`req.mirror = False`).
+- **Intercepted HTTPS and relay identity headers are mirrored in cleartext.** With
+  [interception](mitm.md) on, requests inside a decrypted session are copied over plain HTTP;
+  on a [reverse-tunnel relay](reverse-tunnels.md#user-identity), mirrored copies also carry
+  the relay-set `MicroProxy-User` header alongside any client `Cookie` and `Authorization`
+  headers. Keep the mirror on a trusted network (loopback, or the same host), or exclude
+  sensitive requests with `when(...)` or a per-request `SKIP` (`req.mirror = False`).
 - Copies go straight to the target, not through [chained proxies](chained-proxies.md).
 - One mirror per proxy from the command line and `withRequestMirror`; in Java, add more
   `RequestMirror`s with `plusFiltersSource` to copy to more than one server. A per-request choice
