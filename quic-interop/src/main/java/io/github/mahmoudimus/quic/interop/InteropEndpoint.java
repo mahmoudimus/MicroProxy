@@ -49,7 +49,7 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class InteropEndpoint {
     private static final Set<String> BOTH = Set.of("handshake", "transfer", "retry", "chacha20",
             "multiconnect", "resumption", "zerortt", "http3", "rebind-port", "rebind-addr", "connectionmigration",
-            "v2");
+            "v2", "ecn");
     // The runner sends the server connectionmigration and the client transfer; the client also
     // accepts connectionmigration and follows the preferred address in every case.
     private static final Set<String> CLIENT_ONLY = Set.of("keyupdate");

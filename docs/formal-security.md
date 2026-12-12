@@ -514,7 +514,8 @@ send priorities and immediate requeue [F4], `RESET_STREAM_AT` codecs, negotiatio
 reliable-prefix delivery [F5/F6], and the PR #252 MUST-gap and Handshake-PTO fixes covering Retry
 version checks, Version Negotiation Retry/CID guards, automatic `RESET_STREAM` on `STOP_SENDING`,
 `AEAD_LIMIT_REACHED` close handling and the capped unconfirmed 1-RTT PTO probe [pre-release delta
-items (16)-(17)], with no change to the verified cryptographic primitives).
+items (16)-(17)], plus the issue #257 optional FFM UDP ECN socket and QUIC ECN recovery changes
+[item (18)], with no change to the verified cryptographic primitives).
 The `keccak-current-epoch` job restores exactly those paths to their pinned 0.10.0
 bytes in a detached worktree and runs the unchanged keccak-006 gate on it, so any
 undeclared change still fails. The new bytes are established separately by the

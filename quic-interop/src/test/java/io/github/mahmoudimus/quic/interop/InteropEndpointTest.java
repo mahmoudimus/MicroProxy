@@ -82,7 +82,7 @@ class InteropEndpointTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"handshake", "transfer", "retry", "chacha20", "keyupdate", "multiconnect", "resumption", "zerortt", "http3"})
+    @ValueSource(strings = {"handshake", "transfer", "retry", "chacha20", "keyupdate", "multiconnect", "resumption", "zerortt", "http3", "ecn"})
     @Timeout(90)
     @SuppressWarnings("try") // Close explicitly to assert that the accept loop has stopped.
     void endpointTransfersParallelFilesOverRealUdp(String testcase) throws Exception {
@@ -232,6 +232,12 @@ class InteropEndpointTest {
     void bothRolesSupportV2() {
         assertTrue(InteropEndpoint.supports("client", "v2"));
         assertTrue(InteropEndpoint.supports("server", "v2"));
+    }
+
+    @Test
+    void bothRolesSupportEcn() {
+        assertTrue(InteropEndpoint.supports("client", "ecn"));
+        assertTrue(InteropEndpoint.supports("server", "ecn"));
     }
 
     /**

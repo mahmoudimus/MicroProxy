@@ -22,6 +22,8 @@ public final class EndpointConfig {
     final Duration minResetInterval;
     /** The endpoint's source of randomness, or null for a new {@link SecureRandom} per endpoint. */
     final SecureRandom random;
+    /** Whether bound endpoints prefer the FFM ECN UDP socket when available. */
+    final boolean ecnSocket;
 
     private EndpointConfig(Builder b) {
         this.random = b.random;
@@ -37,6 +39,7 @@ public final class EndpointConfig {
         }
         this.supportedVersions = List.copyOf(b.supportedVersions);
         this.minResetInterval = b.minResetInterval;
+        this.ecnSocket = b.ecnSocket;
     }
 
     /** The endpoint's source of randomness: the configured one, or a new {@link SecureRandom}. */
@@ -81,6 +84,15 @@ public final class EndpointConfig {
         return supportedVersions;
     }
 
+    /**
+     * Whether bound endpoints prefer the FFM ECN UDP socket when available on the host platform.
+     *
+     * @return true by default
+     */
+    public boolean ecnSocket() {
+        return ecnSocket;
+    }
+
     /** Builds an {@link EndpointConfig}. Not thread-safe. */
     public static final class Builder {
         private ConnectionIdGenerator cidGenerator;
@@ -89,6 +101,7 @@ public final class EndpointConfig {
         private List<QuicVersion> supportedVersions = List.of(QuicVersion.V1, QuicVersion.V2);
         private Duration minResetInterval = Duration.ofMillis(20);
         private SecureRandom random;
+        private boolean ecnSocket = true;
 
         private Builder() {}
 
@@ -177,6 +190,19 @@ public final class EndpointConfig {
          */
         public Builder minResetInterval(Duration interval) {
             this.minResetInterval = Objects.requireNonNull(interval, "interval");
+            return this;
+        }
+
+        /**
+         * Whether bound endpoints open the FFM UDP socket capable of per-datagram ECN marking and
+         * reading when supported by the runtime and OS, falling back to {@link
+         * java.nio.channels.DatagramChannel} otherwise. On by default.
+         *
+         * @param enabled false to force {@link java.nio.channels.DatagramChannel}
+         * @return this builder
+         */
+        public Builder ecnSocket(boolean enabled) {
+            this.ecnSocket = enabled;
             return this;
         }
 

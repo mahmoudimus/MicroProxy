@@ -37,7 +37,7 @@ final class ConnectionDriver implements Runnable {
     /** Datagrams handled per wake-up in each direction. */
     private static final int BATCH = 64;
 
-    private record Inbound(InetSocketAddress local, InetSocketAddress from, ByteBuffer datagram) {}
+    private record Inbound(InetSocketAddress local, InetSocketAddress from, int ecn, ByteBuffer datagram) {}
 
     private final EndpointDriver endpoint;
     private final Connection conn;
@@ -103,6 +103,9 @@ final class ConnectionDriver implements Runnable {
     /** Sets the socket a new client connection sends from; before it starts. */
     void useSocket(EndpointDriver.Socket socket) {
         this.socket = socket;
+        if (socket != null) {
+            conn.setEcnSupported(socket.supportsEcn());
+        }
     }
 
     /**
@@ -110,8 +113,8 @@ final class ConnectionDriver implements Runnable {
      *
      * @param local the local address it arrived at, null for the endpoint's first socket
      */
-    void deliver(InetSocketAddress local, InetSocketAddress from, ByteBuffer datagram) {
-        if (!inbound.offer(new Inbound(local, from, datagram))) {
+    void deliver(InetSocketAddress local, InetSocketAddress from, int ecn, ByteBuffer datagram) {
+        if (!inbound.offer(new Inbound(local, from, ecn, datagram))) {
             droppedDatagrams.incrementAndGet();
         }
         wake();
@@ -211,18 +214,22 @@ final class ConnectionDriver implements Runnable {
                     if (in == null) {
                         break;
                     }
-                    conn.handleDatagram(now, in.local(), in.from(), 0, in.datagram());
+                    conn.handleDatagram(now, in.local(), in.from(), in.ecn(), in.datagram());
                 }
                 long timeout = conn.pollTimeout();
                 if (timeout != NanoClock.NONE && timeout <= now) {
                     conn.handleTimeout(now);
                 }
+                // Dispatch PathUpdated before pollTransmit so socket ECN capability is updated
+                // before any packets are built on a newly validated path.
+                boolean woke = dispatchEvents();
                 out = conn.pollTransmit(now, BATCH);
                 if (conn.isClosed() && !closeSent) {
                     closeSent = true;
                     changed.signalAll();
                 }
-                if (dispatchEvents()) {
+                woke |= dispatchEvents();
+                if (woke) {
                     changed.signalAll();
                 }
                 endpoint.handleEndpointEvents(conn);
@@ -236,7 +243,7 @@ final class ConnectionDriver implements Runnable {
                 lock.unlock();
             }
             for (Transmit t : out) {
-                endpoint.send(t.datagram(), t.destination(), t.source());
+                endpoint.send(t.datagram(), t.destination(), t.source(), t.ecn());
             }
             if (left != null) {
                 // After what went out: the last datagrams from the old socket are sent
@@ -295,6 +302,7 @@ final class ConnectionDriver implements Runnable {
                         left = socket;
                         socket = probing;
                         probing = null;
+                        conn.setEcnSupported(socket.supportsEcn());
                         migrated = Boolean.TRUE;
                     }
                 }
@@ -329,6 +337,7 @@ final class ConnectionDriver implements Runnable {
             conn.probePath(now(), next.address);
         } else {
             conn.rebind(now(), next.address);
+            conn.setEcnSupported(next.supportsEcn());
         }
         probing = next;
         migrated = null;

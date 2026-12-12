@@ -956,11 +956,11 @@ class CommittedRowsFollowTheCodeTest(unittest.TestCase):
                     self.assertEqual('supported', row['status'], row['notes'])
                     self.assertIsNone(row['issue'])
                     self.assertTrue(row['tests'])
-        for row_id in ('ecn.socket-marking', 'ecn.socket-reading', 'runner.ecn'):
+        for row_id in ('ecn.sans-io', 'ecn.socket-marking', 'ecn.socket-reading', 'runner.ecn'):
             with self.subTest(row=row_id):
-                self.assertEqual('unsupported', self.rows[row_id]['status'])
-                self.assertEqual(257, self.rows[row_id]['issue'])
-        self.assertEqual(257, self.rows['ecn.sans-io']['issue'])
+                self.assertEqual('supported', self.rows[row_id]['status'], self.rows[row_id]['notes'])
+                self.assertIsNone(self.rows[row_id]['issue'])
+                self.assertTrue(self.rows[row_id]['tests'])
         unverified_runner = (
             'runner.amplificationlimit', 'runner.blackhole', 'runner.handshakecorruption', 'runner.handshakeloss',
             'runner.longrtt', 'runner.multiplexing', 'runner.rebind-addr', 'runner.rebind-port',
@@ -974,7 +974,7 @@ class CommittedRowsFollowTheCodeTest(unittest.TestCase):
                 self.assertIn('2026-12-11-baseline.json', row['notes'])
         matrix = FEATURE_MATRIX.read_text(encoding='utf-8')
         for manifest in ('2026-10-28.json', '2026-12-11-baseline.json', '2026-12-11-connectionmigration.json',
-                         '2026-12-11-v2.json'):
+                         '2026-12-11-v2.json', '2026-12-11-ecn.json'):
             self.assertIn(manifest, matrix)
         self.assertNotIn('Current main has not been run against the runner since', matrix)
         quic_readme = (ROOT / 'quic' / 'README.md').read_text(encoding='utf-8')
@@ -1044,7 +1044,7 @@ class CommittedRowsFollowTheCodeTest(unittest.TestCase):
             status: sum(1 for row in self.rows.values() if row['status'] == status)
             for status in coverage.STATUSES
         }
-        self.assertEqual({'supported': 108, 'partial': 2, 'unsupported': 4, 'unverified': 11}, counts)
+        self.assertEqual({'supported': 112, 'partial': 1, 'unsupported': 1, 'unverified': 11}, counts)
         self.assertIn(
             'Current ledger totals (%d rows): %d `supported`, %d `partial`, %d `unsupported`, %d `unverified`.'
             % (len(self.rows), counts['supported'], counts['partial'], counts['unsupported'], counts['unverified']),
@@ -1260,7 +1260,7 @@ class CommittedRowsFollowTheCodeTest(unittest.TestCase):
         cov_path = ROOT / coverage.DEFAULT_COVERAGE
         digest = hashlib.sha256(cov_path.read_bytes()).hexdigest()
         gate = release.Gate({}, ROOT, require_resolved=True)
-        gate.check_coverage({'path': coverage.DEFAULT_COVERAGE, 'sha256': digest}, [257, 258])
+        gate.check_coverage({'path': coverage.DEFAULT_COVERAGE, 'sha256': digest}, [258])
         expected_unresolved = sorted([
             "unresolved: coverage row 'vn.v2.version-information' (MUST) is partial (issue #258)",
             *(
@@ -1286,7 +1286,7 @@ class CommittedRowsFollowTheCodeTest(unittest.TestCase):
         self.assertEqual('unverified', self.rows['rfc9000.packets.spin-bit']['status'])
         self.assertIsNone(self.rows['rfc9000.packets.spin-bit']['issue'])
         self.assertEqual('unsupported', self.rows['streams.priority.rfc9218-scheduling']['status'])
-        self.assertEqual('partial', self.rows['ecn.sans-io']['status'])
+        self.assertEqual('supported', self.rows['ecn.sans-io']['status'])
         for closed_id in (
             'rfc9000.address-validation.retry',
             'rfc9000.handshake.crypto-buffering',

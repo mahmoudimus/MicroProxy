@@ -393,8 +393,11 @@ stricter than quinn:
   has a smaller qlog-style sink instead), and quinn's per-frame statistics (`QuicConnection.Stats`
   has the path, packet, byte, loss and congestion counts). DATAGRAM buffering lives in the
   connection layer.
-- ECN: counts on received packets, ACK frames with ECN counts and validation of the peer's
-  counts are here; marking outgoing packets is the socket layer's job.
+- ECN: counts on received packets, ACK frames with ECN counts, per-packet `ecnMarked` tracking,
+  validation of the peer's counts, PTO blackhole fallback (2 unvalidated / 3 validated PTOs), and
+  path-migration ECN re-validation live in the connection layer; `EcnDatagramSocket` marks and
+  reads per-datagram ECN bits via `java.lang.foreign` (`sendmsg`/`recvmsg`) on 64-bit Linux and
+  macOS, falling back to `DatagramChannel` elsewhere.
 
 ### BBR
 
@@ -543,7 +546,7 @@ try (QuicClient client = QuicClient.create(clientConfig);
 | `QuicStream` | `getInputStream()` (blocks for data, -1 at the FIN), `getOutputStream()` (blocks on flow control and the send window; `close()` is the FIN), `reset(code)`, `resetAt(code, reliableSize)` (RESET_STREAM_AT: the peer reads the first `reliableSize` bytes, then the reset; RESET_STREAM to a peer without `reset_stream_at`), `stopSending(code)`, `awaitStopped()` (the peer's STOP_SENDING code, for a writer that is not writing), `peerDone()` (whether the peer's FIN, RESET_STREAM or STOP_SENDING has arrived, read or not: for a thread reading another stream), `close()` (FIN, and STOP_SENDING if unread), `receivedEarlyData()`, `setPriority(int)` and `priority()` (this side's send order among the connection's streams: higher first, 0 by default; not HTTP/3 PRIORITY_UPDATE) |
 | `...connection.SessionCache` | A client's session tickets (`ClientSessionStore`) and NEW_TOKEN tokens (`TokenStore`, `TokenMemoryCache` after quinn's), by server name: `memory()`, `none()` |
 | `QuicConnectionException`, `QuicStreamException` | `IOException`s: the connection ended (with its `ConnectionError`), or the peer reset or stopped the stream (with its code) |
-| `...connection.Connection` | sans-I/O: `handleDatagram(now, [local,] remote, ecn, bytes)`, `pollTransmit(now, maxDatagrams)` (`Transmit`s: datagram, destination, source), `handleTimeout(now)`, `pollTimeout()`, `pollEvent()`, `pollEndpointEvent()`; `probePath(now, local)`, `rebind(now, local)`, `path()`; stream, datagram and close calls |
+| `...connection.Connection` | sans-I/O: `handleDatagram(now, [local,] remote, ecn, bytes)`, `pollTransmit(now, maxDatagrams)` (`Transmit`s: datagram, destination, source, ecn), `handleTimeout(now)`, `pollTimeout()`, `pollEvent()`, `pollEndpointEvent()`; `probePath(now, local)`, `rebind(now, local)`, `path()`; stream, datagram and close calls |
 | `...connection.Endpoint` | sans-I/O: `handle(now, remote, ecn, bytes)` returns `Deliver`, `NewConnection` or `Response`; `knows(remote, bytes)`; `connect(...)`; `handleEvent(connection, event)` |
 | `...connection.ConnectionEvent` | `HandshakeDataReady` (ALPN and SNI known), `Connected`, `HandshakeConfirmed`, `Stream(StreamEvent)`, `DatagramReceived`, `PathUpdated(remote, local)`, `PathProbeFailed(remote, local)`, `ConnectionLost(ConnectionError)` |
 | `...connection.TransportConfig`, `ServerConfig`, `ClientConfig`, `EndpointConfig` | Immutable builders: idle timeout, windows, stream limits, congestion controller, MTU discovery, DATAGRAM buffers, keep-alive, key log, qlog, `resetStreamAt`; certificates (per SNI), ALPN, Retry, NEW_TOKEN tokens and their lifetime, connection cap, `migration`, `preferredAddress`, `compatibleVersionNegotiation`, `fullyDeployedVersions`; trust, server name, version, session cache, `activeMigration`, `preferredAddress`, `compatibleVersions`, `versionNegotiationRestart`; CID length and lifetime, reset key, versions |
@@ -874,9 +877,8 @@ turns a missing aioquic into a failure, as CI's `test` job does on JDK 21 and 25
 ### Not yet
 
 Multipath, a server that moves to a new address other than its preferred one, sending ACK_FREQUENCY,
-ECN on sockets (the JDK cannot read the ECN bits of received datagrams; it can mark a whole
-socket's datagrams with `IP_TOS`, which the driver does not do; see the
-[ECN decision](../docs/reference/quic-feature-matrix.md#ecn-capability-boundary)) and GSO.
+and GSO (per-datagram socket ECN marking and reading is supported on 64-bit Linux and macOS via FFM;
+see the [ECN capability boundary](../docs/reference/quic-feature-matrix.md#ecn-capability-boundary)).
 HTTP/3 is not this module's: MicroProxy builds it on this module and
 `http3-codec` (its reverse proxy's HTTP/3 listener and its HTTP/3 connections to servers; see
 [HTTP/3 and QUIC](../docs/guides/http3.md)), and the interop test's HTTP/3 server is test code.

@@ -99,6 +99,7 @@ public final class Endpoint {
     private final EndpointConfig config;
     private final ServerConfig serverConfig;
     private final boolean allowMtud;
+    private final boolean allowEcn;
     private final SecureRandom secureRandom;
     private final SplittableRandom random;
     private final TokenValidator tokenValidator;
@@ -122,16 +123,29 @@ public final class Endpoint {
     Function<QuicVersion, VersionInformation> serverVersionInformation;
 
     /**
-     * An endpoint.
+     * An endpoint whose socket layer does not mark outgoing datagrams with ECN.
      *
      * @param config the endpoint's settings
      * @param serverConfig how to accept connections, or null for a client-only endpoint
      * @param allowMtud whether the socket never fragments datagrams, which path MTU discovery needs
      */
     public Endpoint(EndpointConfig config, ServerConfig serverConfig, boolean allowMtud) {
+        this(config, serverConfig, allowMtud, false);
+    }
+
+    /**
+     * An endpoint.
+     *
+     * @param config the endpoint's settings
+     * @param serverConfig how to accept connections, or null for a client-only endpoint
+     * @param allowMtud whether the socket never fragments datagrams, which path MTU discovery needs
+     * @param allowEcn whether the socket can mark outgoing datagrams with per-datagram ECN codepoints
+     */
+    public Endpoint(EndpointConfig config, ServerConfig serverConfig, boolean allowMtud, boolean allowEcn) {
         this.config = Objects.requireNonNull(config, "config");
         this.serverConfig = serverConfig;
         this.allowMtud = allowMtud;
+        this.allowEcn = allowEcn;
         this.secureRandom = config.newRandom();
         this.random = new SplittableRandom(secureRandom.nextLong());
         this.tokenValidator = serverConfig != null ? serverConfig.tokenValidator(secureRandom) : null;
@@ -553,6 +567,9 @@ public final class Endpoint {
     }
 
     private Routes register(Connection conn, ConnectionId localCid, InetSocketAddress remote) {
+        if (allowEcn) {
+            conn.setEcnSupported(true);
+        }
         Routes routes = new Routes(remote);
         connections.put(conn, routes);
         if (localCid.isEmpty()) {

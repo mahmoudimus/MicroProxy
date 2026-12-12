@@ -26,6 +26,8 @@ public final class SentPacket {
     private boolean appLimited;
     /** The generation of the path the packet was sent on, set by {@link Recovery#onPacketSent}. */
     private long pathGeneration;
+    /** Whether the packet was sent with an ECN-capable codepoint, set by {@link Recovery#onPacketSent}. */
+    private boolean ecnMarked;
 
     /**
      * A sent packet.
@@ -172,6 +174,19 @@ public final class SentPacket {
 
     void setPathGeneration(long generation) {
         this.pathGeneration = generation;
+    }
+
+    /**
+     * Whether the packet was sent with an ECN-capable codepoint ({@code ECT(0)}).
+     *
+     * @return true if ECN-marked when sent
+     */
+    public boolean ecnMarked() {
+        return ecnMarked;
+    }
+
+    void setEcnMarked(boolean ecnMarked) {
+        this.ecnMarked = ecnMarked;
     }
 
     boolean hasRetransmits(StreamsState streams) {

@@ -68,6 +68,7 @@ public final class TransportConfig {
      * connection accepts RESET_STREAM_AT frames only if the parameters it sent carried it.
      */
     final boolean resetStreamAt;
+    final boolean ecn;
 
     private TransportConfig(Builder b) {
         this.maxConcurrentBidiStreams = b.maxConcurrentBidiStreams;
@@ -98,6 +99,7 @@ public final class TransportConfig {
         this.keyLog = b.keyLog;
         this.qlog = b.qlog;
         this.resetStreamAt = b.resetStreamAt;
+        this.ecn = b.ecn;
     }
 
     /**
@@ -153,6 +155,7 @@ public final class TransportConfig {
         b.keyLog = keyLog;
         b.qlog = qlog;
         b.resetStreamAt = resetStreamAt;
+        b.ecn = ecn;
         return b;
     }
 
@@ -239,6 +242,16 @@ public final class TransportConfig {
         return resetStreamAt;
     }
 
+    /**
+     * Whether outgoing packets are marked {@code ECT(0)} when the underlying socket supports ECN
+     * marking, until path validation or PTO fallback disables ECN on the active path.
+     *
+     * @return true by default
+     */
+    public boolean ecn() {
+        return ecn;
+    }
+
     RecoveryConfig recoveryConfig(boolean allowMtud) {
         return RecoveryConfig.builder()
                 .packetThreshold(packetThreshold)
@@ -285,6 +298,7 @@ public final class TransportConfig {
         private KeyLog keyLog;
         private QlogSink qlog;
         private boolean resetStreamAt;
+        private boolean ecn = true;
 
         private Builder() {}
 
@@ -648,6 +662,19 @@ public final class TransportConfig {
          */
         public Builder resetStreamAt(boolean advertise) {
             this.resetStreamAt = advertise;
+            return this;
+        }
+
+        /**
+         * Whether to mark outgoing packets {@code ECT(0)} and validate peer {@code ACK_ECN} feedback
+         * (RFC 9000 section 13.4) when the socket layer supports per-datagram ECN marking. On by
+         * default.
+         *
+         * @param enabled false to never mark outgoing packets with ECN
+         * @return this builder
+         */
+        public Builder ecn(boolean enabled) {
+            this.ecn = enabled;
             return this;
         }
 

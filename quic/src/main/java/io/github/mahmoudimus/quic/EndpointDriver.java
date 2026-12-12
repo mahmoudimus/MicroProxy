@@ -10,7 +10,9 @@ import io.github.mahmoudimus.quic.connection.ServerConfig;
 import io.github.mahmoudimus.quic.connection.SessionCache;
 import io.github.mahmoudimus.quic.connection.Transmit;
 import java.io.IOException;
+import java.net.BindException;
 import java.net.InetSocketAddress;
+import java.net.SocketException;
 import java.net.SocketOption;
 import java.net.StandardProtocolFamily;
 import java.net.StandardSocketOptions;
@@ -18,7 +20,10 @@ import java.nio.ByteBuffer;
 import java.nio.channels.ClosedChannelException;
 import java.nio.channels.DatagramChannel;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -52,9 +57,10 @@ final class EndpointDriver implements AutoCloseable {
 
     final NanoClock clock = NanoClock.system();
 
-    /** One UDP socket of the endpoint and the virtual thread that receives from it. */
+    /** One UDP socket of the endpoint and the thread that receives from it. */
     final class Socket {
         final DatagramChannel channel;
+        final EcnDatagramSocket ecnSocket;
         /** The bound address. */
         final InetSocketAddress address;
         /** What connections see as the local address: null for the endpoint's first socket. */
@@ -65,18 +71,52 @@ final class EndpointDriver implements AutoCloseable {
         /** Connections sending from it; guarded by the endpoint's lock. */
         int users;
 
-        Socket(DatagramChannel channel, InetSocketAddress key, boolean persistent) throws IOException {
+        Socket(DatagramChannel channel, boolean primarySocket, boolean persistent) throws IOException {
             this.channel = channel;
+            this.ecnSocket = null;
             this.address = (InetSocketAddress) channel.getLocalAddress();
-            this.key = key;
+            this.key = primarySocket ? null : this.address;
             this.persistent = persistent;
         }
 
+        Socket(EcnDatagramSocket ecnSocket, boolean primarySocket, boolean persistent) {
+            this.channel = null;
+            this.ecnSocket = ecnSocket;
+            this.address = ecnSocket.localAddress();
+            this.key = primarySocket ? null : this.address;
+            this.persistent = persistent;
+        }
+
+        boolean supportsEcn() {
+            return ecnSocket != null;
+        }
+
+        boolean isOpen() {
+            return ecnSocket != null ? ecnSocket.isOpen() : channel.isOpen();
+        }
+
+        void send(ByteBuffer datagram, InetSocketAddress to, int ecn) throws IOException {
+            if (ecnSocket != null) {
+                ecnSocket.send(datagram, to, ecn);
+            } else {
+                channel.send(datagram, to);
+            }
+        }
+
         void start() {
-            receiver = Thread.ofVirtual().name(name + "-recv-" + address.getPort()).start(() -> receiveLoop(this));
+            String threadName = name + "-recv-" + address.getPort();
+            // EcnDatagramSocket.receive() blocks in native FFM poll(), which would pin a virtual-thread
+            // carrier on low-core runners; dedicate a daemon platform thread to FFM sockets instead.
+            receiver = ecnSocket != null
+                    ? Thread.ofPlatform().daemon().name(threadName).start(() -> receiveLoop(this))
+                    : Thread.ofVirtual().name(threadName).start(() -> receiveLoop(this));
         }
 
         void close() {
+            if (ecnSocket != null) {
+                ecnSocket.close();
+                return;
+            }
             try {
                 channel.close();
             } catch (IOException e) {
@@ -103,8 +143,11 @@ final class EndpointDriver implements AutoCloseable {
     /** The address of an unbound endpoint. */
     private final InetSocketAddress unboundAddress;
     private final String name;
+    private final boolean preferEcnSocket;
     /** Sees datagrams for no known connection first; null for none. */
     private final QuicServer.DatagramFilter filter;
+    /** Preserves inbound ECN across DatagramFilter hold -> QuicServer.inject without leaking dropped buffers. */
+    private final Map<byte[], Integer> filteredEcn = Collections.synchronizedMap(new WeakHashMap<>());
     private volatile boolean closed;
     /** Learns of connections as they open and close; null for none. Each connection keeps the one set when it started. */
     private volatile QuicConnection.Observer observer;
@@ -119,14 +162,16 @@ final class EndpointDriver implements AutoCloseable {
     EndpointDriver(InetSocketAddress bind, EndpointConfig config, ServerConfig serverConfig, String name,
             QuicServer.DatagramFilter filter) throws IOException {
         this.name = name;
+        this.preferEcnSocket = config.ecnSocket();
         this.filter = filter;
         this.sink = null;
         this.unboundAddress = null;
         boolean[] dontFragment = new boolean[1];
-        DatagramChannel ch = openChannel(bind, dontFragment);
+        Socket first = openSocket(bind, true, true, preferEcnSocket, dontFragment);
         List<Socket> preferred = new ArrayList<>();
         try {
-            this.primary = new Socket(ch, null, true);
+            this.primary = first;
+            boolean ecnActive = first.supportsEcn();
             if (serverConfig != null && (serverConfig.preferredIpv4() != null || serverConfig.preferredIpv6() != null)) {
                 // Sockets at the preferred addresses, whose actual ports are advertised
                 InetSocketAddress v4 = null;
@@ -135,16 +180,9 @@ final class EndpointDriver implements AutoCloseable {
                     if (a == null) {
                         continue;
                     }
-                    DatagramChannel pc = openChannel(a, new boolean[1]);
-                    Socket ps;
-                    try {
-                        InetSocketAddress bound = (InetSocketAddress) pc.getLocalAddress();
-                        ps = new Socket(pc, bound, true);
-                    } catch (IOException | RuntimeException e) {
-                        pc.close();
-                        throw e;
-                    }
+                    Socket ps = openSocket(a, false, true, ecnActive, new boolean[1]);
                     preferred.add(ps);
+                    ecnActive &= ps.supportsEcn();
                     if (a.getAddress() instanceof java.net.Inet6Address) {
                         v6 = new InetSocketAddress(a.getAddress(), ps.address.getPort());
                     } else {
@@ -153,9 +191,9 @@ final class EndpointDriver implements AutoCloseable {
                 }
                 serverConfig = serverConfig.toBuilder().preferredAddress(v4, v6).build();
             }
-            this.endpoint = new Endpoint(config, serverConfig, dontFragment[0]);
+            this.endpoint = new Endpoint(config, serverConfig, dontFragment[0], ecnActive);
         } catch (IOException | RuntimeException e) {
-            ch.close();
+            first.close();
             for (Socket ps : preferred) {
                 ps.close();
             }
@@ -166,6 +204,32 @@ final class EndpointDriver implements AutoCloseable {
         for (Socket ps : preferred) {
             sockets.put(ps.address, ps);
             ps.start();
+        }
+    }
+
+    /** Opens an ECN-capable FFM UDP socket when enabled and available, else falls back to DatagramChannel. */
+    private Socket openSocket(InetSocketAddress bind, boolean primarySocket, boolean persistent,
+            boolean preferEcn, boolean[] dontFragment) throws IOException {
+        if (preferEcn && EcnDatagramSocket.isAvailable()) {
+            try {
+                return new Socket(EcnDatagramSocket.open(bind, SOCKET_BUFFER, dontFragment), primarySocket, persistent);
+            } catch (BindException e) {
+                throw e;
+            } catch (SocketException e) {
+                if (bind != null && bind.isUnresolved()) {
+                    throw e;
+                }
+                LOG.log(System.Logger.Level.DEBUG, "FFM ECN socket unavailable; falling back to DatagramChannel", e);
+            } catch (IOException | UnsupportedOperationException | LinkageError e) {
+                LOG.log(System.Logger.Level.DEBUG, "FFM ECN socket unavailable; falling back to DatagramChannel", e);
+            }
+        }
+        DatagramChannel ch = openChannel(bind, dontFragment);
+        try {
+            return new Socket(ch, primarySocket, persistent);
+        } catch (IOException | RuntimeException e) {
+            ch.close();
+            throw e;
         }
     }
 
@@ -194,6 +258,7 @@ final class EndpointDriver implements AutoCloseable {
     EndpointDriver(InetSocketAddress local, EndpointConfig config, ServerConfig serverConfig, String name,
             QuicServer.DatagramFilter filter, QuicServer.DatagramSink sink) {
         this.name = name;
+        this.preferEcnSocket = false;
         this.filter = filter;
         this.sink = sink;
         this.primary = null;
@@ -225,7 +290,30 @@ final class EndpointDriver implements AutoCloseable {
         return s != null ? s.address : unboundAddress;
     }
 
+    boolean isEcnSocketActive() {
+        Socket s = primary;
+        return s != null && s.supportsEcn();
+    }
+
     private void receiveLoop(Socket socket) {
+        if (socket.ecnSocket != null) {
+            while (!closed && socket.ecnSocket.isOpen()) {
+                EcnDatagramSocket.Received got;
+                try {
+                    got = socket.ecnSocket.receive();
+                } catch (ClosedChannelException e) {
+                    break;
+                } catch (IOException e) {
+                    if (closed) {
+                        break;
+                    }
+                    LOG.log(System.Logger.Level.DEBUG, "receive failed", e);
+                    continue;
+                }
+                receive(socket.key, got.sender(), got.ecn(), got.payload());
+            }
+            return;
+        }
         ByteBuffer buf = ByteBuffer.allocateDirect(65536);
         while (!closed && socket.channel.isOpen()) {
             InetSocketAddress from;
@@ -246,7 +334,7 @@ final class EndpointDriver implements AutoCloseable {
             }
             buf.flip();
             // Each datagram gets its own buffer: connections keep views of received data
-            receive(socket.key, from, ByteBuffer.allocate(buf.remaining()).put(buf).flip());
+            receive(socket.key, from, 0, ByteBuffer.allocate(buf.remaining()).put(buf).flip());
         }
     }
 
@@ -255,18 +343,18 @@ final class EndpointDriver implements AutoCloseable {
      * endpoint. The datagram's buffer becomes the endpoint's. Any thread may call it.
      */
     void receive(InetSocketAddress from, ByteBuffer datagram) {
-        receive(null, from, datagram);
+        receive(null, from, 0, datagram);
     }
 
     /** Takes a datagram received at {@code local}, null for the first socket. */
-    private void receive(InetSocketAddress local, InetSocketAddress from, ByteBuffer datagram) {
+    private void receive(InetSocketAddress local, InetSocketAddress from, int ecn, ByteBuffer datagram) {
         if (closed) {
             return;
         }
-        if (filter != null && !knows(from, datagram) && filtered(from, datagram)) {
+        if (filter != null && !knows(from, datagram) && filtered(from, ecn, datagram)) {
             return;
         }
-        route(local, from, datagram, null);
+        route(local, from, ecn, datagram, null);
     }
 
     /**
@@ -288,12 +376,22 @@ final class EndpointDriver implements AutoCloseable {
     }
 
     /** Offers a datagram to the filter; true if the filter took it. */
-    private boolean filtered(InetSocketAddress from, ByteBuffer datagram) {
+    private boolean filtered(InetSocketAddress from, int ecn, ByteBuffer datagram) {
+        byte[] backing = (ecn != 0 && datagram.hasArray()) ? datagram.array() : null;
+        if (backing != null) {
+            filteredEcn.put(backing, ecn);
+        }
+        boolean took = false;
         try {
-            return filter.filter(from, datagram);
+            took = filter.filter(from, datagram);
+            return took;
         } catch (RuntimeException e) {
             LOG.log(System.Logger.Level.WARNING, "the datagram filter failed; routing the datagram", e);
             return false;
+        } finally {
+            if (!took && backing != null) {
+                filteredEcn.remove(backing);
+            }
         }
     }
 
@@ -303,25 +401,33 @@ final class EndpointDriver implements AutoCloseable {
      */
     void inject(InetSocketAddress from, ByteBuffer datagram, ServerConfig accept) {
         if (!closed) {
-            route(null, from, datagram, accept);
+            int ecn = 0;
+            if (datagram.hasArray()) {
+                Integer saved = filteredEcn.remove(datagram.array());
+                if (saved != null) {
+                    ecn = saved;
+                }
+            }
+            route(null, from, ecn, datagram, accept);
         }
     }
 
     /** Routes a datagram; a connection it starts is accepted with {@code accept}, or the endpoint's configuration. */
-    private void route(InetSocketAddress local, InetSocketAddress from, ByteBuffer datagram, ServerConfig accept) {
+    private void route(InetSocketAddress local, InetSocketAddress from, int ecn, ByteBuffer datagram,
+            ServerConfig accept) {
         long now = clock.nanoTime();
         Endpoint.DatagramEvent event;
         ConnectionDriver created = null;
         endpointLock.lock();
         try {
-            event = endpoint.handle(now, from, 0, datagram.duplicate(), accept);
+            event = endpoint.handle(now, from, ecn, datagram.duplicate(), accept);
             if (event instanceof Endpoint.DatagramEvent.NewConnection n) {
                 created = new ConnectionDriver(this, n.connection(), true);
                 drivers.put(n.connection(), created);
                 // Queued before the lock goes: once it does, another thread (the socket's, or one
                 // injecting) may route the client's next datagrams to the connection, and 0-RTT
                 // packets that reach it before the Initial with their keys are dropped.
-                created.deliver(local, from, datagram);
+                created.deliver(local, from, ecn, datagram);
             }
         } catch (RuntimeException e) {
             LOG.log(System.Logger.Level.WARNING, "dropping a datagram that broke routing", e);
@@ -333,25 +439,25 @@ final class EndpointDriver implements AutoCloseable {
             case Endpoint.DatagramEvent.Deliver d -> {
                 ConnectionDriver driver = drivers.get(d.connection());
                 if (driver != null) {
-                    driver.deliver(local, from, datagram);
+                    driver.deliver(local, from, ecn, datagram);
                 }
             }
             case Endpoint.DatagramEvent.NewConnection n -> created.start();
-            case Endpoint.DatagramEvent.Response r -> send(r.datagram(), from, local);
+            case Endpoint.DatagramEvent.Response r -> send(r.datagram(), from, local, 0);
             case null -> {}
         }
     }
 
     /** Sends a datagram from the first socket. */
     void send(ByteBuffer datagram, InetSocketAddress to) {
-        send(datagram, to, null);
+        send(datagram, to, null, 0);
     }
 
     /**
      * Sends a datagram from the socket bound to {@code source}, or the first socket for null (or
-     * a socket since closed); DatagramChannel serializes concurrent senders itself.
+     * a socket since closed).
      */
-    void send(ByteBuffer datagram, InetSocketAddress to, InetSocketAddress source) {
+    void send(ByteBuffer datagram, InetSocketAddress to, InetSocketAddress source, int ecn) {
         if (sink != null) {
             if (closed) {
                 return;
@@ -365,7 +471,7 @@ final class EndpointDriver implements AutoCloseable {
         }
         Socket socket = source != null ? sockets.getOrDefault(source, primary) : primary;
         try {
-            socket.channel.send(datagram, to);
+            socket.send(datagram, to, ecn);
         } catch (ClosedChannelException e) {
             // shutting down, or a socket a migration left
         } catch (IOException e) {
@@ -401,7 +507,7 @@ final class EndpointDriver implements AutoCloseable {
         if (primary == null) {
             throw new IOException("an endpoint without a socket cannot migrate");
         }
-        return adopt(openChannel(bind, new boolean[1]));
+        return registerMigratedSocket(openSocket(bind, false, false, preferEcnSocket, new boolean[1]));
     }
 
     /**
@@ -421,11 +527,15 @@ final class EndpointDriver implements AutoCloseable {
         Socket s;
         try {
             channel.configureBlocking(true);
-            s = new Socket(channel, (InetSocketAddress) channel.getLocalAddress(), false);
+            s = new Socket(channel, false, false);
         } catch (IOException | RuntimeException e) {
             channel.close();
             throw e;
         }
+        return registerMigratedSocket(s);
+    }
+
+    private Socket registerMigratedSocket(Socket s) throws ClosedChannelException {
         endpointLock.lock();
         try {
             if (closed) {
