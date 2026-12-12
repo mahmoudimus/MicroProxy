@@ -27,9 +27,9 @@ Its `status` is one of:
 | `unverified` | Implemented, but no test or measured run shows it |
 
 A `MUST` or `promised-optional` row that is not `supported` names the issue that owns the gap:
-#258 (F7 release assurance, split from #116) for the 11 remaining release-blocking rows, and #257
-(optional ECN socket support, split from #116) for the 4 ECN rows. Current ledger totals (125 rows): 108
-`supported`, 2 `partial`, 4 `unsupported`, 11 `unverified`.
+#258 (F7 release assurance, split from #116) for all 11 remaining release-blocking rows (the 4 ECN
+rows from #257 are now `supported`). Current ledger totals (125 rows): 112
+`supported`, 1 `partial`, 1 `unsupported`, 11 `unverified`.
 `python3 scripts/security/check_quic_coverage.py` checks that every cited class, method and test
 exists. It does not run the tests or judge whether they prove the requirement.
 
@@ -96,25 +96,27 @@ pacing and the application-limited rule. BBR is experimental and outside the bas
 
 ## ECN capability boundary
 
-ECN counts, ACK frames with ECN counts, validation of the peer's counts and the RFC 9002
-congestion response exist in the sans-I/O layer and are unit tested (`ecn.sans-io`, `partial`).
-They never run over UDP. Both socket directions are `unsupported`:
+Supported end to end across sans-I/O recovery and the optional FFM UDP socket backend (`ecn.sans-io`,
+`ecn.socket-marking`, `ecn.socket-reading`, `runner.ecn`, all `supported`, closing #257):
 
-- **Reading** (`ecn.socket-reading`). `DatagramChannel.receive` returns only the source address,
-  not the IP ECN field. `EndpointDriver.route` and `ConnectionDriver.loop` therefore pass ECN 0,
-  and the connection reports no counts.
-- **Marking** (`ecn.socket-marking`). The `Connection` constructor calls
-  `recovery.setSendingEcn(false)`, and `EndpointDriver` sets no `IP_TOS`. The JDK can mark,
-  though. On 2026-12-11, a JDK 21 `DatagramChannel` with `StandardSocketOptions.IP_TOS` set to 1,
-  2 and 3 sent IPv4 and IPv6 loopback datagrams. A Linux receiver read them back with ECN 1, 2
-  and 3. Other platforms were not checked. `IP_TOS` applies to a whole socket, and an endpoint's
-  connections share their socket, so one path that fails ECN validation cannot stop marking on
-  its own.
-
-Decision: socket ECN stays outside this baseline. Reading needs a native or FFM socket
-transport, which needs its own reviewed issue; it is not an implied new dependency of this work.
-Send-side marking through `IP_TOS` needs no new dependency and is tracked alongside socket reading
-and the unsupported runner `ecn` case (`runner.ecn`) in #257 (split from #116).
+- **Sans-I/O recovery** (`ecn.sans-io`). `Transmit` carries the per-datagram ECN codepoint (`ECT(0)`,
+  codepoint 2, while ECN is active), `SentPacket` tracks `ecnMarked` and path generation, and
+  `Recovery` validates peer `ACK_ECN` deltas per path, triggers RFC 9002 section 7.1 congestion
+  events on `CE`, disables ECN on bleaching, `ECT(1)` corruption, missing ECN counts, or PTO
+  blackhole fallback (after 2 unvalidated or 3 validated PTOs), preserves ECN on early 1-RTT
+  packets buffered before `Handshake` `Finished`, and re-arms ECN validation on migrated paths.
+- **Per-datagram socket marking and reading** (`ecn.socket-marking`, `ecn.socket-reading`).
+  `EcnDatagramSocket` uses `java.lang.foreign` (FFM) POSIX `sendmsg` (`IP_TOS` / `IPV6_TCLASS`,
+  including `IP_TOS` for IPv4-mapped targets on Linux dual-stack `AF_INET6` sockets) and `recvmsg`
+  (`IP_RECVTOS` / `IPV6_RECVTCLASS`) on 64-bit Linux (`x86_64`/`aarch64`) and macOS
+  (`arm64`/`x86_64`) across JDK 21 and JDK 25+, adding zero Maven or JNI binary dependencies.
+  Because marking is per datagram, disabling ECN on one bleached path leaves sibling connections on
+  a shared `QuicServer` socket marking `ECT(0)`. Inbound ECN is also preserved across
+  `QuicServer.DatagramFilter` hold and `inject`.
+- **Pure-Java fallback**. On other operating systems, when FFM native access is unavailable, or
+  when `EndpointConfig.Builder.ecnSocket(false)` (or `-Dio.github.mahmoudimus.quic.ecnSocket=false`)
+  is set, `EndpointDriver` falls back transparently to `DatagramChannel` with outbound ECN off and
+  inbound ECN reported as `0`.
 
 ## Migration and preferred address
 
@@ -184,6 +186,11 @@ whose first packet from its preferred address carries no PATH_CHALLENGE.
 [2026-12-11 v2 run](https://github.com/mahmoudimus/MicroProxy/blob/main/quic-interop/results/2026-12-11-v2.json):
 it passed against ngtcp2, picoquic and aioquic, and each pcap shows the client starting in v1 and
 the server moving the connection to v2.
+`ecn` is `supported` in both roles from the
+[2026-12-11 ecn run](https://github.com/mahmoudimus/MicroProxy/blob/main/quic-interop/results/2026-12-11-ecn.json):
+it passed 3/3 in each role against ngtcp2 (`ECT(0)`) and picoquic (`ECT(1)`) and 3/3 in MicroProxy
+self-interop (the pinned aioquic and quic-go images exit 127), with `tshark` confirming ECN-marked
+UDP packets and decrypted `ACK_ECN` frames in both directions.
 
 The
 [2026-12-11 pre-feature baseline](https://github.com/mahmoudimus/MicroProxy/blob/main/quic-interop/results/2026-12-11-baseline.json)
@@ -199,7 +206,7 @@ diagnostic, all `QuicConnectionException: timed out`) and intermittently failed 
 against quic-go (1/6 root diagnostic).
 
 Because that baseline predates F1 to F6 and records those failures, it does not close F7.
-`unsupported`: `ecn` (#257). `unverified` (owned by #258, split from #116 F7, awaiting a clean post-feature full matrix):
+`unverified` (owned by #258, split from #116 F7, awaiting a clean post-feature full matrix):
 multiplexing, longrtt, amplificationlimit, blackhole, handshakeloss, transferloss,
 handshakecorruption, transfercorruption, rebind-port and rebind-addr. F7 closes only once a
 post-feature full functional matrix passes and all 11 remaining `MUST` and `promised-optional`

@@ -15,8 +15,9 @@ import java.util.Objects;
  * @param datagram the datagram, from position 0 to its length
  * @param destination where to send it
  * @param source the local address to send it from, or null for the endpoint's default
+ * @param ecn the IP ECN codepoint to mark the datagram with (0 Not-ECT, 1 ECT(1), 2 ECT(0), 3 CE)
  */
-public record Transmit(ByteBuffer datagram, InetSocketAddress destination, InetSocketAddress source) {
+public record Transmit(ByteBuffer datagram, InetSocketAddress destination, InetSocketAddress source, int ecn) {
 
     /**
      * A datagram to send.
@@ -24,9 +25,24 @@ public record Transmit(ByteBuffer datagram, InetSocketAddress destination, InetS
      * @param datagram the datagram
      * @param destination where to send it
      * @param source the local address to send it from, or null for the endpoint's default
+     * @param ecn the IP ECN codepoint (0 to 3)
      */
     public Transmit {
         Objects.requireNonNull(datagram, "datagram");
         Objects.requireNonNull(destination, "destination");
+        if (ecn < 0 || ecn > 3) {
+            throw new IllegalArgumentException("ecn " + ecn);
+        }
+    }
+
+    /**
+     * A datagram to send without ECN marking (Not-ECT).
+     *
+     * @param datagram the datagram
+     * @param destination where to send it
+     * @param source the local address to send it from, or null for the endpoint's default
+     */
+    public Transmit(ByteBuffer datagram, InetSocketAddress destination, InetSocketAddress source) {
+        this(datagram, destination, source, 0);
     }
 }

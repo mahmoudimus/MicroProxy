@@ -448,6 +448,7 @@ public final class Recovery {
         if (packet.size() != 0) {
             path.deliveryRate.onPacketSent(now, packet, path.inFlightBytes);
         }
+        packet.setEcnMarked(sendingEcn);
         addInFlight(packet);
         SentPacket forgotten = space.sent(packetNumber, packet);
         if (forgotten != null) {
@@ -614,13 +615,20 @@ public final class Recovery {
             return;
         }
         boolean ackElicitingAcked = false;
-        long newlyAckedCount = 0;
+        long newlyAckedPathEcn = 0;
+        long newlyAckedOtherPathEcn = 0;
         for (long pn : newlyAcked.elements().toArray()) {
             SentPacket info = space.take(pn);
             if (info == null) {
                 continue;
             }
-            newlyAckedCount++;
+            if (info.ecnMarked()) {
+                if (info.pathGeneration() == path.generation()) {
+                    newlyAckedPathEcn++;
+                } else {
+                    newlyAckedOtherPathEcn++;
+                }
+            }
             if (info.largestAcked() >= 0) {
                 // The peer has our ACK of everything up to here; stop acknowledging those packets
                 // (RFC 9000 section 13.2.4)
@@ -666,15 +674,23 @@ public final class Recovery {
             ptoCount = 0;
         }
 
-        if (sendingEcn) {
+        if (sendingEcn && newlyAckedPathEcn > 0) {
             if (ack.ecn() != null) {
-                // Only in-order ACKs give a well-defined increase to compare with
+                // Only in-order ACKs give a well-defined increase to compare with; when an ACK
+                // spans ECN-marked packets from both an older path and the current path, advance
+                // the baseline so old-path bleaching/corruption/CE does not misclassify the new path.
                 if (newLargest) {
-                    processEcn(now, space, newlyAckedCount, ack.ecn(), space.largestAckedPacketSent);
+                    if (newlyAckedOtherPathEcn == 0) {
+                        processEcn(now, space, newlyAckedPathEcn, ack.ecn(), space.largestAckedPacketSent);
+                    } else {
+                        advanceEcnBaseline(space, ack.ecn());
+                    }
                 }
             } else {
-                sendingEcn = false; // ECN starts on, so an ACK without counts turns it off
+                disableEcn(); // ECN-marked packet acknowledged without ECN counts
             }
+        } else if (ack.ecn() != null && newLargest) {
+            advanceEcnBaseline(space, ack.ecn());
         }
         setLossDetectionTimer(now);
     }
@@ -696,16 +712,37 @@ public final class Recovery {
         space.lostPackets.values().removeIf(timeSent -> Math.max(0, now - timeSent) > twoPto);
     }
 
+    private void disableEcn() {
+        sendingEcn = false;
+        path.ecnFailed = true;
+    }
+
+    private static void advanceEcnBaseline(PacketSpace space, Frame.EcnCounts ecn) {
+        if (ecn.ect0() >= space.ecnFeedback.ect0()
+                && ecn.ect1() >= space.ecnFeedback.ect1()
+                && ecn.ce() >= space.ecnFeedback.ce()) {
+            space.ecnFeedback = ecn;
+        }
+    }
+
     private void processEcn(long now, PacketSpace space, long newlyAcked, Frame.EcnCounts ecn, long largestSentTime) {
         boolean ce;
         try {
             ce = space.detectEcn(newlyAcked, ecn);
         } catch (IllegalArgumentException e) {
-            // Halt ECN; the counts may be garbage, so forget them too
-            sendingEcn = false;
-            space.ecnFeedback = new Frame.EcnCounts(0, 0, 0);
+            // Halt ECN on this path; keep monotonic peer counts as baseline for future paths, or
+            // zero them if the peer regressed.
+            disableEcn();
+            if (ecn.ect0() >= space.ecnFeedback.ect0()
+                    && ecn.ect1() >= space.ecnFeedback.ect1()
+                    && ecn.ce() >= space.ecnFeedback.ce()) {
+                space.ecnFeedback = ecn;
+            } else {
+                space.ecnFeedback = new Frame.EcnCounts(0, 0, 0);
+            }
             return;
         }
+        path.ecnValidated = true;
         if (ce) {
             congestionEventCount++;
             path.congestion.onCongestionEvent(now, largestSentTime, false, true, 0);
@@ -753,6 +790,11 @@ public final class Recovery {
         space.lossProbes = (int) Math.min((long) space.lossProbes + count, Integer.MAX_VALUE);
         ptoCount = ptoCount == Integer.MAX_VALUE ? ptoCount : ptoCount + 1;
         probeTimeoutCount++;
+        // RFC 9000 section 13.4.2.2 / RFC 9002 section 7.1: if ECN-marked packets are dropped by
+        // an on-path blackhole, stop marking ECN on PTO retries so probes traverse as Not-ECT.
+        if (sendingEcn && ptoCount >= (path.ecnValidated ? 3 : 2)) {
+            disableEcn();
+        }
         setLossDetectionTimer(now);
     }
 

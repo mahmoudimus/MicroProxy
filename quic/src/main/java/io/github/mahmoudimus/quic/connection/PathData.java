@@ -38,6 +38,10 @@ public final class PathData {
     boolean challengePending;
     /** Whether the peer is known to receive on this address (RFC 9000 section 8). */
     boolean validated;
+    /** Whether at least one ECN-marked packet sent on this path was validated by peer ACK_ECN counts. */
+    boolean ecnValidated;
+    /** Whether ECN marking failed on this path (bleaching, corruption, missing counts, or PTO fallback). */
+    boolean ecnFailed;
     /** Bytes of datagrams sent on the path. */
     long totalSent;
     /** Bytes of datagrams received on the path. */

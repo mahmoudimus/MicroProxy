@@ -126,7 +126,7 @@ public final class Connection {
 
     private record Close(boolean application, long code, long frameType, String reason) {}
 
-    private record EarlyPacket(long number, Packet packet, ConnectionId destination) {}
+    private record EarlyPacket(long number, Packet packet, ConnectionId destination, int ecn) {}
 
     /** A packet being assembled in the current datagram. */
     private static final class OpenPacket {
@@ -360,6 +360,7 @@ public final class Connection {
     /** Whether 0-RTT was attempted and not accepted: a client's rejected by the server, or a server's refused. */
     private boolean zeroRttRefused;
     private boolean receivingEcn;
+    private boolean ecnAllowed;
     private StatelessResetToken peerResetToken;
 
     /** A client's cache of tickets and tokens, and its key there; null on a server or without one. */
@@ -401,7 +402,7 @@ public final class Connection {
         this.logId = initialDcid.toString();
         this.recoveryConfig = config.recoveryConfig(allowMtud);
         this.recovery = new Recovery(side, recoveryConfig, timers, random, now, remote, null);
-        recovery.setSendingEcn(false); // the socket layer cannot mark ECN
+        recovery.setSendingEcn(false); // off until setEcnSupported(true) enables it
         if (addressValidated) {
             recovery.setAddressValidated();
         }
@@ -1011,7 +1012,7 @@ public final class Connection {
             // A server must not process 1-RTT packets before its handshake completes (RFC 9001
             // section 5.7), but keeps a few that overtook the client's Finished
             if (early1rtt.size() < MAX_EARLY_1RTT_PACKETS) {
-                early1rtt.add(new EarlyPacket(number, packet, header.destinationId()));
+                early1rtt.add(new EarlyPacket(number, packet, header.destinationId(), ecn));
             }
             return;
         }
@@ -1031,7 +1032,7 @@ public final class Connection {
                 }
                 boolean closed = isClosed();
                 ConnectionError r = processAuthenticated(now, SpaceId.DATA, e.number(), e.packet(),
-                        e.packet().header(), 0);
+                        e.packet().header(), e.ecn());
                 finishPacket(now, r, closed);
             }
         }
@@ -1698,6 +1699,9 @@ public final class Connection {
     /** The current path changed: datagrams that no longer fit go, and the application is told. */
     private void pathChanged(long now, PathData path) {
         remote = path.remote();
+        if (ecnAllowed) {
+            recovery.setSendingEcn(!path.ecnFailed);
+        }
         int max = maxDatagramSize();
         if (max >= 0) {
             datagrams.dropOversized(max);
@@ -2494,6 +2498,7 @@ public final class Connection {
         }
         boolean appLimited = false;
         while (out.size() < maxDatagrams) {
+            int ecn = recovery.sendingEcn() ? 2 : 0;
             boolean[] limited = new boolean[1];
             ByteBuffer d = buildDatagram(now, limited);
             if (d == null) {
@@ -2503,12 +2508,13 @@ public final class Connection {
                 appLimited = !limited[0];
                 break;
             }
-            out.add(new Transmit(d, path.remote(), path.local()));
+            out.add(new Transmit(d, path.remote(), path.local(), ecn));
         }
         if (out.size() < maxDatagrams && state == State.ESTABLISHED) {
+            int ecn = recovery.sendingEcn() ? 2 : 0;
             ByteBuffer mtuProbe = buildMtuProbe(now);
             if (mtuProbe != null) {
-                out.add(new Transmit(mtuProbe, path.remote(), path.local()));
+                out.add(new Transmit(mtuProbe, path.remote(), path.local(), ecn));
             }
         }
         recovery.setAppLimited(appLimited);
@@ -2850,7 +2856,8 @@ public final class Connection {
     private void writeCloseFrames(long now, SpaceId id, PacketSpace space, ByteBuffer out) {
         int limit = out.limit();
         if (!space.pendingAcks().ranges().isEmpty()) {
-            Frame.Ack ack = space.pendingAcks().ackFrame(now, config.ackDelayExponent, null);
+            Frame.Ack ack = space.pendingAcks().ackFrame(now, config.ackDelayExponent,
+                    receivingEcn ? space.ecnCounters() : null);
             if (ack != null && out.position() + ack.encodedLength() + 64 <= limit) {
                 ack.encode(out);
             }
@@ -3810,6 +3817,22 @@ public final class Connection {
      */
     public Recovery recovery() {
         return recovery;
+    }
+
+    /**
+     * Sets whether the underlying socket can mark outgoing datagrams with ECN codepoints. When both
+     * {@code supported} and {@link TransportConfig#ecn()} are true, outgoing packets on paths where
+     * ECN has not failed are marked {@code ECT(0)} (codepoint {@code 2}).
+     *
+     * @param supported whether the socket layer supports per-datagram outbound ECN marking
+     */
+    public void setEcnSupported(boolean supported) {
+        this.ecnAllowed = supported && config.ecn;
+        if (!this.ecnAllowed) {
+            recovery.setSendingEcn(false);
+        } else {
+            recovery.setSendingEcn(!recovery.path().ecnFailed);
+        }
     }
 
     /**
