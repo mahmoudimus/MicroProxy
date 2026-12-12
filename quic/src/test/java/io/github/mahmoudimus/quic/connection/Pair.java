@@ -23,6 +23,7 @@ import java.util.Map;
 import java.util.PriorityQueue;
 import java.util.Random;
 import java.util.Set;
+import java.util.function.IntUnaryOperator;
 import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 
@@ -75,6 +76,10 @@ final class Pair {
     Predicate<ByteBuffer> dropFromClient = d -> false;
     /** Drops datagrams the server sends when it returns true. */
     Predicate<ByteBuffer> dropFromServer = d -> false;
+    /** Transforms ECN codepoints on client -> server datagrams; returning < 0 drops the datagram. */
+    IntUnaryOperator clientEcn = ecn -> ecn;
+    /** Transforms ECN codepoints on server -> client datagrams; returning < 0 drops the datagram. */
+    IntUnaryOperator serverEcn = ecn -> ecn;
     /** Where the network takes what the server sends to an address: to that address, unless changed. */
     UnaryOperator<InetSocketAddress> serverRoute = a -> a;
     /**
@@ -97,8 +102,20 @@ final class Pair {
     }
 
     Pair(EndpointConfig serverEndpoint, ServerConfig serverConfig, EndpointConfig clientEndpoint) {
-        server = new TestEndpoint(new Endpoint(serverEndpoint, serverConfig, true), address(4433));
-        client = new TestEndpoint(new Endpoint(clientEndpoint, null, true), address(50000));
+        this(serverEndpoint, serverConfig, clientEndpoint, false);
+    }
+
+    Pair(EndpointConfig serverEndpoint, ServerConfig serverConfig, EndpointConfig clientEndpoint, boolean allowEcn) {
+        server = new TestEndpoint(new Endpoint(serverEndpoint, serverConfig, true, allowEcn), address(4433));
+        client = new TestEndpoint(new Endpoint(clientEndpoint, null, true, allowEcn), address(50000));
+    }
+
+    static Pair withEcn() {
+        return withEcn(TransportConfig.defaults());
+    }
+
+    static Pair withEcn(TransportConfig transport) {
+        return new Pair(EndpointConfig.defaults(), serverConfig(transport), EndpointConfig.defaults(), true);
     }
 
     /** The client TLS settings of a {@link #seeded} pair, or null for {@link #clientTls()}. */
@@ -260,6 +277,8 @@ final class Pair {
         Transmit t = from.routing.remove(d);
         InetSocketAddress source = t != null && t.source() != null ? t.source() : from.address;
         InetSocketAddress destination = t != null ? t.destination() : peer.address;
+        int ecn = t != null ? t.ecn() : 0;
+        ecn = (from == client ? clientEcn : serverEcn).applyAsInt(ecn);
         if (from == server) {
             destination = serverRoute.apply(destination);
             source = serverSource.apply(source);
@@ -272,7 +291,7 @@ final class Pair {
             misaddressed++;
             return;
         }
-        if (d.remaining() > mtu || drop.test(d.duplicate())) {
+        if (ecn < 0 || d.remaining() > mtu || drop.test(d.duplicate())) {
             return;
         }
         if (to == server) {
@@ -301,10 +320,10 @@ final class Pair {
         // A copy: the receiver keeps views of the buffer
         ByteBuffer copy = ByteBuffer.allocate(d.remaining()).put(d).flip();
         InetSocketAddress local = destination.equals(to.address) ? null : destination;
-        to.inbound.add(new Inbound(at, to.sequence++, source, local, copy));
+        to.inbound.add(new Inbound(at, to.sequence++, source, local, ecn, copy));
         if (duplicateRate > 0 && random.nextDouble() < duplicateRate) {
             ByteBuffer twin = ByteBuffer.allocate(copy.remaining()).put(copy.duplicate()).flip();
-            to.inbound.add(new Inbound(at + 1 + random.nextInt(5_000_000), to.sequence++, source, local, twin));
+            to.inbound.add(new Inbound(at + 1 + random.nextInt(5_000_000), to.sequence++, source, local, ecn, twin));
         }
     }
 
@@ -364,10 +383,15 @@ final class Pair {
      *
      * @param local the address it was sent to, or null for the endpoint's own
      */
-    record Inbound(long time, long sequence, InetSocketAddress from, InetSocketAddress local, ByteBuffer datagram) {
+    record Inbound(long time, long sequence, InetSocketAddress from, InetSocketAddress local, int ecn,
+            ByteBuffer datagram) {
+
+        Inbound(long time, long sequence, InetSocketAddress from, InetSocketAddress local, ByteBuffer datagram) {
+            this(time, sequence, from, local, 0, datagram);
+        }
 
         Inbound(long time, long sequence, InetSocketAddress from, ByteBuffer datagram) {
-            this(time, sequence, from, null, datagram);
+            this(time, sequence, from, null, 0, datagram);
         }
     }
 
@@ -377,8 +401,13 @@ final class Pair {
      * @param source the address it left from
      * @param destination where it went
      * @param head its first bytes, enough for a short header's Destination Connection ID
+     * @param ecn the outbound ECN codepoint
      */
-    record Sent(InetSocketAddress source, InetSocketAddress destination, byte[] head) {
+    record Sent(InetSocketAddress source, InetSocketAddress destination, byte[] head, int ecn) {
+
+        Sent(InetSocketAddress source, InetSocketAddress destination, byte[] head) {
+            this(source, destination, head, 0);
+        }
         static final int HEAD = 1 + 20;
 
         /** The Destination Connection ID of a short-header packet, in hex, or null for a long header. */
@@ -429,13 +458,13 @@ final class Pair {
                 Inbound in = inbound.poll();
                 bytesReceivedAt.merge(in.local() == null ? address : in.local(), (long) in.datagram().remaining(),
                         Long::sum);
-                Endpoint.DatagramEvent e = endpoint.handle(now, in.from(), 0, in.datagram().duplicate());
+                Endpoint.DatagramEvent e = endpoint.handle(now, in.from(), in.ecn(), in.datagram().duplicate());
                 switch (e) {
-                    case Endpoint.DatagramEvent.Deliver d -> d.connection().handleDatagram(now, in.local(), in.from(), 0,
-                            in.datagram());
+                    case Endpoint.DatagramEvent.Deliver d -> d.connection().handleDatagram(now, in.local(), in.from(),
+                            in.ecn(), in.datagram());
                     case Endpoint.DatagramEvent.NewConnection n -> {
                         connections.add(n.connection());
-                        n.connection().handleDatagram(now, in.local(), in.from(), 0, in.datagram());
+                        n.connection().handleDatagram(now, in.local(), in.from(), in.ecn(), in.datagram());
                     }
                     case Endpoint.DatagramEvent.Response r -> {
                         responses.add(r.datagram().duplicate());
@@ -460,7 +489,7 @@ final class Pair {
                     byte[] head = new byte[Math.min(d.remaining(), Sent.HEAD)];
                     d.get(head);
                     sent.add(new Sent(t.source() == null ? address : t.source(),
-                            t.destination(), head));
+                            t.destination(), head, t.ecn()));
                 }
                 for (EndpointEvent e; (e = c.pollEndpointEvent()) != null; ) {
                     endpoint.handleEvent(c, e);
