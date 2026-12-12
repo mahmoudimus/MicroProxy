@@ -51,6 +51,7 @@ public final class QuicConnection implements AutoCloseable {
 
     /** Waits for the handshake; called by the client right after connecting. */
     void awaitConnected(long timeoutNanos) throws IOException {
+        driver.wake();
         driver.lock.lock();
         try {
             long deadline = timeoutNanos < 0 ? Long.MAX_VALUE : driver.now() + timeoutNanos;
@@ -89,6 +90,7 @@ public final class QuicConnection implements AutoCloseable {
      * @throws InterruptedIOException if interrupted while waiting
      */
     public boolean awaitHandshake(Duration timeout) throws IOException {
+        driver.wake();
         driver.lock.lock();
         try {
             long deadline = timeout == null ? Long.MAX_VALUE : driver.now() + timeout.toNanos();

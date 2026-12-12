@@ -99,9 +99,9 @@ class CompatibleVersionNegotiationTest {
         VersionInformation sent = pair.serverConnection().peerParams().versionInformation();
         assertEquals(QuicVersion.V1.wireValue(), sent.chosenVersion());
         assertEquals(List.of(QuicVersion.V1.wireValue(), QuicVersion.V2.wireValue()), sent.availableVersions());
-        // The server kept version 1 and sent no version_information: nothing to authenticate
+        // Default v2-capable server keeps version 1 and authenticates it via version_information
         assertEquals(QuicVersion.V1, client.version());
-        assertNull(client.authenticatedVersion());
+        assertEquals(QuicVersion.V1, client.authenticatedVersion());
         assertTrue(client.isHandshakeConfirmed());
     }
 
@@ -141,12 +141,39 @@ class CompatibleVersionNegotiationTest {
 
     @Test
     void clientWithoutCompatibleVersionsSendsNoVersionInformation() {
-        Pair pair = new Pair();
+        // A version-1-only client endpoint without compatibleVersions is not a v2 endpoint (RFC 9369
+        // section 4 does not apply) and sends no version_information.
+        EndpointConfig v1Only = EndpointConfig.builder().supportedVersions(QuicVersion.V1).build();
+        Pair pair = new Pair(v1Only, Pair.serverConfig(TransportConfig.defaults()), v1Only);
         Connection client = pair.connect(Pair.clientConfig());
         assertTrue(client.isHandshakeConfirmed());
         assertNull(pair.serverConnection().peerParams().versionInformation());
         assertNull(client.authenticatedVersion());
         assertEquals(QuicVersion.V1, client.version());
+    }
+
+    @Test
+    void defaultV2CapableClientWithoutCompatibleVersionsSendsAndValidatesVersionInformation() {
+        // RFC 9369 section 4: an endpoint that supports version 2 (EndpointConfig.defaults()) sends,
+        // processes and validates version_information even on a version 1 connection without switching.
+        Pair pair = new Pair();
+        Connection client = pair.connect(Pair.clientConfig());
+        assertTrue(client.isHandshakeConfirmed());
+        assertEquals(new VersionInformation(QuicVersion.V1.wireValue(), List.of(QuicVersion.V1.wireValue())),
+                pair.serverConnection().peerParams().versionInformation());
+        assertEquals(new VersionInformation(QuicVersion.V1.wireValue(),
+                List.of(QuicVersion.V1.wireValue(), QuicVersion.V2.wireValue())),
+                client.peerParams().versionInformation());
+        assertEquals(QuicVersion.V1, client.authenticatedVersion());
+        assertEquals(QuicVersion.V1, client.version());
+
+        // Mismatched Chosen Version from the server is rejected with VERSION_NEGOTIATION_ERROR (0x11)
+        Pair badServer = new Pair();
+        badServer.server.endpoint.serverVersionInformation = v -> new VersionInformation(QuicVersion.V2.wireValue(),
+                List.of(QuicVersion.V2.wireValue(), QuicVersion.V1.wireValue()));
+        Connection rejected = badServer.connect(Pair.clientConfig());
+        assertNull(rejected.authenticatedVersion());
+        assertClosedByClient(rejected, badServer.serverConnection(), VERSION_NEGOTIATION_ERROR);
     }
 
     @Test
@@ -307,7 +334,7 @@ class CompatibleVersionNegotiationTest {
         pair.drive();
 
         assertEquals(QuicVersion.V1, client.version());
-        assertNull(client.authenticatedVersion(), "the server sent no version_information");
+        assertEquals(QuicVersion.V1, client.authenticatedVersion());
         assertTrue(client.isHandshakeConfirmed());
         assertNull(client.closeReason());
     }

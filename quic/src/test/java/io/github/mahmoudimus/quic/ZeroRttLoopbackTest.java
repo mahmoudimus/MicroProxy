@@ -178,6 +178,47 @@ class ZeroRttLoopbackTest {
     }
 
     @Test
+    void zeroRttRequestWithoutServerDelayIsServedFromEarlyData() throws Exception {
+        QuicServer server = server(true);
+        for (int i = 0; i < 5; i++) {
+            QuicClient client = client(true);
+            prime(client, server);
+            try (QuicConnection c = client.connectEarly(server.localAddress(), "localhost", Duration.ofSeconds(10))) {
+                assertTrue(c.isZeroRtt(), "iteration " + i + " returned before the handshake");
+                assertEquals("early:GET /" + i, exchange(c, "GET /" + i));
+                assertTrue(c.awaitHandshake(Duration.ofSeconds(10)));
+                assertTrue(c.earlyDataAccepted());
+                assertTrue(c.isResumed());
+            }
+        }
+    }
+
+    @Test
+    void zeroRttConnectEarlyAwaitHandshakeOrPollingWithoutEarlyWriteCompletesHandshake() throws Exception {
+        QuicServer server = server(true);
+        QuicClient client1 = client(true);
+        prime(client1, server);
+        try (QuicConnection c = client1.connectEarly(server.localAddress(), "localhost", Duration.ofSeconds(10))) {
+            assertTrue(c.isZeroRtt());
+            assertTrue(c.awaitHandshake(Duration.ofSeconds(10)));
+            assertTrue(c.isResumed());
+            assertEquals("late:after", exchange(c, "after"));
+        }
+
+        QuicClient client2 = client(true);
+        prime(client2, server);
+        try (QuicConnection c = client2.connectEarly(server.localAddress(), "localhost", Duration.ofSeconds(10))) {
+            assertTrue(c.isZeroRtt());
+            long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+            while (!c.isHandshakeComplete() && System.nanoTime() < deadline) {
+                Thread.sleep(2);
+            }
+            assertTrue(c.isHandshakeComplete(), "polling isHandshakeComplete must progress without blocking await");
+            assertTrue(c.isResumed());
+        }
+    }
+
+    @Test
     void withoutATicketConnectEarlyWaitsForTheHandshake() throws Exception {
         QuicServer server = server(true);
         QuicClient client = client(true);

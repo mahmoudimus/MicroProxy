@@ -245,9 +245,11 @@ public final class ClientConfig {
          * if the server's authenticated {@code version_information} does not confirm the version
          * in use. A profile's own {@code version_information} takes precedence over this list, so
          * that its bytes stay the browser's. Each version must be enabled in the endpoint's {@link
-         * EndpointConfig#supportedVersions()}. Without a profile, an attempt in version 2 (RFC 9369
-         * section 4) or one that Version Negotiation caused sends {@code version_information} even
-         * with no versions listed here, and checks the server's. While the server moves the
+         * EndpointConfig#supportedVersions()}. Without a profile, an endpoint that supports version
+         * 2 (RFC 9369 section 4, the default in {@link EndpointConfig}), an attempt in version 2, or
+         * one that Version Negotiation caused sends {@code version_information} (listing only its
+         * own version when none are listed here, so the server keeps it) and checks the server's.
+         * While the server moves the
          * connection, 0-RTT packets stay in {@link #version}, whose keys they use (RFC 9369 section
          * 4.1), and the tickets and tokens the connection receives are kept for the version it
          * ends in (section 5).

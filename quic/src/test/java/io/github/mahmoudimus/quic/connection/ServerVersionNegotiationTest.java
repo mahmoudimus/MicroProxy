@@ -131,9 +131,12 @@ class ServerVersionNegotiationTest {
         Connection client = pair.connect(Pair.clientConfig());
         Connection server = pair.serverConnection();
 
-        assertNull(server.peerParams().versionInformation(), "the client sent no version_information");
+        assertEquals(new VersionInformation(QuicVersion.V1.wireValue(), List.of(QuicVersion.V1.wireValue())),
+                server.peerParams().versionInformation(),
+                "default v2-capable client lists only V1 when compatibleVersions is empty");
         assertEquals(QuicVersion.V1, server.version());
         assertEquals(QuicVersion.V1, client.version());
+        assertEquals(QuicVersion.V1, client.authenticatedVersion());
         assertTrue(client.isHandshakeConfirmed());
         // The server still names its choice and its versions
         assertEquals(new VersionInformation(QuicVersion.V1.wireValue(),
@@ -235,7 +238,8 @@ class ServerVersionNegotiationTest {
 
     @Test
     void defaultServerKeepsTheClientsVersionAndSendsNoVersionInformation() {
-        Pair pair = new Pair(EndpointConfig.builder().supportedVersions(QuicVersion.V2, QuicVersion.V1).build(),
+        // Version-1-only server endpoint with compatibleVersionNegotiation off sends no version_information.
+        Pair pair = new Pair(EndpointConfig.builder().supportedVersions(QuicVersion.V1).build(),
                 ServerConfig.builder(Pair.serverTls()).build(), EndpointConfig.defaults());
         Connection client = pair.connect(offering(QuicVersion.V2));
         assertEquals(QuicVersion.V1, pair.serverConnection().version());
@@ -243,6 +247,45 @@ class ServerVersionNegotiationTest {
         assertNull(client.peerParams().versionInformation());
         assertNull(client.authenticatedVersion());
         assertTrue(client.isHandshakeConfirmed());
+    }
+
+    @Test
+    void defaultV2CapableServerKeepsTheClientsVersionAndSendsAndValidatesVersionInformation() {
+        // RFC 9369 section 4: a server endpoint that supports version 2 sends and validates
+        // version_information even with compatibleVersionNegotiation off, while keeping the client's
+        // Initial version rather than switching to V2.
+        Pair pair = new Pair(EndpointConfig.builder().supportedVersions(QuicVersion.V2, QuicVersion.V1).build(),
+                ServerConfig.builder(Pair.serverTls()).build(), EndpointConfig.defaults());
+        Connection client = pair.connect(offering(QuicVersion.V2));
+        assertEquals(QuicVersion.V1, pair.serverConnection().version());
+        assertEquals(QuicVersion.V1, client.version());
+        assertEquals(new VersionInformation(QuicVersion.V1.wireValue(),
+                List.of(QuicVersion.V2.wireValue(), QuicVersion.V1.wireValue())),
+                client.peerParams().versionInformation());
+        assertEquals(QuicVersion.V1, client.authenticatedVersion());
+        assertTrue(client.isHandshakeConfirmed());
+
+        // And a forged/mismatched client Chosen Version is rejected with VERSION_NEGOTIATION_ERROR (0x11):
+        // re-encrypt the client's V1 Initial (whose version_information says Chosen Version = V1) as V2.
+        Pair mismatched = new Pair(EndpointConfig.builder().supportedVersions(QuicVersion.V2, QuicVersion.V1).build(),
+                ServerConfig.builder(Pair.serverTls()).build(), EndpointConfig.defaults());
+        mismatched.dropFromClient = d -> {
+            ByteBuffer v2 = asVersion2(d);
+            if (v2 == null) {
+                return false;
+            }
+            mismatched.server.inbound.add(new Pair.Inbound(
+                    mismatched.time, mismatched.server.sequence++, mismatched.client.address, v2));
+            return true;
+        };
+        Connection badClient = mismatched.connect(offering(QuicVersion.V2));
+        Connection srv = mismatched.serverConnection();
+        assertNotNull(srv);
+        assertTrue(srv.isClosed());
+        assertEquals(ConnectionError.Kind.TRANSPORT_ERROR, srv.closeReason().kind());
+        assertEquals(VERSION_NEGOTIATION_ERROR, srv.closeReason().code());
+        assertEquals(ConnectionError.Kind.CONNECTION_CLOSED, badClient.closeReason().kind());
+        assertEquals(VERSION_NEGOTIATION_ERROR, badClient.closeReason().code());
     }
 
     // ---------------------------------------------------------------------------------------

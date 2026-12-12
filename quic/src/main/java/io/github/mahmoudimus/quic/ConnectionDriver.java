@@ -36,12 +36,15 @@ final class ConnectionDriver implements Runnable {
     static final int INBOUND_CAPACITY = 1024;
     /** Datagrams handled per wake-up in each direction. */
     private static final int BATCH = 64;
+    /** Brief coalesce window before a 0-RTT connection sends a bare ClientHello without early data. */
+    private static final long EARLY_DATA_COALESCE_NANOS = TimeUnit.MILLISECONDS.toNanos(5);
 
     private record Inbound(InetSocketAddress local, InetSocketAddress from, int ecn, ByteBuffer datagram) {}
 
     private final EndpointDriver endpoint;
     private final Connection conn;
     private final boolean server;
+    private final boolean deferInitial;
     final ReentrantLock lock = new ReentrantLock();
     /** Signalled when the connection reports events: streams readable or writable, closure. */
     final Condition changed = lock.newCondition();
@@ -72,16 +75,26 @@ final class ConnectionDriver implements Runnable {
     private Boolean migrated;
 
     ConnectionDriver(EndpointDriver endpoint, Connection conn, boolean server) {
+        this(endpoint, conn, server, false);
+    }
+
+    ConnectionDriver(EndpointDriver endpoint, Connection conn, boolean server, boolean deferInitial) {
         this.endpoint = endpoint;
         this.conn = conn;
         this.server = server;
+        this.deferInitial = deferInitial;
         this.facade = new QuicConnection(this);
         this.observer = endpoint.observer();
         this.startedNanos = endpoint.clock.nanoTime();
     }
 
     void start() {
-        thread = Thread.ofVirtual().name(endpoint.name() + "-conn-" + conn.remoteAddress().getPort()).start(this);
+        Thread t = Thread.ofVirtual().name(endpoint.name() + "-conn-" + conn.remoteAddress().getPort()).unstarted(this);
+        this.thread = t;
+        t.start();
+        if (wakeRequested.get() || stopped) {
+            LockSupport.unpark(t);
+        }
     }
 
     Connection connection() {
@@ -135,6 +148,9 @@ final class ConnectionDriver implements Runnable {
             notify(() -> observer.opened(facade));
         }
         try {
+            if (deferInitial && !wakeRequested.get() && !stopped) {
+                LockSupport.parkNanos(this, EARLY_DATA_COALESCE_NANOS);
+            }
             loop();
         } catch (RuntimeException | Error e) {
             LOG.log(System.Logger.Level.ERROR, "connection to " + conn.remoteAddress() + " failed", e);

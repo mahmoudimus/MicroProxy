@@ -420,6 +420,9 @@ final class EndpointDriver implements AutoCloseable {
         ConnectionDriver created = null;
         endpointLock.lock();
         try {
+            if (closed) {
+                return;
+            }
             event = endpoint.handle(now, from, ecn, datagram.duplicate(), accept);
             if (event instanceof Endpoint.DatagramEvent.NewConnection n) {
                 created = new ConnectionDriver(this, n.connection(), true);
@@ -651,14 +654,22 @@ final class EndpointDriver implements AutoCloseable {
 
     ConnectionDriver connect(ClientConfig config, InetSocketAddress remote, String serverName,
             SessionCache cache) throws IOException {
+        return connect(config, remote, serverName, cache, false);
+    }
+
+    ConnectionDriver connect(ClientConfig config, InetSocketAddress remote, String serverName,
+            SessionCache cache, boolean deferZeroRtt) throws IOException {
         if (closed) {
             throw new ClosedChannelException();
         }
         ConnectionDriver driver;
         endpointLock.lock();
         try {
+            if (closed) {
+                throw new ClosedChannelException();
+            }
             Connection conn = endpoint.connect(clock.nanoTime(), config, remote, serverName, cache);
-            driver = new ConnectionDriver(this, conn, false);
+            driver = new ConnectionDriver(this, conn, false, deferZeroRtt && conn.isZeroRtt());
             driver.useSocket(acquirePrimary());
             drivers.put(conn, driver);
         } finally {
@@ -683,6 +694,9 @@ final class EndpointDriver implements AutoCloseable {
         try {
             endpointLock.lock();
             try {
+                if (closed) {
+                    throw new ClosedChannelException();
+                }
                 Connection conn = endpoint.restartAfterVersionNegotiation(clock.nanoTime(), failed.connection());
                 if (conn == null) {
                     return null;
@@ -734,11 +748,17 @@ final class EndpointDriver implements AutoCloseable {
     /** Closes every connection, gives them a moment to send CONNECTION_CLOSE, then stops. */
     @Override
     public void close() {
-        if (closed) {
-            return;
+        List<ConnectionDriver> all;
+        endpointLock.lock();
+        try {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            all = new ArrayList<>(drivers.values());
+        } finally {
+            endpointLock.unlock();
         }
-        closed = true;
-        List<ConnectionDriver> all = new ArrayList<>(drivers.values());
         for (ConnectionDriver d : all) {
             d.closeForShutdown();
         }
