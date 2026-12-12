@@ -228,6 +228,11 @@ final class Http3UpstreamStream extends ServerConnection {
     }
 
     @Override
+    boolean awaitResponseHeadFullDuplex() throws IOException {
+        return awaitResponseHead();
+    }
+
+    @Override
     boolean awaitResponseHead() throws IOException {
         try {
             if (!reader.awaitHead(connection.readTimeoutNanos())) {

@@ -200,6 +200,11 @@ final class Http2UpstreamStream extends ServerConnection implements StreamSocket
     }
 
     @Override
+    boolean awaitResponseHeadFullDuplex() throws IOException {
+        return awaitResponseHead();
+    }
+
+    @Override
     boolean awaitResponseHead() throws IOException {
         int idle = connection.server.idleTimeoutMillis();
         long nanos = idle > 0 ? TimeUnit.MILLISECONDS.toNanos(idle) : Long.MAX_VALUE;

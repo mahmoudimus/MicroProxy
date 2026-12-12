@@ -43,6 +43,8 @@ class ServerConnection {
     // Not final: a connection made before its client's ClientHello was read gets TLS layered over
     // it afterwards (layerTls), before anything else uses it.
     Socket socket;
+    /** The plain TCP socket underneath any TLS {@link #socket}; closed first on mid-exchange abort. */
+    volatile Socket transport;
     ByteReader in;
     OutputStream out;
     HttpCodec.HttpWriter writer;
@@ -164,6 +166,7 @@ class ServerConnection {
         this.chainedProxy = chainedProxy;
         this.reachesOrigin = reachesOrigin;
         this.socket = socket;
+        this.transport = socket;
         this.in = in;
         this.out = out;
         this.writer = new HttpCodec.HttpWriter(out);
@@ -180,6 +183,7 @@ class ServerConnection {
         this.chainedProxy = chainedProxy;
         this.reachesOrigin = true;
         this.socket = socket;
+        this.transport = socket;
         this.in = null;
         this.out = null;
         this.writer = null;
@@ -288,6 +292,19 @@ class ServerConnection {
      */
     boolean awaitResponseHead() throws IOException {
         in.awaitNext();
+        if (in.buffered() > 0) return true;
+        closedByServer = true;
+        return false;
+    }
+
+    /**
+     * Like {@link #awaitResponseHead()}, but leaves the socket's input open on a read timeout so a
+     * full-duplex exchange whose upload is still making progress can keep waiting for the response.
+     */
+    boolean awaitResponseHeadFullDuplex() throws IOException {
+        if (!in.awaitData()) {
+            throw new java.net.SocketTimeoutException("no response from the server");
+        }
         if (in.buffered() > 0) return true;
         closedByServer = true;
         return false;
@@ -477,6 +494,11 @@ class ServerConnection {
             ScheduledFuture<?> timer = expiry;
             if (timer != null) timer.cancel(false);
             if (countedAt != 0) cluster.closed(ClientFlowContext.now() - countedAt, closedByServer);
+            Socket raw = transport;
+            if (inExchange && socket instanceof SSLSocket && raw != null && raw != socket) {
+                // Unblock any writer holding SSLSocketOutputRecord.recordLock before SSLSocket.close().
+                Tls.closeQuietly(raw);
+            }
             Tls.closeQuietly(socket);
             Runnable detach = onDetach;
             if (detach != null) {

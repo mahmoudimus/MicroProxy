@@ -3,7 +3,7 @@ package org.microproxy.impl;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 import java.net.InetSocketAddress;
-import java.util.Arrays;
+import java.util.concurrent.atomic.AtomicLongArray;
 import java.util.EnumSet;
 import java.util.Optional;
 import java.util.OptionalInt;
@@ -39,8 +39,9 @@ final class ClientFlowContext extends FlowContext {
     static final int RESPONSE_COMPLETE = 8;
     private static final int EXCHANGE_MARKS = 9;
 
-    // Written on the connection's thread; trackers on other threads may see slightly stale values.
-    private final long[] marks = new long[EXCHANGE_MARKS];
+    // Atomic because full-duplex exchanges mark REQUEST_SENT from RequestPump while the exchange
+    // thread marks FIRST_RESPONSE_BYTE and RESPONSE_COMPLETE.
+    private final AtomicLongArray marks = new AtomicLongArray(EXCHANGE_MARKS);
     private long startNanos;
     private long startMillis;
     private long clientTlsStart;
@@ -148,7 +149,7 @@ final class ClientFlowContext extends FlowContext {
 
     /** Forgets the previous exchange: the first byte of a new request has arrived. */
     void startExchange() {
-        Arrays.fill(marks, 0);
+        for (int i = 0; i < EXCHANGE_MARKS; i++) marks.set(i, 0L);
         upstreamStatus = 0;
         chunkedWithContentLength = false;
         tunnelBackend = null;
@@ -177,19 +178,17 @@ final class ClientFlowContext extends FlowContext {
 
     /** Records that phase {@code mark} happened now. */
     void mark(int mark) {
-        marks[mark] = now();
+        marks.set(mark, now());
     }
 
     /** When phase {@code mark} happened ({@link System#nanoTime()}), or 0 if it has not. */
     long markNanos(int mark) {
-        return marks[mark];
+        return marks.get(mark);
     }
 
     /** Records that phase {@code mark} happened now, unless it already has (it began earlier). */
     void markFirst(int mark) {
-        if (marks[mark] == 0) {
-            marks[mark] = now();
-        }
+        marks.compareAndSet(mark, 0L, now());
     }
 
     void clientTlsStarted() {
@@ -651,7 +650,7 @@ final class ClientFlowContext extends FlowContext {
     }
 
     private long offset(int mark, long start) {
-        long at = marks[mark];
+        long at = marks.get(mark);
         return at == 0 ? -1 : Math.max(0, at - start);
     }
 

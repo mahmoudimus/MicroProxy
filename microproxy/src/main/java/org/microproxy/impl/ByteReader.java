@@ -9,6 +9,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import org.microproxy.http.HttpResponseStatus;
 import org.microproxy.simd.Simd;
 
@@ -50,6 +51,8 @@ final class ByteReader {
     private boolean deadlineMaxDuration;
     /** A read under the deadline changed the socket's timeout, which {@link #endDeadline} restores. */
     private boolean deadlineTimeoutChanged;
+    /** Optional predicate checked on timeout: false means the request_timeout ended (response started). */
+    private BooleanSupplier deadlineActive;
 
     ByteReader(InputStream in, BufferPool pool) {
         this.in = in;
@@ -107,7 +110,18 @@ final class ByteReader {
      * RequestTimeoutException}. The socket's timeout changes only for reads that wait on it.
      */
     void beginRequestDeadline(Socket socket, long startedNanos, long timeoutNanos) throws IOException {
+        beginRequestDeadline(socket, startedNanos, timeoutNanos, null);
+    }
+
+    /**
+     * Starts the whole request's deadline, active only while {@code active} returns true (for
+     * full-duplex exchanges where a response starting ends {@code request_timeout} mid-read without
+     * unwinding partial line or chunk state).
+     */
+    void beginRequestDeadline(Socket socket, long startedNanos, long timeoutNanos, BooleanSupplier active)
+            throws IOException {
         beginDeadline(socket, startedNanos, timeoutNanos, true);
+        this.deadlineActive = active;
     }
 
     /**
@@ -129,6 +143,7 @@ final class ByteReader {
         deadlineWholeRequest = wholeRequest;
         deadlineMaxDuration = false;
         deadlineTimeoutChanged = false;
+        deadlineActive = null;
         deadlineEnabled = true;
     }
 
@@ -157,6 +172,7 @@ final class ByteReader {
         deadlineEnabled = false;
         deadlineBound = false;
         deadlineTimeoutChanged = false;
+        deadlineActive = null;
         deadlineSocket = null;
         if (changed && socket != null && !socket.isClosed()) {
             try {
@@ -194,11 +210,21 @@ final class ByteReader {
         if (pos < limit) return buf[pos++] & 0xff;
         release();
         if (!deadlineEnabled) return in.read();
-        try {
-            prepareDeadlineRead();
-            return in.read();
-        } catch (SocketTimeoutException e) {
-            throw deadlineExpiredIfBound(e);
+        while (true) {
+            if (deadlineCancelled()) {
+                endDeadline();
+                return in.read();
+            }
+            try {
+                prepareDeadlineRead();
+                return in.read();
+            } catch (SocketTimeoutException e) {
+                if (deadlineCancelled() && (deadlineBound || e instanceof RequestTimeoutException)) {
+                    endDeadline();
+                    return in.read();
+                }
+                throw deadlineExpiredIfBound(e);
+            }
         }
     }
 
@@ -404,6 +430,82 @@ final class ByteReader {
         return limit - pos;
     }
 
+    /**
+     * Whether the buffer holds either an invalid/bare-LF chunk trailing line or a valid chunk
+     * trailing CRLF followed by the start of the next chunk ({@link #hasBufferedChunkStart(int)}),
+     * so calling {@code BodyReader.read()} will not block on the socket.
+     */
+    boolean hasBufferedAfterChunkCrlf() {
+        int avail = limit - pos;
+        if (avail <= 0) return false;
+        int nl = Simd.indexOf(buf, pos, limit, (byte) '\n');
+        if (nl < 0) return avail > 3;
+        if (strictLineEndings && (nl == pos || buf[nl - 1] != '\r')) return true;
+        int crlfEnd = (nl > pos && buf[nl - 1] == '\r') ? nl - 1 : nl;
+        if (crlfEnd != pos) return true; // non-empty trailing line -> parse error immediately
+        return hasBufferedChunkStart(nl + 1);
+    }
+
+    /**
+     * Whether the buffer holds enough bytes to begin parsing the next HTTP/1.1 chunk without
+     * blocking on the socket: a malformed/overlong chunk size line, a completed terminating
+     * {@code 0} chunk with its trailer terminator, or a non-zero chunk header followed by at
+     * least one buffered data byte.
+     */
+    boolean hasBufferedChunkStart() {
+        return hasBufferedChunkStart(pos);
+    }
+
+    private boolean hasBufferedChunkStart(int start) {
+        int avail = limit - start;
+        if (avail <= 0) return false;
+        int nl = Simd.indexOf(buf, start, limit, (byte) '\n');
+        if (nl < 0) return avail > 1025;
+        if (strictLineEndings && (nl == start || buf[nl - 1] != '\r')) return true;
+        int end = (nl > start && buf[nl - 1] == '\r') ? nl - 1 : nl;
+        if (strictLineEndings && Simd.indexOf(buf, start, end, (byte) '\r') >= 0) return true;
+        // Parse chunk-size hex prefix (stopping at ';' extension or BWS before ';').
+        long size = 0;
+        int digits = 0;
+        int i = start;
+        for (; i < end; i++) {
+            int c = buf[i] & 0xff;
+            int d;
+            if (c >= '0' && c <= '9') d = c - '0';
+            else if (c >= 'a' && c <= 'f') d = c - 'a' + 10;
+            else if (c >= 'A' && c <= 'F') d = c - 'A' + 10;
+            else break;
+            digits++;
+            if (size > (Long.MAX_VALUE - d) / 16) return true; // overflow -> parse error immediately
+            size = (size << 4) | d;
+        }
+        if (digits == 0 || digits > 15) return true; // invalid chunk size -> parse error immediately
+        if (i < end) {
+            while (i < end && (buf[i] == ' ' || buf[i] == '\t')) i++;
+            if (i >= end || buf[i] != ';') return true; // trailing junk without ';' -> parse error immediately
+        }
+        int after = nl + 1;
+        if (after >= limit) return false;
+        if (size == 0) {
+            // Terminating 0 chunk: need the blank line ending trailers (or a bare LF error).
+            if (strictLineEndings) {
+                for (int j = after; j < limit; j++) {
+                    if (buf[j] == '\n' && (j == after || buf[j - 1] != '\r')) return true;
+                }
+            }
+            if (after + 1 < limit && buf[after] == '\r' && buf[after + 1] == '\n') return true;
+            if (buf[after] == '\n') return true;
+            for (int j = after; j + 1 < limit; j++) {
+                if (buf[j] == '\n' && (buf[j + 1] == '\n'
+                        || (j + 2 < limit && buf[j + 1] == '\r' && buf[j + 2] == '\n'))) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        return true;
+    }
+
     /** Removes and returns the buffered, unconsumed bytes. */
     byte[] drainBuffered() {
         if (buf == null) return new byte[0];
@@ -454,17 +556,35 @@ final class ByteReader {
 
     /** Reads from the stream with its timeout lowered to what is left of the deadline. */
     private int readUnderDeadline(byte[] b, int off, int len) throws IOException {
-        try {
-            prepareDeadlineRead();
-            return in.read(b, off, len);
-        } catch (SocketTimeoutException e) {
-            throw deadlineExpiredIfBound(e);
+        while (true) {
+            if (deadlineCancelled()) {
+                endDeadline();
+                return in.read(b, off, len);
+            }
+            try {
+                prepareDeadlineRead();
+                return in.read(b, off, len);
+            } catch (SocketTimeoutException e) {
+                if (deadlineCancelled() && (deadlineBound || e instanceof RequestTimeoutException)) {
+                    endDeadline();
+                    return in.read(b, off, len);
+                }
+                throw deadlineExpiredIfBound(e);
+            }
         }
+    }
+
+    private boolean deadlineCancelled() {
+        return !deadlineMaxDuration && deadlineActive != null && !deadlineActive.getAsBoolean();
     }
 
     /** Lowers SO_TIMEOUT to what is left of the deadline, preserving the idle timeout. */
     private void prepareDeadlineRead() throws IOException {
         if (!deadlineEnabled) return;
+        if (deadlineCancelled()) {
+            endDeadline();
+            return;
+        }
         long elapsed = System.nanoTime() - deadlineStartedNanos;
         long remaining = deadlineTimeoutNanos - elapsed;
         if (remaining <= 0) throw deadlineExpired(null);

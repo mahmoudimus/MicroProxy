@@ -85,9 +85,9 @@ final class Http1ClientChannel implements ClientChannel {
     /** When the request being served started: its head's first byte, for its request_timeout. */
     private long requestStartedNanos;
     /** The body under the request's request_timeout, until its response starts; null when none is. */
-    private DeadlineBody requestDeadline;
+    private volatile DeadlineBody requestDeadline;
     /** The request's max_stream_duration ({@link #maxDurationDeadline}); null for none. */
-    private ReadDeadline maxDuration;
+    private volatile ReadDeadline maxDuration;
     /** What counts the bytes read from and written to the client, or null when nothing does. */
     private java.util.function.IntConsumer rxBytes;
     private java.util.function.IntConsumer txBytes;
@@ -332,6 +332,15 @@ final class Http1ClientChannel implements ClientChannel {
         Tls.closeQuietly(socket);
     }
 
+    /** Aborts the client connection immediately, closing the plain TCP socket first under TLS. */
+    void abortSocket() {
+        Socket s = socket;
+        if (s instanceof SSLSocket && transport != null && transport != s) {
+            Tls.closeQuietly(transport);
+        }
+        close();
+    }
+
     // ---------------------------------------------------------------------------------------
     // ClientChannel
     // ---------------------------------------------------------------------------------------
@@ -427,7 +436,7 @@ final class Http1ClientChannel implements ClientChannel {
                 }
             }
             if (timeoutNanos == 0) return false;
-            in.beginRequestDeadline(socket, startedNanos, timeoutNanos);
+            in.beginRequestDeadline(socket, startedNanos, timeoutNanos, () -> requestDeadline == this);
             return true;
         }
 
@@ -763,22 +772,46 @@ final class Http1ClientChannel implements ClientChannel {
      */
     @Override
     public void closeAfterResponse() {
+        long deadline = beginLingeringClose();
+        finishLingeringClose(deadline);
+    }
+
+    /**
+     * Starts a lingering close: flushes the response and shuts down output (sending TLS
+     * {@code close_notify} / TCP FIN) so the client reads the response cleanly without a reset.
+     *
+     * @return the deadline ({@link System#nanoTime()}) by which draining must finish
+     */
+    long beginLingeringClose() {
+        long lingerMillis = LINGER_MILLIS;
+        java.time.Duration idle = server.getIdleConnectionTimeout();
+        if (idle != null && !idle.isZero() && !idle.isNegative()) lingerMillis = Math.min(lingerMillis, idle.toMillis());
         try {
             if (writer != null) writer.flush();
             socket.shutdownOutput();
-            discardUntilClosed();
         } catch (IOException | UnsupportedOperationException e) {
+            // closing after any active reader stops, as without lingering
+        }
+        return System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(lingerMillis);
+    }
+
+    /** Drains unread client bytes up to {@code deadline} and closes the connection. */
+    void finishLingeringClose(long deadline) {
+        try {
+            discardUntilClosed(deadline);
+        } catch (IOException e) {
             // closing now, as without lingering
         }
         close();
     }
 
+    boolean isSocketClosed() {
+        Socket s = socket;
+        return s == null || s.isClosed();
+    }
+
     /** Reads and discards what the client sends until it closes, or the linger's bounds are reached. */
-    private void discardUntilClosed() throws IOException {
-        long lingerMillis = LINGER_MILLIS;
-        java.time.Duration idle = server.getIdleConnectionTimeout();
-        if (idle != null && !idle.isZero() && !idle.isNegative()) lingerMillis = Math.min(lingerMillis, idle.toMillis());
-        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(lingerMillis);
+    private void discardUntilClosed(long deadline) throws IOException {
         InputStream discard = transport.getInputStream();
         byte[] scratch = new byte[8192];
         int budget = LINGER_BYTES;

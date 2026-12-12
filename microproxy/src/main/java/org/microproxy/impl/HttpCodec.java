@@ -367,6 +367,7 @@ final class HttpCodec {
                     int n = in.read(dst, off, (int) Math.min(len, remaining));
                     if (n < 0) throw new EOFException("connection closed before end of body");
                     remaining -= n;
+                    if (remaining == 0) done = true;
                     yield n;
                 }
                 case UNTIL_CLOSE -> {
@@ -406,10 +407,17 @@ final class HttpCodec {
             return trailers;
         }
 
-        /** Whether more input is already buffered, so a flush can wait. */
+        /** Whether more input of this body is already buffered, so a flush can wait. */
         @Override
         public boolean hasBufferedInput() {
-            return in.buffered() > 0;
+            return switch (framing.kind()) {
+                case NONE -> false;
+                case LENGTH -> remaining > 0 && in.buffered() > 0;
+                case UNTIL_CLOSE -> !done && in.buffered() > 0;
+                case CHUNKED -> !done && (chunkRemaining > 0 ? in.buffered() > 0
+                        : chunkRemaining == 0 ? in.hasBufferedAfterChunkCrlf()
+                        : in.hasBufferedChunkStart());
+            };
         }
 
         /**
@@ -418,7 +426,12 @@ final class HttpCodec {
          */
         private static long parseChunkSize(String line) throws HttpParseException {
             int semi = line.indexOf(';');
-            String hex = semi >= 0 ? line.substring(0, semi).stripTrailing() : line;
+            int end = semi >= 0 ? semi : line.length();
+            if (semi >= 0) {
+                // RFC 9112 section 7.1.1: only BWS (SP / HTAB) is permitted before ';'.
+                while (end > 0 && (line.charAt(end - 1) == ' ' || line.charAt(end - 1) == '\t')) end--;
+            }
+            String hex = line.substring(0, end);
             if (hex.isEmpty() || hex.length() > 15) {
                 throw new HttpParseException("invalid chunk size");
             }
