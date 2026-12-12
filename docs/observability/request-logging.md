@@ -100,9 +100,10 @@ auto` (or a view's name) adds content views, at `body` unless a level is given, 
 `--proto-descriptors api.desc` gives them field names. Properties files take `log_http`,
 `log_http_format=json`, `log_http_view` and `proto_descriptors`.
 
-Logging bodies (or any filter that reads request body pieces) makes the proxy send an HTTP/2
-request body whole before it reads the response, so a bidirectional gRPC stream waits for the
-client to finish sending; unary and server-streaming calls are unaffected.
+Logging bodies (or any filter that reads request body pieces) makes the proxy send the request
+body whole before it reads the response, so bidirectional streams (HTTP/1.1 or HTTP/2, including
+bidirectional gRPC) wait for the client to finish sending; unary and server-streaming calls are
+unaffected.
 
 Without a `sink`, messages go to the `System.Logger` named `org.microproxy.http` at INFO. With the
 JDK's default `java.util.logging` setup they appear on standard error with a date line before each.

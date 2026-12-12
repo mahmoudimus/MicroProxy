@@ -598,8 +598,10 @@ final class ClientConnection implements Runnable {
         HttpFilters filters = NOOP;
         /** Volatile for the {@code max_stream_duration} timer's thread ({@code durationExpired}). */
         volatile boolean responseStarted;
-        /** The request body will never be read (server answered before 100-continue). */
+        /** The request body will never be read (server answered before 100-continue or mid-upload). */
         boolean bodyAbandoned;
+        /** The request-body pump running for a full-duplex exchange, or null. */
+        RequestPump pump;
         /** The server side of the connection attempt in progress, once known. */
         FullFlowContext attempt;
         /**
@@ -2298,7 +2300,13 @@ final class ClientConnection implements Runnable {
                     + (ex.responseStarted ? " mid-response" : "") + (conn != null ? "; closing " + conn : ""));
             // Under the lock: the response cannot be completed meanwhile (disarmDuration waits),
             // so a kept-alive HTTP/1 connection is never closed under its next request.
-            if (ex.responseStarted) ex.channel.close();
+            if (ex.responseStarted) {
+                if (ex.channel instanceof Http1ClientChannel h1) {
+                    h1.abortSocket();
+                } else {
+                    ex.channel.close();
+                }
+            }
         } finally {
             ex.durationLock.unlock();
         }
@@ -2320,7 +2328,7 @@ final class ClientConnection implements Runnable {
         ex.flow.addResponseFlag(ResponseFlag.DURATION_TIMEOUT);
         ex.flow.setResponseCodeDetails("max_duration_timeout");
         if (ex.responseStarted || ex.completed) {
-            ex.channel.close();
+            abortClient(ex);
             return false;
         }
         FullHttpResponse response = errorResponse(ex, HttpResponseStatus.REQUEST_TIMEOUT, "downstream duration timeout");
@@ -2329,7 +2337,7 @@ final class ClientConnection implements Runnable {
             respondDirect(ex, response, true, ResponseSource.PROXY);
         } catch (IOException e) {
             LOG.log(Level.DEBUG, ex.log + "client left before its 408: " + e);
-            ex.channel.close();
+            abortClient(ex);
         }
         return false;
     }
@@ -3858,11 +3866,8 @@ final class ClientConnection implements Runnable {
             server.trackers.fire(t -> t.requestSentToServer(conn.flowContext, request));
 
             HttpResponse response = null;
-            if (streamingBody && fullDuplex(ex, conn)) {
-                // Both ends are HTTP/2 streams: the body goes on while the response comes back
-                // (bidirectional streaming, as gRPC does).
-                pump = new RequestPump(ex, conn);
-            } else if (streamingBody) {
+            boolean continueSent = false;
+            if (streamingBody) {
                 HttpResponse early = null;
                 if (HttpUtil.is100ContinueExpected(request)) {
                     // Let the server decide whether it wants the body before reading it from the
@@ -3870,13 +3875,41 @@ final class ClientConnection implements Runnable {
                     // never answer, so after a short wait the proxy continues on their behalf.
                     // (No body has been read yet: a 421 on a coalesced stream may go again.)
                     early = awaitServerData(conn, CONTINUE_TIMEOUT_MS)
-                            ? readResponseHead(ex, conn, true, retryAllowed, true) : null;
+                            ? readResponseHead(ex, conn, true, retryAllowed, true, null, false) : null;
                     if (early == null || early.status().code() == 100) {
                         writeToClient(ex.channel::writeContinue);
+                        continueSent = true;
                         early = null;
                     }
                 }
-                if (early == null) {
+                if (early != null) {
+                    response = early;
+                    ex.bodyAbandoned = true;
+                } else if (fullDuplex(ex, conn)) {
+                    // For HTTP/1.1 upstreams, drain up to 16 KiB of already-buffered body bytes
+                    // synchronously (non-blocking) first: catches malformed framing in the first
+                    // packet before reading a response, and avoids spawning a pump thread for
+                    // small single-packet POSTs. Skip for multiplexed upstreams (H2/H3) so a zero
+                    // flow-control window never blocks the exchange thread before reading an early
+                    // response.
+                    boolean finished = false;
+                    if (!conn.multiplexed()) {
+                        try {
+                            finished = drainBufferedRequestBody(ex, conn);
+                        } catch (ServerWriteFailure e) {
+                            LOG.log(Level.DEBUG, ex.log + "server stopped reading the request body", e);
+                            early = readResponseHead(ex, conn, false, retryAllowed && ex.bodyReplayable(), false,
+                                    null, continueSent);
+                            response = early;
+                            ex.bodyAbandoned = true;
+                        }
+                    }
+                    if (response == null && !finished) {
+                        // Request and response bodies stream concurrently on HTTP/1.1 and HTTP/2/3.
+                        pump = new RequestPump(ex, conn);
+                        ex.pump = pump;
+                    }
+                } else {
                     try {
                         pumpRequestBody(ex, conn);
                         ex.flow.mark(ClientFlowContext.REQUEST_SENT);
@@ -3884,12 +3917,11 @@ final class ClientConnection implements Runnable {
                         // The server may have answered early (e.g. 413) and stopped reading.
                         LOG.log(Level.DEBUG, ex.log + "server stopped reading the request body", e);
                         // (Unprocessed, it may go again when the relay kept its body: ReplayableBody.)
-                        early = readResponseHead(ex, conn, false, retryAllowed && ex.bodyReplayable(), false);
+                        early = readResponseHead(ex, conn, false, retryAllowed && ex.bodyReplayable(), false,
+                                null, continueSent);
+                        response = early;
+                        ex.bodyAbandoned = true;
                     }
-                }
-                if (early != null) {
-                    response = early;
-                    ex.bodyAbandoned = true;
                 }
             }
             if (!streamingBody && !connect && !(request instanceof FullHttpRequest)
@@ -3901,12 +3933,12 @@ final class ClientConnection implements Runnable {
             }
             if (response == null) {
                 filters.proxyToServerRequestSent();
-                boolean again = retryAllowed && (pump != null || ex.bodyReplayable());
+                boolean again = retryAllowed && ex.bodyReplayable();
                 long perTry = ex.retries != null ? ex.retries.perTryTimeoutNanos() : 0;
                 // (Never 0, which means none.)
                 ex.perTryDeadline = perTry > 0 ? (System.nanoTime() + perTry) | 1 : 0;
                 try {
-                    response = readResponseHead(ex, conn, false, again, again);
+                    response = readResponseHead(ex, conn, false, again, again, pump, continueSent);
                 } catch (StaleConnection e) {
                     // A body still being relayed goes again only once its relay has ended with all of it kept.
                     if (pump != null && !pump.endedReplayable()) {
@@ -3919,7 +3951,9 @@ final class ClientConnection implements Runnable {
             }
             headRead = true;
             outlierResult(ex, chainedProxy, conn.hostAndPort, conn.responseStatus(response));
-            if (ex.retries != null) retryOnStatus(ex, conn, response);
+            if (ex.retries != null && (pump == null || pump.endedReplayable())) {
+                retryOnStatus(ex, conn, response);
+            }
             return relayResponse(ex, conn, response);
         } catch (ServerTimeout e) {
             if (ex.durationExceeded) return durationReached(ex, conn);
@@ -3943,7 +3977,7 @@ final class ClientConnection implements Runnable {
             if (ex.responseStarted) {
                 ex.flow.addResponseFlag(ResponseFlag.UPSTREAM_REQUEST_TIMEOUT);
                 ex.flow.setResponseCodeDetails("upstream_response_timeout");
-                ex.channel.close();
+                abortClient(ex);
                 return false;
             }
             return respondFailure(ex, new ProxyFailure.ServerTimeout(conn.hostAndPort, cause), false);
@@ -3976,7 +4010,7 @@ final class ClientConnection implements Runnable {
             if (ex.responseStarted) {
                 ex.flow.addResponseFlag(ResponseFlag.UPSTREAM_REMOTE_RESET);
                 ex.flow.setResponseCodeDetails("upstream_reset_after_response_started");
-                ex.channel.close();
+                abortClient(ex);
                 return false;
             }
             return respondFailure(ex, new ProxyFailure.BadServerResponse(conn.hostAndPort, reason), false);
@@ -4005,23 +4039,26 @@ final class ClientConnection implements Runnable {
                 ex.channel.reject(bad.status());
                 return false;
             }
-            ex.channel.close();
+            abortClient(ex);
             return false;
         } finally {
-            if (pump != null) pump.stop();
+            if (pump != null) {
+                pump.stop();
+                ex.pump = null;
+            }
             cluster.requestEnded(ex.flow.upstreamStatusCode(), sentAt == 0 ? -1 : ClientFlowContext.now() - sentAt);
         }
     }
 
     /**
      * Whether the request body may be relayed while the response comes back, on a thread of its
-     * own: only between HTTP/2 streams (an HTTP/1 connection reads its next request after this
-     * one's body), and only when no filter or chained proxy sees the body's pieces, so filters are
-     * never called from two threads at once. Not with {@code Expect: 100-continue}, which decides
-     * about the body first.
+     * own: whenever no filter or chained proxy sees the body's pieces (so filters are never called
+     * from two threads at once) and the request is not an {@code Upgrade} (which must finish any
+     * body before switching protocols). {@code Expect: 100-continue} is resolved before starting
+     * the pump.
      */
     private static boolean fullDuplex(Exchange ex, ServerConnection conn) {
-        return ex.channel.multiplexed() && conn.multiplexed() && !HttpUtil.is100ContinueExpected(ex.request)
+        return !ex.request.headers().contains(HttpHeaderNames.UPGRADE)
                 && !observes(ex.filters, OBSERVES_REQUEST_CONTENT)
                 && (conn.chainedProxy == null || !FILTERS_REQUEST_CONTENT.get(conn.chainedProxy.getClass()));
     }
@@ -4040,7 +4077,12 @@ final class ClientConnection implements Runnable {
         clientFailed(ex, pump.failure);
         conn.close();
         if (HeaderNameRules.refused(ex.body)) return refuseTrailers(ex);
-        ex.channel.close();
+        if (pump.failure.getCause() instanceof HttpParseException bad && !ex.responseStarted) {
+            // A malformed request body (bad chunk framing): tell the client before closing.
+            ex.channel.reject(bad.status());
+            return false;
+        }
+        abortClient(ex);
         return false;
     }
 
@@ -4066,12 +4108,24 @@ final class ClientConnection implements Runnable {
      * too; a server that stops reading only ends the relay, and its response decides the rest.
      */
     private final class RequestPump {
-        /** How long {@link #endedReplayable()} waits for a relay that waits for the client. */
+        /** How long {@link #endedReplayable()} or {@link #finishIfSent()} waits for a finishing pump. */
         private static final long REPLAY_WAIT_NANOS = TimeUnit.MILLISECONDS.toNanos(100);
+        /** Grace window for a stalled client read timeout to fire right after an equal server timeout. */
+        private static final long CLIENT_TIMEOUT_GRACE_NANOS = TimeUnit.MILLISECONDS.toNanos(50);
         private final Exchange ex;
         private final ServerConnection conn;
         private final Thread thread;
         volatile IOException failure;
+        /** Set once {@code ex.body} reached its end on the client side, before final flush/writeEnd. */
+        volatile boolean bodyRead;
+        /** Set once {@code conn.writeEnd} finished cleanly. */
+        volatile boolean sent;
+        /** Set when the exchange stops relaying the upload (e.g. early response or closing). */
+        volatile boolean abandoned;
+        /** True while the pump is blocked reading from the client socket/stream. */
+        volatile boolean readingClient;
+        /** Monotonic counter bumped after every body write to {@code conn}. */
+        volatile long progressCount;
         private volatile boolean done;
 
         RequestPump(Exchange ex, ServerConnection conn) {
@@ -4082,25 +4136,85 @@ final class ClientConnection implements Runnable {
 
         private void run() {
             try {
-                relayRequestBody(ex, conn);
-                ex.flow.mark(ClientFlowContext.REQUEST_SENT);
+                if (relayRequestBody(ex, conn, this)) {
+                    sent = true;
+                    ex.flow.mark(ClientFlowContext.REQUEST_SENT);
+                }
             } catch (ServerWriteFailure e) {
-                LOG.log(Level.DEBUG, ex.log + "server stopped reading the request body: " + e.getCause());
-                failure = e;
+                if (!abandoned) {
+                    LOG.log(Level.DEBUG, ex.log + "server stopped reading the request body: " + e.getCause());
+                    failure = e;
+                }
             } catch (IOException e) {
-                failure = e;
-                conn.close();
+                if (!abandoned) {
+                    failure = e;
+                    conn.close();
+                }
             } catch (RuntimeException e) {
-                LOG.log(Level.WARNING, ex.log + "unexpected error relaying the request body", e);
-                failure = new IOException(e);
-                conn.close();
+                if (!abandoned) {
+                    LOG.log(Level.WARNING, ex.log + "unexpected error relaying the request body", e);
+                    failure = new IOException(e);
+                    conn.close();
+                }
             } finally {
+                readingClient = false;
                 done = true;
             }
         }
 
+        boolean isDone() {
+            return done;
+        }
+
         boolean clientFailed() {
             return failure instanceof ClientFailure;
+        }
+
+        /** Stops forwarding further request chunks to {@code conn} without closing {@code conn} yet. */
+        void abandonUpload() {
+            abandoned = true;
+        }
+
+        /**
+         * Waits briefly for an imminent client timeout when both client and server idle timeouts
+         * expire together while the pump is blocked reading from the client.
+         */
+        void awaitImminentClientFailure() {
+            if (!readingClient || done) return;
+            long deadline = System.nanoTime() + CLIENT_TIMEOUT_GRACE_NANOS;
+            while (!done && readingClient) {
+                long left = deadline - System.nanoTime();
+                if (left <= 0) return;
+                try {
+                    thread.join(java.time.Duration.ofNanos(Math.min(left, 2_000_000L)));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+            }
+        }
+
+        /**
+         * Returns true if the request body was completely read and written to {@code conn} with no
+         * error. When the client body already reached its end ({@link #bodyRead}), briefly joins
+         * the pump so keep-alive HTTP/1 connections are reused cleanly and {@code REQUEST_SENT} is
+         * recorded before {@code completed()}.
+         */
+        boolean finishIfSent() {
+            if (done) return sent && failure == null && !abandoned;
+            if (!bodyRead) return false;
+            long deadline = System.nanoTime() + REPLAY_WAIT_NANOS;
+            while (!done) {
+                long left = deadline - System.nanoTime();
+                if (left <= 0) return false;
+                try {
+                    thread.join(java.time.Duration.ofNanos(Math.min(left, 1_000_000L)));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return false;
+                }
+            }
+            return sent && failure == null && !abandoned;
         }
 
         /**
@@ -4110,8 +4224,10 @@ final class ClientConnection implements Runnable {
          * for {@link #REPLAY_WAIT_NANOS} is not waited for further.
          */
         boolean endedReplayable() {
+            if (!ex.bodyReplayable()) return false;
             long waitingSince = 0;
             while (!done) {
+                if (!ex.bodyReplayable()) return false;
                 if (ex.body instanceof ReplayableBody kept && kept.reading()) {
                     long now = System.nanoTime();
                     if (waitingSince == 0) {
@@ -4133,13 +4249,55 @@ final class ClientConnection implements Runnable {
         }
 
         /**
+         * Ends an HTTP/1.1 exchange whose response finished while the client upload was still
+         * active, using RFC 9112 section 9.6 lingering close without concurrent reads on the
+         * client socket: flushes and shuts down output first, waits up to the linger deadline for
+         * the pump to unblock on client EOF or further bytes, then drains any remaining client
+         * bytes and closes the connection.
+         */
+        void stopLingering(Http1ClientChannel h1) {
+            abandoned = true;
+            conn.close();
+            long deadline = h1.beginLingeringClose();
+            while (!done) {
+                long left = deadline - System.nanoTime();
+                if (left <= 0) {
+                    h1.abortSocket();
+                    break;
+                }
+                try {
+                    thread.join(java.time.Duration.ofNanos(Math.min(left, 5_000_000L)));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    h1.abortSocket();
+                    break;
+                }
+            }
+            try {
+                thread.join();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            if (!h1.isSocketClosed()) {
+                h1.finishLingeringClose(deadline);
+            } else {
+                h1.close();
+            }
+        }
+
+        /**
          * The exchange is over: a body still being relayed is abandoned (the server stream and
          * the client's are reset), and the relay's thread is waited for.
          */
         void stop() {
+            abandoned = true;
             if (!done) {
                 conn.close();
-                ex.channel.close();
+                if (ex.channel instanceof Http1ClientChannel h1) {
+                    h1.abortSocket();
+                } else {
+                    ex.channel.close();
+                }
             }
             try {
                 thread.join();
@@ -4197,14 +4355,42 @@ final class ClientConnection implements Runnable {
      *     can be sent again); otherwise the 421 is relayed
      */
     private HttpResponse readResponseHead(
-            Exchange ex, ServerConnection conn, boolean stopAtContinue, boolean retryAllowed, boolean misdirectedRetry)
+            Exchange ex, ServerConnection conn, boolean stopAtContinue, boolean retryAllowed,
+            boolean misdirectedRetry, RequestPump pump, boolean continueSent)
             throws IOException {
         while (true) {
             HttpResponse response;
             try {
-                if (ex.perTryDeadline != 0) awaitPerTry(ex, conn);
-                if (conn.awaitResponseHead()) {
-                    ex.flow.markFirst(ClientFlowContext.FIRST_RESPONSE_BYTE);
+                if (ex.perTryDeadline != 0) {
+                    awaitPerTry(ex, conn);
+                    if (conn.awaitResponseHead()) {
+                        ex.flow.markFirst(ClientFlowContext.FIRST_RESPONSE_BYTE);
+                    }
+                } else if (pump != null) {
+                    while (true) {
+                        long progress = pump.progressCount;
+                        try {
+                            if (conn.awaitResponseHeadFullDuplex()) {
+                                ex.flow.markFirst(ClientFlowContext.FIRST_RESPONSE_BYTE);
+                            }
+                            break;
+                        } catch (SocketTimeoutException e) {
+                            if (ex.durationExceeded || pump.clientFailed() || pump.failure != null) {
+                                throw e;
+                            }
+                            if (pump.progressCount == progress) {
+                                // No upload progress during this idle window. If the pump is still
+                                // waiting on the client, give an equal client timeout a brief grace
+                                // window so a stalled client does not penalize a healthy upstream.
+                                pump.awaitImminentClientFailure();
+                                throw e;
+                            }
+                        }
+                    }
+                } else {
+                    if (conn.awaitResponseHead()) {
+                        ex.flow.markFirst(ClientFlowContext.FIRST_RESPONSE_BYTE);
+                    }
                 }
                 response = conn.readResponse(server.limits);
             } catch (SocketTimeoutException e) {
@@ -4226,6 +4412,10 @@ final class ClientConnection implements Runnable {
             }
             if (code == 100 && stopAtContinue) {
                 return response;
+            }
+            if (code == 100 && continueSent) {
+                // Already sent 100 Continue to the client (e.g. synthesized on timeout); do not repeat.
+                continue;
             }
             if (code >= 100 && code < 200 && code != 101) {
                 ex.interimRelayed = true;
@@ -4275,6 +4465,13 @@ final class ClientConnection implements Runnable {
         } catch (HttpParseException e) {
             throw new ServerFailure("malformed response framing", e);
         }
+        RequestPump pump = ex.pump;
+        if (pump != null && response.status().code() >= 300 && !pump.finishIfSent()) {
+            // Early 3xx/4xx/5xx mid-upload (RFC 9112 section 9.6 / RFC 9110 section 15): stop
+            // forwarding upload bytes, tell an HTTP/1.1 client to close, and do not reuse conn.
+            ex.bodyAbandoned = true;
+            pump.abandonUpload();
+        }
         boolean serverKeepAlive = HttpUtil.isKeepAlive(response)
                 && framing.kind() != Framing.Kind.UNTIL_CLOSE && !ex.bodyAbandoned;
         boolean switching = response.status().code() == 101;
@@ -4313,6 +4510,13 @@ final class ClientConnection implements Runnable {
         }
 
         boolean bodyAllowed = Framing.responseMayHaveBody(res, request.method());
+        if (pump != null && !switching && (body == null || !body.hasBody()) && !pump.finishIfSent()) {
+            // Entire response is already received (bodyless or aggregated) while the upload is
+            // still incomplete: advertise Connection: close and stop forwarding upload bytes.
+            ex.bodyAbandoned = true;
+            serverKeepAlive = false;
+            pump.abandonUpload();
+        }
         boolean closeClient = !ex.clientKeepAlive || ex.bodyAbandoned || (!switching && goingAwayAfter(ex));
         // The transport decides how the body is delimited, which may mean closing after it.
         closeClient |= ex.channel.adaptFraming(res, bodyAllowed && !switching && !(res instanceof FullHttpMessage));
@@ -4355,8 +4559,11 @@ final class ClientConnection implements Runnable {
             completed(ex, finalResponse, rejectedSource);
             ex.channel.serverConnectionDone(conn);
             conn.close();
-            if (!ex.channel.multiplexed()) ex.channel.closeAfterResponse();
+            if (!ex.channel.multiplexed()) closeClientAfterResponse(ex);
             return false;
+        }
+        if (pump != null && pump.clientFailed()) {
+            return clientLeft(ex, conn, pump);
         }
         ex.responseStarted = true;
         boolean writeBody = Framing.responseMayHaveBody(finalResponse, request.method());
@@ -4415,10 +4622,17 @@ final class ClientConnection implements Runnable {
                 writeToClient(() -> ex.channel.writeContent(LastHttpContent.empty()));
             }
         }
+        boolean uploadComplete = pump == null || pump.finishIfSent();
         filters.serverToProxyResponseReceived();
         completed(ex, finalResponse, source);
 
         if (switching) {
+            if (!uploadComplete) {
+                // Never enter raw tunnel relay while a RequestPump is still running on these sockets.
+                conn.close();
+                closeClientAfterResponse(ex);
+                return false;
+            }
             boolean webSocket = upgrade != null && HttpHeaders.splitList(upgrade).stream()
                     .anyMatch(token -> token.equalsIgnoreCase("websocket"));
             // Parsing buffers each frame before forwarding it, so only do it for filters that listen.
@@ -4428,6 +4642,13 @@ final class ClientConnection implements Runnable {
                     webSocket ? null : server.stats.tunnel.raw);
             conn.close();
             return false;
+        }
+        if (!uploadComplete) {
+            // Response completed before the request body did (or upload failed): conn cannot be
+            // reused, and an HTTP/1.1 client connection has unread request bytes so it must close.
+            ex.bodyAbandoned = true;
+            serverKeepAlive = false;
+            if (!ex.channel.multiplexed()) closeClient = true;
         }
         if (ex.releasedServer == conn) {
             // Already reusable (releaseBeforeEnd), and perhaps another exchange's.
@@ -4445,7 +4666,7 @@ final class ClientConnection implements Runnable {
             reuse(ex, conn);
         }
         if (closeClient) {
-            ex.channel.closeAfterResponse();
+            closeClientAfterResponse(ex);
             return false;
         }
         return true;
@@ -4461,7 +4682,8 @@ final class ClientConnection implements Runnable {
      */
     private void releaseBeforeEnd(Exchange ex, ServerConnection conn, boolean serverKeepAlive) {
         if (ex.releasedServer == conn || !ex.channel.multiplexed() || conn.multiplexed() || !serverKeepAlive
-                || ex.forwarding != null || !serverConnectionDone(ex, conn)) {
+                || ex.forwarding != null || (ex.pump != null && !ex.pump.finishIfSent())
+                || !serverConnectionDone(ex, conn)) {
             // (A cancelled exchange's connection is closed at the end, where serverConnectionDone
             // answers false again: its transport cancelled it for good.)
             return;
@@ -4520,7 +4742,7 @@ final class ClientConnection implements Runnable {
         ex.flow.addResponseFlag(ResponseFlag.LOCAL_RESET);
         ex.flow.defaultResponseCodeDetails("filter_aborted");
         if (ex.releasedServer != conn) conn.close();
-        ex.channel.close();
+        abortClient(ex);
         return false;
     }
 
@@ -4585,35 +4807,138 @@ final class ClientConnection implements Runnable {
     }
 
     /** Copies a request body straight from the client to the server. */
-    private void relayRequestBody(Exchange ex, ServerConnection conn) throws IOException {
+    /**
+     * Synchronously drains any request body bytes already buffered in memory (without blocking on
+     * the client socket) before spawning a {@link RequestPump}. Returns true if the entire request
+     * body was drained and written (including {@code writeEnd} and {@code REQUEST_SENT}).
+     */
+    private boolean drainBufferedRequestBody(Exchange ex, ServerConnection conn) throws IOException {
+        if (!ex.body.hasBufferedInput() && !ex.body.isDone()) return false;
         byte[] buf = server.relayBuffers.take();
         try {
-            relayRequestBody(ex, conn, buf);
+            int drained = 0;
+            boolean eof = false;
+            // Cap at 16 KiB so synchronous pre-drain never blocks on an HTTP/2 64 KiB stream window.
+            while (ex.body.isDone() || (ex.body.hasBufferedInput() && drained < 16_384)) {
+                int max = ex.body.isDone() ? buf.length : Math.min(buf.length, 16_384 - drained);
+                int n;
+                try {
+                    n = ex.body.read(buf, 0, max);
+                } catch (IOException e) {
+                    throw new ClientFailure(e);
+                }
+                if (n < 0) {
+                    eof = true;
+                    break;
+                }
+                drained += n;
+                try {
+                    conn.writeData(buf, 0, n);
+                    if (!ex.body.hasBufferedInput()) conn.flush();
+                } catch (IOException e) {
+                    throw new ServerWriteFailure(e);
+                }
+            }
+            if (eof) {
+                try {
+                    conn.writeEnd(ex.body.trailers());
+                } catch (IOException e) {
+                    throw new ServerWriteFailure(e);
+                }
+                ex.flow.mark(ClientFlowContext.REQUEST_SENT);
+                return true;
+            }
+            if (drained > 0) {
+                try {
+                    conn.flush();
+                } catch (IOException e) {
+                    throw new ServerWriteFailure(e);
+                }
+            }
+            return false;
         } finally {
             server.relayBuffers.give(buf);
         }
     }
 
-    private void relayRequestBody(Exchange ex, ServerConnection conn, byte[] buf) throws IOException {
+    private void relayRequestBody(Exchange ex, ServerConnection conn) throws IOException {
+        relayRequestBody(ex, conn, (RequestPump) null);
+    }
+
+    /** Relays the request body; returns false if {@code pump} was abandoned mid-upload. */
+    private boolean relayRequestBody(Exchange ex, ServerConnection conn, RequestPump pump) throws IOException {
+        byte[] buf = server.relayBuffers.take();
+        try {
+            return relayRequestBody(ex, conn, buf, pump);
+        } finally {
+            server.relayBuffers.give(buf);
+        }
+    }
+
+    private boolean relayRequestBody(Exchange ex, ServerConnection conn, byte[] buf, RequestPump pump)
+            throws IOException {
         while (true) {
+            if (pump != null && pump.abandoned) return false;
             int n;
+            if (pump != null) pump.readingClient = true;
             try {
                 n = ex.body.read(buf, 0, buf.length);
             } catch (IOException e) {
+                if (pump != null && pump.abandoned) return false;
                 throw new ClientFailure(e);
+            } finally {
+                if (pump != null) pump.readingClient = false;
             }
+            if (pump != null && pump.abandoned) return false;
             if (n < 0) break;
+            if (pump != null && ex.body.isDone()) {
+                // Mark bodyRead before flushing the final bytes of a fixed-length body so a fast
+                // origin reply sees bodyRead == true immediately.
+                pump.bodyRead = true;
+            }
             try {
                 conn.writeData(buf, 0, n);
                 if (!ex.body.hasBufferedInput()) conn.flush();
+                if (pump != null) pump.progressCount = pump.progressCount + 1;
             } catch (IOException e) {
+                if (pump != null && pump.abandoned) return false;
                 throw new ServerWriteFailure(e);
             }
         }
+        if (pump != null) {
+            if (pump.abandoned) return false;
+            pump.bodyRead = true;
+        }
         try {
             conn.writeEnd(ex.body.trailers());
+            if (pump != null) pump.progressCount = pump.progressCount + 1;
         } catch (IOException e) {
+            if (pump != null && pump.abandoned) return false;
             throw new ServerWriteFailure(e);
+        }
+        return true;
+    }
+
+    /** Closes the client channel after a response, coordinating with any active HTTP/1.1 RequestPump. */
+    private static void closeClientAfterResponse(Exchange ex) {
+        RequestPump pump = ex.pump;
+        if (pump != null && !pump.isDone() && ex.channel instanceof Http1ClientChannel h1) {
+            pump.stopLingering(h1);
+            return;
+        }
+        ex.channel.closeAfterResponse();
+    }
+
+    /**
+     * Aborts the client channel on a mid-exchange error, closing the underlying plain TCP socket
+     * first when an HTTP/1.1 {@link RequestPump} is active so TLS 1.2 {@code SSLSocket.close()}
+     * does not deadlock waiting for {@code appInput.readLock}.
+     */
+    private static void abortClient(Exchange ex) {
+        if (ex.pump != null && !ex.pump.isDone() && ex.channel instanceof Http1ClientChannel h1) {
+            h1.abortSocket();
+        } else {
+            ex.channel.close();
         }
     }
 
@@ -6168,6 +6493,7 @@ final class ClientConnection implements Runnable {
         ServerConnection conn = new ServerConnection(mode + "|" + hostAndPort, hostAndPort, hop.chained, true, carrier,
                 in, out, tunnel.remoteAddress, serverContext, server.trackers);
         holder[0] = conn;
+        conn.transport = tunnel instanceof Http2UpstreamStream ? carrier : tunnel.transport;
         conn.through = tunnel;
         conn.cluster = tunnel.cluster;
         conn.tunnelThroughProxy = true;
@@ -7675,6 +8001,7 @@ final class ClientConnection implements Runnable {
             holder[0] = new ServerConnection(mode + "|" + hostAndPort, hostAndPort, proxy, mode != Mode.PLAIN,
                     active, reader, output, remote, serverContext, server.trackers);
             ServerConnection created = holder[0];
+            created.transport = plain;
             created.tlsPending = deferTls;
             if (mode == Mode.TLS && !deferTls) created.tlsContext = ex.serverTlsContext;
             created.http2 = mode == Mode.TLS && active instanceof SSLSocket tls && "h2".equals(tls.getApplicationProtocol());
@@ -7870,6 +8197,7 @@ final class ClientConnection implements Runnable {
                             serverSession(holder)), server.trackers);
             holder[0] = conn;
             ServerConnection created = conn;
+            created.transport = tunnel;
             created.through = stream;
             created.cluster = stream.cluster;
             created.tlsPending = deferTls;
@@ -8363,7 +8691,8 @@ final class ClientConnection implements Runnable {
             return false;
         }
         boolean keepAlive = HttpUtil.isKeepAlive(response) && ex.clientKeepAlive
-                && !ex.bodyUnread() && !ex.bodyAbandoned && !goingAwayAfter(ex);
+                && (ex.pump == null ? !ex.bodyUnread() : ex.pump.finishIfSent())
+                && !ex.bodyAbandoned && !goingAwayAfter(ex);
         int status = response.status().code();
         ex.flow.hookSource(source(source, response, status, response));
         GeneratedResponses filtering = ex.policy.generatedResponses();
@@ -8372,7 +8701,7 @@ final class ClientConnection implements Runnable {
             HttpObject filtered = ex.filters.proxyToClientResponse(response);
             if (filtered == null || (filtering == GeneratedResponses.REPLACEABLE
                     && !(filtered instanceof HttpResponse))) {
-                ex.channel.close();
+                abortClient(ex);
                 return false;
             }
             if (filtering == GeneratedResponses.REPLACEABLE) {
@@ -8403,7 +8732,7 @@ final class ClientConnection implements Runnable {
         sent(ex, res, sent);
         completed(ex, res, sent);
         if (!keepAlive) {
-            ex.channel.closeAfterResponse();
+            closeClientAfterResponse(ex);
         }
         return keepAlive;
     }

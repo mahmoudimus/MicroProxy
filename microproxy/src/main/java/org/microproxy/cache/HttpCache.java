@@ -13,7 +13,9 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 import org.microproxy.FlowContext;
 import org.microproxy.HttpFilters;
+import org.microproxy.HttpFiltersBuilder;
 import org.microproxy.HttpFiltersSource;
+import org.microproxy.SelectiveFilters;
 import org.microproxy.ProxyFailure;
 import org.microproxy.http.DefaultFullHttpResponse;
 import org.microproxy.http.FullHttpResponse;
@@ -289,7 +291,12 @@ public final class HttpCache implements HttpFiltersSource {
 
     // ---------------------------------------------------------------------------------------
 
-    private final class Filters implements HttpFilters {
+    private final class Filters implements SelectiveFilters {
+        @Override
+        public boolean sees(HttpFiltersBuilder.Body stream) {
+            return false;
+        }
+
         private final FlowContext ctx;
         private HttpRequest request;
         private String key;

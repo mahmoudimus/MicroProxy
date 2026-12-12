@@ -204,10 +204,11 @@ not change.
 Trailers go end to end: request trailers from HTTP/2 clients (and from HTTP/1 clients' chunked
 bodies) reach HTTP/2 servers as a trailing HEADERS frame, and response trailers such as
 `grpc-status` and `grpc-message` come back to HTTP/2 clients the same way, and to HTTP/1 clients
-in the chunked body. When both the client and the server side of an exchange are HTTP/2 streams
-and no filter looks at the request body's pieces, the request body is relayed on a thread of its
-own while the response comes back, so bidirectional streaming works; otherwise a request body is
-sent whole before the response is read, as with HTTP/1.1. So gRPC (`application/grpc`, `te:
+in the chunked body. Whenever no filter looks at the request body's pieces (and the request is not an `Upgrade`),
+the request body is relayed on a thread of its own while the response comes back, across
+HTTP/1.1, HTTP/2 and HTTP/3 in any pairing, so bidirectional streaming and early mid-upload
+responses work. When a filter inspects request body pieces, the request body is sent whole
+before the response is read so filters are never called from two threads at once. So gRPC (`application/grpc`, `te:
 trailers`, length-prefixed messages, unary and streaming calls, Trailers-Only error responses)
 works through the intercepting proxy with `--mitm` (HTTP/2 being on by default both ways). To
 read the calls, log them with [content views](content-views.md#content-views) (`--log-http-view auto`), which decode each

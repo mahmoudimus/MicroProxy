@@ -22,7 +22,7 @@ final class ReplayableBody implements MessageBody {
     private final MessageBody body;
     private final int limit;
     /** The bytes read so far, the first {@link #length} of them; null once dropped. */
-    private byte[] copy = new byte[0];
+    private volatile byte[] copy = new byte[0];
     private int length;
     /** Where reads are in {@link #copy}: below {@link #length} after a {@link #rewind()}. */
     private int position;
