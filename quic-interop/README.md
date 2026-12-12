@@ -40,6 +40,7 @@ endpoint does not advertise them and the runner has no case for them.
 | `rebind-port`, `rebind-addr` | yes | yes | Ordinary transfer; runner normally sends `transfer` and mutates the network |
 | `connectionmigration` | yes | yes | The server advertises a preferred address and validates the path from it; the runner sends the client `transfer`, and the client follows preferred addresses in every case |
 | `v2` | yes | yes | Client starts in version 1 and offers version 2; server negotiates compatibly (RFC 9368) with version 2 preferred; other cases never leave version 1. Passed in both roles against ngtcp2, picoquic and aioquic, with pcap evidence ([2026-12-11 manifest](results/2026-12-11-v2.json)) |
+| `ecn` | yes | yes | Per-datagram `ECT(0)` marking and inbound ECN reading via FFM `sendmsg`/`recvmsg` (`--enable-native-access=ALL-UNNAMED`) with `ACK_ECN` feedback. Passed 3/3 in both roles against ngtcp2 and picoquic plus self-interop ([2026-12-11 manifest](results/2026-12-11-ecn.json)) |
 | Unknown cases/roles | unsupported | unsupported | Exit 127 before configuration or network setup |
 
 For the server's `connectionmigration` case the adapter advertises the first

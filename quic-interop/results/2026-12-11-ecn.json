@@ -1,0 +1,1518 @@
+{
+  "schema": 1,
+  "date": "2026-12-11",
+  "scope": "Local upstream-runner execution of the ecn case only (RFC 9000 section 13.4 per-datagram ECN marking and ACK_ECN feedback via FFM sendmsg/recvmsg), both MicroProxy roles against pinned ngtcp2, picoquic, aioquic and quic-go plus MicroProxy self-interop, Linux amd64 containers on a shared Linux host. Not a public-service result, not F7 release evidence and not a security proof.",
+  "case_scope": [
+    "ecn"
+  ],
+  "source_commit": "0bc8a02bae96989d174479a17c3c58ed0c1c297e",
+  "image": "mahmoudimus/microproxy-quic-interop:0bc8a02bae96",
+  "image_reference": "mahmoudimus/microproxy-quic-interop@sha256:4df80f35ee9ed7f0903f2b57a84b49dd6f2f71f924cef087373ea6931c7a90e5",
+  "image_id": "sha256:4df80f35ee9ed7f0903f2b57a84b49dd6f2f71f924cef087373ea6931c7a90e5",
+  "image_digest": "sha256:4df80f35ee9ed7f0903f2b57a84b49dd6f2f71f924cef087373ea6931c7a90e5",
+  "image_digest_kind": "Local containerd OCI image index digest of an unpublished build (docker build of quic-interop/Dockerfile at source_commit with SOURCE_REVISION=source_commit), the same value as image_id on this containerd-snapshotter host. Not pushed; a registry push may produce a different index digest.",
+  "jar_sha256": "e18dd1ed105542716af283d62fcabc87958a68cbcb59d33750460afa751aee7d",
+  "runner_commit": "a1004d4b60a6894ea33736a555f294c663e54b22",
+  "runner_local_changes": "implementations_quic.json gains a 'microproxy' entry (role both) naming the image by digest, and docker-compose.yml names the simulator by digest instead of its tag; no other change.",
+  "runner_invocation": "python run.py -d -s <server> -c <client> -t ecn -r microproxy=<image_reference>,<peer>=<pin> -n <server>,<client> -f 1 -l <dir> -j <file>, one server and one client per invocation, each holding flock on the shared runner lock. -n has no effect with one server and one client (default): every result is the runner's own label.",
+  "harness": {
+    "baseline": "Runner process as uid 1000 inside the local runner image sha256:0bab415abfca509f94a781162db68dc9e9b5ca6aca7ff7de7abe2c8725825d8b (tshark and editcap 4.6.4), the harness of the 2026-12-11 baseline, connectionmigration and v2 results.",
+    "image_binding": "Every image reaches the runner as a digest reference: MicroProxy as image_reference, the peers as peer_images, the simulator through the runner's docker-compose.yml. After each attempt, still holding the runner lock, the harness inspects the sim, server and client containers the runner created; each attempt's 'containers' records the reference each was created from, its image ID and its creation time, which falls inside the attempt's attempt_window_epoch (harness clock before and after run.py).",
+    "host_load": "The host was shared with other work; 1-minute load averages at each attempt's start and end are in loadavg_start/loadavg_end."
+  },
+  "peer_images": {
+    "aioquic": "aiortc/aioquic-qns@sha256:38040fdcc628e0a13b8cd1b1cd4a9aeba4018cbc99c41e3ff85dff1b7956abba",
+    "ngtcp2": "ghcr.io/ngtcp2/ngtcp2-interop@sha256:187fcbddae6c199b387fded62f4b4fb040142376a89b510ad690247017837a9e",
+    "picoquic": "privateoctopus/picoquic@sha256:4d1da8e8557cbe526fda8ea7741ff9278aafb7f7c37d3f96a3e38441cfd9ccce",
+    "quic-go": "martenseemann/quic-go-interop@sha256:d48f40277fc5187c55098a4684fe388ebfe4c8b131c2177a422e208880a0de8d",
+    "simulator": "martenseemann/quic-network-simulator@sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9"
+  },
+  "peer_ecn_support": {
+    "ngtcp2": "Supports TESTCASE=ecn in both roles; marks outgoing packets ECT(0) (codepoint 2) and sends ACK_ECN.",
+    "picoquic": "Supports TESTCASE=ecn in both roles; marks outgoing packets ECT(1) (codepoint 1) and sends ACK_ECN.",
+    "aioquic": "The pinned image's client and server exit 127 on TESTCASE=ecn.",
+    "quic-go": "The pinned image's client and server print 'unsupported test case: ecn' and exit 127."
+  },
+  "runner_mapping": "The runner sends TESTCASE=ecn to both endpoints. Its check (TestCaseECN): a 100 KB file transfers cleanly, both trace_node_left.pcap (client->server) and trace_node_right.pcap (server->client) carry ECT(0) or ECT(1) IP ECN markings with zero CE markings, and decrypted QUIC packets from both endpoints contain ACK_ECN frames.",
+  "endpoint_support": {
+    "client": "supported",
+    "server": "supported"
+  },
+  "wire_evidence": "Each measured attempt's 'wire' is read from the simulator pcaps with tshark 4.6.4 and the endpoints' TLS key logs (pcap_ecn.py in the evidence archive): client packets from trace_node_left.pcap and server packets from trace_node_right.pcap. Every succeeded attempt shows MicroProxy marking outgoing UDP packets ECT(0) (codepoint 2), zero CE markings, and decrypted QUIC ACK_ECN frames in both directions (reporting ECT(0) counts for ngtcp2 and MicroProxy peers, and ECT(1) counts for picoquic).",
+  "passed_test_role_pairs": 4,
+  "baseline_result_counts": {
+    "succeeded": 4,
+    "unsupported": 4
+  },
+  "repetition_policy": "Every pair the peers support (ngtcp2 and picoquic in both roles, plus MicroProxy self-interop) ran 3 times in the baseline harness (runs plus repetition_runs). aioquic and quic-go unsupported pairs ran once: the peer exits 127 before any packet.",
+  "runs": [
+    {
+      "name": "srv-ngtcp2",
+      "condition": "baseline",
+      "attempt_dir": "ecn-p1",
+      "microproxy_role": "server",
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "loadavg_start": [
+        1.13,
+        1.26,
+        1.32
+      ],
+      "loadavg_end": [
+        1.12,
+        1.26,
+        1.32
+      ],
+      "attempt_window_epoch": [
+        1797055319.436395,
+        1797055325.898657
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "image_id": "sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "created_epoch": 1797055321.156542
+        },
+        "server": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:4df80f35ee9ed7f0903f2b57a84b49dd6f2f71f924cef087373ea6931c7a90e5",
+          "image_id": "sha256:4df80f35ee9ed7f0903f2b57a84b49dd6f2f71f924cef087373ea6931c7a90e5",
+          "created_epoch": 1797055321.257724
+        },
+        "client": {
+          "reference": "ghcr.io/ngtcp2/ngtcp2-interop@sha256:187fcbddae6c199b387fded62f4b4fb040142376a89b510ad690247017837a9e",
+          "image_id": "sha256:187fcbddae6c199b387fded62f4b4fb040142376a89b510ad690247017837a9e",
+          "created_epoch": 1797055321.251971
+        }
+      },
+      "servers": [
+        "microproxy"
+      ],
+      "clients": [
+        "ngtcp2"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1797055319.495092,
+      "end_time": 1797055325.884156,
+      "results": [
+        {
+          "abbr": "E",
+          "name": "ecn",
+          "result": "succeeded",
+          "seconds": 4.8,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        }
+      ],
+      "runner_check_line": "Test: ecn took 4.848242s, status: TestResult.SUCCEEDED",
+      "raw_result_sha256": "e6ce651bb08fc8c9b5ce10c4c897ee899586d65519d15439230d01d35dbdfea4",
+      "wire": {
+        "pcap_sha256": {
+          "trace_node_left.pcap": "6e6d7d28647810bd1bf9e01e9a2682accebe584fe677e8093f363c194e3a47ef",
+          "trace_node_right.pcap": "0c35ee77d1dbc661a44e43b2ea272e919d2780a3eaed1fbb46b2cd1f7abddb8c"
+        },
+        "client": {
+          "packets": 45,
+          "ecn_codepoints": {
+            "2": 45
+          },
+          "ack_ecn_frames": 43,
+          "max_ect0": 80,
+          "max_ect1": 0,
+          "max_ce": 0
+        },
+        "server": {
+          "packets": 82,
+          "ecn_codepoints": {
+            "2": 82
+          },
+          "ack_ecn_frames": 6,
+          "max_ect0": 44,
+          "max_ect1": 0,
+          "max_ce": 0
+        },
+        "both_pcaps_agree": true
+      }
+    },
+    {
+      "name": "cli-ngtcp2",
+      "condition": "baseline",
+      "attempt_dir": "ecn-p1",
+      "microproxy_role": "client",
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "loadavg_start": [
+        1.12,
+        1.26,
+        1.32
+      ],
+      "loadavg_end": [
+        0.87,
+        1.19,
+        1.29
+      ],
+      "attempt_window_epoch": [
+        1797055326.185192,
+        1797055342.343213
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "image_id": "sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "created_epoch": 1797055327.807762
+        },
+        "server": {
+          "reference": "ghcr.io/ngtcp2/ngtcp2-interop@sha256:187fcbddae6c199b387fded62f4b4fb040142376a89b510ad690247017837a9e",
+          "image_id": "sha256:187fcbddae6c199b387fded62f4b4fb040142376a89b510ad690247017837a9e",
+          "created_epoch": 1797055327.895867
+        },
+        "client": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:4df80f35ee9ed7f0903f2b57a84b49dd6f2f71f924cef087373ea6931c7a90e5",
+          "image_id": "sha256:4df80f35ee9ed7f0903f2b57a84b49dd6f2f71f924cef087373ea6931c7a90e5",
+          "created_epoch": 1797055327.905312
+        }
+      },
+      "servers": [
+        "ngtcp2"
+      ],
+      "clients": [
+        "microproxy"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1797055326.240358,
+      "end_time": 1797055342.328754,
+      "results": [
+        {
+          "abbr": "E",
+          "name": "ecn",
+          "result": "succeeded",
+          "seconds": 14.6,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        }
+      ],
+      "runner_check_line": "Test: ecn took 14.634057s, status: TestResult.SUCCEEDED",
+      "raw_result_sha256": "52b3815f0074bfa4b9cfa8121125b977f37c6f5d9bad9a9695efa4fb29befa36",
+      "wire": {
+        "pcap_sha256": {
+          "trace_node_left.pcap": "efbf99006c5799406293cc998e18ea7031d22ff0c4d7c16285e5eac693fa96b4",
+          "trace_node_right.pcap": "bea93e75d705736af6bef8d51e96ae6846e177cfca49b735bd8b9af220c0bb67"
+        },
+        "client": {
+          "packets": 52,
+          "ecn_codepoints": {
+            "2": 52
+          },
+          "ack_ecn_frames": 48,
+          "max_ect0": 94,
+          "max_ect1": 0,
+          "max_ce": 0
+        },
+        "server": {
+          "packets": 95,
+          "ecn_codepoints": {
+            "2": 95
+          },
+          "ack_ecn_frames": 6,
+          "max_ect0": 41,
+          "max_ect1": 0,
+          "max_ce": 0
+        },
+        "both_pcaps_agree": true
+      }
+    },
+    {
+      "name": "srv-picoquic",
+      "condition": "baseline",
+      "attempt_dir": "ecn-p1",
+      "microproxy_role": "server",
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "loadavg_start": [
+        0.87,
+        1.19,
+        1.29
+      ],
+      "loadavg_end": [
+        0.82,
+        1.17,
+        1.29
+      ],
+      "attempt_window_epoch": [
+        1797055342.634729,
+        1797055349.01181
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "image_id": "sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "created_epoch": 1797055344.312107
+        },
+        "server": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:4df80f35ee9ed7f0903f2b57a84b49dd6f2f71f924cef087373ea6931c7a90e5",
+          "image_id": "sha256:4df80f35ee9ed7f0903f2b57a84b49dd6f2f71f924cef087373ea6931c7a90e5",
+          "created_epoch": 1797055344.411226
+        },
+        "client": {
+          "reference": "privateoctopus/picoquic@sha256:4d1da8e8557cbe526fda8ea7741ff9278aafb7f7c37d3f96a3e38441cfd9ccce",
+          "image_id": "sha256:4d1da8e8557cbe526fda8ea7741ff9278aafb7f7c37d3f96a3e38441cfd9ccce",
+          "created_epoch": 1797055344.400274
+        }
+      },
+      "servers": [
+        "microproxy"
+      ],
+      "clients": [
+        "picoquic"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1797055342.691351,
+      "end_time": 1797055348.99711,
+      "results": [
+        {
+          "abbr": "E",
+          "name": "ecn",
+          "result": "succeeded",
+          "seconds": 4.8,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        }
+      ],
+      "runner_check_line": "Test: ecn took 4.799464s, status: TestResult.SUCCEEDED",
+      "raw_result_sha256": "358fc08b53f1b13c37d8cc6d8861b3feef3f7292975049f2a25606606988e6a9",
+      "wire": {
+        "pcap_sha256": {
+          "trace_node_left.pcap": "84474b39f7f67060453c62ac8cf43b030bf76e60239bb3a04d1a6caf6d9d8219",
+          "trace_node_right.pcap": "f1d7771f3872941fce9cfb22d111e9abcca68b4e3a623e151117dc1269e49c0c"
+        },
+        "client": {
+          "packets": 49,
+          "ecn_codepoints": {
+            "1": 49
+          },
+          "ack_ecn_frames": 46,
+          "max_ect0": 82,
+          "max_ect1": 0,
+          "max_ce": 0
+        },
+        "server": {
+          "packets": 83,
+          "ecn_codepoints": {
+            "2": 83
+          },
+          "ack_ecn_frames": 5,
+          "max_ect0": 0,
+          "max_ect1": 48,
+          "max_ce": 0
+        },
+        "both_pcaps_agree": true
+      }
+    },
+    {
+      "name": "cli-picoquic",
+      "condition": "baseline",
+      "attempt_dir": "ecn-p1",
+      "microproxy_role": "client",
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "loadavg_start": [
+        0.82,
+        1.17,
+        1.29
+      ],
+      "loadavg_end": [
+        0.71,
+        1.13,
+        1.27
+      ],
+      "attempt_window_epoch": [
+        1797055349.284466,
+        1797055365.688477
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "image_id": "sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "created_epoch": 1797055350.96811
+        },
+        "server": {
+          "reference": "privateoctopus/picoquic@sha256:4d1da8e8557cbe526fda8ea7741ff9278aafb7f7c37d3f96a3e38441cfd9ccce",
+          "image_id": "sha256:4d1da8e8557cbe526fda8ea7741ff9278aafb7f7c37d3f96a3e38441cfd9ccce",
+          "created_epoch": 1797055351.05675
+        },
+        "client": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:4df80f35ee9ed7f0903f2b57a84b49dd6f2f71f924cef087373ea6931c7a90e5",
+          "image_id": "sha256:4df80f35ee9ed7f0903f2b57a84b49dd6f2f71f924cef087373ea6931c7a90e5",
+          "created_epoch": 1797055351.068269
+        }
+      },
+      "servers": [
+        "picoquic"
+      ],
+      "clients": [
+        "microproxy"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1797055349.339697,
+      "end_time": 1797055365.673057,
+      "results": [
+        {
+          "abbr": "E",
+          "name": "ecn",
+          "result": "succeeded",
+          "seconds": 14.8,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        }
+      ],
+      "runner_check_line": "Test: ecn took 14.812797s, status: TestResult.SUCCEEDED",
+      "raw_result_sha256": "5c529f2f992835a2843a5383a4e6d2668442c68e2d1ee575acac8cf80bed9376",
+      "wire": {
+        "pcap_sha256": {
+          "trace_node_left.pcap": "037a28a0947068c9c234f1a6f8639ce4624cd2031a198016e0400275ef549310",
+          "trace_node_right.pcap": "766ca6ebd1debbfe851b2b39cb4304e0aa17f89d08e4d588a09b8324ecd7794c"
+        },
+        "client": {
+          "packets": 49,
+          "ecn_codepoints": {
+            "2": 43,
+            "0": 6
+          },
+          "ack_ecn_frames": 40,
+          "max_ect0": 0,
+          "max_ect1": 76,
+          "max_ce": 0
+        },
+        "server": {
+          "packets": 108,
+          "ecn_codepoints": {
+            "1": 108
+          },
+          "ack_ecn_frames": 8,
+          "max_ect0": 34,
+          "max_ect1": 0,
+          "max_ce": 0
+        },
+        "both_pcaps_agree": true
+      }
+    },
+    {
+      "name": "srv-aioquic",
+      "condition": "baseline",
+      "attempt_dir": "ecn-p1",
+      "microproxy_role": "server",
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "loadavg_start": [
+        0.71,
+        1.13,
+        1.27
+      ],
+      "loadavg_end": [
+        0.6,
+        1.09,
+        1.26
+      ],
+      "attempt_window_epoch": [
+        1797055365.967252,
+        1797055378.674088
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "image_id": "sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "created_epoch": 1797055367.600584
+        },
+        "server": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:4df80f35ee9ed7f0903f2b57a84b49dd6f2f71f924cef087373ea6931c7a90e5",
+          "image_id": "sha256:4df80f35ee9ed7f0903f2b57a84b49dd6f2f71f924cef087373ea6931c7a90e5",
+          "created_epoch": 1797055367.707823
+        },
+        "client": {
+          "reference": "aiortc/aioquic-qns@sha256:38040fdcc628e0a13b8cd1b1cd4a9aeba4018cbc99c41e3ff85dff1b7956abba",
+          "image_id": "sha256:38040fdcc628e0a13b8cd1b1cd4a9aeba4018cbc99c41e3ff85dff1b7956abba",
+          "created_epoch": 1797055367.701376
+        }
+      },
+      "servers": [
+        "microproxy"
+      ],
+      "clients": [
+        "aioquic"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1797055366.020691,
+      "end_time": 1797055378.660134,
+      "results": [
+        {
+          "abbr": "E",
+          "name": "ecn",
+          "result": "unsupported",
+          "seconds": 11.2,
+          "container_exits": {
+            "client": 127,
+            "server": 143,
+            "sim": 1
+          },
+          "cause": "Peer: the pinned aioquic image's endpoint does not support TESTCASE=ecn and exits 127 in this role."
+        }
+      ],
+      "runner_check_line": "Test: ecn took 11.172923s, status: TestResult.UNSUPPORTED",
+      "raw_result_sha256": "0883cf883fec1b7c2f6649cd42669265b3e74b6c886a6bbd487789e6a11c7173"
+    },
+    {
+      "name": "cli-aioquic",
+      "condition": "baseline",
+      "attempt_dir": "ecn-p1",
+      "microproxy_role": "client",
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "loadavg_start": [
+        0.64,
+        1.09,
+        1.25
+      ],
+      "loadavg_end": [
+        0.54,
+        1.05,
+        1.24
+      ],
+      "attempt_window_epoch": [
+        1797055378.950631,
+        1797055392.031116
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "image_id": "sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "created_epoch": 1797055380.689691
+        },
+        "server": {
+          "reference": "aiortc/aioquic-qns@sha256:38040fdcc628e0a13b8cd1b1cd4a9aeba4018cbc99c41e3ff85dff1b7956abba",
+          "image_id": "sha256:38040fdcc628e0a13b8cd1b1cd4a9aeba4018cbc99c41e3ff85dff1b7956abba",
+          "created_epoch": 1797055380.832764
+        },
+        "client": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:4df80f35ee9ed7f0903f2b57a84b49dd6f2f71f924cef087373ea6931c7a90e5",
+          "image_id": "sha256:4df80f35ee9ed7f0903f2b57a84b49dd6f2f71f924cef087373ea6931c7a90e5",
+          "created_epoch": 1797055380.837277
+        }
+      },
+      "servers": [
+        "aioquic"
+      ],
+      "clients": [
+        "microproxy"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1797055379.009567,
+      "end_time": 1797055392.017019,
+      "results": [
+        {
+          "abbr": "E",
+          "name": "ecn",
+          "result": "unsupported",
+          "seconds": 11.4,
+          "container_exits": {
+            "server": 127,
+            "sim": 1,
+            "client": 137
+          },
+          "cause": "Peer: the pinned aioquic image's endpoint does not support TESTCASE=ecn and exits 127 in this role."
+        }
+      ],
+      "runner_check_line": "Test: ecn took 11.441776s, status: TestResult.UNSUPPORTED",
+      "raw_result_sha256": "f4fc0c986746b7718888aa963b4d47edd97d8c10ca3185e67197192fd394430d"
+    },
+    {
+      "name": "srv-quic-go",
+      "condition": "baseline",
+      "attempt_dir": "ecn-p1",
+      "microproxy_role": "server",
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "loadavg_start": [
+        0.54,
+        1.05,
+        1.24
+      ],
+      "loadavg_end": [
+        0.58,
+        1.05,
+        1.24
+      ],
+      "attempt_window_epoch": [
+        1797055392.339244,
+        1797055397.295053
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "image_id": "sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "created_epoch": 1797055394.202735
+        },
+        "server": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:4df80f35ee9ed7f0903f2b57a84b49dd6f2f71f924cef087373ea6931c7a90e5",
+          "image_id": "sha256:4df80f35ee9ed7f0903f2b57a84b49dd6f2f71f924cef087373ea6931c7a90e5",
+          "created_epoch": 1797055394.340301
+        },
+        "client": {
+          "reference": "martenseemann/quic-go-interop@sha256:d48f40277fc5187c55098a4684fe388ebfe4c8b131c2177a422e208880a0de8d",
+          "image_id": "sha256:d48f40277fc5187c55098a4684fe388ebfe4c8b131c2177a422e208880a0de8d",
+          "created_epoch": 1797055394.34185
+        }
+      },
+      "servers": [
+        "microproxy"
+      ],
+      "clients": [
+        "quic-go"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1797055392.394944,
+      "end_time": 1797055397.281543,
+      "results": [
+        {
+          "abbr": "E",
+          "name": "ecn",
+          "result": "unsupported",
+          "seconds": 3.2,
+          "container_exits": {
+            "client": 127,
+            "server": 143,
+            "sim": 143
+          },
+          "cause": "Peer: the pinned quic-go image's endpoint prints 'unsupported test case: ecn' and exits 127 in this role."
+        }
+      ],
+      "runner_check_line": "Test: ecn took 3.190525s, status: TestResult.UNSUPPORTED",
+      "raw_result_sha256": "6d6b18810ca75c78a6437303370b003ee469b28d6d5cada956b1157b65e8df73"
+    },
+    {
+      "name": "cli-quic-go",
+      "condition": "baseline",
+      "attempt_dir": "ecn-p1",
+      "microproxy_role": "client",
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "loadavg_start": [
+        0.58,
+        1.05,
+        1.24
+      ],
+      "loadavg_end": [
+        0.52,
+        1.02,
+        1.22
+      ],
+      "attempt_window_epoch": [
+        1797055397.565782,
+        1797055410.818625
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "image_id": "sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "created_epoch": 1797055399.515922
+        },
+        "server": {
+          "reference": "martenseemann/quic-go-interop@sha256:d48f40277fc5187c55098a4684fe388ebfe4c8b131c2177a422e208880a0de8d",
+          "image_id": "sha256:d48f40277fc5187c55098a4684fe388ebfe4c8b131c2177a422e208880a0de8d",
+          "created_epoch": 1797055399.654305
+        },
+        "client": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:4df80f35ee9ed7f0903f2b57a84b49dd6f2f71f924cef087373ea6931c7a90e5",
+          "image_id": "sha256:4df80f35ee9ed7f0903f2b57a84b49dd6f2f71f924cef087373ea6931c7a90e5",
+          "created_epoch": 1797055399.653163
+        }
+      },
+      "servers": [
+        "quic-go"
+      ],
+      "clients": [
+        "microproxy"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1797055397.620729,
+      "end_time": 1797055410.804002,
+      "results": [
+        {
+          "abbr": "E",
+          "name": "ecn",
+          "result": "unsupported",
+          "seconds": 11.4,
+          "container_exits": {
+            "server": 127,
+            "sim": 1,
+            "client": 137
+          },
+          "cause": "Peer: the pinned quic-go image's endpoint prints 'unsupported test case: ecn' and exits 127 in this role."
+        }
+      ],
+      "runner_check_line": "Test: ecn took 11.410147s, status: TestResult.UNSUPPORTED",
+      "raw_result_sha256": "0293cc58acd2ab4be15fed5e171f3e7a7c9003356a61d0ad20878c19a6167724"
+    }
+  ],
+  "repetition_runs": [
+    {
+      "name": "srv-ngtcp2",
+      "condition": "baseline",
+      "attempt_dir": "ecn-p2",
+      "microproxy_role": "server",
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "loadavg_start": [
+        0.55,
+        1.02,
+        1.22
+      ],
+      "loadavg_end": [
+        0.63,
+        1.02,
+        1.22
+      ],
+      "attempt_window_epoch": [
+        1797055418.423637,
+        1797055424.970035
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "image_id": "sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "created_epoch": 1797055420.199637
+        },
+        "server": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:4df80f35ee9ed7f0903f2b57a84b49dd6f2f71f924cef087373ea6931c7a90e5",
+          "image_id": "sha256:4df80f35ee9ed7f0903f2b57a84b49dd6f2f71f924cef087373ea6931c7a90e5",
+          "created_epoch": 1797055420.31931
+        },
+        "client": {
+          "reference": "ghcr.io/ngtcp2/ngtcp2-interop@sha256:187fcbddae6c199b387fded62f4b4fb040142376a89b510ad690247017837a9e",
+          "image_id": "sha256:187fcbddae6c199b387fded62f4b4fb040142376a89b510ad690247017837a9e",
+          "created_epoch": 1797055420.313563
+        }
+      },
+      "servers": [
+        "microproxy"
+      ],
+      "clients": [
+        "ngtcp2"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1797055418.482221,
+      "end_time": 1797055424.954684,
+      "results": [
+        {
+          "abbr": "E",
+          "name": "ecn",
+          "result": "succeeded",
+          "seconds": 4.9,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        }
+      ],
+      "runner_check_line": "Test: ecn took 4.871818s, status: TestResult.SUCCEEDED",
+      "raw_result_sha256": "f323fc4c9326ba4f91497ad1066d9dc72bf040f8a271869f2a05d62642ef8bf1",
+      "wire": {
+        "pcap_sha256": {
+          "trace_node_left.pcap": "f6f4646eb460c889ef30f47679cd9a3206d4b12fe36d1664fe4333db75f571ef",
+          "trace_node_right.pcap": "97c17685830327fe7966e4c15bb0fdd16a177a8cf5c3216d0cc65e15021fab93"
+        },
+        "client": {
+          "packets": 46,
+          "ecn_codepoints": {
+            "2": 46
+          },
+          "ack_ecn_frames": 44,
+          "max_ect0": 79,
+          "max_ect1": 0,
+          "max_ce": 0
+        },
+        "server": {
+          "packets": 82,
+          "ecn_codepoints": {
+            "2": 82
+          },
+          "ack_ecn_frames": 6,
+          "max_ect0": 44,
+          "max_ect1": 0,
+          "max_ce": 0
+        },
+        "both_pcaps_agree": true
+      }
+    },
+    {
+      "name": "cli-ngtcp2",
+      "condition": "baseline",
+      "attempt_dir": "ecn-p2",
+      "microproxy_role": "client",
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "loadavg_start": [
+        0.63,
+        1.02,
+        1.22
+      ],
+      "loadavg_end": [
+        0.69,
+        1.01,
+        1.22
+      ],
+      "attempt_window_epoch": [
+        1797055425.270698,
+        1797055441.52709
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "image_id": "sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "created_epoch": 1797055427.009747
+        },
+        "server": {
+          "reference": "ghcr.io/ngtcp2/ngtcp2-interop@sha256:187fcbddae6c199b387fded62f4b4fb040142376a89b510ad690247017837a9e",
+          "image_id": "sha256:187fcbddae6c199b387fded62f4b4fb040142376a89b510ad690247017837a9e",
+          "created_epoch": 1797055427.102029
+        },
+        "client": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:4df80f35ee9ed7f0903f2b57a84b49dd6f2f71f924cef087373ea6931c7a90e5",
+          "image_id": "sha256:4df80f35ee9ed7f0903f2b57a84b49dd6f2f71f924cef087373ea6931c7a90e5",
+          "created_epoch": 1797055427.107262
+        }
+      },
+      "servers": [
+        "ngtcp2"
+      ],
+      "clients": [
+        "microproxy"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1797055425.325904,
+      "end_time": 1797055441.512098,
+      "results": [
+        {
+          "abbr": "E",
+          "name": "ecn",
+          "result": "succeeded",
+          "seconds": 14.6,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        }
+      ],
+      "runner_check_line": "Test: ecn took 14.609349s, status: TestResult.SUCCEEDED",
+      "raw_result_sha256": "341eb42b7ff17def9eac9c7bd00043f14bfc6e6bdb5b4c97b309c70a3c0888fb",
+      "wire": {
+        "pcap_sha256": {
+          "trace_node_left.pcap": "80c259d8130b021b5330a9d66778d60d2c0ddd255ee46d1794f1c2a5a7e81fac",
+          "trace_node_right.pcap": "935b88e340242d89216fe4624f710b5829dea56e6693b32d3b6703c6def70f8f"
+        },
+        "client": {
+          "packets": 52,
+          "ecn_codepoints": {
+            "2": 52
+          },
+          "ack_ecn_frames": 49,
+          "max_ect0": 94,
+          "max_ect1": 0,
+          "max_ce": 0
+        },
+        "server": {
+          "packets": 95,
+          "ecn_codepoints": {
+            "2": 95
+          },
+          "ack_ecn_frames": 6,
+          "max_ect0": 43,
+          "max_ect1": 0,
+          "max_ce": 0
+        },
+        "both_pcaps_agree": true
+      }
+    },
+    {
+      "name": "srv-picoquic",
+      "condition": "baseline",
+      "attempt_dir": "ecn-p2",
+      "microproxy_role": "server",
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "loadavg_start": [
+        0.69,
+        1.01,
+        1.22
+      ],
+      "loadavg_end": [
+        0.72,
+        1.01,
+        1.21
+      ],
+      "attempt_window_epoch": [
+        1797055441.803533,
+        1797055448.117172
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "image_id": "sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "created_epoch": 1797055443.412702
+        },
+        "server": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:4df80f35ee9ed7f0903f2b57a84b49dd6f2f71f924cef087373ea6931c7a90e5",
+          "image_id": "sha256:4df80f35ee9ed7f0903f2b57a84b49dd6f2f71f924cef087373ea6931c7a90e5",
+          "created_epoch": 1797055443.503999
+        },
+        "client": {
+          "reference": "privateoctopus/picoquic@sha256:4d1da8e8557cbe526fda8ea7741ff9278aafb7f7c37d3f96a3e38441cfd9ccce",
+          "image_id": "sha256:4d1da8e8557cbe526fda8ea7741ff9278aafb7f7c37d3f96a3e38441cfd9ccce",
+          "created_epoch": 1797055443.49175
+        }
+      },
+      "servers": [
+        "microproxy"
+      ],
+      "clients": [
+        "picoquic"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1797055441.857781,
+      "end_time": 1797055448.102099,
+      "results": [
+        {
+          "abbr": "E",
+          "name": "ecn",
+          "result": "succeeded",
+          "seconds": 4.8,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        }
+      ],
+      "runner_check_line": "Test: ecn took 4.806554s, status: TestResult.SUCCEEDED",
+      "raw_result_sha256": "799f960bbac8c3646d7c502576716a64168f327480ac3b7b5f7c9d21c199d911",
+      "wire": {
+        "pcap_sha256": {
+          "trace_node_left.pcap": "85f9a262ba0a38b742f913faf257b7e63d131f88821518943ca218c330d40de0",
+          "trace_node_right.pcap": "989f8feaec98824cd8b250f7324467e1423389e1e556daff1b0b32be43718d1d"
+        },
+        "client": {
+          "packets": 47,
+          "ecn_codepoints": {
+            "1": 47
+          },
+          "ack_ecn_frames": 44,
+          "max_ect0": 81,
+          "max_ect1": 0,
+          "max_ce": 0
+        },
+        "server": {
+          "packets": 82,
+          "ecn_codepoints": {
+            "2": 82
+          },
+          "ack_ecn_frames": 5,
+          "max_ect0": 0,
+          "max_ect1": 46,
+          "max_ce": 0
+        },
+        "both_pcaps_agree": true
+      }
+    },
+    {
+      "name": "cli-picoquic",
+      "condition": "baseline",
+      "attempt_dir": "ecn-p2",
+      "microproxy_role": "client",
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "loadavg_start": [
+        0.72,
+        1.01,
+        1.21
+      ],
+      "loadavg_end": [
+        0.66,
+        0.98,
+        1.2
+      ],
+      "attempt_window_epoch": [
+        1797055448.400438,
+        1797055464.612706
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "image_id": "sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "created_epoch": 1797055449.990048
+        },
+        "server": {
+          "reference": "privateoctopus/picoquic@sha256:4d1da8e8557cbe526fda8ea7741ff9278aafb7f7c37d3f96a3e38441cfd9ccce",
+          "image_id": "sha256:4d1da8e8557cbe526fda8ea7741ff9278aafb7f7c37d3f96a3e38441cfd9ccce",
+          "created_epoch": 1797055450.078593
+        },
+        "client": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:4df80f35ee9ed7f0903f2b57a84b49dd6f2f71f924cef087373ea6931c7a90e5",
+          "image_id": "sha256:4df80f35ee9ed7f0903f2b57a84b49dd6f2f71f924cef087373ea6931c7a90e5",
+          "created_epoch": 1797055450.091023
+        }
+      },
+      "servers": [
+        "picoquic"
+      ],
+      "clients": [
+        "microproxy"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1797055448.457794,
+      "end_time": 1797055464.598521,
+      "results": [
+        {
+          "abbr": "E",
+          "name": "ecn",
+          "result": "succeeded",
+          "seconds": 14.7,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        }
+      ],
+      "runner_check_line": "Test: ecn took 14.718022s, status: TestResult.SUCCEEDED",
+      "raw_result_sha256": "8e26e2e2bed7b9a26250ade002eca1f422ef12ec9340f059ded8e518ccbae338",
+      "wire": {
+        "pcap_sha256": {
+          "trace_node_left.pcap": "9c31a3f7f3538bcba46a5731b201a669baac88e4a1f5928eefd04efeb38a621f",
+          "trace_node_right.pcap": "5a53ecc1f844c2030e1c4400c2aa5c06106e2d58e357cd1e4db3b69fbb0fcc85"
+        },
+        "client": {
+          "packets": 49,
+          "ecn_codepoints": {
+            "2": 43,
+            "0": 6
+          },
+          "ack_ecn_frames": 40,
+          "max_ect0": 0,
+          "max_ect1": 76,
+          "max_ce": 0
+        },
+        "server": {
+          "packets": 108,
+          "ecn_codepoints": {
+            "1": 108
+          },
+          "ack_ecn_frames": 8,
+          "max_ect0": 34,
+          "max_ect1": 0,
+          "max_ce": 0
+        },
+        "both_pcaps_agree": true
+      }
+    },
+    {
+      "name": "srv-ngtcp2",
+      "condition": "baseline",
+      "attempt_dir": "ecn-p3",
+      "microproxy_role": "server",
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "loadavg_start": [
+        0.68,
+        0.98,
+        1.2
+      ],
+      "loadavg_end": [
+        0.87,
+        1.01,
+        1.21
+      ],
+      "attempt_window_epoch": [
+        1797055471.777749,
+        1797055478.185103
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "image_id": "sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "created_epoch": 1797055473.48269
+        },
+        "server": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:4df80f35ee9ed7f0903f2b57a84b49dd6f2f71f924cef087373ea6931c7a90e5",
+          "image_id": "sha256:4df80f35ee9ed7f0903f2b57a84b49dd6f2f71f924cef087373ea6931c7a90e5",
+          "created_epoch": 1797055473.582067
+        },
+        "client": {
+          "reference": "ghcr.io/ngtcp2/ngtcp2-interop@sha256:187fcbddae6c199b387fded62f4b4fb040142376a89b510ad690247017837a9e",
+          "image_id": "sha256:187fcbddae6c199b387fded62f4b4fb040142376a89b510ad690247017837a9e",
+          "created_epoch": 1797055473.577125
+        }
+      },
+      "servers": [
+        "microproxy"
+      ],
+      "clients": [
+        "ngtcp2"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1797055471.833579,
+      "end_time": 1797055478.169681,
+      "results": [
+        {
+          "abbr": "E",
+          "name": "ecn",
+          "result": "succeeded",
+          "seconds": 4.8,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        }
+      ],
+      "runner_check_line": "Test: ecn took 4.805362s, status: TestResult.SUCCEEDED",
+      "raw_result_sha256": "ca866756d62c253306a3c7ab85131a7f89371db4da94cfdb642cc3c06dc39a39",
+      "wire": {
+        "pcap_sha256": {
+          "trace_node_left.pcap": "e7964b2e92016a024470378fdfd037210fcfa2ffffd43244705e0cd545164750",
+          "trace_node_right.pcap": "6e8599150b859f6c66f2bd75b722f42becccac321482a6f06d0031d8e8900d36"
+        },
+        "client": {
+          "packets": 45,
+          "ecn_codepoints": {
+            "2": 45
+          },
+          "ack_ecn_frames": 43,
+          "max_ect0": 79,
+          "max_ect1": 0,
+          "max_ce": 0
+        },
+        "server": {
+          "packets": 82,
+          "ecn_codepoints": {
+            "2": 82
+          },
+          "ack_ecn_frames": 6,
+          "max_ect0": 43,
+          "max_ect1": 0,
+          "max_ce": 0
+        },
+        "both_pcaps_agree": true
+      }
+    },
+    {
+      "name": "cli-ngtcp2",
+      "condition": "baseline",
+      "attempt_dir": "ecn-p3",
+      "microproxy_role": "client",
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "loadavg_start": [
+        0.87,
+        1.01,
+        1.21
+      ],
+      "loadavg_end": [
+        0.95,
+        1.03,
+        1.21
+      ],
+      "attempt_window_epoch": [
+        1797055478.468266,
+        1797055494.641779
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "image_id": "sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "created_epoch": 1797055480.120428
+        },
+        "server": {
+          "reference": "ghcr.io/ngtcp2/ngtcp2-interop@sha256:187fcbddae6c199b387fded62f4b4fb040142376a89b510ad690247017837a9e",
+          "image_id": "sha256:187fcbddae6c199b387fded62f4b4fb040142376a89b510ad690247017837a9e",
+          "created_epoch": 1797055480.219473
+        },
+        "client": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:4df80f35ee9ed7f0903f2b57a84b49dd6f2f71f924cef087373ea6931c7a90e5",
+          "image_id": "sha256:4df80f35ee9ed7f0903f2b57a84b49dd6f2f71f924cef087373ea6931c7a90e5",
+          "created_epoch": 1797055480.227927
+        }
+      },
+      "servers": [
+        "ngtcp2"
+      ],
+      "clients": [
+        "microproxy"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1797055478.522323,
+      "end_time": 1797055494.627857,
+      "results": [
+        {
+          "abbr": "E",
+          "name": "ecn",
+          "result": "succeeded",
+          "seconds": 14.6,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        }
+      ],
+      "runner_check_line": "Test: ecn took 14.619527s, status: TestResult.SUCCEEDED",
+      "raw_result_sha256": "5ee5eab67b50a77fa904297e6444882c713465893ed7bd7c6a79cb31988cf698",
+      "wire": {
+        "pcap_sha256": {
+          "trace_node_left.pcap": "c3567b2ec537cc378628ae9578779632f6f624540da0564d70c39def5d6ca8fe",
+          "trace_node_right.pcap": "d8ffa44f23ef7acba2374789855d45a4d7ca9551f1709291dab5da321ed86824"
+        },
+        "client": {
+          "packets": 52,
+          "ecn_codepoints": {
+            "2": 52
+          },
+          "ack_ecn_frames": 47,
+          "max_ect0": 93,
+          "max_ect1": 0,
+          "max_ce": 0
+        },
+        "server": {
+          "packets": 95,
+          "ecn_codepoints": {
+            "2": 95
+          },
+          "ack_ecn_frames": 6,
+          "max_ect0": 44,
+          "max_ect1": 0,
+          "max_ce": 0
+        },
+        "both_pcaps_agree": true
+      }
+    },
+    {
+      "name": "srv-picoquic",
+      "condition": "baseline",
+      "attempt_dir": "ecn-p3",
+      "microproxy_role": "server",
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "loadavg_start": [
+        0.95,
+        1.03,
+        1.21
+      ],
+      "loadavg_end": [
+        0.88,
+        1.01,
+        1.2
+      ],
+      "attempt_window_epoch": [
+        1797055494.93852,
+        1797055501.272802
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "image_id": "sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "created_epoch": 1797055496.590325
+        },
+        "server": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:4df80f35ee9ed7f0903f2b57a84b49dd6f2f71f924cef087373ea6931c7a90e5",
+          "image_id": "sha256:4df80f35ee9ed7f0903f2b57a84b49dd6f2f71f924cef087373ea6931c7a90e5",
+          "created_epoch": 1797055496.689319
+        },
+        "client": {
+          "reference": "privateoctopus/picoquic@sha256:4d1da8e8557cbe526fda8ea7741ff9278aafb7f7c37d3f96a3e38441cfd9ccce",
+          "image_id": "sha256:4d1da8e8557cbe526fda8ea7741ff9278aafb7f7c37d3f96a3e38441cfd9ccce",
+          "created_epoch": 1797055496.675166
+        }
+      },
+      "servers": [
+        "microproxy"
+      ],
+      "clients": [
+        "picoquic"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1797055494.994887,
+      "end_time": 1797055501.258447,
+      "results": [
+        {
+          "abbr": "E",
+          "name": "ecn",
+          "result": "succeeded",
+          "seconds": 4.8,
+          "container_exits": {
+            "client": 0,
+            "server": 143,
+            "sim": 143
+          }
+        }
+      ],
+      "runner_check_line": "Test: ecn took 4.778216s, status: TestResult.SUCCEEDED",
+      "raw_result_sha256": "b457eea3a18758164cf6009d03c79f5250d129fa514094afb710af33eda2dc5c",
+      "wire": {
+        "pcap_sha256": {
+          "trace_node_left.pcap": "3eed3fd8e73c49204489b6960104f8494124949cc18ab782aa30d29afae73df8",
+          "trace_node_right.pcap": "6e119080b620ca5b29dc1dac3c26babbd8050e8faaf5c65c130fb0a1172ebf75"
+        },
+        "client": {
+          "packets": 48,
+          "ecn_codepoints": {
+            "1": 48
+          },
+          "ack_ecn_frames": 45,
+          "max_ect0": 82,
+          "max_ect1": 0,
+          "max_ce": 0
+        },
+        "server": {
+          "packets": 83,
+          "ecn_codepoints": {
+            "2": 83
+          },
+          "ack_ecn_frames": 5,
+          "max_ect0": 0,
+          "max_ect1": 47,
+          "max_ce": 0
+        },
+        "both_pcaps_agree": true
+      }
+    },
+    {
+      "name": "cli-picoquic",
+      "condition": "baseline",
+      "attempt_dir": "ecn-p3",
+      "microproxy_role": "client",
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "loadavg_start": [
+        0.88,
+        1.01,
+        1.2
+      ],
+      "loadavg_end": [
+        0.83,
+        0.99,
+        1.19
+      ],
+      "attempt_window_epoch": [
+        1797055501.571282,
+        1797055518.068645
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "image_id": "sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9",
+          "created_epoch": 1797055503.243258
+        },
+        "server": {
+          "reference": "privateoctopus/picoquic@sha256:4d1da8e8557cbe526fda8ea7741ff9278aafb7f7c37d3f96a3e38441cfd9ccce",
+          "image_id": "sha256:4d1da8e8557cbe526fda8ea7741ff9278aafb7f7c37d3f96a3e38441cfd9ccce",
+          "created_epoch": 1797055503.330371
+        },
+        "client": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:4df80f35ee9ed7f0903f2b57a84b49dd6f2f71f924cef087373ea6931c7a90e5",
+          "image_id": "sha256:4df80f35ee9ed7f0903f2b57a84b49dd6f2f71f924cef087373ea6931c7a90e5",
+          "created_epoch": 1797055503.343465
+        }
+      },
+      "servers": [
+        "picoquic"
+      ],
+      "clients": [
+        "microproxy"
+      ],
+      "quic_version": "0x1",
+      "start_time": 1797055501.62735,
+      "end_time": 1797055518.053979,
+      "results": [
+        {
+          "abbr": "E",
+          "name": "ecn",
+          "result": "succeeded",
+          "seconds": 14.9,
+          "container_exits": {
+            "client": 0,
+            "server": 137,
+            "sim": 143
+          }
+        }
+      ],
+      "runner_check_line": "Test: ecn took 14.923071s, status: TestResult.SUCCEEDED",
+      "raw_result_sha256": "073062d20d76aa43826126386e6f77d8d070682ce7c73adfd7d7e20f377d01bf",
+      "wire": {
+        "pcap_sha256": {
+          "trace_node_left.pcap": "063f78f7b2799dcda25519b08cb4ef8ba67b9b3e42d3545d55f3139e2411ca5c",
+          "trace_node_right.pcap": "55a2442c5e088b07249387240b306d96f4317b72ecd8ccccc5f050d519b008b4"
+        },
+        "client": {
+          "packets": 49,
+          "ecn_codepoints": {
+            "2": 43,
+            "0": 6
+          },
+          "ack_ecn_frames": 40,
+          "max_ect0": 0,
+          "max_ect1": 76,
+          "max_ce": 0
+        },
+        "server": {
+          "packets": 108,
+          "ecn_codepoints": {
+            "1": 108
+          },
+          "ack_ecn_frames": 8,
+          "max_ect0": 34,
+          "max_ect1": 0,
+          "max_ce": 0
+        },
+        "both_pcaps_agree": true
+      }
+    }
+  ],
+  "repetition_summary": [
+    {
+      "condition": "baseline",
+      "run": "srv-ngtcp2",
+      "test": "ecn",
+      "attempts": 3,
+      "valid_attempts": 3,
+      "succeeded": 3
+    },
+    {
+      "condition": "baseline",
+      "run": "cli-ngtcp2",
+      "test": "ecn",
+      "attempts": 3,
+      "valid_attempts": 3,
+      "succeeded": 3
+    },
+    {
+      "condition": "baseline",
+      "run": "srv-picoquic",
+      "test": "ecn",
+      "attempts": 3,
+      "valid_attempts": 3,
+      "succeeded": 3
+    },
+    {
+      "condition": "baseline",
+      "run": "cli-picoquic",
+      "test": "ecn",
+      "attempts": 3,
+      "valid_attempts": 3,
+      "succeeded": 3
+    }
+  ],
+  "before_this_change": {
+    "manifest": "2026-12-11-baseline.json",
+    "source_commit": "92c49ef2c8c1a7f7f83d6a2ca7a633d18c68b29a",
+    "image_digest": "sha256:400b272cd1a599666e3b7080d373aab18788673c795bfbe93c3d823a2bb6c2cc",
+    "ecn_results": [
+      {
+        "name": "aioquic_server",
+        "servers": [
+          "microproxy"
+        ],
+        "clients": [
+          "aioquic"
+        ],
+        "result": "failed",
+        "container_exits": {
+          "server": 127,
+          "sim": 1
+        },
+        "cause": "microproxy_exit_127_then_runner_timeout"
+      },
+      {
+        "name": "quic_go_server",
+        "servers": [
+          "microproxy"
+        ],
+        "clients": [
+          "quic-go"
+        ],
+        "result": "unsupported",
+        "container_exits": {
+          "server": 127,
+          "sim": 1,
+          "client": 137
+        },
+        "cause": "microproxy_exit_127"
+      },
+      {
+        "name": "aioquic_client",
+        "servers": [
+          "aioquic"
+        ],
+        "clients": [
+          "microproxy"
+        ],
+        "result": "unsupported",
+        "container_exits": {
+          "server": 127,
+          "client": 127,
+          "sim": 1
+        },
+        "cause": "microproxy_exit_127"
+      },
+      {
+        "name": "quic_go_client",
+        "servers": [
+          "quic-go"
+        ],
+        "clients": [
+          "microproxy"
+        ],
+        "result": "unsupported",
+        "container_exits": {
+          "client": 127,
+          "server": 127,
+          "sim": 1
+        },
+        "cause": "microproxy_exit_127"
+      }
+    ]
+  },
+  "raw_evidence": {
+    "location": "The archive below (outside the repository): runner JSON, full -d logs, per-attempt client/server/sim logs, both simulator pcaps, key logs and qlogs, the harness clock window and the docker inspect output of the sim, server and client containers of every attempt (ecn-p1 through ecn-p3), the harness scripts, the runner's local diff, pcap_ecn.py and this manifest's generator make_ecn_results.py. The unpacked run directory on the run host is not retained evidence.",
+    "contains_test_secrets": true,
+    "retention": "Two checked copies, listed in copies, each inside a per-host work root (evidence/, not tmp/) that the host's cleanup deletes as a whole. Neither is public, so only the maintainer can verify the hash. Publishing the archive (it holds test-only TLS secrets) is an owner decision.",
+    "archive_sha256": "a0d80c2da6c771df99704efaf98d2d6473fca5dbfa2e93dea2859ddb483a3459",
+    "archive_bytes": 2191078,
+    "copies": [
+      {
+        "host": "haskell.local",
+        "path": "~/microproxy-formal-117/evidence/issue-257/issue-257-ecn-pinned-evidence.tar.zst",
+        "sha256_checked": "a0d80c2da6c771df99704efaf98d2d6473fca5dbfa2e93dea2859ddb483a3459",
+        "bytes_checked": 2191078,
+        "checked_at": "2026-12-11"
+      },
+      {
+        "host": "pascal.local",
+        "path": "/Volumes/nocache/microproxy-formal-117/evidence/issue-257/issue-257-ecn-pinned-evidence.tar.zst",
+        "sha256_checked": "a0d80c2da6c771df99704efaf98d2d6473fca5dbfa2e93dea2859ddb483a3459",
+        "bytes_checked": 2191078,
+        "checked_at": "2026-12-11"
+      }
+    ]
+  }
+}

@@ -1,6 +1,6 @@
 {
   "schema": "microproxy.quic-coverage/1",
-  "description": "QUIC requirement coverage ledger for issue #116 (F0), checked by scripts/security/check_quic_coverage.py. Section- and feature-level inventory of RFC 9000, 9001, 9002, 9368, 9369, 9221 and draft-ietf-quic-reliable-stream-reset-11 (rechecked 2026-12-11 on datatracker: revision 11 of 2026-09-06, RFC Editor queue, no RFC number; frame 0x24, transport parameter 0x1d), plus the QUIC Interop Runner functional cases. Provenance: PR #114 merged on 2026-10-30 (merge commit 67777e80); the published runner results of 2026-10-28 used source f18f94f0 and image mahmoudimus/microproxy-quic-interop:f18f94f04ead, digest sha256:823b3748071eb3f653357e9b476a3ec254fb7f3d95bb0cabd1951432efa59cdf, which is still :latest on 2026-12-11. Unpublished local 2026-12-11 runner records: quic-interop/results/2026-12-11-baseline.json (pre-feature full functional matrix at 92c49ef2), 2026-12-11-connectionmigration.json (source b73a432f) and 2026-12-11-v2.json (source 90563f0b); a post-feature full functional matrix and release image remain open under #258 (F7, split from #116), and the ECN socket capability boundary is tracked in #257. Human-readable summary: docs/reference/quic-feature-matrix.md.",
+  "description": "QUIC requirement coverage ledger for issue #116 (F0), checked by scripts/security/check_quic_coverage.py. Section- and feature-level inventory of RFC 9000, 9001, 9002, 9368, 9369, 9221 and draft-ietf-quic-reliable-stream-reset-11 (rechecked 2026-12-11 on datatracker: revision 11 of 2026-09-06, RFC Editor queue, no RFC number; frame 0x24, transport parameter 0x1d), plus the QUIC Interop Runner functional cases. Provenance: PR #114 merged on 2026-10-30 (merge commit 67777e80); the published runner results of 2026-10-28 used source f18f94f0 and image mahmoudimus/microproxy-quic-interop:f18f94f04ead, digest sha256:823b3748071eb3f653357e9b476a3ec254fb7f3d95bb0cabd1951432efa59cdf, which is still :latest on 2026-12-11. Unpublished local 2026-12-11 runner records: quic-interop/results/2026-12-11-baseline.json (pre-feature full functional matrix at 92c49ef2), 2026-12-11-connectionmigration.json (source b73a432f), 2026-12-11-v2.json (source 90563f0b) and 2026-12-11-ecn.json (source 0bc8a02b, closing #257); a post-feature full functional matrix and release image remain open under #258 (F7, split from #116). Human-readable summary: docs/reference/quic-feature-matrix.md.",
   "rows": [
     {
       "id": "ecn.sans-io",
@@ -12,17 +12,39 @@
         "quic/src/main/java/io/github/mahmoudimus/quic/connection/PacketSpace.java#onEcnReceived",
         "quic/src/main/java/io/github/mahmoudimus/quic/connection/PacketSpace.java#ecnCounters",
         "quic/src/main/java/io/github/mahmoudimus/quic/connection/PacketSpace.java#detectEcn",
-        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Recovery.java#processEcn"
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Recovery.java#onPacketSent",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Recovery.java#onAckReceived",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Recovery.java#processEcn",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Recovery.java#onLossDetectionTimeout",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/SentPacket.java#ecnMarked",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/PathData.java#ecnValidated",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/PathData.java#ecnFailed",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#setEcnSupported",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#pathChanged",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#pollTransmit",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Transmit.java#Transmit",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/TransportConfig.java#ecn"
       ],
       "tests": [
         "quic/src/test/java/io/github/mahmoudimus/quic/connection/PacketSpaceTest.java#ecnCountsAreValidated",
         "quic/src/test/java/io/github/mahmoudimus/quic/connection/RecoveryTest.java#ecnCongestionAndValidation",
         "quic/src/test/java/io/github/mahmoudimus/quic/connection/RecoveryTest.java#ecnBleachingTurnsEcnOff",
-        "quic/src/test/java/io/github/mahmoudimus/quic/congestion/CubicTest.java#ecnEventsAreNotUndone"
+        "quic/src/test/java/io/github/mahmoudimus/quic/congestion/CubicTest.java#ecnEventsAreNotUndone",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/EcnTest.java#ect0MarkedAndAckEcnValidatedAcrossSpaces",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/EcnTest.java#ceMarkingTriggersCongestionReductionWithoutPacketLoss",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/EcnTest.java#bleachingDisablesOutboundEcnOnlyOnBleachedDirection",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/EcnTest.java#ect1CorruptionDisablesOutboundEcn",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/EcnTest.java#ackWithoutEcnCountsOnlyDisablesEcnWhenMarkedPacketIsAcked",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/EcnTest.java#handshakeEcnBlackholeFallsBackToNotEctAfterTwoPtos",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/EcnTest.java#midConnectionEcnBlackholeFallsBackAfterThreePtos",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/EcnTest.java#pathMigrationRevalidatesEcnAfterCorruptionOnPreviousPath",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/EcnTest.java#earlyOneRttBeforeHandshakeFinishedPreservesInboundEcn",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/EcnTest.java#mixedPathAckDoesNotPoisonNewPathWithOldPathCorruption",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/EcnTest.java#closePacketBundlesAckEcnWhenPendingAcksExist"
       ],
-      "status": "partial",
-      "issue": 257,
-      "notes": "ECN counts, ACK_ECN, validation and the RFC 9002 section 7.1 congestion response exist in the sans-I/O layer and are unit tested. They never run over UDP: the socket drivers pass ECN 0 and nothing marks packets (ecn.socket-marking, ecn.socket-reading)."
+      "status": "supported",
+      "issue": null,
+      "notes": "Outbound Transmit packets carry ECT(0) (codepoint 2) when the socket supports per-datagram ECN marking and TransportConfig.ecn() is enabled; SentPacket records per-packet ecnMarked and path generation so Recovery.onAckReceived validates ACK_ECN deltas per path, triggers RFC 9002 section 7.1 congestion events on CE, disables ECN on bleaching/corruption/missing counts or after 2 unvalidated / 3 validated PTOs (ECN blackhole fallback), preserves ECN on early 1-RTT packets buffered before Handshake Finished, and re-arms validation on new migrated paths. Exercised in sans-I/O simulation and over live UDP sockets (#257)."
     },
     {
       "id": "ecn.socket-marking",
@@ -31,16 +53,29 @@
       "role": "both",
       "requirement_level": "MAY",
       "implementation": [
-        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#Connection",
-        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Recovery.java#setSendingEcn",
-        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Recovery.java#sendingEcn",
-        "quic/src/main/java/io/github/mahmoudimus/quic/EndpointDriver.java#openChannel",
-        "quic/src/main/java/io/github/mahmoudimus/quic/EndpointDriver.java#send"
+        "quic/src/main/java/io/github/mahmoudimus/quic/EcnDatagramSocket.java#open",
+        "quic/src/main/java/io/github/mahmoudimus/quic/EcnDatagramSocket.java#send",
+        "quic/src/main/java/io/github/mahmoudimus/quic/EndpointDriver.java#openSocket",
+        "quic/src/main/java/io/github/mahmoudimus/quic/EndpointDriver.java#send",
+        "quic/src/main/java/io/github/mahmoudimus/quic/ConnectionDriver.java#loop",
+        "quic/src/main/java/io/github/mahmoudimus/quic/ConnectionDriver.java#startMigration",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/EndpointConfig.java#ecnSocket",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#setEcnSupported",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#pollTransmit",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Endpoint.java#register"
       ],
-      "tests": [],
-      "status": "unsupported",
-      "issue": 257,
-      "notes": "Not implemented: the Connection constructor calls recovery.setSendingEcn(false) and EndpointDriver sets no IP_TOS. The JDK can mark: on 2026-12-11, JDK 21 DatagramChannel with StandardSocketOptions.IP_TOS 1, 2 and 3 sent IPv4 and IPv6 loopback datagrams that a Linux receiver read back as ECN 1, 2 and 3 (other platforms unchecked). IP_TOS applies to a whole socket, which an endpoint shares among its connections, so a path whose ECN validation fails cannot stop marking alone. Decision: optional send-side marking is a separate issue (#257); it needs no new dependency."
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/EcnLoopbackTest.java#ffmSocketRoundTripsAllCodepointsAcrossIpv4Ipv6AndDualStack",
+        "quic/src/test/java/io/github/mahmoudimus/quic/EcnLoopbackTest.java#liveQuicLoopbackMarksEct0AndValidatesAckEcnOverIpv4AndIpv6",
+        "quic/src/test/java/io/github/mahmoudimus/quic/EcnLoopbackTest.java#liveUdpRelayBleachingDisablesPerConnectionEcnWithoutAffectingSiblingConnection",
+        "quic/src/test/java/io/github/mahmoudimus/quic/EcnLoopbackTest.java#liveUdpRelayEcnBlackholeRecoversViaPtoFallback",
+        "quic/src/test/java/io/github/mahmoudimus/quic/EcnLoopbackTest.java#liveClientMigrationRevalidatesEcnAndAdoptedDatagramChannelDisablesEcn",
+        "quic/src/test/java/io/github/mahmoudimus/quic/EcnLoopbackTest.java#rejectedRebindToAdoptedChannelPreservesOriginalSocketEcn",
+        "quic/src/test/java/io/github/mahmoudimus/quic/EcnLoopbackTest.java#endpointConfigEcnSocketFalseFallsBackToPureJavaDatagramChannel"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "EcnDatagramSocket uses java.lang.foreign (FFM) POSIX sendmsg ancillary data (IP_TOS for IPv4 and Linux dual-stack IPv4-mapped targets; IPV6_TCLASS for IPv6 and macOS dual-stack) on 64-bit Linux and macOS across JDK 21 and 25+, with zero external or JNI binary dependencies. Marking is per datagram, so disabling ECN on one bleached connection leaves sibling connections on the same QuicServer socket marking ECT(0). Falls back cleanly to pure-Java DatagramChannel (Not-ECT) on unsupported platforms or when EndpointConfig.Builder.ecnSocket(false) is set (#257)."
     },
     {
       "id": "ecn.socket-reading",
@@ -49,14 +84,26 @@
       "role": "both",
       "requirement_level": "MAY",
       "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/EcnDatagramSocket.java#open",
+        "quic/src/main/java/io/github/mahmoudimus/quic/EcnDatagramSocket.java#receive",
+        "quic/src/main/java/io/github/mahmoudimus/quic/EcnDatagramSocket.java#parseReceivedEcn",
         "quic/src/main/java/io/github/mahmoudimus/quic/EndpointDriver.java#receiveLoop",
+        "quic/src/main/java/io/github/mahmoudimus/quic/EndpointDriver.java#filtered",
+        "quic/src/main/java/io/github/mahmoudimus/quic/EndpointDriver.java#inject",
         "quic/src/main/java/io/github/mahmoudimus/quic/EndpointDriver.java#route",
+        "quic/src/main/java/io/github/mahmoudimus/quic/ConnectionDriver.java#deliver",
         "quic/src/main/java/io/github/mahmoudimus/quic/ConnectionDriver.java#loop"
       ],
-      "tests": [],
-      "status": "unsupported",
-      "issue": 257,
-      "notes": "DatagramChannel.receive returns only the source address, not the IP ECN field, so EndpointDriver.route and ConnectionDriver.loop pass ECN 0 and no counts are reported (RFC 9000 section 13.4.1 requires feedback only when the marks are accessible). Decision: reading needs a native or FFM socket transport, which is a separate reviewed issue (#257), not an implied new dependency."
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/EcnLoopbackTest.java#ffmSocketRoundTripsAllCodepointsAcrossIpv4Ipv6AndDualStack",
+        "quic/src/test/java/io/github/mahmoudimus/quic/EcnLoopbackTest.java#ffmSocketBindConflictThrowsBindExceptionAndCloseWakesBlockedReceiver",
+        "quic/src/test/java/io/github/mahmoudimus/quic/EcnLoopbackTest.java#liveQuicLoopbackMarksEct0AndValidatesAckEcnOverIpv4AndIpv6",
+        "quic/src/test/java/io/github/mahmoudimus/quic/EcnLoopbackTest.java#liveUdpRelayInjectingCeTriggersCongestionEventWithoutLoss",
+        "quic/src/test/java/io/github/mahmoudimus/quic/EcnLoopbackTest.java#datagramFilterHoldAndInjectPreservesClientToServerEcn"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "EcnDatagramSocket enables IP_RECVTOS / IPV6_RECVTCLASS (both on Linux dual-stack AF_INET6 sockets) and parses inbound IP ECN codepoints 0..3 from recvmsg control messages on 64-bit Linux and macOS across JDK 21 and 25+. EndpointDriver threads inbound ECN through ConnectionDriver (and preserves it across QuicServer.DatagramFilter hold and inject); DatagramChannel fallback reports ECN 0 (#257)."
     },
     {
       "id": "migration.client.disable-active-migration",
@@ -1951,12 +1998,18 @@
       "requirement_level": "MAY",
       "implementation": [
         "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#supports",
-        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#execute"
+        "quic-interop/src/main/java/io/github/mahmoudimus/quic/interop/InteropEndpoint.java#execute",
+        "quic/src/main/java/io/github/mahmoudimus/quic/EcnDatagramSocket.java#send",
+        "quic/src/main/java/io/github/mahmoudimus/quic/EcnDatagramSocket.java#receive"
       ],
-      "tests": [],
-      "status": "unsupported",
-      "issue": 257,
-      "notes": "The adapter does not accept TESTCASE=ecn (exit 127), and the socket layer neither marks nor reads ECN (ecn.socket-marking, ecn.socket-reading)."
+      "tests": [
+        "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#bothRolesSupportEcn",
+        "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#endpointTransfersParallelFilesOverRealUdp",
+        "quic-interop/test_endpoint_contract.py#test_ecn_reaches_the_endpoint_in_both_roles"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "Both roles accept TESTCASE=ecn and run with --enable-native-access=ALL-UNNAMED so EcnDatagramSocket marks outgoing packets ECT(0) and reads inbound ECN codepoints for ACK_ECN feedback. In 2026-12-11-ecn.json the upstream runner passed ecn 3 times in each role against ngtcp2 (ECT(0)) and picoquic (ECT(1)) plus 3 times in MicroProxy self-interop (pinned aioquic and quic-go exit 127); tshark verification of every succeeded pcap shows ECT-marked UDP packets in both directions, zero CE packets, and decrypted QUIC ACK_ECN frames both ways (#257)."
     },
     {
       "id": "runner.handshake",
