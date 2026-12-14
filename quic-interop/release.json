@@ -1,0 +1,320 @@
+{
+  "schema": "microproxy.quic-release/1",
+  "description": "QUIC interop release manifest for #258 (split from #116 F7): binds MicroProxy source commit fc71d87c7bab992e00bcd750b890aef32e13f36c to the published image mahmoudimus/microproxy-quic-interop@sha256:2c4c204222a4f6c50ded8d00cfb25fbe68bc7e8e53adaad8f8c35adb0fbcba82 and to its picoquic client and server run of every functional runner case. The 4-peer matrix, including the peers' own failures, is recorded in quic-interop/results/2026-12-12-matrix.json and is not part of this gate.",
+  "source_commit": "fc71d87c7bab992e00bcd750b890aef32e13f36c",
+  "source_paths": [
+    "pom.xml",
+    "http2-codec/pom.xml",
+    "http3-codec/pom.xml",
+    "http3-codec/src/main",
+    "microproxy/pom.xml",
+    "microproxy-otel/pom.xml",
+    "microproxy-starlark/pom.xml",
+    "quic/pom.xml",
+    "quic/src/main",
+    "quic-interop/Dockerfile",
+    "quic-interop/Dockerfile.dockerignore",
+    "quic-interop/pom.xml",
+    "quic-interop/run_endpoint.sh",
+    "quic-interop/src/main",
+    "zstd-decoder/pom.xml"
+  ],
+  "source_sha256": "8657dfbcf8710498035fe06661a5df3cc6bb60f3beab5f256487ab2a01822290",
+  "image": {
+    "reference": "mahmoudimus/microproxy-quic-interop:fc71d87c7bab",
+    "digest": "sha256:2c4c204222a4f6c50ded8d00cfb25fbe68bc7e8e53adaad8f8c35adb0fbcba82"
+  },
+  "standards": [
+    "RFC9000",
+    "RFC9001",
+    "RFC9002",
+    "RFC9368",
+    "RFC9369",
+    "RFC9221",
+    "draft-ietf-quic-reliable-stream-reset-11"
+  ],
+  "tools": {
+    "runner_commit": "a1004d4b60a6894ea33736a555f294c663e54b22",
+    "simulator": "martenseemann/quic-network-simulator@sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9"
+  },
+  "peers": {
+    "picoquic": "privateoctopus/picoquic@sha256:4d1da8e8557cbe526fda8ea7741ff9278aafb7f7c37d3f96a3e38441cfd9ccce"
+  },
+  "coverage": {
+    "path": "quic-interop/coverage.json",
+    "sha256": "de292adc54aa1c2e36bedcf0339fd7f7f00a396bc5601cc2d90e544ff20c0d36"
+  },
+  "results": [
+    {
+      "path": "quic-interop/results/2026-12-13-release.json",
+      "sha256": "892c39b694c8dc445b62cf7dc5390cf999d6aebab6382584ad4f71f11e8ad76f"
+    }
+  ],
+  "matrix": [
+    {
+      "case": "handshake",
+      "role": "client",
+      "peer": "picoquic",
+      "expect": "succeeded"
+    },
+    {
+      "case": "transfer",
+      "role": "client",
+      "peer": "picoquic",
+      "expect": "succeeded"
+    },
+    {
+      "case": "longrtt",
+      "role": "client",
+      "peer": "picoquic",
+      "expect": "succeeded"
+    },
+    {
+      "case": "chacha20",
+      "role": "client",
+      "peer": "picoquic",
+      "expect": "succeeded"
+    },
+    {
+      "case": "multiplexing",
+      "role": "client",
+      "peer": "picoquic",
+      "expect": "succeeded"
+    },
+    {
+      "case": "retry",
+      "role": "client",
+      "peer": "picoquic",
+      "expect": "succeeded"
+    },
+    {
+      "case": "resumption",
+      "role": "client",
+      "peer": "picoquic",
+      "expect": "succeeded"
+    },
+    {
+      "case": "zerortt",
+      "role": "client",
+      "peer": "picoquic",
+      "expect": "succeeded"
+    },
+    {
+      "case": "http3",
+      "role": "client",
+      "peer": "picoquic",
+      "expect": "succeeded"
+    },
+    {
+      "case": "blackhole",
+      "role": "client",
+      "peer": "picoquic",
+      "expect": "succeeded"
+    },
+    {
+      "case": "keyupdate",
+      "role": "client",
+      "peer": "picoquic",
+      "expect": "succeeded"
+    },
+    {
+      "case": "ecn",
+      "role": "client",
+      "peer": "picoquic",
+      "expect": "succeeded"
+    },
+    {
+      "case": "amplificationlimit",
+      "role": "client",
+      "peer": "picoquic",
+      "expect": "succeeded"
+    },
+    {
+      "case": "handshakeloss",
+      "role": "client",
+      "peer": "picoquic",
+      "expect": "succeeded"
+    },
+    {
+      "case": "transferloss",
+      "role": "client",
+      "peer": "picoquic",
+      "expect": "succeeded"
+    },
+    {
+      "case": "handshakecorruption",
+      "role": "client",
+      "peer": "picoquic",
+      "expect": "succeeded"
+    },
+    {
+      "case": "transfercorruption",
+      "role": "client",
+      "peer": "picoquic",
+      "expect": "succeeded"
+    },
+    {
+      "case": "ipv6",
+      "role": "client",
+      "peer": "picoquic",
+      "expect": "succeeded"
+    },
+    {
+      "case": "v2",
+      "role": "client",
+      "peer": "picoquic",
+      "expect": "succeeded"
+    },
+    {
+      "case": "rebind-port",
+      "role": "client",
+      "peer": "picoquic",
+      "expect": "succeeded"
+    },
+    {
+      "case": "rebind-addr",
+      "role": "client",
+      "peer": "picoquic",
+      "expect": "succeeded"
+    },
+    {
+      "case": "connectionmigration",
+      "role": "client",
+      "peer": "picoquic",
+      "expect": "succeeded"
+    },
+    {
+      "case": "handshake",
+      "role": "server",
+      "peer": "picoquic",
+      "expect": "succeeded"
+    },
+    {
+      "case": "transfer",
+      "role": "server",
+      "peer": "picoquic",
+      "expect": "succeeded"
+    },
+    {
+      "case": "longrtt",
+      "role": "server",
+      "peer": "picoquic",
+      "expect": "succeeded"
+    },
+    {
+      "case": "chacha20",
+      "role": "server",
+      "peer": "picoquic",
+      "expect": "succeeded"
+    },
+    {
+      "case": "multiplexing",
+      "role": "server",
+      "peer": "picoquic",
+      "expect": "succeeded"
+    },
+    {
+      "case": "retry",
+      "role": "server",
+      "peer": "picoquic",
+      "expect": "succeeded"
+    },
+    {
+      "case": "resumption",
+      "role": "server",
+      "peer": "picoquic",
+      "expect": "succeeded"
+    },
+    {
+      "case": "zerortt",
+      "role": "server",
+      "peer": "picoquic",
+      "expect": "succeeded"
+    },
+    {
+      "case": "http3",
+      "role": "server",
+      "peer": "picoquic",
+      "expect": "succeeded"
+    },
+    {
+      "case": "blackhole",
+      "role": "server",
+      "peer": "picoquic",
+      "expect": "succeeded"
+    },
+    {
+      "case": "keyupdate",
+      "role": "server",
+      "peer": "picoquic",
+      "expect": "succeeded"
+    },
+    {
+      "case": "ecn",
+      "role": "server",
+      "peer": "picoquic",
+      "expect": "succeeded"
+    },
+    {
+      "case": "amplificationlimit",
+      "role": "server",
+      "peer": "picoquic",
+      "expect": "succeeded"
+    },
+    {
+      "case": "handshakeloss",
+      "role": "server",
+      "peer": "picoquic",
+      "expect": "succeeded"
+    },
+    {
+      "case": "transferloss",
+      "role": "server",
+      "peer": "picoquic",
+      "expect": "succeeded"
+    },
+    {
+      "case": "handshakecorruption",
+      "role": "server",
+      "peer": "picoquic",
+      "expect": "succeeded"
+    },
+    {
+      "case": "transfercorruption",
+      "role": "server",
+      "peer": "picoquic",
+      "expect": "succeeded"
+    },
+    {
+      "case": "ipv6",
+      "role": "server",
+      "peer": "picoquic",
+      "expect": "succeeded"
+    },
+    {
+      "case": "v2",
+      "role": "server",
+      "peer": "picoquic",
+      "expect": "succeeded"
+    },
+    {
+      "case": "rebind-port",
+      "role": "server",
+      "peer": "picoquic",
+      "expect": "succeeded"
+    },
+    {
+      "case": "rebind-addr",
+      "role": "server",
+      "peer": "picoquic",
+      "expect": "succeeded"
+    },
+    {
+      "case": "connectionmigration",
+      "role": "server",
+      "peer": "picoquic",
+      "expect": "succeeded"
+    }
+  ],
+  "unresolved_issues": []
+}

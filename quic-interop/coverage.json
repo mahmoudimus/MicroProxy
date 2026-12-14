@@ -1910,9 +1910,9 @@
       "tests": [
         "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#endpointTransfersParallelFilesOverRealUdp"
       ],
-      "status": "unverified",
-      "issue": 258,
-      "notes": "Runner sends TESTCASE=transfer. Not measured on the 2026-10-28 image. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server passed against aioquic and quic-go, while the client failed against quic-go (6/6 unprivileged: 5/6 QuicConnectionException timed out and 1/6 EACCES; 4/6 root diagnostic, all QuicConnectionException timed out) and failed unprivileged against aioquic due to the 0600 download-mode defect (passed root diagnostic). No post-feature full matrix yet; issue #258 (split from #116 F7)."
+      "status": "supported",
+      "issue": null,
+      "notes": "Runner sends TESTCASE=transfer. Not measured on the 2026-10-28 image. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server passed against aioquic and quic-go, while the client failed against quic-go (6/6 unprivileged: 5/6 QuicConnectionException timed out and 1/6 EACCES; 4/6 root diagnostic, all QuicConnectionException timed out) and failed unprivileged against aioquic due to the 0600 download-mode defect (passed root diagnostic). Post-release image (source fc71d87c, Docker Hub sha256:2c4c2042...ba82): passed in both roles against picoquic in the release gate (quic-interop/results/2026-12-13-release.json, checked by quic-interop/release.json). In the 4-peer matrix (quic-interop/results/2026-12-12-matrix.json) MicroProxy as server: passed first time against picoquic, ngtcp2, aioquic, quic-go. MicroProxy as client: passed first time against picoquic, ngtcp2, aioquic, quic-go. #258 (split from #116 F7)."
     },
     {
       "id": "runner.blackhole",
@@ -1927,9 +1927,9 @@
       "tests": [
         "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#endpointTransfersParallelFilesOverRealUdp"
       ],
-      "status": "unverified",
-      "issue": 258,
-      "notes": "Runner sends TESTCASE=transfer. Not measured on the 2026-10-28 image. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server passed against quic-go (6/6) and against aioquic on locked reruns (5/5 after one concurrent-runner invalid attempt); the client failed unprivileged due to the 0600 download-mode defect (later fixed in EndpointFiles) and passed root diagnostic against both peers. No post-feature full matrix yet; issue #258 (split from #116 F7)."
+      "status": "supported",
+      "issue": null,
+      "notes": "Runner sends TESTCASE=transfer. Not measured on the 2026-10-28 image. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server passed against quic-go (6/6) and against aioquic on locked reruns (5/5 after one concurrent-runner invalid attempt); the client failed unprivileged due to the 0600 download-mode defect (later fixed in EndpointFiles) and passed root diagnostic against both peers. Post-release image (source fc71d87c, Docker Hub sha256:2c4c2042...ba82): passed in both roles against picoquic in the release gate (quic-interop/results/2026-12-13-release.json, checked by quic-interop/release.json). In the 4-peer matrix (quic-interop/results/2026-12-12-matrix.json) MicroProxy as server: passed first time against picoquic, ngtcp2, aioquic, quic-go. MicroProxy as client: passed first time against picoquic, ngtcp2, aioquic, quic-go. #258 (split from #116 F7)."
     },
     {
       "id": "runner.chacha20",
@@ -2042,9 +2042,9 @@
       "tests": [
         "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#endpointTransfersParallelFilesOverRealUdp"
       ],
-      "status": "unverified",
-      "issue": 258,
-      "notes": "Runner sends TESTCASE=multiconnect. Not measured on the 2026-10-28 image. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server passed against aioquic and quic-go; the client failed unprivileged due to the 0600 download-mode defect (later fixed in EndpointFiles) and passed root diagnostic against both peers. No post-feature full matrix yet; issue #258 (split from #116 F7)."
+      "status": "supported",
+      "issue": null,
+      "notes": "Runner sends TESTCASE=multiconnect. Not measured on the 2026-10-28 image. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server passed against aioquic and quic-go; the client failed unprivileged due to the 0600 download-mode defect (later fixed in EndpointFiles) and passed root diagnostic against both peers. Post-release image (source fc71d87c, Docker Hub sha256:2c4c2042...ba82): passed in both roles against picoquic in the release gate (quic-interop/results/2026-12-13-release.json, checked by quic-interop/release.json). In the 4-peer matrix (quic-interop/results/2026-12-12-matrix.json) MicroProxy as server: passed first time against picoquic, ngtcp2, aioquic, quic-go. MicroProxy as client: passed first time against picoquic, ngtcp2, aioquic, quic-go. #258 (split from #116 F7)."
     },
     {
       "id": "runner.handshakeloss",
@@ -2059,9 +2059,9 @@
       "tests": [
         "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#endpointTransfersParallelFilesOverRealUdp"
       ],
-      "status": "unverified",
-      "issue": 258,
-      "notes": "Runner sends TESTCASE=multiconnect. Not measured on the 2026-10-28 image. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server passed against aioquic and quic-go; the client failed unprivileged due to the 0600 download-mode defect (later fixed in EndpointFiles) and passed root diagnostic against both peers. No post-feature full matrix yet; issue #258 (split from #116 F7)."
+      "status": "supported",
+      "issue": null,
+      "notes": "Runner sends TESTCASE=multiconnect. Not measured on the 2026-10-28 image. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server passed against aioquic and quic-go; the client failed unprivileged due to the 0600 download-mode defect (later fixed in EndpointFiles) and passed root diagnostic against both peers. Post-release image (source fc71d87c, Docker Hub sha256:2c4c2042...ba82): passed in both roles against picoquic in the release gate (quic-interop/results/2026-12-13-release.json, checked by quic-interop/release.json). In the 4-peer matrix (quic-interop/results/2026-12-12-matrix.json) MicroProxy as server: passed first time against picoquic, ngtcp2, aioquic, quic-go. MicroProxy as client: passed first time against picoquic, ngtcp2, aioquic; against quic-go failed the first attempt and passed 2 of 2 repeats. What each failed first attempt shows is in the matrix file's observed_failures; the cause is not diagnosed, and the repeats ran the failed cases alone. #258 (split from #116 F7)."
     },
     {
       "id": "runner.http3",
@@ -2128,9 +2128,9 @@
       "tests": [
         "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#endpointTransfersParallelFilesOverRealUdp"
       ],
-      "status": "unverified",
-      "issue": 258,
-      "notes": "Runner sends TESTCASE=handshake. Not measured on the 2026-10-28 image. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server passed against aioquic and quic-go; the client failed unprivileged due to the 0600 download-mode defect (later fixed in EndpointFiles) and passed root diagnostic against both peers. No post-feature full matrix yet; issue #258 (split from #116 F7)."
+      "status": "supported",
+      "issue": null,
+      "notes": "Runner sends TESTCASE=handshake. Not measured on the 2026-10-28 image. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server passed against aioquic and quic-go; the client failed unprivileged due to the 0600 download-mode defect (later fixed in EndpointFiles) and passed root diagnostic against both peers. Post-release image (source fc71d87c, Docker Hub sha256:2c4c2042...ba82): passed in both roles against picoquic in the release gate (quic-interop/results/2026-12-13-release.json, checked by quic-interop/release.json). In the 4-peer matrix (quic-interop/results/2026-12-12-matrix.json) MicroProxy as server: passed first time against picoquic, ngtcp2, aioquic, quic-go. MicroProxy as client: passed first time against picoquic, ngtcp2, aioquic, quic-go. #258 (split from #116 F7)."
     },
     {
       "id": "runner.multiplexing",
@@ -2145,9 +2145,9 @@
       "tests": [
         "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#endpointTransfersParallelFilesOverRealUdp"
       ],
-      "status": "unverified",
-      "issue": 258,
-      "notes": "Runner sends TESTCASE=transfer. Passed only in the superseded 2026-10-28 bringup run; not measured on the 2026-10-28 image. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server passed against aioquic and quic-go; the client failed unprivileged due to the 0600 download-mode defect (later fixed in EndpointFiles) and passed root diagnostic against both peers. No post-feature full matrix yet; issue #258 (split from #116 F7)."
+      "status": "supported",
+      "issue": null,
+      "notes": "Runner sends TESTCASE=transfer. Passed only in the superseded 2026-10-28 bringup run; not measured on the 2026-10-28 image. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server passed against aioquic and quic-go; the client failed unprivileged due to the 0600 download-mode defect (later fixed in EndpointFiles) and passed root diagnostic against both peers. Post-release image (source fc71d87c, Docker Hub sha256:2c4c2042...ba82): passed in both roles against picoquic in the release gate (quic-interop/results/2026-12-13-release.json, checked by quic-interop/release.json). In the 4-peer matrix (quic-interop/results/2026-12-12-matrix.json) MicroProxy as server: passed first time against picoquic, ngtcp2, aioquic, quic-go. MicroProxy as client: passed first time against picoquic, ngtcp2, aioquic, quic-go. #258 (split from #116 F7)."
     },
     {
       "id": "runner.rebind-addr",
@@ -2162,9 +2162,9 @@
       "tests": [
         "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#endpointTransfersParallelFilesOverRealUdp"
       ],
-      "status": "unverified",
-      "issue": 258,
-      "notes": "Runner sends TESTCASE=transfer. Passed only in the superseded 2026-10-28 bringup run; not measured on the 2026-10-28 image. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server failed intermittently (5/6 against quic-go, 3/6 against aioquic), and the client failed unprivileged due to the 0600 download-mode defect and 1/6 root diagnostic against quic-go (trace check 'Expected exactly 1 handshake. Got: 2'; passed root diagnostic against aioquic). No post-feature full matrix yet; issue #258 (split from #116 F7)."
+      "status": "supported",
+      "issue": null,
+      "notes": "Runner sends TESTCASE=transfer. Passed only in the superseded 2026-10-28 bringup run; not measured on the 2026-10-28 image. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server failed intermittently (5/6 against quic-go, 3/6 against aioquic), and the client failed unprivileged due to the 0600 download-mode defect and 1/6 root diagnostic against quic-go (trace check 'Expected exactly 1 handshake. Got: 2'; passed root diagnostic against aioquic). Post-release image (source fc71d87c, Docker Hub sha256:2c4c2042...ba82): passed in both roles against picoquic in the release gate (quic-interop/results/2026-12-13-release.json, checked by quic-interop/release.json). In the 4-peer matrix (quic-interop/results/2026-12-12-matrix.json) MicroProxy as server: passed first time against quic-go; against picoquic failed the first attempt and passed 2 of 2 repeats; against ngtcp2 failed the first attempt and passed 2 of 2 repeats; against aioquic failed the first attempt and passed 2 of 2 repeats. MicroProxy as client: passed first time against picoquic, ngtcp2, aioquic, quic-go. What each failed first attempt shows is in the matrix file's observed_failures; the cause is not diagnosed, and the repeats ran the failed cases alone. #258 (split from #116 F7)."
     },
     {
       "id": "runner.rebind-port",
@@ -2179,9 +2179,9 @@
       "tests": [
         "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#endpointTransfersParallelFilesOverRealUdp"
       ],
-      "status": "unverified",
-      "issue": 258,
-      "notes": "Runner sends TESTCASE=transfer. Passed only in the superseded 2026-10-28 bringup run; not measured on the 2026-10-28 image. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server failed (6/6 against quic-go, 4/6 against aioquic), and the client failed unprivileged due to the 0600 download-mode defect (passed root diagnostic 6/6 against quic-go and against aioquic). No post-feature full matrix yet; issue #258 (split from #116 F7)."
+      "status": "supported",
+      "issue": null,
+      "notes": "Runner sends TESTCASE=transfer. Passed only in the superseded 2026-10-28 bringup run; not measured on the 2026-10-28 image. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server failed (6/6 against quic-go, 4/6 against aioquic), and the client failed unprivileged due to the 0600 download-mode defect (passed root diagnostic 6/6 against quic-go and against aioquic). Post-release image (source fc71d87c, Docker Hub sha256:2c4c2042...ba82): passed in both roles against picoquic in the release gate (quic-interop/results/2026-12-13-release.json, checked by quic-interop/release.json). In the 4-peer matrix (quic-interop/results/2026-12-12-matrix.json) MicroProxy as server: passed first time against quic-go; against picoquic failed the first attempt and passed 2 of 2 repeats; against ngtcp2 failed the first attempt and passed 2 of 2 repeats; against aioquic failed the first attempt and passed 2 of 2 repeats. MicroProxy as client: passed first time against picoquic, ngtcp2, aioquic, quic-go. What each failed first attempt shows is in the matrix file's observed_failures; the cause is not diagnosed, and the repeats ran the failed cases alone. #258 (split from #116 F7)."
     },
     {
       "id": "runner.resumption",
@@ -2247,9 +2247,9 @@
       "tests": [
         "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#endpointTransfersParallelFilesOverRealUdp"
       ],
-      "status": "unverified",
-      "issue": 258,
-      "notes": "Runner sends TESTCASE=transfer. Not measured on the 2026-10-28 image. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server passed against aioquic and quic-go; the client failed unprivileged due to the 0600 download-mode defect (later fixed in EndpointFiles) and passed root diagnostic against both peers. No post-feature full matrix yet; issue #258 (split from #116 F7)."
+      "status": "supported",
+      "issue": null,
+      "notes": "Runner sends TESTCASE=transfer. Not measured on the 2026-10-28 image. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server passed against aioquic and quic-go; the client failed unprivileged due to the 0600 download-mode defect (later fixed in EndpointFiles) and passed root diagnostic against both peers. Post-release image (source fc71d87c, Docker Hub sha256:2c4c2042...ba82): passed in both roles against picoquic in the release gate (quic-interop/results/2026-12-13-release.json, checked by quic-interop/release.json). In the 4-peer matrix (quic-interop/results/2026-12-12-matrix.json) MicroProxy as server: passed first time against picoquic, ngtcp2, aioquic, quic-go. MicroProxy as client: passed first time against picoquic, ngtcp2, aioquic, quic-go. #258 (split from #116 F7)."
     },
     {
       "id": "runner.transferloss",
@@ -2264,9 +2264,9 @@
       "tests": [
         "quic-interop/src/test/java/io/github/mahmoudimus/quic/interop/InteropEndpointTest.java#endpointTransfersParallelFilesOverRealUdp"
       ],
-      "status": "unverified",
-      "issue": 258,
-      "notes": "Runner sends TESTCASE=transfer. Not measured on the 2026-10-28 image. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server passed against aioquic and quic-go; the client failed unprivileged due to the 0600 download-mode defect (later fixed in EndpointFiles) and passed root diagnostic against both peers. No post-feature full matrix yet; issue #258 (split from #116 F7)."
+      "status": "supported",
+      "issue": null,
+      "notes": "Runner sends TESTCASE=transfer. Not measured on the 2026-10-28 image. In the pre-feature 2026-12-11-baseline.json run (source 92c49ef2), the server passed against aioquic and quic-go; the client failed unprivileged due to the 0600 download-mode defect (later fixed in EndpointFiles) and passed root diagnostic against both peers. Post-release image (source fc71d87c, Docker Hub sha256:2c4c2042...ba82): passed in both roles against picoquic in the release gate (quic-interop/results/2026-12-13-release.json, checked by quic-interop/release.json). In the 4-peer matrix (quic-interop/results/2026-12-12-matrix.json) MicroProxy as server: passed first time against picoquic, ngtcp2, aioquic, quic-go. MicroProxy as client: passed first time against picoquic, ngtcp2, aioquic, quic-go. #258 (split from #116 F7)."
     },
     {
       "id": "runner.v2",
@@ -2606,18 +2606,23 @@
         "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#handlePeerParams",
         "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#selectVersion",
         "quic/src/main/java/io/github/mahmoudimus/quic/connection/ClientConfig.java#compatibleVersions",
-        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#checkVersionInformation"
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#checkVersionInformation",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#client",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#defaultVersionSelection",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Endpoint.java#versionSelection"
       ],
       "tests": [
         "quic/src/test/java/io/github/mahmoudimus/quic/params/TransportParametersTest.java#versionInformation",
         "quic/src/test/java/io/github/mahmoudimus/quic/connection/ServerVersionNegotiationTest.java#defaultServerKeepsTheClientsVersionAndSendsNoVersionInformation",
         "quic/src/test/java/io/github/mahmoudimus/quic/connection/CompatibleVersionNegotiationTest.java#version2ClientWithoutCompatibleVersionsSendsVersionInformation",
         "quic/src/test/java/io/github/mahmoudimus/quic/connection/CompatibleVersionNegotiationTest.java#version2ClientValidatesTheServersChosenVersion",
-        "quic/src/test/java/io/github/mahmoudimus/quic/connection/CompatibleVersionNegotiationTest.java#clientWithoutCompatibleVersionsSendsNoVersionInformation"
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/CompatibleVersionNegotiationTest.java#clientWithoutCompatibleVersionsSendsNoVersionInformation",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/CompatibleVersionNegotiationTest.java#defaultV2CapableClientWithoutCompatibleVersionsSendsAndValidatesVersionInformation",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/ServerVersionNegotiationTest.java#defaultV2CapableServerKeepsTheClientsVersionAndSendsAndValidatesVersionInformation"
       ],
-      "status": "partial",
-      "issue": 258,
-      "notes": "An endpoint that supports v2 must send, process and validate version_information. The client sends it, and checks the server's, when it starts in v2, offers versions (ClientConfig.Builder.compatibleVersions, or a transport parameter profile that offers versions) or restarts after Version Negotiation. A version 1 client with none of these sends none, although v2 is in EndpointConfig.supportedVersions by default. The server sends it only with ServerConfig.Builder.compatibleVersionNegotiation on. Issue #258 (split from #116 F1/F2)."
+      "status": "supported",
+      "issue": null,
+      "notes": "An endpoint that supports v2 must send, process and validate version_information. Since PR #263 (fc71d87c) both roles do so whenever QuicVersion.V2 is in EndpointConfig.supportedVersions (the default), on version 1 connections too, and reject a mismatched Chosen Version with VERSION_NEGOTIATION_ERROR; version switching stays opt-in (ClientConfig.Builder.compatibleVersions, ServerConfig.Builder.compatibleVersionNegotiation). A version-1-only endpoint sends none unless it negotiates (compatible negotiation on, or a restart after Version Negotiation). One deliberate exception: a client using a captured transport parameter profile sends the profile's bytes unchanged, so it sends version_information only if the profile does. #258 (split from #116 F1/F2)."
     }
   ]
 }

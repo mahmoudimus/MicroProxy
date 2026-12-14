@@ -26,10 +26,9 @@ Its `status` is one of:
 | `unsupported` | Not implemented |
 | `unverified` | Implemented, but no test or measured run shows it |
 
-A `MUST` or `promised-optional` row that is not `supported` names the issue that owns the gap:
-#258 (F7 release assurance, split from #116) for all 11 remaining release-blocking rows (the 4 ECN
-rows from #257 are now `supported`). Current ledger totals (125 rows): 112
-`supported`, 1 `partial`, 1 `unsupported`, 11 `unverified`.
+A `MUST` or `promised-optional` row that is not `supported` names the issue that owns the gap.
+None is left: #258 (F7 release assurance, split from #116) closed the last 11. Current ledger
+totals (125 rows): 123 `supported`, 0 `partial`, 1 `unsupported`, 1 `unverified`.
 `python3 scripts/security/check_quic_coverage.py` checks that every cited class, method and test
 exists. It does not run the tests or judge whether they prove the requirement.
 
@@ -66,13 +65,12 @@ tokens count only in the QUIC version they were issued in, on both sides and wit
 off (`vn.v2.tickets-and-tokens`).
 A client that offers versions, through `ClientConfig.Builder.compatibleVersions` or a transport
 parameter profile, follows the server to one of them once (`vn.client.compatible-follow`) and checks
-the server's `version_information` (`vn.client.downgrade-validation`). With
+the server's `version_information` (`vn.client.downgrade-validation`). Any endpoint with version 2 in
+`EndpointConfig.supportedVersions` (the default) sends, processes and validates `version_information`
+in both roles, on version 1 connections too (`vn.v2.version-information`); a client using a captured
+transport parameter profile sends the profile's bytes unchanged. With
 `ClientConfig.Builder.versionNegotiationRestart` on (off by default), a Version Negotiation packet
 leads to one new attempt in a version both sides support (`vn.client.restart`).
-
-| Gap | Role | Level | Status | Detail |
-|---|---|---|---|---|
-| `vn.v2.version-information` | both | MUST | `partial` | RFC 9369 requires `version_information` from any v2 endpoint; a version 1 client that offers no versions, and a server with compatible version negotiation off, send none |
 
 ## TLS and packet protection (RFC 9001)
 
@@ -164,7 +162,8 @@ reliableSize)`. `TransportConfig.Builder.resetStreamAt(true)` advertises the par
 Firefox 159 client profile always sends it. Rows: `reset-stream-at.api`, `.frame`,
 `.reliable-delivery`, `.transport-parameter`, `.zero-rtt-memory`, all `promised-optional`. The
 evidence is the module's own tests, in memory and over loopback UDP; no independent peer has run
-against it yet (#258, split from #116 F7).
+against it yet: the runner has no case for it, and no separate independent-peer fixture has been
+run (an F7 plan item still open).
 
 ## Interop runner cases
 
@@ -205,14 +204,30 @@ quic-go (6/6 unprivileged: 5/6 `QuicConnectionException: timed out` and 1/6 `EAC
 diagnostic, all `QuicConnectionException: timed out`) and intermittently failed `rebind-addr`
 against quic-go (1/6 root diagnostic).
 
-Because that baseline predates F1 to F6 and records those failures, it does not close F7.
-`unverified` (owned by #258, split from #116 F7, awaiting a clean post-feature full matrix):
-multiplexing, longrtt, amplificationlimit, blackhole, handshakeloss, transferloss,
-handshakecorruption, transfercorruption, rebind-port and rebind-addr. F7 closes only once a
-post-feature full functional matrix passes and all 11 remaining `MUST` and `promised-optional`
-ledger gaps (one `MUST` row: `vn.v2.version-information`; plus the 10 `unverified` `runner.*`
-rows) are resolved under `scripts/security/check_quic_release.py --require-resolved`. These are local
-runs of the upstream runner, not results from the public interop service. The
+That baseline predates F1 to F6. The post-feature release image (source `fc71d87c`, published as
+`mahmoudimus/microproxy-quic-interop@sha256:2c4c204222a4f6c50ded8d00cfb25fbe68bc7e8e53adaad8f8c35adb0fbcba82`)
+closes the remaining 10 runner rows (multiplexing, longrtt, amplificationlimit, blackhole,
+handshakeloss, transferloss, handshakecorruption, transfercorruption, rebind-port and rebind-addr):
+
+- The
+  [2026-12-12 matrix](https://github.com/mahmoudimus/MicroProxy/blob/main/quic-interop/results/2026-12-12-matrix.json)
+  ran all 22 functional cases in both roles against picoquic, ngtcp2, aioquic and quic-go (176
+  cells: 159 passed, 8 unsupported by the peer, 9 failed), with two more attempts of each
+  failure. Seven failures passed both repeats: the server's `rebind-port` and `rebind-addr`
+  against picoquic, ngtcp2 and aioquic, and the client's `handshakeloss` against quic-go. Their
+  cause is not diagnosed; the file's `observed_failures` gives what each attempt shows, and the
+  repeats ran the failed cases alone. The other two failed
+  all three attempts and are the peers' own behaviour, as in the 2026-12-11 connectionmigration
+  run: `connectionmigration` against the ngtcp2 server and the quic-go client.
+- The
+  [2026-12-13 release run](https://github.com/mahmoudimus/MicroProxy/blob/main/quic-interop/results/2026-12-13-release.json)
+  passed all 22 cases in both roles against picoquic (44 of 44). The release manifest
+  [`quic-interop/release.json`](https://github.com/mahmoudimus/MicroProxy/blob/main/quic-interop/release.json)
+  binds it to the source and image; the `quic-release.yml` workflow checks it with
+  `scripts/security/check_quic_release.py --require-resolved` when it changes. That gate covers
+  picoquic only.
+
+These are local runs of the upstream runner, not results from the public interop service. The
 [endpoint guide](https://github.com/mahmoudimus/MicroProxy/blob/main/quic-interop/README.md)
 describes the adapter.
 
@@ -245,8 +260,15 @@ describes the adapter.
   `rfc9000.streams.state-errors`, `rfc9001.key-update-error`, `rfc9001.keys.aead-limits`,
   `vn.client.vn-packet`) and the unconfirmed Handshake-PTO rebind deadlock, leaving
   `vn.v2.version-information` as the only remaining `MUST` gap.
-- No post-feature release image or full post-feature functional matrix has been run or published
-  yet; F7 tracks both.
+- [PR #263](https://github.com/mahmoudimus/MicroProxy/pull/263) (`fc71d87c`) made
+  `version_information` the default for v2-capable endpoints and fixed four runner failures a
+  pre-release matrix found, from three causes (0-RTT coalescing for `zerortt` against quic-go,
+  multi-token `PATH_RESPONSE` for `rebind-port` and `rebind-addr` against ngtcp2, sim readiness
+  polling for `rebind-addr` against picoquic). Its image was published as `:fc71d87c7bab` and
+  `:latest`
+  (`sha256:2c4c204222a4f6c50ded8d00cfb25fbe68bc7e8e53adaad8f8c35adb0fbcba82`) and measured in the 2026-12-12 matrix and the
+  2026-12-13 release run. The runner registration on the fork branch
+  [`diff/add-microproxy-quic`](https://github.com/mahmoudimus/quic-interop-runner/commit/c1e8d05a34959440cea1dbf1812722383d62516d) records that digest.
 
 ## Checking the ledger
 
@@ -254,9 +276,11 @@ describes the adapter.
 $ python3 scripts/security/check_quic_coverage.py
 $ python3 -m unittest discover -s scripts/security -p 'test_quic_coverage.py' -v
 $ python3 -m unittest discover -s scripts/security -p 'test_quic_release.py' -v
+$ python3 scripts/security/check_quic_release.py --manifest quic-interop/release.json --require-resolved
 ```
 
-CI's `quic-coverage` job runs all three. The row schema, reference rules and release gate are in the
+CI's `quic-coverage` job runs the first three; `quic-release.yml` runs the fourth when the release
+manifest or its result file changes. The row schema, reference rules and release gate are in the
 [endpoint guide](https://github.com/mahmoudimus/MicroProxy/blob/main/quic-interop/README.md#coverage-ledger).
 The [QUIC implementation plan](../project/2026-10-28-quic-feature-completion.md) lists the work
 (F1 to F7) that moves these rows.

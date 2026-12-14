@@ -86,9 +86,10 @@ are bound to the QUIC version they were issued in, in both roles and with negoti
 (RFC 9369 section 5). The QUIC Interop Runner's `v2` case passed in both roles against ngtcp2,
 picoquic and aioquic with pcap evidence
 ([`2026-12-11-v2.json`](../quic-interop/results/2026-12-11-v2.json)); direct v2 alone does not
-establish compatible negotiation. RFC 9369 section 4 remains partial (`vn.v2.version-information`):
-a default v1 client that offers no versions and a server with compatible negotiation off send no
-`version_information`. Reliable stream resets with partial delivery
+establish compatible negotiation. Any endpoint with version 2 in
+`EndpointConfig.supportedVersions` (the default) sends, processes and validates `version_information`
+in both roles, on version 1 connections too (RFC 9369 section 4, `vn.v2.version-information`); a
+client using a captured transport parameter profile sends the profile's bytes unchanged. Reliable stream resets with partial delivery
 (draft-ietf-quic-reliable-stream-reset-11) are implemented but off by default: the `RESET_STREAM_AT`
 frame (0x24) and the empty `reset_stream_at` transport parameter (0x1d) are encoded, decoded and
 validated; `TransportConfig.Builder.resetStreamAt(true)` advertises the parameter, and
