@@ -31,6 +31,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import io.github.mahmoudimus.http2.ErrorCode;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -522,6 +523,56 @@ class RetryBudgetTest {
         assertEquals(1, stat("upstream_rq_retry"));
         assertEquals(0, stat("upstream_rq_retry_overflow"));
         TestSupport.eventually("the breaker closed", () -> retryOpen() == 0);
+    }
+
+    /**
+     * An HTTP/2 origin (over TLS, ALPN {@code h2}) through the MITM proxy with {@code max_retries=0}
+     * and a policy retrying a refused stream: its first {@code refusals} streams are refused
+     * ({@code REFUSED_STREAM}), those after answered {@code 200}.
+     */
+    private HttpResponse<String> h2Refusing(int refusals, AtomicInteger streams) throws Exception {
+        H2TestOrigin origin = new H2TestOrigin(Http2UpstreamTest.originContext(), s -> {
+            s.readBody();
+            if (streams.incrementAndGet() <= refusals) {
+                s.reset(ErrorCode.REFUSED_STREAM);
+                return;
+            }
+            s.respond(200, false);
+            s.data("ok".getBytes(StandardCharsets.UTF_8), true);
+        });
+        closeables.add(origin);
+        HttpProxyServer proxy = start(Http2UpstreamTest.mitm()
+                .withRetryPolicy(RetryPolicy.builder().retryOn(RetryOn.REFUSED_STREAM).backoff(RetryBackoff.none()).build())
+                .withCircuitBreakers(maxRetries(0)));
+        HttpClient client = TestSupport.client(proxy, Http2UpstreamTest.proxyCa.clientContext());
+        closeables.add(client::close);
+        return TestSupport.get(client, origin.url("/refused"));
+    }
+
+    @Test
+    void theProxysOwnResendsOfARefusedHttp2StreamTakeNoMaxRetriesSlot() throws Exception {
+        // The proxy sends a refused stream again three times on its own: not the policy's retries,
+        // so max_retries=0 lets them all go.
+        AtomicInteger streams = new AtomicInteger();
+        HttpResponse<String> response = h2Refusing(3, streams);
+        assertEquals(200, response.statusCode());
+        assertEquals("ok", response.body());
+        assertEquals(4, streams.get());
+        assertEquals(0, stat("upstream_rq_retry_overflow"));
+        assertEquals(3, stat("upstream_rq_retry"), "the resends count as retries all the same");
+        assertEquals(0, overflowedRecords());
+    }
+
+    @Test
+    void aMaxRetriesBreakerOfZeroRefusesThePolicysRetryOfARefusedHttp2Stream() throws Exception {
+        // Refused a fourth time, the stream is the policy's to retry: that retry needs a
+        // max_retries slot, and there is none, so the refusal is the answer (UO).
+        AtomicInteger streams = new AtomicInteger();
+        assertEquals(502, h2Refusing(4, streams).statusCode());
+        assertEquals(4, streams.get(), "the first stream and its three resends; no retry");
+        assertEquals(1, stat("upstream_rq_retry_overflow"));
+        assertEquals(3, stat("upstream_rq_retry"));
+        TestSupport.eventually("the request's record flagged UO", () -> overflowedRecords() == 1);
     }
 
     /**
