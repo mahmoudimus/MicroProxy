@@ -58,20 +58,16 @@ public abstract class LarkyIterator implements HasBinary, LarkyObject, StarlarkI
 
   final protected ImmutableSet<String> fieldNames = fields.keySet();
 
-  private StarlarkThread currentThread;
-
   public static LarkyIterator from(Object obj, StarlarkThread thread) throws EvalException {
     if (obj instanceof LarkyIterator) {
-      final LarkyIterator obj1 = (LarkyIterator) obj;
-      obj1.setCurrentThread(thread);
-      return obj1;
+      return (LarkyIterator) obj;
     } else if (obj instanceof String) {
-      return LarkyStringIterator.of((String) obj, thread);
+      return LarkyStringIterator.of((String) obj);
     } else if (obj instanceof StarlarkIterable) {
       final Iterable<?> iterable = Starlark.toIterable(obj);
-      return LarkyIterableIterator.of(iterable, thread);  // TODO: fromIterable()?
+      return LarkyIterableIterator.of(iterable);  // TODO: fromIterable()?
     } else if (obj instanceof Iterable) {
-      return LarkyIterableIterator.of((Iterable<?>) obj, thread);  // TODO: fromIterable()?
+      return LarkyIterableIterator.of((Iterable<?>) obj);  // TODO: fromIterable()?
     } else if (obj instanceof LarkyObject) {
       return LarkyObjectIterator.of((LarkyObject) obj, thread);
     }
@@ -114,13 +110,14 @@ public abstract class LarkyIterator implements HasBinary, LarkyObject, StarlarkI
     }
   }
 
+  /**
+   * The thread of the evaluation active on this Java thread, or null if there is none. MicroProxy:
+   * an iterator keeps no thread of its own; an iterator held by a shared module's global is used
+   * by many evaluations at once.
+   */
   @Override
   public StarlarkThread getCurrentThread() {
-    return StarlarkUtil.callerOr(this.currentThread);
-  }
-
-  public void setCurrentThread(StarlarkThread thread) {
-    this.currentThread = thread;
+    return StarlarkThread.current();
   }
 
   @Override
@@ -179,9 +176,8 @@ public abstract class LarkyIterator implements HasBinary, LarkyObject, StarlarkI
       this.length = obj.length();
     }
 
-    public static LarkyStringIterator of(String obj, StarlarkThread thread) {
+    public static LarkyStringIterator of(String obj) {
       final LarkyStringIterator rval = new LarkyStringIterator(obj);
-      rval.setCurrentThread(thread);
       return rval;
     }
 
@@ -213,9 +209,8 @@ public abstract class LarkyIterator implements HasBinary, LarkyObject, StarlarkI
       this.type = StarlarkUtil.richType(obj) + "_iterator";
     }
 
-    public static LarkyIterableIterator of(Iterable<?> obj, StarlarkThread thread) {
+    public static LarkyIterableIterator of(Iterable<?> obj) {
       final LarkyIterableIterator rval = new LarkyIterableIterator(obj);
-      rval.setCurrentThread(thread);
       return rval;
     }
 
@@ -276,7 +271,6 @@ public abstract class LarkyIterator implements HasBinary, LarkyObject, StarlarkI
             (StarlarkCallable) next_func
           ), obj.typeName());
       }
-      larkIter.setCurrentThread(thread);
       return larkIter;
     }
 
@@ -394,7 +388,6 @@ public abstract class LarkyIterator implements HasBinary, LarkyObject, StarlarkI
           len = Starlark.toInt(obj.invoke(len_func), "len_func in LarkyGetItemIterator");
         }
         final LarkyGetItemIterator rval = new LarkyGetItemIterator(() -> gi_func, obj.typeName(), len);
-        rval.setCurrentThread(thread);
         return rval;
       }
 
@@ -438,7 +431,6 @@ public abstract class LarkyIterator implements HasBinary, LarkyObject, StarlarkI
         throw Starlark.errorf("TypeError: iter(v, w): v must be callable");
       }
       final LarkyCallableIterator rval = new LarkyCallableIterator(() -> method, Starlark.type(method), sentinelO);
-      rval.setCurrentThread(thread);
       return rval;
     }
 

@@ -44,7 +44,6 @@ public class LarkyPyObject implements
   private final LarkyType.Origin origin;
   private final LarkyType __class__;
   private final Dict<String, Object> __dict__;
-  private final StarlarkThread thread;
 
   // just a simple default to avoid re-allocation as the initial
   // capacity size defaults to 1 which is just too small
@@ -54,8 +53,7 @@ public class LarkyPyObject implements
 
   public LarkyPyObject(LarkyType klass, StarlarkThread instanceThread) {
     this.origin = LarkyType.Origin.LARKY;
-    this.thread = instanceThread;
-    this.__dict__ = Dict.copyOf(thread.mutability(), INITIAL_DICT);
+    this.__dict__ = Dict.copyOf(instanceThread.mutability(), INITIAL_DICT);
     this.__class__ = klass;
     // MicroProxy: the object (its __dict__ counts as a dict).
     StarlarkThread.allocateCurrentLater(Allocations.OBJECT * 3);
@@ -63,6 +61,7 @@ public class LarkyPyObject implements
 
   @Override
   public void __init__(Tuple args, Dict<String, ?> keywords) throws EvalException {
+    StarlarkThread thread = StarlarkUtil.requireCaller();
     Object init = this.getField("__init__", thread);
     if (init != null && StarlarkUtil.isCallable(init)) {
       try {
@@ -151,7 +150,7 @@ public class LarkyPyObject implements
 
   @Override
   public StarlarkThread getCurrentThread() {
-    return StarlarkUtil.callerOr(thread);
+    return StarlarkThread.current();
   }
 
   @Override
@@ -185,7 +184,7 @@ public class LarkyPyObject implements
         TokenKind.LESS,
         o,
         true,
-        this.getCurrentThread()
+        StarlarkUtil.requireCaller()
       );
       if (result instanceof Boolean) {
         lt = (boolean) result;
@@ -198,7 +197,7 @@ public class LarkyPyObject implements
         TokenKind.GREATER,
         o,
         true,
-        this.getCurrentThread()
+        StarlarkUtil.requireCaller()
       );
       if (result instanceof Boolean) {
         gt = (boolean) result;
@@ -232,8 +231,17 @@ public class LarkyPyObject implements
 
     // Objects compare by identity unless one of them has an __eq__, which then decides. An error
     // raised by __eq__ propagates (as an unchecked evaluation error, since equals() cannot throw
-    // EvalException) instead of reading as "not equal", as in Python.
-    final StarlarkThread thread = this.getCurrentThread();
+    // EvalException) instead of reading as "not equal", as in Python. Only running an __eq__ needs
+    // an evaluation: without one, objects that have none still compare by identity, and an __eq__
+    // fails closed (IllegalStateException), as struct callbacks do; hosts run it through
+    // StarlarkScript#read.
+    StarlarkThread thread = StarlarkThread.current();
+    if (thread == null) {
+      if (!definesEq(this) && !definesEq((LarkyPyObject) obj)) {
+        return false;
+      }
+      thread = StarlarkUtil.requireCaller();
+    }
     if (this.getField(PyProtocols.__EQ__, thread) == null
           && ((LarkyPyObject) obj).getField(PyProtocols.__EQ__, thread) == null) {
       return false;
@@ -243,6 +251,12 @@ public class LarkyPyObject implements
     } catch (EvalException e) {
       throw StructBinOp.uncheckedEvalError(e, thread);
     }
+  }
+
+  // Whether an __eq__ would run, found without a thread: getField binds methods, which needs one.
+  private static boolean definesEq(LarkyPyObject value) {
+    return value.typeClass().lookup(PyProtocols.__EQ__) != null
+        || value.getInternalDictUnsafe().containsKey(PyProtocols.__EQ__);
   }
 
   @Override

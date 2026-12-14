@@ -50,10 +50,25 @@ Changes from upstream:
 - Structs (`SimpleStruct`), Python objects (`LarkyPyObject`) and the strings `codecs.decode` and
   `utf_8_decode` return count against the calling thread's allocation budget (see the
   interpreter's `README.md`).
-- Values that remember the thread that made them (structs, Python objects, properties, iterators,
-  `super`) run their code in the caller's thread (`StarlarkThread.current()`, through
-  `StarlarkUtil.callerOr`), since MicroProxy shares loaded modules between scripts and
-  connections.
+- Values keep no `StarlarkThread` (starlarky #849 and #901, adapted): structs, Python objects,
+  properties, iterators, named tuples, `super`, type classes and XML namespace registries run
+  their code in the caller's thread, the thread they are handed or else `StarlarkThread.current()`
+  (`StarlarkUtil.orRequireCaller`), and fail closed with an `IllegalStateException`
+  (`StarlarkUtil.requireCaller`) outside any evaluation, since MicroProxy shares loaded modules
+  between scripts and connections. Python objects without `__eq__` still compare by identity
+  outside an evaluation. Host code reads script values after a call through
+  `org.microproxy.starlark.StarlarkScript#read` (and `#truth`), which runs the read in an
+  evaluation of its own under the script's limits. A mutable struct keeps its creator's
+  `Mutability` (for freezing), not the thread. `larky.property`'s `get`/`set` take the caller's
+  thread and declare their parameters. `StarlarkUtil.valueToStarlark` returns a frozen `Dict` as
+  it is instead of copying it (which would rehash struct keys).
+- `@vendor//multidict`'s version counter, shared by every script that loads the module, is a
+  `larky.utils.ThreadsafeCounter`.
+- The native module classes, `classmethod`/`staticmethod`, `LarkyBoundedWhileTrue` and Larky's
+  `Sentinel` carry Error Prone's `@Immutable` (starlarky #848), as documentation: MicroProxy does
+  not run Error Prone. `org.microproxy.thirdparty.IsolationStructureTest` (test) fails on a new
+  field that holds a `StarlarkThread` or a static `Throwable` (a reflection version of #848's
+  ratchet; see its documentation for what it does not cover).
 - Natives that were not copied are MicroProxy's own, in `org.microproxy.starlark.stdlib`:
   `@stdlib//json` (`JsonModule`) decodes and indents with the interpreter's `json` module, adds
   `dumps`/`loads`, and encodes as Python does (starlarky's #774): only JSON types, object keys

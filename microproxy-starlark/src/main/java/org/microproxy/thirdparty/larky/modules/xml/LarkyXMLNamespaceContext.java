@@ -26,7 +26,6 @@ import org.microproxy.thirdparty.starlark.eval.Mutability;
 import org.microproxy.thirdparty.starlark.eval.Starlark;
 import org.microproxy.thirdparty.starlark.eval.StarlarkThread;
 
-import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 
 import javax.xml.namespace.NamespaceContext;
@@ -71,13 +70,11 @@ public class LarkyXMLNamespaceContext implements LarkyMapping<String, String>, N
   private final ConcurrentNavigableMap<String, String> namespaceMap;
   private final Pattern internalPatternPrefix = Pattern.compile("ns\\d+$");
   private Mutability mutability;
-  private StarlarkThread currentThread;
   private int iteratorCount; // number of active iterators (unused once frozen)
 
   private LarkyXMLNamespaceContext(StarlarkThread thread) {
     this.namespaceMap = new ConcurrentSkipListMap<>(WELL_KNOWN_NAMESPACE_PREFIXES);
     this.mutability = thread.mutability();
-    this.currentThread = thread;
   }
 
   /**
@@ -170,19 +167,9 @@ public class LarkyXMLNamespaceContext implements LarkyMapping<String, String>, N
     this.namespaceMap.put(uri, prefix);
   }
 
-  /**
-   * We will set the current thread so that we can ensure mutability
-   * across the execution StarlarkThread.
-   *
-   * @param thread - the starlark thread in the current execution context
-   */
-  public void setCurrentThread(@Nonnull StarlarkThread thread) {
-    this.currentThread = thread;
-  }
-
   @Override
   public StarlarkThread getCurrentThread() {
-    return this.currentThread;
+    return StarlarkThread.current();
   }
 
   @Nullable
@@ -208,7 +195,7 @@ public class LarkyXMLNamespaceContext implements LarkyMapping<String, String>, N
 
   @Override
   public boolean updateIteratorCount(int delta) {
-    if (isImmutable()) {
+    if (mutability.isFrozen()) {
       return false;
     }
     if (delta > 0) {

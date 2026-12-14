@@ -82,7 +82,9 @@ def istr(v=""):
     return larky.struct(**self.__dict__)
 
 
-_version = larky.utils.Counter()
+# Shared by every script that loads this module (loaded modules are shared across concurrent
+# evaluations), so the version counter must be thread-safe.
+_version = larky.utils.ThreadsafeCounter()
 
 
 def getversion(md):

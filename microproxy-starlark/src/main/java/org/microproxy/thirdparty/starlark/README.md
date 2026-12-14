@@ -20,7 +20,18 @@ Changes from upstream:
   `eval/NamedTuple`, for the Larky runtime in `org.microproxy.thirdparty.larky`.
 - `StarlarkThread.current()` returns the thread running the innermost call on the current Java
   thread (kept by `push`/`pop`), so that Larky values shared between scripts run code in their
-  caller's thread.
+  caller's thread. `StarlarkThread.enter(thread)` makes a thread current until the returned
+  `Entry` is closed, and then restores what was current before (as starlarky's
+  `CurrentEvaluation.enter`); MicroProxy's entry points (a script's top level and hook calls in
+  `StarlarkScript`, module loads in `Stdlib`, host reads in `StarlarkScript.read`) enter their
+  thread, so no evaluation stays current on a pooled Java thread after it ends. An argument error
+  (`ArgumentProcessor.pushCallableAndThrow`) pops the frame it pushed once the error holds the
+  stack.
+- From starlarky's later commits (#901): `HasBinary.Threaded`, a binary operator that receives the
+  executing thread; `EvalUtils.binaryOp` tries it before `HasBinary.binaryOp` on each operand.
+  `bytes`/`bytearray` `+` and `*` give a bytearray result the executing evaluation's
+  `Mutability` rather than the left operand's (`StarlarkBytes.binaryOpWithMutability`), and
+  `PercentFormat` passes the thread per call instead of keeping it.
 - `bytes.decode` receives the thread, and uses the decoder installed with
   `StarlarkBytes.setDecoder` (CPython's codecs, by the standard library) only under the semantics
   flag `StarlarkBytes.PYTHON_CODECS`; otherwise it uses Java's charsets as before, now reporting an

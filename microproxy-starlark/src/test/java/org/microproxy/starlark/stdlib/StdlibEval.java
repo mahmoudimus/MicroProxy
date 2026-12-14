@@ -44,7 +44,9 @@ public final class StdlibEval {
             thread.setMaxExecutionSteps(100_000_000L);
             thread.setMaxAllocatedBytes(maxAllocBytes);
             thread.setPrintHandler((t, msg) -> {});
-            Starlark.execFileProgram(program, module, thread);
+            try (StarlarkThread.Entry ignored = StarlarkThread.enter(thread)) {
+                Starlark.execFileProgram(program, module, thread);
+            }
         }
         return module;
     }

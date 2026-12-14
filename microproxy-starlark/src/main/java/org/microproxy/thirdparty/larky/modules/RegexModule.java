@@ -19,6 +19,7 @@ import org.microproxy.thirdparty.starlark.eval.StarlarkValue;
     name = "jregex",
     category = "BUILTIN",
     doc = "Python regular expressions on java.util.regex (used by @stdlib//re).")
+@com.google.errorprone.annotations.Immutable
 public class RegexModule implements StarlarkValue {
 
   public static final RegexModule INSTANCE = new RegexModule();

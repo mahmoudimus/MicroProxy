@@ -166,7 +166,8 @@ public interface LarkyObject extends Structure {
   }
 
   default Object invoke(Object function, List<Object> args, Map<String, Object> kwargs) throws EvalException {
-    return invoke(getCurrentThread(), function, args, kwargs);
+    StarlarkThread thread = getCurrentThread();
+    return invoke(thread != null ? thread : StarlarkUtil.requireCaller(), function, args, kwargs);
   }
 
   default Object invoke(StarlarkThread thread, Object function, List<Object> args, Map<String, Object> kwargs) throws EvalException {

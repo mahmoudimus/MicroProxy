@@ -2,6 +2,8 @@ package org.microproxy.thirdparty.larky.modules.types;
 
 import com.google.common.collect.ImmutableList;
 
+import org.microproxy.thirdparty.larky.parser.StarlarkUtil;
+
 import org.microproxy.thirdparty.starlark.eval.EvalException;
 import org.microproxy.thirdparty.starlark.eval.Printer;
 import org.microproxy.thirdparty.starlark.eval.Starlark;
@@ -10,6 +12,7 @@ import org.microproxy.thirdparty.starlark.eval.StarlarkThread;
 import org.microproxy.thirdparty.starlark.eval.StarlarkValue;
 import org.microproxy.thirdparty.starlark.eval.StarlarkSemantics;
 
+@com.google.errorprone.annotations.Immutable
 public class LarkyBoundedWhileTrue implements StarlarkValue {
 
   /**
@@ -53,7 +56,6 @@ public class LarkyBoundedWhileTrue implements StarlarkValue {
       private LarkyBoundedWhileTrueIterator(String errorMessage,
                                             int maxIterations,
                                             StarlarkThread thread) {
-        this.setCurrentThread(thread);
         this.errorMessage = errorMessage;
         this.maxIterations = maxIterations;
         this.callStack = captureLoopCallStack(thread);
@@ -77,8 +79,8 @@ public class LarkyBoundedWhileTrue implements StarlarkValue {
       
       private StarlarkEvalWrapper.Exc.WrappedUncheckedEvalException limitExceededException() {
         return StarlarkEvalWrapper.Exc.WrappedUncheckedEvalException.of(
-            errorMessage, 
-            this.getCurrentThread(), 
+            errorMessage,
+            StarlarkUtil.requireCaller(),
             this.callStack
           );
       }

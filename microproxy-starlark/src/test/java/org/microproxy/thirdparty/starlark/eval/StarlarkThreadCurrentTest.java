@@ -13,8 +13,9 @@ import org.microproxy.starlark.stdlib.StdlibEval;
  * MicroProxy: {@link StarlarkThread#current()} is null again once an evaluation ends, even one that
  * failed while binding a call's arguments. Such a failure pushes the callee's frame so that the
  * error's stack names the callee; if that frame were left pushed, the failed evaluation's thread
- * would stay current on the Java thread, and {@code StarlarkUtil.callerOr} or {@code
- * allocateCurrent} called later on it (a pooled worker serving another script) would use it.
+ * would stay current on the Java thread, and {@code StarlarkUtil.requireCaller} or {@code
+ * allocateCurrent} called later on it (a pooled worker serving another script) would use it
+ * instead of failing closed.
  */
 class StarlarkThreadCurrentTest {
 

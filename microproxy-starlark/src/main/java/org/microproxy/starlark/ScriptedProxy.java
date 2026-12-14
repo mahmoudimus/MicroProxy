@@ -571,7 +571,7 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
             if (!s.defines("buffer_request")) return 0;
             try {
                 Object r = s.call(flow, "buffer_request", mu, new ScriptRequest(request, secure, true), ctx);
-                return Starlark.truth(r) ? maxBodySize : 0;
+                return s.truth(r) ? maxBodySize : 0;
             } catch (EvalException e) {
                 failed("buffer_request", e);
             } catch (InterruptedException e) {
@@ -609,7 +609,7 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
         public boolean proxyToServerAllowMitm() {
             if (!s.defines("allow_mitm") || req == null) return true;
             try {
-                return Starlark.truth(s.call(flow, "allow_mitm", mu, req, ctx));
+                return s.truth(s.call(flow, "allow_mitm", mu, req, ctx));
             } catch (EvalException e) {
                 failed("allow_mitm", e);
             } catch (InterruptedException e) {
@@ -640,7 +640,7 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
             if (s.defines("buffer_response")) {
                 try {
                     Object r = s.call(flow, "buffer_response", mu, request(), received(response, true), ctx);
-                    return Starlark.truth(r) ? maxBodySize : 0;
+                    return s.truth(r) ? maxBodySize : 0;
                 } catch (EvalException e) {
                     failed("buffer_response", e);
                 } catch (InterruptedException e) {
@@ -1343,8 +1343,19 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
     /** Whether the script sets {@code AUTHENTICATE_EVERY_REQUEST} to a true value. */
     @Override
     public boolean authenticateEveryRequest() {
-        Object every = script().global("AUTHENTICATE_EVERY_REQUEST");
-        return every != null && Starlark.truth(every);
+        StarlarkScript s = script();
+        Object every = s.global("AUTHENTICATE_EVERY_REQUEST");
+        if (every == null) return false;
+        try {
+            return s.truth(every);
+        } catch (EvalException e) {
+            // A value whose truth cannot be read must not turn authentication off.
+            LOG.log(Level.WARNING, s.name() + ": AUTHENTICATE_EVERY_REQUEST failed; authenticating every request: "
+                    + e.getMessageWithStack());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        return true;
     }
 
     // ---------------------------------------------------------------------------------------

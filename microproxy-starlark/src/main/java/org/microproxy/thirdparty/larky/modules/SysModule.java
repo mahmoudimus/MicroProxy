@@ -19,6 +19,7 @@ import org.microproxy.thirdparty.starlark.eval.StarlarkValue;
     name = "sys",
     category = "BUILTIN",
     doc = "*Larky* system-specific parameters and functions")
+@com.google.errorprone.annotations.Immutable
 public class SysModule implements StarlarkValue {
 
   public static final SysModule INSTANCE = new SysModule();
