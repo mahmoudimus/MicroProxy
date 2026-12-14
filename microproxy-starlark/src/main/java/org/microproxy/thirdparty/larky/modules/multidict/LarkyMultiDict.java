@@ -30,6 +30,7 @@ import org.microproxy.thirdparty.larky.parser.StarlarkUtil;
 import java.util.AbstractList;
 import java.util.AbstractSet;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
@@ -525,6 +526,8 @@ public class LarkyMultiDict extends LarkyNativeObject
           throw Starlark.errorf("KeyError: empty multidict");
         }
         checkMutable();
+        // MicroProxy: taking the first entry shifts all the others
+        charge(thread, store.entries.size());
         Entry e = store.entries.remove(0);
         store.version++;
         return Tuple.pair(e.key(), e.value());
@@ -943,16 +946,50 @@ public class LarkyMultiDict extends LarkyNativeObject
     }
     // drop the tails: entries of an updated key after the last one updated
     charge(thread, entries.size());
-    int i = 0;
-    while (i < entries.size()) {
+    BitSet dropped = new BitSet(entries.size());
+    int version = store.version;
+    for (int i = 0; i < entries.size(); i++) {
       Integer pos = usedKeys.get(entries.get(i).identity());
       if (pos != null && i >= pos) {
-        entries.remove(i);
-      } else {
-        i++;
+        dropped.set(i);
       }
     }
+    removeAll(dropped, version, null);
     store.version++;
+  }
+
+  /**
+   * MicroProxy: removes the entries whose indexes are set in {@code dropped}, in one pass, adding
+   * their values in order to {@code values} if it is given. Removing them one at a time shifted the
+   * rest of the list each time: quadratic work in one native call, which the step charge (one step
+   * per entry) did not cover and the deadline, checked between steps, could not stop.
+   *
+   * <p>{@code dropped} was computed by comparing identities, which can run script code (an istr's
+   * {@code __eq__} or {@code __hash__}); {@code version} is the store's version before that, and
+   * if the script changed the multidict meanwhile, the indexes are stale and nothing is removed.
+   */
+  private void removeAll(BitSet dropped, int version, @Nullable List<Object> values)
+      throws EvalException {
+    if (dropped.isEmpty()) {
+      return;
+    }
+    if (store.version != version) {
+      throw Starlark.errorf("RuntimeError: multidict changed during the operation");
+    }
+    ArrayList<Entry> entries = store.entries;
+    int size = entries.size();
+    int kept = dropped.nextSetBit(0);
+    for (int i = kept; i < size; i++) {
+      Entry e = entries.get(i);
+      if (dropped.get(i)) {
+        if (values != null) {
+          values.add(e.value());
+        }
+      } else {
+        entries.set(kept++, e);
+      }
+    }
+    entries.subList(kept, size).clear();
   }
 
   /** {@code md[key] = value}: replaces the first entry for the key and drops the others. */
@@ -976,27 +1013,31 @@ public class LarkyMultiDict extends LarkyNativeObject
       store.version++;
       return;
     }
-    int i = found + 1;
-    while (i < entries.size()) {
+    int version = store.version;
+    BitSet dropped = new BitSet(entries.size());
+    for (int i = found + 1; i < entries.size(); i++) {
       if (same(entries.get(i).identity(), identity)) {
-        entries.remove(i);
-      } else {
-        i++;
+        dropped.set(i);
       }
     }
+    removeAll(dropped, version, null);
   }
 
   private void delitem(StarlarkThread thread, Object key) throws EvalException {
     Object identity = identityUnchecked(thread, key);
     ArrayList<Entry> entries = store.entries;
     charge(thread, entries.size());
-    boolean found = false;
-    for (int i = entries.size() - 1; i >= 0; i--) {
+    int version = store.version;
+    BitSet dropped = new BitSet(entries.size());
+    for (int i = 0; i < entries.size(); i++) {
       if (same(entries.get(i).identity(), identity)) {
-        checkMutable();
-        entries.remove(i);
-        found = true;
+        dropped.set(i);
       }
+    }
+    boolean found = !dropped.isEmpty();
+    if (found) {
+      checkMutable();
+      removeAll(dropped, version, null);
     }
     if (!found) {
       throw keyError(thread, key);
@@ -1042,13 +1083,18 @@ public class LarkyMultiDict extends LarkyNativeObject
     Object identity = identityUnchecked(thread, key);
     ArrayList<Entry> entries = store.entries;
     charge(thread, entries.size());
-    ArrayList<Object> ret = new ArrayList<>();
-    for (int i = entries.size() - 1; i >= 0; i--) {
+    int version = store.version;
+    BitSet dropped = new BitSet(entries.size());
+    for (int i = 0; i < entries.size(); i++) {
       if (same(entries.get(i).identity(), identity)) {
-        checkMutable();
-        ret.add(0, entries.remove(i).value());
-        store.version++;
+        dropped.set(i);
       }
+    }
+    ArrayList<Object> ret = new ArrayList<>();
+    if (!dropped.isEmpty()) {
+      checkMutable();
+      removeAll(dropped, version, ret);
+      store.version += ret.size(); // one change per entry removed, as before
     }
     if (!ret.isEmpty()) {
       return StarlarkList.copyOf(thread.mutability(), ret);
