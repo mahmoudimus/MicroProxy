@@ -30,14 +30,13 @@ final public class LarkyProvidedTypeClass implements
     TypeConstructor,
     LarkyCollection,
     HasBinary,
+    HasBinary.Threaded,
     StarlarkCallable
 {
 
   private final ImmutableSet<SpecialMethod> operations;
-  private final StarlarkThread thread;
   private final LarkyTypeObject type;
   public LarkyProvidedTypeClass(StarlarkThread thread, LarkyTypeObject type) {
-    this.thread = thread;
     this.type = type;
     this.operations =
       getInternalDictUnsafe()
@@ -146,13 +145,21 @@ final public class LarkyProvidedTypeClass implements
 
   @Override
   public StarlarkThread getCurrentThread() {
-    return StarlarkUtil.callerOr(thread);
+    return StarlarkThread.current();
   }
 
   @Nullable
   @Override
   public Object binaryOp(TokenKind op, Object that, boolean thisLeft) throws EvalException {
-    return BinaryOpHelper.operatorDispatch(this, op, that, thisLeft, this.getCurrentThread());
+    return BinaryOpHelper.operatorDispatch(this, op, that, thisLeft, StarlarkUtil.requireCaller());
+  }
+
+  /** MicroProxy: the evaluator hands over the executing thread, so no thread-local is read. */
+  @Nullable
+  @Override
+  public Object binaryOp(StarlarkThread thread, TokenKind op, Object that, boolean thisLeft)
+      throws EvalException {
+    return BinaryOpHelper.operatorDispatch(this, op, that, thisLeft, thread);
   }
 
   @Override

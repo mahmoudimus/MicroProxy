@@ -139,6 +139,33 @@ public final class StarlarkThread {
   }
 
   /**
+   * MicroProxy: charges {@code n} steps of work done in Java for this thread (a builtin's loop over
+   * a collection, say) to the step budget, and fails as the interpreter's own step check does:
+   * when the steps reach the limit, or once the thread is past its allocation budget (which sets
+   * the limit to 0), or past its deadline. A step failure spends the rest of the budget and records
+   * the budget it ran out of ({@link #exceededBudget}), so the host reports it as the interpreter's
+   * failures are. Unlike {@link #incrementExecutedSteps}, it checks the limit at once.
+   *
+   * @param n the number of steps, not negative
+   * @throws EvalException if the thread has run out of steps, memory or time
+   */
+  public void chargeSteps(long n) throws EvalException {
+    Preconditions.checkArgument(n >= 0, "negative step count");
+    if (n >= stepLimit - steps) {
+      if (steps < stepLimit) {
+        steps = stepLimit; // spend the rest, as the interpreter's ++steps >= stepLimit does
+      }
+      throw tooManySteps();
+    }
+    steps += n;
+    if (expired || (hasDeadline && isExpired())) {
+      expired = true;
+      exceeded = Budget.TIME;
+      throw new EvalException("Starlark computation cancelled: past expiration date");
+    }
+  }
+
+  /**
    * The error for a step at {@code stepLimit}: too many steps, or (MicroProxy) the allocation
    * budget, which {@link #allocateLater} could not report itself. It records the budget.
    */
@@ -695,14 +722,67 @@ public final class StarlarkThread {
 
   /**
    * The StarlarkThread running the innermost Starlark (or built-in) function on the calling Java
-   * thread, or null outside any call. MicroProxy: Larky values remember the thread that created
-   * them; when they run code later (dunder methods, properties) they run it in this thread, the
-   * caller's, so that the caller's step and time limits apply and a value shared by many callers
-   * (as the standard library's frozen modules are) is not run in one thread concurrently.
+   * thread (or the thread {@linkplain #enter entered} there), or null outside any evaluation.
+   * MicroProxy: Larky values do not keep the thread that created them; when they run code later
+   * (dunder methods, properties) they run it in this thread, the caller's, so that the caller's
+   * step and time limits apply and a value shared by many callers (as the standard library's
+   * frozen modules are) is not run in one thread concurrently.
    */
   @Nullable
   public static StarlarkThread current() {
     return CURRENT.get();
+  }
+
+  /**
+   * MicroProxy: makes {@code thread} the {@link #current()} thread of the calling Java thread
+   * until the returned handle is closed, and then restores whatever was current before, so that
+   * nothing an evaluation leaves behind outlives it on a pooled Java thread. Code that creates a
+   * thread to run Starlark (a script's top level, a hook call, a module load, a host read) enters
+   * it for the duration of the run:
+   *
+   * <pre>{@code
+   * try (StarlarkThread.Entry ignored = StarlarkThread.enter(thread)) {
+   *   Starlark.execFileProgram(program, module, thread);
+   * }
+   * }</pre>
+   *
+   * <p>Entries nest. Close the handle on the Java thread that entered it.
+   *
+   * @param thread the thread that runs Starlark on this Java thread until the handle is closed
+   * @return the handle that restores the previous current thread
+   */
+  public static Entry enter(StarlarkThread thread) {
+    Preconditions.checkNotNull(thread, "thread");
+    Entry entry = new Entry(CURRENT.get());
+    CURRENT.set(thread);
+    return entry;
+  }
+
+  /** MicroProxy: the handle {@link #enter} returns; closing it restores the previous thread. */
+  public static final class Entry implements AutoCloseable {
+    @Nullable private final StarlarkThread previous;
+    private final Thread owner = Thread.currentThread();
+    private boolean closed;
+
+    private Entry(@Nullable StarlarkThread previous) {
+      this.previous = previous;
+    }
+
+    @Override
+    public void close() {
+      if (closed) {
+        return;
+      }
+      Preconditions.checkState(
+          Thread.currentThread() == owner,
+          "StarlarkThread.Entry must be closed on the Java thread that entered it");
+      closed = true;
+      if (previous == null) {
+        CURRENT.remove();
+      } else {
+        CURRENT.set(previous);
+      }
+    }
   }
 
   /** Returns the mutability for values created by this thread. */

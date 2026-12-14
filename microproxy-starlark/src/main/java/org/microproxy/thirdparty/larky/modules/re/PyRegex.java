@@ -3,6 +3,7 @@ package org.microproxy.thirdparty.larky.modules.re;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
@@ -36,8 +37,11 @@ final class PyRegex {
   final int flags;
   private final Translation unicode;
   private volatile Translation ascii;
-  // [ascii][mustAdvance]; Patterns are immutable, so a racy lazy init is harmless.
-  private final Pattern[] compiled = new Pattern[4];
+  // [ascii][mustAdvance]. PyRegex instances are shared across scripts (RegexPattern caches them),
+  // so each slot is published atomically: it goes from null to one immutable Pattern at most once,
+  // and every thread that asks for a variant gets that same instance.
+  private static final int VARIANT_COUNT = 4;
+  private final AtomicReferenceArray<Pattern> compiled = new AtomicReferenceArray<>(VARIANT_COUNT);
 
   PyRegex(String source, int flags) throws EvalException {
     this.source = source;
@@ -72,9 +76,10 @@ final class PyRegex {
     return pattern(false, false).pattern();
   }
 
-  private Pattern pattern(boolean asciiMode, boolean mustAdvance) throws EvalException {
+  // Package-private for tests.
+  Pattern pattern(boolean asciiMode, boolean mustAdvance) throws EvalException {
     int key = (asciiMode ? 2 : 0) + (mustAdvance ? 1 : 0);
-    Pattern p = compiled[key];
+    Pattern p = compiled.get(key);
     if (p != null) {
       return p;
     }
@@ -88,8 +93,19 @@ final class PyRegex {
     } catch (StackOverflowError e) {
       throw new EvalException("re.error: pattern too complex");
     }
-    compiled[key] = p;
-    return p;
+    Pattern published = compiled.compareAndExchange(key, null, p);
+    return published == null ? p : published;
+  }
+
+  /** The number of variants compiled and cached so far. Package-private for tests. */
+  int cachedVariantCount() {
+    int count = 0;
+    for (int i = 0; i < compiled.length(); i++) {
+      if (compiled.get(i) != null) {
+        count++;
+      }
+    }
+    return count;
   }
 
   /**

@@ -1,5 +1,6 @@
 package org.microproxy.thirdparty.larky.modules.globals;
 
+import org.microproxy.thirdparty.larky.LarkySemantics;
 import org.microproxy.thirdparty.larky.annot.Library;
 import org.microproxy.thirdparty.larky.annot.StarlarkConstructor;
 import org.microproxy.thirdparty.larky.modules.types.LarkyCounter;
@@ -9,17 +10,23 @@ import org.microproxy.thirdparty.larky.objects.type.TypeClassLookup;
 import org.microproxy.thirdparty.larky.modules.types.Partial;
 import org.microproxy.thirdparty.larky.modules.types.Property;
 import org.microproxy.thirdparty.larky.modules.types.structs.SimpleStruct;
+import org.microproxy.thirdparty.larky.objects.type.LarkyTypeObject;
 
 import org.microproxy.thirdparty.starlark.annot.Param;
 import org.microproxy.thirdparty.starlark.annot.ParamType;
 import org.microproxy.thirdparty.starlark.annot.StarlarkMethod;
+import org.microproxy.thirdparty.starlark.eval.BuiltinFunction;
 import org.microproxy.thirdparty.starlark.eval.Dict;
 import org.microproxy.thirdparty.starlark.eval.NoneType;
 import org.microproxy.thirdparty.starlark.eval.Printer;
 import org.microproxy.thirdparty.starlark.eval.Starlark;
+import org.microproxy.thirdparty.starlark.eval.StarlarkBytes;
+import org.microproxy.thirdparty.starlark.eval.StarlarkBytes.StarlarkByteArray;
 import org.microproxy.thirdparty.starlark.eval.StarlarkCallable;
+import org.microproxy.thirdparty.starlark.eval.StarlarkFloat;
 import org.microproxy.thirdparty.starlark.eval.StarlarkFunction;
 import org.microproxy.thirdparty.starlark.eval.StarlarkInt;
+import org.microproxy.thirdparty.starlark.eval.StarlarkList;
 import org.microproxy.thirdparty.starlark.eval.StarlarkThread;
 import org.microproxy.thirdparty.starlark.eval.StarlarkValue;
 import org.microproxy.thirdparty.starlark.eval.Tuple;
@@ -66,7 +73,8 @@ public final class LarkyGlobals {
   }
 
 
-  static class Sentinel implements StarlarkValue {
+  @com.google.errorprone.annotations.Immutable
+  static final class Sentinel implements StarlarkValue {
     private static Sentinel SINGLETON = null;
 //    public static final Set<Integer> SINGLETON = Collections.singleton(1);
 
@@ -161,7 +169,6 @@ public final class LarkyGlobals {
   )
   public Property property(StarlarkCallable getter, Object setter, Tuple args, Dict<String, Object> kwargs, StarlarkThread thread) {
     return Property.builder()
-        .thread(thread)
         .fget(getter)
         .fset(setter != Starlark.NONE ? (StarlarkCallable) setter : null)
         .build();
@@ -184,6 +191,75 @@ public final class LarkyGlobals {
         useStarlarkThread = true)
   public Object typeClass(Object obj, StarlarkThread thread) {
     return TypeClassLookup.pythonLikeBehavior(obj, thread);
+  }
+
+  @StarlarkMethod(
+      name = "_builtin_instance",
+      documented = false,
+      doc = "Check instance membership for native values and built-in classes.",
+      parameters = {
+        @Param(name = "value"), @Param(name = "cls"), @Param(name = "bindings")
+      },
+      useStarlarkThread = true)
+  public Object builtinInstance(Object value, Object cls, Tuple bindings, StarlarkThread thread) {
+    if (!(cls instanceof BuiltinFunction builtin)
+        || bindings.size() != 6
+        || thread.getSemantics().getBool(LarkySemantics.PYCOMPAT_TYPE_BUILTIN_FUNCTION)) {
+      return Starlark.NONE;
+    }
+    // The Starlark implementation checks __class__ and __name__ on other values.
+    String typeName = switch (value) {
+      case String ignored -> "string";
+      case StarlarkInt ignored -> "int";
+      case StarlarkFloat ignored -> "float";
+      case Boolean ignored -> "bool";
+      case StarlarkList<?> ignored -> "list";
+      case Tuple ignored -> "tuple";
+      case Dict<?, ?> ignored -> "dict";
+      case StarlarkByteArray ignored -> "bytearray";
+      case StarlarkBytes ignored -> "bytes";
+      default -> null;
+    };
+    if (typeName == null) {
+      return Starlark.NONE;
+    }
+
+    Object typeFunction = bindings.get(4);
+    if ((typeFunction != LarkyTypeObject.getInstance()
+        && typeFunction != Starlark.UNIVERSE.get("type"))
+        || !(bindings.get(5) instanceof BuiltinFunction getter)
+        || !getter.getName().equals("getattr")) {
+      return Starlark.NONE;
+    }
+
+    // Use the constructor identities visible to larky.star for its special cases.
+    Object strType = bindings.get(0);
+    Object intType = bindings.get(1);
+    Object floatType = bindings.get(2);
+    Object boolType = bindings.get(3);
+    boolean isBoolean = value instanceof Boolean;
+    if (cls == intType && (isBoolean || value instanceof StarlarkInt)) {
+      return true;
+    }
+    if (cls == boolType) {
+      return isBoolean;
+    }
+    if ((value instanceof String && cls == strType)
+        || (value instanceof StarlarkFloat && cls == floatType)) {
+      return true;
+    }
+    return typeName.equals(builtin.getName());
+  }
+
+  @StarlarkMethod(
+      name = "_split_url",
+      documented = false,
+      doc = "Split a short URL into the five urllib.parse components.",
+      parameters = {
+        @Param(name = "url"), @Param(name = "scheme"), @Param(name = "allow_fragments")
+      })
+  public Object splitUrl(Object url, Object scheme, Object allowFragments) {
+    return UrlSplitter.split(url, scheme, allowFragments);
   }
 
   @StarlarkMethod(

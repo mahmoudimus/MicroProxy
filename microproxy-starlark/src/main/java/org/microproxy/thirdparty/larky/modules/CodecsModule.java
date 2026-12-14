@@ -1,7 +1,6 @@
 package org.microproxy.thirdparty.larky.modules;
 
 import org.microproxy.thirdparty.larky.modules.codecs.TextUtil;
-import java.nio.charset.StandardCharsets;
 import org.microproxy.thirdparty.starlark.annot.Param;
 import org.microproxy.thirdparty.starlark.annot.ParamType;
 import org.microproxy.thirdparty.starlark.annot.StarlarkBuiltin;
@@ -21,10 +20,10 @@ import org.microproxy.thirdparty.starlark.eval.Tuple;
     name = "codecs",
     category = "BUILTIN",
     doc = "This module provides codecs")
+@com.google.errorprone.annotations.Immutable
 public class CodecsModule implements StarlarkValue {
 
   public static final CodecsModule INSTANCE = new CodecsModule();
-  private static final String UTF8 = StandardCharsets.UTF_8.toString().toLowerCase();
 
   @StarlarkMethod(
       name = "encode",
@@ -124,14 +123,10 @@ public class CodecsModule implements StarlarkValue {
   )
   public String decode(StarlarkBytes bytesToDecode, String encoding, String errors) throws EvalException {
     String text;
-    if (CodecsModule.UTF8.equals(encoding.toLowerCase())) { // TODO: fix this to be a normal decoder
-      text = TextUtil.starlarkDecodeUtf8(bytesToDecode.toByteArray());
-    } else {
-      try {
-        text = TextUtil.PyCodecs.decode(bytesToDecode.toByteArray(), encoding, errors);
-      } catch (EvalException e) {
-        throw wrapLookupError(e, "decoding", encoding);
-      }
+    try {
+      text = TextUtil.PyCodecs.decode(bytesToDecode.toByteArray(), encoding, errors);
+    } catch (EvalException e) {
+      throw wrapLookupError(e, "decoding", encoding);
     }
     StarlarkThread.allocateCurrent(Allocations.string(text.length())); // MicroProxy
     return text;

@@ -60,6 +60,7 @@ import javax.annotation.Nullable;
             "* UserList     wrapper around list objects for easier list subclassing\n" +
             "* UserString   wrapper around string objects for easier string subclassing\n"
 )
+@com.google.errorprone.annotations.Immutable
 public class CollectionsModule implements StarlarkValue {
 
   public static final CollectionsModule INSTANCE = new CollectionsModule();
@@ -72,12 +73,10 @@ public class CollectionsModule implements StarlarkValue {
   public static final class LarkyNamedTuple extends NamedTuple implements LarkyObject {
 
     private final NamedTupleType type;
-    private final StarlarkThread currentThread;
 
-    LarkyNamedTuple(NamedTupleType type, Iterable<?> elems, StarlarkThread thread) {
+    LarkyNamedTuple(NamedTupleType type, Iterable<?> elems) {
       super(elems);
       this.type = type;
-      this.currentThread = thread;
     }
 
     @Override
@@ -110,7 +109,7 @@ public class CollectionsModule implements StarlarkValue {
 
     @Override
     public StarlarkThread getCurrentThread() {
-      return StarlarkUtil.callerOr(currentThread);
+      return StarlarkThread.current();
     }
 
     @Override
@@ -157,7 +156,7 @@ public class CollectionsModule implements StarlarkValue {
           values[i] = kwds.get(field);
         }
       }
-      return new LarkyNamedTuple(type, Arrays.asList(values), thread);
+      return new LarkyNamedTuple(type, Arrays.asList(values));
     }
 
     @StarlarkMethod(
@@ -282,7 +281,7 @@ public class CollectionsModule implements StarlarkValue {
             "TypeError: %s.__new__() missing %d required positional argument%s: %s",
             typename, missing.size(), missing.size() == 1 ? "" : "s", names);
       }
-      return new LarkyNamedTuple(this, Arrays.asList(values), thread);
+      return new LarkyNamedTuple(this, Arrays.asList(values));
     }
 
     /** {@code P._make(iterable)}: an instance from exactly as many values as fields. */
@@ -292,7 +291,7 @@ public class CollectionsModule implements StarlarkValue {
         throw Starlark.errorf(
             "TypeError: Expected %d arguments, got %d", fields.size(), values.size());
       }
-      return new LarkyNamedTuple(this, values, thread);
+      return new LarkyNamedTuple(this, values);
     }
 
     @Nullable

@@ -9,6 +9,7 @@ import org.microproxy.thirdparty.larky.LarkySemantics;
 import org.microproxy.thirdparty.larky.modules.types.LarkyObject;
 import org.microproxy.thirdparty.larky.modules.types.PyProtocols;
 import org.microproxy.thirdparty.larky.objects.LarkyFunction;
+import org.microproxy.thirdparty.larky.objects.LarkyNativeObject;
 import org.microproxy.thirdparty.larky.objects.PyObject;
 
 import org.microproxy.thirdparty.starlark.eval.EvalException;
@@ -66,7 +67,10 @@ public abstract class TypeClassLookup {
       Object result;
       if (x instanceof LarkyObject) {
         final LarkyObject larkyObject = (LarkyObject) x;
-        if (larkyObject instanceof PyObject) {
+        if (larkyObject instanceof LarkyNativeObject nativeObject) {
+          // a class written in Java: its class, to a script, is the function that builds it
+          result = nativeObject.constructor();
+        } else if (larkyObject instanceof PyObject) {
           result = ((PyObject) larkyObject).typeClass();
         } else if (larkyObject.hasClassField()) {
           result = larkyObject.getField(PyProtocols.__CLASS__, thread);

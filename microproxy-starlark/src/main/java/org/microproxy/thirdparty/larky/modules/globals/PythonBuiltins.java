@@ -14,6 +14,7 @@ import org.microproxy.thirdparty.larky.modules.types.PyProtocols;
 import org.microproxy.thirdparty.larky.modules.types.results.LarkyAttributeError;
 import org.microproxy.thirdparty.larky.modules.types.results.LarkyIndexError;
 import org.microproxy.thirdparty.larky.modules.types.results.LarkyStopIteration;
+import org.microproxy.thirdparty.larky.objects.LarkyNativeObject;
 import org.microproxy.thirdparty.larky.objects.PyObject;
 import org.microproxy.thirdparty.larky.parser.StarlarkUtil;
 
@@ -35,6 +36,7 @@ import org.microproxy.thirdparty.starlark.eval.StarlarkFloat;
 import org.microproxy.thirdparty.starlark.eval.StarlarkInt;
 import org.microproxy.thirdparty.starlark.eval.StarlarkIterable;
 import org.microproxy.thirdparty.starlark.eval.StarlarkList;
+import org.microproxy.thirdparty.starlark.eval.StarlarkOperators;
 import org.microproxy.thirdparty.starlark.eval.StarlarkThread;
 import org.microproxy.thirdparty.starlark.eval.StarlarkValue;
 import org.microproxy.thirdparty.starlark.eval.Structure;
@@ -320,18 +322,18 @@ public final class PythonBuiltins {
   }
 
   @StarlarkMethod(name = "StopIteration")
-  public LarkyStopIteration stopIteration() {//throws LarkyStopIteration {
-    return LarkyStopIteration.getInstance();
+  public LarkyStopIteration.Sentinel stopIteration() {
+    return LarkyStopIteration.sentinel();
   }
 
   @StarlarkMethod(name = "IndexError")
-  public LarkyIndexError indexError() {//throws LarkyIndexError {
-    return LarkyIndexError.getInstance();
+  public LarkyIndexError indexError() {
+    return LarkyIndexError.sentinel();
   }
 
   @StarlarkMethod(name = "AttributeError")
-  public LarkyAttributeError attributeError() {//throws LarkyAttributeError {
-    return LarkyAttributeError.getInstance();
+  public LarkyAttributeError attributeError() {
+    return LarkyAttributeError.sentinel();
   }
 
   // iter(object[, sentinel])
@@ -385,7 +387,6 @@ public final class PythonBuiltins {
         StarlarkUtil.richType(iteratorO));
     }
 
-    iterator.setCurrentThread(thread);
     if (iterator.hasNext()) {
       return iterator.next();
     }
@@ -394,7 +395,7 @@ public final class PythonBuiltins {
       return defaultO;
     }
     // else raise StopIteration
-    throw LarkyStopIteration.getInstance();
+    throw LarkyStopIteration.newInstance();
   }
 
   @StarlarkMethod(
@@ -485,7 +486,7 @@ public final class PythonBuiltins {
     // would not do: getattr treats it as "no default" and throws.)
     try {
       Object res = getattr(obj, name, MISSING, thread);
-      return res != null && res != MISSING && res != LarkyAttributeError.getInstance();
+      return res != null && res != MISSING && res != LarkyAttributeError.sentinel();
     } catch(EvalException ex) {
       return false;
     }
@@ -518,7 +519,7 @@ public final class PythonBuiltins {
     if (obj instanceof LarkyObject) {
       Object res;
       try {
-        if (obj instanceof PyObject) {
+        if (obj instanceof PyObject && !(obj instanceof LarkyNativeObject)) {
           res = ((PyObject) obj).getField(name, thread);
         } else {
           // TODO(mahmoudimus): delete all this code when merging LarkyObject into PyObject
@@ -631,13 +632,14 @@ public final class PythonBuiltins {
     },
     useStarlarkThread = true)
   public void setattr(Object obj, String name, Object value, StarlarkThread thread)
-    throws EvalException {
+    throws EvalException, InterruptedException {
     if (!Structure.class.isAssignableFrom(obj.getClass())) {
       throw Starlark.errorf(
         "type(%s) does not support setattr. Must inherit from " +
           "Structure. See LarkyObject.", Starlark.type(obj));
     }
-    ((Structure) obj).setField(name, value);
+    // as the statement x.name = value: a Structure.Threaded gets the thread
+    StarlarkOperators.setattr(thread, obj, name, value);
   }
 
   @StarlarkMethod(

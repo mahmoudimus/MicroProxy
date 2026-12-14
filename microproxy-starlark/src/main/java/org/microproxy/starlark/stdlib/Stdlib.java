@@ -24,11 +24,13 @@ import org.microproxy.thirdparty.larky.modules.RegexModule;
 import org.microproxy.thirdparty.larky.modules.ResultModule;
 import org.microproxy.thirdparty.larky.modules.StructModule;
 import org.microproxy.thirdparty.larky.modules.SysModule;
+import org.microproxy.thirdparty.larky.modules.UrllibModule;
 import org.microproxy.thirdparty.larky.modules.XMLModule;
 import org.microproxy.thirdparty.larky.modules.ZLibModule;
 import org.microproxy.thirdparty.larky.modules.codecs.TextUtil;
 import org.microproxy.thirdparty.larky.modules.globals.LarkyGlobals;
 import org.microproxy.thirdparty.larky.modules.globals.PythonBuiltins;
+import org.microproxy.thirdparty.larky.modules.multidict.MultiDictModule;
 import org.microproxy.thirdparty.larky.modules.testing.AssertionsModule;
 import org.microproxy.thirdparty.larky.objects.LarkyClassMethod;
 import org.microproxy.thirdparty.larky.objects.LarkyStaticMethod;
@@ -151,10 +153,12 @@ public final class Stdlib {
                 .put("jbinascii", BinasciiModule.INSTANCE)
                 .put("jcollections", CollectionsModule.INSTANCE)
                 .put("jhashlib", HashlibModule.INSTANCE)
+                .put("jmultidict", MultiDictModule.INSTANCE)
                 .put("jrandom", RandomModule.INSTANCE)
                 .put("jregex", RegexModule.INSTANCE)
                 .put("jresult", ResultModule.INSTANCE)
                 .put("jstruct", StructModule.INSTANCE)
+                .put("jurllib", UrllibModule.INSTANCE)
                 .put("json", JsonModule.INSTANCE)
                 .put("jxml", XMLModule.INSTANCE)
                 .put("jzlib", ZLibModule.INSTANCE)
@@ -332,11 +336,12 @@ public final class Stdlib {
                 thread.setMaxExecutionSteps(limits.maxSteps());
                 thread.setExpirationMs(System.currentTimeMillis() + limits.timeout().toMillis());
                 thread.setPrintHandler((t, msg) -> LOG.log(Level.INFO, "{0}: {1}", t.getCallerLocation(), msg));
-                Starlark.execFileProgram(program, module, thread);
-                // Values the module made may hold on to this thread; they run their code in the
-                // caller's thread (StarlarkThread.current()), but where there is none (Java code
-                // calling repr, say), the load's deadline must not linger.
-                thread.setExpirationMs(Long.MAX_VALUE);
+                // Entered so that the loader's thread stops being current when the load ends,
+                // however it ends. Values the module made run their code later in their caller's
+                // thread (StarlarkThread.current()), never in this one.
+                try (StarlarkThread.Entry ignored = StarlarkThread.enter(thread)) {
+                    Starlark.execFileProgram(program, module, thread);
+                }
             } catch (EvalException e) {
                 throw Starlark.errorf("cannot load '%s': %s", label, e.getMessageWithStack());
             } catch (InterruptedException e) {

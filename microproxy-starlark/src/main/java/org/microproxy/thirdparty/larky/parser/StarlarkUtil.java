@@ -48,14 +48,34 @@ import javax.annotation.Nullable;
 public final class StarlarkUtil {
 
   /**
-   * The thread to run a value's code in: the caller's (the {@link StarlarkThread#current()
-   * running} thread), or else {@code creator}, the thread that created the value. (MicroProxy: the
-   * standard library's modules are shared once loaded, so code a value runs later must not run in
-   * the finished thread that loaded the module.)
+   * The thread of the evaluation running on the calling Java thread ({@link
+   * StarlarkThread#current()}). MicroProxy: Larky values do not keep the thread that created them
+   * (the standard library's modules are shared once loaded, and a finished evaluation's thread must
+   * not run anyone else's code), so code a value runs later runs in its caller's thread, and fails
+   * closed when there is none.
+   *
+   * @return the current evaluation's thread
+   * @throws IllegalStateException if no evaluation is active on the calling Java thread
    */
-  public static StarlarkThread callerOr(StarlarkThread creator) {
-    StarlarkThread caller = StarlarkThread.current();
-    return caller != null ? caller : creator;
+  public static StarlarkThread requireCaller() {
+    StarlarkThread thread = StarlarkThread.current();
+    if (thread == null) {
+      throw new IllegalStateException(
+          "no Starlark evaluation is active on this thread: a script value was used outside an"
+              + " evaluation (host code reads script values through StarlarkScript#read)");
+    }
+    return thread;
+  }
+
+  /**
+   * {@code thread} when given, else {@link #requireCaller()}.
+   *
+   * @param thread the thread the caller was handed, or null
+   * @return the thread to run the value's code in
+   * @throws IllegalStateException if {@code thread} is null and no evaluation is active
+   */
+  public static StarlarkThread orRequireCaller(@Nullable StarlarkThread thread) {
+    return thread != null ? thread : requireCaller();
   }
 
   private StarlarkUtil() {
@@ -208,8 +228,8 @@ public final class StarlarkUtil {
 
   /**
    * Converts a value from internal form to Starlark form. Internal form may use any
-   * subtype of {@link List} or {@link Map} for {@code list} and {@code dict} attributes, whereas
-   * Starlark uses only immutable {@link StarlarkList} and {@link Dict}.
+   * subtype of {@link List} or {@link Map}. New Starlark collections belong to the supplied
+   * mutability, or are immutable when it is null.
    *
    * <p>The conversion is similar to {@link Starlark#fromJava} for all types except
    * {@code Map<String, List<String>>}, for which fromJava does not
@@ -227,6 +247,12 @@ public final class StarlarkUtil {
    * </ol>
    */
   public static Object valueToStarlark(Object x, @Nullable Mutability mutability) throws IllegalArgumentException {
+    // A frozen Dict is already in Starlark form and cannot change: return it, as Dict.copyOf does.
+    // Copying it would hash its keys again, which runs a struct's __hash__ (Starlark code) with no
+    // evaluation active when the dict comes from an earlier evaluation.
+    if (x instanceof Dict && ((Dict<?, ?>) x).isImmutable()) {
+      return x;
+    }
     // Is x a non-empty string_list_dict?
     if (x instanceof Map) {
       Map<?, ?> map = (Map<?, ?>) x;
@@ -236,7 +262,7 @@ public final class StarlarkUtil {
         for (Map.Entry<?, ?> e : map.entrySet()) {
           dict.put(e.getKey(), Starlark.fromJava(e.getValue(), mutability));
         }
-        return dict.buildImmutable();
+        return mutability == null ? dict.buildImmutable() : dict.build(mutability);
       }
     }
 

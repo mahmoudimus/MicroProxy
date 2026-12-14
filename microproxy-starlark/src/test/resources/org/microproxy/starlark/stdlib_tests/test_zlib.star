@@ -1,3 +1,4 @@
+# Ported from CPython 3.9.0-3.9.6, pinned to 3.9.6 (db3ff76): Lib/test/test_zlib.py, adapted for MicroProxy. See microproxy-starlark/src/main/java/org/microproxy/thirdparty/larky/VENDORED.md.
 load("@stdlib//binascii", binascii="binascii")
 load("@stdlib//builtins", builtins="builtins")
 load("@stdlib//json", "json")
@@ -173,11 +174,10 @@ def ExceptionTestCase_test_overflow():
 
 
 def _check_big_compress_buffer(size, compress_func):
-    _1M = 1024 * 1024
-    # Generate 10 MiB worth of random, and expand it by repeating it.
-    # The assumption is that zlib's memory is not big enough to exploit
-    # such spread out redundancy.
-    data = random.randbytes(_1M * 10)
+    # Generate 64 KiB worth of random (CPython's test uses 10 MiB; MicroProxy's
+    # random.randbytes allows up to 16 MiB per call, starlarky's 64 KiB), and
+    # expand it by repeating it.
+    data = random.randbytes(64 * 1024)
     data = data * (size // len(data) + 1)
     compress_func(data)
 

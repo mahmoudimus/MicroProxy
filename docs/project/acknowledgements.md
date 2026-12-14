@@ -14,7 +14,11 @@ the `README.md` next to each copy:
   [starlarky](https://github.com/verygoodsecurity/starlarky) (Apache-2.0), in
   `microproxy-starlark`.
 - starlarky's Larky runtime and Python-compatible standard library (Apache-2.0, with CPython and
-  ElementTree notices in some files), in `microproxy-starlark`.
+  ElementTree notices in some files), in `microproxy-starlark`, as of starlarky release 1.4.1. The
+  library's `.star` files are in turn ported from CPython, bazel-skylib, multidict, option,
+  assertpy, luhn, backports.csv and ElementTree; each names its source in a header, and
+  [`VENDORED.md`](https://github.com/mahmoudimus/MicroProxy/blob/main/microproxy-starlark/src/main/java/org/microproxy/thirdparty/larky/VENDORED.md)
+  lists the versions and licenses.
 - Logic ported from [mitmproxy](https://github.com/mitmproxy/mitmproxy) and
   [mitmproxy_rs](https://github.com/mitmproxy/mitmproxy_rs) (MIT): in the core, ClientHello
   parsing (from TLS records and from QUIC Initial packets), the ignore / allow host rules and the

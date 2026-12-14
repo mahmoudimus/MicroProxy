@@ -27,6 +27,7 @@ import org.microproxy.thirdparty.starlark.eval.Module;
 import org.microproxy.thirdparty.starlark.eval.Mutability;
 import org.microproxy.thirdparty.starlark.eval.Starlark;
 import org.microproxy.thirdparty.starlark.eval.StarlarkCallable;
+import org.microproxy.thirdparty.starlark.eval.StarlarkInt;
 import org.microproxy.thirdparty.starlark.eval.StarlarkSemantics;
 import org.microproxy.thirdparty.starlark.eval.StarlarkThread;
 import org.microproxy.thirdparty.starlark.syntax.FileOptions;
@@ -428,7 +429,9 @@ public final class StarlarkScript {
             long timeout = limits.timeout().toMillis();
             if (timeout > 0) thread.setDeadlineNanos(System.nanoTime() + limits.timeout().toNanos());
             thread.setLoader(loaded::get);
-            Starlark.execFileProgram(program, module, thread);
+            try (StarlarkThread.Entry ignored = StarlarkThread.enter(thread)) {
+                Starlark.execFileProgram(program, module, thread);
+            }
         } catch (SyntaxError.Exception e) {
             throw new ScriptException(e.errors().stream().map(Object::toString).collect(Collectors.joining("\n")), e);
         } catch (EvalException e) {
@@ -530,7 +533,9 @@ public final class StarlarkScript {
         ScriptCallObserver observer = this.observer;
         if (hookStats == null && flow == null && observer == null) {
             if (timeoutNanos > 0) thread.setDeadlineNanos(System.nanoTime() + timeoutNanos);
-            return Starlark.call(thread, hook.function(), List.of(args), Map.of());
+            try (StarlarkThread.Entry ignored = StarlarkThread.enter(thread)) {
+                return Starlark.call(thread, hook.function(), List.of(args), Map.of());
+            }
         }
         FlowTrace trace = flow == null ? FlowTrace.NONE : flow.trace();
         // The trace module adds to the span of the exchange (or flow) the hook runs for.
@@ -541,7 +546,7 @@ public final class StarlarkScript {
         // A sampled exchange's hook calls get spans of their own.
         Object span = trace.isSampled() ? ScriptSpans.INSTANCE.onCallStart(function, statsName, flow) : null;
         Throwable error = null;
-        try {
+        try (StarlarkThread.Entry ignored = StarlarkThread.enter(thread)) {
             return Starlark.call(thread, hook.function(), List.of(args), Map.of());
         } catch (Throwable t) {
             error = t;
@@ -561,6 +566,76 @@ public final class StarlarkScript {
                 observer.onCallEnd(token, function, statsName, flow, steps, allocBytes, nanos, budget, error);
             }
         }
+    }
+
+    /**
+     * Code that reads script values on behalf of the host; see {@link #read}.
+     *
+     * @param <T> the type of what the read returns
+     */
+    @FunctionalInterface
+    public interface HostRead<T> {
+        /**
+         * Reads script values on {@code thread}.
+         *
+         * @param thread the evaluation the read runs in
+         * @return what the read found
+         * @throws EvalException if the script's code fails
+         * @throws InterruptedException if the calling thread is interrupted
+         */
+        T read(StarlarkThread thread) throws EvalException, InterruptedException;
+    }
+
+    /**
+     * Runs {@code read}, host code that reads script values after the call that made them
+     * returned (the truth of a hook's result, a global), in an evaluation of its own: a fresh
+     * thread with this script's semantics, step and allocation limits and timeout, entered as the
+     * {@linkplain StarlarkThread#current() current} thread. A Larky value runs its callbacks
+     * ({@code __bool__}, {@code __len__}, a property getter, ...) in the current evaluation and
+     * fails closed outside one. Values the read creates are frozen when it returns. An unchecked
+     * exception from a callback becomes an {@link EvalException}, so the host handles every
+     * failure the way it handles a failed hook.
+     *
+     * @param <T> the type of what the read returns
+     * @param read the code to run
+     * @return what {@code read} returned
+     * @throws EvalException if the read fails or reaches a limit
+     * @throws InterruptedException if the calling thread is interrupted
+     */
+    public <T> T read(HostRead<T> read) throws EvalException, InterruptedException {
+        try (Mutability mu = Mutability.create(name + " (host read)")) {
+            StarlarkThread thread = newThread(mu, limits, semantics);
+            // as for a hook call: a callback may use the proto builtins
+            if (protoSchema != null) thread.setThreadLocal(ProtoSchema.class, protoSchema);
+            if (timeoutNanos > 0) thread.setDeadlineNanos(System.nanoTime() + timeoutNanos);
+            try (StarlarkThread.Entry ignored = StarlarkThread.enter(thread)) {
+                return read.read(thread);
+            } catch (RuntimeException e) {
+                for (Throwable cause = e.getCause(); cause != null; cause = cause.getCause()) {
+                    if (cause instanceof EvalException evalException) throw evalException;
+                }
+                throw new EvalException(name + ": reading a script value failed: " + e.getMessage(), e);
+            }
+        }
+    }
+
+    /**
+     * The truth of {@code value} (see {@link Starlark#truth}), computed by {@link #read} so that a
+     * value with {@code __bool__} or {@code __len__} runs it within this script's limits.
+     *
+     * @param value a value the script made
+     * @return whether it is true
+     * @throws EvalException if its {@code __bool__} or {@code __len__} fails
+     * @throws InterruptedException if the calling thread is interrupted
+     */
+    public boolean truth(Object value) throws EvalException, InterruptedException {
+        if (value instanceof Boolean b) return b;
+        // These run no script code to decide their truth: no evaluation needed (the common results
+        // of buffer_request, allow_mitm and buffer_response).
+        if (value == Starlark.NONE || value instanceof String || value instanceof StarlarkInt) {
+            return Starlark.truth(value);
+        }
+        return read(thread -> Starlark.truth(value));
     }
 
     /** Resolves a hook, once: the function, and its stats. */

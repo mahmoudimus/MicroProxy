@@ -1,3 +1,4 @@
+# Ported from luhn 0.2.0 (d6f3fa7): test.py. See microproxy-starlark/src/main/java/org/microproxy/thirdparty/larky/VENDORED.md.
 load("@stdlib//unittest","unittest")
 load("@vendor//asserts","asserts")
 load("@vendor//luhn", luhn="luhn")

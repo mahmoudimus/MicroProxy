@@ -11,6 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+# Ported from bazel-skylib 1.0.0-1.0.3, pinned to 1.0.3 (2ec2e6d): tests/types_tests.bzl. See microproxy-starlark/src/main/java/org/microproxy/thirdparty/larky/VENDORED.md.
 """Unit tests for types.bzl."""
 load("@stdlib//builtins", "builtins")
 load("@stdlib//larky", "larky")
@@ -200,6 +201,14 @@ def _is_iterable_test():
 def _is_instance_test():
     assert_true(types.is_instance("", str))
     assert_true(types.is_instance(1, int))
+    assert_true(types.is_instance(False, int))
+    assert_false(types.is_instance([], bool))
+    assert_true(types.is_instance({}, dict))
+    assert_false(types.is_instance([], tuple))
+    assert_true(types.is_instance("abc", (int, str)))
+    assert_true(types.is_instance(1, "int"))
+    assert_true(types.is_instance(larky.struct(__class__ = "bytes"), bytes))
+    assert_false(types.is_instance(builtins.bytearray(b"abc"), bytes))
 
 
 ## Test Objects
