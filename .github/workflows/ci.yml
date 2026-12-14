@@ -213,7 +213,7 @@ jobs:
         run: python -I -B -m unittest discover -s scripts/security -p 'test_quic_coverage.py' -v
       - name: Check the coverage ledger
         run: python -I -B scripts/security/check_quic_coverage.py
-      # The QUIC release gate's tests only: no release manifest is checked here (there is none yet).
+      # The release gate's tests. The committed manifest is checked by quic-release.yml when it changes.
       - name: Test the release gate
         run: python -I -B -m unittest discover -s scripts/security -p 'test_quic_release.py' -v
 

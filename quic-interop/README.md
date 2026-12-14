@@ -19,10 +19,9 @@ RFC 9368 compatible-version following and chosen-version validation on the
 client (`ClientConfig.Builder.compatibleVersions`), compatible version
 selection and client-version validation on the server
 (`ServerConfig.Builder.compatibleVersionNegotiation`), and per-version session
-tickets and Retry/NEW_TOKEN tokens in both roles (RFC 9369 section 5). RFC 9369
-section 4 remains partial (`vn.v2.version-information`): a default v1 client
-that offers no versions and a server with compatible negotiation off send no
-`version_information`. The adapter's `v2` case
+tickets and Retry/NEW_TOKEN tokens in both roles (RFC 9369 section 5). Both roles
+send and validate `version_information` whenever version 2 is supported, which
+it is by default (RFC 9369 section 4, `vn.v2.version-information`). The adapter's `v2` case
 negotiates from v1 to v2 in both roles; direct v2 alone does not satisfy that test. Reliable stream resets with partial
 delivery (RESET_STREAM_AT) are implemented in the library, off by default; the
 endpoint does not advertise them and the runner has no case for them.
@@ -90,8 +89,19 @@ its cause, the repetition counts and the cases left unrepeated with the reason.
 Two post-feature case-scoped manifests record the new adapter cases on unpublished
 local images: [2026-12-11 connectionmigration](results/2026-12-11-connectionmigration.json)
 (`b73a432f`) and [2026-12-11 v2](results/2026-12-11-v2.json) (`90563f0b`). None of the
-2026-12-11 manifests is a published image or F7 release closure; a full post-feature
-functional matrix remains open under #258 (split from #116 F7). An attempt disturbed by another runner on the same host is
+2026-12-11 manifests is a published image. The post-feature release (#258, split from
+#116 F7) is recorded in two files, both for source `fc71d87c` and the published image
+`mahmoudimus/microproxy-quic-interop@sha256:2c4c204222a4f6c50ded8d00cfb25fbe68bc7e8e53adaad8f8c35adb0fbcba82`
+(tags `:fc71d87c7bab` and `:latest`). [2026-12-12 matrix](results/2026-12-12-matrix.json)
+holds all 22 functional cases in both roles against picoquic, ngtcp2, aioquic and quic-go
+(176 cells: 159 passed, 8 unsupported by the peer, 9 failed), with two more attempts of
+each failure. Seven of those failures passed both repeats: the server's `rebind-port` and
+`rebind-addr` against picoquic, ngtcp2 and aioquic, and the client's `handshakeloss` against quic-go.
+Their cause is not diagnosed; the file's `observed_failures` gives what each attempt shows. The
+other two are peer behaviour and failed all three attempts: `connectionmigration` against the
+ngtcp2 server and the quic-go client. `:latest` was moved to this image before these runs.
+[2026-12-13 release](results/2026-12-13-release.json) is the picoquic run, 44 of 44 passed,
+that [`release.json`](release.json) binds. An attempt disturbed by another runner on the same host is
 recorded as `invalid` (the runner's own label is kept in `runner_result`) and is
 not counted as a pass, failure or unsupported case. `test_result_manifests.py`
 checks every manifest in `results/` against the 2026-10-28 keys and types, and
@@ -147,6 +157,9 @@ The endpoint CI builds and tests the optional module and image; it does not clai
 the upstream simulator matrix runs in CI. Public images are manually published
 from a tested revision. Update `latest` only after repeating both-role runner
 checks, and keep the revision tag and immutable image digest with the results.
+The runner registration lives on the fork branch
+[`diff/add-microproxy-quic`](https://github.com/mahmoudimus/quic-interop-runner/commit/c1e8d05a34959440cea1dbf1812722383d62516d), which names
+`:latest` and records the digest it pointed at.
 
 ## Coverage ledger
 
@@ -197,8 +210,14 @@ python3 scripts/security/check_quic_release.py --manifest PATH [--require-resolv
 python3 -m unittest discover -s scripts/security -p 'test_quic_release.py' -v
 ```
 
-The CI job `quic-coverage` runs the tests; no release manifest is committed yet. The manifest
-is an object with exactly these keys (`description` is optional):
+The CI job `quic-coverage` runs the tests. The workflow `quic-release.yml` checks the committed
+manifest, [`release.json`](release.json), with `--require-resolved` whenever the manifest or the
+result file it binds changes: the gate requires the checkout's image sources and coverage ledger to
+equal the release's, so it describes a release, not every later commit. A new release regenerates
+both. The manifest requires every functional case in both roles against picoquic; picoquic and
+ngtcp2 are the pinned peers that implement all 22, and picoquic is the one with no repeatable
+failure. The other peers' results are in the 2026-12-12 matrix and are not part of the gate. The
+manifest is an object with exactly these keys (`description` is optional):
 
 | Key | Value |
 |---|---|

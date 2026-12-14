@@ -28,6 +28,12 @@ ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = Path(__file__).resolve().parent / 'fixtures' / 'quic-coverage'
 CHECKER = 'scripts/security/check_quic_coverage.py'
 TESTS = 'scripts/security/test_quic_coverage.py'
+# The runner rows #258 closed with the post-release-image matrix and release gate
+RELEASE_258_RUNNER_ROWS = (
+    'runner.amplificationlimit', 'runner.blackhole', 'runner.handshakecorruption', 'runner.handshakeloss',
+    'runner.longrtt', 'runner.multiplexing', 'runner.rebind-addr', 'runner.rebind-port',
+    'runner.transfercorruption', 'runner.transferloss',
+)
 
 
 def sources() -> coverage.Sources:
@@ -961,20 +967,17 @@ class CommittedRowsFollowTheCodeTest(unittest.TestCase):
                 self.assertEqual('supported', self.rows[row_id]['status'], self.rows[row_id]['notes'])
                 self.assertIsNone(self.rows[row_id]['issue'])
                 self.assertTrue(self.rows[row_id]['tests'])
-        unverified_runner = (
-            'runner.amplificationlimit', 'runner.blackhole', 'runner.handshakecorruption', 'runner.handshakeloss',
-            'runner.longrtt', 'runner.multiplexing', 'runner.rebind-addr', 'runner.rebind-port',
-            'runner.transfercorruption', 'runner.transferloss',
-        )
-        for row_id in unverified_runner:
+        for row_id in RELEASE_258_RUNNER_ROWS:
             with self.subTest(row=row_id):
                 row = self.rows[row_id]
-                self.assertEqual('unverified', row['status'])
-                self.assertEqual(258, row['issue'])
-                self.assertIn('2026-12-11-baseline.json', row['notes'])
+                self.assertEqual('supported', row['status'], row['notes'])
+                self.assertIsNone(row['issue'])
+                self.assertIn('2026-12-12-matrix.json', row['notes'])
+                self.assertIn('2026-12-13-release.json', row['notes'])
         matrix = FEATURE_MATRIX.read_text(encoding='utf-8')
         for manifest in ('2026-10-28.json', '2026-12-11-baseline.json', '2026-12-11-connectionmigration.json',
-                         '2026-12-11-v2.json', '2026-12-11-ecn.json'):
+                         '2026-12-11-v2.json', '2026-12-11-ecn.json', '2026-12-12-matrix.json',
+                         '2026-12-13-release.json', 'release.json'):
             self.assertIn(manifest, matrix)
         self.assertNotIn('Current main has not been run against the runner since', matrix)
         quic_readme = (ROOT / 'quic' / 'README.md').read_text(encoding='utf-8')
@@ -1044,7 +1047,7 @@ class CommittedRowsFollowTheCodeTest(unittest.TestCase):
             status: sum(1 for row in self.rows.values() if row['status'] == status)
             for status in coverage.STATUSES
         }
-        self.assertEqual({'supported': 112, 'partial': 1, 'unsupported': 1, 'unverified': 11}, counts)
+        self.assertEqual({'supported': 123, 'partial': 0, 'unsupported': 1, 'unverified': 1}, counts)
         self.assertIn(
             'Current ledger totals (%d rows): %d `supported`, %d `partial`, %d `unsupported`, %d `unverified`.'
             % (len(self.rows), counts['supported'], counts['partial'], counts['unsupported'], counts['unverified']),
@@ -1059,12 +1062,11 @@ class CommittedRowsFollowTheCodeTest(unittest.TestCase):
             row_id for row_id, row in self.rows.items()
             if row['status'] != 'supported' and row['requirement_level'] == 'MUST'
         )
-        self.assertEqual(['vn.v2.version-information'], unresolved_must)
-        self.assertEqual(11, len(unresolved_owned))
-        f7_clause = re.search(r'F7 closes only once .*?--require-resolved`\.', normalized_matrix)
-        self.assertIsNotNone(f7_clause, 'F7 closure clause missing from feature matrix')
-        self.assertIn('all 11 remaining `MUST` and `promised-optional` ledger gaps', f7_clause.group(0))
-        self.assertIn('`vn.v2.version-information`', f7_clause.group(0))
+        self.assertEqual([], unresolved_must)
+        self.assertEqual([], unresolved_owned)
+        self.assertIn('None is left: #258 (F7 release assurance, split from #116) closed the last 11.',
+                      normalized_matrix)
+        self.assertNotIn('F7 closes only once', normalized_matrix)
         for closed_id in (
             'rfc9000.address-validation.retry',
             'rfc9000.handshake.crypto-buffering',
@@ -1073,7 +1075,7 @@ class CommittedRowsFollowTheCodeTest(unittest.TestCase):
             'rfc9001.keys.aead-limits',
             'vn.client.vn-packet',
         ):
-            self.assertNotIn('`%s`' % closed_id, f7_clause.group(0))
+            self.assertNotIn('| `%s` |' % closed_id, matrix)
 
     def test_formal_security_predelta_names_every_verified_by_job(self):
         predelta_path = ROOT / 'formal' / 'source' / 'epochs' / 'keccak-006-predelta' / 'pre-release.json'
@@ -1256,33 +1258,17 @@ class CommittedRowsFollowTheCodeTest(unittest.TestCase):
             self.assertTrue(declares(mig_test, method), method)
             self.assertIn('%s#%s' % (mig_test, method), pto_row['tests'])
 
-    def test_release_gate_require_resolved_blocks_only_the_11_remaining_gaps(self):
+    def test_release_gate_require_resolved_passes_with_no_gaps_left(self):
+        # #258 closed the last 11 MUST and promised-optional gaps; the committed release manifest passes
         cov_path = ROOT / coverage.DEFAULT_COVERAGE
         digest = hashlib.sha256(cov_path.read_bytes()).hexdigest()
         gate = release.Gate({}, ROOT, require_resolved=True)
-        gate.check_coverage({'path': coverage.DEFAULT_COVERAGE, 'sha256': digest}, [258])
-        expected_unresolved = sorted([
-            "unresolved: coverage row 'vn.v2.version-information' (MUST) is partial (issue #258)",
-            *(
-                "unresolved: coverage row %r (promised-optional) is unverified (issue #258)" % row_id
-                for row_id in (
-                    'runner.amplificationlimit',
-                    'runner.blackhole',
-                    'runner.handshakecorruption',
-                    'runner.handshakeloss',
-                    'runner.longrtt',
-                    'runner.multiplexing',
-                    'runner.rebind-addr',
-                    'runner.rebind-port',
-                    'runner.transfercorruption',
-                    'runner.transferloss',
-                )
-            ),
-        ])
-        self.assertEqual(11, len(expected_unresolved))
-        self.assertEqual(expected_unresolved, sorted(gate.problems))
-        self.assertEqual('partial', self.rows['vn.v2.version-information']['status'])
-        self.assertEqual(258, self.rows['vn.v2.version-information']['issue'])
+        gate.check_coverage({'path': coverage.DEFAULT_COVERAGE, 'sha256': digest}, [])
+        self.assertEqual([], gate.problems)
+        for row_id in ('vn.v2.version-information',) + RELEASE_258_RUNNER_ROWS:
+            with self.subTest(row=row_id):
+                self.assertEqual('supported', self.rows[row_id]['status'])
+                self.assertIsNone(self.rows[row_id]['issue'])
         self.assertEqual('unverified', self.rows['rfc9000.packets.spin-bit']['status'])
         self.assertIsNone(self.rows['rfc9000.packets.spin-bit']['issue'])
         self.assertEqual('unsupported', self.rows['streams.priority.rfc9218-scheduling']['status'])

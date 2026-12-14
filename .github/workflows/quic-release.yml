@@ -1,0 +1,36 @@
+name: QUIC release manifest
+
+# Checks quic-interop/release.json with the release gate when the manifest or the result file it binds
+# changes. The gate requires the checkout's image sources and coverage ledger to equal the release's
+# source_commit, so it describes a release, not every later commit; a new release regenerates both files.
+
+on:
+  push:
+    branches: [main]
+    paths: ['quic-interop/release.json', 'quic-interop/results/2026-12-13-release.json',
+            '.github/workflows/quic-release.yml']
+  pull_request:
+    paths: ['quic-interop/release.json', 'quic-interop/results/2026-12-13-release.json',
+            '.github/workflows/quic-release.yml']
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  release-manifest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          # The gate reads the manifest's source_commit from Git, which a shallow clone lacks
+          fetch-depth: 0
+      - uses: actions/setup-python@v6.0.0
+        with:
+          python-version: '3.13'
+      - name: Check the QUIC release manifest
+        run: python -I -B scripts/security/check_quic_release.py --manifest quic-interop/release.json --require-resolved
