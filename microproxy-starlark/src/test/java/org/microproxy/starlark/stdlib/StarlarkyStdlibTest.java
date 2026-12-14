@@ -49,9 +49,22 @@ import org.microproxy.thirdparty.starlark.syntax.SyntaxError;
  * <p>Each test runs within the default budgets of a hook call ({@link StarlarkScript.Limits#DEFAULT}):
  * the bytes of values it creates and its time, so the budgets do not break the library.
  *
- * <p>Tests that fail because of a known difference from starlarky are listed in {@link
- * #EXPECTED_FAILURES} with the reason; they must fail (an entry that passes, or names no test, fails
- * the build), and nothing else may.
+ * <p>The test files are starlarky's as of v1.4.1 ({@code 758cc689}); where each came from is in
+ * {@code thirdparty/larky/VENDORED.md}. Tests that fail because of a known difference from starlarky
+ * are listed in {@link #EXPECTED_FAILURES} with the reason; they must fail (an entry that passes, or
+ * names no test, fails the build), and nothing else may. Differences that are MicroProxy's design
+ * rather than a missing feature are made in the test files instead, marked "MicroProxy", so that the
+ * tests still check MicroProxy's behavior:
+ *
+ * <ul>
+ *   <li>{@code test_random.star}: the per-call size limit of {@code randbytes}/{@code urandom} is
+ *       16 MiB (starlarky's is 64 KiB).
+ *   <li>{@code test_zlib.star}: the gzip payload names a neutral host.
+ *   <li>{@code test_hashlib.star}: BLAKE2 and SHAKE are split out of {@code _test_new} into the
+ *       expected failure below.
+ *   <li>{@code test_re.star}: v1.4.1's {@code _test_pattern_module_has_no_pattern} is not taken; it
+ *       loads RE2's {@code @stdlib//re2j}, which MicroProxy replaces with {@code jregex}.
+ * </ul>
  */
 class StarlarkyStdlibTest {
 
@@ -59,7 +72,10 @@ class StarlarkyStdlibTest {
     private static final List<String> DIRS = List.of("stdlib_tests", "vendor_tests", "microproxy_tests");
     private static final String FILE_LEVEL = "<file>";
 
-    /** "file::test" (or "file::<file>") -> why it fails here. */
+    /**
+     * "file::test" (or "file::<file>") -> why it fails here. The starlarky files behind these three
+     * did not change from b0d93f7 to v1.4.1.
+     */
     static final Map<String, String> EXPECTED_FAILURES = ImmutableMap.<String, String>builder()
             .put("stdlib_tests/test_hashlib.star::_test_new_blake2_shake",
                     "BLAKE2 and SHAKE are not in the JDK (starlarky's came from BouncyCastle)")

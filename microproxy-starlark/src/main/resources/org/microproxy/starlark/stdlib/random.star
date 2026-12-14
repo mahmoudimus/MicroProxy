@@ -1,3 +1,4 @@
+# Ported from CPython 3.9.0-3.10.0, pinned to 3.9.6 (db3ff76): Lib/random.py, adapted for MicroProxy. See microproxy-starlark/src/main/java/org/microproxy/thirdparty/larky/VENDORED.md.
 """Random variable generators.
     bytes
     -----

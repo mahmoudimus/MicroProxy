@@ -1,3 +1,4 @@
+# Ported from CPython 3.5-3.10, pinned to 3.9.5 (0a7dcbd): Lib/operator.py. See microproxy-starlark/src/main/java/org/microproxy/thirdparty/larky/VENDORED.md.
 
 """Shared comparison operators used without loading the full operator module."""
 load("@stdlib//larky", "larky")

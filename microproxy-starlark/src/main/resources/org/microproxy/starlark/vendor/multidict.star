@@ -1,3 +1,4 @@
+# Ported from multidict 4.7.6-5.1.0, pinned to 5.1.0 (c3eed83): multidict/_multidict_py.py. See microproxy-starlark/src/main/java/org/microproxy/thirdparty/larky/VENDORED.md.
 
 """Public multidict module with its existing exports."""
 

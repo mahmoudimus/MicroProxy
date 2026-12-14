@@ -1,3 +1,4 @@
+# Ported from option 1.0.3 (result.py docstrings unchanged since 0.3.0) (d885a88): option/result.py. See microproxy-starlark/src/main/java/org/microproxy/thirdparty/larky/VENDORED.md.
 load("@vendor//option/_result_core", _Error="Error", _Ok="Ok")
 load("@stdlib//larky", "larky")
 load("@stdlib//operator", operator="operator")

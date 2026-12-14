@@ -3,8 +3,9 @@
 The Java Starlark interpreter from [Bazel](https://github.com/bazelbuild/bazel)
 (`net.starlark.java`), as maintained with additions (bytes, field and index assignment,
 expiration deadlines) in the `libstarlark` module of
-[verygoodsecurity/starlarky](https://github.com/verygoodsecurity/starlarky) (commit `b0d93f7`).
-Both are Apache License 2.0; the original copyright headers are kept on every file.
+[verygoodsecurity/starlarky](https://github.com/verygoodsecurity/starlarky) (baseline: release
+v1.4.1, commit `758cc689`; first vendored at `b0d93f7`). Both are Apache License 2.0; the original
+copyright headers are kept on every file.
 
 Changes from upstream:
 
@@ -71,6 +72,30 @@ Changes from upstream:
   once as the interpreter's step check does: at the step limit (spending the rest of it), past the
   allocation budget, or past the deadline, recording the budget in `exceededBudget()`. Upstream's
   native step charging compared `getMaxExecutionSteps()` and threw an unrecorded error.
+
+## Sync from `b0d93f7` to v1.4.1 (`758cc689`)
+
+Taken (issue #265; starlarky's pull request numbers), each described above: #805 (`repr` of a
+bytearray is `bytearray(b"...")`), #901 (`HasBinary.Threaded`, the executing evaluation's
+`Mutability` for bytes `+` and `*`, `PercentFormat` without a stored thread), #904
+(`Structure.Threaded`, `StarlarkOperators`, `StarlarkStrings`), and the JUnit 5 versions of
+#901's `EvalUtilsTest` cases (`EvalUtilsThreadedTest`), `StarlarkByteArrayTest` and
+`StructureThreadedTest`.
+
+## Kept behind
+
+Upstream interpreter changes from `b0d93f7` to v1.4.1 that are not taken, and why:
+
+- #810 (`PrinterTest` prints a deeply nested list on a thread with a 256 KiB stack): a test-only
+  fix to `PrinterTest`, which MicroProxy does not vendor.
+- #788's `syntax/InteractiveInput` and its test: REPL support; the REPL is not vendored.
+- #908's `StarlarkFunction.withClosureBinding`: only the crypto modules' struct factories use it.
+- #895's `EvaluationMetadata` field in `StarlarkEvalWrapper`: the type belongs to the evaluator,
+  which is not vendored.
+- `libstarlark/pom.xml` (dependency updates and #848's Error Prone plugin): build changes, out
+  of scope.
+- starlarky's libstarlark differences patch (edited by #810, #901, #904, #908): upstream's own
+  record of its fork; MicroProxy records its changes in this file.
 
 The proxy-facing API lives in `org.microproxy.starlark`; nothing outside this module depends on
 these classes.

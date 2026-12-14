@@ -261,8 +261,10 @@ def on_request(req, ctx):
 ## Standard library
 
 Scripts can `load()` a Python-compatible standard library, ported from
-[starlarky](https://github.com/verygoodsecurity/starlarky) and running on the JDK alone (no
-dependency besides the interpreter's Guava). Load a module by its label, `@stdlib//<module>` or
+[starlarky](https://github.com/verygoodsecurity/starlarky) (release 1.4.1) and running on the JDK
+alone (no dependency besides the interpreter's Guava). Which Python project and version each
+ported module came from is recorded in
+[`VENDORED.md`](https://github.com/mahmoudimus/MicroProxy/blob/main/microproxy-starlark/src/main/java/org/microproxy/thirdparty/larky/VENDORED.md). Load a module by its label, `@stdlib//<module>` or
 `@vendor//<module>`, and name the bindings to take from it:
 
 ```python
@@ -291,7 +293,7 @@ def on_request(req, ctx):
 | `urllib/parse`, `urllib/request` | `urlparse`, `urlsplit`, `urljoin`, `quote`, `unquote`, `urlencode`, `parse_qs`, ...; `Request` objects (no network access) |
 | `collections`, `dicts`, `enum`, `functools`, `itertools`, `operator`, `sets`, `types` | containers and functional helpers |
 | `string`, `textwrap`, `reprlib`, `csv`, `io` (`StringIO`, `BytesIO`) | text |
-| `math`, `random`, `uuid` | `random` and `uuid4` use `SecureRandom` (no seeding) |
+| `math`, `random`, `uuid` | `random` and `uuid4` use `SecureRandom` (no seeding); `random` follows CPython 3.12's functions and errors, and `randbytes`/`urandom` give at most 16 MiB per call |
 | `xml/etree/ElementTree` | parsing, building, `find`/`findall` with ElementPath, serializing (a pure-Starlark parser) |
 | `zipfile` | reading and writing archives in memory (stored and deflated; `bz2` is a stub) |
 | `builtins`, `larky`, `sys` | Python builtins that Starlark lacks (`builtins.bytes(s, "latin-1")`, ...), and starlarky's helpers (`larky.struct`, `larky.mutablestruct`, ...) |

@@ -1,3 +1,4 @@
+# Ported from CPython 3.5+, version not determined: Lib/test/test_urlparse.py. See microproxy-starlark/src/main/java/org/microproxy/thirdparty/larky/VENDORED.md.
 """Unit tests for parse.star"""
 load("@stdlib//larky", larky="larky")
 load("@stdlib//builtins", builtins="builtins")

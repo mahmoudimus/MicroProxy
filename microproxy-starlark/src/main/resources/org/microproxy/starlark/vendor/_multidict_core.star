@@ -1,3 +1,4 @@
+# Ported from multidict 4.7.6-5.1.0, pinned to 5.1.0 (c3eed83): multidict/_multidict_py.py. See microproxy-starlark/src/main/java/org/microproxy/thirdparty/larky/VENDORED.md.
 #
 # The multidicts are implemented natively (org.microproxy.thirdparty.larky.modules.multidict); this
 # module is their facade. Each constructor passes itself as the instance's __class__, so

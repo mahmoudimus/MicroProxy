@@ -1,3 +1,4 @@
+# Ported from CPython main, version not determined (a02cb47): Lib/test/test_uuid.py. See microproxy-starlark/src/main/java/org/microproxy/thirdparty/larky/VENDORED.md.
 load("@stdlib//uuid", uuid="uuid")
 load("@stdlib//unittest", "unittest")
 load("@vendor//asserts", "asserts")
