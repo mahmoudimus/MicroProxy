@@ -1,5 +1,7 @@
 package org.microproxy.thirdparty.larky.modules.types;
 
+import org.microproxy.thirdparty.larky.objects.descriptor.LarkyDataDescriptor;
+import org.microproxy.thirdparty.larky.objects.type.LarkyType;
 import org.microproxy.thirdparty.larky.parser.StarlarkUtil;
 
 import org.microproxy.thirdparty.starlark.annot.StarlarkAnnotations;
@@ -18,7 +20,7 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.Arrays;
 import javax.annotation.Nullable;
-public class Property implements StarlarkValue {
+public class Property implements StarlarkValue, LarkyDataDescriptor {
 
   final private StarlarkCallable fget;
   final private StarlarkCallable fset;
@@ -28,6 +30,49 @@ public class Property implements StarlarkValue {
     this.fget = fget;
     this.fset = fset;
     this.thread = thread;
+  }
+
+  @Override
+  public Object __get__(Object obj, LarkyType type, @Nullable StarlarkThread thread)
+      throws InterruptedException, EvalException {
+    if (obj == null || obj == Starlark.NONE) {
+      return this;
+    }
+    if (this.fget == null) {
+      throw new EvalException("AttributeError: unreadable attribute");
+    }
+    // MicroProxy: a property made at module load is shared by every script that loads the
+    // module, so fall back to the calling thread rather than the creator's.
+    return Starlark.call(
+        thread != null ? thread : StarlarkUtil.callerOr(this.thread),
+        this.fget, Tuple.of(obj), Dict.empty());
+  }
+
+  @Override
+  public void __set__(Object obj, Object value, @Nullable StarlarkThread thread)
+      throws InterruptedException, EvalException {
+    if (this.fset == null) {
+      throw new EvalException("AttributeError: can't set attribute");
+    }
+    Starlark.call(
+        thread != null ? thread : StarlarkUtil.callerOr(this.thread),
+        this.fset, Tuple.of(obj, value), Dict.empty());
+  }
+
+  @Override
+  public void __delete__(Object obj, @Nullable StarlarkThread thread) throws EvalException {
+    throw new EvalException("AttributeError: can't delete attribute");
+  }
+
+  @Override
+  public boolean readonly() {
+    // Dispatch to __set__ even without fset so it supplies the property-specific error.
+    return false;
+  }
+
+  @Override
+  public boolean optional() {
+    return false;
   }
 
   public static Builder builder() {

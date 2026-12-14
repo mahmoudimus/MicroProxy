@@ -55,8 +55,9 @@ Changes from upstream:
   `StarlarkUtil.callerOr`), since MicroProxy shares loaded modules between scripts and
   connections.
 - Natives that were not copied are MicroProxy's own, in `org.microproxy.starlark.stdlib`:
-  `@stdlib//json` (`JsonModule`) wraps the interpreter's `json` module (object keys sorted, as
-  there) and adds `dumps`/`loads`; `jhashlib` (`HashlibModule`, the JDK's `MessageDigest` and
+  `@stdlib//json` (`JsonModule`) decodes and indents with the interpreter's `json` module, adds
+  `dumps`/`loads`, and encodes as Python does (starlarky's #774): only JSON types, object keys
+  sorted, anything else through `default=` or "Object of type T is not JSON serializable"; `jhashlib` (`HashlibModule`, the JDK's `MessageDigest` and
   `Mac`) replaces the `Crypto.Hash` modules `hashlib.star` loaded; `jrandom` (`RandomModule`,
   `SecureRandom`) replaces `jcrypto`'s `Random`.
 - Unused classes were left out (`SimpleStructWithMethods`, `ReadWriteDataBuffer`, `ScopedProperty`,
