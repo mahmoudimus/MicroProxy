@@ -27,9 +27,8 @@ class PropertyTest {
 
   /**
    * Runs {@code body} on a new Java thread, where no Starlark call is running, so that {@link
-   * StarlarkThread#current()} is null. (On a test runner's thread it need not be: a call that
-   * fails while binding its arguments leaves its frame pushed, so an earlier test's thread can
-   * remain current there.)
+   * StarlarkThread#current()} is null whatever ran before on the test runner's thread.
+   * (StarlarkThreadCurrentTest checks that a failed evaluation leaves no thread current.)
    */
   private static void onFreshThread(Executable body) throws Exception {
     Throwable[] failure = new Throwable[1];

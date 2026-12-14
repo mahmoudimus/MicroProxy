@@ -10,6 +10,7 @@ import org.microproxy.thirdparty.starlark.annot.Param;
 import org.microproxy.thirdparty.starlark.annot.ParamType;
 import org.microproxy.thirdparty.starlark.annot.StarlarkBuiltin;
 import org.microproxy.thirdparty.starlark.annot.StarlarkMethod;
+import org.microproxy.thirdparty.starlark.eval.Allocations;
 import org.microproxy.thirdparty.starlark.eval.EvalException;
 import org.microproxy.thirdparty.starlark.eval.IntLimits;
 import org.microproxy.thirdparty.starlark.eval.NoneType;
@@ -277,7 +278,8 @@ public final class RandomModule implements StarlarkValue {
      * @param k the number of positions to choose
      * @param thread the calling thread that owns the result list
      * @return a list of the selected elements in sampling order
-     * @throws EvalException if {@code k} is negative or larger than the population
+     * @throws EvalException if {@code k} is negative or larger than the population, or the result
+     *     would take the thread past its allocation budget
      */
     @StarlarkMethod(name = "sample", doc = "A list of k unique elements chosen from population.",
             parameters = {
@@ -291,6 +293,9 @@ public final class RandomModule implements StarlarkValue {
             throw Starlark.errorf("ValueError: Sample larger than population or is negative");
         }
         int n = k.toIntUnchecked();
+        // k entries of the result list, its temporary array and the map of moved positions: fail
+        // within the budget before allocating them (k can be up to 2**31 - 1 for a huge range).
+        thread.checkAllocation(Allocations.sequence(n) + Allocations.array(n) + Allocations.dict(n));
         Map<Integer, Integer> moved = new HashMap<>();
         List<Object> out = new ArrayList<>(n);
         for (int i = 0; i < n; i++) {

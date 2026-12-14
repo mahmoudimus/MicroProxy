@@ -59,4 +59,17 @@ class RandomModuleLimitTest {
                 Map.of(), 1 << 20);
         assertEquals(Boolean.TRUE, m.getGlobal("ok"));
     }
+
+    /**
+     * MicroProxy: a sample as big as a huge range fails within the allocation budget before its
+     * k entries are allocated (2**30 of them would need gigabytes of heap).
+     */
+    @Test
+    void aHugeSampleFailsWithinTheBudget() {
+        EvalException e = assertThrows(EvalException.class, () -> StdlibEval.exec("main.star",
+                "load('@stdlib//random', 'random')\n"
+                        + "s = random.sample(range(1 << 30), 1 << 30)\n",
+                Map.of(), 1 << 20));
+        assertTrue(e.getMessage().contains("memory budget exceeded"), e.getMessage());
+    }
 }

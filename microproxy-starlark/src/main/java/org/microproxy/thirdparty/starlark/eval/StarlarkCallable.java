@@ -116,9 +116,19 @@ public interface StarlarkCallable extends StarlarkValue {
      * callable's evaluation, so the stack trace for any exceptions thrown during argument
      * processing needs to contain the name and location of the callable. This method pushes the
      * stack before throwing the exception, ensuring that the stack trace is as expected.
+     *
+     * <p>MicroProxy: the frame is popped again once the exception holds the stack. Left pushed,
+     * each caller's pop would pop the frame above its own, the outermost frame would never be
+     * popped, and {@link StarlarkThread#current()} would keep the failed evaluation's thread on
+     * this Java thread after the evaluation ended, for whatever runs on it next.
      */
     protected void pushCallableAndThrow(EvalException e) throws EvalException {
       thread.push(getCallable());
+      try {
+        e.ensureStack(thread);
+      } finally {
+        thread.pop();
+      }
       throw e;
     }
   }
