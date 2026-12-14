@@ -131,13 +131,17 @@ class Http2ConnectionLifetimeTest {
     @Test
     void aLimitOfOneServesTheFirstStreamOnly() throws Exception {
         try (H2TestClient c = client(b -> b.withMaxRequestsPerConnection(1))) {
-            c.get(1, "/one");
+            // As in goAwayNamesTheLastAllowedStreamAndTheNextIsRefused: stream 1 stays open at the origin
+            // until stream 3 is refused, so the connection cannot close before stream 3 arrives.
+            c.get(1, "/slow");
             assertEquals(1, c.awaitGoAway().lastStreamId(), "the first stream is the last");
-            H2TestClient.Response one = c.response(1);
-            assertNull(one.reset());
-            assertEquals("done /one", body(one));
+            assertTrue(slowArrived.await(10, TimeUnit.SECONDS), "the first stream reached the origin");
             c.get(3, "/two");
             assertEquals(ErrorCode.REFUSED_STREAM, c.awaitReset(3).error());
+            release.countDown();
+            H2TestClient.Response one = c.response(1);
+            assertNull(one.reset());
+            assertEquals("done /slow", body(one));
             assertTrue(c.closedByServer());
         }
         assertEquals(1, value(REACHED));
