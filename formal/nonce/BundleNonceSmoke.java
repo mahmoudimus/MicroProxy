@@ -2,8 +2,8 @@
 //
 // This file is a test harness, not production code. It is compiled into a
 // dedicated temporary directory and run against the actual minimized bundle
-// only: the bundle contains the byte-checked 37-class Dafny runtime, and there
-// is no external runtime jar on the execution classpath. It first *executes*
+// only: the bundle contains the byte-checked Dafny runtime, relocated into quic,
+// and there is no external runtime jar on the execution classpath. It first *executes*
 // PacketKey.nonce,
 // PacketKey.seal and PacketKey.open, then independently recomputes the nonce
 // with the frozen pre-adoption clone/XOR algorithm and the ciphertext with a
@@ -193,9 +193,10 @@ public final class BundleNonceSmoke {
                 "io.github.mahmoudimus.quic.crypto.internal.verifiednonce.VerifiedNonce.__default"),
                 bundle, "VerifiedNonce");
         // The Dafny runtime must come from the same actual bundle, not an
-        // external fallback jar. bundle_checks separately proves those 37
-        // bundled classes are byte-identical to the pinned Maven runtime.
-        origin(dafny.Helpers.class, bundle, "DafnyRuntime");
+        // external fallback jar. quic ships it relocated; bundle_checks and
+        // relocation.py separately prove the bundled classes are the pinned
+        // Maven runtime's, relocated.
+        origin(io.github.mahmoudimus.quic.internal.dafny.Helpers.class, bundle, "DafnyRuntime");
         origin(BundleNonceSmoke.class, harness, "nonce harness");
 
         if (record) {

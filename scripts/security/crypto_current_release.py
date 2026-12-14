@@ -2,13 +2,20 @@
 """Fresh current-release artifact validation for the crypto release gate.
 
 This module deliberately does not re-implement class/JAR semantics.  It invokes
-the independently reviewed ``formal/crypto/delivery.py check`` and
-``formal/crypto/bundle_checks.py`` tools in fresh subprocesses and only binds
-their successful receipts to the exact inputs supplied to this run:
+the independently reviewed ``formal/crypto/delivery.py check``,
+``formal/crypto/relocation.py check`` and ``formal/crypto/bundle_checks.py``
+tools in fresh subprocesses and only binds their successful receipts to the
+exact inputs supplied to this run:
 
 * the canonical delivery stage (and its current manifest pin), bound to the
   operator-supplied trusted JDK21 compiler tree before any artifact subprocess;
-* the actual compiled library classes and library JAR,
+* the actual compiled library classes and the pre-shade library JAR that
+  ``delivery.py check`` compares with canonical generation (by default the
+  ``original-<name>`` JAR maven-shade-plugin keeps beside the shipped one);
+* the shipped library JAR, which bundles the pinned Dafny runtime relocated
+  under ``io.github.mahmoudimus.quic.internal.dafny``; ``relocation.py`` requires
+  it to equal the pinned relocation of the pre-shade JAR and the runtime, byte
+  for byte;
 * the actual minimized bundle JAR,
 * the pinned Maven Dafny runtime,
 * explicit JDK 21 and JDK 25 homes,
@@ -53,15 +60,23 @@ import delivery as audited_delivery  # noqa: E402
 SCHEMA = "microproxy.crypto-current-release-artifact-validation/v1"
 STAGE_SCHEMA = "microproxy.crypto-delivery-stage/v1"
 BUNDLE_SCHEMA = "microproxy.crypto-current-bundle/v2"
+RELOCATION_SCHEMA = "microproxy.crypto-relocated-jar/v1"
+RELOCATION_COMPARISON = "exact bytes of every entry and the exact entry set"
+# quic bundles the pinned Dafny runtime under this package (delivery.json relocation.target).
+RELOCATED_RUNTIME = "io/github/mahmoudimus/quic/internal/dafny/"
+RUNTIME_HELPERS = "io.github.mahmoudimus.quic.internal.dafny.Helpers"
 
 # Current release scope: every actual QUIC library class, the scoped crypto
 # classes, the retained library classes in the minimized bundle, the bundled
 # Dafny runtime classes and the three packaged notices.  These are release
-# identity pins, not proof-strength claims.
+# identity pins, not proof-strength claims.  quic carries the whole pinned
+# runtime (91 classes), relocated, and the bundle keeps every quic class, so
+# the bundle holds all of them too.
 EXPECTED_LIBRARY_CLASS_COUNT = 468
 EXPECTED_CRYPTO_CLASS_COUNT = 84
 EXPECTED_RETAINED_LIBRARY_CLASS_COUNT = 468
-EXPECTED_RUNTIME_CLASS_COUNT = 37
+EXPECTED_RUNTIME_CLASS_COUNT = 91
+EXPECTED_RELOCATED_RUNTIME_CLASS_COUNT = 91
 EXPECTED_RESOURCES = (
     "META-INF/LICENSE-dafny.txt",
     "META-INF/LICENSE-go-mlkem.txt",
@@ -80,7 +95,7 @@ NONCE_SMOKE_OWNERS = (
     "io.github.mahmoudimus.quic.crypto.PacketKey",
     "io.github.mahmoudimus.quic.crypto.internal.verifiednonce.VerifiedNonce.__default",
     "nonceadoption.BundleNonceSmoke",
-    "dafny.Helpers",
+    RUNTIME_HELPERS,
 )
 EXPECTED_JDK_MAJORS = frozenset({"21", "25"})
 DEFAULT_TIMEOUT_SECONDS = 7200
@@ -430,6 +445,43 @@ def _check_delivery_receipt(receipt: dict[str, Any], *, stage_receipt: dict[str,
     }
 
 
+def _check_relocation_receipt(receipt: dict[str, Any], *, library_sha: str,
+                              original_sha: str, runtime_sha: str, manifest_sha: str,
+                              delivery_classes: dict[str, str]) -> dict[str, Any]:
+    """Bind the shipped JAR to the checked pre-shade JAR and the pinned runtime."""
+    _require(receipt.get("schema") == RELOCATION_SCHEMA,
+             "relocation receipt schema is not the reviewed relocated-JAR schema")
+    _require(receipt.get("status") == "complete",
+             "relocation check did not report complete status")
+    _require(receipt.get("comparison") == RELOCATION_COMPARISON,
+             "relocation receipt lacks the reviewed exact-byte comparison")
+    _require(receipt.get("jar_sha256") == library_sha,
+             "relocation receipt does not bind the supplied shipped library JAR")
+    _require(receipt.get("original_jar_sha256") == original_sha,
+             "relocation receipt does not bind the checked pre-shade library JAR")
+    _require(receipt.get("runtime_sha256") == runtime_sha,
+             "relocation receipt does not bind the pinned runtime")
+    _require(receipt.get("manifest_sha256") == manifest_sha,
+             "relocation receipt does not bind the current delivery manifest")
+    shipped = _sha_map(receipt.get("classes"), "relocation shipped classes")
+    rewritten = receipt.get("rewritten_library_classes")
+    _require(isinstance(rewritten, dict)
+             and set(rewritten).issubset(delivery_classes)
+             and all(shipped.get(name) == sha for name, sha in rewritten.items()),
+             "relocation rewrote classes outside the checked library")
+    for name, sha in delivery_classes.items():
+        _require(name in shipped and (name in rewritten or shipped[name] == sha),
+                 f"shipped library class differs from the checked library: {name}")
+    runtime = {name: sha for name, sha in shipped.items() if name.startswith(RELOCATED_RUNTIME)}
+    _require(len(runtime) == EXPECTED_RELOCATED_RUNTIME_CLASS_COUNT,
+             f"shipped library carries {len(runtime)} relocated runtime classes, expected "
+             f"{EXPECTED_RELOCATED_RUNTIME_CLASS_COUNT}")
+    _require(set(shipped) == set(delivery_classes) | set(runtime),
+             "shipped library classes are not the checked library plus the relocated runtime")
+    return {"classes": shipped, "rewritten_library_classes": len(rewritten),
+            "relocated_runtime_classes": len(runtime)}
+
+
 def _check_nonce_smoke(nonce: Any, *, tool_hashes: dict[str, str],
                        delivery_classes: dict[str, str]) -> dict[str, Any]:
     _require(isinstance(nonce, dict), "bundle receipt lacks the nonce execution smoke")
@@ -502,7 +554,7 @@ def _check_nonce_smoke(nonce: Any, *, tool_hashes: dict[str, str],
                  f"nonce smoke JDK {major} did not execute PacketKey/VerifiedNonce from the bundle")
         _require(loaded["nonceadoption.BundleNonceSmoke"] == origins["harness"],
                  f"nonce smoke JDK {major} harness origin differs")
-        _require(loaded["dafny.Helpers"] == origins["DafnyRuntime"],
+        _require(loaded[RUNTIME_HELPERS] == origins["DafnyRuntime"],
                  f"nonce smoke JDK {major} runtime origin differs")
         _require(isinstance(run.get("classload_sha256"), str)
                  and SHA256.fullmatch(run["classload_sha256"]),
@@ -516,13 +568,17 @@ def _check_bundle_receipt(receipt: dict[str, Any], *, delivery_receipt: dict[str
                           library_sha: str, bundle_sha: str, runtime_sha: str,
                           delivery_receipt_sha: str, stage_sha: str,
                           tool_hashes: dict[str, str],
-                          java_homes: dict[str, Path]) -> dict[str, Any]:
+                          java_homes: dict[str, Path], shipped_sha: str,
+                          relocation_receipt_sha: str,
+                          shipped_classes: dict[str, str]) -> dict[str, Any]:
     _require(receipt.get("schema") == BUNDLE_SCHEMA,
              "bundle receipt schema is not the current bundle identity schema")
     _require(receipt.get("status") == "complete",
              "bundle check did not report complete status")
     _require(receipt.get("library_jar_sha256") == library_sha,
              "bundle receipt does not bind the supplied library JAR")
+    _require(receipt.get("shipped_library_jar_sha256") == shipped_sha,
+             "bundle receipt does not bind the supplied shipped library JAR")
     _require(receipt.get("bundle_jar_sha256") == bundle_sha,
              "bundle receipt does not bind the supplied bundle JAR")
     _require(receipt.get("stage_receipt_sha256") == stage_sha,
@@ -538,6 +594,10 @@ def _check_bundle_receipt(receipt: dict[str, Any], *, delivery_receipt: dict[str
              "bundle receipt does not consume this fresh delivery receipt")
     _require(artifacts.get("runtime-reference.jar") == runtime_sha,
              "bundle artifact input does not bind the pinned runtime")
+    _require(artifacts.get("shipped-library.jar") == shipped_sha,
+             "bundle artifact input does not bind the shipped library JAR")
+    _require(artifacts.get("relocation.json") == relocation_receipt_sha,
+             "bundle receipt does not consume this fresh relocation receipt")
 
     canonical = receipt.get("canonical")
     _require(isinstance(canonical, dict), "bundle receipt lacks canonical binding")
@@ -556,17 +616,20 @@ def _check_bundle_receipt(receipt: dict[str, Any], *, delivery_receipt: dict[str
              f"bundle covered {len(crypto)} crypto classes, expected "
              f"{EXPECTED_CRYPTO_CLASS_COUNT}")
     _require(set(crypto).issubset(classes)
-             and all(crypto[name] == classes[name] for name in crypto),
-             "bundle crypto classes differ from the fresh delivery class map")
+             and all(crypto[name] == shipped_classes.get(name) for name in crypto),
+             "bundle crypto classes differ from the shipped relocation of the fresh delivery class map")
     _require(len(retained) == EXPECTED_RETAINED_LIBRARY_CLASS_COUNT,
              f"bundle retained {len(retained)} library classes, expected "
              f"{EXPECTED_RETAINED_LIBRARY_CLASS_COUNT}")
     _require(set(retained) == set(classes)
-             and all(retained[name] == classes[name] for name in retained),
-             "minimized bundle does not retain every canonical library class")
+             and all(retained[name] == shipped_classes.get(name) for name in retained),
+             "minimized bundle does not retain every shipped canonical library class")
     _require(len(runtime_classes) == EXPECTED_RUNTIME_CLASS_COUNT,
              f"bundle covered {len(runtime_classes)} runtime classes, expected "
              f"{EXPECTED_RUNTIME_CLASS_COUNT}")
+    _require(all(name.startswith(RELOCATED_RUNTIME) and shipped_classes.get(name) == sha
+                 for name, sha in runtime_classes.items()),
+             "bundle runtime classes are not the shipped relocated runtime")
 
     resources = receipt.get("resources")
     _require(isinstance(resources, dict)
@@ -595,7 +658,8 @@ def _check_bundle_receipt(receipt: dict[str, Any], *, delivery_receipt: dict[str
 
     source_inputs = receipt.get("source_inputs")
     _require(isinstance(source_inputs, dict), "bundle receipt lacks source inputs")
-    for name in ("formal/crypto/delivery.py", "formal/crypto/bundle_checks.py", NONCE_SMOKE_SOURCE):
+    for name in ("formal/crypto/delivery.py", "formal/crypto/bundle_checks.py",
+                 "formal/crypto/relocation.py", NONCE_SMOKE_SOURCE):
         _require(source_inputs.get(name) == tool_hashes.get(name),
                  f"bundle receipt tool/source binding differs: {name}")
     nonce_smoke = _check_nonce_smoke(receipt.get("nonce_smoke"), tool_hashes=tool_hashes,
@@ -613,10 +677,12 @@ def _check_bundle_receipt(receipt: dict[str, Any], *, delivery_receipt: dict[str
 
 
 def _check_unchanged(snapshot: dict[str, Any], *, classes: Path, library: Path,
+                     original_library: Path,
                      bundle: Path, runtime: Path, stage_receipt_path: Path,
                      manifest_path: Path) -> None:
     for label, path, expected in (
         ("library JAR", library, snapshot["library"]),
+        ("pre-shade library JAR", original_library, snapshot["original_library"]),
         ("bundle JAR", bundle, snapshot["bundle"]),
         ("runtime JAR", runtime, snapshot["runtime"]),
         ("stage receipt", stage_receipt_path, snapshot["stage_receipt"]),
@@ -637,7 +703,8 @@ def validate_current_release(repository_root: str | Path, *, stage: str | Path,
                              java_homes: Sequence[str | Path],
                              output: str | Path,
                              tool_root: str | Path | None = None,
-                             timeout: float = DEFAULT_TIMEOUT_SECONDS) -> dict[str, Any]:
+                             timeout: float = DEFAULT_TIMEOUT_SECONDS,
+                             original_library: str | Path | None = None) -> dict[str, Any]:
     """Validate fresh actual current-release artifacts and return a bound report.
 
     All failures raise ``ArtifactValidationError`` after atomically leaving a
@@ -658,6 +725,11 @@ def validate_current_release(repository_root: str | Path, *, stage: str | Path,
     stage_path = _resolved_dir(stage, "artifact stage")
     classes_path = _resolved_dir(classes, "actual library classes")
     library_path = _resolved_file(library, "actual library JAR")
+    # maven-shade-plugin keeps the pre-shade JAR beside the shipped one as original-<name>.
+    original_path = _resolved_file(
+        original_library if original_library is not None
+        else library_path.with_name("original-" + library_path.name),
+        "actual pre-shade library JAR")
     bundle_path = _resolved_file(bundle, "actual minimized bundle JAR")
     runtime_path = _resolved_file(runtime, "pinned Dafny runtime JAR")
     homes = [_resolved_dir(home, f"JDK home {index}")
@@ -667,11 +739,12 @@ def validate_current_release(repository_root: str | Path, *, stage: str | Path,
 
     all_files = {
         "library": library_path,
+        "original library": original_path,
         "bundle": bundle_path,
         "runtime": runtime_path,
     }
-    _require(len(set(all_files.values())) == 3,
-             "library, bundle and runtime artifacts must be distinct files")
+    _require(len(set(all_files.values())) == 4,
+             "library, pre-shade library, bundle and runtime artifacts must be distinct files")
     all_inputs = [("stage", stage_path), ("classes", classes_path),
                   *[(f"JDK home {index}", home) for index, home in enumerate(homes)],
                   *all_files.items()]
@@ -693,6 +766,7 @@ def validate_current_release(repository_root: str | Path, *, stage: str | Path,
             "stage": str(stage_path),
             "classes": str(classes_path),
             "library": str(library_path),
+            "original_library": str(original_path),
             "bundle": str(bundle_path),
             "runtime": str(runtime_path),
             "java_homes": [str(home) for home in homes],
@@ -705,15 +779,18 @@ def validate_current_release(repository_root: str | Path, *, stage: str | Path,
     manifest_path = tool_root_path / "formal/crypto/delivery.json"
     delivery_tool = tool_root_path / "formal/crypto/delivery.py"
     bundle_tool = tool_root_path / "formal/crypto/bundle_checks.py"
+    relocation_tool = tool_root_path / "formal/crypto/relocation.py"
     try:
         _require(manifest_path.is_file(), f"missing delivery manifest: {manifest_path}")
         _require(delivery_tool.is_file(), f"missing delivery tool: {delivery_tool}")
         _require(bundle_tool.is_file(), f"missing bundle tool: {bundle_tool}")
+        _require(relocation_tool.is_file(), f"missing relocation tool: {relocation_tool}")
         manifest = _load_json(manifest_path, "delivery manifest")
         runtime_sha = digest(runtime_path)
         _require(runtime_sha == manifest.get("runtime", {}).get("sha256"),
                  "supplied runtime does not match the delivery manifest pin")
         library_sha = digest(library_path)
+        original_sha = digest(original_path)
         bundle_sha = digest(bundle_path)
 
         majors = [_jdk_major(home, report, output_path,
@@ -730,7 +807,7 @@ def validate_current_release(repository_root: str | Path, *, stage: str | Path,
             stage_path, manifest_path, manifest, trusted_jdk21=jdks["21"])
         stage_receipt_sha = digest(stage_receipt_path)
 
-        tool_paths = [Path(__file__).resolve(), delivery_tool, bundle_tool]
+        tool_paths = [Path(__file__).resolve(), delivery_tool, bundle_tool, relocation_tool]
         nonce_smoke_tool = tool_root_path / NONCE_SMOKE_SOURCE
         _require(nonce_smoke_tool.is_file(),
                  f"missing nonce execution smoke harness: {nonce_smoke_tool}")
@@ -740,11 +817,13 @@ def validate_current_release(repository_root: str | Path, *, stage: str | Path,
             tool_paths.append(release_tool)
         tool_hashes = {path.relative_to(tool_root_path).as_posix(): digest(path)
                        for path in tool_paths if path.is_relative_to(tool_root_path)}
-        for name in ("formal/crypto/delivery.py", "formal/crypto/bundle_checks.py"):
+        for name in ("formal/crypto/delivery.py", "formal/crypto/bundle_checks.py",
+                     "formal/crypto/relocation.py"):
             _require(name in tool_hashes,
                      f"tool checkout does not provide {name}")
         snapshot = {
             "library": library_sha,
+            "original_library": original_sha,
             "bundle": bundle_sha,
             "runtime": runtime_sha,
             "stage_receipt": stage_receipt_sha,
@@ -754,6 +833,7 @@ def validate_current_release(repository_root: str | Path, *, stage: str | Path,
         }
         report["inputs"].update({
             "library_sha256": library_sha,
+            "original_library_sha256": original_sha,
             "bundle_sha256": bundle_sha,
             "runtime_sha256": runtime_sha,
             "stage_receipt_sha256": stage_receipt_sha,
@@ -767,7 +847,7 @@ def validate_current_release(repository_root: str | Path, *, stage: str | Path,
         delivery_result = _run(
             report, output_path,
             [sys.executable, delivery_tool, "check", "--stage", stage_path,
-             "--classes", classes_path, "--jar", library_path,
+             "--classes", classes_path, "--jar", original_path,
              "--runtime", runtime_path, "--java-home", jdks["21"]],
             label="delivery-check", timeout=timeout, cwd=tool_root_path)
         delivery_receipt_path = output_path / "delivery-check.json"
@@ -775,7 +855,7 @@ def validate_current_release(repository_root: str | Path, *, stage: str | Path,
         delivery_receipt = _load_json(delivery_receipt_path, "fresh delivery receipt")
         delivery_summary = _check_delivery_receipt(
             delivery_receipt, stage_receipt=stage_receipt,
-            library_sha=library_sha, stage_sha=stage_receipt_sha)
+            library_sha=original_sha, stage_sha=stage_receipt_sha)
         _require(set(delivery_summary["classes"])
                  == {name for name in snapshot["classes"] if name.endswith(".class")},
                  "fresh delivery class map differs from the actual classes tree")
@@ -786,14 +866,44 @@ def validate_current_release(repository_root: str | Path, *, stage: str | Path,
             "generated_class_count": delivery_summary["generated_class_count"],
             "handwritten_sources": delivery_summary["handwritten_sources"],
             "stage_receipt_sha256": stage_receipt_sha,
+            "jar_sha256": original_sha,
+        }
+        _atomic_write_json(report_path, report)
+
+        relocation_output = output_path / "relocation-check"
+        relocation_result = _run(
+            report, output_path,
+            [sys.executable, relocation_tool, "check", "--classes", classes_path,
+             "--original-jar", original_path, "--jar", library_path,
+             "--runtime", runtime_path, "--java-home", jdks["21"],
+             "--output", relocation_output],
+            label="relocation-check", timeout=timeout, cwd=tool_root_path)
+        relocation_receipt_path = (relocation_output / "receipt.json").resolve()
+        printed = (Path(relocation_result.stdout.strip()).resolve()
+                   if relocation_result.stdout.strip() else None)
+        _require(printed == relocation_receipt_path,
+                 "relocation check did not report its fresh receipt path")
+        relocation_receipt = _load_json(relocation_receipt_path, "fresh relocation receipt")
+        relocation_summary = _check_relocation_receipt(
+            relocation_receipt, library_sha=library_sha, original_sha=original_sha,
+            runtime_sha=runtime_sha, manifest_sha=snapshot["manifest"],
+            delivery_classes=delivery_summary["classes"])
+        report["relocation"] = {
+            "receipt": "relocation-check/receipt.json",
+            "receipt_sha256": digest(relocation_receipt_path),
+            "rewritten_library_classes": relocation_summary["rewritten_library_classes"],
+            "relocated_runtime_classes": relocation_summary["relocated_runtime_classes"],
             "jar_sha256": library_sha,
+            "original_jar_sha256": original_sha,
         }
         _atomic_write_json(report_path, report)
 
         bundle_output = output_path / "bundle-check"
         bundle_result = _run(
             report, output_path,
-            [sys.executable, bundle_tool, "--library", library_path,
+            [sys.executable, bundle_tool, "--library", original_path,
+             "--shipped-library", library_path,
+             "--relocation-receipt", relocation_receipt_path,
              "--bundle", bundle_path, "--delivery-receipt", delivery_receipt_path,
              "--stage", stage_path, "--runtime", runtime_path,
              "--java-home", jdks["21"], "--java-home", jdks["25"],
@@ -807,17 +917,24 @@ def validate_current_release(repository_root: str | Path, *, stage: str | Path,
         bundle_receipt = _load_json(expected_receipt, "fresh bundle receipt")
         bundle_summary = _check_bundle_receipt(
             bundle_receipt, delivery_receipt=delivery_receipt,
-            library_sha=library_sha, bundle_sha=bundle_sha, runtime_sha=runtime_sha,
+            library_sha=original_sha, bundle_sha=bundle_sha, runtime_sha=runtime_sha,
             delivery_receipt_sha=digest(delivery_receipt_path),
-            stage_sha=stage_receipt_sha, tool_hashes=tool_hashes, java_homes=jdks)
+            stage_sha=stage_receipt_sha, tool_hashes=tool_hashes, java_homes=jdks,
+            shipped_sha=library_sha,
+            relocation_receipt_sha=report["relocation"]["receipt_sha256"],
+            shipped_classes=relocation_summary["classes"])
 
         _check_unchanged(snapshot, classes=classes_path, library=library_path,
+                         original_library=original_path,
                          bundle=bundle_path, runtime=runtime_path,
                          stage_receipt_path=stage_receipt_path,
                          manifest_path=manifest_path)
         _require(digest(delivery_receipt_path)
                  == report["delivery"]["receipt_sha256"],
                  "fresh delivery receipt changed during bundle validation")
+        _require(digest(relocation_receipt_path)
+                 == report["relocation"]["receipt_sha256"],
+                 "fresh relocation receipt changed during bundle validation")
 
         report.update({
             "status": "complete",

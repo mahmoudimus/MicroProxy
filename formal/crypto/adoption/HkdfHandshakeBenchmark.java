@@ -20,7 +20,7 @@ public final class HkdfHandshakeBenchmark {
         }
         origin(Hkdf.class, args[0]);
         origin(HkdfHandshakeBenchmark.class, args[3]);
-        origin(dafny.Helpers.class, args[7]);
+        origin(io.github.mahmoudimus.quic.internal.dafny.Helpers.class, args[7]);
         if (Boolean.parseBoolean(args[4])) {
             origin(Class.forName("io.github.mahmoudimus.quic.internal.verifiedhkdf.VerifiedHkdf.__default"), args[1]);
             origin(Class.forName("io.github.mahmoudimus.quic.internal.verifiedhkdf.HkdfBridge"), args[1]);

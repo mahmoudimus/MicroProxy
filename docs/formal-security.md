@@ -378,8 +378,13 @@ assumptions, verifies every module and uses the compiler's built-in package
 option without rewriting output. Reviewed facade templates are pinned too. Final
 checks compare all actual Maven classes and JAR class entries byte for byte with
 canonical compilation, including class attributes. The Maven DafnyRuntime is
-pinned separately from the compiler bundle because their bytes differ. Compiler,
-runtime, providers and the small handwritten facades remain trusted.
+pinned separately from the compiler bundle because their bytes differ. The quic
+JAR bundles that Maven runtime, relocated to `io.github.mahmoudimus.quic.internal.dafny`,
+so quic has no dependencies: the comparison above covers the classes before
+relocation, and `formal/crypto/relocation.py` requires the shipped JAR to equal a
+second run of the pinned relocation over those classes and the pinned runtime,
+byte for byte. Compiler, runtime, maven-shade-plugin's relocation, providers and
+the small handwritten facades remain trusted.
 
 A scoped [toolchain review](https://github.com/mahmoudimus/MicroProxy/blob/diff/dafny-shake-mlkem/formal/crypto/TOOLCHAIN-REVIEW.md)
 checks three known upstream issues against our actual source and emitted axioms,
@@ -387,7 +392,8 @@ with focused cross-checks under Dafny 4.11. None has an affected construct in th
 reviewed graph; this is not a general verifier-soundness proof or full 4.11 replay.
 
 Production SHAKE/ML-KEM now use the generated Java after compatibility and
-performance review, with the pinned Maven DafnyRuntime 4.9.1 dependency. The
+performance review, with the pinned Maven DafnyRuntime 4.9.1 bundled into the
+quic JAR and relocated. The
 [adoption record](https://github.com/mahmoudimus/MicroProxy/blob/main/formal/crypto/adoption/README.md)
 binds the final stage, generated-source/class identity and agent evaluation to
 the prior user authorization. Those earlier SHAKE/ML-KEM adoption measurements,
@@ -516,14 +522,17 @@ version checks, Version Negotiation Retry/CID guards, automatic `RESET_STREAM` o
 `AEAD_LIMIT_REACHED` close handling and the capped unconfirmed 1-RTT PTO probe [pre-release delta
 items (16)-(17)], plus the issue #257 optional FFM UDP ECN socket and QUIC ECN recovery changes
 [item (18)] and the issue #258 RFC 9369 default `version_information` and 0-RTT `connectEarly`
-coalescing changes [item (19)], with no change to the verified cryptographic primitives).
+coalescing changes [item (19)], and the bundled, relocated Dafny runtime in the quic JAR, whose
+current-release identity tools and bundle harnesses now take the pre-shade and shipped JARs
+[item (20)], with no change to the verified cryptographic primitives).
 The `keccak-current-epoch` job restores exactly those paths to their pinned 0.10.0
 bytes in a detached worktree and runs the unchanged keccak-006 gate on it, so any
 undeclared change still fails. The new bytes are established separately by the
 `formal-security.yml` source-trace and current-checkout jobs (`dafny-hkdf-source-traces`,
 `dafny-shake-source-traces`, `dafny-native-codec-source-traces`,
 `dafny-sampling-source-traces`, `dafny-mlkem-source-traces`, `dafny-native-codec-sampling`,
-`dafny-native-kem-current`, `dafny-shake-api`, `dafny-kem-composition`)
+`dafny-native-kem-current`, `dafny-shake-api`, `dafny-kem-composition`,
+`dafny-native-crypto-delivery`)
 and the `ci.yml` JDK 21 and 25 test suites. No released artifact contains them yet, so
 there is no whole-artifact qualification of the change until that release epoch.
 Published artifacts remain immutable.

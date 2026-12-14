@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Check a minimized bundle against the full canonical library delivery receipt.
 
-The receipt must come from delivery.py check in the same build. This checks
-artifact identity and actual runtime loading, not a new cryptographic theorem.
+The receipt must come from delivery.py check in the same build, over the pre-shade
+library JAR. The quic JAR that ships, and that the bundle contains, is that library
+with the pinned Dafny runtime bundled and relocated; a relocation.py receipt binds
+the two exactly. This checks artifact identity and actual runtime loading, not a
+new cryptographic theorem.
 """
 import argparse
 import json
@@ -15,6 +18,7 @@ from urllib.parse import unquote, urlparse
 from zipfile import ZipFile
 
 import delivery
+import relocation
 
 CRYPTO_PREFIXES = (
     'io/github/mahmoudimus/quic/internal/verifiedcrypto/',
@@ -38,6 +42,12 @@ REQUIRED_ROOTS = {
     'io/github/mahmoudimus/quic/tls/MlKem768.class',
 }
 RESOURCES = ('META-INF/LICENSE-dafny.txt', 'META-INF/LICENSE-go-mlkem.txt', 'META-INF/NOTICE-crypto.txt')
+# The package quic relocates the Dafny runtime to (delivery.json relocation.target), and the
+# packages the runtime had before. No bundle may carry an unrelocated copy.
+RELOCATION_TARGET = 'io.github.mahmoudimus.quic.internal.dafny'
+RELOCATED_RUNTIME = RELOCATION_TARGET.replace('.', '/') + '/'
+UNRELOCATED_RUNTIME = ('dafny/', '_System/')
+RUNTIME_HELPERS = RELOCATION_TARGET + '.Helpers'
 
 
 def canonical_from_stage(stage, runtime, output):
@@ -72,7 +82,32 @@ def canonical_from_stage(stage, runtime, output):
             'comparison': 'exact class bytes including all debug attributes'}, handwritten['sources']
 
 
-def inspect(library, bundle, receipt, runtime, canonical):
+def check_relocation(library, shipped, runtime, receipt):
+    """Require the relocation receipt that binds the shipped JAR to this library and runtime.
+
+    Returns the shipped JAR's class map and the library classes the relocation rewrote.
+    """
+    manifest_path = delivery.HERE / 'delivery.json'
+    manifest = json.loads(manifest_path.read_text())
+    if relocation.contract(manifest)['target'] != RELOCATION_TARGET:
+        raise RuntimeError('Relocation target differs from the reviewed bundle check')
+    if (not isinstance(receipt, dict) or receipt.get('schema') != relocation.SCHEMA
+            or receipt.get('status') != 'complete' or receipt.get('comparison') != relocation.COMPARISON
+            or receipt.get('jar_sha256') != delivery.digest(shipped)
+            or receipt.get('original_jar_sha256') != delivery.digest(library)
+            or receipt.get('runtime_sha256') != delivery.digest(runtime)
+            or receipt.get('manifest_sha256') != delivery.digest(manifest_path)):
+        raise RuntimeError('Relocation receipt does not bind the shipped JAR to this library and runtime')
+    shipped_classes = delivery.jar_class_map(shipped, [''])
+    rewritten = receipt.get('rewritten_library_classes')
+    if receipt.get('classes') != shipped_classes or not isinstance(rewritten, dict):
+        raise RuntimeError('Relocation receipt class map differs from the shipped JAR')
+    if any(shipped_classes.get(name) != value for name, value in rewritten.items()):
+        raise RuntimeError('Relocation receipt rewritten classes differ from the shipped JAR')
+    return shipped_classes, rewritten
+
+
+def inspect(library, bundle, receipt, runtime, canonical, shipped, relocated):
     if any(receipt.get(key) != value for key, value in canonical.items()):
         raise RuntimeError('Delivery receipt differs from independently compiled canonical classes/stage')
     classes = receipt.get('classes')
@@ -83,10 +118,17 @@ def inspect(library, bundle, receipt, runtime, canonical):
         raise RuntimeError('Require the full canonical class map and matching checked library JAR')
     if delivery.jar_class_map(library, ['']) != classes:
         raise RuntimeError('Library class entries differ from the canonical delivery receipt')
-    expected = {n: h for n, h in classes.items() if n.startswith(CRYPTO_PREFIXES)}
+    shipped_classes, rewritten = check_relocation(library, shipped, runtime, relocated)
+    # Each canonical class ships unchanged, or rewritten by the relocation where it named the runtime.
+    for name, value in classes.items():
+        if name not in shipped_classes or (name not in rewritten and shipped_classes[name] != value):
+            raise RuntimeError('Shipped library class differs from the canonical delivery: ' + name)
+    if not set(rewritten).issubset(classes):
+        raise RuntimeError('Relocation rewrote a class outside the canonical delivery')
+    expected = {n: shipped_classes[n] for n in classes if n.startswith(CRYPTO_PREFIXES)}
     if not REQUIRED_ROOTS.issubset(expected):
         raise RuntimeError('Canonical receipt lacks required generated crypto roots')
-    for path in (library, bundle):
+    for path in (library, shipped, bundle):
         with ZipFile(path) as jar:
             names = jar.namelist()
             if len(names) != len(set(names)):
@@ -102,19 +144,26 @@ def inspect(library, bundle, receipt, runtime, canonical):
                 if jar.read(name) != source.read_bytes():
                     raise RuntimeError('Crypto license/notice differs: ' + name)
     if delivery.jar_class_map(bundle, CRYPTO_PREFIXES) != expected:
-        raise RuntimeError('Minimized bundle crypto classes differ from canonical delivery')
-    retained = delivery.jar_class_map(bundle, (
-        'io/github/mahmoudimus/quic/', 'io/github/mahmoudimus/verifiedcrypto/'))
-    if any(classes.get(name) != value for name, value in retained.items()):
-        raise RuntimeError('Minimized bundle retained library class differs from canonical delivery')
+        raise RuntimeError('Minimized bundle crypto classes differ from the shipped canonical delivery')
+    retained = {name: value for name, value in delivery.jar_class_map(bundle, (
+        'io/github/mahmoudimus/quic/', 'io/github/mahmoudimus/verifiedcrypto/')).items()
+        if not name.startswith(RELOCATED_RUNTIME)}
+    if any(name not in classes or shipped_classes.get(name) != value for name, value in retained.items()):
+        raise RuntimeError('Minimized bundle retained library class differs from the shipped canonical delivery')
     manifest = json.loads((delivery.HERE / 'delivery.json').read_text())
-    delivery.check_runtime(runtime, manifest)
-    runtime_classes = delivery.jar_class_map(runtime, ['dafny/'])
-    bundled_runtime = delivery.jar_class_map(bundle, ['dafny/'])
-    if not {'dafny/Helpers.class', 'dafny/TypeDescriptor.class', 'dafny/DafnySequence.class'}.issubset(bundled_runtime):
+    pinned_runtime = delivery.check_runtime(runtime, manifest)
+    if delivery.jar_class_map(bundle, UNRELOCATED_RUNTIME) or delivery.jar_class_map(shipped, UNRELOCATED_RUNTIME):
+        raise RuntimeError('Bundle or shipped library keeps an unrelocated Dafny runtime')
+    # relocation.py proved these are the pinned runtime's classes, relocated, one for one.
+    runtime_classes = {n: h for n, h in shipped_classes.items() if n.startswith(RELOCATED_RUNTIME)}
+    if len(runtime_classes) != len(pinned_runtime):
+        raise RuntimeError('Shipped library lacks relocated runtime classes')
+    bundled_runtime = delivery.jar_class_map(bundle, [RELOCATED_RUNTIME])
+    required = {RELOCATED_RUNTIME + n for n in ('Helpers.class', 'TypeDescriptor.class', 'DafnySequence.class')}
+    if not required.issubset(bundled_runtime):
         raise RuntimeError('Minimized bundle lacks required runtime classes')
     if any(runtime_classes.get(name) != h for name, h in bundled_runtime.items()):
-        raise RuntimeError('Minimized bundle runtime differs from the pinned Maven runtime')
+        raise RuntimeError('Minimized bundle runtime differs from the relocated pinned Maven runtime')
     return {'crypto_classes': expected, 'retained_library_classes': retained, 'runtime_classes': bundled_runtime,
             'resources': {n: delivery.digest(delivery.ROOT / 'quic/src/main/resources' / n) for n in RESOURCES}}
 
@@ -123,7 +172,9 @@ def assert_load_origins(log, bundle, fixtures, harness):
     """Check every loaded project/runtime class, including non-crypto callees."""
     loaded = {}
     for owner, source in re.findall(r'\] (\S+) source: ([^\r\n]+)', log):
-        if not owner.startswith(('io.github.mahmoudimus.', 'dafny.')):
+        if owner.startswith(('dafny.', '_System.')):
+            raise RuntimeError('Unrelocated Dafny runtime class loaded: ' + owner + ' ' + source)
+        if not owner.startswith('io.github.mahmoudimus.'):
             continue
         url = urlparse(source)
         if url.scheme != 'file':
@@ -148,7 +199,7 @@ def assert_load_origins(log, bundle, fixtures, harness):
         if actual != expected.resolve():
             raise RuntimeError('Unexpected class-load origin: ' + owner + ' ' + source)
         loaded[owner] = source
-    if not any(n.startswith('dafny.') for n in loaded) or not any('verifiedhkdf.' in n for n in loaded):
+    if not any(n.startswith(RELOCATION_TARGET + '.') for n in loaded) or not any('verifiedhkdf.' in n for n in loaded):
         raise RuntimeError('Class-load log lacks generated HKDF/runtime evidence')
     return loaded
 
@@ -212,10 +263,12 @@ def assert_nonce_smoke_origins(log, bundle, harness):
         'io.github.mahmoudimus.quic.crypto.PacketKey': bundle,
         'io.github.mahmoudimus.quic.crypto.internal.verifiednonce.VerifiedNonce.__default': bundle,
         'nonceadoption.BundleNonceSmoke': harness,
-        'dafny.Helpers': bundle,
+        RUNTIME_HELPERS: bundle,
     }
     loaded = {}
     for owner, source in re.findall(r'\] (\S+) source: ([^\r\n]+)', log):
+        if owner.startswith(('dafny.', '_System.')):
+            raise RuntimeError('Unrelocated Dafny runtime class loaded: ' + owner + ' ' + source)
         if owner not in expected:
             continue
         url = urlparse(source)
@@ -234,7 +287,12 @@ def assert_nonce_smoke_origins(log, bundle, harness):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--library', type=Path, required=True)
+    parser.add_argument('--library', type=Path, required=True,
+                        help='pre-shade quic JAR that delivery.py check compared (original-quic-<version>.jar)')
+    parser.add_argument('--shipped-library', type=Path, required=True,
+                        help='shipped quic JAR, with the Dafny runtime bundled and relocated')
+    parser.add_argument('--relocation-receipt', type=Path, required=True,
+                        help='relocation.py receipt binding the shipped JAR to the library and runtime')
     parser.add_argument('--bundle', type=Path, required=True)
     parser.add_argument('--delivery-receipt', type=Path, required=True)
     parser.add_argument('--stage', type=Path, required=True,
@@ -262,7 +320,8 @@ def main():
     try:
         sources = {name: path.resolve() for name, path in {
             'library.jar': args.library, 'bundle.jar': args.bundle, 'delivery.json': args.delivery_receipt,
-            'runtime-reference.jar': args.runtime}.items()}
+            'runtime-reference.jar': args.runtime, 'shipped-library.jar': args.shipped_library,
+            'relocation.json': args.relocation_receipt}.items()}
         report['artifact_inputs'] = {name: delivery.digest(path) for name, path in sources.items()}
         for name, path in sources.items():
             shutil.copy2(path, out / name)
@@ -272,9 +331,11 @@ def main():
         report['canonical'] = canonical
         report['handwritten_inputs'] = handwritten_inputs
         report.update(inspect(out / 'library.jar', out / 'bundle.jar', receipt,
-                              out / 'runtime-reference.jar', canonical))
+                              out / 'runtime-reference.jar', canonical, out / 'shipped-library.jar',
+                              json.loads((out / 'relocation.json').read_text())))
         report['stage_receipt_sha256'] = receipt['stage_receipt_sha256']
         report['library_jar_sha256'] = report['artifact_inputs']['library.jar']
+        report['shipped_library_jar_sha256'] = report['artifact_inputs']['shipped-library.jar']
         report['bundle_jar_sha256'] = report['artifact_inputs']['bundle.jar']
         fixtures = delivery.class_map(delivery.ROOT / 'quic/target/test-classes', [
             'io/github/mahmoudimus/quic/tls/Handshakes', 'io/github/mahmoudimus/quic/tls/TestCerts'])
@@ -304,7 +365,7 @@ def main():
         java_sources = [delivery.HERE / 'adoption' / n for n in ['HybridHandshakeBenchmark.java', 'HkdfHandshakeBenchmark.java']]
         report['source_inputs'] = {str(p.relative_to(delivery.ROOT)): delivery.digest(p)
                                   for p in [Path(__file__).resolve(), delivery.HERE / 'delivery.py',
-                                            NONCE_SMOKE_SOURCE, *java_sources]}
+                                            delivery.HERE / 'relocation.py', NONCE_SMOKE_SOURCE, *java_sources]}
         cp = os.pathsep.join(map(str, [out / 'bundle.jar', out / 'fixtures', *junit, harness]))
         call('compile-harness', [jdks['21'] / 'bin/javac', '--release', '21', '-g', '-cp', cp, '-d', harness, *java_sources])
         report['harness_classes'] = delivery.class_map(harness, [''])
@@ -346,9 +407,9 @@ def main():
         for major, jdk in jdks.items():
             classload = out / ('jdk' + major + '-nonce-classload.log')
             # Execution classpath: dedicated harness directory and the actual
-            # copied bundle only. The bundle already carries the 37 byte-checked
-            # Dafny runtime classes; an external runtime fallback would hide a
-            # missing/incorrect bundled runtime, so it is deliberately absent.
+            # copied bundle only. The bundle already carries the byte-checked,
+            # relocated Dafny runtime classes; an external runtime fallback would
+            # hide a missing/incorrect bundled runtime, so it is deliberately absent.
             text = call('jdk' + major + '-nonce-smoke', [jdk / 'bin/java',
                 '-Xlog:class+load=info:file=' + str(classload),
                 '-cp', os.pathsep.join(map(str, [nonce_harness, out / 'bundle.jar'])),

@@ -10,9 +10,11 @@ from zipfile import ZipFile
 
 import bundle_checks as bundle
 import delivery
+import relocation
 
 JDK = Path(os.environ.get('MICROPROXY_JAVA_HOME', '/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home'))
 RUNTIME = Path.home() / '.m2/repository/org/dafny/DafnyRuntime/4.9.1/DafnyRuntime-4.9.1.jar'
+RELOCATED = bundle.RELOCATED_RUNTIME
 
 
 @unittest.skipUnless((JDK/'bin/javac').exists() and RUNTIME.is_file(), 'explicit JDK and pinned Maven runtime unavailable')
@@ -22,8 +24,15 @@ class BundleArtifactTests(unittest.TestCase):
         cls.workspace = tempfile.TemporaryDirectory(prefix='crypto-bundle-fixture-')
         cls.base = Path(cls.workspace.name)
         cls.classes = cls.base / 'classes'
+        # Stub stand-ins for the relocated runtime, one per pinned runtime class, so the
+        # shipped JAR carries a complete relocated inventory with matching owners.
+        with ZipFile(RUNTIME) as jar:
+            cls.runtime_names = sorted(n for n in jar.namelist() if n.endswith('.class'))
+        cls.relocated = sorted(RELOCATED + n.removeprefix('dafny/') for n in cls.runtime_names)
         sources = []
-        for name in sorted(bundle.REQUIRED_ROOTS | {"io/github/mahmoudimus/quic/FixtureExtra.class"}):
+        for name in sorted(bundle.REQUIRED_ROOTS | {"io/github/mahmoudimus/quic/FixtureExtra.class",
+                                                    "io/github/mahmoudimus/quic/FixtureRewritten.class",
+                                                    *cls.relocated}):
             path = cls.base / ('src/' + name.removesuffix('.class') + '.java')
             path.parent.mkdir(parents=True, exist_ok=True)
             package, owner = name.removesuffix('.class').rsplit('/', 1)
@@ -41,13 +50,30 @@ class BundleArtifactTests(unittest.TestCase):
         self.addCleanup(self.workspace.cleanup)
         self.root = Path(self.workspace.name)
         self.library, self.bundle = self.root/'library.jar', self.root/'bundle.jar'
-        self.entries = {name: (self.classes/name).read_bytes() for name in bundle.REQUIRED_ROOTS | {'io/github/mahmoudimus/quic/FixtureExtra.class'}}
+        self.shipped = self.root/'shipped.jar'
+        library_names = bundle.REQUIRED_ROOTS | {'io/github/mahmoudimus/quic/FixtureExtra.class',
+                                                 'io/github/mahmoudimus/quic/FixtureRewritten.class'}
+        self.entries = {name: (self.classes/name).read_bytes() for name in library_names}
         resources = {name: (delivery.ROOT/'quic/src/main/resources'/name).read_bytes() for name in bundle.RESOURCES}
         self.write_jar(self.library, {**self.entries, **resources})
-        with ZipFile(RUNTIME) as jar:
-            runtime = {n: jar.read(n) for n in ['dafny/Helpers.class', 'dafny/TypeDescriptor.class', 'dafny/DafnySequence.class']}
-        self.bundle_entries = {**self.entries, **resources, **runtime}
+        # The relocation rewrote FixtureRewritten (same owner, different bytes) and added the runtime.
+        rewritten = 'io/github/mahmoudimus/quic/FixtureRewritten.class'
+        self.shipped_entries = {**self.entries, **resources,
+                                rewritten: self.entries[rewritten] + b'\0',
+                                **{n: (self.classes/n).read_bytes() for n in self.relocated}}
+        self.write_jar(self.shipped, self.shipped_entries)
+        runtime = {RELOCATED + n: self.shipped_entries[RELOCATED + n]
+                   for n in ['Helpers.class', 'TypeDescriptor.class', 'DafnySequence.class']}
+        self.bundle_entries = {**{n: self.shipped_entries[n] for n in self.entries}, **resources, **runtime}
         self.write_jar(self.bundle, self.bundle_entries)
+        self.relocated_receipt = {
+            'schema': relocation.SCHEMA, 'status': 'complete', 'comparison': relocation.COMPARISON,
+            'jar_sha256': delivery.digest(self.shipped), 'original_jar_sha256': delivery.digest(self.library),
+            'runtime_sha256': delivery.digest(RUNTIME),
+            'manifest_sha256': delivery.digest(delivery.HERE / 'delivery.json'),
+            'classes': delivery.jar_class_map(self.shipped, ['']),
+            'rewritten_library_classes': {rewritten: delivery.jar_class_map(self.shipped, [''])[rewritten]},
+        }
         self.receipt = {'status': 'checked', 'class_count': len(self.entries),
                         'classes': {n: delivery.digest(self.classes/n) for n in self.entries},
                         'jar_sha256': delivery.digest(self.library),
@@ -64,7 +90,8 @@ class BundleArtifactTests(unittest.TestCase):
                 jar.writestr(name, value)
 
     def inspect(self):
-        return bundle.inspect(self.library, self.bundle, self.receipt, RUNTIME, self.canonical)
+        return bundle.inspect(self.library, self.bundle, self.receipt, RUNTIME, self.canonical,
+                              self.shipped, self.relocated_receipt)
 
     def test_complete_matching_artifacts_pass(self):
         self.assertEqual(set(self.inspect()['crypto_classes']), bundle.REQUIRED_ROOTS)
@@ -79,7 +106,7 @@ class BundleArtifactTests(unittest.TestCase):
             self.inspect()
 
     def test_multi_release_crypto_and_runtime_overrides_fail(self):
-        for owner in [next(iter(self.entries)), 'dafny/Helpers.class']:
+        for owner in [next(iter(self.entries)), RELOCATED + 'Helpers.class']:
             self.write_jar(self.bundle, {**self.bundle_entries,
                 'META-INF/versions/21/' + owner: self.bundle_entries[owner]})
             with self.subTest(owner=owner), self.assertRaisesRegex(RuntimeError, 'multi-release'):
@@ -99,7 +126,7 @@ class BundleArtifactTests(unittest.TestCase):
                     self.inspect()
 
     def test_notice_and_runtime_changes_fail(self):
-        for name in ['META-INF/NOTICE-crypto.txt', 'dafny/Helpers.class']:
+        for name in ['META-INF/NOTICE-crypto.txt', RELOCATED + 'Helpers.class']:
             entries = dict(self.bundle_entries)
             entries[name] = entries[name][:-1] + bytes([entries[name][-1] ^ 1])
             self.write_jar(self.bundle, entries)
@@ -156,7 +183,7 @@ class BundleArtifactTests(unittest.TestCase):
 
     def test_load_origins_include_non_crypto_and_lambda_hosts(self):
         owner = 'io.github.mahmoudimus.quic.internal.verifiedhkdf.VerifiedHkdf.__default'
-        log = ('[0s][info][class,load] dafny.Helpers source: ' + self.bundle.as_uri() + '\n'
+        log = ('[0s][info][class,load] ' + bundle.RUNTIME_HELPERS + ' source: ' + self.bundle.as_uri() + '\n'
                '[0s][info][class,load] ' + owner + ' source: ' + self.bundle.as_uri() + '\n')
         base = bundle.assert_load_origins(log, self.bundle, {}, {})
         self.assertIn(owner, base)
@@ -170,6 +197,13 @@ class BundleArtifactTests(unittest.TestCase):
         ]:
             with self.subTest(bad=bad), self.assertRaisesRegex(RuntimeError, 'class-load origin'):
                 bundle.assert_load_origins(log + bad, self.bundle, {}, {})
+        # An unrelocated runtime class is rejected wherever it was loaded from.
+        for bad in [
+            '[0s][info][class,load] dafny.Helpers source: ' + self.bundle.as_uri() + '\n',
+            '[0s][info][class,load] _System.nat source: file:/fixture/runtime.jar\n',
+        ]:
+            with self.subTest(bad=bad), self.assertRaisesRegex(RuntimeError, 'Unrelocated'):
+                bundle.assert_load_origins(log + bad, self.bundle, {}, {})
 
     def test_ordinary_retained_library_class_replacement_fails(self):
         name = 'io/github/mahmoudimus/quic/FixtureExtra.class'
@@ -177,6 +211,50 @@ class BundleArtifactTests(unittest.TestCase):
         changed[name] = changed[name][:-1] + bytes([changed[name][-1] ^ 1])
         self.write_jar(self.bundle, changed)
         with self.assertRaisesRegex(RuntimeError, 'retained library'):
+            self.inspect()
+
+    def test_unrelocated_runtime_in_bundle_or_shipped_jar_fails(self):
+        with ZipFile(RUNTIME) as jar:
+            helpers = jar.read('dafny/Helpers.class')
+        for target in ('bundle', 'shipped'):
+            entries = dict(self.bundle_entries if target == 'bundle' else self.shipped_entries)
+            entries['dafny/Helpers.class'] = helpers
+            path = self.bundle if target == 'bundle' else self.shipped
+            self.write_jar(path, entries)
+            self.relocated_receipt['jar_sha256'] = delivery.digest(self.shipped)
+            self.relocated_receipt['classes'] = delivery.jar_class_map(self.shipped, [''])
+            with self.subTest(target=target), self.assertRaises(RuntimeError):
+                self.inspect()
+            self.setUp()
+
+    def test_relocation_receipt_must_bind_the_shipped_jar(self):
+        for key, value in [('schema', 'other'), ('status', 'failed'), ('comparison', 'self-hash'),
+                           ('jar_sha256', 'a'*64), ('original_jar_sha256', 'a'*64),
+                           ('runtime_sha256', 'a'*64), ('manifest_sha256', 'a'*64)]:
+            original = self.relocated_receipt
+            self.relocated_receipt = {**original, key: value}
+            try:
+                with self.subTest(key=key), self.assertRaisesRegex(RuntimeError, 'Relocation receipt'):
+                    self.inspect()
+            finally:
+                self.relocated_receipt = original
+
+    def test_shipped_library_class_changed_without_relocation_fails(self):
+        name = 'io/github/mahmoudimus/quic/FixtureExtra.class'
+        self.shipped_entries[name] = self.shipped_entries[name] + b'\0'
+        self.write_jar(self.shipped, self.shipped_entries)
+        self.relocated_receipt['jar_sha256'] = delivery.digest(self.shipped)
+        self.relocated_receipt['classes'] = delivery.jar_class_map(self.shipped, [''])
+        with self.assertRaisesRegex(RuntimeError, 'differs from the canonical delivery'):
+            self.inspect()
+
+    def test_relocated_runtime_inventory_must_be_complete(self):
+        dropped = RELOCATED + 'Tuple2.class'
+        del self.shipped_entries[dropped]
+        self.write_jar(self.shipped, self.shipped_entries)
+        self.relocated_receipt['jar_sha256'] = delivery.digest(self.shipped)
+        self.relocated_receipt['classes'] = delivery.jar_class_map(self.shipped, [''])
+        with self.assertRaisesRegex(RuntimeError, 'lacks relocated runtime'):
             self.inspect()
 
 
@@ -248,7 +326,7 @@ class NonceSmokeTests(unittest.TestCase):
             'io.github.mahmoudimus.quic.crypto.PacketKey': bundle_path,
             'io.github.mahmoudimus.quic.crypto.internal.verifiednonce.VerifiedNonce.__default': bundle_path,
             'nonceadoption.BundleNonceSmoke': harness,
-            'dafny.Helpers': bundle_path,
+            bundle.RUNTIME_HELPERS: bundle_path,
         }
 
         def log(overrides=None):
@@ -272,10 +350,14 @@ class NonceSmokeTests(unittest.TestCase):
             bundle.assert_nonce_smoke_origins(
                 log({'io.github.mahmoudimus.quic.crypto.PacketKey': Path('/elsewhere/bundle.jar')}),
                 bundle_path, harness)
-        # External runtime fallback: dafny.Helpers must not come from a separate jar.
+        # External runtime fallback: the relocated Helpers must not come from a separate jar.
         with self.assertRaisesRegex(RuntimeError, 'Unexpected nonce smoke class-load origin'):
             bundle.assert_nonce_smoke_origins(
-                log({'dafny.Helpers': Path('/fixture/runtime.jar')}), bundle_path, harness)
+                log({bundle.RUNTIME_HELPERS: Path('/fixture/runtime.jar')}), bundle_path, harness)
+        # An unrelocated runtime copy is rejected even from the bundle path.
+        with self.assertRaisesRegex(RuntimeError, 'Unrelocated'):
+            bundle.assert_nonce_smoke_origins(
+                log({'dafny.Helpers': bundle_path}), bundle_path, harness)
 
 
 if __name__ == '__main__':
