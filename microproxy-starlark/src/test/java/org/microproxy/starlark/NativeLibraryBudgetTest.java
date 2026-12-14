@@ -111,4 +111,37 @@ class NativeLibraryBudgetTest {
         assertNotNull(end.error());
         assertEquals("memory", end.budget(), String.valueOf(end.error()));
     }
+    @Test
+    void updatingFromAnotherMultidictCountsTheSlotsItTakes() throws Exception {
+        // update() from a multidict shares that multidict's entries, so the slots are all it makes:
+        // 100 updates of 10,000 slots are about 8 MB.
+        End end = call("""
+                load("@vendor//multidict", "MultiDict")
+                BIG = MultiDict([("k", "v")] * 10000)
+
+                def f():
+                    for _ in range(100):
+                        md = MultiDict()
+                        md.update(BIG)
+                """, new StarlarkScript.Limits(10_000_000, Duration.ofSeconds(30), 4 << 20), "f");
+        assertNotNull(end.error());
+        assertEquals("memory", end.budget(), String.valueOf(end.error()));
+    }
+
+    @Test
+    void iteratingAMultidictCountsTheKeysItCopies() throws Exception {
+        // for k in md iterates a copy of the keys, as iter(md.keys()) did: 100 loops over 10,000
+        // keys copy about 8 MB.
+        End end = call("""
+                load("@vendor//multidict", "MultiDict")
+                BIG = MultiDict([("k", "v")] * 10000)
+
+                def f():
+                    for _ in range(100):
+                        for k in BIG:
+                            pass
+                """, new StarlarkScript.Limits(10_000_000, Duration.ofSeconds(30), 4 << 20), "f");
+        assertNotNull(end.error());
+        assertEquals("memory", end.budget(), String.valueOf(end.error()));
+    }
 }

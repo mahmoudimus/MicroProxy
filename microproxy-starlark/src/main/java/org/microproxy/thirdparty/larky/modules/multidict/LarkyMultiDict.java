@@ -321,7 +321,12 @@ public class LarkyMultiDict extends LarkyNativeObject
       return LarkyCollection.super.iterator();
     }
     // iterates a copy of the keys, as the .star implementation did (iter(self.keys()))
-    chargeLater(StarlarkThread.current(), store.entries.size());
+    StarlarkThread thread = StarlarkThread.current();
+    chargeLater(thread, store.entries.size());
+    if (thread != null) {
+      // MicroProxy: the copy counts as the keys() list it replaces did
+      thread.allocateLater(Allocations.sequence(store.entries.size()));
+    }
     List<Object> keys = new ArrayList<>(store.entries.size());
     for (Entry e : store.entries) {
       keys.add(e.key());
@@ -848,6 +853,8 @@ public class LarkyMultiDict extends LarkyNativeObject
         // another multidict's entries, identities included (unless it overrides items())
         items.addAll(md.store.entries);
         if (update) {
+          // MicroProxy: the entries are md's, but each takes a slot in this multidict's list
+          thread.allocate(Allocations.array(items.size()));
           updateItems(thread, items);
         } else {
           // re-keyed one at a time, as adding them did

@@ -80,7 +80,8 @@ Changes from upstream:
   anything but another multidict is unequal, since that comparison runs script code. Native loops
   charge their steps through `StarlarkThread.chargeSteps` (see the interpreter's `README.md`), so
   they stop at the step, memory and time budgets and report which ran out; instances, multidict
-  entries, requests' fields and `StarlarkStrings`' new strings count against the allocation
+  entries (and the slots an `update` from another multidict takes, and the key copy a `for` loop
+  iterates), requests' fields and `StarlarkStrings`' new strings count against the allocation
   budget. Every method that changes a native instance checks its mutability first, so one made
   at a shared module's top level, frozen with it, is only read.
 - The native module classes, `classmethod`/`staticmethod`, `LarkyBoundedWhileTrue` and Larky's
