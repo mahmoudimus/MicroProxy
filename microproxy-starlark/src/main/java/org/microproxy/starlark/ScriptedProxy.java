@@ -1380,7 +1380,15 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
                 useFallback(request, chainedProxies, client);
             } else if (r instanceof String route) {
                 chainedProxies.add(route(route));
-            } else if (r instanceof Iterable<?> routes) {
+            } else if (r instanceof Iterable<?> iterable) {
+                // A list or tuple iterates without running script code. Anything else (a struct
+                // with __iter__ or __getitem__) runs its callbacks, so it is read in an evaluation.
+                Iterable<?> routes = r instanceof StarlarkList<?> || r instanceof Tuple ? iterable
+                        : s.read(thread -> {
+                            List<Object> items = new ArrayList<>();
+                            for (Object item : iterable) items.add(item);
+                            return items;
+                        });
                 for (Object route : routes) {
                     if (!(route instanceof String text)) {
                         throw Starlark.errorf("upstream routes are strings, not %s", Starlark.type(route));

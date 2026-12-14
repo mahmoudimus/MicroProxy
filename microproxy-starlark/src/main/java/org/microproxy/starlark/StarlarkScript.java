@@ -27,6 +27,7 @@ import org.microproxy.thirdparty.starlark.eval.Module;
 import org.microproxy.thirdparty.starlark.eval.Mutability;
 import org.microproxy.thirdparty.starlark.eval.Starlark;
 import org.microproxy.thirdparty.starlark.eval.StarlarkCallable;
+import org.microproxy.thirdparty.starlark.eval.StarlarkInt;
 import org.microproxy.thirdparty.starlark.eval.StarlarkSemantics;
 import org.microproxy.thirdparty.starlark.eval.StarlarkThread;
 import org.microproxy.thirdparty.starlark.syntax.FileOptions;
@@ -604,6 +605,8 @@ public final class StarlarkScript {
     public <T> T read(HostRead<T> read) throws EvalException, InterruptedException {
         try (Mutability mu = Mutability.create(name + " (host read)")) {
             StarlarkThread thread = newThread(mu, limits, semantics);
+            // as for a hook call: a callback may use the proto builtins
+            if (protoSchema != null) thread.setThreadLocal(ProtoSchema.class, protoSchema);
             if (timeoutNanos > 0) thread.setDeadlineNanos(System.nanoTime() + timeoutNanos);
             try (StarlarkThread.Entry ignored = StarlarkThread.enter(thread)) {
                 return read.read(thread);
@@ -627,6 +630,11 @@ public final class StarlarkScript {
      */
     public boolean truth(Object value) throws EvalException, InterruptedException {
         if (value instanceof Boolean b) return b;
+        // These run no script code to decide their truth: no evaluation needed (the common results
+        // of buffer_request, allow_mitm and buffer_response).
+        if (value == Starlark.NONE || value instanceof String || value instanceof StarlarkInt) {
+            return Starlark.truth(value);
+        }
         return read(thread -> Starlark.truth(value));
     }
 

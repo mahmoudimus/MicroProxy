@@ -82,6 +82,12 @@ class HostReadTest {
                 assertTrue(s.truth(s.call("truthy", mu, "req")));
                 assertFalse(s.truth(s.global("EMPTY")));
                 assertTrue(s.truth(Boolean.TRUE));
+                // values whose truth runs no script code
+                assertFalse(s.truth(org.microproxy.thirdparty.starlark.eval.Starlark.NONE));
+                assertFalse(s.truth(""));
+                assertTrue(s.truth("x"));
+                assertFalse(s.truth(org.microproxy.thirdparty.starlark.eval.StarlarkInt.of(0)));
+                assertTrue(s.truth(org.microproxy.thirdparty.starlark.eval.StarlarkInt.of(7)));
                 assertNull(StarlarkThread.current());
             }
         });
@@ -109,6 +115,40 @@ class HostReadTest {
         // a value whose truth cannot be read does not turn authentication off
         assertTrue(ScriptedProxy.builder(STRUCTS + hook + "AUTHENTICATE_EVERY_REQUEST = BROKEN\n", "auth.star")
                 .build().authenticateEveryRequest());
+    }
+
+    /**
+     * An {@code upstream} result that is not a list but iterates (a struct with {@code __len__} and
+     * {@code __getitem__}) runs its callbacks after the hook returned: the host iterates it in an
+     * evaluation of its own instead of letting an IllegalStateException escape the proxy's lookup.
+     */
+    @Test
+    void anIterableUpstreamResultIsReadInAnEvaluation() throws Exception {
+        String hooks = """
+                ROUTES = ["DIRECT"]
+
+                def upstream(req, ctx):
+                    if req.path == "/broken":
+                        return larky.struct(__len__ = lambda: 1, __getitem__ = lambda i: _never())
+                    return larky.struct(__len__ = lambda: len(ROUTES), __getitem__ = lambda i: ROUTES[i])
+                """;
+        ScriptedProxy proxy = ScriptedProxy.builder(STRUCTS + hooks, "upstream.star").build();
+        onFreshThread(() -> {
+            java.util.Queue<org.microproxy.ChainedProxy> routes = new java.util.ArrayDeque<>();
+            proxy.lookupChainedProxies(new org.microproxy.http.DefaultFullHttpRequest(
+                    org.microproxy.http.HttpVersion.HTTP_1_1, org.microproxy.http.HttpMethod.GET, "/"),
+                    routes, new org.microproxy.ClientDetails());
+            assertEquals(1, routes.size());
+            assertSame(org.microproxy.ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION, routes.peek());
+            assertNull(StarlarkThread.current());
+            // a failing callback is a failed hook: no routes, no exception out of the lookup
+            routes.clear();
+            proxy.lookupChainedProxies(new org.microproxy.http.DefaultFullHttpRequest(
+                    org.microproxy.http.HttpVersion.HTTP_1_1, org.microproxy.http.HttpMethod.GET, "/broken"),
+                    routes, new org.microproxy.ClientDetails());
+            assertTrue(routes.isEmpty(), routes.toString());
+            assertNull(StarlarkThread.current());
+        });
     }
 
     /**
