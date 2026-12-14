@@ -271,8 +271,10 @@ Each backend is an upstream of its own, named `tunnel:<backend>`, for the
   takes the `default` thresholds: a `circuit_breakers` entry names a `host:port`, which a backend
   is not. `max_connections` does not apply, since the relay makes no connections to a backend.
 - **Retry policy.** A request the policy retries goes again on a new stream, on whichever agent
-  has the fewest open streams then, after the policy's backoff. These retries are apart from the
-  one resend of a stream an agent left unprocessed.
+  has the fewest open streams then, after the policy's backoff. Each needs room under the
+  backend's `max_retries` (or the policy's retry budget): one refused is not sent, and the
+  attempt's answer stands, with `UO` and `upstream_rq_retry_overflow`. These retries are apart
+  from the one resend of a stream an agent left unprocessed, which takes no `max_retries` slot.
 - **Outlier detection** does not count a relay's requests, and never ejects a backend: its agents'
   tunnels are the only way to it.
 - **Upstream connection limits** (`upstream_max_requests_per_connection`,

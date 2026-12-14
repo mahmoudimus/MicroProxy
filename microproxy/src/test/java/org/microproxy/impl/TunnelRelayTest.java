@@ -14,6 +14,7 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -45,6 +46,7 @@ import org.microproxy.TunnelPrincipal;
 import org.microproxy.RecordedFlows;
 import org.microproxy.RelayOptions;
 import org.microproxy.ResponseFlag;
+import org.microproxy.RetryBackoff;
 import org.microproxy.RetryPolicy;
 import org.microproxy.SslContextSource;
 import org.microproxy.TestSupport;
@@ -53,6 +55,8 @@ import org.microproxy.TunnelTokens;
 import org.microproxy.tls.CertificateAuthority;
 import org.microproxy.tls.CertificateAuthorityMitmManager;
 import org.microproxy.tls.SelfSignedSslContextSource;
+import org.microproxy.stats.Gauge;
+import org.microproxy.stats.StatsRegistry;
 
 /**
  * A relay's user requests ({@code withRelay}) going down its agents' tunnels: a relay started as
@@ -608,6 +612,104 @@ class TunnelRelayTest {
         assertEquals("a GET /retried", r.body());
         assertEquals(2, agent.streams());
         assertEquals(Set.of(), record("/retried").responseFlags());
+    }
+
+    // ---- the max_retries circuit breaker of a relay's backend (#264) ---------------------------
+
+    /** Circuit breakers that limit only max_retries, to {@code maxRetries}, on every upstream. */
+    private static CircuitBreakers maxRetries(int maxRetries) {
+        return CircuitBreakers.of(new CircuitBreakers.Thresholds(
+                CircuitBreakers.UNLIMITED, CircuitBreakers.UNLIMITED, CircuitBreakers.UNLIMITED, maxRetries));
+    }
+
+    /** The cluster a relay's backend is counted in (its stats on: {@code withStats}). */
+    private static ProxyStats.ClusterStats backendCluster(DefaultHttpProxyServer relay) {
+        return relay.stats.cluster(null, TunnelRegistry.hostAndPort("notebooks"));
+    }
+
+    private static long gauge(StatsRegistry stats, String name) {
+        return ((Gauge) stats.get(name)).value();
+    }
+
+    @Test
+    void aMaxRetriesBreakerOfZeroRefusesTheRetryOfARelaysRequest() throws Exception {
+        // The retry policy's retry of a relay's request takes a max_retries slot of its backend
+        // (tunnel:<backend>), as a retry to any upstream does: with none, the agent's 503 stands (UO).
+        RetryPolicy policy = RetryPolicy.builder().retryOn(RetryPolicy.RetryOn.FIVE_XX).numRetries(1).build();
+        DefaultHttpProxyServer relay = relay(options(), b -> b.withRetryPolicy(policy).withCircuitBreakers(maxRetries(0))
+                .withStats(StatsRegistry.create()));
+        TunnelTestAgent agent = agent(relay, "a", -1, a -> a.failStreams(1, 503));
+        Response r = get(relay, "/no-retry-left");
+        assertEquals(503, r.status(), r.body());
+        assertEquals("a GET /no-retry-left", r.body(), "the agent's own answer");
+        assertEquals(1, agent.streams(), "not sent again");
+        assertEquals(Set.of(ResponseFlag.UPSTREAM_OVERFLOW), record("/no-retry-left").responseFlags());
+        assertEquals(1, backendCluster(relay).rqRetryOverflow.value());
+        assertEquals(0, backendCluster(relay).rqRetry.value());
+    }
+
+    @Test
+    void aRelaysRetryHoldsItsBackendsMaxRetriesSlotUntilItsAttemptIsOver() throws Exception {
+        // One retry in progress on the backend (here, waiting out its backoff) is max_retries 1:
+        // another request's retry meanwhile is refused (UO); once it is over, the slot is free.
+        RetryPolicy policy = RetryPolicy.builder().retryOn(RetryPolicy.RetryOn.FIVE_XX).numRetries(1)
+                .backoff(RetryBackoff.fixed(Duration.ofSeconds(2))).build();
+        StatsRegistry stats = StatsRegistry.create();
+        DefaultHttpProxyServer relay = relay(options(), b -> b.withRetryPolicy(policy).withCircuitBreakers(maxRetries(1))
+                .withStats(stats));
+        TunnelTestAgent agent = agent(relay, "a", -1, a -> a.failStreams(2, 503));
+        String backend = TunnelRegistry.hostAndPort("notebooks");
+        CompletableFuture<Response> first = CompletableFuture.supplyAsync(() -> unchecked(() -> get(relay, "/first")));
+        TestSupport.eventually("the first request's retry holding the backend's max_retries slot",
+                () -> relay.circuitBreakers.inUse(UpstreamCircuitBreakers.Resource.RETRIES, null, backend) == 1);
+        assertEquals(1, gauge(stats, "cluster.direct.circuit_breakers.default.rq_retry_open"), "max_retries reached");
+        Response second = get(relay, "/second");
+        assertEquals(503, second.status(), second.body());
+        assertEquals(Set.of(ResponseFlag.UPSTREAM_OVERFLOW), record("/second").responseFlags());
+        Response r = first.get(20, TimeUnit.SECONDS);
+        assertEquals(200, r.status(), r.body());
+        assertEquals("a GET /first", r.body());
+        assertEquals(Set.of(), record("/first").responseFlags());
+        assertEquals(3, agent.streams());
+        assertEquals(1, backendCluster(relay).rqRetry.value());
+        assertEquals(1, backendCluster(relay).rqRetryOverflow.value());
+        TestSupport.eventually("the retry's slot given back",
+                () -> relay.circuitBreakers.inUse(UpstreamCircuitBreakers.Resource.RETRIES, null, backend) == 0);
+        assertEquals(0, gauge(stats, "cluster.direct.circuit_breakers.default.rq_retry_open"));
+    }
+
+    @Test
+    void theResendOfAStreamAnAgentLeftUnprocessedTakesNoMaxRetriesSlot() throws Exception {
+        // Not a retry of the policy's: a breaker with no retry at all still lets it go.
+        RetryPolicy policy = RetryPolicy.builder().retryOn(RetryPolicy.RetryOn.REFUSED_STREAM).numRetries(1).build();
+        DefaultHttpProxyServer relay = relay(options(), b -> b.withRetryPolicy(policy).withCircuitBreakers(maxRetries(0))
+                .withStats(StatsRegistry.create()));
+        TunnelTestAgent a = agent(relay, "a", -1, agent -> agent.refuseStreams(1));
+        TunnelTestAgent b = agent(relay, "b");
+        Response r = get(relay, "/resent");
+        assertEquals(200, r.status(), r.body());
+        assertEquals("b GET /resent", r.body());
+        assertEquals(1, a.streams());
+        assertEquals(1, b.streams());
+        assertEquals(Set.of(), record("/resent").responseFlags());
+        assertEquals(0, backendCluster(relay).rqRetryOverflow.value());
+    }
+
+    @Test
+    void aStreamRefusedAgainAfterItsResendIsAPolicyRetryTheBreakerRefuses() throws Exception {
+        // The one agent refuses every stream: the free resend goes, then the policy's retry of
+        // the refused stream needs a max_retries slot, and there is none.
+        RetryPolicy policy = RetryPolicy.builder().retryOn(RetryPolicy.RetryOn.REFUSED_STREAM).numRetries(1).build();
+        DefaultHttpProxyServer relay = relay(options(), b -> b.withRetryPolicy(policy).withCircuitBreakers(maxRetries(0))
+                .withStats(StatsRegistry.create()));
+        TunnelTestAgent a = agent(relay, "a", -1, agent -> agent.refuseStreams(10));
+        Response r = get(relay, "/refused-again");
+        assertEquals(502, r.status(), r.body());
+        assertEquals(2, a.streams(), "the first try and its resend; no retry");
+        Set<ResponseFlag> flags = record("/refused-again").responseFlags();
+        assertTrue(flags.contains(ResponseFlag.UPSTREAM_OVERFLOW), flags.toString());
+        assertFalse(flags.contains(ResponseFlag.UPSTREAM_RETRY_LIMIT_EXCEEDED), flags.toString());
+        assertEquals(1, backendCluster(relay).rqRetryOverflow.value());
     }
 
     @Test

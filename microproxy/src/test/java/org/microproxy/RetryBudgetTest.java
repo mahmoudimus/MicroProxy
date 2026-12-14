@@ -31,12 +31,14 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import io.github.mahmoudimus.http2.ErrorCode;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.microproxy.RetryPolicy.Budget;
 import org.microproxy.RetryPolicy.RetryOn;
 import org.microproxy.stats.StatsRegistry;
+import org.microproxy.tls.CertificateAuthorityMitmManager;
 
 /**
  * The limits on retries in progress: Envoy's retry budget ({@link RetryPolicy#budget()}), a share
@@ -370,6 +372,264 @@ class RetryBudgetTest {
         assertEquals(0, stat("upstream_rq_retry"));
     }
 
+    /**
+     * Under {@code max_retries=0}, the retry {@code policy} would send after the first attempt at
+     * {@code url} is refused: that attempt's failure ({@code status}) stands, with {@code UO} and
+     * {@code upstream_rq_retry_overflow}, and the request goes to the origin once.
+     */
+    private void aMaxRetriesBreakerOfZeroRefusesTheRetryOf(String url, RetryPolicy policy, int status,
+            AtomicInteger arrivals) throws Exception {
+        HttpProxyServer proxy = start(MicroProxy.bootstrap().withRetryPolicy(policy)
+                .withCircuitBreakers(CircuitBreakers.of(new CircuitBreakers.Thresholds(1024, 1024, 1024, 0))));
+        assertEquals(status, get(proxy, url).statusCode());
+        assertEquals(0, stat("upstream_rq_retry"));
+        assertEquals(1, stat("upstream_rq_retry_overflow"));
+        if (arrivals != null) assertEquals(1, arrivals.get(), "sent once");
+        FlowRecord r = flows.await("the " + status + " record", x -> x.responseCode() == status);
+        assertTrue(r.responseFlags().contains(ResponseFlag.UPSTREAM_OVERFLOW), r.toString());
+        assertEquals(0, retryOpen());
+    }
+
+    @Test
+    void aMaxRetriesBreakerOfZeroRefusesTheRetryOfAConnectFailure() throws Exception {
+        int port;
+        try (ServerSocket closed = new ServerSocket(0, 1, TestSupport.LOOPBACK)) {
+            port = closed.getLocalPort();
+        }
+        aMaxRetriesBreakerOfZeroRefusesTheRetryOf("http://127.0.0.1:" + port + "/refused",
+                RetryPolicy.builder().retryOn(RetryOn.CONNECT_FAILURE).backoff(RetryBackoff.none()).build(), 502,
+                null);
+    }
+
+    @Test
+    void aMaxRetriesBreakerOfZeroRefusesTheRetryOfAReset() throws Exception {
+        AtomicInteger arrivals = new AtomicInteger();
+        TestSupport.RawServer origin = scripted((path, n, s, out) -> {
+            arrivals.incrementAndGet();
+            if (n == 0) {
+                s.close();
+            } else {
+                TestSupport.write(out, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+            }
+        });
+        aMaxRetriesBreakerOfZeroRefusesTheRetryOf(url(origin, "/reset"),
+                RetryPolicy.builder().retryOn(RetryOn.RESET).backoff(RetryBackoff.none()).build(), 502, arrivals);
+    }
+
+    @Test
+    void aMaxRetriesBreakerOfZeroRefusesTheRetryOfAPerTryTimeout() throws Exception {
+        CountDownLatch never = new CountDownLatch(1);
+        closeables.add(never::countDown);
+        AtomicInteger arrivals = new AtomicInteger();
+        TestSupport.RawServer origin = scripted((path, n, s, out) -> {
+            arrivals.incrementAndGet();
+            if (n == 0) {
+                never.await(20, TimeUnit.SECONDS);
+                s.close();
+            } else {
+                TestSupport.write(out, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+            }
+        });
+        aMaxRetriesBreakerOfZeroRefusesTheRetryOf(url(origin, "/slow"),
+                RetryPolicy.builder().retryOn(RetryOn.RESET).perTryTimeout(Duration.ofMillis(300))
+                        .backoff(RetryBackoff.none()).build(), 504, arrivals);
+        assertEquals(1, stat("upstream_rq_per_try_timeout"));
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // The max_retries circuit breaker over HTTP/2 (h2, h2c) and HTTP/3 upstreams
+    // ---------------------------------------------------------------------------------------
+
+    private static CircuitBreakers maxRetries(int n) {
+        return CircuitBreakers.of(new CircuitBreakers.Thresholds(1024, 1024, 1024, n));
+    }
+
+    /** An HTTP/2 origin ({@code h2c} when {@code cleartext}) whose streams answer {@code 503} the first time, {@code 200} after. */
+    private H2TestOrigin h2FailingOnce(boolean cleartext, AtomicInteger streams) throws IOException {
+        H2TestOrigin.Options options = new H2TestOrigin.Options();
+        options.cleartext = cleartext;
+        H2TestOrigin origin = new H2TestOrigin(cleartext ? null : Http2UpstreamTest.originContext(), options, s -> {
+            s.readBody();
+            if (streams.getAndIncrement() == 0) {
+                s.respond(503, true);
+            } else {
+                s.respond(200, false);
+                s.data("ok".getBytes(StandardCharsets.UTF_8), true);
+            }
+        });
+        closeables.add(origin);
+        return origin;
+    }
+
+    /** A {@code 503}'s retry to an HTTP/2 origin over TLS (ALPN {@code h2}), through the MITM proxy with {@code max_retries}. */
+    private HttpResponse<String> h2Retry(int maxRetries, AtomicInteger streams) throws Exception {
+        H2TestOrigin origin = h2FailingOnce(false, streams);
+        HttpProxyServer proxy = start(Http2UpstreamTest.mitm().withRetryPolicy(retry5xx().build())
+                .withCircuitBreakers(maxRetries(maxRetries)));
+        HttpClient client = TestSupport.client(proxy, Http2UpstreamTest.proxyCa.clientContext());
+        closeables.add(client::close);
+        return TestSupport.get(client, origin.url("/once"));
+    }
+
+    @Test
+    void aMaxRetriesBreakerOfZeroRefusesTheRetryOfAStreamToAnHttp2Upstream() throws Exception {
+        AtomicInteger streams = new AtomicInteger();
+        assertEquals(503, h2Retry(0, streams).statusCode());
+        assertEquals(1, streams.get(), "no second stream");
+        assertEquals(1, stat("upstream_rq_retry_overflow"));
+        assertEquals(0, stat("upstream_rq_retry"));
+        TestSupport.eventually("the request's record flagged UO", () -> overflowedRecords() == 1);
+    }
+
+    @Test
+    void aMaxRetriesBreakerOfOneRetriesAStreamToAnHttp2Upstream() throws Exception {
+        AtomicInteger streams = new AtomicInteger();
+        HttpResponse<String> response = h2Retry(1, streams);
+        assertEquals(200, response.statusCode());
+        assertEquals("ok", response.body());
+        assertEquals(2, streams.get());
+        assertEquals(1, stat("upstream_rq_retry"));
+        assertEquals(0, stat("upstream_rq_retry_overflow"));
+        TestSupport.eventually("the breaker closed", () -> retryOpen() == 0);
+    }
+
+    /** A {@code 503}'s retry to an {@code h2c://} upstream (HTTP/2 with prior knowledge) of a reverse proxy with {@code max_retries}. */
+    private HttpResponse<String> h2cRetry(int maxRetries, AtomicInteger streams) throws Exception {
+        H2TestOrigin origin = h2FailingOnce(true, streams);
+        HttpProxyServer proxy = start(MicroProxy.bootstrap().withReverseProxy("h2c://127.0.0.1:" + origin.port())
+                .withRetryPolicy(retry5xx().build()).withCircuitBreakers(maxRetries(maxRetries)));
+        HttpClient client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
+        closeables.add(client::close);
+        return TestSupport.get(client, "http://127.0.0.1:" + proxy.getListenAddress().getPort() + "/once");
+    }
+
+    @Test
+    void aMaxRetriesBreakerOfZeroRefusesTheRetryOfAStreamToAnH2cUpstream() throws Exception {
+        AtomicInteger streams = new AtomicInteger();
+        assertEquals(503, h2cRetry(0, streams).statusCode());
+        assertEquals(1, streams.get(), "no second stream");
+        assertEquals(1, stat("upstream_rq_retry_overflow"));
+        assertEquals(0, stat("upstream_rq_retry"));
+        TestSupport.eventually("the request's record flagged UO", () -> overflowedRecords() == 1);
+    }
+
+    @Test
+    void aMaxRetriesBreakerOfOneRetriesAStreamToAnH2cUpstream() throws Exception {
+        AtomicInteger streams = new AtomicInteger();
+        HttpResponse<String> response = h2cRetry(1, streams);
+        assertEquals(200, response.statusCode());
+        assertEquals("ok", response.body());
+        assertEquals(2, streams.get());
+        assertEquals(1, stat("upstream_rq_retry"));
+        assertEquals(0, stat("upstream_rq_retry_overflow"));
+        TestSupport.eventually("the breaker closed", () -> retryOpen() == 0);
+    }
+
+    /**
+     * An HTTP/2 origin (over TLS, ALPN {@code h2}) through the MITM proxy with {@code max_retries=0}
+     * and a policy retrying a refused stream: its first {@code refusals} streams are refused
+     * ({@code REFUSED_STREAM}), those after answered {@code 200}.
+     */
+    private HttpResponse<String> h2Refusing(int refusals, AtomicInteger streams) throws Exception {
+        H2TestOrigin origin = new H2TestOrigin(Http2UpstreamTest.originContext(), s -> {
+            s.readBody();
+            if (streams.incrementAndGet() <= refusals) {
+                s.reset(ErrorCode.REFUSED_STREAM);
+                return;
+            }
+            s.respond(200, false);
+            s.data("ok".getBytes(StandardCharsets.UTF_8), true);
+        });
+        closeables.add(origin);
+        HttpProxyServer proxy = start(Http2UpstreamTest.mitm()
+                .withRetryPolicy(RetryPolicy.builder().retryOn(RetryOn.REFUSED_STREAM).backoff(RetryBackoff.none()).build())
+                .withCircuitBreakers(maxRetries(0)));
+        HttpClient client = TestSupport.client(proxy, Http2UpstreamTest.proxyCa.clientContext());
+        closeables.add(client::close);
+        return TestSupport.get(client, origin.url("/refused"));
+    }
+
+    @Test
+    void theProxysOwnResendsOfARefusedHttp2StreamTakeNoMaxRetriesSlot() throws Exception {
+        // The proxy sends a refused stream again three times on its own: not the policy's retries,
+        // so max_retries=0 lets them all go.
+        AtomicInteger streams = new AtomicInteger();
+        HttpResponse<String> response = h2Refusing(3, streams);
+        assertEquals(200, response.statusCode());
+        assertEquals("ok", response.body());
+        assertEquals(4, streams.get());
+        assertEquals(0, stat("upstream_rq_retry_overflow"));
+        assertEquals(3, stat("upstream_rq_retry"), "the resends count as retries all the same");
+        assertEquals(0, overflowedRecords());
+    }
+
+    @Test
+    void aMaxRetriesBreakerOfZeroRefusesThePolicysRetryOfARefusedHttp2Stream() throws Exception {
+        // Refused a fourth time, the stream is the policy's to retry: that retry needs a
+        // max_retries slot, and there is none, so the refusal is the answer (UO).
+        AtomicInteger streams = new AtomicInteger();
+        assertEquals(502, h2Refusing(4, streams).statusCode());
+        assertEquals(4, streams.get(), "the first stream and its three resends; no retry");
+        assertEquals(1, stat("upstream_rq_retry_overflow"));
+        assertEquals(3, stat("upstream_rq_retry"));
+        TestSupport.eventually("the request's record flagged UO", () -> overflowedRecords() == 1);
+    }
+
+    /**
+     * A {@code 404}'s retry (a retriable status code) to an HTTP/3 origin, which the MITM proxy with
+     * {@code max_retries} learns from the Alt-Svc of the same origin over TCP: the {@code 404} is
+     * the HTTP/3 origin's for a path it does not serve.
+     */
+    private HttpResponse<String> h3Retry(int maxRetries, H3TestOrigin h3) throws Exception {
+        com.sun.net.httpserver.HttpsServer tcp = TestSupport.httpsOrigin(
+                Http2UpstreamTest.originCa.serverContext("localhost", "127.0.0.1"), exchange -> {
+                    exchange.getRequestBody().readAllBytes();
+                    exchange.getResponseHeaders().set("Alt-Svc", "h3=\":" + h3.port() + "\"; ma=60");
+                    exchange.sendResponseHeaders(200, -1);
+                    exchange.close();
+                });
+        closeables.add(() -> tcp.stop(0));
+        HttpProxyServer proxy = start(MicroProxy.bootstrap()
+                .withManInTheMiddle(new CertificateAuthorityMitmManager(Http2UpstreamTest.proxyCa,
+                        Http2UpstreamTest.originCa.clientContext()))
+                .withHttp3Upstream(true)
+                .withRetryPolicy(RetryPolicy.builder().retryOn(RetryOn.RETRIABLE_STATUS_CODES)
+                        .retriableStatusCodes(404).backoff(RetryBackoff.none()).build())
+                .withCircuitBreakers(maxRetries(maxRetries)));
+        HttpClient client = TestSupport.client(proxy, Http2UpstreamTest.proxyCa.clientContext());
+        closeables.add(client::close);
+        // Over TCP: the proxy learns HTTP/3.
+        assertEquals(200, TestSupport.get(client, TestSupport.localhostUrl(tcp, "/learn")).statusCode());
+        assertEquals(0, h3.requests.get());
+        return TestSupport.get(client, TestSupport.localhostUrl(tcp, "/missing"));
+    }
+
+    private H3TestOrigin h3Origin() throws IOException {
+        H3TestOrigin h3 = new H3TestOrigin(Http2UpstreamTest.originCa);
+        closeables.add(h3);
+        return h3;
+    }
+
+    @Test
+    void aMaxRetriesBreakerOfZeroRefusesTheRetryOfAStreamToAnHttp3Upstream() throws Exception {
+        H3TestOrigin h3 = h3Origin();
+        assertEquals(404, h3Retry(0, h3).statusCode());
+        assertEquals(List.of("GET /missing"), h3.requestLines(), "no second stream");
+        assertEquals(1, stat("upstream_rq_retry_overflow"));
+        assertEquals(0, stat("upstream_rq_retry"));
+        TestSupport.eventually("the request's record flagged UO", () -> overflowedRecords() == 1);
+    }
+
+    @Test
+    void aMaxRetriesBreakerOfOneRetriesAStreamToAnHttp3Upstream() throws Exception {
+        H3TestOrigin h3 = h3Origin();
+        assertEquals(404, h3Retry(1, h3).statusCode());
+        assertEquals(List.of("GET /missing", "GET /missing"), h3.requestLines(), "the retry went over HTTP/3");
+        assertEquals(1, stat("upstream_rq_retry"));
+        assertEquals(0, stat("upstream_rq_retry_overflow"));
+        TestSupport.eventually("the breaker closed", () -> retryOpen() == 0);
+    }
+
     /** Reads {@code in} up to {@code marker}; what came before it, if it does not come in time. */
     private static String readUntil(InputStream in, String marker) throws IOException {
         StringBuilder read = new StringBuilder();
@@ -589,6 +849,42 @@ class RetryBudgetTest {
                 }));
         assertEquals(200, get(proxy, origin.url("/once")).statusCode());
         assertEquals(1, stat("upstream_rq_retry"));
+    }
+
+    @Test
+    void theFiltersRetryPolicyIsHeldToTheMaxRetriesBreaker() throws Exception {
+        // No server policy: the filter's alone retries, and max_retries=0 refuses it as overflow.
+        Origin origin = new Origin(0);
+        HttpProxyServer proxy = start(MicroProxy.bootstrap()
+                .withFiltersSource(policyFor("/once", retry5xx().numRetries(3).build()))
+                .withCircuitBreakers(CircuitBreakers.of(new CircuitBreakers.Thresholds(1024, 1024, 1024, 0))));
+        HttpResponse<String> response = get(proxy, origin.url("/once"));
+        assertEquals(503, response.statusCode());
+        assertEquals("503", response.body(), "the origin's own answer");
+        assertEquals(1, origin.arrivals.get(), "no retry sent");
+        assertEquals(0, stat("upstream_rq_retry"));
+        assertEquals(1, stat("upstream_rq_retry_overflow"));
+        assertEquals(0, retryOpen());
+        FlowRecord r = flows.await("the 503 record", x -> x.responseCode() == 503);
+        assertTrue(r.responseFlags().contains(ResponseFlag.UPSTREAM_OVERFLOW), r.toString());
+    }
+
+    @Test
+    void theFiltersRetryPolicyTakesAMaxRetriesSlotForEachRetry() throws Exception {
+        // max_retries=1 and the filter's policy: one of three requests failing together is retried.
+        Origin origin = new Origin(3);
+        HttpProxyServer proxy = start(MicroProxy.bootstrap()
+                .withFiltersSource(policyFor("/fail", retry5xx().build()))
+                .withCircuitBreakers(CircuitBreakers.of(new CircuitBreakers.Thresholds(1024, 1024, 1024, 1))));
+        List<CompletableFuture<HttpResponse<String>>> sent = sendAll(proxy, origin.url("/fail"), 3);
+        TestSupport.eventually("2 refused retries answered 503", () -> done(sent, 503) == 2);
+        TestSupport.eventually("the retry at the origin", () -> origin.arrivals.get() == 4);
+        assertEquals(1, retryOpen(), "open while the retry is in progress");
+        origin.releaseRetries();
+        assertEquals(sorted(1, 2), statuses(sent));
+        assertEquals(1, stat("upstream_rq_retry"));
+        assertEquals(2, stat("upstream_rq_retry_overflow"));
+        TestSupport.eventually("the breaker closed", () -> retryOpen() == 0);
     }
 
     @Test

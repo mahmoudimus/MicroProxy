@@ -23,6 +23,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.microproxy.CircuitBreakers;
 import org.microproxy.FlowRecord;
 import org.microproxy.H2StreamClient;
 import org.microproxy.HttpProxyServer;
@@ -213,6 +214,39 @@ class ScriptedUpstreamPolicyTest {
         }
         assertEquals(paths.size(), stat("upstream_rq_retry"));
         assertEquals(2 * paths.size(), origin.arrivals.get());
+    }
+
+    @Test
+    void aScriptsRetryPolicyIsHeldToTheMaxRetriesBreaker() throws Exception {
+        Origin origin = origin();
+        // No proxy policy: the script's alone retries, and max_retries=0 refuses it as overflow.
+        HttpProxyServer proxy = start("""
+                def upstream_policy(req, ctx):
+                    return {"retry_on": "5xx", "num_retries": 3}
+                """, MicroProxy.bootstrap()
+                .withCircuitBreakers(CircuitBreakers.of(new CircuitBreakers.Thresholds(1024, 1024, 1024, 0))));
+        HttpResponse<String> response = get(proxy, origin.url("/refused"));
+        assertEquals(503, response.statusCode(), response.body());
+        assertEquals(1, origin.arrivals.get(), "no retry sent");
+        assertEquals(0, stat("upstream_rq_retry"));
+        assertEquals(1, stat("upstream_rq_retry_overflow"));
+        FlowRecord r = flows.await("the 503 record", x -> x.responseCode() == 503);
+        assertTrue(r.responseFlags().contains(ResponseFlag.UPSTREAM_OVERFLOW), r.toString());
+    }
+
+    @Test
+    void aScriptsRetryPolicyKeepsTheProxysRetryBudget() throws Exception {
+        Origin origin = origin();
+        // The script's policy has no budget: the proxy's budget of nothing refuses its retry.
+        HttpProxyServer proxy = start("""
+                def upstream_policy(req, ctx):
+                    return {"retry_on": "5xx", "num_retries": 3}
+                """, MicroProxy.bootstrap().withRetryPolicy(RetryPolicy.builder().budget(0, 0).build()));
+        HttpResponse<String> response = get(proxy, origin.url("/budget"));
+        assertEquals(503, response.statusCode(), response.body());
+        assertEquals(1, origin.arrivals.get(), "no retry sent");
+        assertEquals(0, stat("upstream_rq_retry"));
+        assertEquals(1, stat("upstream_rq_retry_overflow"));
     }
 
     // ---------------------------------------------------------------------------------------
