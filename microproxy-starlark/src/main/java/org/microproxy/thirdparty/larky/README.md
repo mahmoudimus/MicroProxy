@@ -14,9 +14,14 @@ Copied (packages under `org.microproxy.thirdparty.larky`):
 - `modules/`: `BinasciiModule` (`jbinascii`), `C99MathModule` (`c99math`), `CodecsModule`
   (`codecs`), `CollectionsModule` (`jcollections`), `ResultModule` (`jresult`), `StructModule`
   (`jstruct`), `SysModule` (`sys`), `ZLibModule` (`jzlib`), `XMLModule` (`jxml`) with
-  `xml/LarkyXMLNamespaceContext`; `codecs/`, `globals/`, `types/` (and `results/`, `structs/`),
+  `xml/LarkyXMLNamespaceContext`, `UrllibModule` (`jurllib`) with `urllib/` (`UrlParts`,
+  `UrllibRequest`), and `multidict/` (`MultiDictModule`, `jmultidict`, with `LarkyMultiDict` and
+  `Args`; from starlarky 1.4.1); `codecs/`, `globals/` (with 1.4.1's `UrlSplitter`), `types/`
+  (and `results/`, `structs/`),
   `testing/AssertionsModule` (`assertions`), and from `utils/` `ByteArrayUtil` and `StringCache`.
-- `objects/` (Larky's Python object model).
+- `objects/` (Larky's Python object model), with 1.4.1's classes written in Java
+  (`LarkyNativeClass`, `LarkyNativeObject`, `descriptor/LarkyNativeMethod` and
+  `descriptor/LarkyNativeProperty`).
 - `re/PyRegexTranslator` (adapted, see below).
 - Into the interpreter's packages (they need package access): `StarlarkEvalWrapper`,
   `StarlarkSequence`, `StarlarkIterator`, `NamedTuple` (from the `larky` module's
@@ -62,8 +67,22 @@ Changes from upstream:
   `Mutability` (for freezing), not the thread. `larky.property`'s `get`/`set` take the caller's
   thread and declare their parameters. `StarlarkUtil.valueToStarlark` returns a frozen `Dict` as
   it is instead of copying it (which would rehash struct keys).
-- `@vendor//multidict`'s version counter, shared by every script that loads the module, is a
-  `larky.utils.ThreadsafeCounter`.
+- From starlarky 1.4.1 (#903, #904): `@vendor//multidict` is a facade over the native
+  `LarkyMultiDict` (`_multidict_core.star`), `urllib.request.Request` is the native
+  `UrllibRequest`, `urllib.parse` splits short URLs natively (`_split_url`) and its `unwrap` and
+  `_split*` helpers call `jurllib`, and `larky.star`'s `_is_instance` tries `_builtin_instance`
+  first. A multidict's version counts its own changes (the shared counter is gone). Left out:
+  `LarkyHttpMultiDict` and `MultiDictModule.new_http_headers` (only `@vgs//http` used them),
+  `LarkyMultiDict.visitItems` and the helpers only that subclass used. Adapted: an instance of a
+  class written in Java keeps no thread (`LarkyNativeObject.getCurrentThread()` is
+  `StarlarkThread.current()`, and a write from Java outside an evaluation fails through
+  `StarlarkUtil.requireCaller`); a multidict compared from Java outside an evaluation with
+  anything but another multidict is unequal, since that comparison runs script code. Native loops
+  charge their steps through `StarlarkThread.chargeSteps` (see the interpreter's `README.md`), so
+  they stop at the step, memory and time budgets and report which ran out; instances, multidict
+  entries, requests' fields and `StarlarkStrings`' new strings count against the allocation
+  budget. Every method that changes a native instance checks its mutability first, so one made
+  at a shared module's top level, frozen with it, is only read.
 - The native module classes, `classmethod`/`staticmethod`, `LarkyBoundedWhileTrue` and Larky's
   `Sentinel` carry Error Prone's `@Immutable` (starlarky #848), as documentation: MicroProxy does
   not run Error Prone. `org.microproxy.thirdparty.IsolationStructureTest` (test) fails on a new

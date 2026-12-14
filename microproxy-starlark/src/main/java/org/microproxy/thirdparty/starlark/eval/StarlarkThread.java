@@ -139,6 +139,33 @@ public final class StarlarkThread {
   }
 
   /**
+   * MicroProxy: charges {@code n} steps of work done in Java for this thread (a builtin's loop over
+   * a collection, say) to the step budget, and fails as the interpreter's own step check does:
+   * when the steps reach the limit, or once the thread is past its allocation budget (which sets
+   * the limit to 0), or past its deadline. A step failure spends the rest of the budget and records
+   * the budget it ran out of ({@link #exceededBudget}), so the host reports it as the interpreter's
+   * failures are. Unlike {@link #incrementExecutedSteps}, it checks the limit at once.
+   *
+   * @param n the number of steps, not negative
+   * @throws EvalException if the thread has run out of steps, memory or time
+   */
+  public void chargeSteps(long n) throws EvalException {
+    Preconditions.checkArgument(n >= 0, "negative step count");
+    if (n >= stepLimit - steps) {
+      if (steps < stepLimit) {
+        steps = stepLimit; // spend the rest, as the interpreter's ++steps >= stepLimit does
+      }
+      throw tooManySteps();
+    }
+    steps += n;
+    if (expired || (hasDeadline && isExpired())) {
+      expired = true;
+      exceeded = Budget.TIME;
+      throw new EvalException("Starlark computation cancelled: past expiration date");
+    }
+  }
+
+  /**
    * The error for a step at {@code stepLimit}: too many steps, or (MicroProxy) the allocation
    * budget, which {@link #allocateLater} could not report itself. It records the budget.
    */

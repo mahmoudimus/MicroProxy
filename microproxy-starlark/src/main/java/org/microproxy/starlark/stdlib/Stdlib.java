@@ -24,11 +24,13 @@ import org.microproxy.thirdparty.larky.modules.RegexModule;
 import org.microproxy.thirdparty.larky.modules.ResultModule;
 import org.microproxy.thirdparty.larky.modules.StructModule;
 import org.microproxy.thirdparty.larky.modules.SysModule;
+import org.microproxy.thirdparty.larky.modules.UrllibModule;
 import org.microproxy.thirdparty.larky.modules.XMLModule;
 import org.microproxy.thirdparty.larky.modules.ZLibModule;
 import org.microproxy.thirdparty.larky.modules.codecs.TextUtil;
 import org.microproxy.thirdparty.larky.modules.globals.LarkyGlobals;
 import org.microproxy.thirdparty.larky.modules.globals.PythonBuiltins;
+import org.microproxy.thirdparty.larky.modules.multidict.MultiDictModule;
 import org.microproxy.thirdparty.larky.modules.testing.AssertionsModule;
 import org.microproxy.thirdparty.larky.objects.LarkyClassMethod;
 import org.microproxy.thirdparty.larky.objects.LarkyStaticMethod;
@@ -151,10 +153,12 @@ public final class Stdlib {
                 .put("jbinascii", BinasciiModule.INSTANCE)
                 .put("jcollections", CollectionsModule.INSTANCE)
                 .put("jhashlib", HashlibModule.INSTANCE)
+                .put("jmultidict", MultiDictModule.INSTANCE)
                 .put("jrandom", RandomModule.INSTANCE)
                 .put("jregex", RegexModule.INSTANCE)
                 .put("jresult", ResultModule.INSTANCE)
                 .put("jstruct", StructModule.INSTANCE)
+                .put("jurllib", UrllibModule.INSTANCE)
                 .put("json", JsonModule.INSTANCE)
                 .put("jxml", XMLModule.INSTANCE)
                 .put("jzlib", ZLibModule.INSTANCE)

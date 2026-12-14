@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.google.common.collect.ListMultimap;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -69,7 +70,7 @@ class SharedModuleConcurrencyTest {
                 same = {S2: 1}[S3]
                 text = repr([S])
                 falsy = bool(S)
-                # a shared library module: multidict's version counter and struct methods
+                # a shared library module: a native multidict, its version and methods
                 md = multidict.CIMultiDict()
                 md.add("x-tag", tag)
                 for i in range(n):
@@ -144,35 +145,65 @@ class SharedModuleConcurrencyTest {
         }
     }
 
-    /** multidict's version counter is shared by every script that loads the module. */
+    /**
+     * Native multidicts and urllib requests (starlarky 1.4.1) made from the shared {@code
+     * @vendor//multidict} and {@code @stdlib//urllib/request} modules belong to the evaluation that
+     * makes them: each evaluation creates, changes and reads its own, with versions that count only
+     * its own changes, while a multidict and a request in the script's frozen globals, read by
+     * every evaluation at once, reject changes. Each call's entries and steps are charged to that
+     * call.
+     */
     @Test
-    void multidictVersionsStayDistinctAcrossConcurrentScripts() throws Exception {
+    void nativeMultidictsAndRequestsBelongToTheirEvaluation() throws Exception {
         StarlarkScript script = StarlarkScript.compile("""
                 load("@vendor//multidict", "multidict")
+                load("@stdlib//urllib/request", "Request")
+                load("@vendor//option/result", "safe")
 
-                def versions(n):
-                    out = []
+                SHARED = multidict.CIMultiDict([("A", "1"), ("a", "2")])
+                SHARED_REQUEST = Request("http://shared.example/p", headers={"x-a": "1"})
+
+                def _add_shared():
+                    SHARED.add("b", "3")
+
+                def _set_shared_url():
+                    SHARED_REQUEST.full_url = "http://other.example/"
+
+                def run(tag, n):
+                    md = multidict.CIMultiDict()
                     for i in range(n):
-                        md = multidict.MultiDict()
-                        md.add("k", str(i))
-                        out.append(multidict.getversion(md))
-                    return out
-                """, "versions.star", StarlarkScript.Limits.DEFAULT, Map.of());
-        int perCall = 50;
-        Map<Object, Boolean> seen = new ConcurrentHashMap<>();
+                        md.add("k", "%s-%d" % (tag, i))
+                    md["x-tag"] = tag
+                    if len(md.getall("K")) != n or md["X-TAG"] != tag:
+                        fail("wrong entries")
+                    req = Request("http://%s.example/p?q=%d" % (tag, n), headers={"x-tag": tag})
+                    req.add_header("x-n", str(n))
+                    if req.host != tag + ".example" or req.get_header("X-tag") != tag:
+                        fail("wrong request")
+                    if SHARED.getall("a") != ["1", "2"] or SHARED_REQUEST.host != "shared.example":
+                        fail("shared values changed")
+                    if safe(_add_shared)().is_ok or safe(_set_shared_url)().is_ok:
+                        fail("a frozen value accepted a change")
+                    return [multidict.getversion(md), len(md), req.get_full_url()]
+                """, "native_shared.star", StarlarkScript.Limits.DEFAULT, Map.of());
+        int n = 20;
         ExecutorService pool = Executors.newFixedThreadPool(THREADS);
         CountDownLatch start = new CountDownLatch(1);
         try {
             List<Future<?>> futures = new ArrayList<>();
             for (int t = 0; t < THREADS; t++) {
+                String tag = "t" + t;
                 futures.add(pool.submit(() -> {
                     start.await();
                     for (int round = 0; round < 10; round++) {
                         try (Mutability mu = Mutability.create("call")) {
-                            for (Object v : (List<?>) script.call("versions", mu, StarlarkInt.of(perCall))) {
-                                assertNull(seen.put(v, Boolean.TRUE), "version " + v + " handed out twice");
-                            }
+                            List<?> out = (List<?>) script.call("run", mu, tag, StarlarkInt.of(n));
+                            // created empty (1), n adds and one replacement: no other evaluation's changes
+                            assertEquals(StarlarkInt.of(n + 2), out.get(0), tag);
+                            assertEquals(StarlarkInt.of(n + 1), out.get(1), tag);
+                            assertEquals("http://" + tag + ".example/p?q=" + n, out.get(2), tag);
                         }
+                        assertNull(StarlarkThread.current(), tag);
                     }
                     return null;
                 }));
@@ -184,7 +215,10 @@ class SharedModuleConcurrencyTest {
         } finally {
             pool.shutdownNow();
         }
-        assertTrue(seen.size() >= THREADS * 10 * perCall, "versions: " + seen.size());
+        @SuppressWarnings("unchecked")
+        ListMultimap<Object, Object> sharedGlobal = (ListMultimap<Object, Object>) script.global("SHARED");
+        List<Object> shared = script.read(thread -> List.copyOf(sharedGlobal.get("a")));
+        assertEquals(List.of("1", "2"), shared);
     }
 
     /**

@@ -61,6 +61,16 @@ Changes from upstream:
   gave up at the deadline).
 - From the `larky` runtime, struct (`SimpleStruct`) and object (`LarkyPyObject`) constructors and
   `codecs.decode` count what they make too.
+- From starlarky 1.4.1 (#904): `Structure.Threaded`, a structure whose fields run code and so
+  receive the executing thread for `x.f`, `getattr(x, "f")` and `x.f = v` (`Eval`, `EvalUtils.setField`,
+  `Starlark.getattr`); and `StarlarkOperators` and `StarlarkStrings`, public entry points to
+  package-private operators and string methods for Java-implemented types. `StarlarkStrings.lower`
+  throws `EvalException`, as MicroProxy's `str.lower` counts its result; `strip` and
+  `title(String, StarlarkSemantics)` count theirs with `allocateCurrentLater`.
+- `StarlarkThread.chargeSteps(n)` (MicroProxy) charges native work to the step budget and fails at
+  once as the interpreter's step check does: at the step limit (spending the rest of it), past the
+  allocation budget, or past the deadline, recording the budget in `exceededBudget()`. Upstream's
+  native step charging compared `getMaxExecutionSteps()` and threw an unrecorded error.
 
 The proxy-facing API lives in `org.microproxy.starlark`; nothing outside this module depends on
 these classes.
