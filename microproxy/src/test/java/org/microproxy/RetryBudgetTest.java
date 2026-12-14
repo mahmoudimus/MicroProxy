@@ -370,6 +370,70 @@ class RetryBudgetTest {
         assertEquals(0, stat("upstream_rq_retry"));
     }
 
+    /**
+     * Under {@code max_retries=0}, the retry {@code policy} would send after the first attempt at
+     * {@code url} is refused: that attempt's failure ({@code status}) stands, with {@code UO} and
+     * {@code upstream_rq_retry_overflow}, and the request goes to the origin once.
+     */
+    private void aMaxRetriesBreakerOfZeroRefusesTheRetryOf(String url, RetryPolicy policy, int status,
+            AtomicInteger arrivals) throws Exception {
+        HttpProxyServer proxy = start(MicroProxy.bootstrap().withRetryPolicy(policy)
+                .withCircuitBreakers(CircuitBreakers.of(new CircuitBreakers.Thresholds(1024, 1024, 1024, 0))));
+        assertEquals(status, get(proxy, url).statusCode());
+        assertEquals(0, stat("upstream_rq_retry"));
+        assertEquals(1, stat("upstream_rq_retry_overflow"));
+        if (arrivals != null) assertEquals(1, arrivals.get(), "sent once");
+        FlowRecord r = flows.await("the " + status + " record", x -> x.responseCode() == status);
+        assertTrue(r.responseFlags().contains(ResponseFlag.UPSTREAM_OVERFLOW), r.toString());
+        assertEquals(0, retryOpen());
+    }
+
+    @Test
+    void aMaxRetriesBreakerOfZeroRefusesTheRetryOfAConnectFailure() throws Exception {
+        int port;
+        try (ServerSocket closed = new ServerSocket(0, 1, TestSupport.LOOPBACK)) {
+            port = closed.getLocalPort();
+        }
+        aMaxRetriesBreakerOfZeroRefusesTheRetryOf("http://127.0.0.1:" + port + "/refused",
+                RetryPolicy.builder().retryOn(RetryOn.CONNECT_FAILURE).backoff(RetryBackoff.none()).build(), 502,
+                null);
+    }
+
+    @Test
+    void aMaxRetriesBreakerOfZeroRefusesTheRetryOfAReset() throws Exception {
+        AtomicInteger arrivals = new AtomicInteger();
+        TestSupport.RawServer origin = scripted((path, n, s, out) -> {
+            arrivals.incrementAndGet();
+            if (n == 0) {
+                s.close();
+            } else {
+                TestSupport.write(out, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+            }
+        });
+        aMaxRetriesBreakerOfZeroRefusesTheRetryOf(url(origin, "/reset"),
+                RetryPolicy.builder().retryOn(RetryOn.RESET).backoff(RetryBackoff.none()).build(), 502, arrivals);
+    }
+
+    @Test
+    void aMaxRetriesBreakerOfZeroRefusesTheRetryOfAPerTryTimeout() throws Exception {
+        CountDownLatch never = new CountDownLatch(1);
+        closeables.add(never::countDown);
+        AtomicInteger arrivals = new AtomicInteger();
+        TestSupport.RawServer origin = scripted((path, n, s, out) -> {
+            arrivals.incrementAndGet();
+            if (n == 0) {
+                never.await(20, TimeUnit.SECONDS);
+                s.close();
+            } else {
+                TestSupport.write(out, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+            }
+        });
+        aMaxRetriesBreakerOfZeroRefusesTheRetryOf(url(origin, "/slow"),
+                RetryPolicy.builder().retryOn(RetryOn.RESET).perTryTimeout(Duration.ofMillis(300))
+                        .backoff(RetryBackoff.none()).build(), 504, arrivals);
+        assertEquals(1, stat("upstream_rq_per_try_timeout"));
+    }
+
     /** Reads {@code in} up to {@code marker}; what came before it, if it does not come in time. */
     private static String readUntil(InputStream in, String marker) throws IOException {
         StringBuilder read = new StringBuilder();
