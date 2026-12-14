@@ -108,7 +108,9 @@ above.
 - Library: `stdlib/{binascii,builtins,compat,functools,itertools,math,struct}.star`,
   `stdlib/io/__init__.star`, `stdlib/xml/etree/__init__.star`, `vendor/escapes.star` (b0d93f7 =
   v1.4.1); `stdlib/larky.star` (v1.4.1); `stdlib/zlib.star` (v1.4.1, adapted);
-  `stdlib/re.star` and `vendor/six.star` (b0d93f7, adapted).
+  `vendor/six.star` (b0d93f7, adapted); `stdlib/re.star` (b0d93f7, adapted; starlarky's only
+  change through v1.4.1 is #904's comment about its `-Dlarky.moduleCache` switch, not taken, see
+  the Larky `README.md`).
 - Tests: `stdlib_tests/{test_asserts,test_builtins,test_collections,test_csv,test_format_builtin,test_io,test_larky,test_larky_struct_eq,test_percent_format,test_python_builtins_compat,test_re_cpython,test_str_python,test_zipfile}.star`
   and `vendor_tests/test_escapes.star` (b0d93f7 = v1.4.1);
   `stdlib_tests/{test_codecs,test_json,test_property_descriptor}.star`,
