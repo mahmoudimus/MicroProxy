@@ -801,6 +801,42 @@ class RetryBudgetTest {
     }
 
     @Test
+    void theFiltersRetryPolicyIsHeldToTheMaxRetriesBreaker() throws Exception {
+        // No server policy: the filter's alone retries, and max_retries=0 refuses it as overflow.
+        Origin origin = new Origin(0);
+        HttpProxyServer proxy = start(MicroProxy.bootstrap()
+                .withFiltersSource(policyFor("/once", retry5xx().numRetries(3).build()))
+                .withCircuitBreakers(CircuitBreakers.of(new CircuitBreakers.Thresholds(1024, 1024, 1024, 0))));
+        HttpResponse<String> response = get(proxy, origin.url("/once"));
+        assertEquals(503, response.statusCode());
+        assertEquals("503", response.body(), "the origin's own answer");
+        assertEquals(1, origin.arrivals.get(), "no retry sent");
+        assertEquals(0, stat("upstream_rq_retry"));
+        assertEquals(1, stat("upstream_rq_retry_overflow"));
+        assertEquals(0, retryOpen());
+        FlowRecord r = flows.await("the 503 record", x -> x.responseCode() == 503);
+        assertTrue(r.responseFlags().contains(ResponseFlag.UPSTREAM_OVERFLOW), r.toString());
+    }
+
+    @Test
+    void theFiltersRetryPolicyTakesAMaxRetriesSlotForEachRetry() throws Exception {
+        // max_retries=1 and the filter's policy: one of three requests failing together is retried.
+        Origin origin = new Origin(3);
+        HttpProxyServer proxy = start(MicroProxy.bootstrap()
+                .withFiltersSource(policyFor("/fail", retry5xx().build()))
+                .withCircuitBreakers(CircuitBreakers.of(new CircuitBreakers.Thresholds(1024, 1024, 1024, 1))));
+        List<CompletableFuture<HttpResponse<String>>> sent = sendAll(proxy, origin.url("/fail"), 3);
+        TestSupport.eventually("2 refused retries answered 503", () -> done(sent, 503) == 2);
+        TestSupport.eventually("the retry at the origin", () -> origin.arrivals.get() == 4);
+        assertEquals(1, retryOpen(), "open while the retry is in progress");
+        origin.releaseRetries();
+        assertEquals(sorted(1, 2), statuses(sent));
+        assertEquals(1, stat("upstream_rq_retry"));
+        assertEquals(2, stat("upstream_rq_retry_overflow"));
+        TestSupport.eventually("the breaker closed", () -> retryOpen() == 0);
+    }
+
+    @Test
     void aPerTryTimeoutTooLongToCountInNanosecondsNeverRunsOut() throws Exception {
         // 10^13 ms is past Long.MAX_VALUE ns (about 292 years): it saturates, as the other timeouts do.
         Origin origin = new Origin(0);
