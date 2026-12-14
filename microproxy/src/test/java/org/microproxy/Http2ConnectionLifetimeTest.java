@@ -92,15 +92,20 @@ class Http2ConnectionLifetimeTest {
         try (H2TestClient c = client(b -> b.withMaxRequestsPerConnection(2))) {
             c.get(1, "/one");
             assertEquals("done /one", body(c.response(1)));
-            c.get(3, "/two");
+            // The last stream stays open at the origin until stream 5 is refused. Once its streams are
+            // done the server may close the connection (RFC 9113 section 6.8), which would race the
+            // HEADERS for stream 5.
+            c.get(3, "/slow");
             Frame.GoAway goAway = c.awaitGoAway();
             assertEquals(3, goAway.lastStreamId(), "the second stream is the last");
             assertEquals(ErrorCode.NO_ERROR, goAway.error());
-            H2TestClient.Response two = c.response(3);
-            assertNull(two.reset());
-            assertEquals("done /two", body(two), "the last stream is served");
+            assertTrue(slowArrived.await(10, TimeUnit.SECONDS), "the last stream reached the origin");
             c.get(5, "/three");
             assertEquals(ErrorCode.REFUSED_STREAM, c.awaitReset(5).error(), "a stream after the last is refused");
+            release.countDown();
+            H2TestClient.Response two = c.response(3);
+            assertNull(two.reset());
+            assertEquals("done /slow", body(two), "the last stream is served");
             assertTrue(c.closedByServer(), "the connection closes once its streams are done");
         }
         assertEquals(1, value(REACHED));
