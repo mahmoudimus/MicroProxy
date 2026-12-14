@@ -33,7 +33,8 @@ An upstream is:
   synthetic cluster `tunnel:<backend>`: every backend inherits the default thresholds (per-host
   entries require `host:port`, so per-backend custom thresholds are not configurable via
   `forHost` or `--circuit-breakers-for`), `max_connections` does not apply, and both HTTP
-  requests and relayed `CONNECT` tunnels share `max_pending_requests` and `max_requests`.
+  requests and relayed `CONNECT` tunnels share `max_pending_requests` and `max_requests`. A retry
+  policy's retry of a relayed request takes a `max_retries` slot of `tunnel:<backend>`.
 
 A request counts against the upstream it is sent to. When a route lists several chained proxies
 (or a chained proxy and the direct connection), one whose `max_connections`,
@@ -85,6 +86,14 @@ A retry counts against the upstream its request is charged to (`max_requests`): 
 failed attempt went to. Unlike a request or `CONNECT` over the other thresholds, a retry over
 `max_retries` gets no `503` of its own: the attempt it would have replaced is the answer, with the
 `UO` response flag, as in Envoy.
+
+Every retry the [retry policy](#retry-policy) decides takes a `max_retries` slot (or room in the
+[retry budget](#retry-budget)), whatever made the attempt fail (a connect failure, a reset or
+refused stream, a per-try timeout or a retriable status), whatever the upstream speaks (HTTP/1.1,
+`h2`, `h2c` or `h3`), and whether the policy is the proxy's, a filter's or a Starlark script's.
+The proxy's own resends, of a request a reused connection closed before answering, of a stream
+the server or an agent left unprocessed (`GOAWAY`, `REFUSED_STREAM`), or after a `421`, are not
+policy retries: they take no `max_retries` slot, though they count in `upstream_rq_retry`.
 
 ### Compared with the pool's limits
 
