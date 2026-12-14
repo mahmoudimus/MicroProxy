@@ -166,6 +166,20 @@ Upstream changes from `b0d93f7` to v1.4.1 that are not taken, and why:
   caller's thread. #845's `EnvironmentBindingLoadTest` and #893's `ResourceContentStarFileTest`
   test classes that are not vendored (JSR-223, vault, `ResourceContentStarFile`).
 - #776 (a test-only module's message): in `ModuleSupplier` and the evaluator, not vendored.
+- Upstream tests of classes MicroProxy does not vendor (the evaluator, `LarkyScript`, JSR-223,
+  `@vgs//`): the package moves and harness edits of #849 (`SharedModuleIsolationTest`,
+  `TypeAnnotationTest`, `LarkyEvaluatorTest`, `StarlarkInteropTest`), #894 (`SafeRecoveryTest`)
+  and #895 (`CachedTestScript`, `LibraryInitStepsTest`); #920's `LarkyHttpMultiDictTest`; and
+  #904's `ArchitectureTest` (it also needs ArchUnit, a new dependency). The
+  `StructThreadIsolationTest` case #908 adds tests `_mutablestruct_factory` with the crypto
+  modules through JSR-223; MicroProxy's `StructThreadIsolationTest` has the other cases.
+- Already true of MicroProxy's own code, so nothing to port: #902's `PyRegexTranslator` change
+  (MicroProxy's `Translation` has only final fields and no RE2 piece list) and `RegexPattern`
+  change (MicroProxy's is final, holds a final `PyRegex` and has no pattern-less form, so the
+  null dereference it fixes cannot occur); #908's `@Immutable` import changes in `re/` (MicroProxy
+  rewrote those files); #904's `MutableStruct.setField(thread, ...)` (the `LarkyObject` default
+  delegates to `setField(name, value)`, which runs a property setter in the caller's thread); and
+  #901's `JsonModule` change (not vendored; MicroProxy's `@stdlib//json` is its own).
 - Out of scope for MicroProxy: cryptography, JOSE, OpenSSL, X.509, DUKPT, vault and `@vgs//`
   (#779, #783, #808, #857, #861, #863, #864, #868, #771, #834, #835); JSR-223 (#836, #841, #866);
   the REPL and CLI (#788, #859); starlarky's Python shim for its tests (#907,
