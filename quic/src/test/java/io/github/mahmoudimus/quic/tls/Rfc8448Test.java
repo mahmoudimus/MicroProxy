@@ -276,6 +276,6 @@ class Rfc8448Test {
         KeySchedule ks = new KeySchedule(CipherSuite.TLS_CHACHA20_POLY1305_SHA256);
         // RFC 9001 appendix A.5 gives this secret's "quic ku" successor.
         assertArrayEquals(hex("1223504755036d556342ee9361d253421a826c9ecdf3c7148684b36b714881f9"),
-                ks.nextApplicationSecret(secret));
+                ks.nextApplicationSecret(secret, io.github.mahmoudimus.quic.QuicVersion.V1));
     }
 }

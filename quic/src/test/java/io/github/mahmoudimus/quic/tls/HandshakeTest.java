@@ -102,7 +102,7 @@ class HandshakeTest {
         assertEquals(EncryptionLevel.HANDSHAKE, client.nextSecrets().level());
         assertNull(client.nextSecrets());
         assertNull(client.peerTransportParameters());
-        assertThrows(IllegalStateException.class, client::nextOneRttSecrets);
+        assertThrows(IllegalStateException.class, () -> client.nextOneRttSecrets(io.github.mahmoudimus.quic.QuicVersion.V1));
         client.readHandshake(EncryptionLevel.HANDSHAKE,
                 ByteBuffer.wrap(server.writeHandshake(EncryptionLevel.HANDSHAKE)));
         assertEquals(EncryptionLevel.ONE_RTT, client.nextSecrets().level());

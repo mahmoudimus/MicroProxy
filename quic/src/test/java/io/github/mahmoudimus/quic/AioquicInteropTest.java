@@ -61,7 +61,7 @@ import org.junit.jupiter.params.provider.ValueSource;
  *
  * <p>Skipped unless Python 3 with aioquic is available: the interpreter is {@code
  * -Dquic.interop.python}, else {@code $QUIC_INTEROP_PYTHON}, else {@code python3}. To run:
- * {@code python3 -m venv target/aioquic && target/aioquic/bin/pip install aioquic==1.4.0}, then
+ * {@code python3 -m venv target/aioquic && target/aioquic/bin/pip install aioquic==1.9.3}, then
  * {@code mvn -pl quic -am test -Dtest=AioquicInteropTest -Dsurefire.failIfNoSpecifiedTests=false
  * -Dquic.interop.python=$PWD/target/aioquic/bin/python}.
  */
@@ -265,10 +265,6 @@ class AioquicInteropTest {
         return out.stream();
     }
 
-    private static String aioquicName(CipherSuite suite) {
-        return suite.name().substring("TLS_".length());
-    }
-
     // ---------------------------------------------------------------------------------------
     // Java server, aioquic client
 
@@ -278,7 +274,7 @@ class AioquicInteropTest {
         try (EchoServer server = new EchoServer(javaServer(suite, group, false))) {
             String result = runClient(server.address(), "--streams", "2", "--size", "20000", "--close-code", "7",
                     "--close-reason", "done");
-            assertEquals(aioquicName(suite), field(result, "cipher_suite"));
+            assertEquals(suite.name(), field(result, "cipher_suite"));
             QuicConnection c = server.accepted.poll(10, TimeUnit.SECONDS);
             assertNotNull(c);
             assertEquals(suite, c.cipherSuite());
@@ -320,6 +316,22 @@ class AioquicInteropTest {
         }
     }
 
+    /** Key updates in version 2, started by aioquic's client in the middle of a transfer. */
+    @Test
+    void aioquicClientUpdatesKeysInVersion2() throws Exception {
+        try (EchoServer server = new EchoServer(javaServer(null, null, false))) {
+            String result = runClient(server.address(), "--version", "2", "--streams", "4", "--size", "1000000",
+                    "--key-updates", "3");
+            assertEquals(Integer.toString(QuicVersion.V2.wireValue()), field(result, "version"));
+            assertEquals(Long.toString(4 * 1_000_000L), field(result, "bytes"));
+            QuicConnection c = server.accepted.poll(10, TimeUnit.SECONDS);
+            assertNotNull(c);
+            assertEquals(QuicVersion.V2, c.version());
+            assertTrue(c.stats().keyUpdates() >= 3, c.stats().toString());
+            assertTrue(server.errors().isEmpty(), server.errors().toString());
+        }
+    }
+
     /** A Java server with compatible version negotiation on, preferring version 2. */
     private static EchoServer negotiatingServer(boolean retry) throws IOException {
         return new EchoServer(javaServer(null, null, retry).toBuilder().compatibleVersionNegotiation(true).build(),
@@ -343,7 +355,10 @@ class AioquicInteropTest {
             assertEquals(new VersionInformation(QuicVersion.V1.wireValue(),
                     List.of(QuicVersion.V1.wireValue(), QuicVersion.V2.wireValue())),
                     c.withLock(() -> c.connection().peerParams().versionInformation()), "aioquic offered version 2");
-            assertEquals(retry ? 1 : 0, server.server.endpointStats().retriesSent());
+            // A Retry for each Initial datagram without a token: aioquic's ClientHello, with its
+            // X25519MLKEM768 key share, takes two
+            long retries = server.server.endpointStats().retriesSent();
+            assertTrue(retry ? retries >= 1 : retries == 0, "Retries sent: " + retries);
             assertTrue(server.errors().isEmpty(), server.errors().toString());
         }
     }
@@ -494,7 +509,7 @@ class AioquicInteropTest {
     @MethodSource("suitesAndGroups")
     void aioquicServerChoosesSuite(CipherSuite suite, NamedGroup group) throws Exception {
         // aioquic takes the client's first key share, so the Java client's group is the one used
-        try (PythonServer py = new PythonServer("--cipher-suite", aioquicName(suite));
+        try (PythonServer py = new PythonServer("--cipher-suite", suite.name());
                 QuicClient client = QuicClient.create(javaClient(null, group, QuicVersion.V1))) {
             assertTrue(py.address().getPort() > 0);
             QuicConnection c = client.connect(py.address(), "localhost", Duration.ofSeconds(20));
@@ -502,7 +517,7 @@ class AioquicInteropTest {
             assertEquals(group, c.keyExchangeGroup());
             byte[] d = LoopbackTest.data(1, 30_000);
             assertArrayEquals(EchoServer.sha256().digest(d), LoopbackTest.echo(c, d));
-            assertTrue(py.await("CONNECTED ").endsWith(aioquicName(suite)));
+            assertTrue(py.await("CONNECTED ").endsWith(suite.name()));
             c.close(9, "bye from java");
             assertEquals("TERMINATED 9 bye from java", py.await("TERMINATED"));
         }
@@ -654,6 +669,27 @@ class AioquicInteropTest {
         }
     }
 
+    /**
+     * Key updates in version 2, started by the Java client, each followed by an echo: both sides
+     * derive the next keys with "quicv2 ku" (RFC 9369 section 3.3.2), as aioquic has since 1.7.1.
+     */
+    @Test
+    void javaClientUpdatesKeysInVersion2() throws Exception {
+        try (PythonServer py = new PythonServer();
+                QuicClient client = QuicClient.create(javaClient(null, null, QuicVersion.V2))) {
+            QuicConnection c = client.connect(py.address(), "localhost", Duration.ofSeconds(20));
+            assertEquals(QuicVersion.V2, c.version());
+            long before = c.stats().keyUpdates();
+            for (int i = 0; i < 3; i++) {
+                LoopbackTest.pollUntil(c::updateKeys, Duration.ofSeconds(10));
+                byte[] d = LoopbackTest.data(200 + i, 300_000);
+                assertArrayEquals(EchoServer.sha256().digest(d), LoopbackTest.echo(c, d), "after update " + (i + 1));
+            }
+            assertTrue(c.stats().keyUpdates() >= before + 3, c.stats().toString());
+            c.close();
+        }
+    }
+
     // ---------------------------------------------------------------------------------------
     // Migration
 
@@ -705,27 +741,22 @@ class AioquicInteropTest {
     }
 
     /**
-     * The Java client's probe of a new path (PATH_CHALLENGE from a new port) gets no PATH_RESPONSE
-     * from aioquic's server on any path: aioquic queues the response on the probed path, and writes
-     * responses only on the path it sends on, which a probing packet never makes the new one. Its
-     * qlog shows the challenges received and no PATH_RESPONSE sent at all, so this is not a
-     * response the client missed on its old socket (which it keeps reading while it probes, and
-     * would match by its data). The migration fails and the connection carries on where it was;
-     * {@link QuicConnection#rebind}, whose packets are not probing, moves it.
+     * The Java client probes a new path (PATH_CHALLENGE from a new port) and aioquic's server
+     * answers it there, so the migration completes and the connection carries on from the new
+     * port. Its qlog shows the challenge received and a PATH_RESPONSE sent.
      */
     @Test
-    void javaClientProbeIsNotAnsweredByAioquicAndTheConnectionStays() throws Exception {
+    void javaClientMigratesAndAioquicAnswersTheProbe() throws Exception {
         Path qlog = Files.createTempDirectory(dir, "qlog");
         try (PythonServer py = new PythonServer("--qlog", qlog.toString());
                 QuicClient client = QuicClient.create(javaClient(null, null, QuicVersion.V1))) {
             QuicConnection c = client.connect(py.address(), "localhost", Duration.ofSeconds(20));
             InetSocketAddress before = c.localAddress();
-            IOException e = org.junit.jupiter.api.Assertions.assertThrows(IOException.class,
-                    () -> c.migrate(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0)));
-            assertTrue(e.getMessage().contains("no PATH_RESPONSE"), e.getMessage());
-            assertEquals(before, c.localAddress());
+            InetSocketAddress after = c.migrate(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+            assertTrue(after.getPort() != before.getPort(), before + " -> " + after);
+            assertEquals(after, c.localAddress());
             byte[] d = LoopbackTest.data(33, 300_000);
-            assertArrayEquals(EchoServer.sha256().digest(d), LoopbackTest.echo(c, d));
+            assertArrayEquals(EchoServer.sha256().digest(d), LoopbackTest.echo(c, d), "on the new path");
             c.close();
             py.await("TERMINATED"); // the qlog is written as the connection ends
         }
@@ -736,7 +767,7 @@ class AioquicInteropTest {
             trace = Files.readString(all.get(0));
         }
         assertTrue(count(trace, "\"frame_type\": \"path_challenge\"") > 0, "aioquic received the probe");
-        assertEquals(0, count(trace, "\"frame_type\": \"path_response\""), "and answered it on no path");
+        assertTrue(count(trace, "\"frame_type\": \"path_response\"") > 0, "and answered it");
     }
 
     private static int count(String text, String what) {

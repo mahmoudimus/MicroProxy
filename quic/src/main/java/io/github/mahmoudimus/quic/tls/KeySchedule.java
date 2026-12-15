@@ -5,6 +5,7 @@ package io.github.mahmoudimus.quic.tls;
 
 import io.github.mahmoudimus.quic.CipherSuite;
 import io.github.mahmoudimus.quic.Hkdf;
+import io.github.mahmoudimus.quic.QuicVersion;
 import java.security.InvalidKeyException;
 import java.security.NoSuchAlgorithmException;
 import javax.crypto.Mac;
@@ -27,8 +28,6 @@ final class KeySchedule {
     static final String RESUMPTION_PSK_BINDER = "res binder";
     static final String CLIENT_EARLY_TRAFFIC = "c e traffic";
     static final String EARLY_EXPORTER_MASTER = "e exp master";
-    /** The QUIC key update label (RFC 9001 section 6.1). */
-    static final String QUIC_KEY_UPDATE = "quic ku";
 
     private final CipherSuite suite;
     private final Hkdf hkdf;
@@ -118,9 +117,12 @@ final class KeySchedule {
         }
     }
 
-    /** The next generation of a 1-RTT traffic secret (RFC 9001 section 6.1). */
-    byte[] nextApplicationSecret(byte[] secret) {
-        return hkdf.expandLabel(secret, QUIC_KEY_UPDATE, new byte[0], hkdf.hashLength());
+    /**
+     * The next generation of a 1-RTT traffic secret (RFC 9001 section 6.1), with the version's key
+     * update label: {@code "quic ku"}, or {@code "quicv2 ku"} in version 2 (RFC 9369 section 3.3.2).
+     */
+    byte[] nextApplicationSecret(byte[] secret, QuicVersion version) {
+        return hkdf.expandLabel(secret, version.keyUpdateLabel(), new byte[0], hkdf.hashLength());
     }
 
     /**

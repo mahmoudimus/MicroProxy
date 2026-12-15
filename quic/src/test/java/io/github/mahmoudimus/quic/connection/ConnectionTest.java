@@ -17,6 +17,7 @@ import io.github.mahmoudimus.quic.CipherSuite;
 import io.github.mahmoudimus.quic.QuicException;
 import io.github.mahmoudimus.quic.QuicVersion;
 import io.github.mahmoudimus.quic.crypto.DirectionalKeys;
+import io.github.mahmoudimus.quic.crypto.HeaderKey;
 import io.github.mahmoudimus.quic.crypto.Keys;
 import io.github.mahmoudimus.quic.crypto.PacketKey;
 import io.github.mahmoudimus.quic.frame.Frame;
@@ -465,6 +466,64 @@ class ConnectionTest {
             assertArrayEquals(MSG, readAvailable(client, s));
         }
         assertEquals(client.keyPhase(), server.keyPhase());
+    }
+
+    /**
+     * A key update derives the next secret with the version's label (RFC 9001 section 6.1, RFC 9369
+     * section 3.3.2): "quic ku" in version 1, "quicv2 ku" in version 2. The client's packets after
+     * an update must open with keys derived here from its first 1-RTT secret, apart from the
+     * connection's own derivation: two endpoints sharing a wrong label would agree with each other.
+     */
+    @Test
+    void keyUpdateDerivesTheNextSecretWithTheVersionsLabel() throws Exception {
+        for (QuicVersion version : QuicVersion.values()) {
+            for (CipherSuite suite : CipherSuite.values()) {
+                Pair pair = new Pair();
+                byte[][] first = new byte[1][];
+                KeyLog log = (label, random, secret) -> {
+                    if (label.equals("CLIENT_TRAFFIC_SECRET_0")) {
+                        first[0] = secret.clone();
+                    }
+                };
+                TlsConfig tls = TlsConfig.builder().serverName("localhost")
+                        .trustManager(TestCerts.CA.trustManager()).alpnProtocols(Pair.ALPN)
+                        .cipherSuites(suite).build();
+                Connection client = pair.connect(ClientConfig.builder(tls).version(version)
+                        .transport(TransportConfig.builder().keyLog(log).build()).build());
+                Connection server = pair.serverConnection();
+                Pair.assertConnected(client, server);
+                pair.drive();
+                assertEquals(version, client.version());
+                assertNotNull(first[0], "the client's first 1-RTT secret");
+                HeaderKey header = server.recovery().space(SpaceId.DATA).keys().remote().header();
+
+                List<ByteBuffer> captured = new ArrayList<>();
+                pair.dropFromClient = d -> {
+                    captured.add(ByteBuffer.allocate(d.remaining()).put(d.duplicate()).flip());
+                    return false;
+                };
+                assertTrue(client.forceKeyUpdate());
+                StreamId s = client.openStream(Dir.BI);
+                client.write(s, ByteBuffer.wrap(MSG));
+                pair.drive();
+                pair.dropFromClient = d -> false;
+                assertEquals(s, server.acceptStream(Dir.BI));
+                assertArrayEquals(MSG, readAvailable(server, s));
+
+                String label = version == QuicVersion.V1 ? "quic ku" : "quicv2 ku";
+                byte[] next = suite.hkdf().expandLabel(first[0], label, new byte[0], suite.hkdf().hashLength());
+                DirectionalKeys expected = new DirectionalKeys(header, PacketKey.fromSecret(suite, next, version));
+                int opened = 0;
+                for (ByteBuffer d : captured) {
+                    ProtectedPacket pp = ProtectedPacket.parse(d.duplicate(), EndpointConfig.defaults().cidLength());
+                    if (pp.type() == PacketType.ONE_RTT && pp.unprotect(expected, -1) != null) {
+                        opened++;
+                    }
+                }
+                assertTrue(opened > 0, version + " " + suite + ": no packet of " + captured.size()
+                        + " opened with the keys from \"" + label + "\"");
+            }
+        }
     }
 
     @Test

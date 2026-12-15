@@ -24,8 +24,8 @@ jobs:
     # failure rather than a skip.
     # - aioquic: as client and as server of the Java QUIC stack, session resumption with 0-RTT each
     #   way, connection migration each way (aioquic's client moving to a new port mid-transfer, the
-    #   Java client rebinding against aioquic's server, whose probe aioquic never answers on any
-    #   path, checked from its qlog), and on either side of the proxy's HTTP/3 (reverse mode,
+    #   Java client rebinding against aioquic's server, and migrating to a new port after aioquic
+    #   answers its probe, checked from its qlog), and on either side of the proxy's HTTP/3 (reverse mode,
     #   upstream, scripts, transparent QUIC, intercepted and relayed, the forward proxy's CONNECT,
     #   WebSockets and CONNECT-UDP, raw QUIC through the QUIC stream hooks, redirected and inside
     #   CONNECT-UDP, and DNS over QUIC through the message hooks).
@@ -58,7 +58,7 @@ jobs:
           cache: false
       - name: Install the interop peers
         # Into the runner's Python, outside the repository; pip keeps its cache in the home directory
-        run: python -m pip install aioquic==1.4.0 opentelemetry-proto==1.45.1 grpcio==1.84.0
+        run: python -m pip install aioquic==1.9.3 opentelemetry-proto==1.45.1 grpcio==1.84.0
       - name: Build and run every test
         run: >-
           mvn --batch-mode verify

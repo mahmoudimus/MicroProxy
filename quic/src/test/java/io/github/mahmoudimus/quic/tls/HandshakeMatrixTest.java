@@ -74,8 +74,8 @@ class HandshakeMatrixTest {
         // Key updates: both sides derive the same next generations with "quic ku".
         Secrets oneRtt = h.clientSecrets.get(EncryptionLevel.ONE_RTT);
         for (int generation = 0; generation < 3; generation++) {
-            Secrets c = h.client.nextOneRttSecrets();
-            Secrets s = h.server.nextOneRttSecrets();
+            Secrets c = h.client.nextOneRttSecrets(io.github.mahmoudimus.quic.QuicVersion.V1);
+            Secrets s = h.server.nextOneRttSecrets(io.github.mahmoudimus.quic.QuicVersion.V1);
             assertArrayEquals(c.client(), s.client());
             assertArrayEquals(c.server(), s.server());
             assertArrayEquals(suite.hkdf().expandLabel(oneRtt.client(), "quic ku", new byte[0],
