@@ -1,18 +1,24 @@
 name: Maven repository cache
 description: >-
   Restores ~/.m2/repository from this job's cache for the exact pom.xml set, else from this job's most recent one,
-  else from any job's, so that a pom.xml change (every version bump) downloads only what is new instead of every
-  plugin and dependency again. setup-java's `cache: maven` has no such fallback, and its one key per pom set is
-  shared by every job: the first job to finish saves only what it used, and every other job then restores that
-  exactly and never saves its own. Here each job keeps its own. MicroProxy's own artifacts are not cached: a job
-  builds them. It also makes Maven retry downloads that Central refuses (HTTP 429/503) six times instead of three,
-  waiting 10 s longer before each (210 s in all): a job whose cache misses still downloads, and Central rate-limits
-  the runners. Maven 3.10 (Resolver 2) reads these settings as aether.transport.http.*; Maven 3.9 (Resolver 1.9),
-  which some jobs still run, reads aether.connector.http.*. Both are set, since each ignores the other's names.
+  and only when this job has none, from any job's, so that a pom.xml change (every version bump) downloads only
+  what is new instead of every plugin and dependency again. The job's own caches are tried in a step of their own
+  because GitHub searches the run's ref for every restore key before the base branch: with all the keys in one
+  step, another job's cache saved earlier in the same pull request run won over this job's own cache on main and
+  lacked plugins only this job uses. setup-java's `cache: maven` has no such fallback, and its one key per pom set
+  is shared by every job: the first job to finish saves only what it used, and every other job then restores that
+  exactly and never saves its own. Here each job keeps its own, saved at the end of the job when its exact key is
+  new. MicroProxy's own artifacts are not cached: a job builds them. It also makes Maven retry downloads that
+  Central refuses (HTTP 429/503) six times instead of three, waiting 10 s longer before each (210 s in all): a job
+  whose cache misses still downloads, and Central rate-limits the runners. Maven 3.10 (Resolver 2) reads these
+  settings as aether.transport.http.*; Maven 3.9 (Resolver 1.9), which some jobs still run, reads
+  aether.connector.http.*. Both are set, since each ignores the other's names.
 runs:
   using: composite
   steps:
-    - uses: actions/cache@v6.1.0
+    - name: Restore this job's Maven cache
+      id: own
+      uses: actions/cache/restore@v6.1.0
       with:
         path: |
           ~/.m2/repository
@@ -20,8 +26,25 @@ runs:
         key: maven-${{ runner.os }}-${{ github.job }}-${{ hashFiles('**/pom.xml') }}
         restore-keys: |
           maven-${{ runner.os }}-${{ github.job }}-
+    - name: Restore another job's Maven cache when this job has none
+      if: steps.own.outputs.cache-matched-key == ''
+      uses: actions/cache/restore@v6.1.0
+      with:
+        path: |
+          ~/.m2/repository
+          !~/.m2/repository/io/github/mahmoudimus
+        key: maven-${{ runner.os }}-${{ github.job }}-${{ hashFiles('**/pom.xml') }}
+        restore-keys: |
           maven-${{ runner.os }}-
           setup-java-${{ runner.os }}-
+    - name: Save this job's Maven cache at the end of the job when its key is new
+      uses: actions/cache@v6.1.0
+      with:
+        path: |
+          ~/.m2/repository
+          !~/.m2/repository/io/github/mahmoudimus
+        key: maven-${{ runner.os }}-${{ github.job }}-${{ hashFiles('**/pom.xml') }}
+        lookup-only: true
     - name: Retry downloads Central refuses
       shell: bash
       run: >-
