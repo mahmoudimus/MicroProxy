@@ -1394,10 +1394,12 @@ final class ClientConnection implements Runnable {
             int version = http2 != null ? 2 : http3 != null ? 3 : 1;
             drainTimer = scheduleLifetime(() -> drainTimedOut(reason), server.policy(version).drainTimeout());
         }
-        if (reason == Retirement.OVERLOAD && http2 != null) {
+        if (reason != Retirement.MAX_DURATION && http2 != null) {
             // Http2Connection.onHeaders wrote GOAWAY already, and the connection closes a grace period
             // after its last stream ends: a stream the client sent meanwhile is refused, not met by a
-            // connection the graceful stop closed the moment its streams were done.
+            // connection the graceful stop closed the moment its streams were done. (The graceful
+            // stop decides that on a thread of its own, after the stream that reached the limit may
+            // already have ended.)
             return;
         }
         stopGracefully();
