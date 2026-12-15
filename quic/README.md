@@ -96,7 +96,8 @@ frame (0x24) and the empty `reset_stream_at` transport parameter (0x1d) are enco
 validated; `TransportConfig.Builder.resetStreamAt(true)` advertises the parameter, and
 `QuicStream.resetAt(errorCode, reliableSize)` (`Connection.resetStreamAt`) sends the frame to a
 peer that advertised it. The captured Firefox 159 client profile sends the parameter whatever the
-configuration says, as Firefox does. No independent peer has been run against it yet. See the
+configuration says, as Firefox does. It stays off by default, as an opt-in extension;
+`AioquicInteropTest` exchanges it with aioquic's own implementation in both roles. See the
 [completion roadmap](../docs/project/2026-10-28-quic-crypto-assurance-design.md).
 
 The [QUIC feature matrix](../docs/reference/quic-feature-matrix.md) summarizes support per
@@ -852,7 +853,10 @@ declaration, or with any other scope or version.
   server in `src/test/resources/interop/` (raw streams, ALPN `microproxy-test`). It covers a Java
   server with an aioquic client and an aioquic server with a Java client: all three cipher suites
   with X25519, P-256 and P-384 (the server choosing), many streams and multi-megabyte transfers,
-  unidirectional streams, datagrams, key updates started by either side, Retry, QUIC version 2,
+  unidirectional streams, datagrams, key updates started by either side (in version 2 as well),
+  Retry, QUIC version 2, RESET_STREAM_AT each way (`reset_at_peer.py`: each side resets at a
+  Reliable Size and the other reads the prefix, and a Java client sends RESET_STREAM to a server
+  that does not advertise `reset_stream_at`),
   closes from either side with their codes and reasons, and resumption with 0-RTT both ways:
   aioquic's client resumes against the Java server and has its request served from early data
   (`resume_client.py`), and the Java client resumes against aioquic's server (`--tickets`) through
@@ -872,7 +876,7 @@ virtual environment out of the sources, under `target/` or elsewhere:
 
 ```sh
 python3 -m venv quic/target/aioquic
-quic/target/aioquic/bin/pip install aioquic==1.4.0
+quic/target/aioquic/bin/pip install aioquic==1.9.3
 mvn -pl quic -am test -Dtest=AioquicInteropTest -Dsurefire.failIfNoSpecifiedTests=false \
     -Dquic.interop.python=$PWD/quic/target/aioquic/bin/python
 ```

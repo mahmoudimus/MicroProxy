@@ -651,11 +651,12 @@ public final class TransportConfig {
          * Whether to advertise the {@code reset_stream_at} transport parameter (0x1d,
          * draft-ietf-quic-reliable-stream-reset-11 section 3), and so accept RESET_STREAM_AT
          * frames (0x24): a peer may then reset a stream while still delivering its first bytes,
-         * which this endpoint's reads return before reporting the reset. Off by default.
+         * which this endpoint's reads return before reporting the reset. Off by default: it is an
+         * opt-in extension. IANA registered both code points as permanent in September 2026.
          *
          * <p>Sending RESET_STREAM_AT ({@code QuicStream.resetAt}) depends on the peer's parameter,
          * not this one. A client's transport parameter profile sends its own set of parameters and
-         * overrides this setting. The draft is not yet an RFC; its code points are provisional.
+         * overrides this setting.
          *
          * @param advertise whether to advertise it, and so accept RESET_STREAM_AT
          * @return this builder

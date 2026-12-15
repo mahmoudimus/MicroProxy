@@ -28,7 +28,7 @@ Its `status` is one of:
 
 A `MUST` or `promised-optional` row that is not `supported` names the issue that owns the gap.
 None is left: #258 (F7 release assurance, split from #116) closed the last 11. Current ledger
-totals (125 rows): 123 `supported`, 0 `partial`, 1 `unsupported`, 1 `unverified`.
+totals (126 rows): 124 `supported`, 0 `partial`, 1 `unsupported`, 1 `unverified`.
 `python3 scripts/security/check_quic_coverage.py` checks that every cited class, method and test
 exists. It does not run the tests or judge whether they prove the requirement.
 
@@ -155,15 +155,17 @@ loopback UDP: a stream raised after three writers queued their data finishes fir
 
 ## Reliable stream reset (draft -11)
 
-Supported, off by default: the RESET_STREAM_AT frame and the `reset_stream_at` parameter, their
+Supported, off by default as an opt-in extension: the RESET_STREAM_AT frame and the `reset_stream_at` parameter, their
 memory for 0-RTT, reliable delivery of the prefix (the sender keeps and retransmits it, the
 receiver reads it before the reset) and the application API `QuicStream.resetAt(errorCode,
 reliableSize)`. `TransportConfig.Builder.resetStreamAt(true)` advertises the parameter; the
 Firefox 159 client profile always sends it. Rows: `reset-stream-at.api`, `.frame`,
-`.reliable-delivery`, `.transport-parameter`, `.zero-rtt-memory`, all `promised-optional`. The
-evidence is the module's own tests, in memory and over loopback UDP; no independent peer has run
-against it yet: the runner has no case for it, and no separate independent-peer fixture has been
-run (an F7 plan item still open).
+`.reliable-delivery`, `.transport-parameter`, `.zero-rtt-memory` and `.peer-interop`, all
+`promised-optional`. The runner has no case for it, so `.peer-interop` cites a separate fixture:
+`AioquicInteropTest` exchanges RESET_STREAM_AT with aioquic 1.9.3, an independent implementation,
+in both roles and both directions, and a Java client sends RESET_STREAM to an aioquic server
+without the parameter. IANA registered the frame and the parameter as permanent; the parameter
+stays off by default (#268).
 
 ## Interop runner cases
 

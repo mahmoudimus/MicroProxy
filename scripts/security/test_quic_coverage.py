@@ -1047,7 +1047,7 @@ class CommittedRowsFollowTheCodeTest(unittest.TestCase):
             status: sum(1 for row in self.rows.values() if row['status'] == status)
             for status in coverage.STATUSES
         }
-        self.assertEqual({'supported': 123, 'partial': 0, 'unsupported': 1, 'unverified': 1}, counts)
+        self.assertEqual({'supported': 124, 'partial': 0, 'unsupported': 1, 'unverified': 1}, counts)
         self.assertIn(
             'Current ledger totals (%d rows): %d `supported`, %d `partial`, %d `unsupported`, %d `unverified`.'
             % (len(self.rows), counts['supported'], counts['partial'], counts['unsupported'], counts['unverified']),

@@ -339,6 +339,27 @@
       "notes": "Frame 0x24 codec; Reliable Size above Final Size is FRAME_ENCODING_ERROR; 0-RTT and 1-RTT only; unknown type to a receiver that did not advertise reset_stream_at. Issue #116 F5."
     },
     {
+      "id": "reset-stream-at.peer-interop",
+      "standard": "draft-ietf-quic-reliable-stream-reset-11",
+      "standard_section": "3, 4, 5",
+      "role": "both",
+      "requirement_level": "promised-optional",
+      "implementation": [
+        "quic/src/main/java/io/github/mahmoudimus/quic/QuicStream.java#resetAt",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/StreamsState.java#receivedResetAt"
+      ],
+      "tests": [
+        "quic/src/test/java/io/github/mahmoudimus/quic/AioquicInteropTest.java#aioquicClientResetsAtAReliableSizeAndTheJavaServerReadsThePrefix",
+        "quic/src/test/java/io/github/mahmoudimus/quic/AioquicInteropTest.java#javaServerResetsAtAReliableSizeAndTheAioquicClientReadsThePrefix",
+        "quic/src/test/java/io/github/mahmoudimus/quic/AioquicInteropTest.java#javaClientResetsAtAReliableSizeAndTheAioquicServerReadsThePrefix",
+        "quic/src/test/java/io/github/mahmoudimus/quic/AioquicInteropTest.java#aioquicServerResetsAtAReliableSizeAndTheJavaClientReadsThePrefix",
+        "quic/src/test/java/io/github/mahmoudimus/quic/AioquicInteropTest.java#javaClientSendsResetStreamToAnAioquicServerThatDoesNotAdvertiseIt"
+      ],
+      "status": "supported",
+      "issue": null,
+      "notes": "RESET_STREAM_AT exchanged with aioquic 1.9.3, an independent implementation of draft-11, in both roles and both directions: each side resets at a Reliable Size inside the data it wrote and the other reads exactly that prefix, or more, then the reset and its code; reset_at_peer.py counts the frames from aioquic's qlog. A Java client sends RESET_STREAM to an aioquic server without reset_stream_at. CI requires aioquic on JDK 21 and 25. These are the partial-reset peer tests F7 asks for (#268); the parameter stays off by default, as an opt-in extension."
+    },
+    {
       "id": "reset-stream-at.reliable-delivery",
       "standard": "draft-ietf-quic-reliable-stream-reset-11",
       "standard_section": "5, 5.1, 5.2, 5.3, 5.4",
@@ -365,7 +386,7 @@
       ],
       "status": "supported",
       "issue": null,
-      "notes": "Sender keeps, retransmits and completes the prefix below the current Reliable Size; receiver reads it before the reset, keeps the smallest size, and counts the final size against flow control. Tested between in-memory endpoints and over loopback UDP; no independent peer run yet (F7). Issue #116 F6."
+      "notes": "Sender keeps, retransmits and completes the prefix below the current Reliable Size; receiver reads it before the reset, keeps the smallest size, and counts the final size against flow control. Tested between in-memory endpoints, over loopback UDP and against aioquic (reset-stream-at.peer-interop). Issue #116 F6."
     },
     {
       "id": "reset-stream-at.transport-parameter",
@@ -387,7 +408,7 @@
       ],
       "status": "supported",
       "issue": null,
-      "notes": "Empty 0x1d parameter; a value is TRANSPORT_PARAMETER_ERROR. Advertised only with TransportConfig.Builder.resetStreamAt(true), off by default; the Firefox 159 profile sends it. Issue #116 F5/F6."
+      "notes": "Empty 0x1d parameter; a value is TRANSPORT_PARAMETER_ERROR. Advertised only with TransportConfig.Builder.resetStreamAt(true): off by default, an opt-in extension (#268); the Firefox 159 profile sends it. Issue #116 F5/F6."
     },
     {
       "id": "reset-stream-at.zero-rtt-memory",
@@ -1832,7 +1853,7 @@
       ],
       "status": "supported",
       "issue": null,
-      "notes": "DATAGRAM exchange with aioquic 1.4.0 in both roles; CI requires aioquic on JDK 21 and 25. These are the separate DATAGRAM peer tests F7 asks for."
+      "notes": "DATAGRAM exchange with aioquic 1.9.3 in both roles; CI requires aioquic on JDK 21 and 25. These are the separate DATAGRAM peer tests F7 asks for."
     },
     {
       "id": "rfc9221.transport-parameter",
