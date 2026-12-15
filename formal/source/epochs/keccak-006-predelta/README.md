@@ -114,6 +114,8 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `scripts/security/crypto_current_release.py` | `08be8a24…` | `5c6c5346…` | quic bundles the Dafny runtime, relocated |
 | `formal/crypto/adoption/HkdfHandshakeBenchmark.java` | `e030f413…` | `0329f330…` | quic bundles the Dafny runtime, relocated |
 | `formal/nonce/BundleNonceSmoke.java` | `fa7d2966…` | `8bf3af0e…` | quic bundles the Dafny runtime, relocated |
+| `quic/src/test/.../ChromeQuicClientTest.java` | `925abded…` | `69d5a274…` | chaos protection minimums |
+| `quic/src/test/.../connection/ChaosProtectorTest.java` | absent | `51a89b88…` | chaos protection minimums |
 
 The NativeShake traces are ghost-only: `dafny-shake-source-traces` requires a fresh translation to
 equal the committed `verifiedcrypto` Java byte for byte, so no delivered class changes.

@@ -73,18 +73,23 @@ class ChromeQuicClientTest {
         ProtectedPacket p0 = ProtectedPacket.parse(first.duplicate(), 0);
         DirectionalKeys keys = Keys.initial(p0.version(), p0.destinationId(), true).remote();
         long expectedPn = 1;
-        int cryptoFrames = 0;
+        int[] cryptoFrames = new int[2];
         int pings = 0;
-        for (ByteBuffer d : initials.subList(0, 2)) {
-            Packet packet = ProtectedPacket.splitDatagram(ByteBuffer.wrap(copy(d)), 0, false).getFirst().unprotect(keys, -1);
+        for (int i = 0; i < 2; i++) {
+            Packet packet = ProtectedPacket.splitDatagram(ByteBuffer.wrap(copy(initials.get(i))), 0, false).getFirst()
+                    .unprotect(keys, -1);
             assertEquals(expectedPn++, packet.header().packetNumber());
             for (Frame f : FrameDecoder.decodeAll(packet.payload(), PacketType.INITIAL)) {
-                if (f instanceof Frame.Crypto) cryptoFrames++;
+                if (f instanceof Frame.Crypto) cryptoFrames[i]++;
                 if (f instanceof Frame.Ping) pings++;
             }
         }
-        // chaos protection: the hello in several CRYPTO frames, with PINGs among them
-        assertTrue(cryptoFrames >= 4, "CRYPTO frames " + cryptoFrames);
+        // chaos protection: the first Initial is all hello, with no padding to spread, so it is left as
+        // one CRYPTO frame; the second, with padding, has its rest cut into at least 2 CRYPTO frames
+        // (2 to 10 splits are tried and the first always lands; a later one that picks a 1-byte piece
+        // is skipped, as quiche skips it, so only these minimums hold) and at least 2 PINGs among them
+        assertEquals(1, cryptoFrames[0], "CRYPTO frames in the first Initial");
+        assertTrue(cryptoFrames[1] >= 2, "CRYPTO frames in the second Initial " + cryptoFrames[1]);
         assertTrue(pings >= 2, "PING frames " + pings);
     }
 
