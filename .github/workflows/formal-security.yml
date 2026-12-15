@@ -23,7 +23,7 @@ permissions:
 env:
   # SHA-256 of formal/source/epochs/keccak-006-predelta/pre-release.json, the reviewed pre-release delta. Both the
   # keccak-004 historical preparation and the keccak-006 current-epoch gate run on the view it materializes.
-  KECCAK_PREDELTA_SHA256: 276f87cdb80d5352bbf944cb72fb28501dec7ee53b800404680c0617e5fb5d3c
+  KECCAK_PREDELTA_SHA256: f159bf7d6c9afee52a77c5023f6f412d5bb9c82c69df3937d3a83f0a51ef5c0a
 
 jobs:
   keccak-current-epoch:
@@ -273,6 +273,23 @@ jobs:
         with:
           name: historical-baf-dafny-native-crypto-delivery-jdk-21-and-25
           path: ${{ env.CRYPTO_HISTORICAL_ROOT }}/target/dafny-native-crypto/
+          if-no-files-found: ignore
+      # quic ships the pinned Maven runtime inside its JAR, renamed to io.github.mahmoudimus.quic.internal.dafny.
+      # delivery.py check covers the unrelocated classes; relocation.py requires the shipped JAR to equal a second
+      # run of the pinned relocation over the pre-shade JAR and the pinned runtime, byte for byte.
+      - name: Current - Require the shipped quic JAR to be the exact relocation of its checked inputs
+        env:
+          MICROPROXY_RELOCATION_REQUIRED: '1'
+        run: |
+          JAVA_HOME="$CRYPTO_JAVA_21" mvn -B -q -pl quic -am -DskipTests package
+          python -I -B -m unittest discover -s formal/crypto -p 'test_relocation.py' -v
+          python -I -B -m unittest discover -s formal/crypto -p 'test_bundle_checks.py' -v
+          python -I -B formal/crypto/relocation.py check --runtime "$CRYPTO_RUNTIME" --java-home "$CRYPTO_JAVA_21" --output "$RUNNER_TEMP/quic-relocation"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: current-quic-relocation
+          path: ${{ runner.temp }}/quic-relocation/
           if-no-files-found: ignore
 
   dafny-hkdf-source-traces:

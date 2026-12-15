@@ -8,8 +8,9 @@ The design follows [quinn](https://github.com/quinn-rs/quinn)'s `quinn-proto` (a
 machine) and the TLS 1.3 client and server of [rustls](https://github.com/rustls/rustls), both used
 under the Apache License 2.0. AES-GCM, ChaCha20-Poly1305, HMAC, X25519 and P-256, ECDSA, RSA-PSS
 and Ed25519 come from JDK providers. HKDF, protocol key schedules and encodings are our code.
-Production ML-KEM-768 and SHAKE use Java generated from verified Dafny, with the pinned
-`org.dafny:DafnyRuntime:4.9.1` dependency. The
+Production ML-KEM-768 and SHAKE use Java generated from verified Dafny. The jar bundles the
+pinned `org.dafny:DafnyRuntime:4.9.1` runtime, relocated to `io.github.mahmoudimus.quic.internal.dafny`,
+so `quic` has no dependencies; that runtime remains a trusted component. The
 [security assurance status](../docs/formal-security.md) separates tests, scoped model proofs,
 trusted-provider assumptions and remaining implementation/timing proof gaps. No independent
 expert cryptographic audit or proof of whole-stack security is claimed.
@@ -783,6 +784,13 @@ thread with no lock held; `endpointStats()` counts what the endpoint answered wi
 connection: Version Negotiation, Retry, stateless resets and refusals.
 
 ### Tests
+
+Modules built in one reactor with `quic` (`microproxy`, `microproxy-starlark`, `microproxy-otel`,
+`quic-interop`) get the relocated Dafny runtime inside the shaded jar, which Maven makes at
+`package`. A build that stops earlier (`mvn test`, an IDE) gives them quic's unrelocated
+`target/classes` instead, so each declares `org.dafny:DafnyRuntime` in test scope, which no jar
+they build bundles. `formal/crypto/relocation.py` rejects a module that uses quic without that
+declaration, or with any other scope or version.
 
 - `ConnectionTest` ports quinn-proto's connection tests to an in-memory pair (`Pair`): two endpoints
   on a fake clock, with an MTU, latency, random loss and reordering from a fixed seed, a bottleneck

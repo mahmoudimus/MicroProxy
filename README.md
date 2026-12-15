@@ -133,7 +133,7 @@ implementation("io.github.mahmoudimus:microproxy:0.10.0")
 | `zstd-decoder/` | `io.github.mahmoudimus:zstd-decoder` | a standalone pure-Java Zstandard decoder ([README](zstd-decoder/README.md)) |
 | `http2-codec/` | `io.github.mahmoudimus:http2-codec` | a standalone HTTP/2 frame codec and HPACK ([README](http2-codec/README.md)) |
 | `http3-codec/` | `io.github.mahmoudimus:http3-codec` | a standalone HTTP/3 frame codec and QPACK ([README](http3-codec/README.md)) |
-| `quic/` | `io.github.mahmoudimus:quic` | a standalone QUIC transport with its own TLS 1.3 handshake, ported from quinn and rustls ([README](quic/README.md)) |
+| `quic/` | `io.github.mahmoudimus:quic` | a standalone QUIC transport with its own TLS 1.3 handshake, ported from quinn and rustls; no dependencies, the Dafny runtime bundled and relocated ([README](quic/README.md)) |
 | `microproxy/` | `io.github.mahmoudimus:microproxy` | the proxy; no required dependencies |
 | `microproxy-otel/` | `io.github.mahmoudimus:microproxy-otel` | OpenTelemetry tracing and OTLP/HTTP export; depends on the core only |
 | `microproxy-starlark/` | `io.github.mahmoudimus:microproxy-starlark` | Starlark scripting, and the self-contained `-all` launcher jar; depends on the core and Guava |

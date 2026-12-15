@@ -110,6 +110,10 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `quic/src/test/.../EcnTest.java` | absent | `40ec88ae…` | FFM UDP ECN socket and QUIC ECN recovery (#257) |
 | `quic/.../connection/PathResponses.java` | `356ff948…` | `8e83f58c…` | RFC 9369 version_information defaults and 0-RTT connectEarly coalescing (#258) |
 | `quic/src/test/.../ZeroRttLoopbackTest.java` | `b10a456c…` | `dafb49e0…` | RFC 9369 version_information defaults and 0-RTT connectEarly coalescing (#258) |
+| `formal/crypto/bundle_checks.py` | `d40c5fe6…` | `738f0865…` | quic bundles the Dafny runtime, relocated |
+| `scripts/security/crypto_current_release.py` | `08be8a24…` | `5c6c5346…` | quic bundles the Dafny runtime, relocated |
+| `formal/crypto/adoption/HkdfHandshakeBenchmark.java` | `e030f413…` | `0329f330…` | quic bundles the Dafny runtime, relocated |
+| `formal/nonce/BundleNonceSmoke.java` | `fa7d2966…` | `8bf3af0e…` | quic bundles the Dafny runtime, relocated |
 
 The NativeShake traces are ghost-only: `dafny-shake-source-traces` requires a fresh translation to
 equal the committed `verifiedcrypto` Java byte for byte, so no delivered class changes.

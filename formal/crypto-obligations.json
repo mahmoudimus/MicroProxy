@@ -1449,7 +1449,7 @@
         },
         {
           "path": "formal/crypto/delivery.json",
-          "sha256": "b4bf8bf21e2a4b96ae057f3604cbe6429ab526cc6fc8d6e022ac0f903de9d9ea",
+          "sha256": "cbff305f7e2d65e706dfea31eaff2a4c44b09f585b981645575a6e7d3d2ea889",
           "kind": "delivery-receipt",
           "role": "generated-source and handwritten-provider delivery manifest"
         },
@@ -2527,19 +2527,19 @@
         },
         {
           "path": "formal/crypto/bundle_checks.py",
-          "sha256": "d40c5fe6dbfcb6e30b26bc7c21cb26d5e99dbad72baec28fed757e563a940e87",
+          "sha256": "738f086582b4252a73e5d8d14b129269dfccb6612cd0c56d50343eb67dcf2b6d",
           "kind": "tool-manifest",
           "role": "bundle smoke and scoped nonce bundle roots"
         },
         {
           "path": "scripts/security/crypto_current_release.py",
-          "sha256": "08be8a24065e965fdd051c83f308d75aa9fa7be1d33352f732c3d9fe571a8be7",
+          "sha256": "5c6c5346291d1d80c66f31d66234c568089c34f0cb0fa150e5498045b0740c37",
           "kind": "tool-manifest",
           "role": "current-release class-count and bundle scope constants"
         },
         {
           "path": "formal/nonce/BundleNonceSmoke.java",
-          "sha256": "fa7d29664d70d8abb6f417995d4f32a188417ecad3b086ac67c207d53d1b7232",
+          "sha256": "8bf3af0ed72b9f5b439b484789f267adabdda27efe053d4c62826292af48c4ac",
           "kind": "test-source",
           "role": "executed nonce/seal/open bundle smoke harness (adoption/artifact TCB, not core proof input)"
         },
@@ -6760,13 +6760,13 @@
         },
         {
           "path": "scripts/security/crypto_current_release.py",
-          "sha256": "08be8a24065e965fdd051c83f308d75aa9fa7be1d33352f732c3d9fe571a8be7",
+          "sha256": "5c6c5346291d1d80c66f31d66234c568089c34f0cb0fa150e5498045b0740c37",
           "kind": "tool-manifest",
           "role": "fresh actual-artifact orchestration and end-of-run bindings"
         },
         {
           "path": "scripts/security/test_crypto_current_release.py",
-          "sha256": "fe56938d2004ecd0d1fc4af532e3c39bb8498f93fe4ef92e48428ca1ab9e871b",
+          "sha256": "4f7f0d952035d48c6df354ec43225c494652c5ff767b73daa2c67d8620897af8",
           "kind": "test-source",
           "role": "actual-artifact gate regression and rejection controls"
         }

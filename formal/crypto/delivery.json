@@ -62,6 +62,26 @@
       }
     }
   },
+  "relocation": {
+    "plugin": "org.apache.maven.plugins:maven-shade-plugin:3.6.0",
+    "jar_plugin": "org.apache.maven.plugins:maven-jar-plugin:3.4.2",
+    "execution": "bundle-dafny-runtime",
+    "artifact": "org.dafny:DafnyRuntime",
+    "excludes": [
+      "META-INF/MANIFEST.MF"
+    ],
+    "rules": [
+      {
+        "pattern": "dafny",
+        "shaded": "io.github.mahmoudimus.quic.internal.dafny"
+      },
+      {
+        "pattern": "_System",
+        "shaded": "io.github.mahmoudimus.quic.internal.dafny._System"
+      }
+    ],
+    "target": "io.github.mahmoudimus.quic.internal.dafny"
+  },
   "javac": {
     "release": "21",
     "debug": "lines,vars,source",
@@ -122,6 +142,7 @@
     "Dafny 4.9.1 and Z3 4.12.1 implementation correctness; official archive bytes are checked in full before and after.",
     "JDK javac/JVM correctness; the explicit JDK file graph is pinned before and after. Exact class equality, including all attributes, connects canonical generation to delivered Maven classes and JAR.",
     "Maven DafnyRuntime 4.9.1 correctness, independently pinned from the bundled runtime. The different DafnySequence class is not assumed byte-identical.",
+    "maven-shade-plugin 3.6.0 (with its ASM) relocation correctness. The quic JAR ships the pinned Maven runtime renamed to io.github.mahmoudimus.quic.internal.dafny, with the library references rewritten; classes without runtime references are copied unchanged. formal/crypto/relocation.py runs the same pinned relocation again over the exact pre-shade JAR and requires the shipped JAR file, every entry and every byte of ZIP structure, to equal its output byte for byte, so the trusted step is the relocation itself, not the build that produced the JAR.",
     "JDK SHA3-256/SHA3-512 provider correctness, normal completion, input preservation and fresh fixed-length output; four audited declarations represent two primitives.",
     "Original sequence hash adapters may be retained for generated mathematical module compilation. Their unused paths receive no native or constant-time claim.",
     "User authorization to integrate after checks and the later evidence-based compatibility/performance adoption decision are separate policy inputs. A delegated decision records the prior user authority, agent evaluator, exact stage/source hashes and pinned evidence; passing tests or elapsed time never create authorization. JVM timing, JIT/CPU behavior, physical erasure, entropy and cryptographic hardness are not proved."

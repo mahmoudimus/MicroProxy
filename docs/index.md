@@ -26,8 +26,9 @@ bundle digests passed scoped identity and loaded-origin checks. See the
 [release assurance boundary](formal-security.md#obligation-and-release-claim-gates).
 
 - **Runtime:** JDK 21 or newer (also tested on JDK 25).
-- **Dependencies:** the core has no required runtime dependencies. QUIC uses the pinned
-  `org.dafny:DafnyRuntime:4.9.1` runtime for its generated crypto. Logging goes through
+- **Dependencies:** the core has no required runtime dependencies, and QUIC has none. The QUIC jar bundles the
+  pinned `org.dafny:DafnyRuntime:4.9.1` runtime for its generated crypto, relocated to its own
+  package; that runtime remains a trusted component. Logging goes through
   `System.Logger`, which can be routed to
   SLF4J/Log4j with the usual bridges. Put the `zstd-decoder` jar on the class path as well to
   decode `zstd` bodies, the `http2-codec` jar for [HTTP/2](guides/http2.md) to clients and servers, and
@@ -46,8 +47,8 @@ The modules, their Maven coordinates and the self-contained `-all` jar are liste
 ## Design principles
 
 - **Minimal dependencies.** The core, codecs, OpenTelemetry export and DNSSEC resolver use
-  only the JDK. Optional features are jars found on the class path when present. QUIC adds
-  the Dafny runtime for generated SHAKE/ML-KEM; Starlark adds the interpreter's Guava.
+  only the JDK. Optional features are jars found on the class path when present. QUIC bundles
+  the Dafny runtime for generated SHAKE/ML-KEM, so it adds no jars; Starlark adds the interpreter's Guava.
 - **Virtual threads, not event loops.** Each connection is one virtual thread running a
   straight-line loop; blocking a write is the backpressure. See
   [Why virtual threads instead of Netty](architecture.md#why-virtual-threads-instead-of-netty)

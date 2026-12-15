@@ -20,11 +20,16 @@
     </description>
 
     <dependencies>
-        <!-- Runtime for checked Dafny output; pinned independently in formal/crypto/delivery.json. -->
+        <!-- Runtime for checked Dafny output; pinned independently in formal/crypto/delivery.json.
+             The shade execution below bundles it into the quic jar, relocated, and drops it from the
+             published pom. Optional, so the modules built with quic in one reactor take the shaded jar
+             alone and never a second, unrelocated copy; for builds that stop before package they
+             declare the runtime themselves, in test scope. -->
         <dependency>
             <groupId>org.dafny</groupId>
             <artifactId>DafnyRuntime</artifactId>
             <version>4.9.1</version>
+            <optional>true</optional>
         </dependency>
         <!-- Test only: an HTTP/3 server for the aioquic HTTP/3 interop test -->
         <dependency>
@@ -71,9 +76,54 @@
                 </executions>
             </plugin>
             <plugin>
+                <!-- Ship the Dafny runtime inside the jar, relocated, so quic has no runtime dependencies. -->
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-shade-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>bundle-dafny-runtime</id>
+                        <phase>package</phase>
+                        <goals>
+                            <goal>shade</goal>
+                        </goals>
+                        <configuration>
+                            <createDependencyReducedPom>true</createDependencyReducedPom>
+                            <dependencyReducedPomLocation>${project.build.directory}/dependency-reduced-pom.xml</dependencyReducedPomLocation>
+                            <artifactSet>
+                                <includes>
+                                    <include>org.dafny:DafnyRuntime</include>
+                                </includes>
+                            </artifactSet>
+                            <filters>
+                                <filter>
+                                    <artifact>org.dafny:DafnyRuntime</artifact>
+                                    <excludes>
+                                        <exclude>META-INF/MANIFEST.MF</exclude>
+                                    </excludes>
+                                </filter>
+                            </filters>
+                            <relocations>
+                                <relocation>
+                                    <pattern>dafny</pattern>
+                                    <shadedPattern>io.github.mahmoudimus.quic.internal.dafny</shadedPattern>
+                                </relocation>
+                                <relocation>
+                                    <pattern>_System</pattern>
+                                    <shadedPattern>io.github.mahmoudimus.quic.internal.dafny._System</shadedPattern>
+                                </relocation>
+                            </relocations>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+            <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-jar-plugin</artifactId>
                 <configuration>
+                    <!-- Always rebuild the JAR from target/classes. Otherwise a second package without
+                         clean finds the shaded JAR up to date and shade keeps it as the pre-shade
+                         original-quic JAR, which formal/crypto/relocation.py then rejects. -->
+                    <forceCreation>true</forceCreation>
                     <archive>
                         <manifestEntries>
                             <Automatic-Module-Name>io.github.mahmoudimus.quic</Automatic-Module-Name>

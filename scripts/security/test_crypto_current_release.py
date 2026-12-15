@@ -117,6 +117,8 @@ def digest(path):
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--library")
+parser.add_argument("--shipped-library")
+parser.add_argument("--relocation-receipt")
 parser.add_argument("--bundle")
 parser.add_argument("--delivery-receipt")
 parser.add_argument("--stage")
@@ -139,16 +141,18 @@ if mode == "malformed":
     print(receipt_path)
     sys.exit(0)
 delivery = json.loads(Path(args.delivery_receipt).read_text())
+relocated = json.loads(Path(args.relocation_receipt).read_text())
 classes = delivery["classes"]
+shipped = relocated["classes"]
 names = list(classes)
-crypto = {name: classes[name] for name in names[:84]}
-retained = dict(classes)
+crypto = {name: shipped[name] for name in names[:84]}
+retained = {name: shipped[name] for name in classes}
 if mode == "short_retained":
     retained.pop(next(iter(retained)))
-runtime_classes = {
-    "dafny/Fixture%d.class" % index: hashlib.sha256(("rt%d" % index).encode()).hexdigest()
-    for index in range(37)
-}
+runtime_classes = {name: sha for name, sha in shipped.items()
+                   if name.startswith("io/github/mahmoudimus/quic/internal/dafny/")}
+if mode == "unrelocated_runtime":
+    runtime_classes = {"dafny/" + name.rsplit("/", 1)[1]: sha for name, sha in runtime_classes.items()}
 resources = {
     "META-INF/LICENSE-dafny.txt": "a" * 64,
     "META-INF/LICENSE-go-mlkem.txt": "b" * 64,
@@ -178,7 +182,7 @@ nonce_loaded = {
     "io.github.mahmoudimus.quic.crypto.internal.verifiednonce.VerifiedNonce.__default":
         nonce_origins["PacketKey"],
     "nonceadoption.BundleNonceSmoke": nonce_origins["harness"],
-    "dafny.Helpers": nonce_origins["DafnyRuntime"],
+    "io.github.mahmoudimus.quic.internal.dafny.Helpers": nonce_origins["DafnyRuntime"],
 }
 nonce_runs = {
     major: {"cases": 9, "passed": 9, "origins": nonce_origins,
@@ -202,8 +206,11 @@ receipt = {
         "bundle.jar": digest(args.bundle),
         "delivery.json": digest(args.delivery_receipt),
         "runtime-reference.jar": digest(args.runtime),
+        "shipped-library.jar": digest(args.shipped_library),
+        "relocation.json": digest(args.relocation_receipt),
     },
     "library_jar_sha256": digest(args.library),
+    "shipped_library_jar_sha256": digest(args.shipped_library),
     "bundle_jar_sha256": digest(args.bundle),
     "stage_receipt_sha256": delivery["stage_receipt_sha256"],
     "canonical": {
@@ -218,6 +225,7 @@ receipt = {
     "source_inputs": {
         "formal/crypto/bundle_checks.py": digest(here),
         "formal/crypto/delivery.py": digest(here.parent / "delivery.py"),
+        "formal/crypto/relocation.py": digest(here.parent / "relocation.py"),
         "formal/nonce/BundleNonceSmoke.java": harness_sha,
     },
     "nonce_smoke": nonce_smoke,
@@ -225,6 +233,10 @@ receipt = {
 }
 if mode == "wrong_library":
     receipt["library_jar_sha256"] = "0" * 64
+if mode == "wrong_shipped":
+    receipt["shipped_library_jar_sha256"] = "0" * 64
+if mode == "canonical_crypto":
+    receipt["crypto_classes"] = {name: classes[name] for name in names[:84]}
 if mode == "incomplete":
     receipt["status"] = "incomplete"
 if mode == "missing_nonce_smoke":
@@ -249,6 +261,65 @@ if mode == "mutate_bundle":
 '''
 
 
+FAKE_RELOCATION = r'''#!/usr/bin/env python3
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import sys
+
+def digest(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+parser = argparse.ArgumentParser()
+parser.add_argument("mode")
+parser.add_argument("--classes")
+parser.add_argument("--original-jar")
+parser.add_argument("--jar")
+parser.add_argument("--runtime")
+parser.add_argument("--java-home")
+parser.add_argument("--output")
+args = parser.parse_args()
+mode = os.environ.get("FAKE_RELOCATION_MODE", "ok")
+if mode == "nonzero":
+    print("relocation rejected", file=sys.stderr)
+    sys.exit(5)
+out = Path(args.output)
+out.mkdir(parents=True, exist_ok=False)
+classes = {path.relative_to(args.classes).as_posix(): digest(path)
+           for path in sorted(Path(args.classes).rglob("*.class"))}
+first = next(iter(classes))
+rewritten = {first: hashlib.sha256(b"rewritten").hexdigest()}
+shipped = dict(classes, **rewritten)
+for index in range(91):
+    shipped["io/github/mahmoudimus/quic/internal/dafny/R%02d.class" % index] = \
+        hashlib.sha256(("rt%d" % index).encode()).hexdigest()
+here = Path(__file__).resolve()
+receipt = {
+    "schema": "microproxy.crypto-relocated-jar/v1",
+    "status": "complete",
+    "comparison": "exact bytes of every entry and the exact entry set",
+    "jar_sha256": digest(args.jar),
+    "original_jar_sha256": digest(args.original_jar),
+    "runtime_sha256": digest(args.runtime),
+    "manifest_sha256": digest(here.parent / "delivery.json"),
+    "classes": shipped,
+    "rewritten_library_classes": rewritten,
+}
+if mode == "wrong_original":
+    receipt["original_jar_sha256"] = "0" * 64
+if mode == "changed_library_class":
+    receipt["classes"][list(classes)[1]] = "0" * 64
+if mode == "short_runtime":
+    receipt["classes"].pop("io/github/mahmoudimus/quic/internal/dafny/R00.class")
+if mode == "incomplete":
+    receipt["status"] = "failed"
+(out / "receipt.json").write_text(json.dumps(receipt))
+print(out / "receipt.json")
+'''
+
+
 class FakeArtifactCheckout:
     """A minimal tool checkout/stage used only to exercise binding mechanics."""
 
@@ -267,6 +338,8 @@ class FakeArtifactCheckout:
         self.delivery_tool.write_text(FAKE_DELIVERY, encoding="utf-8")
         self.bundle_tool = self.root / "formal/crypto/bundle_checks.py"
         self.bundle_tool.write_text(FAKE_BUNDLE, encoding="utf-8")
+        self.relocation_tool = self.root / "formal/crypto/relocation.py"
+        self.relocation_tool.write_text(FAKE_RELOCATION, encoding="utf-8")
         self.nonce_smoke_source = self.root / "formal/nonce/BundleNonceSmoke.java"
         self.nonce_smoke_source.parent.mkdir(parents=True)
         self.nonce_smoke_source.write_text(
@@ -309,6 +382,8 @@ class FakeArtifactCheckout:
             path.write_bytes(f"class-{index}".encode())
         self.library = self.root / "library.jar"
         self.library.write_bytes(b"actual-library-jar")
+        self.original_library = self.root / "original-library.jar"  # beside library.jar, as shade writes it
+        self.original_library.write_bytes(b"actual-pre-shade-library-jar")
         self.bundle = self.root / "bundle.jar"
         self.bundle.write_bytes(b"actual-bundle-jar")
         self.output = self.root / "artifact-output"
@@ -610,7 +685,8 @@ class ArtifactBindingTests(unittest.TestCase):
         for mode in ("nonzero", "malformed", "incomplete", "wrong_library",
                      "short_retained", "missing_nonce_smoke", "short_nonce_smoke",
                      "wrong_nonce_origin", "wrong_nonce_runtime", "wrong_nonce_loaded",
-                     "nonce_harness_leak"):
+                     "nonce_harness_leak", "wrong_shipped", "canonical_crypto",
+                     "unrelocated_runtime"):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
                 checkout = FakeArtifactCheckout(Path(directory))
                 with mock.patch.dict(os.environ, {"FAKE_BUNDLE_MODE": mode}):
@@ -618,6 +694,48 @@ class ArtifactBindingTests(unittest.TestCase):
                         checkout.validate()
                 report = json.loads((checkout.output / "report.json").read_text())
                 self.assertEqual(report["status"], "failed")
+
+    def test_delivery_checks_pre_shade_jar_and_relocation_binds_shipped_jar(self):
+        report = self.checkout.validate()
+        self.assertEqual(report["delivery"]["jar_sha256"],
+                         _sha(self.checkout.original_library.read_bytes()))
+        self.assertEqual(report["relocation"]["jar_sha256"],
+                         _sha(self.checkout.library.read_bytes()))
+        self.assertEqual(report["relocation"]["original_jar_sha256"],
+                         _sha(self.checkout.original_library.read_bytes()))
+        self.assertEqual(report["relocation"]["relocated_runtime_classes"],
+                         artifacts.EXPECTED_RELOCATED_RUNTIME_CLASS_COUNT)
+        labels = [command["label"] for command in report["commands"]]
+        self.assertLess(labels.index("delivery-check"), labels.index("relocation-check"))
+        self.assertLess(labels.index("relocation-check"), labels.index("bundle-check"))
+
+    def test_missing_pre_shade_jar_fails_and_an_explicit_one_is_used(self):
+        self.checkout.original_library.unlink()
+        with self.assertRaises(artifacts.ArtifactValidationError):
+            self.checkout.validate()
+        explicit = self.checkout.root / "elsewhere-original.jar"
+        explicit.write_bytes(b"actual-pre-shade-library-jar")
+        report = artifacts.validate_current_release(
+            self.checkout.root, stage=self.checkout.stage, classes=self.checkout.classes,
+            library=self.checkout.library, bundle=self.checkout.bundle,
+            runtime=self.checkout.runtime,
+            java_homes=[self.checkout.jdk21, self.checkout.jdk25],
+            output=self.checkout.root / "explicit-output", tool_root=self.checkout.root,
+            original_library=explicit)
+        self.assertEqual(report["status"], "complete")
+        self.assertEqual(report["relocation"]["original_jar_sha256"], _sha(explicit.read_bytes()))
+
+    def test_relocation_nonzero_incomplete_and_wrong_binding_fail(self):
+        for mode in ("nonzero", "incomplete", "wrong_original", "changed_library_class",
+                     "short_runtime"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
+                checkout = FakeArtifactCheckout(Path(directory))
+                with mock.patch.dict(os.environ, {"FAKE_RELOCATION_MODE": mode}):
+                    with self.assertRaises(artifacts.ArtifactValidationError):
+                        checkout.validate()
+                report = json.loads((checkout.output / "report.json").read_text())
+                self.assertEqual(report["status"], "failed")
+                self.assertNotIn("bundle", report)
 
     def test_nonce_smoke_requires_executed_cases_and_real_origins(self):
         cases = (
@@ -706,6 +824,7 @@ class ReleaseArtifactPolicyTests(unittest.TestCase):
             "stage_receipt": stage / "receipt.json",
             "classes": classes,
             "library": self.root / "library.jar",
+            "original_library": self.root / "original-library.jar",
             "bundle": self.root / "bundle.jar",
             "runtime": self.root / "runtime.jar",
             "jdk21": self.root / "jdk21",
@@ -715,7 +834,7 @@ class ReleaseArtifactPolicyTests(unittest.TestCase):
             "envelope": envelope,
             "envelope_receipt": envelope_receipt,
         }
-        for name in ("library", "bundle", "runtime"):
+        for name in ("library", "original_library", "bundle", "runtime"):
             paths[name].write_text(f"protected {name}\n", encoding="utf-8")
         for name in ("jdk21", "jdk25"):
             paths[name].mkdir()
@@ -725,7 +844,7 @@ class ReleaseArtifactPolicyTests(unittest.TestCase):
 
     def _protected_digests(self) -> dict[str, str]:
         return {name: _sha(self.protected[name].read_bytes())
-                for name in ("stage_receipt", "library", "bundle", "runtime",
+                for name in ("stage_receipt", "library", "original_library", "bundle", "runtime",
                              "artifact_report", "envelope", "envelope_receipt")}
 
     def _outside_dir(self) -> Path:
