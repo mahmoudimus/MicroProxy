@@ -105,6 +105,10 @@ import java.util.random.RandomGenerator;
  * newest packet at the local address of the previous path, which the server validated, takes it
  * back there at once (section 9.3.3). A connection ID a probe used that did not become the path's
  * is used nowhere else (section 9.5).
+ * During the handshake a server that allows migration follows its client the same way, on the
+ * authenticated Initial or Handshake packet with the largest number so far in its space that comes
+ * from a new address, as when a NAT rebinds after the client's first Initial and the server's first
+ * flight went to the old address (see {@link #followInHandshake}).
  * Datagrams may then go to or come from addresses other than the current path's: see {@link
  * Transmit} and {@link #handleDatagram(long, InetSocketAddress, InetSocketAddress, int, ByteBuffer)}.
  *
@@ -857,15 +861,21 @@ public final class Connection {
         if (state == State.DRAINED || aeadLimitReached) {
             return; // RFC 9001 section 6.6: do not process any more packets after AEAD_LIMIT_REACHED
         }
-        if (!from.equals(recovery.path().remote())) {
-            // Only a server that allows migration follows its peer, and only after the handshake;
-            // a client takes packets only from the server's address and the one it probes
-            boolean allowed = side.isServer() ? remoteMayMigrate && state != State.HANDSHAKE
+        PathData pathAtArrival = recovery.path();
+        // A server in the handshake takes a datagram from another address too, but only an
+        // authenticated Initial or Handshake packet that is the newest of its space moves it there
+        // (see followInHandshake); any other is counted as stray below
+        boolean strayCandidate = false;
+        if (!from.equals(pathAtArrival.remote())) {
+            // Only a server that allows migration follows its peer; a client takes packets only
+            // from the server's address and the one it probes
+            boolean allowed = side.isServer() ? remoteMayMigrate
                     : probe != null && from.equals(probe.remote) || from.equals(serverOriginalAddress);
             if (!allowed) {
                 strayDatagrams++;
                 return;
             }
+            strayCandidate = side.isServer() && state == State.HANDSHAKE;
         }
         boolean wasBlocked = recovery.antiAmplificationBlocked(1);
         int length = datagram.remaining();
@@ -910,8 +920,12 @@ public final class Connection {
         } else {
             recovery.onOffPathDatagramReceived(length);
         }
-        if (wasBlocked) {
-            // A loss detection timer the limit kept off may be needed now
+        if (strayCandidate && !from.equals(recovery.path().remote())) {
+            strayDatagrams++; // from an address the connection did not move to
+        }
+        if (wasBlocked || recovery.path() != pathAtArrival) {
+            // A loss detection timer the limit kept off may be needed now, as may one the move to
+            // a path with limit of its own, now credited with this datagram, kept off
             recovery.setLossDetectionTimer(now);
         }
     }
@@ -1118,6 +1132,11 @@ public final class Connection {
                 return null; // duplicate
             }
             onPacketAuthenticated(now, spaceId, number, prevRx, header, ecn, ackEliciting);
+            if (side.isServer() && state == State.HANDSHAKE && spaceId != SpaceId.DATA && rxFrom != null
+                    && number == space.rxPacket() && !rxFrom.equals(recovery.path().remote())
+                    && Objects.equals(rxLocal, recovery.path().local()) && !onlyPadding(frames)) {
+                followInHandshake(now, rxFrom, rxLocal);
+            }
         }
         if (config.qlog != null) {
             qlog(now, "transport:packet_received", "{\"header\":{\"packet_type\":\"" + header.type()
@@ -1129,6 +1148,16 @@ public final class Connection {
         } catch (QuicException e) {
             return ConnectionError.transport(e);
         }
+    }
+
+    /** Whether a packet carries nothing but PADDING, which makes it a probing packet (RFC 9000 section 9.1). */
+    private static boolean onlyPadding(List<Frame> frames) {
+        for (Frame f : frames) {
+            if (!(f instanceof Frame.Padding)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private void onPacketAuthenticated(long now, SpaceId spaceId, long number, long prevRx,
@@ -1194,7 +1223,12 @@ public final class Connection {
                 if (!h.sourceId().equals(remoteHandshakeCid)) {
                     return; // mismatched remote CID
                 }
-                onPathValidated();
+                if (rxFrom == null || rxFrom.equals(recovery.path().remote())) {
+                    // A Handshake packet shows the address it came from receives our packets (RFC
+                    // 9000 section 8.1); a late one from an address the server left proves nothing
+                    // of the current path's
+                    onPathValidated();
+                }
                 processEarlyPayload(now, spaceId, frames, payloadLength);
                 if (isClosed() || tls.isHandshaking()) {
                     return;
@@ -1709,17 +1743,72 @@ public final class Connection {
             cur.challengePending = true;
             prevPathCid = remoteCids.active(); // before the update below
         }
-        // RFC 9000 section 8.2.4: three times the larger of the current PTO and the new path's as
-        // one without RTT samples would have it (kInitialRtt). A rebinding keeps the old path's
-        // RTT, and a timeout made from it alone, a few dozen milliseconds on a fast path, is one a
-        // busy client misses: the server then went back to the client's old address.
-        long initialRtt = config.initialRtt.toNanos();
-        long newPathPto = initialRtt + Math.max(2 * initialRtt, RttEstimator.TIMER_GRANULARITY)
-                + recovery.ackFrequency().maxAckDelayForPto();
-        timers.set(Timer.PATH_VALIDATION, now + 3 * Math.max(Math.max(recovery.pto(SpaceId.DATA), prevPto), newPathPto));
+        timers.set(Timer.PATH_VALIDATION, now + pathValidationTimeout(prevPto));
         pathChanged(now, next);
         // Break linkability, if the client gave us another connection ID (RFC 9000 section 9.5)
         updateRemoteCid();
+        spin = false;
+    }
+
+    /**
+     * How long the client has to answer the PATH_CHALLENGE on a path it moved to. RFC 9000 section
+     * 8.2.4: three times the larger of the current PTO, the previous path's and the new path's as
+     * one without RTT samples would have it (kInitialRtt). A rebinding keeps the old path's RTT,
+     * and a timeout made from it alone, a few dozen milliseconds on a fast path, is one a busy
+     * client misses: the server then went back to the client's old address.
+     *
+     * @param prevPto the probe timeout of the path the connection left
+     */
+    private long pathValidationTimeout(long prevPto) {
+        long initialRtt = config.initialRtt.toNanos();
+        long newPathPto = initialRtt + Math.max(2 * initialRtt, RttEstimator.TIMER_GRANULARITY)
+                + recovery.ackFrequency().maxAckDelayForPto();
+        return 3 * Math.max(Math.max(recovery.pto(SpaceId.DATA), prevPto), newPathPto);
+    }
+
+    /**
+     * Server, in the handshake: follows the client to a new address (RFC 9000 section 9.3), on an
+     * authenticated Initial or Handshake packet that is the newest of its space ("the highest-numbered
+     * non-probing packet") and came to the same local address. The client's NAT rebound after its
+     * first Initial arrived and before the server's first flight got back: that flight went to the
+     * old address, and the client's later Initials only come from the new one. Dropping them
+     * stalled the server at its anti-amplification limit until the idle timeout.
+     *
+     * <p>The new address starts unvalidated, with a limit of its own (three times what comes from it,
+     * RFC 9000 section 8.1; the datagram that moved the server counts when {@link #handleDatagram}
+     * is done with it); a Handshake packet from it validates it for that limit. The path itself is
+     * validated by a PATH_CHALLENGE, with the same data in every 1-RTT packet until the client
+     * answers (section 9: a server "MUST perform path validation if it detects any change to a
+     * peer's address"); it goes out in a 1-RTT packet, once the server has 1-RTT keys, as it has
+     * after its first flight, which the client's packet from a new address always follows.
+     *
+     * <p>Congestion and RTT state are kept when only the port changed (a NAT rebinding) and reset
+     * otherwise (section 9.4). Either way the packets already sent stay in flight, of the same path
+     * generation, so that their loss detection and the probe timeout go on: the server's first
+     * flight sent to the old address is declared lost or probed, and its CRYPTO data resent to
+     * the new one. No previous path is kept and none is challenged: the old address never
+     * validated, so a validation that times out ({@link Timer#PATH_VALIDATION}) leaves the
+     * connection where it is (section 8.2.4) rather than send to an address that is gone. The
+     * client's connection ID is not changed either (section 9.5), it has given no other yet.
+     */
+    private void followInHandshake(long now, InetSocketAddress to, InetSocketAddress local) {
+        PathData cur = recovery.path();
+        boolean sameHosts = cur.sameHosts(to, local);
+        // The same generation: acknowledgments and losses of what was sent before count on the new path
+        PathData next = sameHosts ? PathData.fromPrevious(to, local, cur, cur.generation(), now)
+                : PathData.create(recoveryConfig, to, local, peerMaxUdpPayloadSize(), cur.generation(), now);
+        next.inFlightBytes = cur.inFlightBytes;
+        next.inFlightAckEliciting = cur.inFlightAckEliciting;
+        migrations++;
+        if (sameHosts) {
+            natRebindings++; // the same address and local address, another port
+        }
+        next.challenge = random.nextLong();
+        next.hasChallenge = true;
+        next.challengePending = true;
+        recovery.setPath(next, false);
+        timers.set(Timer.PATH_VALIDATION, now + pathValidationTimeout(0));
+        pathChanged(now, next);
         spin = false;
     }
 

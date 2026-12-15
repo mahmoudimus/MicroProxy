@@ -281,7 +281,8 @@
       "implementation": [
         "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#migrate",
         "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#pathChanged",
-        "quic/src/main/java/io/github/mahmoudimus/quic/connection/PathData.java#fromPrevious"
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/PathData.java#fromPrevious",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#followInHandshake"
       ],
       "tests": [
         "quic/src/test/java/io/github/mahmoudimus/quic/connection/MigrationTest.java#migration",
@@ -289,11 +290,16 @@
         "quic/src/test/java/io/github/mahmoudimus/quic/connection/MigrationTest.java#unvalidatedPathIsLimitedToThreeTimesWhatItSent",
         "quic/src/test/java/io/github/mahmoudimus/quic/connection/MigrationTest.java#spoofedSourceAddressDoesNotHijackTheConnection",
         "quic/src/test/java/io/github/mahmoudimus/quic/MigrationLoopbackTest.java#natRebindingMidStream",
-        "quic/src/test/java/io/github/mahmoudimus/quic/AioquicInteropTest.java#aioquicClientMovesToANewPortMidTransfer"
+        "quic/src/test/java/io/github/mahmoudimus/quic/AioquicInteropTest.java#aioquicClientMovesToANewPortMidTransfer",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/HandshakeRebindTest.java#portRebindingBeforeTheServerFirstFlightArrives",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/HandshakeRebindTest.java#addressRebindingBeforeTheServerFirstFlightArrives",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/HandshakeRebindTest.java#forgedInitialFromAThirdAddressDoesNotMoveTheServer",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/HandshakeRebindTest.java#reorderedOlderInitialFromANewAddressDoesNotMoveTheServer",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/HandshakeRebindTest.java#serverThatDisablesMigrationStillDropsDatagramsFromNewAddressesInTheHandshake"
       ],
       "status": "supported",
       "issue": null,
-      "notes": "The server follows a non-probing packet from a new address, validates it, keeps congestion state for a port change only and moves to an unused connection ID."
+      "notes": "The server follows a non-probing packet from a new address, validates it, keeps congestion state for a port change only and moves to an unused connection ID. During the handshake it follows the newest authenticated Initial or Handshake packet from a new address, as after a NAT rebinding before its first flight arrived, with an anti-amplification limit of its own and a PATH_CHALLENGE; a forged or older packet moves nothing (#267)."
     },
     {
       "id": "reset-stream-at.api",
