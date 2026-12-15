@@ -87,8 +87,8 @@ integrity tag computation (`rfc9001.retry.integrity-tag`). All RFC 9001 rows (`r
 ## Recovery and congestion control (RFC 9002)
 
 Supported: RTT estimation, loss detection by packet and time thresholds, PTO and probes
-(including a companion padded 1-RTT probe capped at two datagrams per unconfirmed Handshake PTO,
-`rfc9002.pto`), key and space discard, NewReno and CUBIC (the default), persistent congestion,
+(including a padded 1-RTT probe coalesced behind the Handshake probe in both datagrams of an
+unconfirmed client's Handshake PTO, `rfc9002.pto`), key and space discard, NewReno and CUBIC (the default), persistent congestion,
 pacing and the application-limited rule. BBR is experimental and outside the baseline. Rows:
 `rfc9002.*`.
 

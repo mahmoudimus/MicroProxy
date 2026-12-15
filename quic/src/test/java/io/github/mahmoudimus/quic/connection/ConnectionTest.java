@@ -87,6 +87,20 @@ class ConnectionTest {
         return false;
     }
 
+    private static boolean hasHandshake(ByteBuffer datagram) {
+        ByteBuffer in = datagram.duplicate();
+        while (in.hasRemaining()) {
+            try {
+                if (ProtectedPacket.parse(in, 8).type() == PacketType.HANDSHAKE) {
+                    return true;
+                }
+            } catch (PacketDecodeException e) {
+                return false;
+            }
+        }
+        return false;
+    }
+
     /** Whether a client's handshake is confirmed: it discards its Handshake keys then. */
     private static boolean confirmed(Connection client) {
         return client.isEstablished() && client.recovery().space(SpaceId.HANDSHAKE).keys() == null;
@@ -1050,7 +1064,9 @@ class ConnectionTest {
         // request, and the connection IDs it issues
         int[] dropped = {0};
         pair.dropFromClient = d -> {
-            if (!confirmed(client) && hasOneRtt(d)) {
+            // A PTO coalesces a 1-RTT probe behind the Handshake Finished; losing that datagram
+            // would also lose the Finished, which this test does not model
+            if (!confirmed(client) && hasOneRtt(d) && !hasHandshake(d)) {
                 dropped[0]++;
                 return true;
             }

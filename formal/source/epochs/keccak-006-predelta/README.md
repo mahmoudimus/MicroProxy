@@ -39,9 +39,9 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `formal/crypto/NativeCodec.dfy` | `b25e91ee…` | `0a013302…` | NativeCodec ghost source traces |
 | `formal/crypto/native_codec_domain.dfy` | `64ed991f…` | `17dc6c88…` | binds NativeCodec's ghost trace results |
 | `quic/.../quic/QuicConnection.java` | `4c4bf8a9…` | `a396bec7…` | server validates the path from its preferred address (stats Javadoc); RFC 9369 version_information defaults and 0-RTT connectEarly coalescing (#258) |
-| `quic/.../quic/connection/Connection.java` | `4e25d6b8…` | `277aa89d…` | server validates the path from its preferred address; FFM UDP ECN socket and QUIC ECN recovery (#257); RFC 9369 version_information defaults and 0-RTT connectEarly coalescing (#258); QUIC v2 key update label |
+| `quic/.../quic/connection/Connection.java` | `4e25d6b8…` | `f6721b82…` | server validates the path from its preferred address; FFM UDP ECN socket and QUIC ECN recovery (#257); RFC 9369 version_information defaults and 0-RTT connectEarly coalescing (#258); QUIC v2 key update label; client Handshake PTO: the Finished in both datagrams |
 | `quic/src/test/.../MigrationLoopbackTest.java` | `a3403530…` | `92b39a7a…` | server validates the path from its preferred address |
-| `quic/src/test/.../connection/MigrationTest.java` | `f3ba6f26…` | `6cf9f30a…` | server validates the path from its preferred address; close #116 MUST gaps and Handshake-PTO rebind deadlock; review fixes for #116 MUST gaps; RFC 9369 version_information defaults and 0-RTT connectEarly coalescing (#258) |
+| `quic/src/test/.../connection/MigrationTest.java` | `f3ba6f26…` | `81332f49…` | server validates the path from its preferred address; close #116 MUST gaps and Handshake-PTO rebind deadlock; review fixes for #116 MUST gaps; RFC 9369 version_information defaults and 0-RTT connectEarly coalescing (#258); client Handshake PTO: the Finished in both datagrams |
 | `quic/src/test/.../connection/Pair.java` | `530179f1…` | `f5cdb15b…` | server validates the path from its preferred address (bytes and datagrams per endpoint address); FFM UDP ECN socket and QUIC ECN recovery (#257) |
 | `quic/.../quic/connection/RemoteCidQueue.java` | `61fe0df2…` | `35aea7ee…` | server validates the path from its preferred address (unused IDs, for spent probe IDs) |
 | `formal/crypto/NativeSampling.dfy` | `c6c9eebf…` | `5b317ae3…` | NativeSampling ghost source traces (declared releases) |
@@ -51,7 +51,7 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `formal/crypto/native_codec_checks.py` | `ad980f9c…` | `e0fe957e…` | Feed control anchors follow the trace packets and signature; 600 s hang guard |
 | `formal/crypto/native_kem_domain.dfy` | `30bda846…` | `8fba0e1b…` | binds NativeMlKem's ghost trace results |
 | `quic/.../quic/QuicStream.java` | `69a570d3…` | `85a97060…` | stream send priorities (#116 F4); reliable stream reset delivery (#116 F6); reset review fix (#116 F6) |
-| `quic/.../connection/Connection.java` | `4e25d6b8…` | `277aa89d…` | stream send priorities (#116 F4); RESET_STREAM_AT (#116 F5); compatible version negotiation (#116 F1); reliable stream reset delivery (#116 F6); server compatible version negotiation (#116 F2); tickets and tokens per QUIC version (#116 F2 review); close #116 MUST gaps and Handshake-PTO rebind deadlock; review fixes for #116 MUST gaps; FFM UDP ECN socket and QUIC ECN recovery (#257); RFC 9369 version_information defaults and 0-RTT connectEarly coalescing (#258); QUIC v2 key update label |
+| `quic/.../connection/Connection.java` | `4e25d6b8…` | `f6721b82…` | stream send priorities (#116 F4); RESET_STREAM_AT (#116 F5); compatible version negotiation (#116 F1); reliable stream reset delivery (#116 F6); server compatible version negotiation (#116 F2); tickets and tokens per QUIC version (#116 F2 review); close #116 MUST gaps and Handshake-PTO rebind deadlock; review fixes for #116 MUST gaps; FFM UDP ECN socket and QUIC ECN recovery (#257); RFC 9369 version_information defaults and 0-RTT connectEarly coalescing (#258); QUIC v2 key update label; client Handshake PTO: the Finished in both datagrams |
 | `quic/.../connection/PendingStreamsQueue.java` | `007e7307…` | `60fdc03b…` | stream send priorities (#116 F4) |
 | `quic/.../connection/StreamsState.java` | `590546f6…` | `bb596eca…` | stream send priorities (#116 F4); RESET_STREAM_AT (#116 F5); reliable stream reset delivery (#116 F6); close #116 MUST gaps and Handshake-PTO rebind deadlock; review fixes for #116 MUST gaps |
 | `quic/src/test/.../StreamPriorityLoopbackTest.java` | absent | `7b58c2b2…` | stream send priorities (#116 F4) |
@@ -99,7 +99,7 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `quic/.../quic/token/TokenPayload.java` | `412a218b…` | `295a5fba…` | tickets and tokens per QUIC version (#116 F2 review) |
 | `quic/.../quic/token/TokenValidator.java` | `440018cb…` | `27ecfa70…` | tickets and tokens per QUIC version (#116 F2 review) |
 | `quic/src/test/.../TokenTest.java` | `24385c79…` | `e7c6f3cb…` | tickets and tokens per QUIC version (#116 F2 review) |
-| `quic/src/test/.../ConnectionTest.java` | `cc6f4632…` | `d19e5cb4…` | close #116 MUST gaps and Handshake-PTO rebind deadlock; review fixes for #116 MUST gaps; QUIC v2 key update label |
+| `quic/src/test/.../ConnectionTest.java` | `cc6f4632…` | `9676051e…` | close #116 MUST gaps and Handshake-PTO rebind deadlock; review fixes for #116 MUST gaps; QUIC v2 key update label; client Handshake PTO: the Finished in both datagrams |
 | `quic/src/test/.../StreamLifecycleTest.java` | `2d422efc…` | `108f1271…` | close #116 MUST gaps and Handshake-PTO rebind deadlock; review fixes for #116 MUST gaps |
 | `quic/.../quic/ConnectionDriver.java` | `28e9633d…` | `fa3952a2…` | FFM UDP ECN socket and QUIC ECN recovery (#257); RFC 9369 version_information defaults and 0-RTT connectEarly coalescing (#258) |
 | `quic/.../quic/EcnDatagramSocket.java` | absent | `135c5da6…` | FFM UDP ECN socket and QUIC ECN recovery (#257) |
@@ -121,6 +121,7 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `quic/src/test/.../tls/HandshakeTest.java` | `5bfd9d03…` | `2f3d91f1…` | QUIC v2 key update label |
 | `quic/src/test/.../tls/Rfc8448Test.java` | `75a8d0f7…` | `07ae821c…` | QUIC v2 key update label |
 | `quic/src/test/resources/interop/reset_at_peer.py` | absent | `bb298455…` | RESET_STREAM_AT with aioquic |
+| `quic/src/test/.../connection/ZeroRttTest.java` | `2642b691…` | `1c63b76f…` | client Handshake PTO: the Finished in both datagrams |
 
 The NativeShake traces are ghost-only: `dafny-shake-source-traces` requires a fresh translation to
 equal the committed `verifiedcrypto` Java byte for byte, so no delivered class changes.
