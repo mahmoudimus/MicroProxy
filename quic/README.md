@@ -198,8 +198,9 @@ byte[] toSend = session.writeHandshake(level);       // for each level
   ClientHello, its flight ending with its Finished queued: it may send 0.5-RTT data, but must not
   process the client's 1-RTT packets before `isHandshakeComplete()` (RFC 9001 section 5.7).
   Confirming the handshake (HANDSHAKE_DONE) and dropping keys are the connection's job.
-- **Key update.** `nextOneRttSecrets()` moves both 1-RTT secrets on a generation with
-  `HKDF-Expand-Label(secret, "quic ku", "", Hash.length)`.
+- **Key update.** `nextOneRttSecrets(version)` moves both 1-RTT secrets on a generation with
+  `HKDF-Expand-Label(secret, label, "", Hash.length)`, where the label is `"quic ku"`, or
+  `"quicv2 ku"` in version 2 (RFC 9369 section 3.3.2).
 - **Results.** `peerTransportParameters()` (opaque bytes: the connection layer encodes and
   decodes them), `negotiatedAlpn()`, `serverName()` (the client's SNI, on the server),
   `peerCertificates()`, `peerSignatureScheme()`, `cipherSuite()`, `negotiatedGroup()`,
@@ -736,11 +737,8 @@ connection.rebind(new InetSocketAddress(0));                             // swit
   (the server has no connection ID to probe with).
 
 Limits: one path at a time (no multipath); a server never moves to a new address of its own
-accord (only through its preferred address); and aioquic's server never answers a probe: it
-queues the PATH_RESPONSE on the probed path but writes responses only on the path it sends on,
-which a probing packet does not change, so no answer comes back on any path (its qlog shows the
-challenges received and no response sent). With it, `migrate` fails, leaving the connection where
-it was, and `rebind` works.
+accord (only through its preferred address). Before 1.7.0, aioquic's server never answered a
+probe, so `migrate` failed against it and only `rebind` worked; it now answers on the probed path.
 
 ### Threads and limits
 
@@ -850,7 +848,7 @@ declaration, or with any other scope or version.
 - `ConnectionFuzzTest` feeds a connection random and mutated datagrams (nothing may throw or close
   it) and authenticated 1-RTT packets of random frames (they may close it with a protocol error,
   never `INTERNAL_ERROR`).
-- `AioquicInteropTest` runs against aioquic 1.4.0 as an external peer, with the echo client and
+- `AioquicInteropTest` runs against aioquic 1.9.3 as an external peer, with the echo client and
   server in `src/test/resources/interop/` (raw streams, ALPN `microproxy-test`). It covers a Java
   server with an aioquic client and an aioquic server with a Java client: all three cipher suites
   with X25519, P-256 and P-384 (the server choosing), many streams and multi-megabyte transfers,
@@ -861,10 +859,9 @@ declaration, or with any other scope or version.
   `connectEarly`, both with the early data accepted. Migration each way: aioquic's client moves
   to a new port with the server's next connection ID in the middle of four 4 MB echoes and the
   Java server follows it; the Java client rebinds in the middle of an 8 MB echo against aioquic's
-  server, whose path to the new port it then uses; the Java client's probe, which aioquic's server
-  never answers on any path (its qlog shows the challenges received and no PATH_RESPONSE sent),
-  fails and leaves the
-  connection where it was; and aioquic's client connects to a Java server with a preferred
+  server, whose path to the new port it then uses; the Java client migrates to a new port once
+  aioquic's server answers its probe (its qlog shows the challenge received and a PATH_RESPONSE
+  sent); and aioquic's client connects to a Java server with a preferred
   address, which it does not use. An HTTP/3 client on aioquic's
   `H3Connection` also runs GET and POST requests (2 MB down, 1 MB echoed, concurrent and
   sequential) against a small HTTP/3 server built on the blocking API and `http3-codec` (a

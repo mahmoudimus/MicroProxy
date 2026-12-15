@@ -393,17 +393,34 @@ public final class TlsSession {
     }
 
     /**
-     * Derives the next generation of 1-RTT secrets for a key update (RFC 9001 section 6): {@code
-     * HKDF-Expand-Label(secret, "quic ku", "", Hash.length)} on both traffic secrets, with the
-     * suite's hash. Each call moves one generation on.
+     * Derives the next generation of 1-RTT secrets for a key update with version 1's label, as
+     * {@link #nextOneRttSecrets(QuicVersion) nextOneRttSecrets(QuicVersion.V1)}.
      *
      * @return the next 1-RTT secrets
      * @throws IllegalStateException if the 1-RTT secrets are not available yet
+     * @deprecated a version 2 connection needs its own label: use {@link
+     *     #nextOneRttSecrets(QuicVersion)}
      */
+    @Deprecated
     public Secrets nextOneRttSecrets() {
+        return nextOneRttSecrets(QuicVersion.V1);
+    }
+
+    /**
+     * Derives the next generation of 1-RTT secrets for a key update (RFC 9001 section 6): {@code
+     * HKDF-Expand-Label(secret, label, "", Hash.length)} on both traffic secrets, with the suite's
+     * hash and the version's label, {@code "quic ku"} or, in version 2, {@code "quicv2 ku"} (RFC
+     * 9369 section 3.3.2). Each call moves one generation on.
+     *
+     * @param version the connection's QUIC version
+     * @return the next 1-RTT secrets
+     * @throws IllegalStateException if the 1-RTT secrets are not available yet
+     */
+    public Secrets nextOneRttSecrets(QuicVersion version) {
+        Objects.requireNonNull(version, "version");
         if (clientApplicationSecret == null) throw new IllegalStateException("no 1-RTT secrets yet");
-        clientApplicationSecret = applicationKeys.nextApplicationSecret(clientApplicationSecret);
-        serverApplicationSecret = applicationKeys.nextApplicationSecret(serverApplicationSecret);
+        clientApplicationSecret = applicationKeys.nextApplicationSecret(clientApplicationSecret, version);
+        serverApplicationSecret = applicationKeys.nextApplicationSecret(serverApplicationSecret, version);
         return new Secrets(EncryptionLevel.ONE_RTT, suite, clientApplicationSecret.clone(),
                 serverApplicationSecret.clone());
     }

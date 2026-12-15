@@ -1980,7 +1980,7 @@ public final class Connection {
                     zeroRttKeys = null; // 1-RTT keys replace them
                 }
                 // Derive the next generation now, so a spoofed key update costs no key derivation
-                nextKeys = keys.update(tls.nextOneRttSecrets(), isServer, version);
+                nextKeys = keys.update(tls.nextOneRttSecrets(version), isServer, version);
                 if (keyLog != null && clientRandom != null) {
                     keyLog.log("CLIENT_TRAFFIC_SECRET_0", clientRandom, s.client());
                     keyLog.log("SERVER_TRAFFIC_SECRET_0", clientRandom, s.server());
@@ -2338,7 +2338,7 @@ public final class Connection {
 
     private void updateKeys(long endPacket, boolean remoteInitiated) {
         boolean isServer = side.isServer();
-        Keys newer = nextKeys.update(tls.nextOneRttSecrets(), isServer, version);
+        Keys newer = nextKeys.update(tls.nextOneRttSecrets(version), isServer, version);
         keyPhaseSize = Math.max(0, newer.local().packet().confidentialityLimit() - KEY_UPDATE_MARGIN);
         PacketSpace data = recovery.space(SpaceId.DATA);
         Keys old = data.keys();
