@@ -8,9 +8,11 @@ first, then follow the [Quick start](quick-start.md).
 
 - **Java:** JDK 21 or newer (also tested on JDK 25). The proxy uses virtual threads, which are
   final in JDK 21.
-- **Dependencies:** the core and optional QUIC have no runtime dependencies. The `quic` jar
-  bundles the pinned `org.dafny:DafnyRuntime:4.9.1` runtime for generated SHAKE/ML-KEM, relocated
-  to `io.github.mahmoudimus.quic.internal.dafny`, so no other jar goes on the class path. Logging goes through
+- **Dependencies:** the core has no required runtime dependencies, and optional QUIC has none.
+  The `quic` jar bundles the pinned `org.dafny:DafnyRuntime:4.9.1` runtime for generated
+  SHAKE/ML-KEM, relocated to `io.github.mahmoudimus.quic.internal.dafny`, so it needs no other jar.
+  `quic` 0.10.0 and earlier declare that runtime as a dependency instead: Maven and Gradle resolve
+  it transitively, and manual class paths must include its JAR. Logging goes through
   `System.Logger`, which can be routed to SLF4J/Log4j with the usual bridges
   (`slf4j-jdk-platform-logging`, `log4j-jpl`).
 

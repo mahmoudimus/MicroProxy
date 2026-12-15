@@ -26,7 +26,7 @@ bundle digests passed scoped identity and loaded-origin checks. See the
 [release assurance boundary](formal-security.md#obligation-and-release-claim-gates).
 
 - **Runtime:** JDK 21 or newer (also tested on JDK 25).
-- **Dependencies:** the core and QUIC have no runtime dependencies. The QUIC jar bundles the
+- **Dependencies:** the core has no required runtime dependencies, and QUIC has none. The QUIC jar bundles the
   pinned `org.dafny:DafnyRuntime:4.9.1` runtime for its generated crypto, relocated to its own
   package; that runtime remains a trusted component. Logging goes through
   `System.Logger`, which can be routed to
