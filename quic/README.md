@@ -786,11 +786,11 @@ connection: Version Negotiation, Retry, stateless resets and refusals.
 ### Tests
 
 Modules built in one reactor with `quic` (`microproxy`, `microproxy-starlark`, `microproxy-otel`,
-`quic-interop`) get the Dafny runtime only inside the shaded jar, which Maven makes at `package`.
-Run their tests with a goal that reaches `package`, such as `mvn verify` or
-`mvn -pl microproxy -am verify`. With `mvn test` they get quic's unrelocated `target/classes`
-without the runtime, and code that reaches the generated crypto fails with
-`NoClassDefFoundError: dafny/...`. The tests of `quic` itself are not affected.
+`quic-interop`) get the relocated Dafny runtime inside the shaded jar, which Maven makes at
+`package`. A build that stops earlier (`mvn test`, an IDE) gives them quic's unrelocated
+`target/classes` instead, so each declares `org.dafny:DafnyRuntime` in test scope, which no jar
+they build bundles. `formal/crypto/relocation.py` rejects a module that uses quic without that
+declaration, or with any other scope or version.
 
 - `ConnectionTest` ports quinn-proto's connection tests to an in-memory pair (`Pair`): two endpoints
   on a fake clock, with an MTU, latency, random loss and reordering from a fixed seed, a bottleneck

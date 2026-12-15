@@ -43,6 +43,15 @@
             <artifactId>quic</artifactId>
             <optional>true</optional>
         </dependency>
+        <!-- Test only: in a reactor build that stops before package (mvn test, an IDE), quic is its
+             unrelocated target/classes, which need the Dafny runtime that quic bundles only at package.
+             Test scope, so no jar this module builds bundles it. -->
+        <dependency>
+            <groupId>org.dafny</groupId>
+            <artifactId>DafnyRuntime</artifactId>
+            <version>4.9.1</version>
+            <scope>test</scope>
+        </dependency>
         <dependency>
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter</artifactId>

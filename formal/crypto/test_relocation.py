@@ -74,10 +74,17 @@ class PomTests(unittest.TestCase):
         (self.root / 'quic').mkdir()
         self.pom = (delivery.ROOT / 'quic/pom.xml').read_text()
         self.parent = (delivery.ROOT / 'pom.xml').read_text()
+        self.modules = {m: (delivery.ROOT / m / 'pom.xml').read_text()
+                        for m in relocation.reactor_modules(delivery.ROOT) if m != 'quic'}
+        for module, text in self.modules.items():
+            (self.root / module).mkdir()
+            (self.root / module / 'pom.xml').write_text(text)
 
-    def check(self, pom=None, parent=None):
+    def check(self, pom=None, parent=None, modules=None):
         (self.root / 'quic/pom.xml').write_text(pom if pom is not None else self.pom)
         (self.root / 'pom.xml').write_text(parent if parent is not None else self.parent)
+        for module, text in self.modules.items():
+            (self.root / module / 'pom.xml').write_text((modules or {}).get(module, text))
         return relocation.check_pom(self.root, relocation.contract(MANIFEST))
 
     def test_repository_pom_matches_the_contract(self):
@@ -104,6 +111,34 @@ class PomTests(unittest.TestCase):
                 self.assertNotEqual(parent, self.parent, name)
             with self.subTest(name=name), self.assertRaises(RuntimeError):
                 self.check(pom, parent)
+
+    def test_modules_that_use_quic_take_the_runtime_in_test_scope_only(self):
+        found = self.check()
+        self.assertEqual(found['reactor'], {m: 'test' for m in
+                                            ('microproxy', 'microproxy-otel', 'microproxy-starlark', 'quic-interop')})
+
+    def test_changed_module_runtime_declarations_fail(self):
+        core, interop, codec = self.modules['microproxy'], self.modules['quic-interop'], self.modules['http3-codec']
+        block = re.search(r'\s*<dependency>\s*<groupId>org\.dafny</groupId>.*?</dependency>', core, re.S).group(0)
+        line = re.search(r'\s*<dependency><groupId>org\.dafny</groupId>.*?</dependency>', interop, re.S).group(0)
+        test_scope = '<scope>test</scope>'
+        self.assertIn(test_scope, block)
+        cases = {
+            'missing': {'microproxy': core.replace(block, '', 1)},
+            'compile scope': {'microproxy': core.replace(block, block.replace(test_scope, '<scope>compile</scope>'), 1)},
+            'no scope': {'quic-interop': interop.replace(line, line.replace(test_scope, ''), 1)},
+            'optional': {'microproxy': core.replace(block, block.replace(test_scope, test_scope + '<optional>true</optional>'), 1)},
+            'other version': {'quic-interop': interop.replace(line, line.replace('4.9.1', '4.10.0'), 1)},
+            'twice': {'microproxy': core.replace(block, block + block, 1)},
+            'without quic': {'http3-codec': codec.replace('</dependencies>', block + '</dependencies>', 1)},
+            'managed': {'http3-codec': codec.replace('</project>', '<dependencyManagement><dependencies>'
+                                                     + block + '</dependencies></dependencyManagement></project>', 1)},
+        }
+        for name, modules in cases.items():
+            for module, text in modules.items():
+                self.assertNotEqual(text, self.modules[module], name)
+            with self.subTest(name=name), self.assertRaises(RuntimeError):
+                self.check(modules=modules)
 
 
 class ClassScanTests(unittest.TestCase):

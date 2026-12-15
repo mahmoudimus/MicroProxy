@@ -14,6 +14,9 @@ check continues the chain to the JAR that is published:
 2. The runtime JAR is the pinned Maven runtime (file SHA-256 and class map), never Dafny's own
    bundled copy, whose DafnySequence differs.
 3. quic/pom.xml and the root pluginManagement configure exactly the relocation that delivery.json pins.
+   Every other reactor module that uses quic declares the runtime once, test scope, at quic's
+   version: before package (mvn test, an IDE) quic is its unrelocated classes directory, and test
+   scope keeps the unrelocated runtime out of every JAR those modules build.
 4. The same relocation runs again, offline, in a fresh Maven project whose only inputs are the
    pre-shade JAR itself, unchanged, and a frozen copy of the pinned runtime. The shipped JAR file
    must equal that output byte for byte: every entry, the entry set, and every byte of ZIP
@@ -119,8 +122,54 @@ def pom_contract(root, artifact):
     versions = {p.findtext('m:artifactId', namespaces=NS): p.findtext('m:version', namespaces=NS)
                 for p in parent.findall('m:build/m:pluginManagement/m:plugins/m:plugin', NS)
                 if p.findtext('m:groupId', namespaces=NS) == 'org.apache.maven.plugins'}
+    found['version'] = dependencies[0].findtext('m:version', namespaces=NS)
     found['plugin'] = 'org.apache.maven.plugins:maven-shade-plugin:' + str(versions.get('maven-shade-plugin'))
     found['jar_plugin'] = 'org.apache.maven.plugins:maven-jar-plugin:' + str(versions.get('maven-jar-plugin'))
+    return found
+
+
+def reactor_modules(root):
+    """Every module the root pom names, in any profile."""
+    parent = ET.parse(Path(root) / 'pom.xml').getroot()
+    return sorted({(m.text or '').strip() for m in parent.iter('{%s}module' % NS['m'])})
+
+
+def check_reactor(root, artifact, version):
+    """Other modules see the runtime only in test scope, and declare it when they use quic.
+
+    In a reactor build that stops before package, a module that depends on quic gets quic's
+    unrelocated target/classes; the runtime is optional in quic, so the module needs its own
+    test-scoped copy to run code that reaches the generated crypto. Any other scope would put the
+    unrelocated runtime beside the relocated copy in the JARs those modules build.
+    """
+    group, name = artifact.split(':')
+    found = {}
+    for module in reactor_modules(root):
+        if module == 'quic':
+            continue
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', module):
+            raise RuntimeError('Unexpected reactor module path: ' + repr(module))
+        pom = ET.parse(Path(root) / module / 'pom.xml').getroot()
+        direct = pom.findall('m:dependencies/m:dependency', NS)
+        declared = [d for d in pom.iter('{%s}dependency' % NS['m'])
+                    if d.findtext('m:groupId', namespaces=NS) == group
+                    and d.findtext('m:artifactId', namespaces=NS) == name]
+        uses_quic = any(d.findtext('m:groupId', namespaces=NS) == 'io.github.mahmoudimus'
+                        and d.findtext('m:artifactId', namespaces=NS) == 'quic' for d in direct)
+        if not declared and not uses_quic:
+            continue
+        if len(declared) != 1 or not uses_quic or not any(d is declared[0] for d in direct):
+            raise RuntimeError(module + '/pom.xml must declare the runtime once, as a direct dependency, '
+                               'exactly when it uses quic')
+        tags = sorted(c.tag.split('}')[1] for c in declared[0])
+        if (tags != ['artifactId', 'groupId', 'scope', 'version']
+                or declared[0].findtext('m:scope', namespaces=NS) != 'test'
+                or declared[0].findtext('m:version', namespaces=NS) != version):
+            raise RuntimeError(module + "/pom.xml must declare the runtime in test scope only, at quic's version "
+                               + str(version))
+        found[module] = 'test'
+    if not found:
+        raise RuntimeError('No reactor module declares the test-scoped runtime')
     return found
 
 
@@ -133,6 +182,7 @@ def check_pom(root, pinned):
     for key, value in expected.items():
         if found[key] != value:
             raise RuntimeError('quic/pom.xml relocation differs from delivery.json: ' + key)
+    found['reactor'] = check_reactor(root, pinned['artifact'], found['version'])
     return found
 
 

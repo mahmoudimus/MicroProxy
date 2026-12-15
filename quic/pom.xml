@@ -23,7 +23,8 @@
         <!-- Runtime for checked Dafny output; pinned independently in formal/crypto/delivery.json.
              The shade execution below bundles it into the quic jar, relocated, and drops it from the
              published pom. Optional, so the modules built with quic in one reactor take the shaded jar
-             alone and never a second, unrelocated copy. -->
+             alone and never a second, unrelocated copy; for builds that stop before package they
+             declare the runtime themselves, in test scope. -->
         <dependency>
             <groupId>org.dafny</groupId>
             <artifactId>DafnyRuntime</artifactId>
