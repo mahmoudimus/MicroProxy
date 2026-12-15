@@ -1199,7 +1199,7 @@ class MigrationTest {
     void handshakePtoInEstablishedBeforeConfirmationCapsAtTwoDatagrams() throws Exception {
         // RFC 9002 section 6.2.4: a single PTO expiry emits at most two datagrams. When a client's
         // Handshake PTO fires in State.ESTABLISHED before HANDSHAKE_DONE with ack-eliciting packets
-        // in flight, it splits the 2-datagram budget into 1 Handshake + 1 padded 1-RTT probe.
+        // in flight, each of the two datagrams carries the Handshake CRYPTO (Finished) followed by a padded 1-RTT probe.
         Pair pair = pair();
         Connection client = pair.beginConnect(Pair.clientConfig());
         pair.driveClient();
@@ -1216,6 +1216,7 @@ class MigrationTest {
         client.write(req, ByteBuffer.wrap("GET /".getBytes(java.nio.charset.StandardCharsets.US_ASCII)));
         client.finish(req);
         pair.dropFromServer = d -> true;
+        Connection server = pair.serverConnection();
         pair.driveClient();
         while (client.streamsState().canSendStreamData()) {
             long t = client.pollTimeout();
@@ -1236,14 +1237,93 @@ class MigrationTest {
         List<Transmit> probes = client.pollTransmit(pair.time, 16);
         assertEquals(2, probes.size(), "Handshake PTO before confirmation must emit exactly 2 datagrams");
         int cidLen = EndpointConfig.defaults().cidLength();
-        ProtectedPacket first = ProtectedPacket.parse(probes.get(0).datagram().duplicate(), cidLen);
-        assertEquals(PacketType.HANDSHAKE, first.type());
-        assertEquals(probes.get(0).datagram().remaining(), first.end(), "Handshake probe in its own datagram");
-        ProtectedPacket second = ProtectedPacket.parse(probes.get(1).datagram().duplicate(), cidLen);
-        assertEquals(PacketType.ONE_RTT, second.type());
-        assertTrue(probes.get(1).datagram().remaining() >= Connection.MIN_INITIAL_SIZE,
-                "1-RTT PTO probe must be padded to at least 1200 bytes");
+        Keys serverHandshakeKeys = server.recovery().space(SpaceId.HANDSHAKE).keys();
+        assertNotNull(serverHandshakeKeys, "server has not confirmed yet");
+        for (int i = 0; i < probes.size(); i++) {
+            ByteBuffer datagram = probes.get(i).datagram();
+            assertTrue(datagram.remaining() >= Connection.MIN_INITIAL_SIZE,
+                    "PTO datagram " + i + " must be padded to at least 1200 bytes");
+            List<ProtectedPacket> packets = ProtectedPacket.splitDatagram(datagram, cidLen, false);
+            assertEquals(2, packets.size(), "datagram " + i + " is Handshake + 1-RTT");
+            assertEquals(PacketType.HANDSHAKE, packets.get(0).type());
+            assertEquals(PacketType.ONE_RTT, packets.get(1).type());
+            Packet handshake = packets.get(0).unprotect(serverHandshakeKeys.remote(),
+                    server.recovery().space(SpaceId.HANDSHAKE).rxPacket());
+            assertNotNull(handshake);
+            boolean crypto = false;
+            for (Frame f : FrameDecoder.decodeAll(handshake.payload(), PacketType.HANDSHAKE, false)) {
+                crypto |= f instanceof Frame.Crypto;
+            }
+            assertTrue(crypto, "Handshake packet of PTO datagram " + i + " carries CRYPTO (Finished)");
+        }
         assertEquals(0, client.pollTransmit(pair.time, 16).size(), "no third datagram queued");
+    }
+
+    /**
+     * Regression for the quic-go handshakeloss failure: the client is ESTABLISHED on a long path (the harness gives it
+     * an RTT sample from the Initial ACK, so the PTO is about a second rather than the 999 ms
+     * default), every server reply is lost so it never confirms, and the network drops the first Handshake-bearing
+     * datagram of every send burst (the only Finished copy when a PTO sends one Finished datagram
+     * and then a bare 1-RTT PING). quic-go abandons a stalled handshake 5 s after its last
+     * processed packet, so the server must see the Finished within that window; this needs two
+     * Finished copies per PTO.
+     */
+    @Test
+    void clientPtoDeliversFinishedWithinServerHandshakeWindowWhenFirstCopyIsLost() throws Exception {
+        Pair pair = pair();
+        pair.latency = 250_000_000L; // a long path keeps the PTO near a second
+        int cidLen = EndpointConfig.defaults().cidLength();
+        long[] lastDropTime = {-1};
+        boolean[] serverSilenced = {false};
+        pair.dropFromServer = d -> serverSilenced[0];
+        pair.dropFromClient = d -> {
+            if (!serverSilenced[0]) {
+                return false;
+            }
+            try {
+                for (ProtectedPacket pp : ProtectedPacket.splitDatagram(d, cidLen, false)) {
+                    if (pp.type() == PacketType.HANDSHAKE) {
+                        if (lastDropTime[0] == pair.time) {
+                            return false; // a second copy in the same burst gets through
+                        }
+                        lastDropTime[0] = pair.time;
+                        return true;
+                    }
+                }
+            } catch (Exception e) {
+                // not parseable: let it through
+            }
+            return false;
+        };
+        Connection client = pair.beginConnect(Pair.clientConfig());
+        pair.driveClient();
+        pair.time += pair.latency;
+        pair.driveServer();
+        pair.time += pair.latency;
+        pair.client.drive(pair.time);
+        assertTrue(client.isEstablished());
+        assertFalse(client.isHandshakeConfirmed());
+        serverSilenced[0] = true;
+        Connection server = pair.serverConnection();
+        long established = pair.time;
+        long serverWindow = 5_000_000_000L; // quic-go: 5 s after its last processed packet
+        long confirmedAt = -1;
+        for (int i = 0; i < 10_000 && pair.time - established < 2 * serverWindow; i++) {
+            pair.driveClient();
+            pair.driveServer();
+            if (server.isHandshakeConfirmed()) {
+                confirmedAt = pair.time;
+                break;
+            }
+            long next = Math.min(pair.client.nextWakeup(), pair.server.nextWakeup());
+            if (next == Long.MAX_VALUE) {
+                break;
+            }
+            pair.time = Math.max(pair.time + 1, next);
+        }
+        assertTrue(confirmedAt >= 0, "server never received the Finished");
+        assertTrue(confirmedAt - established < serverWindow,
+                "server confirmed after " + (confirmedAt - established) / 1_000_000L + " ms, past quic-go's 5 s window");
     }
 
     @Test

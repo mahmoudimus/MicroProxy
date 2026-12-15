@@ -1245,15 +1245,20 @@ class CommittedRowsFollowTheCodeTest(unittest.TestCase):
         self.assertNotIn('no test', aead_row['notes'].lower())
         self.assertNotIn('| `rfc9001.keys.aead-limits` |', matrix)
 
-        # rfc9002.pto (companion 1-RTT Handshake-PTO probe)
+        # rfc9002.pto (companion 1-RTT Handshake-PTO probe, coalesced behind the Handshake
+        # probe in each of the PTO's two datagrams since #267)
         timeout_body = self.java_method_body(CONNECTION, 'handleTimeout')
-        self.assertRegex(timeout_body, r'handshakeAdded\s*>\s*1')
+        self.assertRegex(timeout_body, r'lossProbes\s*\+\s*handshakeAdded')
+        self.assertNotRegex(timeout_body, r'handshakeAdded\s*>\s*1')
+        build_body = self.java_method_body(CONNECTION, 'buildDatagram')
+        self.assertNotRegex(build_body, r'open\.space\s*==\s*SpaceId\.HANDSHAKE\s*&&\s*!handshakeConfirmed')
         pto_row = self.rows['rfc9002.pto']
         self.assertEqual('supported', pto_row['status'])
         self.assertIn(CONNECTION + '#handleTimeout', pto_row['implementation'])
         for method in (
             'clientRebindPortBeforeHandshakeConfirmedRecoversFromHandshakePtoDeadlock',
             'handshakePtoInEstablishedBeforeConfirmationCapsAtTwoDatagrams',
+            'clientPtoDeliversFinishedWithinServerHandshakeWindowWhenFirstCopyIsLost',
         ):
             self.assertTrue(declares(mig_test, method), method)
             self.assertIn('%s#%s' % (mig_test, method), pto_row['tests'])

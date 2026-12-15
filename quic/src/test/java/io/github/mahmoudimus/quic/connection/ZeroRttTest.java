@@ -250,7 +250,9 @@ class ZeroRttTest {
         int[] dropped = {0};
         pair.dropFromClient = d -> {
             boolean confirmed = client.isEstablished() && client.recovery().space(SpaceId.HANDSHAKE).keys() == null;
-            if (!confirmed && count(d, PacketType.ONE_RTT) > 0) {
+            // A PTO coalesces a 1-RTT probe behind the Handshake Finished; losing that datagram
+            // would also lose the Finished, which this test does not model
+            if (!confirmed && count(d, PacketType.ONE_RTT) > 0 && count(d, PacketType.HANDSHAKE) == 0) {
                 dropped[0]++;
                 return true;
             }

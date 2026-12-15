@@ -2384,15 +2384,14 @@ public final class Connection {
                             && recovery.space(SpaceId.DATA).keys() != null
                             && handshakeAdded > 0) {
                         // RFC 9002 section 6.2.4: the server may have already discarded Handshake
-                        // keys (RFC 9001 section 4.9.2); split the 2-probe budget into 1 Handshake
-                        // probe and 1 non-probing 1-RTT probe so a NAT port rebinding before
-                        // HANDSHAKE_DONE does not deadlock on Handshake PTOs without exceeding the
-                        // two-datagram ceiling per PTO
-                        if (handshakeAdded > 1) {
-                            handshake.lossProbes = handshakeProbesBefore + 1;
-                        }
+                        // keys (RFC 9001 section 4.9.2), so each PTO datagram carries the Handshake
+                        // probe (the Finished the server may still be waiting for) followed by a
+                        // coalesced non-probing 1-RTT probe, so a NAT port rebinding before
+                        // HANDSHAKE_DONE does not deadlock on Handshake PTOs. Two datagrams per PTO
+                        // give the Finished two chances per timeout, which matters when no RTT
+                        // sample exists yet and the PTO stays long.
                         PacketSpace data = recovery.space(SpaceId.DATA);
-                        data.lossProbes = (int) Math.min((long) data.lossProbes + 1, Integer.MAX_VALUE);
+                        data.lossProbes = (int) Math.min((long) data.lossProbes + handshakeAdded, Integer.MAX_VALUE);
                         data.setPingPending(true);
                     }
                     if (config.qlog != null && recovery.lostPackets() != lostBefore) {
@@ -2789,9 +2788,8 @@ public final class Connection {
                 continue;
             }
             if (open != null) {
-                if ((id == SpaceId.DATA && open.space == SpaceId.HANDSHAKE && !handshakeConfirmed && probe)
-                        || limit - (currentFrames.position() + PacketKey.TAG_LENGTH) < MIN_PACKET_SPACE) {
-                    break; // no room to coalesce another packet, or send unconfirmed 1-RTT PTO probe separately
+                if (limit - (currentFrames.position() + PacketKey.TAG_LENGTH) < MIN_PACKET_SPACE) {
+                    break; // no room to coalesce another packet
                 }
                 used = finish(now, builder, open, 0);
                 lastNumber = open.number;

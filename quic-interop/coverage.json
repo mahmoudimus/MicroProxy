@@ -1732,11 +1732,12 @@
         "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#initialRetransmit",
         "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#serverHandshakeRetransmit",
         "quic/src/test/java/io/github/mahmoudimus/quic/connection/MigrationTest.java#clientRebindPortBeforeHandshakeConfirmedRecoversFromHandshakePtoDeadlock",
-        "quic/src/test/java/io/github/mahmoudimus/quic/connection/MigrationTest.java#handshakePtoInEstablishedBeforeConfirmationCapsAtTwoDatagrams"
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/MigrationTest.java#handshakePtoInEstablishedBeforeConfirmationCapsAtTwoDatagrams",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/MigrationTest.java#clientPtoDeliversFinishedWithinServerHandshakeWindowWhenFirstCopyIsLost"
       ],
       "status": "supported",
       "issue": null,
-      "notes": "PTO with exponential backoff, probes, the client anti-deadlock probe, and a companion padded non-probing 1-RTT probe on an unconfirmed client's Handshake PTO once 1-RTT keys are installed (capped at two datagrams per PTO, RFC 9002 section 6.2.4; PR #252)."
+      "notes": "PTO with exponential backoff, probes, the client anti-deadlock probe, and on an unconfirmed client's Handshake PTO once 1-RTT keys are installed, a padded non-probing 1-RTT probe coalesced behind the Handshake probe in each of the PTO's two datagrams, so the Finished goes twice per PTO (RFC 9002 section 6.2.4; PR #252, #267)."
     },
     {
       "id": "rfc9002.retry-and-key-discard",
