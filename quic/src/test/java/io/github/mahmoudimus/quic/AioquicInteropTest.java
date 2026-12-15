@@ -56,7 +56,7 @@ import org.junit.jupiter.params.provider.ValueSource;
  * its echo client against the Java server and its echo server against the Java client, over every
  * cipher suite and key exchange group, with large transfers, many streams, datagrams, key updates,
  * Retry, QUIC version 2, closes from either side, session resumption with 0-RTT data each way,
- * connection migration each way, and aioquic's HTTP/3 connection against an HTTP/3 server on
+ * connection migration each way, RESET_STREAM_AT each way, and aioquic's HTTP/3 connection against an HTTP/3 server on
  * http3-codec. The peer scripts are test resources.
  *
  * <p>Skipped unless Python 3 with aioquic is available: the interpreter is {@code
@@ -131,9 +131,11 @@ class AioquicInteropTest {
         final int port;
 
         PythonServer(String... extra) throws Exception {
-            List<String> cmd = new ArrayList<>(List.of(python, script.resolve("echo_server.py").toString(),
-                    "--certificate", certFile.toString(), "--private-key", keyFile.toString()));
-            cmd.addAll(List.of(extra));
+            this(echoServer(extra));
+        }
+
+        /** Runs {@code cmd}, a server that prints "LISTENING <port>" first. */
+        PythonServer(List<String> cmd) throws Exception {
             process = new ProcessBuilder(cmd).redirectError(ProcessBuilder.Redirect.INHERIT).start();
             Thread.ofVirtual().start(() -> {
                 try (BufferedReader r = new BufferedReader(new InputStreamReader(process.getInputStream(),
@@ -149,6 +151,13 @@ class AioquicInteropTest {
             assertNotNull(first, "the aioquic server did not start");
             assertTrue(first.startsWith("LISTENING "), first);
             port = Integer.parseInt(first.substring("LISTENING ".length()).trim());
+        }
+
+        private static List<String> echoServer(String... extra) {
+            List<String> cmd = new ArrayList<>(List.of(python, script.resolve("echo_server.py").toString(),
+                    "--certificate", certFile.toString(), "--private-key", keyFile.toString()));
+            cmd.addAll(List.of(extra));
+            return cmd;
         }
 
         InetSocketAddress address() {
@@ -786,6 +795,227 @@ class AioquicInteropTest {
         try (EchoServer server = new EchoServer(config)) {
             String result = runClient(server.address(), "--streams", "2", "--size", "200000");
             assertEquals(Long.toString(400_000L), field(result, "bytes"));
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // RESET_STREAM_AT (draft-ietf-quic-reliable-stream-reset-11), with aioquic's implementation
+    // (1.8.0 and later): reset_at_peer.py, which counts the frames from its qlog. Each side writes
+    // SIZE pattern bytes and resets the stream at RELIABLE with CODE; aioquic resets before it
+    // sends any of them, so exactly RELIABLE bytes leave it.
+
+    private static final int SIZE = 300_000;
+    private static final int RELIABLE = 123_457;
+    private static final long CODE = 77;
+
+    /** The bytes both sides write: (7i + 3) mod 251. */
+    private static byte[] pattern(int length) {
+        byte[] b = new byte[length];
+        for (int i = 0; i < length; i++) {
+            b[i] = (byte) ((7 * i + 3) % 251);
+        }
+        return b;
+    }
+
+    private static boolean isPattern(byte[] b) {
+        return java.util.Arrays.equals(b, pattern(b.length));
+    }
+
+    private static TransportConfig resetStreamAt(boolean advertise) {
+        return transport().toBuilder().resetStreamAt(advertise).build();
+    }
+
+    private static ClientConfig resetStreamAtClient(boolean advertise) {
+        TlsConfig tls = TlsConfig.builder().serverName("localhost").trustManager(TestCerts.CA.trustManager())
+                .alpnProtocols("microproxy-test").build();
+        return ClientConfig.builder(tls).transport(resetStreamAt(advertise)).version(QuicVersion.V1).build();
+    }
+
+    /** What a reader got before the reset: the bytes, and the reset's error code (-1 for none). */
+    private record Prefix(byte[] data, long code) {
+    }
+
+    /** Reads until the stream ends or is reset. */
+    private static Prefix readUntilReset(QuicStream s) throws IOException {
+        java.io.ByteArrayOutputStream got = new java.io.ByteArrayOutputStream();
+        byte[] buf = new byte[16384];
+        try (InputStream in = s.getInputStream()) {
+            for (int n; (n = in.read(buf)) >= 0; ) {
+                got.write(buf, 0, n);
+            }
+        } catch (QuicStreamException e) {
+            assertEquals(QuicStreamException.Kind.RESET, e.kind(), e.toString());
+            return new Prefix(got.toByteArray(), e.errorCode());
+        }
+        return new Prefix(got.toByteArray(), -1);
+    }
+
+    private static PythonServer resetAtServer(String... global) throws Exception {
+        List<String> cmd = new ArrayList<>(List.of(python, script.resolve("reset_at_peer.py").toString()));
+        cmd.addAll(List.of(global));
+        cmd.addAll(List.of("server", "--certificate", certFile.toString(), "--private-key", keyFile.toString()));
+        return new PythonServer(cmd);
+    }
+
+    private static String runResetAtClient(InetSocketAddress server, String... extra) throws Exception {
+        List<String> cmd = new ArrayList<>(List.of(python, script.resolve("reset_at_peer.py").toString(), "client",
+                "127.0.0.1", Integer.toString(server.getPort()), "--ca", caFile.toString()));
+        cmd.addAll(List.of(extra));
+        return run(cmd);
+    }
+
+    /** Asks reset_at_peer.py's server for its counts: "peer=<0|1> sent=<n> received=<n>". */
+    private static String stats(QuicConnection c) throws IOException {
+        QuicStream s = c.openBidirectionalStream();
+        try (OutputStream out = s.getOutputStream()) {
+            out.write("stats".getBytes(StandardCharsets.US_ASCII));
+        }
+        return new String(s.getInputStream().readAllBytes(), StandardCharsets.US_ASCII);
+    }
+
+    /** A Java server answering each stream as reset_at_peer.py's server does. */
+    private static QuicServer resetAtJavaServer(LinkedBlockingQueue<Prefix> received) throws IOException {
+        ServerConfig config = javaServer(null, null, false).toBuilder().transport(resetStreamAt(true)).build();
+        QuicServer server = QuicServer.bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), config);
+        Thread.ofVirtual().start(() -> {
+            while (true) {
+                QuicConnection c;
+                try {
+                    c = server.accept();
+                } catch (IOException e) {
+                    return;
+                }
+                Thread.ofVirtual().start(() -> {
+                    try {
+                        while (true) {
+                            QuicStream s = c.acceptStream();
+                            Thread.ofVirtual().start(() -> answer(s, received));
+                        }
+                    } catch (IOException e) {
+                        // the connection ended
+                    }
+                });
+            }
+        });
+        return server;
+    }
+
+    /** "send SIZE RELIABLE CODE": write and reset at RELIABLE; otherwise read to the reset and say what came. */
+    private static void answer(QuicStream s, LinkedBlockingQueue<Prefix> received) {
+        try {
+            Prefix p = readUntilReset(s);
+            String text = new String(p.data(), StandardCharsets.US_ASCII);
+            OutputStream out = s.getOutputStream();
+            if (p.code() < 0 && text.startsWith("send ")) {
+                String[] f = text.split(" ");
+                out.write(pattern(Integer.parseInt(f[1])));
+                out.flush();
+                s.resetAt(Long.parseLong(f[3]), Long.parseLong(f[2]));
+                return;
+            }
+            received.add(p);
+            out.write((p.code() + " " + p.data().length + " " + (isPattern(p.data()) ? 1 : 0))
+                    .getBytes(StandardCharsets.US_ASCII));
+            out.close();
+        } catch (IOException e) {
+            // the connection ended
+        }
+    }
+
+    @Test
+    void aioquicClientResetsAtAReliableSizeAndTheJavaServerReadsThePrefix() throws Exception {
+        LinkedBlockingQueue<Prefix> received = new LinkedBlockingQueue<>();
+        try (QuicServer server = resetAtJavaServer(received)) {
+            String result = runResetAtClient(server.localAddress(), "--send", Integer.toString(SIZE),
+                    Integer.toString(RELIABLE), Long.toString(CODE));
+            assertEquals("true", field(result, "peer_reset_stream_at"), "the Java server advertised it");
+            assertTrue(Integer.parseInt(field(result, "reset_stream_at_sent")) >= 1, result);
+            Prefix p = received.poll(10, TimeUnit.SECONDS);
+            assertNotNull(p);
+            assertEquals(CODE, p.code());
+            assertEquals(RELIABLE, p.data().length, "aioquic sent exactly the reliable prefix");
+            assertTrue(isPattern(p.data()));
+            assertTrue(result.contains("\"server_saw\": {\"code\": " + CODE + ", \"bytes\": " + RELIABLE
+                    + ", \"pattern\": true}"), result);
+        }
+    }
+
+    @Test
+    void javaServerResetsAtAReliableSizeAndTheAioquicClientReadsThePrefix() throws Exception {
+        try (QuicServer server = resetAtJavaServer(new LinkedBlockingQueue<>())) {
+            String result = runResetAtClient(server.localAddress(), "--receive", Integer.toString(SIZE),
+                    Integer.toString(RELIABLE), Long.toString(CODE));
+            assertTrue(Integer.parseInt(field(result, "reset_stream_at_received")) >= 1, result);
+            Matcher m = Pattern.compile("\"received\": \\{\"code\": (\\d+), \"bytes\": (\\d+), \"pattern\": true}")
+                    .matcher(result);
+            assertTrue(m.find(), result);
+            assertEquals(CODE, Long.parseLong(m.group(1)));
+            int bytes = Integer.parseInt(m.group(2));
+            assertTrue(bytes >= RELIABLE && bytes <= SIZE, "aioquic delivered " + bytes + " bytes");
+        }
+    }
+
+    @Test
+    void javaClientResetsAtAReliableSizeAndTheAioquicServerReadsThePrefix() throws Exception {
+        try (PythonServer py = resetAtServer();
+                QuicClient client = QuicClient.create(resetStreamAtClient(true))) {
+            QuicConnection c = client.connect(py.address(), "localhost", Duration.ofSeconds(20));
+            QuicStream s = c.openBidirectionalStream();
+            OutputStream out = s.getOutputStream();
+            out.write(pattern(SIZE));
+            out.flush();
+            s.resetAt(CODE, RELIABLE);
+            String[] seen = py.await("RESET ").split(" ");
+            assertEquals(Long.toString(CODE), seen[2]);
+            int bytes = Integer.parseInt(seen[3]);
+            assertTrue(bytes >= RELIABLE && bytes <= SIZE, "aioquic delivered " + bytes + " bytes");
+            assertEquals("1", seen[4], "the bytes are the pattern");
+            assertEquals(CODE + " " + bytes + " 1", new String(s.getInputStream().readAllBytes(),
+                    StandardCharsets.US_ASCII), "its answer on the stream");
+            String stats = stats(c);
+            assertTrue(stats.startsWith("peer=1 "), stats);
+            assertTrue(Integer.parseInt(stats.replaceAll(".*received=(\\d+).*", "$1")) >= 1, stats);
+            c.close();
+        }
+    }
+
+    @Test
+    void aioquicServerResetsAtAReliableSizeAndTheJavaClientReadsThePrefix() throws Exception {
+        try (PythonServer py = resetAtServer();
+                QuicClient client = QuicClient.create(resetStreamAtClient(true))) {
+            QuicConnection c = client.connect(py.address(), "localhost", Duration.ofSeconds(20));
+            QuicStream s = c.openBidirectionalStream();
+            try (OutputStream out = s.getOutputStream()) {
+                out.write(("send " + SIZE + " " + RELIABLE + " " + CODE).getBytes(StandardCharsets.US_ASCII));
+            }
+            Prefix p = readUntilReset(s);
+            assertEquals(CODE, p.code());
+            assertEquals(RELIABLE, p.data().length, "aioquic sent exactly the reliable prefix");
+            assertTrue(isPattern(p.data()));
+            String stats = stats(c);
+            assertTrue(Integer.parseInt(stats.replaceAll(".*sent=(\\d+).*", "$1")) >= 1, stats);
+            c.close();
+        }
+    }
+
+    /**
+     * When aioquic does not advertise reset_stream_at, the Java client may not send RESET_STREAM_AT
+     * (draft-11 section 3), so its resetAt sends RESET_STREAM; aioquic still sees the client's
+     * parameter.
+     */
+    @Test
+    void javaClientSendsResetStreamToAnAioquicServerThatDoesNotAdvertiseIt() throws Exception {
+        try (PythonServer py = resetAtServer("--no-reset-stream-at");
+                QuicClient client = QuicClient.create(resetStreamAtClient(true))) {
+            QuicConnection c = client.connect(py.address(), "localhost", Duration.ofSeconds(20));
+            QuicStream s = c.openBidirectionalStream();
+            OutputStream out = s.getOutputStream();
+            out.write(pattern(SIZE));
+            out.flush();
+            s.resetAt(CODE, RELIABLE);
+            assertEquals(Long.toString(CODE), py.await("RESET ").split(" ")[2]);
+            assertEquals("peer=1 sent=0 received=0", stats(c));
+            c.close();
         }
     }
 }

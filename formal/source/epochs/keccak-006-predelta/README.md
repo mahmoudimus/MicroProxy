@@ -58,7 +58,7 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `quic/src/test/.../StreamPriorityTest.java` | absent | `230d0c25…` | stream send priorities (#116 F4) |
 | `quic/src/test/.../StreamsStateTest.java` | `3a4fc7ba…` | `a9706bca…` | stream send priorities (#116 F4); close #116 MUST gaps and Handshake-PTO rebind deadlock |
 | `quic/.../connection/Recv.java` | `93aaebca…` | `4b1c288d…` | RESET_STREAM_AT (#116 F5); reliable stream reset delivery (#116 F6) |
-| `quic/.../connection/TransportConfig.java` | `55d2aaa2…` | `f7c7b2fe…` | RESET_STREAM_AT (#116 F5); reliable stream reset delivery (#116 F6); FFM UDP ECN socket and QUIC ECN recovery (#257) |
+| `quic/.../connection/TransportConfig.java` | `55d2aaa2…` | `cb9e6c65…` | RESET_STREAM_AT (#116 F5); reliable stream reset delivery (#116 F6); FFM UDP ECN socket and QUIC ECN recovery (#257); RESET_STREAM_AT with aioquic |
 | `quic/.../frame/Frame.java` | `3c05d2e3…` | `e492c1c2…` | RESET_STREAM_AT (#116 F5) |
 | `quic/.../frame/FrameDecoder.java` | `eeae54c8…` | `3e3bc9c8…` | RESET_STREAM_AT (#116 F5) |
 | `quic/.../frame/FrameType.java` | `c16eea93…` | `23d8f895…` | RESET_STREAM_AT (#116 F5) |
@@ -72,7 +72,7 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `quic/.../quic/QuicClient.java` | `5185846f…` | `79847aff…` | compatible version negotiation (#116 F1); RFC 9369 version_information defaults and 0-RTT connectEarly coalescing (#258) |
 | `quic/.../connection/ClientConfig.java` | `7f0d08b3…` | `c126b3e8…` | compatible version negotiation (#116 F1); RFC 9369 version_information defaults and 0-RTT connectEarly coalescing (#258) |
 | `quic/.../connection/Endpoint.java` | `15012012…` | `c2495ca0…` | compatible version negotiation (#116 F1); server compatible version negotiation (#116 F2); tickets and tokens per QUIC version (#116 F2 review); FFM UDP ECN socket and QUIC ECN recovery (#257); RFC 9369 version_information defaults and 0-RTT connectEarly coalescing (#258) |
-| `quic/src/test/.../AioquicInteropTest.java` | `73bae20d…` | `c4b277f3…` | compatible version negotiation (#116 F1); server compatible version negotiation (#116 F2); QUIC v2 key update label |
+| `quic/src/test/.../AioquicInteropTest.java` | `73bae20d…` | `23b477ad…` | compatible version negotiation (#116 F1); server compatible version negotiation (#116 F2); QUIC v2 key update label; RESET_STREAM_AT with aioquic |
 | `quic/src/test/.../VersionNegotiationRestartLoopbackTest.java` | absent | `8fefe516…` | compatible version negotiation (#116 F1) |
 | `quic/src/test/.../CompatibleVersionNegotiationTest.java` | absent | `9315c663…` | compatible version negotiation (#116 F1); close #116 MUST gaps and Handshake-PTO rebind deadlock; review fixes for #116 MUST gaps; RFC 9369 version_information defaults and 0-RTT connectEarly coalescing (#258) |
 | `quic/src/test/resources/interop/echo_server.py` | `03471def…` | `d3cfcb6f…` | compatible version negotiation (#116 F1) |
@@ -120,6 +120,7 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `quic/src/test/.../tls/HandshakeMatrixTest.java` | `ff52866a…` | `f39219f6…` | QUIC v2 key update label |
 | `quic/src/test/.../tls/HandshakeTest.java` | `5bfd9d03…` | `2f3d91f1…` | QUIC v2 key update label |
 | `quic/src/test/.../tls/Rfc8448Test.java` | `75a8d0f7…` | `07ae821c…` | QUIC v2 key update label |
+| `quic/src/test/resources/interop/reset_at_peer.py` | absent | `bb298455…` | RESET_STREAM_AT with aioquic |
 
 The NativeShake traces are ghost-only: `dafny-shake-source-traces` requires a fresh translation to
 equal the committed `verifiedcrypto` Java byte for byte, so no delivered class changes.
