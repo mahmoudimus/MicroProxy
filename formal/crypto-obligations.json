@@ -1449,7 +1449,7 @@
         },
         {
           "path": "formal/crypto/delivery.json",
-          "sha256": "e07eac60e717f74608029728c440b7ba535a30b8c78e35be903ab709141f492d",
+          "sha256": "cbff305f7e2d65e706dfea31eaff2a4c44b09f585b981645575a6e7d3d2ea889",
           "kind": "delivery-receipt",
           "role": "generated-source and handwritten-provider delivery manifest"
         },

@@ -1,5 +1,6 @@
 """Fail-closed checks for relocation.py: the contract, the pom, the class-file scan and the exact
 comparison against a second run of the pinned relocation."""
+import io
 import json
 import os
 from pathlib import Path
@@ -155,6 +156,70 @@ def flip(source, target, name, at=-1):
         raise AssertionError('No such entry: ' + name)
 
 
+def rewrite_bytes(source, target, change):
+    """Copy a JAR's raw bytes through change(bytearray, eocd, central) without reading it as a ZIP."""
+    data = bytearray(Path(source).read_bytes())
+    eocd = data.rfind(b'PK\x05\x06')
+    central = struct.unpack_from('<I', data, eocd + 16)[0]
+    data = change(data, eocd, central) or data
+    Path(target).write_bytes(bytes(data))
+
+
+def flip_time(data, eocd, central):
+    """One bit of the first entry's DOS time, in its central and its local header alike."""
+    local = struct.unpack_from('<I', data, central + 42)[0]
+    data[central + 12] ^= 1
+    data[local + 10] ^= 1
+
+
+def comment(data, eocd, central):
+    data[eocd + 20] = 1
+    data.append(ord('x'))
+
+
+def flip_attributes(data, eocd, central):
+    data[central + 38] ^= 1
+
+
+def prefix(data, eocd, central):
+    return bytearray(b'\0') + data
+
+
+def flip_compressed(name):
+    def change(data, eocd, central):
+        with ZipFile(io.BytesIO(bytes(data))) as jar:
+            item = jar.getinfo(name)
+        names, extra = struct.unpack_from('<HH', data, item.header_offset + 26)
+        data[item.header_offset + 30 + names + extra + item.compress_size // 2] ^= 1
+    return change
+
+
+def reorder(source, target):
+    with ZipFile(source) as jar, ZipFile(target, 'w') as out:
+        items = jar.infolist()
+        items[3], items[4] = items[4], items[3]
+        for item in items:
+            out.writestr(item, jar.read(item))
+
+
+def drop(name):
+    def change(source, target):
+        with ZipFile(source) as jar, ZipFile(target, 'w') as out:
+            for item in jar.infolist():
+                if item.filename != name:
+                    out.writestr(item, jar.read(item))
+    return change
+
+
+def add(name):
+    def change(source, target):
+        with ZipFile(source) as jar, ZipFile(target, 'w') as out:
+            for item in jar.infolist():
+                out.writestr(item, jar.read(item))
+            out.writestr(name, b'x')
+    return change
+
+
 BUILT = ((JDK / 'bin/java').exists() and RUNTIME.is_file() and REPOSITORY.is_dir()
          and shutil.which('mvn') is not None and CLASSES.is_dir() and delivery.maven_jar(delivery.ROOT).is_file())
 
@@ -208,6 +273,35 @@ class BuiltJarTests(unittest.TestCase):
                 self.run_check(label.replace(' ', '-'), jar=changed)
             report = json.loads((self.base / label.replace(' ', '-') / 'receipt.json').read_text())
             self.assertEqual(report['status'], 'failed')
+
+    def test_one_byte_of_zip_structure_and_changed_entry_sets_fail(self):
+        """Entry contents alone are not enough: the whole file must be the pinned relocation's output."""
+        outside = 'differs from the pinned relocation outside entry contents'
+        relocated = 'io/github/mahmoudimus/quic/internal/dafny/Helpers.class'
+        cases = {
+            'entry timestamp': (lambda s, t: rewrite_bytes(s, t, flip_time), outside),
+            'archive comment': (lambda s, t: rewrite_bytes(s, t, comment), outside),
+            'external attributes': (lambda s, t: rewrite_bytes(s, t, flip_attributes), outside),
+            'leading byte': (lambda s, t: rewrite_bytes(s, t, prefix), outside),
+            'entry order': (reorder, outside),
+            'compressed byte': (lambda s, t: rewrite_bytes(s, t, flip_compressed(relocated)), 'Unreadable JAR'),
+            'removed entry': (drop('io/github/mahmoudimus/quic/internal/dafny/Tuple2.class'), 'entry set'),
+            'added entry': (add('io/github/mahmoudimus/quic/internal/dafny/Extra.class'), 'entry set'),
+        }
+        for label, (change, pattern) in cases.items():
+            slug = label.replace(' ', '-')
+            changed = self.base / (slug + '.jar')
+            change(self.jar, changed)
+            self.assertNotEqual(delivery.digest(changed), delivery.digest(self.jar), label)
+            with self.subTest(label=label), self.assertRaisesRegex(RuntimeError, pattern):
+                self.run_check(slug, jar=changed)
+            self.assertEqual(json.loads((self.base / slug / 'receipt.json').read_text())['status'], 'failed')
+
+    def test_receipt_binds_the_whole_file(self):
+        receipt = json.loads(self.run_check('whole-file').read_text())
+        self.assertEqual(receipt['comparison'], relocation.COMPARISON)
+        self.assertEqual(receipt['reshaded_jar_sha256'], receipt['jar_sha256'])
+        self.assertEqual(receipt['jar_sha256'], delivery.digest(self.jar))
 
     def test_unpinned_runtime_fails(self):
         changed = self.base / 'runtime.jar'

@@ -15,14 +15,15 @@ check continues the chain to the JAR that is published:
    bundled copy, whose DafnySequence differs.
 3. quic/pom.xml and the root pluginManagement configure exactly the relocation that delivery.json pins.
 4. The same relocation runs again, offline, in a fresh Maven project whose only inputs are the
-   pre-shade entries and a frozen copy of the pinned runtime. Every entry of the shipped JAR must
-   equal that output byte for byte, with the same entry set. Manifest and Maven metadata, which
-   shade copies from the project's own JAR, must equal the pre-shade JAR's.
+   pre-shade JAR itself, unchanged, and a frozen copy of the pinned runtime. The shipped JAR file
+   must equal that output byte for byte: every entry, the entry set, and every byte of ZIP
+   structure (order, timestamps, attributes, extra fields, comment, offsets). Shade derives all of
+   these from its inputs, so the output is a function of the pre-shade JAR and the runtime.
 5. Independently of Maven: no shipped entry is in a runtime package; every runtime class appears
    once at its relocated name; no shipped constant pool names a runtime package; and each
    library class without a runtime reference is byte-identical to its pre-shade bytes.
 
-Any changed byte in any entry fails step 4. This checks artifact identity, not a new theorem:
+Any changed byte anywhere in the shipped JAR file fails step 4. This checks artifact identity, not a new theorem:
 maven-shade-plugin and ASM correctness are trusted (delivery.json `trust`).
 """
 import argparse
@@ -35,8 +36,10 @@ import shutil
 import struct
 import subprocess
 import sys
+import time
 import xml.etree.ElementTree as ET
-from zipfile import ZipFile
+from zipfile import BadZipFile, ZipFile
+import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import delivery  # noqa: E402
@@ -46,7 +49,7 @@ NS = {'m': 'http://maven.apache.org/POM/4.0.0'}
 EXECUTION = 'bundle-dafny-runtime'
 MANIFEST = 'META-INF/MANIFEST.MF'
 MAVEN_METADATA = 'META-INF/maven/'
-COMPARISON = 'exact bytes of every entry and the exact entry set'
+COMPARISON = 'exact bytes of the whole JAR file, of every entry and of the entry set'
 
 
 def contract(manifest):
@@ -135,24 +138,31 @@ def check_pom(root, pinned):
 
 def entries(path):
     """Every JAR entry once, by name: bytes for files, None for directories."""
+    try:
+        with ZipFile(path) as jar:
+            return jar_entries(jar)
+    except (BadZipFile, zlib.error, EOFError) as error:
+        raise RuntimeError('Unreadable JAR %s: %s' % (path, error)) from error
+
+
+def jar_entries(jar):
     result = {}
-    with ZipFile(path) as jar:
-        for item in jar.infolist():
-            name = item.filename
-            pure = PurePosixPath(name)
-            if (not name or pure.is_absolute() or '..' in pure.parts or '\\' in name
-                    or item.external_attr >> 16 & 0o170000 == 0o120000):
-                raise RuntimeError('Unsafe JAR entry: ' + repr(name))
-            if name in result:
-                raise RuntimeError('Duplicate JAR entry: ' + name)
-            if re.fullmatch(r'META-INF/versions/[0-9]+/.+\.class', name):
-                raise RuntimeError('Unexpected multi-release class: ' + name)
-            if name.endswith('/'):
-                if item.file_size:
-                    raise RuntimeError('Directory entry with content: ' + name)
-                result[name] = None
-            else:
-                result[name] = jar.read(item)
+    for item in jar.infolist():
+        name = item.filename
+        pure = PurePosixPath(name)
+        if (not name or pure.is_absolute() or '..' in pure.parts or '\\' in name
+                or item.external_attr >> 16 & 0o170000 == 0o120000):
+            raise RuntimeError('Unsafe JAR entry: ' + repr(name))
+        if name in result:
+            raise RuntimeError('Duplicate JAR entry: ' + name)
+        if re.fullmatch(r'META-INF/versions/[0-9]+/.+\.class', name):
+            raise RuntimeError('Unexpected multi-release class: ' + name)
+        if name.endswith('/'):
+            if item.file_size:
+                raise RuntimeError('Directory entry with content: ' + name)
+            result[name] = None
+        else:
+            result[name] = jar.read(item)
     return result
 
 
@@ -219,6 +229,8 @@ def reshade_pom(pinned, coordinates, version):
     <plugins>
       <plugin>
         <groupId>{jar[0]}</groupId><artifactId>{jar[1]}</artifactId><version>{jar[2]}</version>
+        <!-- Reuse the pre-shade JAR placed in target/, never rebuild it: shade's input is that exact file. -->
+        <configuration><forceCreation>false</forceCreation></configuration>
       </plugin>
       <plugin>
         <groupId>{shade[0]}</groupId><artifactId>{shade[1]}</artifactId><version>{shade[2]}</version>
@@ -253,11 +265,15 @@ def coordinates(root):
     return values
 
 
-def reshade(original, runtime, version, pinned, work, maven, java_home, plugins, report):
-    """Run the pinned relocation again over the exact pre-shade entries and the frozen runtime.
+def reshade(original_jar, runtime, version, pinned, work, maven, java_home, plugins, report):
+    """Run the pinned relocation again over the exact pre-shade JAR and the frozen runtime.
 
     The fresh project resolves the runtime from a private head repository that holds only the
     frozen pinned JAR; the operator's repository is a read-only tail for the two Maven plugins.
+    The pre-shade JAR is copied, unchanged, to the project's artifact path with a later mtime and
+    an empty classes directory, so maven-jar-plugin finds it up to date and hands that exact file
+    to shade. Shade keeps its input as original-<name>.jar; its bytes must equal the pre-shade JAR,
+    which proves the jar plugin did not rebuild it.
     """
     project = work / 'project'
     head = work / 'repository'
@@ -268,22 +284,16 @@ def reshade(original, runtime, version, pinned, work, maven, java_home, plugins,
     (folder / (artifact + '-' + version + '.pom')).write_text(
         '<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion>'
         '<groupId>%s</groupId><artifactId>%s</artifactId><version>%s</version></project>\n' % (group, artifact, version))
-    classes = project / 'target/classes'
-    classes.mkdir(parents=True)
-    for name, data in original.items():
-        if name == MANIFEST or name.startswith(MAVEN_METADATA):
-            continue
-        target = classes / name
-        if data is None:
-            target.mkdir(parents=True, exist_ok=True)
-        else:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(data)
+    (project / 'target/classes').mkdir(parents=True)
     coords = coordinates(delivery.ROOT)
     (project / 'pom.xml').write_text(reshade_pom(pinned, coords, version))
+    jar = project / 'target' / (coords[1] + '-' + coords[2] + '.jar')
+    shutil.copyfile(original_jar, jar)
+    later = time.time() + 86400
+    os.utime(jar, (later, later))
     environment = {k: v for k, v in os.environ.items() if k not in ('MAVEN_ARGS', 'MAVEN_OPTS')}
     environment['JAVA_HOME'] = str(java_home)
-    # Only the two goals that make the JAR: no compiler, resources or tests touch target/classes.
+    # Only the two goals that make the JAR: no compiler, resources or tests run.
     command = [maven, '-B', '-o', '-Dmaven.repo.local=' + str(head), '-Dmaven.repo.local.tail=' + str(plugins),
                '-f', str(project / 'pom.xml'), pinned['jar_plugin'] + ':jar',
                pinned['plugin'] + ':shade@' + pinned['execution']]
@@ -294,9 +304,11 @@ def reshade(original, runtime, version, pinned, work, maven, java_home, plugins,
     report['commands'].append({'label': 'reshade', 'argv': command, 'exit': status, 'log_sha256': delivery.digest(log)})
     if status:
         raise RuntimeError('Pinned relocation could not run again: ' + log.read_text()[-3000:])
-    jar = project / 'target' / (coords[1] + '-' + coords[2] + '.jar')
     if not jar.is_file():
         raise RuntimeError('Reshaded JAR missing: ' + str(jar))
+    kept = jar.with_name('original-' + jar.name)
+    if not kept.is_file() or delivery.digest(kept) != delivery.digest(original_jar):
+        raise RuntimeError('Reshade did not relocate the exact pre-shade JAR (maven-jar-plugin rebuilt it)')
     text = log.read_text()
     if 'Including ' + pinned['artifact'] + ':jar:' + version + ' in the shaded jar.' not in text:
         raise RuntimeError('Reshade did not include the pinned runtime')
@@ -395,10 +407,8 @@ def check(classes, original_jar, jar, runtime, java_home, output, maven='mvn', p
                 raise RuntimeError('Shipped manifest differs from the pre-shade manifest')
 
         # Step 4: the same pinned relocation, again, and exact comparison of every entry.
-        reshaded_jar = reshade(original, frozen_runtime, manifest['runtime']['coordinate'].rsplit(':', 1)[1], pinned, output / 'reshade', maven, java_home, plugins, report)
-        reshaded = entries(reshaded_jar)
-        expected = {n: d for n, d in reshaded.items() if n != MANIFEST and not n.startswith(MAVEN_METADATA)}
-        expected.update({n: d for n, d in original.items() if n == MANIFEST or n.startswith(MAVEN_METADATA)})
+        reshaded_jar = reshade(original_jar, frozen_runtime, manifest['runtime']['coordinate'].rsplit(':', 1)[1], pinned, output / 'reshade', maven, java_home, plugins, report)
+        expected = entries(reshaded_jar)
         if set(shipped) != set(expected):
             missing = sorted(set(expected) - set(shipped))
             extra = sorted(set(shipped) - set(expected))
@@ -408,6 +418,10 @@ def check(classes, original_jar, jar, runtime, java_home, output, maven='mvn', p
         if differing:
             raise RuntimeError('Shipped JAR bytes differ from the pinned relocation: %d entries, first %s'
                                % (len(differing), differing[0]))
+        # Entry contents agree; the file must too, so no byte of ZIP structure is left unchecked.
+        if delivery.digest(jar) != delivery.digest(reshaded_jar):
+            raise RuntimeError('Shipped JAR file differs from the pinned relocation outside entry contents '
+                               '(entry order, timestamps, attributes, extra fields, comment or bytes between records)')
 
         report['inputs_after'] = {name: delivery.digest(path) for name, path in paths.items()}
         report['classes_after'] = delivery.file_map(classes)
@@ -462,6 +476,6 @@ def main():
 if __name__ == '__main__':
     try:
         main()
-    except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError, BadZipFile, zlib.error) as error:
         print('Relocation rejected: ' + str(error), file=sys.stderr)
         raise SystemExit(1)
