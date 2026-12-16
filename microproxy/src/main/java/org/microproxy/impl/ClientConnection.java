@@ -2107,6 +2107,23 @@ final class ClientConnection implements Runnable {
                 recordExchange(ex);
             }
         }
+        if (mitmHostAndPort != null && !ProxyUtils.isCONNECT(request) && !ProxyUtils.isAbsoluteUri(request.uri())) {
+            // The session's server is the CONNECT target (or the SNI's host): a request that names
+            // another is for a server this connection does not reach. Before authentication and the
+            // filters, which may still send a request elsewhere on purpose (map_remote).
+            String named = hostOutsideSession(ex);
+            if (named != null) {
+                server.hosts.mismatch(hostWhere(), named, mitmHostAndPort, "421");
+                ex.flow.setResponseCodeDetails("misdirected_request");
+                requestStarted(ex);
+                try {
+                    return respondDirect(ex, errorResponse(ex, HttpResponseStatus.valueOf(421), "Misdirected Request"),
+                            false, ResponseSource.PROXY);
+                } finally {
+                    recordExchange(ex);
+                }
+            }
+        }
         TunnelTcp tcp = agentTcp;
         if (tcp != null && ProxyUtils.isCONNECT(request)) {
             // The relay names the backend: the agent's filters see the host the port is opened on.
@@ -2867,6 +2884,52 @@ final class ClientConnection implements Runnable {
         int query = uri.indexOf('?');
         String path = query < 0 ? uri : uri.substring(0, query);
         return org.microproxy.extras.FlowFilter.normalizedPath(path).equals(server.relay.tunnelPath());
+    }
+
+    /**
+     * The {@code Host} of an origin-form request in an intercepted session that names an authority
+     * other than the session's server, or null when every one names it. The server is the {@code
+     * CONNECT} target; for a target that is an IP address (a SOCKS client that resolved the name
+     * itself, say), the name of the SNI the client sent, which is the name the server's TLS is set
+     * up as, and, for a client that sent no SNI (plain HTTP, or TLS without one), any: the address
+     * is what the destination policy judged, and the {@code Host} names a virtual host on it. A
+     * port the {@code Host} leaves out is the session's; one it names must be it, except where the
+     * proxy cannot know the one the client was going to: a transparent listener's (the SNI names
+     * the host only) and HTTP/3's (as {@code Http3Connection} judges {@code :authority}).
+     */
+    private String hostOutsideSession(Exchange ex) {
+        List<String> hosts = ex.request.headers().getAll(HttpHeaderNames.HOST);
+        if (hosts.isEmpty()) return null;
+        HostAndPort target;
+        try {
+            target = HostAndPort.parse(mitmHostAndPort, plainSession ? 80 : 443);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+        String alternate = null;
+        if (Tls.isIpLiteral(target.host())) {
+            ClientHello hello = sessionHello();
+            alternate = hello == null ? null : hello.sni();
+            // The client resolved the name itself: the address was judged, the Host is the virtual host on it.
+            if (alternate == null) return null;
+        }
+        boolean anyPort = transparentSession || flowContext.isTransparentQuic()
+                || ex.channel.flowContext().getHttpVersion().majorVersion() == 3;
+        for (String host : hosts) {
+            if (host.isBlank()) continue;
+            if (!HostConsistency.agrees(host, target, anyPort, alternate)) return host;
+        }
+        return null;
+    }
+
+    /** Where a session's host mismatch is counted: by how the session's server was chosen. */
+    HostConsistency.Where hostMismatchWhere() {
+        return hostWhere();
+    }
+
+    private HostConsistency.Where hostWhere() {
+        return transparentSession ? HostConsistency.Where.TRANSPARENT_TLS
+                : flowContext.isTransparentQuic() ? HostConsistency.Where.TRANSPARENT_QUIC : HostConsistency.Where.MITM;
     }
 
     /** Whether {@code uri} is an absolute {@code https://} (or {@code wss://}) URI. */

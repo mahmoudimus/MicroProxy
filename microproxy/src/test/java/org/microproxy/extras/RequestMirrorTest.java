@@ -889,4 +889,23 @@ class RequestMirrorTest {
             assertEquals(0, MetricsAssertions.value(registry, name), name);
         }
     }
+
+    @Test
+    void aMirrorThatRedirectsIsNotFollowed() throws Exception {
+        // The mirror's answer is read and thrown away, a redirect included: the copy goes to the
+        // target the operator named, and to no other.
+        for (int status : new int[] {301, 302, 307, 308}) {
+            try (org.microproxy.RedirectTarget target = new org.microproxy.RedirectTarget(status)) {
+                HttpServer origin = origin();
+                RequestMirror mirror = RequestMirror.builder().target("http://127.0.0.1:" + target.port()).build();
+                HttpProxyServer proxy = start(TestBootstrap.bootstrap().withMetrics(true).withFiltersSource(mirror));
+                HttpResponse<String> response = post(client(proxy), TestSupport.url(origin, "/copy"), bytes(100, 1), false);
+                assertEquals(200, response.statusCode(), "the client only sees the real answer");
+                eventually("the copy to count as sent", () -> mirror.sent() == 1);
+                assertEquals(1, target.redirects());
+                assertEquals(0, target.landings(), "status " + status + " was not followed");
+                assertEquals(0, mirror.failed());
+            }
+        }
+    }
 }

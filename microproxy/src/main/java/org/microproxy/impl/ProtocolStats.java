@@ -241,6 +241,30 @@ final class ProtocolStats {
     }
 
     // ---------------------------------------------------------------------------------------
+    // host.*
+    // ---------------------------------------------------------------------------------------
+
+    /** {@code host.*}: requests that named another host than the connection reaches ({@link HostConsistency}). */
+    static final class HostStats {
+        final Counter mismatch;
+        private final java.util.Map<HostConsistency.Where, Counter> by = new java.util.EnumMap<>(HostConsistency.Where.class);
+
+        HostStats(StatsRegistry registry) {
+            mismatch = registry.counter("host.mismatch", "Requests whose Host or :authority named another server than their connection reaches, by any cause");
+            for (HostConsistency.Where where : HostConsistency.Where.values()) {
+                by.put(where, registry.counter("host.mismatch." + where.code(),
+                        "Requests whose Host or :authority named another server than their connection reaches, by where"));
+            }
+        }
+
+        /** Counts a mismatch. */
+        void mismatch(HostConsistency.Where where) {
+            mismatch.inc();
+            by.get(where).inc();
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------
     // masque.*
     // ---------------------------------------------------------------------------------------
 

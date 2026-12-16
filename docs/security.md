@@ -376,10 +376,11 @@ were checked, and each has a test showing that it changes nothing: `X-Forwarded-
 `X-Forwarded-Server`, `X-Forwarded-Uri`, `X-Original-URL`, `X-Rewrite-URL`, `X-Host`,
 `X-HTTP-Host-Override`, `Forwarded: host=`, `Destination`, `Origin`, `Referer` and `Via`; a `Host`
 that differs from the absolute URI of a request or from the `CONNECT` authority; and, inside an
-intercepted session, a `Host`, an absolute URI or any of these headers that name another server (the
+intercepted session, an absolute URI or any of these headers that name another server (the
 session's requests go to the `CONNECT` target; only a filter that rewrites the URI changes that, and
-the new destination is judged by the whole policy). Only an operator's filter or script can move a
-destination.
+the new destination is judged by the whole policy). A `Host` that names another server inside an
+intercepted session is refused with `421` ([Host and SNI consistency](#host-and-sni-consistency)).
+Only an operator's filter or script can move a destination.
 
 **Logging.** Denials are logged at INFO, at most ten lines a second; a line says how many were
 left out, and `destination.denied.<reason>` counts all of them.
@@ -397,6 +398,68 @@ left out, and `destination.denied.<reason>` counts all of them.
   servers only through tunnels: host rules and `proxyToServerAllowMitm` do not apply to these
   requests, and on the plain listener the request crosses the network in clear text
   ([TLS origination](guides/forward-proxy.md#tls-origination-https-uris-without-connect)).
+
+### Host and SNI consistency
+
+The server of a request comes from its route, never from the client's `Host`, `:authority` or SNI.
+Where the route fixes the server (a `CONNECT` session, a connection routed by its SNI, a reverse
+proxy, a relay), what the client says about the server is checked against it, or replaced:
+
+| Path | The connection goes to | The `Host` or `:authority` the request must name | TLS server name and certificate name |
+|---|---|---|---|
+| forward proxy, absolute URI | the URI's authority | the URI's: it replaces a `Host` that differs (RFC 9112 section 3.2.2); HTTP/2 and HTTP/3 treat a `Host` that differs from `:authority` as malformed | the URI's host |
+| intercepted `CONNECT` or SOCKS | the target | the target: any other gets `421`. For a target that is an IP address: the SNI's name, and any name when the client sent no SNI | the target's host (the SNI the client sent, only when the target is an IP address) |
+| transparent TLS | the SNI's host, on `--transparent-tls-port` | the SNI's host (the port is not compared): any other gets `421` | the SNI's host |
+| transparent HTTP | the `Host`, by design (Java cannot read the original destination); decided for each request and judged by the destination policy | the one that chose it | none: plain HTTP |
+| reverse proxy | the configured upstream | the upstream's, unless `--keep-host-header` keeps the client's: either way it chooses nothing | the upstream's host, whatever the `Host` |
+| relay | an agent's tunnel of the backend the route picks, decided for each request | the user's, kept; it picks a route only through the relay's own route table | the agent's own: it connects to its configured target |
+
+**A request for another origin gets `421`.** In an intercepted session (a `CONNECT`, or a TLS
+connection routed by its SNI) an origin-form request whose `Host` or `:authority` names another
+origin than the session's server is answered `421 Misdirected Request` (RFC 9110 section
+15.5.20). It is refused rather than rewritten: a rewrite would send the server a request its
+client did not make, and a `421` is the answer that tells a client which coalesced several origins
+onto one connection to retry on its own. The answer is given before authentication and the
+filters, nothing reaches a server, and the connection stays usable. The authority is compared as
+a name (case, one trailing dot and IDNA are ignored) and, if it names one, a port (a port left
+out is the session's); the port is not compared on a transparent listener or over HTTP/3, where it
+is the proxy's, not the client's. A session to an IP address serves the name of the SNI its client
+sent, which is the name its server's TLS is set up as, and any name when the client sent none
+(plain HTTP, TLS without SNI, SOCKS5 with the name resolved by the client): the address is what
+the policy judged, and the `Host` names a virtual host on it. A denylist of names
+(`--deny-destination`) does not stop a request that reaches the platform by its address with the
+platform's name in the `Host`: list the addresses too, and leave the refusal of IP-literal
+`CONNECT`s on (the default). Absolute-form requests in a session are
+proxy requests for the session's server, as before, and a filter that rewrites a request's URI
+(`map_remote`, `req.uri`) is the operator's own choice, judged by the whole policy. Each
+mismatch is counted in `host.mismatch` and `host.mismatch.<where>` (`mitm`, `transparent_tls`,
+`transparent_quic`) and logged at INFO, at most ten lines a second.
+
+This is a breaking change for a client that sent a `Host` other than the `CONNECT` target's inside
+the session; such a client, if it must, can be given a route of its own: a `CONNECT` for the
+authority it names.
+
+**A pooled connection is for one origin.** A server connection is found by the request's
+destination (`host:port`) and its TLS settings, so a connection opened for one origin carries no
+request for another; an HTTP/3 connection learned from `Alt-Svc` serves only the origin that
+advertised it. The one exception is HTTP/2 connection coalescing (off by default,
+`--http2-coalesce`): a connection made for `a.example` carries a request for `b.example` only
+when the destination policy has judged `b.example`, its certificate is valid for it, its TLS
+settings match and DNS puts it at the connection's address, or the server named it in an `ORIGIN`
+frame ([Connection coalescing](guides/http2.md#connection-coalescing)).
+
+### Redirects
+
+MicroProxy follows no redirect in the requests it makes itself: health checks of an agent's target, the
+request mirror's copies, the external authorization call, DNS over HTTPS, OTLP export and an
+agent's tunnel upgrade. A `3xx` answer is a failure of that call (a failed check, a discarded
+copy, the service's answer, a failed resolver or export, a refused upgrade), and the server it
+names is never connected to, whatever it is. The proxy passes a server's redirect to the client
+unchanged, as any other answer. The HTTP client given to `ExternalAuthorization.Builder.httpClient`
+must not follow redirects (`Redirect.NEVER`), or the builder refuses it.
+
+If something is ever made to follow redirects, it must judge every hop with the whole destination
+policy, cap the number of hops, and refuse a hop from `https` to `http`.
 
 ## Trust settings
 

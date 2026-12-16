@@ -762,4 +762,33 @@ class ExternalAuthorizationTest {
             Thread.currentThread().interrupt();
         }
     }
+
+    @Test
+    void aRedirectFromTheServiceIsNeverFollowed() throws Exception {
+        for (int status : new int[] {302, 307, 308}) {
+            try (org.microproxy.RedirectTarget target = new org.microproxy.RedirectTarget(status)) {
+                HttpServer origin = origin();
+                ExternalAuthorization authz = ExternalAuthorization.builder()
+                        .destinationPolicy(org.microproxy.DestinationPolicy.permitAll())
+                        .service(URI.create(target.url("/check"))).build();
+                HttpProxyServer proxy = start(authz);
+                HttpResponse<String> response = get(client(proxy), TestSupport.url(origin, "/x"));
+                assertEquals(status, response.statusCode(), "the redirect is the service's answer, passed on");
+                assertEquals(1, target.redirects());
+                assertEquals(0, target.landings(), "status " + status + " was not followed");
+            }
+        }
+    }
+
+    @Test
+    void aClientThatFollowsRedirectsIsRefused() {
+        // The client's own settings apply, but a client that follows redirects would connect to
+        // wherever the service sends it, past the destination policy: it is not accepted.
+        HttpClient following = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NORMAL).build();
+        IllegalArgumentException e = org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                () -> ExternalAuthorization.builder().httpClient(following));
+        assertTrue(e.getMessage().contains("redirect"), e.getMessage());
+        // One that does not is.
+        ExternalAuthorization.builder().httpClient(HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build());
+    }
 }

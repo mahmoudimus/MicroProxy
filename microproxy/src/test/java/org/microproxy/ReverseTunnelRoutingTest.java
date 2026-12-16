@@ -42,6 +42,8 @@ class ReverseTunnelRoutingTest {
 
     private final List<AutoCloseable> closing = new CopyOnWriteArrayList<>();
     private final RecordedFlows flows = new RecordedFlows();
+    /** Whether the relay's user listener also speaks HTTP/2 with prior knowledge (h2c). */
+    private boolean h2c;
 
     @AfterEach
     void tearDown() throws Exception {
@@ -86,6 +88,7 @@ class ReverseTunnelRoutingTest {
                 .plusActivityTracker(flows);
         if (filters != null) b.withFiltersSource(filters);
         if (cache != null) b.withHttpCache(cache);
+        if (h2c) b.withHttp2Cleartext(true);
         HttpProxyServer relay = b.start();
         closing.add(relay::abort);
         return relay;
@@ -278,5 +281,57 @@ class ReverseTunnelRoutingTest {
         assertEquals(List.of("/index.html backend-header=null", "/index.html backend-header=null"), nb.seen());
         // A name the relay does not know is still 404: no entry of another backend answers it.
         assertEquals(404, get(relay, "/index.html", "nobody.relay.test").status());
+    }
+
+    @Test
+    void aKeepAliveConnectionRoutesEveryRequestByItsOwnHost() throws Exception {
+        // The route is decided per request, never per connection: one connection that has been to
+        // one backend is not stuck to it, and a Host that matches another route reaches that
+        // route's backend only, whatever the connection carried before.
+        Setup s = twoBackends();
+        String[][] steps = {{"nb.relay.test", "nb"}, {"grafana.relay.test", "grafana"}, {"nb.relay.test", "nb"},
+                {"GRAFANA.relay.test:8080", "grafana"}, {"grafana.relay.test", "grafana"}, {"nb.relay.test", "nb"}};
+        try (Socket socket = new Socket(TestSupport.LOOPBACK, s.relay().getListenAddress().getPort())) {
+            socket.setSoTimeout(20_000);
+            InputStream in = socket.getInputStream();
+            for (int i = 0; i < steps.length; i++) {
+                TestSupport.write(socket.getOutputStream(), "GET /p" + i + " HTTP/1.1\r\nHost: " + steps[i][0] + "\r\n\r\n");
+                Response r = read(in);
+                assertEquals(200, r.status(), steps[i][0]);
+                assertEquals(steps[i][1] + " /p" + i, r.body());
+                if (i == 2) {
+                    // A host no route knows is refused and leaves the connection as it was.
+                    TestSupport.write(socket.getOutputStream(), "GET /none HTTP/1.1\r\nHost: nobody.relay.test\r\n\r\n");
+                    assertEquals(404, read(in).status());
+                }
+            }
+        }
+        assertEquals(List.of("/p0 backend-header=null", "/p2 backend-header=null", "/p5 backend-header=null"), s.nb().seen());
+        assertEquals(List.of("/p1 backend-header=null", "/p3 backend-header=null", "/p4 backend-header=null"),
+                s.grafana().seen());
+    }
+
+    @Test
+    void http2StreamsOnOneConnectionRouteEachByItsOwnAuthority() throws Exception {
+        h2c = true;
+        Setup s = twoBackends();
+        String[] authorities = {"nb.relay.test", "grafana.relay.test", "nb.relay.test", "grafana.relay.test"};
+        try (H2TestClient h2 = H2TestClient.cleartext(s.relay().getListenAddress(), "nb.relay.test").handshake()) {
+            // All four are open at once on the one connection.
+            for (int i = 0; i < authorities.length; i++) {
+                List<io.github.mahmoudimus.http2.HeaderField> fields = new java.util.ArrayList<>(h2.request("GET", "/q" + i));
+                fields.set(2, new io.github.mahmoudimus.http2.HeaderField(":authority", authorities[i]));
+                h2.headers(1 + 2 * i, fields, true);
+            }
+            for (int i = 0; i < authorities.length; i++) {
+                String backend = authorities[i].substring(0, authorities[i].indexOf('.'));
+                H2TestClient.Response r = h2.response(1 + 2 * i);
+                assertEquals(200, r.status());
+                assertEquals(backend + " /q" + i, r.text());
+            }
+        }
+        // (The streams were concurrent: the agents saw them in any order.)
+        assertEquals(List.of("/q0 backend-header=null", "/q2 backend-header=null"), s.nb().seen().stream().sorted().toList());
+        assertEquals(List.of("/q1 backend-header=null", "/q3 backend-header=null"), s.grafana().seen().stream().sorted().toList());
     }
 }
