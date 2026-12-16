@@ -1870,6 +1870,10 @@ public interface HttpProxyServerBootstrap {
      * {@code POST}, {@code /healthcheck/fail}, {@code /healthcheck/ok}, {@code /drain_listeners}
      * and {@code /quitquitquit}; {@code /} lists them. Bind it to a loopback address (as {@code
      * --admin-port} does) unless {@link #withAdminToken a token} guards it: it can stop the proxy.
+     * Starting the server fails closed: an address that is not loopback (a wildcard address, an
+     * interface address, or a name that resolves to one) without a token throws {@link
+     * IllegalStateException}, unless {@link #withAdminInsecure} allows it. The read-only {@linkplain
+     * #withStatsListener stats listener} serves no mutating path and is exempt.
      * It turns {@linkplain #withMetrics metrics} on. Null (the default) means no admin listener.
      *
      * @param address the address to listen on (port 0 for any free port), or null for none
@@ -1889,6 +1893,19 @@ public interface HttpProxyServerBootstrap {
      * @return this bootstrap
      */
     default HttpProxyServerBootstrap withAdminToken(String token) {
+        throw new UnsupportedOperationException(getClass().getName() + " does not support an admin listener");
+    }
+
+    /**
+     * Lets the admin listener bind to an address that is not loopback with no {@linkplain
+     * #withAdminToken token}, which starting the server refuses by default: anyone who can reach the
+     * address can then stop or drain the proxy and change its log levels. Starting with this on
+     * logs a warning that names the address. False (the default) refuses.
+     *
+     * @param insecure true to allow an unauthenticated admin listener on a non-loopback address
+     * @return this bootstrap
+     */
+    default HttpProxyServerBootstrap withAdminInsecure(boolean insecure) {
         throw new UnsupportedOperationException(getClass().getName() + " does not support an admin listener");
     }
 

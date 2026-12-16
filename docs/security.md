@@ -33,7 +33,9 @@ not a substitute for security analysis.
   from any other peer closes its connection. `%DOWNSTREAM_DIRECT_REMOTE_ADDRESS%` logs the TCP
   peer either way ([PROXY protocol](guides/forward-proxy.md#proxy-protocol)).
 - **The admin API** can drain and stop the proxy. It listens on `127.0.0.1` unless told otherwise,
-  takes a token (`--admin-token`, `--admin-token-file`), answers on loopback only to `Host`s that
+  takes a token (`--admin-token`, `--admin-token-file`) and refuses to start on an address that is
+  not loopback without one (`--admin-insecure` overrides, with a warning; the read-only stats
+  listener is exempt), answers on loopback only to `Host`s that
   are loopback names (against DNS rebinding), refuses `POST`s that carry an `Origin`, and redacts
   secrets in `/config_dump` and `/server_info` ([Admin security](observability/admin.md#security)).
 

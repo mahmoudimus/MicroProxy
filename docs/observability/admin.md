@@ -37,7 +37,10 @@ proxy.stop();                           // STOPPED
 ### Security
 
 The admin API can drain and stop the proxy, so it listens on `127.0.0.1` unless told
-otherwise. A token (`withAdminToken`, `--admin-token`) is then required on every path but
+otherwise. It fails closed: an address that is not loopback (a wildcard such as `0.0.0.0`, an
+interface address, or a name that resolves to one) with no token refuses to start, naming the
+address, unless `--admin-insecure` (`withAdminInsecure(true)`) allows it and logs a warning. A
+token (`withAdminToken`, `--admin-token`) is required on every path but
 `/ready`: as `Authorization: Bearer <token>`, or as the password of basic authentication with
 any user name (or as `user:password` itself, when the token has a colon); it is compared in
 constant time. Bound to a loopback address, the listener also answers only requests whose `Host`

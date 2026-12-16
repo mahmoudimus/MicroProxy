@@ -774,6 +774,16 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                             + " one or both"
                     : "the agent (withAgent) is not available yet: reverse tunnels are not implemented in this version");
         }
+        if (config.adminAddress != null) {
+            // Before anything binds or starts: an admin that can stop the proxy needs a token off loopback.
+            try {
+                AdminServer.requireTokenOffLoopback(config.adminAddress, config.adminToken, config.adminInsecure);
+            } catch (IllegalStateException e) {
+                if (pool != null) pool.closeAll();
+                state.set(ServerState.STOPPED);
+                throw e;
+            }
+        }
         state.set(ServerState.INITIALIZING);
         if (config.adminAddress != null) {
             // First, as Envoy does: it answers (INITIALIZING) while the proxy's listeners are bound.
@@ -784,6 +794,11 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                 throw new UncheckedIOException("unable to bind the admin listener " + config.adminAddress, e);
             }
             LOG.log(Level.INFO, "{0} admin listening on {1}", name, admin.address());
+            if (config.adminToken == null && !AdminServer.isLoopback(config.adminAddress)) {
+                LOG.log(Level.WARNING, "{0} admin listener {1} is not loopback and has no token (--admin-insecure): anyone"
+                        + " who can reach it can stop or drain the proxy and change its log levels", name,
+                        AdminServer.hostPort(admin.address()));
+            }
         }
         if (config.statsAddress != null) {
             try {
