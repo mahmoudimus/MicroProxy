@@ -2,12 +2,15 @@
 """Cache pinned proof tools without changing global toolchains."""
 import argparse
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
 import platform
 import shutil
 import subprocess
+import time
+import urllib.error
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -18,16 +21,39 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def checked_download(url, expected, target):
+# A download the network broke (a reset, a timeout, a truncated body, a 429 or a 5xx) is tried
+# again from the start, up to this many attempts in all; a checksum mismatch never is.
+ATTEMPTS = 5
+BACKOFF_SECONDS = 5
+
+
+def transient(error):
+    """Whether a download failure is the network's, and worth trying again."""
+    if isinstance(error, urllib.error.HTTPError):
+        return error.code == 429 or error.code >= 500
+    return isinstance(error, (urllib.error.URLError, ConnectionError, TimeoutError, http.client.IncompleteRead))
+
+
+def checked_download(url, expected, target, attempts=ATTEMPTS, sleep=time.sleep):
     if target.exists():
         if digest(target) != expected:
             raise RuntimeError(f"Checksum mismatch in cached tool: {target}; remove it explicitly to retry")
         return
     temporary = target.with_suffix(target.suffix + ".part")
     try:
-        request = urllib.request.Request(url, headers={"User-Agent": "MicroProxy-formal-verification"})
-        with urllib.request.urlopen(request, timeout=60) as response, temporary.open("wb") as output:
-            shutil.copyfileobj(response, output)
+        for attempt in range(1, attempts + 1):
+            try:
+                request = urllib.request.Request(url, headers={"User-Agent": "MicroProxy-formal-verification"})
+                with urllib.request.urlopen(request, timeout=60) as response, temporary.open("wb") as output:
+                    shutil.copyfileobj(response, output)
+                break
+            except Exception as error:
+                if not transient(error) or attempt == attempts:
+                    raise
+                wait = BACKOFF_SECONDS * 2 ** (attempt - 1)
+                print(f"Download of {url} failed ({error!r}); attempt {attempt + 1} of {attempts} in {wait}s",
+                      flush=True)
+                sleep(wait)
         if digest(temporary) != expected:
             raise RuntimeError(f"Downloaded tool checksum mismatch: {url}")
         temporary.replace(target)

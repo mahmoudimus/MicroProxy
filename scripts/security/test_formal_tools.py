@@ -5,6 +5,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 import subprocess
+import urllib.error
+import urllib.request
 
 from formal_check import audit_axioms, main, observation_claim, run, verify_sources
 from install_formal_tools import checked_download, digest
@@ -94,6 +96,54 @@ class FormalTrustGatesTest(unittest.TestCase):
             expected = hashlib.sha256(source.read_bytes()).hexdigest()
             checked_download(source.as_uri(), expected, target)
             self.assertEqual(source.read_bytes(), target.read_bytes())
+
+    def test_a_reset_download_is_tried_again_and_still_checked(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, target = root / "release", root / "installed"
+            source.write_bytes(b"synthetic tool")
+            expected = hashlib.sha256(source.read_bytes()).hexdigest()
+            real = urllib.request.urlopen
+            calls, waits = [], []
+
+            def flaky(request, timeout):
+                calls.append(request.full_url)
+                if len(calls) < 3:
+                    raise ConnectionResetError(104, "Connection reset by peer")
+                return real(request, timeout=timeout)
+
+            with patch("install_formal_tools.urllib.request.urlopen", side_effect=flaky):
+                checked_download(source.as_uri(), expected, target, sleep=waits.append)
+            self.assertEqual(3, len(calls))
+            self.assertEqual([5, 10], waits)
+            self.assertEqual(source.read_bytes(), target.read_bytes())
+
+            other = root / "other"
+            calls.clear()
+            with patch("install_formal_tools.urllib.request.urlopen", side_effect=flaky), \
+                    self.assertRaisesRegex(RuntimeError, "Downloaded tool checksum mismatch"):
+                checked_download(source.as_uri(), "0" * 64, other, sleep=waits.append)
+            self.assertEqual(3, len(calls))
+            self.assertFalse(other.exists())
+
+    def test_a_download_that_keeps_failing_gives_up_and_a_client_error_is_not_retried(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "installed"
+            for error, tries in ((ConnectionResetError(104, "reset"), 5),
+                                 (urllib.error.HTTPError("u", 404, "Not Found", {}, None), 1),
+                                 (urllib.error.HTTPError("u", 503, "Unavailable", {}, None), 5)):
+                calls = []
+
+                def failing(request, timeout, error=error):
+                    calls.append(1)
+                    raise error
+
+                with self.subTest(error=error), patch("install_formal_tools.urllib.request.urlopen",
+                                                      side_effect=failing), self.assertRaises(type(error)):
+                    checked_download("https://unused.invalid", "0" * 64, target, sleep=lambda seconds: None)
+                self.assertEqual(tries, len(calls))
+                self.assertFalse(target.exists())
+                self.assertFalse(target.with_suffix(".part").exists())
 
     def test_observation_fields_cannot_escape_the_bounded_model(self):
         for row in (
