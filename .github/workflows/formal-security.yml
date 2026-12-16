@@ -181,6 +181,7 @@ jobs:
       - uses: actions/setup-python@v6.0.0
         with:
           python-version: '3.13'
+      - uses: ./.github/actions/download-cache
       - name: Prepare authenticated historical Baf scope
         uses: ./.github/actions/keccak-historical
         with:
@@ -228,6 +229,7 @@ jobs:
       - uses: actions/setup-python@v6.0.0
         with:
           python-version: '3.13'
+      - uses: ./.github/actions/download-cache
       - name: Prepare authenticated historical Baf scope
         uses: ./.github/actions/keccak-historical
         with:
@@ -301,6 +303,10 @@ jobs:
       - uses: actions/setup-python@v6.0.0
         with:
           python-version: '3.13'
+      - uses: ./.github/actions/download-cache
+        with:
+          name: hkdf
+          pins: formal/source/hkdf/inputs-v2.json
       - uses: actions/setup-dotnet@v6.1.0
         env:
           DOTNET_INSTALL_DIR: ${{ runner.temp }}/hkdf-dotnet-10.0.400
@@ -368,6 +374,7 @@ jobs:
       - uses: actions/setup-python@v6.0.0
         with:
           python-version: '3.13'
+      - uses: ./.github/actions/download-cache
       - uses: actions/setup-dotnet@v6.1.0
         with:
           dotnet-version: '10.0.400'
@@ -398,6 +405,7 @@ jobs:
       - uses: actions/setup-python@v6.0.0
         with:
           python-version: '3.13'
+      - uses: ./.github/actions/download-cache
       - uses: actions/setup-dotnet@v6.1.0
         with:
           dotnet-version: '10.0.400'
@@ -429,6 +437,7 @@ jobs:
       - uses: actions/setup-python@v6.0.0
         with:
           python-version: '3.13'
+      - uses: ./.github/actions/download-cache
       - uses: actions/setup-dotnet@v6.1.0
         with:
           dotnet-version: '10.0.400'
@@ -461,6 +470,7 @@ jobs:
       - uses: actions/setup-python@v6.0.0
         with:
           python-version: '3.13'
+      - uses: ./.github/actions/download-cache
       - uses: actions/setup-dotnet@v6.1.0
         with:
           dotnet-version: '10.0.400'
@@ -491,6 +501,7 @@ jobs:
       - uses: actions/setup-python@v6.0.0
         with:
           python-version: '3.13'
+      - uses: ./.github/actions/download-cache
       - uses: actions/setup-dotnet@v6.1.0
         with:
           dotnet-version: '10.0.400'
@@ -522,6 +533,7 @@ jobs:
       - uses: actions/setup-python@v6.0.0
         with:
           python-version: '3.13'
+      - uses: ./.github/actions/download-cache
       - name: Prepare authenticated historical Baf scope
         uses: ./.github/actions/keccak-historical
         with:
@@ -553,7 +565,6 @@ jobs:
         working-directory: ${{ env.CRYPTO_HISTORICAL_ROOT }}
         run: |
           python -m unittest discover -s formal/source/polynomial -p 'test_*.py' -v
-          python -I -B "$GITHUB_WORKSPACE/scripts/ci/workflow.py" fetch-dafny --cache "$HOME/.cache/microproxy-formal"
           python formal/source/polynomial/replay.py --output target/dafny-polynomial-source --cache "$HOME/.cache/microproxy-formal" --baseline target/polynomial-main-baseline --git-repo "$GITHUB_WORKSPACE" --javac21 "$POLY_JAVA_21/bin/javac" --javac25 "$JAVA_HOME/bin/javac" --runtime "$HOME/.m2/repository/org/dafny/DafnyRuntime/4.9.1/DafnyRuntime-4.9.1.jar"
       - uses: actions/upload-artifact@v7.0.2
         if: always()
@@ -578,6 +589,7 @@ jobs:
       - uses: actions/setup-python@v6.0.0
         with:
           python-version: '3.13'
+      - uses: ./.github/actions/download-cache
       - name: Prepare authenticated historical Baf scope
         uses: ./.github/actions/keccak-historical
         with:
@@ -631,6 +643,7 @@ jobs:
       - uses: actions/setup-python@v6.0.0
         with:
           python-version: '3.13'
+      - uses: ./.github/actions/download-cache
       - name: Prepare authenticated historical Baf scope
         uses: ./.github/actions/keccak-historical
         with:
@@ -664,6 +677,7 @@ jobs:
       - uses: actions/setup-python@v6.0.0
         with:
           python-version: '3.13'
+      - uses: ./.github/actions/download-cache
       - name: Prepare authenticated historical Baf scope
         uses: ./.github/actions/keccak-historical
         with:
@@ -713,6 +727,7 @@ jobs:
       - uses: actions/setup-python@v6.0.0
         with:
           python-version: '3.13'
+      - uses: ./.github/actions/download-cache
       - name: Install Dafny's Linux globalization dependency
         run: python -I -B "$GITHUB_WORKSPACE/scripts/ci/workflow.py" apt-install libicu74
       - name: Prepare Maven runtime and fresh output
@@ -726,7 +741,6 @@ jobs:
       - name: Test portable nonce runner and replay proof, controls, generation and tests
         run: |
           python -m unittest discover -s formal/nonce -p 'test_*.py' -v
-          python -I -B "$GITHUB_WORKSPACE/scripts/ci/workflow.py" fetch-dafny --cache "$HOME/.cache/microproxy-formal"
           python formal/nonce/run.py --cache "$HOME/.cache/microproxy-formal" --runtime "$NONCE_RUNTIME" --java-home "$NONCE_JAVA_21" --java-home "$JAVA_HOME" --output "$NONCE_OUTPUT"
       - uses: actions/upload-artifact@v7.0.2
         if: always()
@@ -754,6 +768,7 @@ jobs:
       - uses: actions/setup-python@v6.0.0
         with:
           python-version: '3.13'
+      - uses: ./.github/actions/download-cache
       - name: Install Dafny's Linux globalization dependency
         run: python -I -B "$GITHUB_WORKSPACE/scripts/ci/workflow.py" apt-install libicu74
       - name: Verify native array, arithmetic, cleanup and generated-code gates
@@ -792,6 +807,7 @@ jobs:
       - uses: actions/setup-python@v6.0.0
         with:
           python-version: '3.13'
+      - uses: ./.github/actions/download-cache
       - name: Install Dafny's Linux globalization dependency
         run: python -I -B "$GITHUB_WORKSPACE/scripts/ci/workflow.py" apt-install libicu74
       - name: Install the pinned Dafny
@@ -825,6 +841,7 @@ jobs:
       - uses: actions/setup-python@v6.0.0
         with:
           python-version: '3.13'
+      - uses: ./.github/actions/download-cache
       - name: Install Dafny's Linux globalization dependency
         run: python -I -B "$GITHUB_WORKSPACE/scripts/ci/workflow.py" apt-install libicu74
       - name: Verify full KEM graph, reject controls and test both JDKs
@@ -856,6 +873,7 @@ jobs:
       - uses: actions/setup-python@v6.0.0
         with:
           python-version: '3.13'
+      - uses: ./.github/actions/download-cache
       - name: Install Dafny's Linux globalization dependency
         run: python -I -B "$GITHUB_WORKSPACE/scripts/ci/workflow.py" apt-install libicu74
       - name: Audit, prove polynomial algebra and test both JDKs
@@ -890,6 +908,7 @@ jobs:
       - uses: actions/setup-python@v6.0.0
         with:
           python-version: '3.13'
+      - uses: ./.github/actions/download-cache
       - name: Install Dafny's Linux globalization dependency
         run: python -I -B "$GITHUB_WORKSPACE/scripts/ci/workflow.py" apt-install libicu74
       - name: Verify SHAKE API, reject controls and test both JDKs
@@ -916,6 +935,7 @@ jobs:
       - uses: actions/setup-python@v6.0.0
         with:
           python-version: '3.13'
+      - uses: ./.github/actions/download-cache
       - name: Install Dafny's Linux globalization dependency
         run: python -I -B "$GITHUB_WORKSPACE/scripts/ci/workflow.py" apt-install libicu74
       - name: Verify codecs and finite sampling, reject controls and test Java
@@ -944,6 +964,7 @@ jobs:
       - uses: actions/setup-python@v6.0.0
         with:
           python-version: '3.13'
+      - uses: ./.github/actions/download-cache
       - name: Test primitive replay trust gates
         run: python -m unittest discover -s formal/primitives -p 'test_*.py' -v
       - name: Install Dafny's Linux globalization dependency
@@ -973,6 +994,7 @@ jobs:
       - uses: actions/setup-python@v6.0.0
         with:
           python-version: '3.13'
+      - uses: ./.github/actions/download-cache
       # test_replay.py (pinned) runs `mvn -pl quic clean` under a 60 s timeout. Resolve the clean plugin here first,
       # where a refused download can use the whole retry schedule.
       - name: Resolve the module clean plugin
@@ -1006,6 +1028,7 @@ jobs:
       - uses: actions/setup-python@v6.0.0
         with:
           python-version: '3.13'
+      - uses: ./.github/actions/download-cache
       - name: Test fail-closed HKDF replay gates
         run: python -m unittest discover -s formal/dafny -p 'test_run.py' -v
       - name: Install Dafny's Linux globalization dependency
@@ -1048,6 +1071,13 @@ jobs:
         run: |
           python -m unittest discover -s scripts/security -p 'test_formal_tools.py' -v
           python -m unittest discover -s formal/saw -p 'test_*.py' -v
+      - uses: actions/cache@v6.1.0
+        with:
+          # (The archives only: the installer checks them, and unpacks Lean from its own.)
+          path: |
+            ~/.cache/microproxy-formal/*.tar.zst
+            ~/.cache/microproxy-formal/*.jar
+          key: formal-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('formal/tools.json') }}
       - name: Install checksum-pinned Lean and TLC outside the checkout
         run: |
           python -I -B "$GITHUB_WORKSPACE/scripts/ci/workflow.py" apt-install zstd

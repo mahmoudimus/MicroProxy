@@ -1,0 +1,28 @@
+name: Pinned download cache
+description: >-
+  Keeps the pinned files a job downloads (Dafny, the HKDF targeting packs, h2spec) in GitHub's cache, so that a job
+  downloads them only when the cache has none. scripts/ci/workflow.py stores each file under its SHA-256, checks it
+  again every time it is used, and downloads it with retries when it is missing or wrong. Jobs with the same `name`
+  share one entry. For `dafny`, the default, this also puts the archive where the proof scripts look for it
+  (~/.cache/microproxy-formal): their own installer, sealed by the proof evidence, downloads in a single attempt.
+inputs:
+  name:
+    description: What the entry holds
+    default: dafny
+  pins:
+    description: The file that pins the downloads; a change to it starts a new entry
+    default: formal/dafny/tools.json
+runs:
+  using: composite
+  steps:
+    - name: Restore the downloads, and save them at the end of the job when there were none
+      uses: actions/cache@v6.1.0
+      with:
+        path: ~/.cache/microproxy-downloads
+        key: downloads-${{ inputs.name }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(inputs.pins) }}
+    - name: Put the Dafny archive where the proof scripts look for it
+      if: inputs.name == 'dafny'
+      shell: bash
+      run: >-
+        python -I -B "$GITHUB_WORKSPACE/scripts/ci/workflow.py" fetch-dafny --cache "$HOME/.cache/microproxy-formal"
+        --toolchain "$GITHUB_WORKSPACE/formal/dafny/toolchain.py"
