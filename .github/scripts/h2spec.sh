@@ -19,9 +19,9 @@ WORK=$(mktemp -d)
 trap 'kill "${TARGET_PID:-}" 2>/dev/null || true; rm -rf "$WORK"' EXIT
 
 if [[ -z "${H2SPEC:-}" ]]; then
-  curl -sSfL -o "$WORK/h2spec.tar.gz" \
-    "https://github.com/summerwind/h2spec/releases/download/v${VERSION}/h2spec_linux_amd64.tar.gz"
-  echo "${SHA256}  $WORK/h2spec.tar.gz" | sha256sum -c -
+  python3 -I -B "$ROOT/scripts/ci/workflow.py" download --sha256 "$SHA256" \
+    "https://github.com/summerwind/h2spec/releases/download/v${VERSION}/h2spec_linux_amd64.tar.gz" \
+    "$WORK/h2spec.tar.gz"
   mkdir "$WORK/bin"
   tar -xzf "$WORK/h2spec.tar.gz" -C "$WORK/bin" h2spec
   H2SPEC="$WORK/bin/h2spec"

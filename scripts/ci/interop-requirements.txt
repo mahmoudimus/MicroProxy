@@ -1,0 +1,4 @@
+# The Python peers the interop tests run against (CI's test job). Pinned; update deliberately.
+aioquic==1.9.3
+grpcio==1.84.0
+opentelemetry-proto==1.45.1

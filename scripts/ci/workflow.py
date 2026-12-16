@@ -101,12 +101,31 @@ def copy_tree(args):
 
 
 def download(url, sha256, target):
-    """Download a pinned file, trying again when the network fails. Its messages go to stderr: steps
-    capture this helper's stdout."""
+    """Put a pinned file at target, from the download store or else the network, trying again when that fails.
+
+    The store (~/.cache/microproxy-downloads, which the download-cache action keeps between runs) names each
+    file by its SHA-256. A stored file that no longer matches is downloaded again. Messages go to stderr: steps
+    capture this helper's stdout.
+    """
     installer = load_pinned(Path(__file__).resolve().parents[1] / 'security/install_formal_tools.py', None,
                             'ci_formal_tools')
+    target = Path(target)
     with redirect_stdout(sys.stderr):
-        installer.checked_download(url, sha256, Path(target))
+        if not target.exists():
+            store = Path.home() / '.cache/microproxy-downloads'
+            store.mkdir(parents=True, exist_ok=True)
+            stored = store / sha256
+            if stored.exists() and sha256_file(stored) != sha256:
+                print('Stored download does not match its SHA-256, downloading it again: ' + url)
+                stored.unlink()
+            installer.checked_download(url, sha256, stored)
+            shutil.copyfile(stored, target)
+        installer.checked_download(url, sha256, target)  # checks the file that is there
+
+
+def download_command(args):
+    """Download a file pinned by its SHA-256, or take it from the download store."""
+    download(args.url, args.sha256, args.target)
 
 
 def fetch_dafny(cache, toolchain):
@@ -265,6 +284,12 @@ def main(argv=None):
     c.add_argument('--toolchain-sha256')
     c.add_argument('--github-env', help='also export the launcher path as this variable')
     c.set_defaults(run=install_dafny)
+
+    c = commands.add_parser('download', help=download_command.__doc__)
+    c.add_argument('--sha256', required=True)
+    c.add_argument('url')
+    c.add_argument('target')
+    c.set_defaults(run=download_command)
 
     c = commands.add_parser('fetch-dafny', help=fetch_dafny_command.__doc__)
     c.add_argument('--cache', required=True)

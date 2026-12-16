@@ -3,6 +3,7 @@ import io
 import json
 import os
 import platform
+import re
 import subprocess
 import sys
 import tempfile
@@ -161,7 +162,7 @@ class WorkflowTest(unittest.TestCase):
         archive = b'synthetic archive'
         key = platform.system() + '-' + platform.machine()
         tools = {'version': '1.2', 'assets': {key: {'archive': 'd.zip', 'sha256': hashlib.sha256(archive).hexdigest()}}}
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp):
             toolchain = Path(tmp) / 'formal/dafny/toolchain.py'
             write(toolchain.parent / 'tools.json', json.dumps(tools))
             cache = Path(tmp) / 'cache'
@@ -181,6 +182,34 @@ class WorkflowTest(unittest.TestCase):
             self.assertEqual(['https://github.com/dafny-lang/dafny/releases/download/v1.2/d.zip'] * 3, urls)
             self.assertEqual(archive, (cache / 'd.zip').read_bytes())
             self.assertEqual('', out.getvalue())
+
+    def test_download_uses_the_store_and_replaces_a_wrong_file_in_it(self):
+        pinned = b'pinned bytes'
+        pin = hashlib.sha256(pinned).hexdigest()
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp), \
+                patch('urllib.request.urlopen', side_effect=lambda *a, **k: io.BytesIO(pinned)) as network, \
+                redirect_stderr(io.StringIO()):
+            stored = Path(tmp) / '.cache/microproxy-downloads' / pin
+            for number in (1, 2):
+                target = Path(tmp) / str(number)
+                workflow.main(['download', '--sha256', pin, 'https://example.com/f', str(target)])
+                self.assertEqual(pinned, target.read_bytes())
+            self.assertEqual(1, network.call_count)
+            stored.write_bytes(b'changed')
+            workflow.main(['download', '--sha256', pin, 'https://example.com/f', str(Path(tmp) / '3')])
+            self.assertEqual((2, pinned), (network.call_count, stored.read_bytes()))
+            (Path(tmp) / '3').write_bytes(b'changed')
+            with self.assertRaises(RuntimeError):
+                workflow.main(['download', '--sha256', pin, 'https://example.com/f', str(Path(tmp) / '3')])
+
+    def test_every_job_that_installs_dafny_restores_its_download(self):
+        """The sealed installer downloads Dafny in one attempt when its cache has none."""
+        text = (HERE.parents[1] / '.github/workflows/formal-security.yml').read_text()
+        jobs = re.split(r'(?m)^(?=  [a-z0-9-]+:$)', text.split('\njobs:\n', 1)[1])
+        jobs = {job.split(':', 1)[0].strip(): job for job in jobs if job.strip()}
+        uses = {name for name, job in jobs.items() if name.startswith('dafny-') or 'libicu74' in job}
+        self.assertIn('packet-traces', uses)
+        self.assertEqual(set(), {name for name in uses if './.github/actions/download-cache' not in jobs[name]})
 
     def test_run_pinned(self):
         script = write(self.root / 'tool.py', 'import sys\nsys.exit(int(sys.argv[1]))\n')
