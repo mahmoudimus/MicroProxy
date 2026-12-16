@@ -73,8 +73,16 @@ class DestinationPolicyProxyTest {
         }
     }
 
+    /**
+     * The default address policy, with any CONNECT port and IP literal: these tests are about the addresses, and
+     * their tunnels go to ephemeral ports by literal (the CONNECT rules have tests of their own).
+     */
     private HttpProxyServerBootstrap bootstrap() {
-        return MicroProxy.bootstrap().withPort(0).withMetrics(true);
+        return MicroProxy.bootstrap().withPort(0).withMetrics(true).withDestinationPolicy(open(DestinationPolicy.builder()));
+    }
+
+    private static DestinationPolicy open(DestinationPolicy.Builder builder) {
+        return builder.connectAnyPort(true).connectUdpAnyPort(true).connectIpLiterals(true).build();
     }
 
     private static String get(String url, String host) {
@@ -233,14 +241,14 @@ class DestinationPolicyProxyTest {
         HttpServer origin = TestSupport.origin(TestSupport.fixed(200, "internal service"));
         closeables.add(() -> origin.stop(0));
         String authority = "127.0.0.1:" + origin.getAddress().getPort();
-        proxy = bootstrap().withDestinationPolicy(DestinationPolicy.builder().allow("127.0.0.0/8").build()).start();
+        proxy = bootstrap().withDestinationPolicy(open(DestinationPolicy.builder().allow("127.0.0.0/8"))).start();
         assertTrue(exchange(get("http://" + authority + "/", authority)).contains("internal service"));
         awaitAtLeast(proxy.getStats(), "destination.allowed_by_operator", 1);
         assertEquals(0, value(proxy.getStats(), "destination.denied"));
         proxy.abort();
 
         String byName = "localhost:" + origin.getAddress().getPort();
-        proxy = bootstrap().withDestinationPolicy(DestinationPolicy.builder().allowHost("localhost").build()).start();
+        proxy = bootstrap().withDestinationPolicy(open(DestinationPolicy.builder().allowHost("localhost"))).start();
         assertTrue(exchange(get("http://" + byName + "/", byName)).contains("internal service"));
         // ... which allows that name, not the addresses it resolves to
         assertEquals("403", status(exchange(get("http://" + authority + "/", authority))));
@@ -259,7 +267,7 @@ class DestinationPolicyProxyTest {
     void theProxyItselfIsNotADestinationEvenWhenLoopbackIsAllowed() throws Exception {
         proxy = bootstrap().withAdmin(new InetSocketAddress(TestSupport.LOOPBACK, 0))
                 .withStatsListener(new InetSocketAddress(TestSupport.LOOPBACK, 0))
-                .withDestinationPolicy(DestinationPolicy.builder().allow("127.0.0.0/8", "::1").allowHost("localhost").build()).start();
+                .withDestinationPolicy(open(DestinationPolicy.builder().allow("127.0.0.0/8", "::1").allowHost("localhost"))).start();
         for (InetSocketAddress own : List.of(proxy.getAdminAddress(), proxy.getListenAddress(), proxy.getStatsListenerAddress())) {
             for (String host : List.of("127.0.0.1", "localhost", "[::ffff:127.0.0.1]")) {
                 String authority = host + ":" + own.getPort();
@@ -440,7 +448,7 @@ class DestinationPolicyProxyTest {
         assertNoConnection(chained);
         proxy.abort();
         // ... which an operator allows by its address
-        proxy = bootstrap().withDestinationPolicy(DestinationPolicy.builder().allow("127.0.0.1/32").build())
+        proxy = bootstrap().withDestinationPolicy(open(DestinationPolicy.builder().allow("127.0.0.1/32")))
                 .withChainProxyManager(ChainTestSupport.always(ChainTestSupport.http(chainedAddress))).start();
         forward("public.example.com", 80);
         TestSupport.eventually("the chained proxy got the connection", () -> chained.accepted.get() >= 1);
@@ -458,7 +466,7 @@ class DestinationPolicyProxyTest {
         for (ChainedProxyManager manager : List.of(new UpstreamProxyManager("http://127.0.0.1:" + admin, null, null),
                 ChainTestSupport.always(ChainTestSupport.http(new InetSocketAddress(TestSupport.LOOPBACK, admin))))) {
             proxy = bootstrap().withAdmin(new InetSocketAddress(TestSupport.LOOPBACK, admin)).withChainProxyManager(manager)
-                    .withDestinationPolicy(DestinationPolicy.builder().allow("127.0.0.0/8").build()).start();
+                    .withDestinationPolicy(open(DestinationPolicy.builder().allow("127.0.0.0/8"))).start();
             assertEquals("403", status(forward("public.example.com", 80)));
             assertTrue(value(proxy.getStats(), "destination.denied.self_destination") >= 1);
             proxy.abort();
@@ -541,7 +549,7 @@ class DestinationPolicyProxyTest {
                 return null;
             }
         };
-        proxy = bootstrap().withDestinationPolicy(DestinationPolicy.builder().allow("127.0.0.1/32").build())
+        proxy = bootstrap().withDestinationPolicy(open(DestinationPolicy.builder().allow("127.0.0.1/32")))
                 .withRequestMirror(mirror).plusFiltersSource(choosing).start();
         String a = "127.0.0.1:" + origin.getLocalPort();
         // a plain request: copied to the mirror's own target, which the operator configured, with no allowance
@@ -556,7 +564,7 @@ class DestinationPolicyProxyTest {
         assertEquals(1, value(proxy.getStats(), "destination.denied.loopback"));
         proxy.abort();
         // the same copy goes through where the policy allows that address (the test would see it)
-        proxy = bootstrap().withDestinationPolicy(DestinationPolicy.builder().allow("127.0.0.0/8").build())
+        proxy = bootstrap().withDestinationPolicy(open(DestinationPolicy.builder().allow("127.0.0.0/8")))
                 .withRequestMirror(mirror).plusFiltersSource(choosing).start();
         assertTrue(exchange("GET http://" + a + "/ HTTP/1.1\r\nHost: " + a + "\r\nX-Mirror: 127.0.0.2:" + chosen.getLocalPort()
                 + "\r\nConnection: close\r\n\r\n").contains("ok"));

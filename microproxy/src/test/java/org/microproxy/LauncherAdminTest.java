@@ -74,7 +74,7 @@ class LauncherAdminTest {
         Files.writeString(tokenFile, "\n");
         assertThrows(IllegalArgumentException.class, () -> parse("--admin-token-file", tokenFile.toString()));
         // The command line goes to /server_info.
-        assertEquals(List.of("--allow-all-destinations", "--port", "0", "--metrics"), BootstrapView.commandLineOptions(parse("--port", "0", "--metrics")));
+        assertEquals(List.of("--allow-all-destinations", "--connect-any-port", "--connect-ip-literals", "--port", "0", "--metrics"), BootstrapView.commandLineOptions(parse("--port", "0", "--metrics")));
     }
 
     @Test
@@ -103,7 +103,7 @@ class LauncherAdminTest {
     void theLauncherReportsTheRefusalAsAStartupErrorWithoutAStackTrace() throws Exception {
         String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
         Process p = new ProcessBuilder(java, "-cp", System.getProperty("java.class.path"), "org.microproxy.Launcher",
-                "--allow-all-destinations", "--port", "0", "--admin-address", "0.0.0.0:0").redirectErrorStream(true).start();
+                "--allow-all-destinations", "--connect-any-port", "--connect-ip-literals", "--port", "0", "--admin-address", "0.0.0.0:0").redirectErrorStream(true).start();
         try {
             assertTrue(p.waitFor(60, TimeUnit.SECONDS), "the launcher did not exit");
             String output = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);

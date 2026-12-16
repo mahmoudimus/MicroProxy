@@ -234,7 +234,7 @@ class PathNormalizationTest {
 
     @Test
     void commandLineFlags() throws Exception {
-        Launcher.Parsed parsed = Launcher.parse(new String[] {"--allow-all-destinations", "--reverse", upstream(), "--normalize-path",
+        Launcher.Parsed parsed = Launcher.parse(new String[] {"--allow-all-destinations", "--connect-any-port", "--connect-ip-literals", "--reverse", upstream(), "--normalize-path",
                 "--merge-slashes", "--path-with-escaped-slashes", "reject", "--metrics"},
                 new PrintStream(new ByteArrayOutputStream()));
         resources.addAll(parsed.resources());

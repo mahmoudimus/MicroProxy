@@ -680,7 +680,9 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
             }
         }
         if (p.containsKey("dnssec")) withUseDnsSec(bool(p, "dnssec"));
-        if (p.containsKey("allow_all_destinations") || p.containsKey("allow_internal")) {
+        if (p.containsKey("allow_all_destinations") || p.containsKey("allow_internal") || p.containsKey("deny_destination")
+                || p.containsKey("connect_port") || p.containsKey("connect_any_port") || p.containsKey("connect_udp_port")
+                || p.containsKey("connect_udp_any_port") || p.containsKey("connect_ip_literals")) {
             DestinationPolicy.Builder policy = DestinationPolicy.builder().permitAll(bool(p, "allow_all_destinations"));
             if (p.containsKey("allow_internal")) {
                 for (String entry : HostRules.split(p.getProperty("allow_internal"))) {
@@ -689,6 +691,26 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
                     else policy.allowHost(entry.strip());
                 }
             }
+            if (p.containsKey("deny_destination")) {
+                for (String entry : HostRules.split(p.getProperty("deny_destination"))) {
+                    if (entry.isBlank()) continue;
+                    if (DestinationPolicy.isAddressOrCidr(entry.strip())) policy.deny(entry.strip());
+                    else policy.denyHost(entry.strip());
+                }
+            }
+            if (p.containsKey("connect_port")) {
+                for (String entry : HostRules.split(p.getProperty("connect_port"))) {
+                    if (!entry.isBlank()) policy.connectPorts(entry);
+                }
+            }
+            if (p.containsKey("connect_udp_port")) {
+                for (String entry : HostRules.split(p.getProperty("connect_udp_port"))) {
+                    if (!entry.isBlank()) policy.connectUdpPorts(entry);
+                }
+            }
+            policy.connectAnyPort(bool(p, "connect_any_port"));
+            policy.connectUdpAnyPort(bool(p, "connect_udp_any_port"));
+            policy.connectIpLiterals(bool(p, "connect_ip_literals"));
             withDestinationPolicy(policy.build());
         }
         if (p.containsKey("stats_prefix")) {
@@ -1621,6 +1643,11 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     public HttpProxyServerBootstrap withServerResolver(HostResolver serverResolver) {
         this.serverResolver = Objects.requireNonNull(serverResolver);
         return this;
+    }
+
+    /** {@return the destination policy the bootstrap has so far (for the launcher's flags to add to)} */
+    public DestinationPolicy destinationPolicy() {
+        return destinationPolicy;
     }
 
     @Override

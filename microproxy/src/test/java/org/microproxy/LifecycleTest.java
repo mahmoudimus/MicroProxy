@@ -143,7 +143,7 @@ class LifecycleTest {
     void launcherStartsAProxyWithMitm(@TempDir Path dir) throws IOException {
         ByteArrayOutputStream console = new ByteArrayOutputStream();
         Path ca = dir.resolve("ca.p12");
-        HttpProxyServer proxy = Launcher.start(new String[] {"--allow-all-destinations", "--port", "0", "--mitm", "--mitm-ca", ca.toString(), "--dnssec", "--shared-pool", "--activity-log-format", "clf"},
+        HttpProxyServer proxy = Launcher.start(new String[] {"--allow-all-destinations", "--connect-any-port", "--connect-ip-literals", "--port", "0", "--mitm", "--mitm-ca", ca.toString(), "--dnssec", "--shared-pool", "--activity-log-format", "clf"},
                 new PrintStream(console, true));
         try {
             assertTrue(Files.isRegularFile(ca));
@@ -152,8 +152,8 @@ class LifecycleTest {
         } finally {
             proxy.abort();
         }
-        assertNull(Launcher.start(new String[] {"--allow-all-destinations", "--help"}, new PrintStream(new ByteArrayOutputStream())));
-        assertThrows(IllegalArgumentException.class, () -> Launcher.start(new String[] {"--allow-all-destinations", "--bogus"}, System.out));
+        assertNull(Launcher.start(new String[] {"--allow-all-destinations", "--connect-any-port", "--connect-ip-literals", "--help"}, new PrintStream(new ByteArrayOutputStream())));
+        assertThrows(IllegalArgumentException.class, () -> Launcher.start(new String[] {"--allow-all-destinations", "--connect-any-port", "--connect-ip-literals", "--bogus"}, System.out));
     }
 
     @Test
@@ -169,7 +169,7 @@ class LifecycleTest {
         Path cacheDir = dir.resolve("cache");
         String target = url(origin, "/page");
         ByteArrayOutputStream console = new ByteArrayOutputStream();
-        HttpProxyServer online = Launcher.start(new String[] {"--allow-all-destinations", "--port", "0", "--cache-dir", cacheDir.toString()},
+        HttpProxyServer online = Launcher.start(new String[] {"--allow-all-destinations", "--connect-any-port", "--connect-ip-literals", "--port", "0", "--cache-dir", cacheDir.toString()},
                 new PrintStream(console, true));
         try {
             assertEquals("page #1", get(client(online), target).body());
@@ -178,7 +178,7 @@ class LifecycleTest {
             online.abort();
         }
         // A new process with the same directory, offline: the page is still there.
-        HttpProxyServer offline = Launcher.start(new String[] {"--allow-all-destinations", "--port", "0", "--cache-dir", cacheDir.toString(), "--offline"},
+        HttpProxyServer offline = Launcher.start(new String[] {"--allow-all-destinations", "--connect-any-port", "--connect-ip-literals", "--port", "0", "--cache-dir", cacheDir.toString(), "--offline"},
                 new PrintStream(new ByteArrayOutputStream(), true));
         try {
             assertEquals("page #1", get(client(offline), target).body());
@@ -188,7 +188,7 @@ class LifecycleTest {
             offline.abort();
             origin.stop(0);
         }
-        assertThrows(IllegalArgumentException.class, () -> Launcher.start(new String[] {"--allow-all-destinations", "--offline"}, System.out));
+        assertThrows(IllegalArgumentException.class, () -> Launcher.start(new String[] {"--allow-all-destinations", "--connect-any-port", "--connect-ip-literals", "--offline"}, System.out));
     }
 
     // --- clones (LittleProxy's ClonedProxyTest) ------------------------------------------------

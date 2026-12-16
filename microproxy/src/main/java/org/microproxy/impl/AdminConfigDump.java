@@ -308,6 +308,11 @@ final class AdminConfigDump {
         destinations.put("permit_all", b.destinationPolicy.permitsAll());
         destinations.put("allowed_cidrs", b.destinationPolicy.allowedCidrs());
         destinations.put("allowed_hosts", b.destinationPolicy.allowedHosts());
+        destinations.put("denied_cidrs", b.destinationPolicy.deniedCidrs());
+        destinations.put("denied_hosts", b.destinationPolicy.deniedHosts());
+        destinations.put("connect_ports", b.destinationPolicy.connectPorts());
+        destinations.put("connect_udp_ports", b.destinationPolicy.connectUdpPorts());
+        destinations.put("connect_ip_literals", b.destinationPolicy.connectsToIpLiterals());
         boot.put("destination_policy", destinations);
         Map<String, Object> hooks = new LinkedHashMap<>();
         hooks.put("frame", className(b.frameInterceptor));

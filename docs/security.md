@@ -288,6 +288,99 @@ The proxy's own listener, admin, stats and relay tunnel ports cannot be allowed:
 host, and the unspecified address (`0.0.0.0`, `::`) is refused outright. That is documented
 behaviour, not a bug.
 
+**The platform's own hosts.** A forward proxy that runs inside a platform can be asked to relay a
+client's traffic back into it, where the request arrives from the platform's own egress addresses
+and looks internal. List what the proxy must never forward to: the platform's authentication
+server, its admin and internal APIs, its public API domains.
+
+```bash
+java -jar microproxy.jar --deny-destination auth.example.com --deny-destination '*.api.example.com' \
+        --deny-destination 198.51.100.0/24 --deny-destination 2001:db8:77::/48
+```
+
+```java
+DestinationPolicy.builder()
+        .denyHost("auth.example.com", "*.api.example.com")   // a name, or a suffix: the domain and everything under it
+        .deny("198.51.100.0/24")                             // an address or CIDR block
+        .build();
+```
+
+- **It beats every allowance**: `--allow-internal`, `--allow-all-destinations` (a denylist is judged
+  even then, and so is every canonicalization rule above) and the implicit allowance of a
+  configured upstream, except as the next point says.
+- **Names and addresses are both judged.** A name is canonicalized (case-insensitive, one trailing
+  dot removed, IDNA) and compared with `host`, `*.suffix` or `.suffix` before it is resolved, so a
+  listed name is never looked up. `*.example.com` and `.example.com` are the same entry and match
+  `example.com` itself and every name under it (unlike `--allow-internal '*.example.com'`, which
+  leaves the domain out: a deny that did so would be a trap). The address a name resolved to is
+  compared with the listed blocks, on every connection, so a name that is *not* listed and
+  resolves into a listed block is refused too; the IPv6 forms of a listed IPv4 block (mapped,
+  NAT64, 6to4, Teredo) are refused with it. For a destination that goes to a chained proxy only
+  the name (and an IP literal) can be judged.
+- **Answers.** A listed name and a listed IP literal get `403`. A name outside the list that
+  resolved into a listed block is answered as a name that did not resolve (`502` with the same body,
+  the SOCKS "host unreachable" reply), as for any denied address, so a client cannot map the block by
+  trying names. Both are counted in `destination.denied.own_platform` (the reason in the log is
+  `own_platform`).
+- **A configured destination is exempt only for the operator's own connection to it.** A reverse
+  proxy's upstream, an agent's target and TCP ports, a request mirror's own target, the proxies of an
+  `UpstreamProxyManager`, the health checks of those and the external authorization service are named
+  on purpose, so the proxy's own connection to exactly that `host:port` is exempt from the
+  denylist, whether the host is listed itself or resolves into a listed block (and the proxy logs a
+  warning when a configured destination is also listed). It is not a startup error: a gateway in front
+  of the platform's API has to forward to it. The exemption belongs to that connection, not to the
+  `host:port`: a destination that a client, a filter or a script chooses (a forward request, a
+  `CONNECT`, SOCKS, CONNECT-UDP, a rewritten URI) is judged by the whole policy even when it equals a
+  configured one or resolves to it, and whether or not the proxy has used the configured one yet. Any
+  other port of the same host is judged too.
+- **Entries are ASCII.** `--deny-destination` takes an internationalized name only as its A-label
+  (`xn--strae-oqa.example`): IDNA2003, which the JDK implements, and IDNA2008, which browsers send, make
+  different A-labels of some names (`straße`), so an entry in Unicode is refused at startup rather
+  than guessed.
+
+**Which `CONNECT`s are accepted.** A `CONNECT` is a request for a raw tunnel to any port, so it is
+limited separately from the address:
+
+- **Ports.** `CONNECT` to port `443` only, and to the ports the operator adds: `--connect-port 8443`
+  or a range, `--connect-port 8000-8100` (repeatable), or every port with `--connect-any-port`. A
+  `CONNECT` to another port gets `403` (`connect_port` in the stats), before the name is resolved.
+  It applies to `CONNECT` over HTTP/1, HTTP/2 and HTTP/3 and to SOCKS `CONNECT` (the "connection not
+  allowed" reply). It does not apply to requests in absolute form (`GET http://host:8080/`), which
+  only the destination policy judges; to the connections that the proxy makes a `CONNECT` of itself
+  (transparent TLS, a `tcp://` reverse proxy), which nobody asked for, though a transparent
+  connection's SNI is the client's choice of host: an IP literal in it is refused as any other
+  (`connect_ip_literal`, RFC 6066 forbids literals in SNI) unless `--connect-ip-literals` or an
+  allowance covers it, the port being the listener's, which the operator chose; nor to the TCP ports
+  of a reverse proxy's agents, which the operator lists with `--tunnel-tcp-ports`.
+- **CONNECT-UDP (MASQUE) has its own set of ports**, also `443` (HTTP/3) by default and added to
+  with `--connect-udp-port` and `--connect-udp-any-port`: a UDP target is mostly HTTP/3, DNS or
+  STUN, and opening TCP `8443` should not open UDP `8443`.
+- **IP literals.** `CONNECT 203.0.113.7:443` is refused (`connect_ip_literal`) unless the operator
+  accepts them with `--connect-ip-literals`, or an `--allow-internal` block covers the address (an
+  IPv6 form of a covered IPv4 address counts; a name allowance and `--allow-all-destinations` do
+  not). Every spelling counts as a literal (`2130706433`, `0x7f.1`, `[::1]`). The same holds for
+  SOCKS addresses and CONNECT-UDP targets. The address is still judged by the destination policy
+  after that. Absolute-form requests to an IP literal stay with the destination policy alone.
+- **`--allow-all-destinations` does not open ports or literals.** The two are separate: `--allow-all-destinations
+  --connect-any-port --connect-ip-literals` is the proxy of the old behaviour.
+
+In the library the same settings are `DestinationPolicy.Builder.connectPort`, `connectPorts`,
+`connectAnyPort`, `connectUdpPort`, `connectUdpPorts`, `connectUdpAnyPort` and `connectIpLiterals`; in a
+properties file `connect_port`, `connect_any_port`, `connect_udp_port`, `connect_udp_any_port`,
+`connect_ip_literals` and `deny_destination`.
+
+**No header or field of a client chooses the destination.** The server of a request comes from the
+request target (an absolute URI, or the `CONNECT` authority), from the route, or, for an origin-form
+request when the operator turned `--allow-requests-to-origin-server` (transparent HTTP) on, from `Host`; never from anything else. These
+were checked, and each has a test showing that it changes nothing: `X-Forwarded-Host`,
+`X-Forwarded-Server`, `X-Forwarded-Uri`, `X-Original-URL`, `X-Rewrite-URL`, `X-Host`,
+`X-HTTP-Host-Override`, `Forwarded: host=`, `Destination`, `Origin`, `Referer` and `Via`; a `Host`
+that differs from the absolute URI of a request or from the `CONNECT` authority; and, inside an
+intercepted session, a `Host`, an absolute URI or any of these headers that name another server (the
+session's requests go to the `CONNECT` target; only a filter that rewrites the URI changes that, and
+the new destination is judged by the whole policy). Only an operator's filter or script can move a
+destination.
+
 **Logging.** Denials are logged at INFO, at most ten lines a second; a line says how many were
 left out, and `destination.denied.<reason>` counts all of them.
 

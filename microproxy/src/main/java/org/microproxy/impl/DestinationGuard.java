@@ -28,7 +28,8 @@ import org.microproxy.HostResolver;
  *       resolves it itself.
  * </ul>
  *
- * <p>With {@link DestinationPolicy#permitAll()} nothing here does anything.
+ * <p>With {@link DestinationPolicy#permitAll()} and no denylist nothing here judges an address. The
+ * {@code CONNECT} port and IP-literal rules ({@link #checkConnectTarget}) apply either way.
  */
 final class DestinationGuard {
 
@@ -72,36 +73,94 @@ final class DestinationGuard {
             int denialLinesPerSecond) {
         this.policy = policy;
         this.stats = stats;
-        this.active = !policy.permitsAll();
+        // (A denylist is judged even when everything else is permitted.)
+        this.active = !policy.permitsAll() || policy.hasDenylist();
         this.clock = clock;
         this.denialLinesPerSecond = denialLinesPerSecond;
     }
 
-    /**
-     * Says that the operator configured a connection to {@code host:port} (a reverse proxy's
-     * upstream, an agent's target): exactly that destination needs no allowance. An IP literal is
-     * that address; a name is any address it resolves to except instance metadata's
-     * ({@link DestinationPolicy#checkConfigured}). The proxy's own addresses stay refused.
-     */
-    void operatorConfigured(String host, int port) {
+    /** A scope in which the calling thread connects to a destination the operator configured; close it to leave. */
+    interface Scope extends AutoCloseable {
+        /** No scope: nothing is exempt. */
+        Scope NONE = () -> {};
+
+        @Override
+        void close();
+    }
+
+    /** The configured destination the calling thread is connecting to for the operator, if any (see {@link #operator}). */
+    private final ThreadLocal<Configured> operatorScope = new ThreadLocal<>();
+    private final java.util.Set<Configured> warned = new java.util.HashSet<>();
+
+    private Configured entryFor(String host, int port) {
         InetAddress literal = DestinationPolicy.parseLiteral(host);
         String name = null;
         if (literal == null) {
             try {
                 DestinationHost.Target target = DestinationHost.canonicalize(host);
-                if (target.literal()) return; // an unusual spelling of an address: not implied, spell it plainly
+                if (target.literal()) return null; // an unusual spelling of an address: not implied, spell it plainly
                 name = target.host();
             } catch (DestinationDeniedException e) {
-                return;
+                return null;
             }
         }
-        Configured entry = new Configured(name, literal, port);
+        return new Configured(name, literal, port);
+    }
+
+    /**
+     * Says that the operator configured a connection to {@code host:port} (a reverse proxy's
+     * upstream, an agent's target, a mirror's target): it is known to the proxy for the start-up
+     * checks, and a warning is logged when it is also on the denylist. It exempts nothing by
+     * itself: only the code that connects to the operator's own destination does, inside an
+     * {@link #operator} scope. A destination that a client, a filter or a script chooses is never
+     * exempt, whether or not it equals a configured one.
+     */
+    void operatorConfigured(String host, int port) {
+        Configured entry = entryFor(host, port);
+        if (entry == null) return;
+        warnIfListed(entry, host);
         synchronized (this) {
             if (configured.contains(entry)) return;
             java.util.List<Configured> next = new java.util.ArrayList<>(configured);
             next.add(entry);
             configured = java.util.List.copyOf(next);
         }
+    }
+
+    private void warnIfListed(Configured entry, String host) {
+        if (!policy.hasDenylist()) return;
+        if (!(entry.name() != null ? policy.checkName(entry.name()).reason() == Reason.OWN_PLATFORM
+                : policy.check(null, entry.literal()).reason() == Reason.OWN_PLATFORM)) {
+            return;
+        }
+        synchronized (warned) {
+            if (!warned.add(entry)) return;
+        }
+        LOG.log(System.Logger.Level.WARNING, "the configured destination " + printable(host) + ":" + entry.port()
+                + " is on the own-platform denylist: it is exempt as the operator's explicit configuration, for the"
+                + " operator's own connections to exactly this host and port only (never for a destination a client chooses)");
+    }
+
+    /**
+     * Opens a scope in which the calling thread connects to {@code host:port}, a destination the
+     * operator configured, for the operator: the reverse proxy's upstream, an agent's target, the
+     * mirror's own copy, a chained proxy of an {@code UpstreamProxyManager}, a health check; one
+     * that was not {@linkplain #operatorConfigured registered} gets no scope. In it
+     * exactly that host and port are judged as configured ({@link DestinationPolicy#checkConfigured}:
+     * no allowance needed, the denylist does not apply, instance metadata stays refused). Nothing
+     * else is exempt, on this thread or any other.
+     */
+    Scope operator(String host, int port) {
+        Configured entry = entryFor(host, port);
+        // (Only a destination the operator configured can be one: the health check or the mirror's copy of any other is judged.)
+        if (entry == null || !active || !configured.contains(entry)) return Scope.NONE;
+        warnIfListed(entry, host);
+        Configured previous = operatorScope.get();
+        operatorScope.set(entry);
+        return () -> {
+            if (previous == null) operatorScope.remove();
+            else operatorScope.set(previous);
+        };
     }
 
     /**
@@ -126,12 +185,11 @@ final class DestinationGuard {
         }
     }
 
+    /** The configured destination the calling thread is connecting to for the operator, if it is {@code name} or {@code address} on {@code port}. */
     private Configured configuredFor(String name, InetAddress address, int port) {
-        for (Configured c : configured) {
-            if (c.port() != port) continue;
-            if (c.name() != null ? c.name().equals(name) : address != null && c.literal().equals(address)) return c;
-        }
-        return null;
+        Configured c = operatorScope.get();
+        if (c == null || c.port() != port) return null;
+        return (c.name() != null ? c.name().equals(name) : address != null && c.literal().equals(address)) ? c : null;
     }
 
     /** {@return how many denials were written to the log, and how many were suppressed by the rate limit (for tests)} */
@@ -258,7 +316,11 @@ final class DestinationGuard {
         } else {
             verdict = policy.check(name, address);
         }
-        if (verdict.denied()) throw denied(verdict, host, address, name != null);
+        if (verdict.denied()) {
+            // (A name the denylist lists is answered as a listed name is, whichever way the lookup got here.)
+            boolean listedName = verdict.reason() == Reason.OWN_PLATFORM && name != null && policy.checkName(name).denied();
+            throw denied(verdict, host, address, name != null && !listedName);
+        }
         if (transport != Transport.NONE && listensOn(verdict, remote.getPort(), transport == Transport.UDP)) {
             throw denied(new Verdict(false, Reason.SELF_DESTINATION, address, verdict.judged()), host, address, name != null);
         }
@@ -372,6 +434,50 @@ final class DestinationGuard {
         Verdict verdict = admitted.literal() ? policy.check(null, admitted.addresses().getFirst())
                 : policy.checkName(admitted.host());
         if (verdict.byAllowance()) allowedByOperator(verdict, target.host());
+    }
+
+    /**
+     * Judges what a {@code CONNECT} (or, with {@code udp}, CONNECT-UDP) asks for before anything
+     * is resolved: its port must be one the policy allows, and an IP literal is accepted only if
+     * the policy allows IP literals or an allowance covers the address. Independent of whether
+     * addresses are judged. Not for requests in absolute form, nor for the destinations the
+     * operator configured.
+     *
+     * @param hostAndPort the target, {@code host:port}
+     * @throws DestinationDeniedException if the target is refused (counted and logged); the client
+     *     is answered {@code 403}
+     */
+    void checkConnectTarget(String hostAndPort, boolean udp) throws DestinationDeniedException {
+        checkConnectTarget(hostAndPort, udp, true);
+    }
+
+    /**
+     * As {@link #checkConnectTarget(String, boolean)}; {@code checkPort} false for a connection
+     * whose port the operator chose (the transparent listener's) and whose host the client did:
+     * only the IP-literal rule applies, to the SNI.
+     */
+    void checkConnectTarget(String hostAndPort, boolean udp, boolean checkPort) throws DestinationDeniedException {
+        HostAndPort target;
+        try {
+            target = HostAndPort.parse(hostAndPort, 443);
+        } catch (IllegalArgumentException e) {
+            return; // not a target: the destination check refuses it
+        }
+        if (checkPort && !policy.allowsConnectPort(target.port(), udp)) {
+            throw denied(Verdict.denied(Reason.CONNECT_PORT), hostAndPort, null);
+        }
+        DestinationHost.Target canonical;
+        try {
+            canonical = DestinationHost.canonicalize(target.host());
+        } catch (DestinationDeniedException e) {
+            return; // refused, and counted, by the destination check
+        }
+        if (!canonical.literal()) return;
+        for (InetAddress address : canonical.addresses()) {
+            if (!policy.allowsConnectLiteral(address)) {
+                throw denied(Verdict.denied(Reason.CONNECT_IP_LITERAL), hostAndPort, null);
+            }
+        }
     }
 
     /** The failure of a request whose authority has user information (counted and logged). */

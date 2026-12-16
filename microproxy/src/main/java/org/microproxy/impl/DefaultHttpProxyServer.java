@@ -439,6 +439,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             try {
                 HostAndPort mirror = HostAndPort.parse(b.requestMirror.target(), 80);
                 destinations.operatorConfigured(mirror.host(), mirror.port());
+                this.mirrorTarget = mirror;
             } catch (IllegalArgumentException e) {
                 // not a host and port: nothing is implied
             }
@@ -1506,8 +1507,15 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
      * other (a filter's or script's choice) is judged by the whole policy.
      */
     private InetSocketAddress resolveMirrorTarget(String host, int port) throws IOException {
-        return destinations.verifyConnect(serverResolver.resolve(host, port), host);
+        // (The mirror's own configured target is the operator's; a target a filter or script chose is judged.)
+        try (DestinationGuard.Scope own = mirrorTarget != null && mirrorTarget.port() == port
+                && mirrorTarget.host().equalsIgnoreCase(host) ? destinations.operator(host, port) : DestinationGuard.Scope.NONE) {
+            return destinations.verifyConnect(serverResolver.resolve(host, port), host);
+        }
     }
+
+    /** The request mirror's configured target, or null. */
+    private HostAndPort mirrorTarget;
 
     /**
      * Resolves a chained proxy's own address: through the proxy's resolver, and the address
@@ -1520,8 +1528,10 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     InetSocketAddress resolveChainedProxy(InetSocketAddress configured) throws IOException {
         String host = configured.getHostString();
         int port = configured.getPort();
-        if (chainProxyManager instanceof org.microproxy.UpstreamProxyManager) destinations.operatorConfigured(host, port);
-        try {
+        // (The proxies of an UpstreamProxyManager are the operator's: exempt in this scope only, whenever they are first used.)
+        boolean own = chainProxyManager instanceof org.microproxy.UpstreamProxyManager;
+        if (own) destinations.operatorConfigured(host, port); // (known, not yet exempt: only the scope below is)
+        try (DestinationGuard.Scope scope = own ? destinations.operator(host, port) : DestinationGuard.Scope.NONE) {
             InetSocketAddress remote = configured.isUnresolved() ? serverResolver.resolve(host, port)
                     : destinations.checkConnect(configured, host);
             return destinations.verifyConnect(remote, host);

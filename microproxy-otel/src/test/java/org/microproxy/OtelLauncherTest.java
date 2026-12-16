@@ -57,7 +57,7 @@ class OtelLauncherTest {
         HttpServer origin = TestSupport.origin(TestSupport.echo());
         HttpProxyServer proxy = null;
         try {
-            proxy = Launcher.start(new String[] {"--allow-all-destinations", "--port", "0", "--otel",
+            proxy = Launcher.start(new String[] {"--allow-all-destinations", "--connect-any-port", "--connect-ip-literals", "--port", "0", "--otel",
                 "--otel-endpoint", "http://127.0.0.1:" + collector.getAddress().getPort(),
                 "--otel-protocol", "http/json", "--otel-header", "x-token=abc%20def",
                 "--otel-service-name", "edge", "--otel-sampler", "traceidratio:1",

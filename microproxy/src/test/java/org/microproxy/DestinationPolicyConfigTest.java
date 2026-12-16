@@ -1,5 +1,6 @@
 package org.microproxy;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -77,6 +78,86 @@ class DestinationPolicyConfigTest {
         assertTrue(get(proxy, origin, "127.0.0.1").contains("internal service"));
         assertTrue(get(proxy, origin, "localhost").contains("internal service"));
         assertTrue(configDump(proxy).replace(" ", "").contains("\"permit_all\":true"));
+    }
+
+    private static String connect(HttpProxyServer proxy, String authority) throws IOException {
+        return TestSupport.rawExchange(proxy.getListenAddress(), "CONNECT " + authority + " HTTP/1.1\r\nHost: " + authority
+                + "\r\nConnection: close\r\n\r\n");
+    }
+
+    @Test
+    void denyDestinationAndTheConnectFlagsAreRepeatableAndShownInTheConfigDump() throws Exception {
+        HttpServer origin = origin();
+        HttpProxyServer proxy = launch("--port", "0", "--admin-port", "0", "--allow-all-destinations", "--deny-destination", "127.0.0.2",
+                "--deny-destination", "Auth.Example.", "--deny-destination", ".api.example", "--connect-port", "8443",
+                "--connect-port", "9000-9010", "--connect-udp-port", "3478", "--connect-ip-literals");
+        // the denylist beats --allow-all-destinations; what is not listed is still reached
+        assertTrue(get(proxy, origin, "127.0.0.1").contains("internal service"));
+        assertTrue(get(proxy, origin, "127.0.0.2").startsWith("HTTP/1.1 403"));
+        assertTrue(get(proxy, origin, "auth.example").startsWith("HTTP/1.1 403"));
+        assertTrue(get(proxy, origin, "x.api.example").startsWith("HTTP/1.1 403"));
+        assertTrue(get(proxy, origin, "api.example").startsWith("HTTP/1.1 403"));
+        assertTrue(connect(proxy, "127.0.0.1:80").startsWith("HTTP/1.1 403"), "port 80 is no CONNECT port");
+        String dump = configDump(proxy).replaceAll("\\s", "");
+        assertTrue(dump.contains("\"denied_cidrs\":[\"127.0.0.2/32\"]"), dump);
+        assertTrue(dump.contains("\"denied_hosts\":[\"auth.example\",\"*.api.example\"]"), dump);
+        assertTrue(dump.contains("\"connect_ports\":[\"443\",\"8443\",\"9000-9010\"]"), dump);
+        assertTrue(dump.contains("\"connect_udp_ports\":[\"443\",\"3478\"]"), dump);
+        assertTrue(dump.contains("\"connect_ip_literals\":true"), dump);
+    }
+
+    @Test
+    void connectAnyPortAndTheDefaultsAreShownToo() throws Exception {
+        HttpProxyServer any = launch("--port", "0", "--admin-port", "0", "--connect-any-port", "--connect-udp-any-port");
+        String dump = configDump(any).replaceAll("\\s", "");
+        assertTrue(dump.contains("\"connect_ports\":[\"*\"]") && dump.contains("\"connect_udp_ports\":[\"*\"]"), dump);
+        HttpProxyServer defaults = launch("--port", "0", "--admin-port", "0");
+        dump = configDump(defaults).replaceAll("\\s", "");
+        assertTrue(dump.contains("\"connect_ports\":[\"443\"]") && dump.contains("\"connect_ip_literals\":false"), dump);
+        assertTrue(dump.contains("\"denied_cidrs\":[]") && dump.contains("\"denied_hosts\":[]"), dump);
+    }
+
+    @Test
+    void theFlagsAddToWhatAConfigFileSetAndNeverRemoveIt(@TempDir Path dir) throws Exception {
+        Path file = dir.resolve("proxy.properties");
+        Files.writeString(file, "allow_all_destinations=true\ndeny_destination=auth.example, 10.9.0.0/16\nconnect_port=8443\n");
+        HttpProxyServer proxy = launch("--config", file.toString(), "--port", "0", "--admin-port", "0", "--deny-destination", "*.corp.example",
+                "--connect-port", "8444");
+        String dump = configDump(proxy).replaceAll("\\s", "");
+        assertTrue(dump.contains("\"permit_all\":true"), dump);
+        assertTrue(dump.contains("\"denied_cidrs\":[\"10.9.0.0/16\"]"), dump);
+        assertTrue(dump.contains("\"denied_hosts\":[\"auth.example\",\"*.corp.example\"]"), dump);
+        assertTrue(dump.contains("\"connect_ports\":[\"443\",\"8443\",\"8444\"]"), dump);
+    }
+
+    @Test
+    void thePropertiesFileHasTheDenylistAndTheConnectSettings(@TempDir Path dir) throws Exception {
+        Path file = dir.resolve("proxy.properties");
+        Files.writeString(file, "deny_destination=auth.example,.api.example,198.51.100.0/24\nconnect_port=8443, 9000-9010\n"
+                + "connect_udp_port=3478\nconnect_any_port=false\nconnect_ip_literals=true\n");
+        DestinationPolicy policy = ((org.microproxy.impl.DefaultHttpProxyServerBootstrap) MicroProxy.bootstrapFromFile(file)).destinationPolicy();
+        assertEquals(List.of("auth.example", "*.api.example"), policy.deniedHosts());
+        assertEquals(List.of("198.51.100.0/24"), policy.deniedCidrs());
+        assertEquals(List.of("443", "8443", "9000-9010"), policy.connectPorts());
+        assertEquals(List.of("443", "3478"), policy.connectUdpPorts());
+        assertTrue(policy.connectsToIpLiterals() && !policy.permitsAll());
+        Files.writeString(file, "connect_any_port=true\n");
+        assertEquals(List.of("*"), ((org.microproxy.impl.DefaultHttpProxyServerBootstrap) MicroProxy.bootstrapFromFile(file)).destinationPolicy()
+                .connectPorts());
+        Files.writeString(file, "connect_port=70000\n");
+        assertThrows(IllegalArgumentException.class, () -> MicroProxy.bootstrapFromFile(file));
+        Files.writeString(file, "deny_destination=a b\n");
+        assertThrows(IllegalArgumentException.class, () -> MicroProxy.bootstrapFromFile(file));
+    }
+
+    @Test
+    void badDenyAndConnectFlagsFailAtStartup() {
+        PrintStream out = new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8);
+        for (String[] bad : new String[][] {{"--deny-destination", "10.0.0.0/33"}, {"--deny-destination", "a b"}, {"--deny-destination", "127.1"},
+                {"--deny-destination"}, {"--connect-port", "0"}, {"--connect-port", "http"}, {"--connect-port", "90-80"}, {"--connect-port"},
+                {"--connect-udp-port", "70000"}}) {
+            assertThrows(IllegalArgumentException.class, () -> Launcher.parse(bad, out), String.join(" ", bad));
+        }
     }
 
     @Test

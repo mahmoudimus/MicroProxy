@@ -174,6 +174,12 @@ replay](../guides/addons.md)), and so are `--mitm` and its CA options.
 | `listener_keystore` / `listener_keystore_password` | serve TLS on the listener with this PKCS#12 or JKS key store's first key entry (HTTPS, HTTP/2 unless `http2=false`, and the certificate `http3` presents) | none / empty |
 | `allow_internal` | addresses, CIDR blocks and host names the proxy may connect to although they are [denied by default](../security.md#which-servers-clients-can-reach-ssrf) (comma-separated: `10.0.0.0/8,api.internal`) | none |
 | `allow_all_destinations` | do not judge destinations at all | `false` |
+| `deny_destination` | addresses, CIDR blocks, host names and suffixes (`*.api.example.com`, `.api.example.com`) the proxy never connects to, whatever else is allowed (comma-separated) | none |
+| `connect_port` | ports and ranges `CONNECT` may go to besides `443` (comma-separated: `8443,8000-8100`) | none |
+| `connect_any_port` | allow `CONNECT` to every port | `false` |
+| `connect_udp_port` | ports and ranges CONNECT-UDP may go to besides `443` (comma-separated) | none |
+| `connect_udp_any_port` | allow CONNECT-UDP to every port | `false` |
+| `connect_ip_literals` | allow `CONNECT` to an IP address | `false` |
 | `dnssec` | resolve server names with DNSSEC validation | `false` |
 | `dnssec_resolver` | DoH URL or comma-separated resolver IPs for `dnssec` | `/etc/resolv.conf` |
 | `activity_log_format` | access log to the `System.Logger`: `CLF`, `ELF`, `JSON`, `JSON_EXTENDED`, `SQUID`, `W3C`, `LTSV`, `CSV`, `HAPROXY`, `ENVOY` | off |
