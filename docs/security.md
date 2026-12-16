@@ -533,6 +533,26 @@ lines a second for each kind; the next line says how many were left out, and
   requests, and on the plain listener the request crosses the network in clear text
   ([TLS origination](guides/forward-proxy.md#tls-origination-https-uris-without-connect)).
 
+### Deploying a proxy others can use
+
+The destination policy is one layer, inside the process. Where the proxy serves clients you do not
+fully trust, back it with the network it runs in:
+
+- **Deny internal ranges at the network too.** Block the proxy's host or pods from instance
+  metadata, the pod and service ranges and the control plane with a firewall, security group or
+  network policy, and open only what the proxy needs (its resolver, the upstreams you configured).
+- **Limit instance metadata.** Where the platform has the setting, require session tokens for the
+  metadata service and set its response hop limit to 1, so that a container on its own network
+  cannot reach it through the host.
+- **Give the proxy a resolver without your internal zones.** A resolver that cannot answer for
+  cluster-internal or private names cannot reveal them either.
+- **List internal ranges that use public addresses.** The default policy knows the private and
+  reserved ranges, not yours: if a service range or a platform's own addresses are outside them,
+  deny them with `--deny-destination <cidr>`.
+- **Do not rely on lists of names.** Anyone can point a name they own at any address, and wildcard
+  DNS services do it for every address. DNSSEC does not help: the owner of the zone signs the
+  record. Deny addresses, and use names only to refuse more.
+
 ### Host and SNI consistency
 
 The server of a request comes from its route, never from the client's `Host`, `:authority` or SNI.
