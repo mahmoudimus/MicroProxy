@@ -351,7 +351,7 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
 
     /**
      * Refuses to call a service at an address of an instance metadata service (link-local, {@code
-     * fd00:ec2::/32, 168.63.129.16}), as a name or as an IP literal, unless the {@linkplain Builder#destinationPolicy destination policy} allows that
+     * fd00:ec2::/32, 168.63.129.16} and the others {@link DestinationPolicy} lists), as a name or as an IP literal, unless the {@linkplain Builder#destinationPolicy destination policy} allows that
      * block by CIDR. The service is the operator's own configuration, so it needs no allowance for
      * its address otherwise, internal or not (an IP literal is allowed as it is). The JDK's HTTP
      * client connects by itself, so this is checked just before, from the same lookup it makes: a
@@ -830,7 +830,7 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
         /**
          * The policy that judges the service's address. The service is the operator's own
          * configuration and needs no allowance, internal or not: only the addresses of instance
-         * metadata services (link-local, {@code fd00:ec2::/32}) are refused, unless the policy allows
+         * metadata services (those {@link DestinationPolicy} lists) are refused, unless the policy allows
          * that block by CIDR. Set the policy the proxy runs with ({@link
          * org.microproxy.HttpProxyServerBootstrap#withDestinationPolicy}); {@link
          * DestinationPolicy#permitAll()} judges nothing. The service is resolved once more just

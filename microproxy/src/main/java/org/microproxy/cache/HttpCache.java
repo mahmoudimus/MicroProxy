@@ -69,6 +69,10 @@ import org.microproxy.http.HttpVersion;
  *       whatever their age and directives; anything not stored gets {@code 504}.
  * </ul>
  *
+ * <p>A response fetched by an exchange with a {@linkplain org.microproxy.HttpFilters#destinationAllowance()
+ * destination allowance} is never stored: it may come from a server other clients must not reach. Such
+ * an exchange can still be answered with what the others stored.
+ *
  * <p>Responses carry a {@code Cache-Status} field (RFC 9211), e.g. {@code MicroProxy; hit} or
  * {@code MicroProxy; fwd=miss; stored}. Not implemented: {@code stale-while-revalidate}, partial
  * content ({@code Range} requests bypass the cache), and caching of {@code POST} responses.
@@ -386,7 +390,7 @@ public final class HttpCache implements HttpFiltersSource {
 
         @Override
         public int responseBufferSizeInBytes(HttpResponse response) {
-            if (!cacheable || !storable(response)) return 0;
+            if (!cacheable || underAllowance() || !storable(response)) return 0;
             return HttpUtil.getContentLength(response, -1) > maxEntrySize ? 0 : maxEntrySize;
         }
 
@@ -404,7 +408,7 @@ public final class HttpCache implements HttpFiltersSource {
             if (!cacheable && !head) return httpObject;
             if (status == 304 && candidate != null && validatorsAdded) {
                 CachedResponse updated = candidate.revalidated(res.headers(), requestTime, now);
-                if (cacheable && storable(updated.toResponse(now, false))) store.put(updated);
+                if (cacheable && !underAllowance() && storable(updated.toResponse(now, false))) store.put(updated);
                 revalidations.incrementAndGet();
                 answered = true;
                 return tag(updated.toResponse(now, head), "fwd=stale; fwd-status=304");
@@ -415,7 +419,7 @@ public final class HttpCache implements HttpFiltersSource {
                 return tag(candidate.toResponse(now, head), "fwd=stale; fwd-status=" + status + "; detail=stale-if-error");
             }
             String fwd = candidate != null ? "fwd=stale" : "fwd=miss";
-            if (cacheable && res instanceof FullHttpResponse full && storable(full)
+            if (cacheable && !underAllowance() && res instanceof FullHttpResponse full && storable(full)
                     && full.content().length <= maxEntrySize) {
                 store.put(new CachedResponse(key, varyValues(full, request), status, full.status().reasonPhrase(),
                         full.headers(), full.content(), requestTime, now));
@@ -453,6 +457,14 @@ public final class HttpCache implements HttpFiltersSource {
         /** Whether the stored response may be used for a request with {@code Authorization}. */
         private boolean allowsAuthorized(CacheControl cc) {
             return cc.has("public") || cc.has("s-maxage") || cc.has("must-revalidate");
+        }
+
+        /**
+         * Whether the exchange was granted destinations of its own: its response may come from a server
+         * that other exchanges must not reach, and the key, the URL, does not tell them apart.
+         */
+        private boolean underAllowance() {
+            return ctx != null && !ctx.getDestinationAllowance().isEmpty();
         }
 
         private boolean storable(HttpResponse res) {

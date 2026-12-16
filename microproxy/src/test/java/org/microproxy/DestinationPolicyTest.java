@@ -295,7 +295,8 @@ class DestinationPolicyTest {
         DestinationPolicy policy = DestinationPolicy.builder().allowHost("meta.example", "*.corp.example").build();
         for (String metadata : List.of("169.254.169.254", "169.254.0.1", "fe80::1", "fe80::a9fe:a9fe", "fd00:ec2::254", "fd00:ec2:0:1::1",
                 "::ffff:169.254.169.254", "64:ff9b::a9fe:a9fe", "2002:a9fe:a9fe::", "2001:0:4136:e378:8000:63bf:5601:5601",
-                "168.63.129.16", "::ffff:168.63.129.16", "64:ff9b::a83f:8110")) {
+                "168.63.129.16", "::ffff:168.63.129.16", "64:ff9b::a83f:8110", "100.100.100.200", "192.0.0.192",
+                "fd20:ce::254", "fd00:c1::a9fe:a9fe", "64:ff9b::6464:64c8")) {
             assertTrue(policy.check("meta.example", parse(metadata)).denied(), metadata);
             assertTrue(policy.check("db.corp.example", parse(metadata)).denied(), metadata);
             assertTrue(policy.checkConfigured(parse(metadata)).denied(), "configured: " + metadata);

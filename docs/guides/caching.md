@@ -23,7 +23,10 @@ What it does:
 
 - **Storing:** complete `GET` responses up to 8 MiB that a shared cache may store. That excludes
   `no-store`, `private`, `Vary: *`, responses to requests with `Authorization` (unless
-  `public`, `s-maxage` or `must-revalidate`), and responses setting cookies (unless `public`).
+  `public`, `s-maxage` or `must-revalidate`), responses setting cookies (unless `public`), and
+  everything fetched by an exchange with a
+  [destination allowance](../security.md#which-servers-clients-can-reach-ssrf), which other
+  exchanges may not be allowed to reach.
 - **Freshness:** from `s-maxage`, `max-age`, `Expires`, or 10% of the time since
   `Last-Modified` (at most a day). Ages follow the RFC, including `Age` and the response delay.
   The request directives `max-age`, `min-fresh`, `max-stale`, `no-cache` (and `Pragma: no-cache`),

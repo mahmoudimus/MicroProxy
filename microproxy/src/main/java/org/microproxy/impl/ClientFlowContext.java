@@ -11,6 +11,7 @@ import java.util.function.Supplier;
 import javax.net.ssl.SSLSession;
 import org.microproxy.ClientDetails;
 import org.microproxy.ClientHello;
+import org.microproxy.DestinationPolicy;
 import org.microproxy.FlowContext;
 import org.microproxy.FlowTimings;
 import org.microproxy.FlowTrace;
@@ -124,6 +125,8 @@ final class ClientFlowContext extends FlowContext {
     /** The credential the exchange's client authenticated with (what {@code ProxyAuthenticator.credentials()} is keyed by), or null. */
     private volatile String principal;
     private volatile FlowTrace trace = FlowTrace.NONE;
+    /** The extra destinations the current exchange may reach ({@link org.microproxy.HttpFilters#destinationAllowance}). */
+    private volatile DestinationPolicy.Allowance destinationAllowance = DestinationPolicy.Allowance.NONE;
 
     ClientFlowContext(
             long connectionId,
@@ -176,8 +179,18 @@ final class ClientFlowContext extends FlowContext {
         upstreamSslSession = null;
         resetScriptStats();
         trace = FlowTrace.NONE;
+        destinationAllowance = DestinationPolicy.Allowance.NONE;
         startMillis = System.currentTimeMillis();
         startNanos = now();
+    }
+
+    void destinationAllowance(DestinationPolicy.Allowance allowance) {
+        destinationAllowance = allowance;
+    }
+
+    @Override
+    public DestinationPolicy.Allowance getDestinationAllowance() {
+        return destinationAllowance;
     }
 
     /** Records that phase {@code mark} happened now. */

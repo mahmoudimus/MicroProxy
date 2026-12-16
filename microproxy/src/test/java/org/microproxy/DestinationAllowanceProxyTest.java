@@ -67,7 +67,7 @@ class DestinationAllowanceProxyTest {
      * private IPv4, falling back to CGNAT/ULA) that {@link DestinationPolicy#denyInternal()} denies
      * and a per-exchange allowance opens with {@link Reason#ALLOWED_BY_EXCHANGE}.
      */
-    private static InetAddress findPrivateAddress() throws IOException {
+    static InetAddress findPrivateAddress() throws IOException {
         if (privateAddressResolved) return cachedPrivateAddress;
         Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
         if (ifaces == null) {
@@ -75,7 +75,11 @@ class DestinationAllowanceProxyTest {
             return null;
         }
         InetAddress fallback = null;
-        for (NetworkInterface nif : Collections.list(ifaces)) {
+        // The default route's interface first: others (a container bridge) can go away while the tests run.
+        List<NetworkInterface> all = new java.util.ArrayList<>(Collections.list(ifaces));
+        InetAddress routed = defaultRouteAddress();
+        if (routed != null) all.sort(java.util.Comparator.comparing(n -> Collections.list(n.getInetAddresses()).contains(routed) ? 0 : 1));
+        for (NetworkInterface nif : all) {
             if (!nif.isUp() || nif.isLoopback()) continue;
             for (InetAddress addr : Collections.list(nif.getInetAddresses())) {
                 if (addr.isLoopbackAddress() || addr.isLinkLocalAddress() || addr.isAnyLocalAddress()) continue;
@@ -98,6 +102,16 @@ class DestinationAllowanceProxyTest {
         cachedPrivateAddress = fallback;
         privateAddressResolved = true;
         return fallback;
+    }
+
+    /** The address packets to the internet leave from, or null; connecting a datagram socket sends nothing. */
+    private static InetAddress defaultRouteAddress() {
+        try (java.net.DatagramSocket s = new java.net.DatagramSocket()) {
+            s.connect(InetAddress.getByAddress(new byte[] {(byte) 192, 0, 2, 1}), 9);
+            return s.getLocalAddress();
+        } catch (IOException | java.io.UncheckedIOException e) {
+            return null;
+        }
     }
 
     private static String deniedReasonStat(InetAddress addr) {
@@ -272,7 +286,7 @@ class DestinationAllowanceProxyTest {
     }
 
     /** Application-supplied allowance filter controlled by an AtomicReference (never parsed from the request). */
-    private static HttpFiltersSource tenantAllowanceFilter(AtomicReference<Allowance> current) {
+    private static HttpFiltersSource allowanceFilter(AtomicReference<Allowance> current) {
         return (original, ctx) -> new HttpFiltersAdapter(original, ctx) {
             @Override
             public Allowance destinationAllowance() {
@@ -290,13 +304,13 @@ class DestinationAllowanceProxyTest {
         InetAddress priv = findPrivateAddress();
         assumeTrue(priv != null, "no bindable private network interface on this host");
         CountingHttpOrigin origin = new CountingHttpOrigin(priv);
-        AtomicReference<Allowance> tenantAllowance = new AtomicReference<>(Allowance.NONE);
+        AtomicReference<Allowance> granted = new AtomicReference<>(Allowance.NONE);
         AtomicReference<InetSocketAddress> filterResolve = new AtomicReference<>();
 
         HttpFiltersSource filters = (original, ctx) -> new HttpFiltersAdapter(original, ctx) {
             @Override
             public Allowance destinationAllowance() {
-                return tenantAllowance.get();
+                return granted.get();
             }
 
             @Override
@@ -324,8 +338,8 @@ class DestinationAllowanceProxyTest {
         assertEquals("403", status(exchange(connectClose(privAuth))));
         assertEquals(0, origin.requests.get(), "no request reached the private origin without allowance");
 
-        // With tenant allowance: every path opens the private address and logs/counts allowed_by_exchange
-        tenantAllowance.set(Allowance.of(cidrFor(priv)));
+        // With the allowance: every path opens the private address and logs/counts allowed_by_exchange
+        granted.set(Allowance.of(cidrFor(priv)));
         try (PolicyLines lines = new PolicyLines(true)) {
             assertEquals("200", status(exchange(getClose("http://" + privAuth + "/d", privAuth))));
             assertEquals("200", status(exchange(getClose("http://private.example:" + origin.port() + "/e", "private.example:" + origin.port()))));
@@ -357,7 +371,7 @@ class DestinationAllowanceProxyTest {
 
         // Broad allowance attempting to open everything including metadata, loopback, and priv
         Allowance overlyBroad = Allowance.of("0.0.0.0/0", "::/0", "169.254.169.254/32", "127.0.0.0/8", "::1/128", cidrFor(priv));
-        AtomicReference<Allowance> tenantAllowance = new AtomicReference<>(overlyBroad);
+        AtomicReference<Allowance> granted = new AtomicReference<>(overlyBroad);
 
         // Part A: metadata, loopback, and proxy's own listener/admin ports (without denylist on priv)
         proxy = MicroProxy.bootstrap()
@@ -369,7 +383,7 @@ class DestinationAllowanceProxyTest {
                         "meta.example", InetAddress.getByName("169.254.169.254"),
                         "loop.example", TestSupport.LOOPBACK,
                         "self.example", priv)))
-                .withFiltersSource(tenantAllowanceFilter(tenantAllowance))
+                .withFiltersSource(allowanceFilter(granted))
                 .start();
 
         // Sanity: privateOrigin on a non-proxy port IS reachable under this allowance
@@ -415,7 +429,7 @@ class DestinationAllowanceProxyTest {
                         .connectIpLiterals(true)
                         .build())
                 .withServerResolver((host, port) -> new InetSocketAddress(priv, port))
-                .withFiltersSource(tenantAllowanceFilter(tenantAllowance))
+                .withFiltersSource(allowanceFilter(granted))
                 .start();
 
         assertEquals("403", status(exchange(getClose("http://" + okAuth + "/", okAuth))));
@@ -435,13 +449,13 @@ class DestinationAllowanceProxyTest {
         InetAddress priv = findPrivateAddress();
         assumeTrue(priv != null, "no bindable private network interface on this host");
         CountingHttpOrigin origin = new CountingHttpOrigin(priv);
-        AtomicReference<Allowance> tenantAllowance = new AtomicReference<>(Allowance.of(cidrFor(priv)));
+        AtomicReference<Allowance> granted = new AtomicReference<>(Allowance.of(cidrFor(priv)));
 
         proxy = MicroProxy.bootstrap()
                 .withPort(0)
                 .withMetrics(true)
                 .withServerResolver(resolverFor(Map.of("private.example", priv)))
-                .withFiltersSource(tenantAllowanceFilter(tenantAllowance))
+                .withFiltersSource(allowanceFilter(granted))
                 .start();
 
         String host = "private.example:" + origin.port();
@@ -456,14 +470,14 @@ class DestinationAllowanceProxyTest {
             assertEquals(1, origin.accepts.get());
 
             // Exchange 2 on the SAME client connection: lacks allowance -> must NOT reuse Exchange 1's upstream connection
-            tenantAllowance.set(Allowance.NONE);
+            granted.set(Allowance.NONE);
             String r2 = roundTrip(client, in, getKeepAlive("http://" + host + "/two", host));
             assertEquals("502", status(r2), "exchange without allowance must not reuse connection: " + r2);
             assertEquals(1, origin.requests.get(), "origin must not have received request 2");
             assertEquals(1, value(proxy.getStats(), deniedReasonStat(priv)));
 
             // Exchange 3 on the SAME client connection: has the same allowance -> reuses Exchange 1's upstream connection
-            tenantAllowance.set(Allowance.of(cidrFor(priv)));
+            granted.set(Allowance.of(cidrFor(priv)));
             String r3 = roundTrip(client, in, getClose("http://" + host + "/three", host));
             assertEquals("200", status(r3), r3);
             assertEquals(2, origin.requests.get());
@@ -476,14 +490,14 @@ class DestinationAllowanceProxyTest {
         InetAddress priv = findPrivateAddress();
         assumeTrue(priv != null, "no bindable private network interface on this host");
         CountingHttpOrigin origin = new CountingHttpOrigin(priv);
-        AtomicReference<Allowance> tenantAllowance = new AtomicReference<>(Allowance.of(cidrFor(priv)));
+        AtomicReference<Allowance> granted = new AtomicReference<>(Allowance.of(cidrFor(priv)));
 
         proxy = MicroProxy.bootstrap()
                 .withPort(0)
                 .withMetrics(true)
                 .withSharedServerConnectionPool(true)
                 .withServerResolver(resolverFor(Map.of("private.example", priv)))
-                .withFiltersSource(tenantAllowanceFilter(tenantAllowance))
+                .withFiltersSource(allowanceFilter(granted))
                 .start();
 
         String host = "private.example:" + origin.port();
@@ -497,20 +511,20 @@ class DestinationAllowanceProxyTest {
         assertEquals(1, origin.requests.get());
 
         // Client 2: no allowance -> must NOT acquire Client 1's pooled connection
-        tenantAllowance.set(Allowance.NONE);
+        granted.set(Allowance.NONE);
         assertEquals("502", status(exchange(getClose("http://" + host + "/two", host))));
         assertEquals(1, origin.requests.get());
         assertEquals(1, value(proxy.getStats(), deniedReasonStat(priv)));
 
         // Client 3: a different allowance that does not cover priv -> must NOT acquire Client 1's pooled connection
         String otherCidr = priv.getHostAddress().startsWith("198.18.") ? "198.19.0.0/24" : "198.18.0.0/15";
-        tenantAllowance.set(Allowance.of(otherCidr));
+        granted.set(Allowance.of(otherCidr));
         assertEquals("502", status(exchange(getClose("http://" + host + "/three", host))));
         assertEquals(1, origin.requests.get());
         assertEquals(2, value(proxy.getStats(), deniedReasonStat(priv)));
 
         // Client 4: same allowance -> reuses Client 1's pooled connection
-        tenantAllowance.set(Allowance.of(cidrFor(priv)));
+        granted.set(Allowance.of(cidrFor(priv)));
         assertEquals("200", status(exchange(getClose("http://" + host + "/four", host))));
         assertEquals(2, origin.requests.get());
         assertEquals(1, origin.accepts.get(), "matching allowance should reuse the pooled connection");
@@ -525,7 +539,7 @@ class DestinationAllowanceProxyTest {
         H2TestOrigin h2 = new H2TestOrigin(ORIGIN_CA.serverContext("private.example"), opts, Http2UpstreamTest::echo);
         closeables.add(h2);
 
-        AtomicReference<Allowance> tenantAllowance = new AtomicReference<>(Allowance.of(cidrFor(priv)));
+        AtomicReference<Allowance> granted = new AtomicReference<>(Allowance.of(cidrFor(priv)));
         proxy = MicroProxy.bootstrap()
                 .withPort(0)
                 .withMetrics(true)
@@ -533,7 +547,7 @@ class DestinationAllowanceProxyTest {
                 .withHttp2Upstream(true)
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(PROXY_CA, ORIGIN_CA.clientContext()))
                 .withServerResolver(resolverFor(Map.of("private.example", priv)))
-                .withFiltersSource(tenantAllowanceFilter(tenantAllowance))
+                .withFiltersSource(allowanceFilter(granted))
                 .start();
 
         String url = "https://private.example:" + h2.port() + "/";
@@ -542,12 +556,12 @@ class DestinationAllowanceProxyTest {
             assertEquals(1, h2.accepts.get());
 
             // Without allowance: must NOT get a stream on the open HTTP/2 upstream connection
-            tenantAllowance.set(Allowance.NONE);
+            granted.set(Allowance.NONE);
             assertEquals(502, client.send("GET", url, null).status());
             assertEquals(1, value(proxy.getStats(), deniedReasonStat(priv)));
 
             // Same allowance: reuses the open HTTP/2 upstream connection
-            tenantAllowance.set(Allowance.of(cidrFor(priv)));
+            granted.set(Allowance.of(cidrFor(priv)));
             assertEquals(200, client.send("GET", url, null).status());
             assertEquals(1, h2.accepts.get());
         }
@@ -611,7 +625,7 @@ class DestinationAllowanceProxyTest {
         InetAddress priv = findPrivateAddress();
         assumeTrue(priv != null, "no bindable private network interface on this host");
         CountingHttpOrigin chained = new CountingHttpOrigin(priv);
-        AtomicReference<Allowance> tenantAllowance = new AtomicReference<>(Allowance.NONE);
+        AtomicReference<Allowance> granted = new AtomicReference<>(Allowance.NONE);
         AtomicReference<InetSocketAddress> returnedAddr = new AtomicReference<>(chained.address());
 
         ChainedProxyManager manager = (HttpRequest req, java.util.Queue<ChainedProxy> proxies, ClientDetails details) ->
@@ -623,7 +637,7 @@ class DestinationAllowanceProxyTest {
                 .withSharedServerConnectionPool(true)
                 .withChainProxyManager(manager)
                 .withServerResolver(resolverFor(Map.of("chain.example", priv)))
-                .withFiltersSource(tenantAllowanceFilter(tenantAllowance))
+                .withFiltersSource(allowanceFilter(granted))
                 .start();
 
         // Resolved private address from ChainedProxyManager: denied without allowance
@@ -631,7 +645,7 @@ class DestinationAllowanceProxyTest {
         assertEquals(0, chained.accepts.get());
 
         // With allowance: succeeds and logs/counts allowed_by_exchange
-        tenantAllowance.set(Allowance.of(cidrFor(priv)));
+        granted.set(Allowance.of(cidrFor(priv)));
         try (PolicyLines lines = new PolicyLines(true)) {
             assertEquals("200", status(exchange(getClose("http://public.example:80/b", "public.example:80"))));
             assertEquals(1, chained.requests.get());
@@ -645,7 +659,7 @@ class DestinationAllowanceProxyTest {
         });
 
         // Next exchange without allowance: must NOT reuse the pooled connection to the private chained proxy
-        tenantAllowance.set(Allowance.NONE);
+        granted.set(Allowance.NONE);
         assertEquals("403", status(exchange(getClose("http://public.example:80/c", "public.example:80"))));
         assertEquals(1, chained.requests.get());
 
@@ -654,7 +668,7 @@ class DestinationAllowanceProxyTest {
         assertEquals("403", status(exchange(getClose("http://public.example:80/d", "public.example:80"))));
         assertEquals(1, chained.requests.get());
 
-        tenantAllowance.set(Allowance.of(cidrFor(priv)));
+        granted.set(Allowance.of(cidrFor(priv)));
         assertEquals("200", status(exchange(getClose("http://public.example:80/e", "public.example:80"))));
         assertEquals(2, chained.requests.get());
     }
@@ -670,7 +684,7 @@ class DestinationAllowanceProxyTest {
         closeables.add(h2Proxy);
 
         javax.net.ssl.SSLContext clientCtx = ORIGIN_CA.clientContext();
-        AtomicReference<Allowance> tenantAllowance = new AtomicReference<>(Allowance.of(cidrFor(priv)));
+        AtomicReference<Allowance> granted = new AtomicReference<>(Allowance.of(cidrFor(priv)));
         ChainedProxy h2Chained = new ChainedProxyAdapter() {
             @Override
             public InetSocketAddress getChainedProxyAddress() {
@@ -697,7 +711,7 @@ class DestinationAllowanceProxyTest {
                 .withPort(0)
                 .withMetrics(true)
                 .withChainProxyManager(ChainTestSupport.always(h2Chained))
-                .withFiltersSource(tenantAllowanceFilter(tenantAllowance))
+                .withFiltersSource(allowanceFilter(granted))
                 .start();
 
         // Exchange 1 with allowance: opens shared HTTP/2 connection to private chained proxy
@@ -706,13 +720,13 @@ class DestinationAllowanceProxyTest {
         assertEquals(1, h2Proxy.accepts.get());
 
         // Exchange 2 without allowance: must NOT reuse Exchange 1's HTTP/2 chained-proxy connection
-        tenantAllowance.set(Allowance.NONE);
+        granted.set(Allowance.NONE);
         String r2 = exchange(getClose("http://public.example:80/two", "public.example:80"));
         assertEquals("403", status(r2), "exchange without allowance must not reuse HTTP/2 chained proxy connection: " + r2);
         assertEquals(1, value(proxy.getStats(), deniedReasonStat(priv)));
 
         // Exchange 3 with same allowance: reuses the open HTTP/2 chained-proxy connection
-        tenantAllowance.set(Allowance.of(cidrFor(priv)));
+        granted.set(Allowance.of(cidrFor(priv)));
         String r3 = exchange(getClose("http://public.example:80/three", "public.example:80"));
         assertEquals("200", status(r3), r3);
         assertEquals(1, h2Proxy.accepts.get());
@@ -722,13 +736,13 @@ class DestinationAllowanceProxyTest {
     void allowanceCoversIpLiteralHandedToChainedProxyAndRefusesForbiddenLiterals() throws Exception {
         // Operator-configured chained proxy on loopback (always allowed as configured)
         CountingHttpOrigin chained = new CountingHttpOrigin(TestSupport.LOOPBACK);
-        AtomicReference<Allowance> tenantAllowance = new AtomicReference<>(Allowance.NONE);
+        AtomicReference<Allowance> granted = new AtomicReference<>(Allowance.NONE);
 
         proxy = MicroProxy.bootstrap()
                 .withPort(0)
                 .withMetrics(true)
                 .withChainProxyManager(new UpstreamProxyManager("http://127.0.0.1:" + chained.port(), null, null))
-                .withFiltersSource(tenantAllowanceFilter(tenantAllowance))
+                .withFiltersSource(allowanceFilter(granted))
                 .start();
 
         // Private IP literal handed to chained proxy: denied without allowance
@@ -736,7 +750,7 @@ class DestinationAllowanceProxyTest {
         assertEquals(0, chained.requests.get());
 
         // With IPv4 allowance: forwarded to chained proxy (both IPv4 and IPv4-mapped IPv6 form)
-        tenantAllowance.set(Allowance.of("10.20.0.0/16"));
+        granted.set(Allowance.of("10.20.0.0/16"));
         try (PolicyLines lines = new PolicyLines(true)) {
             assertEquals("200", status(exchange(getClose("http://10.20.30.40:80/b", "10.20.30.40:80"))));
             assertEquals("200", status(exchange(getClose("http://[::ffff:10.20.30.40]:80/c", "[::ffff:10.20.30.40]:80"))));
@@ -747,12 +761,12 @@ class DestinationAllowanceProxyTest {
         assertEquals(2, chained.requests.get());
 
         // IPv6 allowance never opens embedded-IPv4 literal handed to chained proxy
-        tenantAllowance.set(Allowance.of("::/0"));
+        granted.set(Allowance.of("::/0"));
         assertEquals("403", status(exchange(getClose("http://[::ffff:10.20.30.40]:80/d", "[::ffff:10.20.30.40]:80"))));
         assertEquals(2, chained.requests.get());
 
         // Forbidden literals (metadata, loopback) never handed to chained proxy even with 0.0.0.0/0
-        tenantAllowance.set(Allowance.of("0.0.0.0/0", "::/0"));
+        granted.set(Allowance.of("0.0.0.0/0", "::/0"));
         for (String bad : List.of("169.254.169.254:80", "127.0.0.1:80", "[::1]:80", "[fd00:ec2::254]:80")) {
             assertEquals("403", status(exchange(getClose("http://" + bad + "/e", bad))), bad);
         }

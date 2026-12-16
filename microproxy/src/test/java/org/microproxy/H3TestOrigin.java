@@ -115,6 +115,16 @@ final class H3TestOrigin implements AutoCloseable {
     /** An origin whose decoder and advertised SETTINGS use the given QPACK limits. */
     H3TestOrigin(CertificateAuthority ca, int port, boolean zeroRtt, long qpackMaxTableCapacity,
                  int qpackBlockedStreams) throws IOException {
+        this(ca, new InetSocketAddress(TestSupport.LOOPBACK, port), zeroRtt, qpackMaxTableCapacity, qpackBlockedStreams);
+    }
+
+    /** An origin at {@code address}. */
+    H3TestOrigin(CertificateAuthority ca, InetSocketAddress address) throws IOException {
+        this(ca, address, false, 4096, 16);
+    }
+
+    private H3TestOrigin(CertificateAuthority ca, InetSocketAddress address, boolean zeroRtt, long qpackMaxTableCapacity,
+                 int qpackBlockedStreams) throws IOException {
         this.qpackMaxTableCapacity = qpackMaxTableCapacity;
         this.qpackBlockedStreams = qpackBlockedStreams;
         KeyPair keys;
@@ -129,7 +139,7 @@ final class H3TestOrigin implements AutoCloseable {
         CertifiedKey certified = new CertifiedKey(List.of(leaf, ca.getCertificate()), keys.getPrivate());
         ServerConfig config = ServerConfig.builder(TlsConfig.builder().certificate(certified).alpnProtocols("h3")
                 .sessionTickets(Ticketer.create()).earlyData(zeroRtt).build()).build();
-        server = QuicServer.bind(new InetSocketAddress(TestSupport.LOOPBACK, port), config);
+        server = QuicServer.bind(address, config);
         Thread.ofVirtual().name("h3-origin-accept").start(this::acceptLoop);
     }
 
