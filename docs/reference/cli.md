@@ -283,7 +283,8 @@ See [Access logs](../observability/access-logs.md), [Request/response logging](.
 | `--qlog-dir <dir>` | write a qlog file (JSON-SEQ, .sqlog) per QUIC connection, to clients and to servers, into <dir> (for debugging) | `qlog_dir` |
 | `--qlog-max-files <n>` | qlog files the directory keeps, the oldest deleted past it (default 1000) | `qlog_max_files` |
 | `--admin-port <port>` | serve Envoy's admin API (/stats, /stats/prometheus, /ready, /server_info, /config_dump, /drain_listeners, ...; see docs/reference/admin-api.md) on this port of 127.0.0.1 (implies --metrics) | `admin_port` |
-| `--admin-address <host:port>` | the same on another address, such as 0.0.0.0:9901 (then set --admin-token) | `admin_address` |
+| `--admin-address <host:port>` | the same on another address, such as 0.0.0.0:9901; an address that is not loopback needs --admin-token (or --admin-token-file), else the proxy refuses to start | `admin_address` |
+| `--admin-insecure` | allow that address without a token (logs a warning) | `admin_insecure` |
 | `--admin-token <token>` | require this bearer token (or basic password) on every admin path but /ready | `admin_token` |
 | `--admin-token-file <file>` | the same, read from the file's first line |  |
 | `--stats-port <port>` | serve only /stats, /stats/prometheus, /ready and /live (read-only, no token) on this port of every address, for Prometheus and probes (implies --metrics) | `stats_port` |

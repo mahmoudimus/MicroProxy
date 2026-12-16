@@ -78,6 +78,45 @@ class LauncherAdminTest {
     }
 
     @Test
+    void aNonLoopbackAdminWithoutATokenIsRefusedAtStartup() {
+        IllegalStateException e = assertThrows(IllegalStateException.class, () -> launch("--port", "0", "--admin-address", "0.0.0.0:0"));
+        assertTrue(e.getMessage().contains("0.0.0.0:0"), e.getMessage());
+        assertTrue(e.getMessage().contains("--admin-token") && e.getMessage().contains("--admin-insecure"), e.getMessage());
+        assertEquals(List.of(), servers);
+    }
+
+    @Test
+    void aNonLoopbackAdminStartsWithATokenOrTheOverride(@TempDir Path dir) throws IOException {
+        Path tokenFile = dir.resolve("token");
+        Files.writeString(tokenFile, "from-file\n");
+        assertTrue(launch("--port", "0", "--admin-address", "0.0.0.0:0", "--admin-token", "t0k").getAdminAddress()
+                .getAddress().isAnyLocalAddress());
+        assertTrue(launch("--port", "0", "--admin-address", "0.0.0.0:0", "--admin-token-file", tokenFile.toString())
+                .getAdminAddress().getAddress().isAnyLocalAddress());
+        assertTrue(launch("--port", "0", "--admin-address", "0.0.0.0:0", "--admin-insecure").getAdminAddress()
+                .getAddress().isAnyLocalAddress());
+        // a loopback admin needs neither
+        assertTrue(launch("--port", "0", "--admin-port", "0").getAdminAddress().getAddress().isLoopbackAddress());
+    }
+
+    @Test
+    void theLauncherReportsTheRefusalAsAStartupErrorWithoutAStackTrace() throws Exception {
+        String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+        Process p = new ProcessBuilder(java, "-cp", System.getProperty("java.class.path"), "org.microproxy.Launcher",
+                "--allow-all-destinations", "--port", "0", "--admin-address", "0.0.0.0:0").redirectErrorStream(true).start();
+        try {
+            assertTrue(p.waitFor(60, TimeUnit.SECONDS), "the launcher did not exit");
+            String output = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            assertEquals(Launcher.EXIT_CONFIGURATION, p.exitValue(), output);
+            assertTrue(output.startsWith("microproxy: the admin listener would bind 0.0.0.0:0"), output);
+            assertTrue(output.contains("--admin-token") && output.contains("--admin-insecure"), output);
+            assertTrue(!output.contains("Exception") && !output.contains("\tat "), output);
+        } finally {
+            p.destroyForcibly();
+        }
+    }
+
+    @Test
     void drainAndHealthCheckFlags() throws IOException {
         assertArrayEquals(new Object[] {Duration.ofSeconds(10), DrainStrategy.GRADUAL}, BootstrapView.drain(parse()));
         assertArrayEquals(new Object[] {Duration.ofSeconds(30), DrainStrategy.IMMEDIATE},

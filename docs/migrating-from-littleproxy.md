@@ -202,6 +202,11 @@ multicast addresses, IPv6 forms of them and local host names. Embedders that pro
 addresses call `withDestinationPolicy(DestinationPolicy.permitAll())` or allow specific ranges
 (see [Security](security.md#which-servers-clients-can-reach-ssrf)).
 
+**The admin API fails closed.** An embedder that starts the admin listener (`withAdmin`) on an address
+that is not loopback, such as `0.0.0.0`, without `withAdminToken` now gets an `IllegalStateException`
+at start. Set a token, or call `withAdminInsecure(true)` (`--admin-insecure`) to keep the old
+behavior, which logs a warning.
+
 Where MicroProxy deliberately behaves otherwise than LittleProxy and a filter may depend on it,
 a [protocol policy](guides/protocol-policies.md) field chooses, for HTTP/1, HTTP/2 or HTTP/3
 clients separately. `ProtocolPolicy.littleProxy()` sets the behavior fields below to LittleProxy's

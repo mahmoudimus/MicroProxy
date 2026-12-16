@@ -152,6 +152,40 @@ final class AdminServer {
     }
 
     /**
+     * Whether {@code address} is loopback: the address it holds, or, for an unresolved one, every
+     * address its host name resolves to. A wildcard address, an interface address and a name that
+     * does not resolve are not.
+     */
+    static boolean isLoopback(InetSocketAddress address) {
+        java.net.InetAddress bound = address.getAddress();
+        if (bound != null) return bound.isLoopbackAddress();
+        try {
+            java.net.InetAddress[] all = java.net.InetAddress.getAllByName(address.getHostString());
+            for (java.net.InetAddress a : all) {
+                if (!a.isLoopbackAddress()) return false;
+            }
+            return all.length > 0;
+        } catch (java.net.UnknownHostException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Refuses an admin listener that can stop the proxy and has no token on an address that is not
+     * loopback, unless {@code insecure} allows it. The stats listener serves no mutating path and
+     * is not subject to this.
+     *
+     * @throws IllegalStateException if {@code address} is not loopback, {@code token} is null and {@code insecure} is false
+     */
+    static void requireTokenOffLoopback(InetSocketAddress address, String token, boolean insecure) {
+        if (token != null || insecure || isLoopback(address)) return;
+        throw new IllegalStateException("the admin listener would bind " + hostPort(address) + ", which is not a loopback"
+                + " address, with no admin token: anyone who can reach it could stop or drain the proxy. Set"
+                + " --admin-token or --admin-token-file (withAdminToken), bind to a loopback address, or pass"
+                + " --admin-insecure (withAdminInsecure) to run it unauthenticated");
+    }
+
+    /**
      * Starts the admin listener for {@code server} at {@code address}.
      *
      * @param token what requests must present, or null for nothing

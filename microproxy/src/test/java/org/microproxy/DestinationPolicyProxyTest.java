@@ -479,7 +479,8 @@ class DestinationPolicyProxyTest {
     void theUnspecifiedAddressAndEveryLocalAddressReachNothingOfTheProxyEvenWithPermitAll() throws Exception {
         java.net.InetAddress me = java.net.InetAddress.getLocalHost();
         proxy = MicroProxy.bootstrap().withDestinationPolicy(DestinationPolicy.permitAll())
-                .withAddress(new InetSocketAddress(me, 0)).withAdmin(new InetSocketAddress(me, 0)).start();
+                .withAddress(new InetSocketAddress(me, 0)).withAdmin(new InetSocketAddress(me, 0))
+                .withAdminToken("t0k3n").start();
         int admin = proxy.getAdminAddress().getPort();
         int own = proxy.getListenAddress().getPort();
         for (String host : List.of("0.0.0.0:" + admin, "0:" + admin, "[::]:" + admin, "127.0.0.1:" + admin, "localhost:" + admin,

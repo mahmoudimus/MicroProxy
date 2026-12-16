@@ -231,6 +231,8 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     InetSocketAddress adminAddress;
     /** What admin requests must present; null for nothing. */
     String adminToken;
+    /** Whether a non-loopback admin listener may run without a token. */
+    boolean adminInsecure;
     /** Where the read-only stats listener listens; null for none. */
     InetSocketAddress statsAddress;
     /** The stats listener's extra paths, each to the path it answers as. */
@@ -349,6 +351,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         c.healthCheckPassThrough = healthCheckPassThrough;
         c.adminAddress = adminAddress;
         c.adminToken = adminToken;
+        c.adminInsecure = adminInsecure;
         c.statsAddress = statsAddress;
         c.statsPaths = statsPaths;
         c.readinessCheck = readinessCheck;
@@ -825,6 +828,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         }
         if (p.containsKey("admin_address")) withAdmin(parseAddress(p.getProperty("admin_address")));
         if (p.containsKey("admin_token")) withAdminToken(p.getProperty("admin_token").strip());
+        if (p.containsKey("admin_insecure")) withAdminInsecure(bool(p, "admin_insecure"));
         if (p.containsKey("stats_port")) {
             withStatsListener(new InetSocketAddress(Integer.parseInt(p.getProperty("stats_port").strip())));
         }
@@ -1968,6 +1972,12 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     public HttpProxyServerBootstrap withAdminToken(String token) {
         if (token != null && token.isEmpty()) throw new IllegalArgumentException("the admin token is empty");
         this.adminToken = token;
+        return this;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withAdminInsecure(boolean insecure) {
+        this.adminInsecure = insecure;
         return this;
     }
 

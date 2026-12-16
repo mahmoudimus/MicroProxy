@@ -335,6 +335,7 @@ final class AdminConfigDump {
         Map<String, Object> admin = new LinkedHashMap<>();
         admin.put("address", AdminServer.hostPort(adminAddress));
         admin.put("token", b.adminToken == null ? null : REDACTED);
+        admin.put("insecure", b.adminInsecure);
 
         Map<String, Object> bootstrapPart = new LinkedHashMap<>();
         bootstrapPart.put("@type", "type.microproxy/BootstrapConfigDump");

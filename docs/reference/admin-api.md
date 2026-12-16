@@ -34,7 +34,14 @@ served: MicroProxy has no runtime-overridable settings, hot restarts or certific
 
 ## Stats listener
 
-The admin listener can drain and stop the proxy, so it belongs on loopback. Prometheus and the
+The admin listener can drain and stop the proxy, so it belongs on loopback, and it fails closed:
+an admin address that is not loopback, with no token, makes startup fail with an
+`IllegalStateException` (the launcher prints the message and exits with status 2) before anything
+binds. A wildcard address (`0.0.0.0`, `::`), any other interface address and a host name that
+resolves to a non-loopback address all count as not loopback. Give it a token, or pass
+`--admin-insecure` (`withAdminInsecure(true)`, `admin_insecure`) to run it unauthenticated, which
+logs a warning that names the address. The stats listener below is exempt: it serves no path that
+changes the proxy. Prometheus and the
 kubelet's probes connect to the pod's address. The stats listener (`withStatsListener`,
 `--stats-port`, `--stats-address`) serves only `/stats`, `/stats/prometheus`, `/ready` and
 `/live` (and `/`, their list), with `GET` and `HEAD`: nothing it answers changes the proxy, it
@@ -58,8 +65,9 @@ the proxy's state nor its health-check path nor `/live`.
 |---|---|---|
 | `--admin-port <port>` | `admin_port` | serve the admin API on this port of `127.0.0.1` (0 for any free port) |
 | `--admin-address <host:port>` | `admin_address` | on another address, such as `0.0.0.0:9901` or `[::1]:9901` |
-| `--admin-token <token>` | `admin_token` | require the token on every path but `/ready` |
+| `--admin-token <token>` | `admin_token` | require the token on every path but `/ready`; needed when the address is not loopback |
 | `--admin-token-file <file>` | | the same, from the file's first line (kept out of the process list) |
+| `--admin-insecure` | `admin_insecure` | start with an admin address that is not loopback and no token, with a warning (`withAdminInsecure(true)`); `/config_dump` shows it as `admin.insecure` |
 | `--stats-port <port>` | `stats_port` | serve the read-only [stats listener](#stats-listener) on this port of every address (0 for any free port) |
 | `--stats-address <host:port>` | `stats_address` | on one address |
 | `--stats-paths <paths>` | `stats_paths` | more paths for it, `<path>=<stats path>` pairs, comma-separated |

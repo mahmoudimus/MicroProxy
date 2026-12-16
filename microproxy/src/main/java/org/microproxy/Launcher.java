@@ -281,8 +281,10 @@ public final class Launcher {
               --admin-port <port>          serve Envoy's admin API (/stats, /stats/prometheus, /ready,
                                            /server_info, /config_dump, /drain_listeners, ...; see
                                            docs/reference/admin-api.md) on this port of 127.0.0.1 (implies --metrics)
-              --admin-address <host:port>  the same on another address, such as 0.0.0.0:9901 (then
-                                           set --admin-token)
+              --admin-address <host:port>  the same on another address, such as 0.0.0.0:9901; an
+                                           address that is not loopback needs --admin-token (or
+                                           --admin-token-file), else the proxy refuses to start
+              --admin-insecure             allow that address without a token (logs a warning)
               --admin-token <token>        require this bearer token (or basic password) on every
                                            admin path but /ready
               --admin-token-file <file>    the same, read from the file's first line
@@ -543,11 +545,22 @@ public final class Launcher {
      */
     public static void main(String[] args) throws IOException {
         registerSocketWaitsDirectly();
-        HttpProxyServer server = start(args, System.out);
+        HttpProxyServer server;
+        try {
+            server = start(args, System.out);
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            // A configuration the proxy refuses: say why, without a stack trace.
+            System.err.println("microproxy: " + e.getMessage());
+            System.exit(EXIT_CONFIGURATION);
+            return;
+        }
         if (server != null) {
             Runtime.getRuntime().addShutdownHook(shutdownHook(server, System.out));
         }
     }
+
+    /** The exit status when the options or the configuration are refused. */
+    static final int EXIT_CONFIGURATION = 2;
 
     /**
      * On JDK 21, a virtual thread about to wait for a socket queues the socket's registration to a
@@ -891,6 +904,7 @@ public final class Launcher {
                 case "--admin-port" -> bootstrap.withAdmin(new InetSocketAddress(InetAddress.getLoopbackAddress(),
                         intValue(queue, arg)));
                 case "--admin-address" -> bootstrap.withAdmin(address(value(queue, arg), arg));
+                case "--admin-insecure" -> bootstrap.withAdminInsecure(true);
                 case "--admin-token" -> bootstrap.withAdminToken(value(queue, arg));
                 case "--admin-token-file" -> bootstrap.withAdminToken(firstLine(Path.of(value(queue, arg)), arg));
                 case "--stats-port" -> bootstrap.withStatsListener(new InetSocketAddress(intValue(queue, arg)));
