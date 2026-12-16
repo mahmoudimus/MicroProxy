@@ -73,10 +73,22 @@ record Framing(Kind kind, long length) {
                     throw new HttpParseException("Transfer-Encoding with Content-Length must end with a single chunked");
                 }
                 headers.remove(HttpHeaderNames.CONTENT_LENGTH);
+                normalizeCodings(headers, codings);
                 return CHUNKED;
             }
             if (codings.isEmpty() || !codings.getLast().equalsIgnoreCase("chunked")) {
                 throw new HttpParseException("request transfer coding must end with chunked");
+            }
+            normalizeCodings(headers, codings);
+            if (codings.stream().filter(c -> c.equalsIgnoreCase("chunked")).count() != 1) {
+                // RFC 9112 section 6.1: chunked is never applied twice. A parser that counts the
+                // second one as a coding to undo frames the body differently.
+                throw new HttpParseException("chunked applied more than once");
+            }
+            if (!HttpVersion.HTTP_1_1.equals(request.protocolVersion()) && request.protocolVersion().majorVersion() == 1) {
+                // RFC 9112 section 6.1: a message that claims HTTP/1.0 and carries Transfer-Encoding
+                // was probably forwarded by something that did not understand the coding.
+                throw new HttpParseException("Transfer-Encoding in a request older than HTTP/1.1");
             }
             return CHUNKED;
         }
@@ -102,10 +114,16 @@ record Framing(Kind kind, long length) {
         if (headers.contains(HttpHeaderNames.TRANSFER_ENCODING)) {
             List<String> codings = headers.getAllElements(HttpHeaderNames.TRANSFER_ENCODING);
             if (!codings.isEmpty() && codings.getLast().equalsIgnoreCase("chunked")) {
+                if (codings.stream().filter(c -> c.equalsIgnoreCase("chunked")).count() != 1) {
+                    throw new HttpParseException(HttpResponseStatus.BAD_GATEWAY, "chunked applied more than once");
+                }
                 headers.remove(HttpHeaderNames.CONTENT_LENGTH);
+                normalizeCodings(headers, codings);
                 return CHUNKED;
             }
             headers.remove(HttpHeaderNames.CONTENT_LENGTH);
+            if (codings.isEmpty()) headers.remove(HttpHeaderNames.TRANSFER_ENCODING);
+            else normalizeCodings(headers, codings);
             return UNTIL_CLOSE;
         }
         long length = contentLength(response);
@@ -113,6 +131,19 @@ record Framing(Kind kind, long length) {
             return UNTIL_CLOSE;
         }
         return length == 0 ? new Framing(Kind.LENGTH, 0) : new Framing(Kind.LENGTH, length);
+    }
+
+    /**
+     * Rewrites {@code Transfer-Encoding} as the codings it lists, comma and space separated, in one
+     * field: a trailing or empty element ({@code chunked,}) or a second field with none ({@code
+     * Transfer-Encoding: ,}) is something one parser reads past and another does not.
+     */
+    private static void normalizeCodings(HttpHeaders headers, List<String> codings) {
+        String joined = String.join(", ", codings);
+        List<String> fields = headers.getAll(HttpHeaderNames.TRANSFER_ENCODING);
+        if (fields.size() != 1 || !fields.getFirst().equals(joined)) {
+            headers.set(HttpHeaderNames.TRANSFER_ENCODING, joined);
+        }
     }
 
     /** Whether a body may be written for this response at all. */
@@ -135,11 +166,13 @@ record Framing(Kind kind, long length) {
         if (fields == 0) return -1;
         if (fields == 1) {
             String single = headers.get(HttpHeaderNames.CONTENT_LENGTH);
-            if (single.indexOf(',') < 0) return parseLength(single.strip());
+            if (single.indexOf(',') < 0) return parseLength(HttpHeaders.trimOws(single));
         }
         List<String> values = message.headers().getAllElements(HttpHeaderNames.CONTENT_LENGTH);
         if (values.isEmpty()) {
-            return -1;
+            // A list with no element ("Content-Length: ,"): no length at all, which a parser that
+            // reads the first element reads as zero.
+            throw new HttpParseException("empty Content-Length list");
         }
         long length = -1;
         for (String v : values) {
@@ -149,9 +182,10 @@ record Framing(Kind kind, long length) {
             }
             length = parsed;
         }
-        if (values.size() > 1) {
-            message.headers().set(HttpHeaderNames.CONTENT_LENGTH, length);
-        }
+        // One field with one number is left as it came; anything else (a list, a trailing or leading
+        // comma, several fields) is rewritten as the one number it was, so that no parser further on
+        // reads it differently.
+        message.headers().set(HttpHeaderNames.CONTENT_LENGTH, length);
         return length;
     }
 

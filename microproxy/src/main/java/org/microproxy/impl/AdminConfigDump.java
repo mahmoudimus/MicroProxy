@@ -189,6 +189,8 @@ final class AdminConfigDump {
         boot.put("limits", limits);
         boot.put("network_interface", AdminServer.hostPort(b.localAddress));
         boot.put("proxy_alias", server.proxyAlias);
+        boot.put("protected_headers", server.protectedHeaders.names());
+        boot.put("allow_trace", server.allowTrace);
         boot.put("allow_requests_to_origin_server", b.allowRequestToOriginServer);
         boot.put("allow_chunked_length", b.allowChunkedLength);
         boot.put("originate_tls", b.tlsOrigination);

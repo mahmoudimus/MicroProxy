@@ -144,6 +144,9 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     /** Fetch clients' own {@code https://} requests over TLS (forward proxy). */
     boolean tlsOrigination = true;
     String proxyAlias;
+    /** Fields a Connection token cannot remove, besides {@link ProtectedHeaders#DEFAULTS}; lower-cased name to name as given. */
+    final java.util.LinkedHashMap<String, String> protectedHeaders = new java.util.LinkedHashMap<>();
+    boolean allowTrace;
     ProxyProtocolMode proxyProtocolMode = ProxyProtocolMode.OFF;
     /** The peers whose PROXY headers are honored; empty for every peer. */
     ProxyProtocol.TrustedSources proxyProtocolTrustedSources = ProxyProtocol.TrustedSources.ALL;
@@ -299,6 +302,8 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         c.allowRequestToOriginServer = allowRequestToOriginServer;
         c.tlsOrigination = tlsOrigination;
         c.proxyAlias = proxyAlias;
+        c.protectedHeaders.putAll(protectedHeaders);
+        c.allowTrace = allowTrace;
         c.proxyProtocolMode = proxyProtocolMode;
         c.proxyProtocolTrustedSources = proxyProtocolTrustedSources;
         c.sendProxyProtocol = sendProxyProtocol;
@@ -517,6 +522,8 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         }
         if (p.containsKey("nic")) withNetworkInterface(new InetSocketAddress(p.getProperty("nic").strip(), 0));
         if (p.containsKey("proxy_alias")) withProxyAlias(p.getProperty("proxy_alias").strip());
+        if (p.containsKey("protected_headers")) plusProtectedHeaders(p.getProperty("protected_headers").split(","));
+        if (p.containsKey("allow_trace")) withAllowTrace(bool(p, "allow_trace"));
         if (p.containsKey("allow_requests_to_origin_server")) {
             withAllowRequestToOriginServer(bool(p, "allow_requests_to_origin_server"));
         }
@@ -1708,7 +1715,34 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
 
     @Override
     public HttpProxyServerBootstrap withProxyAlias(String alias) {
+        if (alias != null) {
+            boolean ok = !alias.isEmpty();
+            for (int i = 0; ok && i < alias.length(); i++) {
+                char c = alias.charAt(i);
+                ok = c > ' ' && c < 127 && "\"(),;<=>?@[\\]{}".indexOf(c) < 0;
+            }
+            if (!ok) throw new IllegalArgumentException("not a Via pseudonym (a token or host:port): " + alias);
+        }
         this.proxyAlias = alias;
+        return this;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap plusProtectedHeaders(String... names) {
+        for (String name : names) {
+            String n = Objects.requireNonNull(name, "header name").strip();
+            if (n.isEmpty()) continue;
+            if (!n.chars().allMatch(c -> c > ' ' && c < 127 && "\"(),/:;<=>?@[\\]{}".indexOf(c) < 0)) {
+                throw new IllegalArgumentException("not a header name: " + n);
+            }
+            protectedHeaders.putIfAbsent(n.toLowerCase(Locale.ROOT), n);
+        }
+        return this;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withAllowTrace(boolean allow) {
+        this.allowTrace = allow;
         return this;
     }
 

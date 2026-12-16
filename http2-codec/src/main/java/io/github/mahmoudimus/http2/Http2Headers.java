@@ -98,6 +98,13 @@ public final class Http2Headers {
         if (cookie != null) out.set(cookieAt, new HeaderField("cookie", cookie.toString(), cookieSensitive));
 
         if (method == null || method.isEmpty()) throw malformed(streamId, "missing :method");
+        // What becomes the request line of an HTTP/1.1 request to the origin must not be able to
+        // break out of it: a method that is a token, a scheme, a path without spaces or controls.
+        if (!isToken(method)) throw malformed(streamId, "invalid :method " + printable(method));
+        if (scheme != null && !isScheme(scheme)) throw malformed(streamId, "invalid :scheme " + printable(scheme));
+        if (path != null && hasSpaceOrControl(path)) {
+            throw malformed(streamId, "space or control character in :path " + printable(path));
+        }
         if (protocol != null && !method.equals("CONNECT")) {
             throw malformed(streamId, "pseudo-header field :protocol is not allowed in a request without CONNECT");
         }
@@ -340,8 +347,42 @@ public final class Http2Headers {
             char c = name.charAt(i);
             if (c >= 'A' && c <= 'Z') return "upper-case field name " + name;
             if (c <= 0x20 || c >= 0x7f || c == ':') return "invalid character in field name " + printable(name);
+            // A field name is a token (RFC 9110 section 5.1): the name is sent on as an HTTP/1.1 field line.
+            if (!isTokenChar(c)) return "invalid character in field name " + printable(name);
         }
         return null;
+    }
+
+    private static boolean isTokenChar(char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+                || "!#$%&'*+-.^_`|~".indexOf(c) >= 0;
+    }
+
+    private static boolean isToken(String s) {
+        if (s.isEmpty()) return false;
+        for (int i = 0; i < s.length(); i++) {
+            if (!isTokenChar(s.charAt(i))) return false;
+        }
+        return true;
+    }
+
+    /** {@code ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )} (RFC 3986 section 3.1). */
+    private static boolean isScheme(String s) {
+        if (s.isEmpty() || !Character.isLetter(s.charAt(0)) || s.charAt(0) > 0x7f) return false;
+        for (int i = 1; i < s.length(); i++) {
+            char c = s.charAt(i);
+            boolean ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.';
+            if (!ok) return false;
+        }
+        return true;
+    }
+
+    private static boolean hasSpaceOrControl(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c <= 0x20 || c == 0x7f) return true;
+        }
+        return false;
     }
 
     /** What is wrong with a field value (§8.2.1), or null. */
@@ -362,13 +403,22 @@ public final class Http2Headers {
     private static long mergeContentLength(int streamId, long previous, String value) throws Http2Exception {
         long result = previous;
         for (String part : value.split(",", -1)) {
-            String v = part.strip();
+            // Spaces and tabs only (RFC 9110 section 5.6.3): a vertical tab is not whitespace.
+            String v = trimOws(part);
             if (v.isEmpty() || v.length() > 18 || !isDigits(v)) throw malformed(streamId, "invalid content-length " + value);
             long n = Long.parseLong(v);
             if (result >= 0 && result != n) throw malformed(streamId, "conflicting content-length values");
             result = n;
         }
         return result;
+    }
+
+    private static String trimOws(String s) {
+        int from = 0;
+        int to = s.length();
+        while (from < to && (s.charAt(from) == ' ' || s.charAt(from) == '\t')) from++;
+        while (to > from && (s.charAt(to - 1) == ' ' || s.charAt(to - 1) == '\t')) to--;
+        return s.substring(from, to);
     }
 
     private static boolean isDigits(String s) {

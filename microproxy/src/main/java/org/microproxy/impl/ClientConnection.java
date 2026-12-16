@@ -2158,6 +2158,17 @@ final class ClientConnection implements Runnable {
             if (mitmHostAndPort == null) request.headers().remove(HttpHeaderNames.PROXY_AUTHORIZATION);
         }
 
+        HttpResponse local = answerLocally(ex);
+        if (local != null) {
+            requestStarted(ex);
+            try {
+                return respondDirect(ex, local, true, ResponseSource.PROXY);
+            } finally {
+                // Answered before its filters were made: no exchangeEnded, but a record.
+                recordExchange(ex);
+            }
+        }
+
         if ((server.relay != null || server.agent != null) && mitmHostAndPort == null) tunnelRequestArrived(ex);
 
         // With no filters configured, skip the request copy the filters API hands them.
@@ -2217,6 +2228,79 @@ final class ClientConnection implements Runnable {
      * Answers a request that path normalization refused ({@code 400}) or redirects ({@code 307}
      * to its unescaped path), before authentication and the filters, as Envoy does.
      */
+    /** What the proxy answers to {@code OPTIONS} and refuses {@code TRACE} with: the methods it forwards. */
+    private static final String ALLOWED_METHODS = "GET, HEAD, POST, PUT, DELETE, PATCH, OPTIONS";
+
+    /** The request headers that a reflected {@code TRACE} leaves out (RFC 9110 section 9.3.8). */
+    private static final List<String> SENSITIVE_REQUEST_HEADERS = List.of(HttpHeaderNames.AUTHORIZATION,
+            HttpHeaderNames.PROXY_AUTHORIZATION, "Cookie");
+
+    /**
+     * Answers what the proxy does not forward: a request that has been through this proxy already
+     * (its {@code Via} names the proxy's pseudonym, RFC 9110 section 7.6.3), {@code 508}; a {@code
+     * TRACE} while {@code allow_trace} is off, {@code 405}; a {@code TRACE} or {@code OPTIONS} with
+     * {@code Max-Forwards: 0} (RFC 9110 section 7.6.2), which the proxy answers as the server it is;
+     * a malformed {@code Max-Forwards}, {@code 400}. With a {@code Max-Forwards} above zero the
+     * request goes on with it decremented.
+     *
+     * @return the answer, or null when the request goes on
+     */
+    private HttpResponse answerLocally(Exchange ex) {
+        if (ex.implicit || ex.socks != 0) return null;
+        HttpRequest request = ex.request;
+        HttpHeaders headers = request.headers();
+        ProxyStats.HttpStats stats = server.stats.http;
+        if (ProxyUtils.viaNames(headers, server.proxyAlias)) {
+            stats.rqLoopDetected.inc();
+            ex.flow.setResponseCodeDetails("loop_detected");
+            LOG.log(Level.WARNING, ex.log + "refusing " + request.method() + " " + request.uri()
+                    + ": its Via already names this proxy (" + server.proxyAlias + ")");
+            return errorResponse(ex, HttpResponseStatus.valueOf(508, "Loop Detected"),
+                    "Loop Detected: this request has already been through this proxy");
+        }
+        boolean trace = HttpMethod.TRACE.equals(request.method());
+        if (trace && !server.allowTrace) {
+            stats.rqTraceRefused.inc();
+            ex.flow.setResponseCodeDetails("trace_refused");
+            FullHttpResponse refused = errorResponse(ex, HttpResponseStatus.METHOD_NOT_ALLOWED, "TRACE is not allowed");
+            refused.headers().set("Allow", ALLOWED_METHODS);
+            return refused;
+        }
+        if (!trace && !HttpMethod.OPTIONS.equals(request.method())) return null;
+        List<String> fields = headers.getAll(HttpHeaderNames.MAX_FORWARDS);
+        if (fields.isEmpty()) return null;
+        String digits = fields.size() == 1 ? HttpHeaders.trimOws(fields.getFirst()) : "";
+        if (digits.isEmpty() || !digits.chars().allMatch(c -> c >= '0' && c <= '9')) {
+            ex.flow.setResponseCodeDetails("invalid_max_forwards");
+            return errorResponse(ex, HttpResponseStatus.BAD_REQUEST, "Bad Request: invalid Max-Forwards");
+        }
+        java.math.BigInteger remaining = new java.math.BigInteger(digits);
+        if (remaining.signum() > 0) {
+            headers.set(HttpHeaderNames.MAX_FORWARDS, remaining.subtract(java.math.BigInteger.ONE).toString());
+            return null;
+        }
+        stats.rqMaxForwardsAnswered.inc();
+        ex.flow.setResponseCodeDetails("max_forwards_zero");
+        if (trace) {
+            // The request as received, without what is likely to be sensitive.
+            StringBuilder sb = new StringBuilder(request.method().name()).append(' ').append(request.uri()).append(' ')
+                    .append(request.protocolVersion().text()).append("\r\n");
+            for (int i = 0; i < headers.size(); i++) {
+                String name = headers.nameAt(i);
+                if (SENSITIVE_REQUEST_HEADERS.stream().noneMatch(name::equalsIgnoreCase)) {
+                    sb.append(name).append(": ").append(headers.valueAt(i)).append("\r\n");
+                }
+            }
+            sb.append("\r\n");
+            FullHttpResponse echo = errorResponse(ex, HttpResponseStatus.OK, sb.toString());
+            echo.headers().set(HttpHeaderNames.CONTENT_TYPE, "message/http");
+            return echo;
+        }
+        FullHttpResponse options = errorResponse(ex, HttpResponseStatus.OK, null);
+        options.headers().set("Allow", ALLOWED_METHODS + (server.allowTrace ? ", TRACE" : ""));
+        return options;
+    }
+
     private boolean answerPathNormalization(Exchange ex, PathNormalizer.Result result) throws IOException {
         HttpResponse answer;
         if (result.verdict() == PathNormalizer.Verdict.REDIRECT) {
@@ -4551,6 +4635,11 @@ final class ClientConnection implements Runnable {
                     new IOException("origin did not accept the WebSocket upgrade"));
         }
 
+        // RFC 9112 section 6.1: with both, Transfer-Encoding frames the body (Framing drops the
+        // Content-Length), but a server that sends both may have framed it by the length: its
+        // connection is not reused, whatever follows on it is nobody's response.
+        boolean framingConflict = response.headers().contains(HttpHeaderNames.TRANSFER_ENCODING)
+                && response.headers().contains(HttpHeaderNames.CONTENT_LENGTH);
         Framing framing;
         try {
             framing = Framing.forResponse(response, request.method());
@@ -4565,7 +4654,7 @@ final class ClientConnection implements Runnable {
             pump.abandonUpload();
         }
         boolean serverKeepAlive = HttpUtil.isKeepAlive(response)
-                && framing.kind() != Framing.Kind.UNTIL_CLOSE && !ex.bodyAbandoned;
+                && framing.kind() != Framing.Kind.UNTIL_CLOSE && !ex.bodyAbandoned && !framingConflict;
         boolean switching = response.status().code() == 101;
         String upgrade = response.headers().get(HttpHeaderNames.UPGRADE);
 
@@ -4612,9 +4701,7 @@ final class ClientConnection implements Runnable {
         boolean closeClient = !ex.clientKeepAlive || ex.bodyAbandoned || (!switching && goingAwayAfter(ex));
         // The transport decides how the body is delimited, which may mean closing after it.
         closeClient |= ex.channel.adaptFraming(res, bodyAllowed && !switching && !(res instanceof FullHttpMessage));
-        if (!server.transparent) {
-            modifyResponseHeadersToReflectProxying(res, ex.forwarding != null || ex.proxyForm);
-        }
+        modifyResponseHeadersToReflectProxying(res, ex.forwarding != null || ex.proxyForm);
         if (stripsAltSvcH3(ex)) {
             AltSvc.stripHttp3(res.headers());
         }
@@ -4800,6 +4887,13 @@ final class ClientConnection implements Runnable {
      * is closed at its age if it is still idle then ({@link ServerConnection#kept}).
      */
     private void reuse(Exchange ex, ServerConnection conn) {
+        if (conn.hasUnsolicitedInput()) {
+            // The server sent more than its response: never hand that to the next request.
+            LOG.log(Level.WARNING, ex.log + "the server " + conn.hostAndPort
+                    + " sent bytes after its response that no request asked for; closing the connection");
+            conn.close();
+            return;
+        }
         conn.exchangeDone();
         conn.inExchange = false;
         if (conn.exchangeEnded(server.upstreamLimits)) {
@@ -8647,13 +8741,18 @@ final class ClientConnection implements Runnable {
             HttpHeaders headers = request.headers();
             ProxyUtils.removeSdchEncoding(headers);
             String upgrade = webSocket ? headers.get(HttpHeaderNames.UPGRADE) : null;
-            ProxyUtils.stripConnectionTokens(headers);
+            int kept = ProxyUtils.stripConnectionTokens(headers, server.protectedHeaders);
+            if (kept > 0) server.stats.http.rqProtectedHeaderKept.add(kept);
             ProxyUtils.stripHopByHopHeaders(headers);
             if (upgrade != null) {
                 headers.set(HttpHeaderNames.CONNECTION, "Upgrade");
                 headers.set(HttpHeaderNames.UPGRADE, upgrade);
             }
             ProxyUtils.addVia(request, server.proxyAlias);
+        } else {
+            // Left alone, except that no Connection token may name a protected field for the next hop to remove.
+            int dropped = ProxyUtils.dropProtectedConnectionTokens(request.headers(), server.protectedHeaders);
+            if (dropped > 0) server.stats.http.rqProtectedHeaderKept.add(dropped);
         }
     }
 
@@ -8675,8 +8774,15 @@ final class ClientConnection implements Runnable {
      */
     private void modifyResponseHeadersToReflectProxying(HttpResponse response, boolean forwarded) {
         HttpHeaders headers = response.headers();
+        if (server.transparent) {
+            // Left alone, except that no Connection token may name a protected field for the next hop to remove.
+            int dropped = ProxyUtils.dropProtectedConnectionTokens(headers, server.protectedHeaders);
+            if (dropped > 0) server.stats.http.rsProtectedHeaderKept.add(dropped);
+            return;
+        }
         List<String> challenges = forwarded ? headers.getAll(HttpHeaderNames.PROXY_AUTHENTICATE) : List.of();
-        ProxyUtils.stripConnectionTokens(headers);
+        int kept = ProxyUtils.stripConnectionTokens(headers, server.protectedHeaders);
+        if (kept > 0) server.stats.http.rsProtectedHeaderKept.add(kept);
         ProxyUtils.stripHopByHopHeaders(headers);
         for (String challenge : challenges) headers.add(HttpHeaderNames.PROXY_AUTHENTICATE, challenge);
         ProxyUtils.addVia(response, server.proxyAlias);
@@ -8857,7 +8963,7 @@ final class ClientConnection implements Runnable {
                 keepAlive &= HttpUtil.isKeepAlive(response);
             }
         }
-        if (rewriteHeaders && !server.transparent) {
+        if (rewriteHeaders) {
             modifyResponseHeadersToReflectProxying(res, false);
         }
         if (rewriteHeaders && stripsAltSvcH3(ex)) {

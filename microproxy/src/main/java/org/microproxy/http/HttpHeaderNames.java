@@ -21,6 +21,8 @@ public final class HttpHeaderNames {
     public static final String EXPECT = "Expect";
     /** The {@code Host} header field name. */
     public static final String HOST = "Host";
+    /** The {@code Max-Forwards} header name (RFC 9110 section 7.6.2). */
+    public static final String MAX_FORWARDS = "Max-Forwards";
     /** The {@code Keep-Alive} header field name. */
     public static final String KEEP_ALIVE = "Keep-Alive";
     /** The {@code Location} header field name. */

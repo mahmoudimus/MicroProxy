@@ -307,14 +307,23 @@ class ChunkedLengthTest {
     @Test
     void serverResponsesWithBothFramingsAreFramedByTheChunkedCoding() throws Exception {
         // Not an option: RFC 9112 section 6.3 has an intermediary drop the Content-Length of such
-        // a response and forward it by its transfer coding, which the proxy always does.
+        // a response and forward it by its transfer coding, which the proxy always does. A server that
+        // sends both may have framed the body by the length, so the proxy does not send another
+        // request down that connection: the next one goes to a new connection.
+        java.util.concurrent.atomic.AtomicInteger connections = new java.util.concurrent.atomic.AtomicInteger();
         origin = TestSupport.rawServer(s -> {
             ByteReader in = new ByteReader(s.getInputStream(), 1024);
             HttpCodec.readRequest(in, LIMITS);
-            write(s.getOutputStream(), "HTTP/1.1 200 OK\r\nContent-Length: 100\r\nTransfer-Encoding: chunked\r\n\r\n"
-                    + "5\r\nhello\r\n0\r\n\r\n");
-            HttpCodec.readRequest(in, LIMITS);
-            write(s.getOutputStream(), "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+            if (connections.incrementAndGet() == 1) {
+                write(s.getOutputStream(), "HTTP/1.1 200 OK\r\nContent-Length: 100\r\nTransfer-Encoding: chunked\r\n\r\n"
+                        + "5\r\nhello\r\n0\r\n\r\n");
+                if (HttpCodec.readRequest(in, LIMITS) != null) {
+                    // What a proxy that reuses the connection would get.
+                    write(s.getOutputStream(), "HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nreused");
+                }
+            } else {
+                write(s.getOutputStream(), "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+            }
         });
         startProxy(TestBootstrap.bootstrap());
         try (Socket s = new Socket(proxy.getListenAddress().getAddress(), proxy.getListenAddress().getPort())) {
@@ -327,6 +336,7 @@ class ChunkedLengthTest {
             assertNull(first.head().headers().get(HttpHeaderNames.CONTENT_LENGTH), first.head().headers().toString());
             WireLevelTest.Reply second = WireLevelTest.read(in, HttpMethod.GET);
             assertEquals("ok", second.body());
+            assertEquals(2, connections.get(), "the second request needed a connection of its own");
         }
     }
 

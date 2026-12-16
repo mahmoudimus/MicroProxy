@@ -55,7 +55,9 @@ See [Quick start](../getting-started/quick-start.md), [configuration properties]
 | `--http1-policy <field=value,...>` | the same for HTTP/1.x clients only, which also take `allow_chunked_length` | `policy.http1.<field>` |
 | `--http2-policy <field=value,...>` | the same for HTTP/2 clients only | `policy.http2.<field>` |
 | `--http3-policy <field=value,...>` | the same for HTTP/3 clients only | `policy.http3.<field>` |
-| `--proxy-alias <alias>` | name used in Via headers | `proxy_alias` |
+| `--proxy-alias <alias>` | name used in Via headers, the proxy's pseudonym: a request whose Via already names it is refused with `508`; default `microproxy-` and random hex, per run | `proxy_alias` |
+| `--protected-headers <list>` | also keep these comma-separated headers when a `Connection` token names them; `X-Forwarded-For`, `Via`, `Authorization` and others always are ([Security](../security.md#connection-tokens-and-protected-headers)) | `protected_headers` |
+| `--allow-trace` | forward `TRACE` requests, which are refused with `405` by default ([Security](../security.md#loops-trace-and-max-forwards)) | `allow_trace` |
 | `--listener-keystore <file>` | serve TLS on the listener with this PKCS#12 or JKS key store's first key entry (HTTPS, HTTP/2, and the certificate --http3 presents) | `listener_keystore` |
 | `--listener-keystore-password <pw>` | the key store's password (default empty) | `listener_keystore_password` |
 | `--help` | show this help |  |
@@ -68,7 +70,7 @@ See [Transparent mode](../guides/transparent-mode.md), [Reverse proxy](../guides
 | Flag | Meaning | Property |
 |---|---|---|
 | `--mode <mode>` | regular, transparent, socks5, reverse:<scheme>://<host>[:<port>] (scheme http, https, h2c (HTTP/2 with prior knowledge) or tcp; default https), relay (a reverse-tunnel relay) or agent:<uri>[,<uri>...] (a reverse-tunnel agent dialing those relays; see [Reverse tunnels](#reverse-tunnels)) | `mode` |
-| `--transparent` | do not add Via / strip hop-by-hop headers, and route TLS that arrives without CONNECT by its SNI | `transparent` |
+| `--transparent` | do not add Via / strip hop-by-hop headers (but no `Connection` token may name a protected header), and route TLS that arrives without CONNECT by its SNI | `transparent` |
 | `--transparent-tls-port <port>` | port SNI-routed TLS and QUIC go to (default 443) | `transparent_tls_port` |
 | `--allow-requests-to-origin-server` | accept origin-form requests, routed by Host (for transparent HTTP) | `allow_requests_to_origin_server` |
 | `--allow-chunked-length` | accept HTTP/1.1 requests with both Transfer-Encoding and Content-Length (the Content-Length is dropped and the connection closes after the response) | `allow_chunked_length` |

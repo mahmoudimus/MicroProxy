@@ -124,6 +124,11 @@ final class Http3Messages {
             headers.add(HttpHeaderNames.HOST, head.authority());
         }
         for (HeaderField f : head.fields()) headers.add(f.name(), f.value());
+        if (head.contentLength() >= 0) {
+            // One value, as the codec read it (a repeated or list value was checked to agree): what the
+            // HTTP/1.1 server reads must be what the proxy counted.
+            headers.set(HttpHeaderNames.CONTENT_LENGTH, head.contentLength());
+        }
         if (bodyFollows && head.contentLength() < 0) {
             headers.set(HttpHeaderNames.TRANSFER_ENCODING, "chunked");
         }

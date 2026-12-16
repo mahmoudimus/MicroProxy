@@ -297,6 +297,14 @@ affected by any policy, and the following differences remain either way:
   [Interception per client connection](guides/mitm.md#interception-per-client-connection)).
 - With an authenticator configured, `Proxy-Authorization` is removed from every request before
   filters run, not only from the one that authenticated the connection.
+- The `Via` pseudonym defaults to a random name per proxy instance (`microproxy-` and eight hex
+  digits), not the host name, and a request whose `Via` already names it is refused with `508`.
+  `--proxy-alias` sets a name (LittleProxy's `--proxy_alias`); give each hop of a chain its own.
+- `TRACE` is refused with `405` unless `--allow-trace` is given; `Max-Forwards` is honoured for
+  `TRACE` and `OPTIONS`; and a header a `Connection` token names is kept when it is one of the
+  [protected headers](security.md#connection-tokens-and-protected-headers) (`X-Forwarded-For`,
+  `Via`, `Authorization` and others). A response that has both `Transfer-Encoding` and
+  `Content-Length`, or bytes after it, no longer leaves its server connection in the pool.
 - All interface methods have defaults, so the `*Adapter` classes are only conveniences.
 - The listener is on loopback only unless `--server` (`allow_local_only=false`,
   `withAllowLocalOnly(false)`) is given; LittleProxy's `allow_local_only` defaults to `false`.

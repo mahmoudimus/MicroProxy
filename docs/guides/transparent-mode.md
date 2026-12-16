@@ -9,7 +9,8 @@ settings, only the proxy's CA for intercepted hosts.
 
 `--transparent` (`withTransparent(true)`, `transparent=true` or `mode=transparent`) is for
 traffic redirected to the proxy rather than sent to it, by a firewall rule or a gateway. Besides
-leaving out `Via` and keeping hop-by-hop headers, the listener then accepts:
+leaving out `Via` and keeping hop-by-hop headers (except that no `Connection` token may name a
+[protected header](../security.md#connection-tokens-and-protected-headers)), the listener then accepts:
 
 - **TLS without `CONNECT`.** A connection that starts with a TLS record is routed by its
   ClientHello's SNI, to that host's port 443 (`--transparent-tls-port`, `transparent_tls_port`),

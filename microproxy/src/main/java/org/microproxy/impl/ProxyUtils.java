@@ -191,22 +191,136 @@ public final class ProxyUtils {
 
     /**
      * Removes headers named as connection options in {@code Connection} (RFC 9110 7.6.1) or in the
-     * non-standard {@code Proxy-Connection}, except {@code Transfer-Encoding}, whose framing the
-     * proxy preserves.
+     * non-standard {@code Proxy-Connection}, except the {@linkplain ProtectedHeaders#DEFAULTS
+     * protected} fields ({@code Transfer-Encoding}, {@code X-Forwarded-For}, {@code Via}, ...),
+     * which a token cannot remove.
      *
      * @param headers the HTTP message headers to modify
      */
     public static void stripConnectionTokens(HttpHeaders headers) {
+        stripConnectionTokens(headers, ProtectedHeaders.DEFAULT);
+    }
+
+    /**
+     * Removes the headers named in {@code Connection} and {@code Proxy-Connection}, except those in
+     * {@code keep}: a token that names one is ignored, so the field is forwarded. RFC 9110 section
+     * 7.6.1 lets an intermediary remove the listed fields; it does not oblige it to, and a client
+     * that could list any field would be removing what a hop in front of the proxy, or the proxy,
+     * added.
+     *
+     * @param headers the HTTP message headers to modify
+     * @param keep the fields no token removes
+     * @return how many tokens named a protected field that the message has, and were ignored
+     */
+    static int stripConnectionTokens(HttpHeaders headers, ProtectedHeaders keep) {
         if (!headers.contains(HttpHeaderNames.CONNECTION) && !headers.contains(HttpHeaderNames.PROXY_CONNECTION)) {
-            return;
+            return 0;
         }
         List<String> tokens = new ArrayList<>(headers.getAllElements(HttpHeaderNames.CONNECTION));
         tokens.addAll(headers.getAllElements(HttpHeaderNames.PROXY_CONNECTION));
+        int ignored = 0;
         for (String token : tokens) {
-            if (!token.equalsIgnoreCase(HttpHeaderNames.TRANSFER_ENCODING)) {
+            if (keep.contains(token)) {
+                if (headers.contains(token)) ignored++;
+            } else {
                 headers.remove(token);
             }
         }
+        return ignored;
+    }
+
+    /**
+     * For a proxy that leaves headers alone ({@code --transparent}): removes the tokens that name a
+     * protected field from {@code Connection} and {@code Proxy-Connection}, and nothing else, so
+     * that the next hop, which would act on them, cannot be told to remove those fields either. A
+     * field left without tokens is removed.
+     *
+     * @param headers the HTTP message headers to modify
+     * @param keep the protected fields
+     * @return how many tokens were removed
+     */
+    static int dropProtectedConnectionTokens(HttpHeaders headers, ProtectedHeaders keep) {
+        int dropped = 0;
+        for (String field : new String[] {HttpHeaderNames.CONNECTION, HttpHeaderNames.PROXY_CONNECTION}) {
+            if (!headers.contains(field)) continue;
+            List<String> kept = new ArrayList<>();
+            int before = dropped;
+            for (String token : headers.getAllElements(field)) {
+                if (keep.contains(token)) dropped++;
+                else kept.add(token);
+            }
+            if (dropped != before) {
+                headers.remove(field);
+                if (!kept.isEmpty()) headers.set(field, String.join(", ", kept));
+            }
+        }
+        return dropped;
+    }
+
+    /**
+     * Whether any {@code Via} field of {@code headers} names {@code pseudonym} as the receiving
+     * proxy (RFC 9110 section 7.6.3: {@code received-protocol RWS received-by [RWS comment]}), which
+     * means the message has been through this proxy already. The comparison ignores case; commas
+     * inside a comment or quoted text do not separate elements.
+     *
+     * @param headers the message's headers
+     * @param pseudonym the name this proxy writes into {@code Via}
+     * @return whether a {@code Via} element's received-by is {@code pseudonym}
+     */
+    static boolean viaNames(HttpHeaders headers, String pseudonym) {
+        for (String field : headers.getAll(HttpHeaderNames.VIA)) {
+            int depth = 0;
+            boolean quoted = false;
+            int start = 0;
+            for (int i = 0; i <= field.length(); i++) {
+                char c = i < field.length() ? field.charAt(i) : ',';
+                if (quoted) {
+                    if (c == '\\') i++;
+                    else if (c == '"') quoted = false;
+                } else if (c == '"') {
+                    quoted = true;
+                } else if (c == '(') {
+                    depth++;
+                } else if (c == ')' && depth > 0) {
+                    depth--;
+                } else if (c == ',' && depth == 0) {
+                    if (viaElementNames(field.substring(start, i), pseudonym)) return true;
+                    start = i + 1;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean viaElementNames(String element, String pseudonym) {
+        String e = HttpHeaders.trimOws(element);
+        int space = indexOfOws(e, 0);
+        if (space < 0) return false;
+        int from = space;
+        while (from < e.length() && HttpHeaders.isOws(e.charAt(from))) from++;
+        int to = indexOfOws(e, from);
+        String receivedBy = to < 0 ? e.substring(from) : e.substring(from, to);
+        return receivedBy.equalsIgnoreCase(pseudonym);
+    }
+
+    private static int indexOfOws(String s, int from) {
+        for (int i = from; i < s.length(); i++) {
+            if (HttpHeaders.isOws(s.charAt(i))) return i;
+        }
+        return -1;
+    }
+
+    /**
+     * A {@code Via} pseudonym for one proxy instance, used when the operator sets none: {@code
+     * microproxy-} and eight hex digits, chosen at random when the proxy is made. Two proxies in a
+     * chain then never take each other's {@code Via} for a loop, and the name does not reveal the host.
+     *
+     * @return a new pseudonym
+     */
+    public static String newPseudonym() {
+        byte[] bytes = new byte[4];
+        new java.security.SecureRandom().nextBytes(bytes);
+        return "microproxy-" + java.util.HexFormat.of().formatHex(bytes);
     }
 
     /** Removes the {@code sdch} coding, which the proxy cannot decode, from Accept-Encoding. */

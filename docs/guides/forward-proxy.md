@@ -34,8 +34,10 @@ Keep-alive on both sides, pipelining, chunked bodies and trailers, `Expect: 100-
 `100` is sent for servers that ignore it), 1xx pass-through, re-chunking of close-delimited
 responses, de-chunking for HTTP/1.0 clients, and a retry when a kept-alive server connection
 turns out to be stale. The proxy adds `Via` (named by `--proxy-alias`, `proxy_alias`,
-`withProxyAlias`; the host name by default) and removes hop-by-hop headers, except in
-[transparent mode](transparent-mode.md). Requests in origin form (`GET /path`) are refused unless
+`withProxyAlias`; a name unique to the instance by default) and removes hop-by-hop headers, and
+the headers a `Connection` token names unless they are [protected](../security.md#connection-tokens-and-protected-headers),
+except in [transparent mode](transparent-mode.md). A request whose `Via` already names the proxy
+is refused with `508`. Requests in origin form (`GET /path`) are refused unless
 `--allow-requests-to-origin-server` (`allow_requests_to_origin_server`) allows them.
 
 Requests are parsed strictly ([Security](../security.md#request-parsing)), and when the proxy has
