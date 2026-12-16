@@ -236,6 +236,10 @@ class UpstreamConnectionLimitsTest {
             try (Client client = new Client()) {
                 served.add(client.get(origin.url("/p" + i)));
             }
+            // The server connection goes back to the pool when the proxy sees this client close;
+            // the next client must not race that, or it opens a connection of its own.
+            eventually("no pooled connection is still leased: " + proxy.getServerConnectionPoolMetrics(),
+                    () -> proxy.getServerConnectionPoolMetrics().activeConnections() == 0);
         }
         assertEquals(List.of("1", "1", "2", "2", "3"), served);
         assertEquals(3, origin.accepted.get());
