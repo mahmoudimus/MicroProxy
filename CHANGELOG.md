@@ -1,5 +1,53 @@
 # Changelog
 
+## [0.11.0](https://github.com/mahmoudimus/MicroProxy/compare/v0.10.0...v0.11.0) (2026-12-16)
+
+
+### ⚠ BREAKING CHANGES
+
+* denial and host-mismatch lines now come from the org.microproxy.impl.DecisionLog logger in the "policy decision=..." format. With bindings or a trusted proxy, a request without Proxy-Authorization on an already authenticated connection gets 407 instead of being served as the earlier credential. PROXY v1 headers with non-canonical addresses or ports, or a family mismatch, are refused.
+* TRACE is refused with 405 unless --allow-trace. The default Via pseudonym is a per-instance random name rather than the host name. Connection tokens no longer remove protected headers. Requests with chunked twice, Transfer-Encoding on HTTP/1.0 or an empty Content-Length list get 400.
+* inside an intercepted CONNECT or SOCKS session or on the transparent TLS listener, a request whose Host names a different origin than the session's target gets 421 instead of being forwarded.
+* CONNECT reaches port 443 only and refuses IP literals by default. Use --connect-port, --connect-any-port or --connect-ip-literals (and the matching bootstrap and properties settings) to open them. Command-line destination flags now add to the --config file's destination policy rather than replace it.
+* an admin listener on an address that is not loopback needs --admin-token or --admin-token-file, or an explicit --admin-insecure. Without one the proxy does not start.
+* the proxy no longer connects to loopback, private, link-local or other internal addresses unless the operator allows them with --allow-internal, the allow_internal property or HttpProxyServerBootstrap.withDestinationPolicy. Destinations the operator configured are allowed, except instance metadata. --allow-all-destinations restores the old behaviour. A name that resolves to a denied address is answered 502, as an unknown name is, and an internal IP literal or reserved name is answered 403.
+
+### Features
+
+* add per-exchange destination allowance ([#291](https://github.com/mahmoudimus/MicroProxy/issues/291)) ([adb0804](https://github.com/mahmoudimus/MicroProxy/commit/adb0804b61a5a8bc7b0e203c826bf875e90fdc37))
+* bound socket buffer sizes for client and upstream TCP sockets ([#180](https://github.com/mahmoudimus/MicroProxy/issues/180)) ([1246512](https://github.com/mahmoudimus/MicroProxy/commit/12465123eed57930a958fa643467f29c358e96fd)), closes [#84](https://github.com/mahmoudimus/MicroProxy/issues/84)
+* deny internal destinations by default ([#281](https://github.com/mahmoudimus/MicroProxy/issues/281)) ([ef6f936](https://github.com/mahmoudimus/MicroProxy/commit/ef6f936ca306ca1f76134e534fecfe354443d9b6))
+* deny the platform's own hosts and limit CONNECT ([#285](https://github.com/mahmoudimus/MicroProxy/issues/285)) ([bd00392](https://github.com/mahmoudimus/MicroProxy/commit/bd00392fb8fd00af854ba05c18ed11d6c9f7b297))
+* **flow:** type HTTP/2 chained-proxy stream resets and closes on ConnectFailed ([#184](https://github.com/mahmoudimus/MicroProxy/issues/184)) ([7b77280](https://github.com/mahmoudimus/MicroProxy/commit/7b772800c75e19c42d1b63a2962f8ed7fae5a184)), closes [#165](https://github.com/mahmoudimus/MicroProxy/issues/165)
+* **formal:** add keccak-006 parent on the released 0.10.0 delivery base ([cf776d6](https://github.com/mahmoudimus/MicroProxy/commit/cf776d6f1d0b9205e6b0f0a25804c033ae02517d))
+* **formal:** keccak-006 epoch on released 0.10.0 for the current-epoch gate ([dcb818f](https://github.com/mahmoudimus/MicroProxy/commit/dcb818f262500da9c29e6c8fe43f46e6b9ca7c7d))
+* **formal:** prove NativeCodec source traces public-only ([#186](https://github.com/mahmoudimus/MicroProxy/issues/186)) ([365a55f](https://github.com/mahmoudimus/MicroProxy/commit/365a55fca7f9a2530a6ba81301465ab87ca2394d))
+* **formal:** prove NativeShake source traces public-only ([#185](https://github.com/mahmoudimus/MicroProxy/issues/185)) ([5d44021](https://github.com/mahmoudimus/MicroProxy/commit/5d440214c3b25922c19240beb6f85322899d39fa)), closes [#117](https://github.com/mahmoudimus/MicroProxy/issues/117)
+* **formal:** retain the keccak-006 qualification of published 0.10.0 ([4aba506](https://github.com/mahmoudimus/MicroProxy/commit/4aba506abc7fed0f8ae4f6a1871286a7fe671d3b))
+* **policy:** connection and request limit config, per-request and stats surface without enforcement ([#93](https://github.com/mahmoudimus/MicroProxy/issues/93)) ([#192](https://github.com/mahmoudimus/MicroProxy/issues/192)) ([a5889b1](https://github.com/mahmoudimus/MicroProxy/commit/a5889b12ee852ea0f8f0dd384eea35dd2495080a))
+* protect forwarded headers, detect loops, close smuggling gaps ([#287](https://github.com/mahmoudimus/MicroProxy/issues/287)) ([5922329](https://github.com/mahmoudimus/MicroProxy/commit/5922329c2384979a1e7f41a5a2fdefbc1ebb0ac8))
+* **quic:** coverage ledger schema and validator ([#116](https://github.com/mahmoudimus/MicroProxy/issues/116) F0a) ([#189](https://github.com/mahmoudimus/MicroProxy/issues/189)) ([368d1b8](https://github.com/mahmoudimus/MicroProxy/commit/368d1b8c01954276afbc086bd5d5fbd85e57b471))
+* refuse a Host that names another origin in a session ([#286](https://github.com/mahmoudimus/MicroProxy/issues/286)) ([bf117d2](https://github.com/mahmoudimus/MicroProxy/commit/bf117d2b8ba2c07c5a39d8a0e7f1bfa260762dbd))
+* refuse a non-loopback admin listener without a token ([#284](https://github.com/mahmoudimus/MicroProxy/issues/284)) ([342ce24](https://github.com/mahmoudimus/MicroProxy/commit/342ce24571425415ef9d4d7241587e0c36023b52))
+* **tls:** put P-256 last in MicroProxy's default groups and sign CA/leaf keys with P-384 ([#182](https://github.com/mahmoudimus/MicroProxy/issues/182)) ([2046e18](https://github.com/mahmoudimus/MicroProxy/commit/2046e18b775e100ce0034b1d839ca298de9ca4ca)), closes [#179](https://github.com/mahmoudimus/MicroProxy/issues/179)
+* trace the real client, log every decision, bind credentials ([#288](https://github.com/mahmoudimus/MicroProxy/issues/288)) ([5cb4d1f](https://github.com/mahmoudimus/MicroProxy/commit/5cb4d1fff49a6363f1d3f0f92c240047e7da852c))
+* **tunnel:** reverse tunnel public API and server lifecycle hooks ([#94](https://github.com/mahmoudimus/MicroProxy/issues/94)) ([#196](https://github.com/mahmoudimus/MicroProxy/issues/196)) ([e129892](https://github.com/mahmoudimus/MicroProxy/commit/e129892ad759f7b880cf546480eceabc2cfea964))
+
+
+### Bug Fixes
+
+* **h2:** keep a connection that reached max_requests_per_connection open for the streams after it ([#276](https://github.com/mahmoudimus/MicroProxy/issues/276)) ([a586e46](https://github.com/mahmoudimus/MicroProxy/commit/a586e46c7fd89b1b8d9e568d5fa655792e1e913c))
+* **quic:** bundle the Dafny runtime, relocated, so quic has no dependencies ([#272](https://github.com/mahmoudimus/MicroProxy/issues/272)) ([607471e](https://github.com/mahmoudimus/MicroProxy/commit/607471e831bb625edeca56899f5438bc83080433))
+* **quic:** derive QUIC v2 key update secrets with "quicv2 ku" ([#275](https://github.com/mahmoudimus/MicroProxy/issues/275)) ([56d19c8](https://github.com/mahmoudimus/MicroProxy/commit/56d19c85365e47db5137e946d7ecf3a1c0e4b95d))
+* **quic:** follow a client that rebinds during the handshake ([#279](https://github.com/mahmoudimus/MicroProxy/issues/279)) ([5dd8b6b](https://github.com/mahmoudimus/MicroProxy/commit/5dd8b6bb4eaee4ab17115218e2f529e9a9ba1e03))
+* **quic:** send the Finished in both datagrams of a client Handshake PTO ([#278](https://github.com/mahmoudimus/MicroProxy/issues/278)) ([9a0ce04](https://github.com/mahmoudimus/MicroProxy/commit/9a0ce047f4bb2339710ae9bc206390fd2a50fc61))
+* **quic:** validate the path from the server's preferred address before moving there ([#203](https://github.com/mahmoudimus/MicroProxy/issues/203)) ([8d7c236](https://github.com/mahmoudimus/MicroProxy/commit/8d7c2361af44747ed2b01fbb59ccaa8cb7185c02))
+
+
+### Documentation
+
+* document reverse-tunnel/[#93](https://github.com/mahmoudimus/MicroProxy/issues/93) interaction defaults and phase status ([#260](https://github.com/mahmoudimus/MicroProxy/issues/260)) ([bba74f5](https://github.com/mahmoudimus/MicroProxy/commit/bba74f59d7513b222c1f892f8339c9b491effca1))
+
 ## [0.10.0](https://github.com/mahmoudimus/MicroProxy/compare/v0.9.0...v0.10.0) (2026-11-26)
 
 
