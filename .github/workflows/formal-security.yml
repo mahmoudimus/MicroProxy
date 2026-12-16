@@ -553,6 +553,7 @@ jobs:
         working-directory: ${{ env.CRYPTO_HISTORICAL_ROOT }}
         run: |
           python -m unittest discover -s formal/source/polynomial -p 'test_*.py' -v
+          python -I -B "$GITHUB_WORKSPACE/scripts/ci/workflow.py" fetch-dafny --cache "$HOME/.cache/microproxy-formal"
           python formal/source/polynomial/replay.py --output target/dafny-polynomial-source --cache "$HOME/.cache/microproxy-formal" --baseline target/polynomial-main-baseline --git-repo "$GITHUB_WORKSPACE" --javac21 "$POLY_JAVA_21/bin/javac" --javac25 "$JAVA_HOME/bin/javac" --runtime "$HOME/.m2/repository/org/dafny/DafnyRuntime/4.9.1/DafnyRuntime-4.9.1.jar"
       - uses: actions/upload-artifact@v7.0.2
         if: always()
@@ -643,7 +644,9 @@ jobs:
         run: python -m unittest discover -s assurance/shake-api -p 'test_*.py' -v
       - name: Historical - Prove public API state and status coupling
         working-directory: ${{ env.CRYPTO_HISTORICAL_ROOT }}
-        run: python assurance/shake-api/replay.py --output "$RUNNER_TEMP/shake-api-state" --cache "$RUNNER_TEMP/shake-api-tools"
+        run: |
+          python -I -B "$GITHUB_WORKSPACE/scripts/ci/workflow.py" fetch-dafny --cache "$RUNNER_TEMP/shake-api-tools"
+          python assurance/shake-api/replay.py --output "$RUNNER_TEMP/shake-api-state" --cache "$RUNNER_TEMP/shake-api-tools"
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
@@ -723,6 +726,7 @@ jobs:
       - name: Test portable nonce runner and replay proof, controls, generation and tests
         run: |
           python -m unittest discover -s formal/nonce -p 'test_*.py' -v
+          python -I -B "$GITHUB_WORKSPACE/scripts/ci/workflow.py" fetch-dafny --cache "$HOME/.cache/microproxy-formal"
           python formal/nonce/run.py --cache "$HOME/.cache/microproxy-formal" --runtime "$NONCE_RUNTIME" --java-home "$NONCE_JAVA_21" --java-home "$JAVA_HOME" --output "$NONCE_OUTPUT"
       - uses: actions/upload-artifact@v7.0.2
         if: always()

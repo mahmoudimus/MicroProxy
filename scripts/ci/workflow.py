@@ -11,10 +11,11 @@ import hashlib
 import importlib.util
 import json
 import os
+import platform
 import shutil
 import subprocess
 import sys
-import urllib.request
+from contextlib import redirect_stdout
 from pathlib import Path
 
 
@@ -99,9 +100,40 @@ def copy_tree(args):
         path.chmod(0o755 if path.is_dir() else 0o644)
 
 
+def download(url, sha256, target):
+    """Download a pinned file, trying again when the network fails. Its messages go to stderr: steps
+    capture this helper's stdout."""
+    installer = load_pinned(Path(__file__).resolve().parents[1] / 'security/install_formal_tools.py', None,
+                            'ci_formal_tools')
+    with redirect_stdout(sys.stderr):
+        installer.checked_download(url, sha256, Path(target))
+
+
+def fetch_dafny(cache, toolchain):
+    """Put the Dafny archive the toolchain helper wants in its cache.
+
+    The helper's bytes are sealed by the proof evidence and it downloads in one attempt. It uses an
+    archive that is already in the cache, after checking it again.
+    """
+    cache = Path(cache).expanduser().resolve()
+    cache.mkdir(parents=True, exist_ok=True)
+    manifest = json.loads((Path(toolchain).resolve().parent / 'tools.json').read_text())
+    asset = manifest['assets'].get(platform.system() + '-' + platform.machine())
+    if asset is None:
+        return  # the helper reports it
+    download('https://github.com/dafny-lang/dafny/releases/download/v%s/%s' % (manifest['version'], asset['archive']),
+             asset['sha256'], cache / asset['archive'])
+
+
+def fetch_dafny_command(args):
+    """Download the pinned Dafny archive into a cache, for a tool that installs it from there."""
+    fetch_dafny(args.cache, args.toolchain)
+
+
 def install_dafny(args):
     """Install the pinned Dafny with the working directory's toolchain helper and print its launcher."""
     toolchain = load_pinned(args.toolchain, args.toolchain_sha256, 'ci_toolchain')
+    fetch_dafny(args.cache, args.toolchain)
     dafny = toolchain.install(Path(args.cache).expanduser())[0]
     if args.github_env:
         append('GITHUB_ENV', [(args.github_env, dafny)])
@@ -177,15 +209,16 @@ def hkdf_bootstrap(args):
         if sha256_file(repo / name) != pin:
             raise SystemExit('changed HKDF input: ' + name)
     toolchain = load_pinned(repo / 'formal/dafny/toolchain.py', inputs['formal/dafny/toolchain.py'], 'hkdf_ci_toolchain')
+    fetch_dafny(args.dafny_cache, repo / 'formal/dafny/toolchain.py')
     dafny = toolchain.install(Path(args.dafny_cache))[0]
     packs = Path(args.packs)
     packs.mkdir()
     authority = json.loads((repo / 'formal/source/keccak/encoder/net6-targeting-packs.json').read_text())
     for row in authority['packages']:
-        payload = urllib.request.urlopen(row['url'], timeout=90).read()
-        if len(payload) != row['size'] or sha256_bytes(payload) != row['sha256']:
+        pack = packs / row['filename']
+        download(row['url'], row['sha256'], pack)
+        if pack.stat().st_size != row['size']:
             raise SystemExit('unselected offline targeting-pack archive: ' + row['filename'])
-        (packs / row['filename']).write_bytes(payload)
     append('GITHUB_ENV', [('HKDF_DAFNY', dafny), ('HKDF_NET6_PACKS', packs)])
 
 
@@ -232,6 +265,11 @@ def main(argv=None):
     c.add_argument('--toolchain-sha256')
     c.add_argument('--github-env', help='also export the launcher path as this variable')
     c.set_defaults(run=install_dafny)
+
+    c = commands.add_parser('fetch-dafny', help=fetch_dafny_command.__doc__)
+    c.add_argument('--cache', required=True)
+    c.add_argument('--toolchain', default='formal/dafny/toolchain.py')
+    c.set_defaults(run=fetch_dafny_command)
 
     c = commands.add_parser('apt-install', help=apt_install.__doc__.split('\n')[0])
     c.add_argument('packages', nargs='+')

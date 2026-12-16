@@ -2,12 +2,14 @@ import hashlib
 import io
 import json
 import os
+import platform
 import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -145,6 +147,7 @@ class WorkflowTest(unittest.TestCase):
     def test_install_dafny_uses_pinned_toolchain(self):
         toolchain = write(self.root / 'toolchain.py',
                           'from pathlib import Path\ndef install(cache):\n    return (Path(cache) / "dafny", None)\n')
+        write(self.root / 'tools.json', json.dumps({'version': '1.2', 'assets': {}}))
         pin = hashlib.sha256(toolchain.read_bytes()).hexdigest()
         printed = self.out(['install-dafny', '--cache', str(self.root / 'c'), '--toolchain', str(toolchain),
                             '--toolchain-sha256', pin, '--github-env', 'X_DAFNY'])
@@ -152,6 +155,32 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(Path(self.env['GITHUB_ENV']).read_text(), 'X_DAFNY=%s\n' % (self.root / 'c/dafny'))
         with self.assertRaises(SystemExit):
             workflow.main(['install-dafny', '--cache', 'c', '--toolchain', str(toolchain), '--toolchain-sha256', '0' * 64])
+
+    def test_fetch_dafny_tries_again_and_leaves_stdout_to_the_caller(self):
+        """The sealed toolchain helper downloads once: the archive is put in its cache first, with retries."""
+        archive = b'synthetic archive'
+        key = platform.system() + '-' + platform.machine()
+        tools = {'version': '1.2', 'assets': {key: {'archive': 'd.zip', 'sha256': hashlib.sha256(archive).hexdigest()}}}
+        with tempfile.TemporaryDirectory() as tmp:
+            toolchain = Path(tmp) / 'formal/dafny/toolchain.py'
+            write(toolchain.parent / 'tools.json', json.dumps(tools))
+            cache = Path(tmp) / 'cache'
+            urls = []
+
+            def flaky(request, timeout):
+                urls.append(request.full_url)
+                if len(urls) < 3:
+                    raise TimeoutError('The read operation timed out')
+                return io.BytesIO(archive)
+
+            out = io.StringIO()
+            with patch('urllib.request.urlopen', side_effect=flaky), patch('time.sleep'), redirect_stdout(out), \
+                    redirect_stderr(io.StringIO()):
+                workflow.main(['fetch-dafny', '--cache', str(cache), '--toolchain', str(toolchain)])
+                workflow.main(['fetch-dafny', '--cache', str(cache), '--toolchain', str(toolchain)])
+            self.assertEqual(['https://github.com/dafny-lang/dafny/releases/download/v1.2/d.zip'] * 3, urls)
+            self.assertEqual(archive, (cache / 'd.zip').read_bytes())
+            self.assertEqual('', out.getvalue())
 
     def test_run_pinned(self):
         script = write(self.root / 'tool.py', 'import sys\nsys.exit(int(sys.argv[1]))\n')
