@@ -543,7 +543,13 @@ class OwnPlatformAndConnectProxyTest {
                     session.startHandshake();
                     TestSupport.write(session.getOutputStream(), request);
                     String response = new String(session.getInputStream().readAllBytes(), StandardCharsets.ISO_8859_1);
-                    assertTrue(response.contains("secure-a") && !response.contains("this-is-b"), request + " -> " + response);
+                    if (request.startsWith("GET /")) {
+                        // A Host for another origin is refused (421), never forwarded to a.example and never resolved.
+                        assertTrue(response.startsWith("HTTP/1.1 421") && !response.contains("this-is-b"), request + " -> " + response);
+                    } else {
+                        // An absolute URI is a proxy request for the session's server: it stays there.
+                        assertTrue(response.contains("secure-a") && !response.contains("this-is-b"), request + " -> " + response);
+                    }
                 }
             }
         }

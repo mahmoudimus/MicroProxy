@@ -480,4 +480,34 @@ class BackendHealthTest {
         assertTrue(header.get().startsWith("PROXY TCP4 127.0.0.1 127.0.0.1 "), header.get());
         assertTrue(header.get().endsWith(" " + target.port()), header.get());
     }
+
+    @Test
+    void aRedirectingTargetFailsTheCheckAndTheRedirectIsNotFollowed() throws Exception {
+        // The check is a failure on any status but 2xx; a Location it is given is never visited.
+        for (int status : new int[] {301, 302, 307, 308}) {
+            try (org.microproxy.RedirectTarget target = new org.microproxy.RedirectTarget(status)) {
+                ReverseProxyMode mode = ReverseProxyMode.parse("http://127.0.0.1:" + target.port());
+                BackendHealth.Probe probe = BackendHealth.http(server(), mode, "/healthz");
+                assertEquals(status, probe.probe(Duration.ofSeconds(5)));
+                assertEquals(1, target.redirects());
+                assertEquals(0, target.landings(), "status " + status + " was not followed");
+                BackendHealth health = health(check(1, 1), probe);
+                assertFalse(health.check(), "a redirect is no pass");
+                assertEquals(0, target.landings());
+            }
+        }
+    }
+
+    @Test
+    void aRedirectingH2cTargetIsNotFollowedEither() throws Exception {
+        try (org.microproxy.RedirectTarget target = new org.microproxy.RedirectTarget(302)) {
+            HttpProxyServer h2c = TestBootstrap.bootstrap().withPort(0).withHttp2CleartextOnly(true)
+                    .withReverseProxy("http://127.0.0.1:" + target.port()).start();
+            closing.add(h2c::abort);
+            ReverseProxyMode mode = ReverseProxyMode.parse("h2c://127.0.0.1:" + h2c.getListenAddress().getPort());
+            BackendHealth.Probe probe = BackendHealth.http(server(), mode, "/healthz");
+            assertEquals(302, probe.probe(Duration.ofSeconds(5)));
+            assertEquals(0, target.landings());
+        }
+    }
 }

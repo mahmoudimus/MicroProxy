@@ -120,6 +120,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     final HostResolver serverResolver;
     /** Enforces the destination policy ({@link org.microproxy.DestinationPolicy}) where connections are opened. */
     final DestinationGuard destinations;
+    /** Counts and logs the requests that name another host than their connection reaches. */
+    final HostConsistency hosts;
     final InetSocketAddress localAddress;
     /**
      * The limits servers' responses are read with: {@code withMaxHeaderSize} and HTTP/1 clients'
@@ -419,6 +421,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         stats.checkStatsSources(filtersSource);
         this.failureResponder = b.failureResponder;
         this.destinations = new DestinationGuard(b.destinationPolicy, stats.destination);
+        this.hosts = new HostConsistency(stats.host);
         this.serverResolver = destinations.around(b.serverResolver);
         destinations.listensOn(this::ownTcpAddresses, this::ownUdpAddresses);
         // The destinations the operator configured need no allowance (the exact host:port).

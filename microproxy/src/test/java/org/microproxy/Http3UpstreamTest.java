@@ -117,6 +117,30 @@ class Http3UpstreamTest {
     }
 
     @Test
+    void anAltSvcAdvertisementServesOnlyTheOriginThatSentIt() throws Exception {
+        H3TestOrigin h3 = h3Origin(0);
+        // Only the origin named localhost advertises HTTP/3.
+        HttpHandler advertise = advertising("h3=\":" + h3.port() + "\"; ma=60");
+        HttpHandler plain = TestSupport.fixed(200, "over tcp");
+        HttpsServer tcp = tcpOrigin(exchange -> {
+            String host = exchange.getRequestHeaders().getFirst("Host");
+            (host != null && host.startsWith("localhost:") ? advertise : plain).handle(exchange);
+        });
+        proxy = mitmProxy().start();
+        HttpClient client = client();
+        String url = TestSupport.localhostUrl(tcp, "/hello");
+        assertEquals("over tcp", TestSupport.get(client, url).body());
+        assertEquals("hello over h3", TestSupport.get(client, url).body(), "learned for localhost");
+        // Another origin (the same server by its address) was never advertised: it goes over TCP,
+        // never onto the QUIC connection made for the first.
+        String other = TestSupport.url(tcp, "/hello");
+        assertEquals("over tcp", TestSupport.get(client, other).body());
+        assertEquals("over tcp", TestSupport.get(client, other).body());
+        assertEquals(1, h3.requests.get(), "only localhost's second request went over QUIC");
+        assertEquals(1, h3.connections.get());
+    }
+
+    @Test
     void fallsBackToTcpWhenQuicFailsAndRemembersIt() throws Exception {
         int deadPort;
         try (DatagramSocket nobody = new DatagramSocket(0, TestSupport.LOOPBACK)) {

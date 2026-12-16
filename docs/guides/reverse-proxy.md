@@ -30,7 +30,10 @@ scheme `https` by default, the port 443 for `https` and 80 for `http` and `h2c`.
   the client sent never is.
 - `Host` is set to the upstream's (`example.com`, with the port unless it is the scheme's
   default) before any filter sees the request, unless `--keep-host-header` (`keep_host_header`,
-  `withKeepHostHeader(true)`) keeps the client's.
+  `withKeepHostHeader(true)`) keeps the client's. Either way the `Host` is only what the upstream
+  is told: the connection, the TLS server name and the certificate name are the upstream's, and
+  every request on a client's connection is routed on its own (HTTP/1.1 keep-alive, HTTP/2
+  streams).
 - `https://` upstreams are reached over TLS, validated with the MITM manager's server context
   when one is configured (`--mitm-trust-all` works too) and the JVM's trust store otherwise, and
   over HTTP/2 when the upstream offers it (unless `--no-http2-upstream`). `http://` upstreams get plain HTTP.

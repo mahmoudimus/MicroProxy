@@ -163,6 +163,14 @@ HTTP one, goes to the session's server instead ([In front of an HTTP or HTTPS
 proxy](chained-proxies.md#in-front-of-an-http-or-https-proxy)): the tunnel it opens is intercepted without reading
 its ClientHello, unless the host rules ignore its target.
 
+### Requests for another origin
+
+A session reaches one server, the `CONNECT` target (for a `CONNECT` to an IP address: the name
+of the SNI the client sent, and any name when it sent none). A request in it whose `Host` (or HTTP/2 or
+HTTP/3 `:authority`) names another origin is answered `421 Misdirected Request` before the filters see it, counted in
+`host.mismatch.mitm`, and never forwarded; the client may retry it on a connection of its own. See
+[Host and SNI consistency](../security.md#host-and-sni-consistency).
+
 ### Server TLS failures
 
 When the proxy runs its handshake with the server is the [protocol policy](protocol-policies.md)

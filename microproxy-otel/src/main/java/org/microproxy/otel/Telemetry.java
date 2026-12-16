@@ -195,6 +195,8 @@ public final class Telemetry implements FlowTracer {
             client = HttpClient.newBuilder()
                     .executor(clientExecutor)
                     .connectTimeout(b.timeout)
+                    // Exports go to the collector the operator named: a redirect is a refusal, never followed.
+                    .followRedirects(HttpClient.Redirect.NEVER)
                     // Plain HTTP/1.1 to a collector on http:// (no h2c upgrade); HTTP/2 over TLS.
                     .version(base.getScheme() != null && base.getScheme().equals("https") ? HttpClient.Version.HTTP_2
                             : HttpClient.Version.HTTP_1_1)

@@ -67,8 +67,11 @@ public interface DnsTransport {
      * @return the DNS-over-HTTPS transport
      */
     static DnsTransport https(URI endpoint, Duration timeout) {
+        // Never follows a redirect: the resolver is the one the operator named, and a Location is
+        // another server's, past every check the proxy makes of the servers it connects to.
         java.net.http.HttpClient client = java.net.http.HttpClient.newBuilder()
                 .connectTimeout(timeout)
+                .followRedirects(java.net.http.HttpClient.Redirect.NEVER)
                 .proxy(ProxySelector.getDefault() != null
                         ? ProxySelector.getDefault() : java.net.http.HttpClient.Builder.NO_PROXY)
                 .sslParameters(p256LastParameters())

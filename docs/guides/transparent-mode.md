@@ -29,6 +29,10 @@ The client choosing the server is by design here, as it is for any forward proxy
 proxy takes the client where it was going. Put it where only the clients it serves can reach it.
 Inside an SNI-routed session, an absolute URI is a request for that session's server (as for a
 proxy, [In front of an HTTP or HTTPS proxy](chained-proxies.md#in-front-of-an-http-or-https-proxy)), never for the URI's authority.
+Inside an SNI-routed session a request whose `Host` names another host than the SNI is answered
+`421 Misdirected Request` (counted in `host.mismatch.transparent_tls`); the port is not compared,
+since the client's own is not known. In transparent HTTP the `Host` is the destination, decided for
+each request, even on one connection ([Host and SNI consistency](../security.md#host-and-sni-consistency)).
 A ClientHello without SNI (clients connecting to an IP address send none) cannot be routed: the
 proxy answers with a TLS `unrecognized_name` alert, closes the connection and reports it to
 `ActivityTracker.connectionExceptionCaught`. Such clients cannot send proxy credentials: with

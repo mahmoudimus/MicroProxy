@@ -966,15 +966,22 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
 
         /**
          * The HTTP client to call the service with, such as one with a TLS context for a private
-         * CA. It is not closed by {@link ExternalAuthorization#close()}, and its own timeouts,
-         * redirects and proxy apply. By default the filter makes one: no proxy, no redirects, the
-         * check timeout as connect timeout.
+         * CA. It is not closed by {@link ExternalAuthorization#close()}, and its own timeouts and
+         * proxy apply. It must not follow redirects ({@link HttpClient.Redirect#NEVER}): a service
+         * that redirects would send the proxy to a server nobody judged. By default the filter
+         * makes one: no proxy, no redirects, the check timeout as connect timeout.
          *
          * @param client the client
          * @return this builder
+         * @throws IllegalArgumentException if the client follows redirects
          */
         public Builder httpClient(HttpClient client) {
-            this.httpClient = Objects.requireNonNull(client);
+            Objects.requireNonNull(client);
+            if (client.followRedirects() != HttpClient.Redirect.NEVER) {
+                throw new IllegalArgumentException("the client follows redirects (" + client.followRedirects()
+                        + "): the authorization service's redirects are never followed; use Redirect.NEVER");
+            }
+            this.httpClient = client;
             return this;
         }
 

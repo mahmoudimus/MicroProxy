@@ -82,6 +82,8 @@ class TunnelAgentTest {
         final AtomicInteger failedHandshakes = new AtomicInteger();
         final List<Socket> sockets = new CopyOnWriteArrayList<>();
         volatile IntUnaryOperator answer = n -> 101;
+        /** The {@code Location} of a refusal that redirects, or null for a plain refusal. */
+        volatile String location;
         private final Thread acceptor;
 
         FakeRelay(SSLContext tls) throws IOException {
@@ -131,7 +133,14 @@ class TunnelAgentTest {
                 upgrades.incrementAndGet();
                 int status = answer.applyAsInt(dial);
                 if (status != 101) {
-                    TunnelProbe.refuse(s.getOutputStream(), status);
+                    if (location != null) {
+                        s.getOutputStream().write(("HTTP/1.1 " + status + " Redirect\r\nLocation: " + location
+                                + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                                .getBytes(java.nio.charset.StandardCharsets.ISO_8859_1));
+                        s.getOutputStream().flush();
+                    } else {
+                        TunnelProbe.refuse(s.getOutputStream(), status);
+                    }
                     s.close();
                     return;
                 }
@@ -713,5 +722,21 @@ class TunnelAgentTest {
         h2.get(1, "/still-open");
         assertEquals(200, h2.response(1).status());
         assertEquals(1, relay.dialNanos.size());
+    }
+
+    @Test
+    void aRedirectedUpgradeIsRefusedAndNeverFollowed() throws Exception {
+        // The agent dials the relays it was configured with, and no other: a relay's redirect
+        // (to a server of anyone's) is a refused upgrade, retried with backoff like any other.
+        HttpServer origin = origin(TestSupport.echo());
+        FakeRelay landing = relay();
+        FakeRelay redirecting = relay();
+        redirecting.answer = n -> 307;
+        redirecting.location = "https://localhost:" + landing.server.getLocalPort() + "/.well-known/microproxy-tunnel";
+        start(TestBootstrap.bootstrap().withAgent(agent(origin, redirecting).connections(1)
+                .backoff(RetryBackoff.fixed(Duration.ofMillis(50))).build()));
+        TestSupport.eventually("two redirected upgrades", () -> redirecting.upgrades.get() >= 2);
+        assertEquals(0, landing.dialNanos.size(), "the redirect was not followed: nothing connected to its target");
+        assertEquals(0, landing.upgrades.get());
     }
 }
