@@ -119,6 +119,10 @@ final class ClientFlowContext extends FlowContext {
     private volatile InetSocketAddress directClientAddress;
     /** The destination of the PROXY header the connection started with, or null. */
     private volatile InetSocketAddress proxyProtocolDestination;
+    /** The client address a trusted hop's {@code X-Forwarded-For} or {@code Forwarded} gave this exchange, or null. */
+    private volatile InetSocketAddress derivedClientAddress;
+    /** The credential the exchange's client authenticated with (what {@code ProxyAuthenticator.credentials()} is keyed by), or null. */
+    private volatile String principal;
     private volatile FlowTrace trace = FlowTrace.NONE;
 
     ClientFlowContext(
@@ -593,7 +597,43 @@ final class ClientFlowContext extends FlowContext {
     @Override
     public InetSocketAddress getDirectClientAddress() {
         InetSocketAddress direct = directClientAddress;
-        return direct != null ? direct : getClientAddress();
+        if (direct != null) return direct;
+        return connectionFlow != null ? connectionFlow.getDirectClientAddress() : super.getClientAddress();
+    }
+
+    /** The client address of the exchange: the one a trusted hop's header gave it ({@link #derivedClientAddress}), else the connection's. */
+    @Override
+    public InetSocketAddress getClientAddress() {
+        InetSocketAddress derived = derivedClientAddress;
+        if (derived != null) return derived;
+        // A stream of an intercepted session has the client of the CONNECT that opened the session.
+        return connectionFlow != null ? connectionFlow.getClientAddress() : super.getClientAddress();
+    }
+
+    /** The address of the client connection (the PROXY header's source when it had one), whatever a trusted hop's header says of an exchange. */
+    InetSocketAddress connectionClientAddress() {
+        return super.getClientAddress();
+    }
+
+    /** Records the client address derived from a trusted hop's headers for the exchange now starting, or null for none. */
+    void derivedClientAddress(InetSocketAddress address) {
+        derivedClientAddress = address;
+    }
+
+    /** The address recorded by {@link #derivedClientAddress(InetSocketAddress)}, or null. */
+    InetSocketAddress derivedClientAddressOrNull() {
+        return derivedClientAddress;
+    }
+
+    /** Records the credential the client authenticated with, or null when it did not. */
+    void principal(String principal) {
+        this.principal = principal;
+    }
+
+    /** {@return the credential the client authenticated with, or null; a stream of a session has its connection's} */
+    String principal() {
+        String own = principal;
+        return own != null || connectionFlow == null ? own : connectionFlow.principal();
     }
 
     void addBytesReceived(long n) {

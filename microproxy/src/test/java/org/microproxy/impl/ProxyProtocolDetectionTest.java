@@ -65,7 +65,22 @@ class ProxyProtocolDetectionTest {
         assertFalse(trusted.trusts(InetSocketAddress.createUnresolved("10.0.0.1", 1)));
         assertTrue(ProxyProtocol.TrustedSources.ALL.trusts(new InetSocketAddress("203.0.113.1", 1)));
         assertTrue(ProxyProtocol.TrustedSources.parse(List.of("0.0.0.0/0")).trusts(new InetSocketAddress("8.8.8.8", 1)));
-        assertFalse(ProxyProtocol.TrustedSources.parse(List.of("0.0.0.0/0")).trusts(new InetSocketAddress("::2", 1)));
+        assertFalse(ProxyProtocol.TrustedSources.parse(List.of("0.0.0.0/0")).trusts(new InetSocketAddress("2001:db8::2", 1)));
+    }
+
+    @Test
+    void anIpv4CompatibleAddressIsTrustedAsTheIpv4AddressAsThePolicyReadsIt() throws Exception {
+        ProxyProtocol.TrustedSources trusted = ProxyProtocol.TrustedSources.parse(List.of("10.0.0.0/8"));
+        // ::a.b.c.d is a.b.c.d to the destination policy (DestinationPolicy.Scope), so it is to the trust list
+        assertTrue(trusted.trusts(new InetSocketAddress(java.net.InetAddress.getByName("::10.1.2.3"), 1)));
+        assertFalse(trusted.trusts(new InetSocketAddress(java.net.InetAddress.getByName("::11.1.2.3"), 1)));
+        assertFalse(trusted.trusts(new InetSocketAddress(java.net.InetAddress.getByName("::1"), 1)));
+        org.microproxy.DestinationPolicy.Scope scope = org.microproxy.DestinationPolicy.Scope.of(List.of("10.0.0.0/8"), List.of());
+        for (String text : List.of("::10.1.2.3", "::11.1.2.3", "::1", "::", "::ffff:10.1.2.3", "64:ff9b::10.1.2.3")) {
+            java.net.InetAddress a = java.net.InetAddress.getByName(text);
+            if (text.startsWith("64:ff9b")) continue; // NAT64: the policy's, not the trust list's, to read
+            assertEquals(scope.permits(null, a, 1), trusted.trusts(new InetSocketAddress(a, 1)), text);
+        }
     }
 
     @Test

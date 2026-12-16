@@ -118,6 +118,31 @@ class ReverseTunnelAccessTest {
         return o;
     }
 
+    @Test
+    void aRelaysUserAuthenticationFailuresAreCountedAndLoggedAsDecisions() throws Exception {
+        Origin privOrigin = origin();
+        HttpProxyServer relay = relay(r -> r
+                .route(Route.hostSuffix(".relay.test"))
+                .userAuthenticator(OriginBasicAuthenticator.ofUsers(Map.of("alice", "alice-pw", "bob", "bob-pw")))
+                .backend("priv").access(Access.users(Set.of("alice"))),
+                b -> b.withMetrics(true));
+        agent(relay, "priv", "priv-t0ken", privOrigin, a -> a.forwardUser(true));
+        try (PolicyLines lines = new PolicyLines(false)) {
+            assertEquals(401, exchange(relay, "GET", "priv.relay.test", "/one").status());
+            assertEquals(401, exchange(relay, "GET", "priv.relay.test", "/two", "Authorization: " + basic("alice", "wrong")).status());
+            assertEquals(403, exchange(relay, "GET", "priv.relay.test", "/three", "Authorization: " + basic("bob", "bob-pw")).status());
+            assertEquals(200, exchange(relay, "GET", "priv.relay.test", "/four", "Authorization: " + basic("alice", "alice-pw")).status());
+            assertEquals(3, lines.all().size(), lines.all().toString());
+            assertEquals(1, lines.with("decision=denied", "kind=auth", "reason=missing", "backend=priv", "host=priv.relay.test").size());
+            assertEquals(1, lines.with("decision=denied", "kind=auth", "reason=rejected", "backend=priv").size());
+            assertEquals(1, lines.with("decision=denied", "kind=auth", "reason=access_denied", "backend=priv").size());
+        }
+        assertEquals(3, MetricsAssertions.value(relay.getStats(), "auth.failures"));
+        assertEquals(1, MetricsAssertions.value(relay.getStats(), "auth.failures.missing"));
+        assertEquals(1, MetricsAssertions.value(relay.getStats(), "auth.failures.rejected"));
+        assertEquals(1, MetricsAssertions.value(relay.getStats(), "auth.failures.access_denied"));
+    }
+
     private HttpProxyServer relay(Consumer<RelayOptions.Builder> options, Consumer<HttpProxyServerBootstrap> more) {
         SslContextSource tls = () -> TUNNEL_TLS;
         RelayOptions.Builder r = RelayOptions.builder().authenticator(TOKENS).tunnelPort(0).tls(tls);

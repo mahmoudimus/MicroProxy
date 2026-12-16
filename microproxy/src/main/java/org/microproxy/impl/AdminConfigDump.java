@@ -201,6 +201,8 @@ final class AdminConfigDump {
         proxyProtocol.put("trusted_sources", b.proxyProtocolTrustedSources.entries());
         proxyProtocol.put("send", b.sendProxyProtocol);
         boot.put("proxy_protocol", proxyProtocol);
+        boot.put("trusted_proxies", b.trustedProxies.entries());
+        boot.put("trusted_proxy_header", b.trustedProxyHeader.text());
         boot.put("throttle", Map.of("read_bytes_per_second", server.readLimiter.rate(),
                 "write_bytes_per_second", server.writeLimiter.rate()));
         Map<String, Object> pool = new LinkedHashMap<>();
@@ -276,6 +278,16 @@ final class AdminConfigDump {
             auth.put("authenticator", b.proxyAuthenticator.getClass().getName());
             auth.put("realm", b.proxyAuthenticator.getRealm());
             auth.put("credentials", REDACTED);
+            // The names and what each is bound to are configuration, not secrets: the secrets are the passwords.
+            Map<String, Object> bindings = new LinkedHashMap<>();
+            b.proxyAuthenticator.credentials().forEach((name, binding) -> {
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("source", binding.sources());
+                m.put("upstream", binding.upstream().upstreams());
+                m.put("ports", binding.upstream().hasPorts() ? binding.upstream().ports() : java.util.List.of());
+                bindings.put(name, m);
+            });
+            auth.put("configured_credentials", bindings);
         }
         boot.put("proxy_authentication", auth);
         Map<String, Object> mitm = null;

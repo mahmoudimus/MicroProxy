@@ -32,6 +32,11 @@ not a substitute for security analysis.
   network, and name the load balancers with `--proxy-protocol-trusted-sources`, so that a header
   from any other peer closes its connection. `%DOWNSTREAM_DIRECT_REMOTE_ADDRESS%` logs the TCP
   peer either way ([PROXY protocol](guides/forward-proxy.md#proxy-protocol)).
+- **Forwarding headers** name the client only when a hop the operator trusts says so:
+  `--trusted-proxies` lists the hops whose `X-Forwarded-For` or `Forwarded` count, and the client
+  is the right-most address that is not itself trusted ([Who the client is](#who-the-client-is)).
+- **A credential can be bound** to the addresses it may be used from and the upstreams it may
+  reach, and its traffic is counted by credential ([Credential binding](#credential-binding)).
 - **The admin API** can drain and stop the proxy. It listens on `127.0.0.1` unless told otherwise,
   takes a token (`--admin-token`, `--admin-token-file`) and refuses to start on an address that is
   not loopback without one (`--admin-insecure` overrides, with a warning; the read-only stats
@@ -486,8 +491,9 @@ the new destination is judged by the whole policy). A `Host` that names another 
 intercepted session is refused with `421` ([Host and SNI consistency](#host-and-sni-consistency)).
 Only an operator's filter or script can move a destination.
 
-**Logging.** Denials are logged at INFO, at most ten lines a second; a line says how many were
-left out, and `destination.denied.<reason>` counts all of them.
+**Logging.** Denials are logged at INFO as [one decision line each](#what-is-logged), at most ten
+lines a second for each kind; the next line says how many were left out, and
+`destination.denied.<reason>` counts all of them.
 
 - **Forward proxy:** the client chooses the server, by design, as with any forward proxy; the
   destination policy decides which are off limits. Filters may refuse more (`clientToProxyRequest`,
@@ -564,6 +570,194 @@ must not follow redirects (`Redirect.NEVER`), or the builder refuses it.
 
 If something is ever made to follow redirects, it must judge every hop with the whole destination
 policy, cap the number of hops, and refuse a hop from `https` to `http`.
+
+## Who the client is
+
+Logs, statistics, rate and concurrency limiters, [external authorization](guides/external-authorization.md),
+filters and scripts, and the source blocks of a [credential](#credential-binding) all use one
+address for the client, `FlowContext.getClientAddress()` (`%DOWNSTREAM_REMOTE_ADDRESS%` in access
+logs). It is, in this order:
+
+1. **A trusted hop's header.** When the peer is one of `--trusted-proxies`
+   (`trusted_proxies`, `withTrustedProxies(...)`: addresses and CIDR ranges), the client is read
+   from the one header those hops write, named by `--trusted-proxy-header` (`trusted_proxy_header`,
+   `withTrustedProxyHeader(...)`): `x-forwarded-for` (the default; every such header, in order, as one
+   list) or `forwarded` (RFC 7239, its `for=` of each element). The other header is never read, even
+   when present: a client can write it, and with hops that write only `Forwarded` a client's own
+   `X-Forwarded-For` would otherwise name it. The
+   peer is the one that connected, or the address a PROXY header named. The walk goes from the right:
+   the address a trusted hop vouches for becomes the candidate, and the first one that is not itself
+   trusted is the client, the *right-most untrusted address*. Addresses to the left of it are what
+   some client wrote, and are never read. When every address is trusted, the left-most is the client.
+2. **The PROXY protocol header's source**, when one was accepted ([PROXY
+   protocol](guides/forward-proxy.md#proxy-protocol), v1 and v2, with `--proxy-protocol-trusted-sources`).
+3. **The TCP peer.**
+
+A request from a peer that is not trusted is judged by that peer's own address, whatever headers
+it carries: a client cannot give itself an address by writing a header. With no trusted hop (the
+default) the headers are never read. The request is judged for each request, not each connection: a
+hop may send the requests of different clients on one connection, and each HTTP/2 or HTTP/3 stream
+has its own client.
+
+A value that cannot be read ends the walk at the hop that vouched for it, and that hop is the
+client: a malformed entry, `unknown`, an obfuscated identifier (`_hidden`), an empty element, a
+host name, a number in decimal, octal or hexadecimal form, a leading zero, a port over 65535, or an
+IPv6 address in `Forwarded` without brackets. Values are read as addresses and never looked up.
+IPv4 is dotted decimal without leading zeros, IPv6 the standard text forms with any embedded IPv4
+address in the same strict form (`::ffff:010.1.1.1` is not an address; an IPv4-mapped one is the IPv4
+address), and a port may follow (`203.0.113.9:4711`, `[2001:db8::1]:4711`) in canonical decimal, 1 to
+65535 (`0080`, `+80` and `0` are not ports). A list is read from its last 64
+entries; a longer one is cut there, and the walk stops at the cut.
+
+What sees which address: `FlowContext.getClientAddress()` is the derived one for filters, scripts,
+trackers, limiters, external authorization (its `X-Forwarded-For`) and access logs;
+`getDirectClientAddress()` (`%DOWNSTREAM_DIRECT_REMOTE_ADDRESS%`) is the TCP peer;
+`ClientDetails.getClientAddress()`, which belongs to the connection, stays the connection's address
+(the PROXY header's source, else the peer). The per-client connection limit counts connections as
+they are accepted, before any header is read ([Client connection limits](#client-connection-limits)).
+The proxy forwards `X-Forwarded-For` and `Forwarded` to the server as it received them.
+
+## What is logged
+
+Every policy decision is one line in the `key=value` form, written by the logger
+`org.microproxy.impl.DecisionLog`:
+
+```text
+policy decision=denied kind=destination reason=loopback client=203.0.113.9:51234 user=alice host=127.0.0.1 upstream=127.0.0.1:8080
+policy decision=denied kind=destination reason=connect_port client=203.0.113.9:51240 host=example.com port=8080
+policy decision=denied kind=credential reason=credential_upstream client=203.0.113.9:51244 user=alice host=db.example upstream=198.51.100.7:5432
+policy decision=denied kind=auth reason=rejected client=203.0.113.9:51250 host=example.com port=443
+policy decision=denied kind=host reason=mitm client=203.0.113.9:51260 host=other.example reaches=origin.example:443 action=421
+policy decision=allowed kind=destination reason=allowed_by_cidr client=10.1.2.3:51270 host=db.internal upstream=10.20.0.5:5432
+```
+
+| Key | Value |
+|---|---|
+| `decision` | `denied` (INFO), `allowed` (DEBUG), or `suppressed` (the line after a burst, with `count=`) |
+| `kind` | `destination` (the destination policy, and the `CONNECT` port and IP-literal rules), `credential` (a binding), `auth`, `host` (Host and SNI consistency), `loop` (a request that would loop through the proxy: `reason=via`, its `Via` names this proxy, `508`; `origin_form`; `invalid_max_forwards`, `400`), `trace` (`reason=not_allowed`, a `TRACE`, `405`) |
+| `reason` | the code the counter uses: `destination.denied.<reason>`, `auth.failures.<reason>` (`missing`, `rejected`), `host.mismatch.<where>`, `origin_form` for the loop guard |
+| `client` | the client address, [as above](#who-the-client-is); `direct` is added when the TCP peer is another |
+| `user` | the credential the client authenticated with, when it did |
+| `host` | the destination as the client named it (no user information, no path or query); `port` is added when no address was resolved |
+| any value | cut at 200 characters, whether it is quoted or not (a user name, a method or a host a client chose cannot make a long line) |
+| `upstream` | the resolved `address:port` the policy judged, when there is one (a literal's own address, or what a name resolved to; a refused name answers the client as unresolved, and only the log says which address) |
+
+Denials are rate-limited for each kind, ten lines a second, as the destination policy's always
+were: the counters count every one, and a line says how many were left out
+(`policy decision=suppressed kind=destination count=15 window=1s`), when the second ends, whether
+or not anything else is denied after it. A connection the policy let
+through is one DEBUG line, which is not rate-limited because it is off by default; at INFO the
+[access log](observability/access-logs.md) is its record. It has the resolved upstream address
+(`%UPSTREAM_REMOTE_ADDRESS%`, which is in Envoy's default format as `%UPSTREAM_HOST%`; `-` for a
+request refused before a connection was made), the client the proxy acted on
+(`%DOWNSTREAM_REMOTE_ADDRESS%`) and the credential (`%MP_USER%`), for every exchange, `CONNECT`
+tunnel and SOCKS client.
+The loop guard refuses a request in origin-form (the client takes the proxy for its origin) and
+logs it as `kind=loop reason=origin_form`. A request refused for a `Via` that names this proxy, for a
+malformed `Max-Forwards`, or for being a `TRACE` is a line too (with `method=`), next to the counters
+of [loops, `TRACE` and `Max-Forwards`](#loops-trace-and-max-forwards).
+
+## Credential binding
+
+A credential of the proxy's authenticator may be bound to where it can be used from and what it can
+reach. Without a binding it works from any address to any destination the destination policy allows,
+as before.
+
+`--proxy-auth-file <file>` (`proxy_auth_file`, `BasicCredentials.load(path)`) installs Basic
+authentication from a UTF-8 file with one credential a line: `user:password`, split at the first
+`:`, the form `--tunnel-user-auth` reads; blank lines and lines that start with `#` are skipped. A
+binding follows the password as whitespace-separated `key=value` tokens, each key once:
+
+```text
+# anyone on the team, from anywhere
+alice:s3cret
+# only from the office and the VPN, only to the API and its CDN, only on the web ports
+bob:hunter2  source=203.0.113.0/24,198.51.100.7  upstream=api.example.com,*.cdn.example.com,192.0.2.0/24  ports=443,8000-8100
+# a service that may reach one database host and nothing else
+batch:pw-with spaces  upstream=db.example.com ports=5432
+```
+
+| Key | Entries | Meaning |
+|---|---|---|
+| `source=` | addresses and CIDR blocks | the client address ([as above](#who-the-client-is)) must be in one of them |
+| `upstream=` | host names, `*.suffix`, addresses and CIDR blocks | the destination must be one of them: its name equals a host or is under a `*.suffix` (not the suffix itself: list it too), or its address is in a block |
+| `ports=` | ports and ranges | the destination's port must be one of them |
+
+The tokens are read from the end of the line while they start with `source=`, `upstream=` or
+`ports=`, so a line without them is read as it always was, spaces in a password included. A
+password that itself ends in a space and one of those keys cannot be used on a line with bindings.
+Any run of whitespace separates the password from the first binding token and the tokens from one
+another, and is not part of the password; a password may contain spaces (`bob:two words  source=...`
+is the password `two words`), but not end in whitespace on a line with bindings. A user name must
+not start or end with whitespace, a byte order mark at the start of the file is ignored, and an IPv6
+address is written without brackets (`upstream=2001:db8::/32`). A line that cannot be read, a
+duplicate user, an empty password and the user `other` (the metrics
+series of the users without a credential of their own) are refused at startup, with the file and the
+line number. In the library, `BasicCredentials.builder()` and `CredentialBinding.builder()` build the
+same, and any `ProxyAuthenticator` can publish its credentials' bindings with `credentials()`.
+Passwords are kept as SHA-256 digests, compared in constant time, with a dummy comparison for a user
+that does not exist.
+
+**When a request is authenticated.** An HTTP/1 connection is authenticated by its first request, and
+its later requests were served as the credential of that one. Now a request is authenticated again
+when it carries another `Proxy-Authorization` than the one that authenticated the connection (a
+failure is a `407`, counted in `auth.failures`, and the connection is not authenticated any more;
+a success makes the new credential's binding and counters apply), and **every** request is
+authenticated when any credential of the authenticator is bound to anything, or when the peer is one
+of the `--trusted-proxies` (a hop sends the requests of many clients down one connection): a request
+with no `Proxy-Authorization` on such a connection is a `407`, not a request served as the one
+before it. Without bindings and without trusted hops, a request without credentials on an
+authenticated connection is still served as that connection's, as before. HTTP/2 and HTTP/3 streams
+each authenticate on their own, as they did; the requests of an intercepted session are the
+`CONNECT`'s, and its streams have the credential of their `CONNECT`. SOCKS and transparent
+connections keep what their handshake decided.
+
+**What is enforced.** The authenticator identifies the client; the proxy enforces the binding after
+that, on every request (a connection that authenticated once is judged again for each request, and
+each HTTP/2 or HTTP/3 stream for its own credential):
+
+- **Source.** A client address outside the blocks is answered `403`, for HTTP forward requests,
+  `CONNECT`, HTTP/2 and HTTP/3 streams, and SOCKS (the "connection not allowed" reply). It is `403`
+  and not `407`: the client authenticated, and asking for credentials again would not help. It is
+  counted in `destination.denied.credential_source` and `credential.<name>.rq_denied`, and logged as
+  `kind=credential reason=credential_source`.
+- **Upstream.** The destination is judged *after* the destination policy, on the same address at the
+  same place, the connect: a binding can only narrow what the policy allows, never open what it
+  denies (a credential that lists `127.0.0.0/8` still gets `loopback` from the policy, and an
+  `--allow-internal` allowance does not open a destination the binding leaves out). A refused
+  port, literal or name is answered `403`. A name that the binding judges by its address
+  (an `upstream=` with blocks and no entry for the name) is looked up once when the request is made,
+  and answered as a name that did not resolve (`502`, the same body) when its address is outside the
+  blocks, so that the answer does not tell a client which names resolve where: the rule of the destination
+  policy. Counted in `destination.denied.credential_upstream`, logged as `kind=credential
+  reason=credential_upstream`. The destinations the operator configured for itself (a reverse
+  proxy's upstream, an agent's target) are not any client's: a binding's upstream list does not apply
+  to them.
+- **Chained proxies.** Where a chained proxy resolves a name itself, its address is never seen
+  here, so the binding judges what can be judged, as the policy does: the port, an IP literal and
+  the name. A name that an `upstream=` list with blocks and no entry for it would judge by its
+  address is looked up locally; when that lookup fails there, it is refused (its address cannot be
+  judged).
+- **Connections that are open already** (a pooled HTTP/1 connection, an HTTP/2 connection) are for
+  one origin, found by its name and port: the name and port of each request are judged, but the
+  address of a name that the binding judges by its address is the one it resolves to when the
+  request is made, which a connection opened earlier may not be at.
+- **Transparent QUIC flows** that an authenticator accepted without credentials (a loopback trust,
+  say) have the credential's source block judged when the flow is decided on, and its upstream list
+  where the flow's datagrams are sent.
+- **Where it does not apply:** a reverse-tunnel relay's requests go down its agents' tunnels, to no
+  address, so an upstream list says nothing about them (the source blocks apply as everywhere;
+  relays and agents have settings of their own for their users and agents,
+  `--tunnel-user-auth` and `--tunnel-tokens`), and transparent QUIC flows carry no credentials.
+
+**Counters by credential.** `credential.<name>.rq_total`, `rq_denied`, `rx_bytes` and `tx_bytes`
+(label `microproxy_credential`; [stats](reference/stats.md)) count the exchanges, refusals and bytes
+of each credential the authenticator is configured with, and `credential.other.*` those of every other
+user name it accepted. Only configured credentials get a series of their own, at most
+`--stats-max-clusters` of them (100 by default; the rest count in `other`), so a flood of made-up
+names cannot make series: the number of series is the number you configured. The series exist (at
+0) from startup. An alert on a sudden jump in `rate(credential_rq_total)` or `tx_bytes` of one
+credential, or on any `credential.other` traffic, needs nothing else.
 
 ## Trust settings
 

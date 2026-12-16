@@ -15,10 +15,8 @@ import java.util.function.LongSupplier;
  */
 final class HostConsistency {
 
-    private static final System.Logger LOG = System.getLogger(HostConsistency.class.getName());
-
     /** How many mismatches are logged in one second; the rest are counted, and said to be suppressed. */
-    static final int LINES_PER_SECOND = DestinationGuard.DENIAL_LINES_PER_SECOND;
+    static final int LINES_PER_SECOND = DecisionLog.LINES_PER_SECOND;
 
     /** Where a mismatch was found: the {@code <where>} of {@code host.mismatch.<where>}. */
     enum Where {
@@ -41,29 +39,24 @@ final class HostConsistency {
     }
 
     private final ProtocolStats.HostStats stats;
-    private final LongSupplier clock;
-    private final int linesPerSecond;
-    private final Object lock = new Object();
-    private long windowStart;
-    private boolean windowStarted;
-    private int windowLines;
-    private long windowSuppressed;
-    private final java.util.concurrent.atomic.AtomicLong linesLogged = new java.util.concurrent.atomic.AtomicLong();
-    private final java.util.concurrent.atomic.AtomicLong linesSuppressed = new java.util.concurrent.atomic.AtomicLong();
+    private final DecisionLog log;
 
     HostConsistency(ProtocolStats.HostStats stats) {
-        this(stats, System::nanoTime, LINES_PER_SECOND);
+        this(stats, new DecisionLog());
     }
 
     HostConsistency(ProtocolStats.HostStats stats, LongSupplier clock, int linesPerSecond) {
+        this(stats, new DecisionLog(clock, linesPerSecond));
+    }
+
+    HostConsistency(ProtocolStats.HostStats stats, DecisionLog log) {
         this.stats = stats;
-        this.clock = clock;
-        this.linesPerSecond = linesPerSecond;
+        this.log = log;
     }
 
     /** {@return how many mismatches were written to the log, and how many the rate limit suppressed (for tests)} */
     long[] logLines() {
-        return new long[] {linesLogged.get(), linesSuppressed.get()};
+        return log.logLines(DecisionLog.Kind.HOST);
     }
 
     /**
@@ -76,34 +69,8 @@ final class HostConsistency {
      */
     void mismatch(Where where, String sent, String reaches, String action) {
         stats.mismatch(where);
-        String line = null;
-        String summary = null;
-        long now = clock.getAsLong();
-        synchronized (lock) {
-            if (now - windowStart >= 1_000_000_000L || !windowStarted) {
-                windowStarted = true;
-                if (windowSuppressed > 0) {
-                    summary = windowSuppressed + " host mismatch(es) not logged in the last second (see the"
-                            + " host.mismatch stats)";
-                }
-                windowStart = now;
-                windowLines = 0;
-                windowSuppressed = 0;
-            }
-            if (windowLines < linesPerSecond) {
-                windowLines++;
-                linesLogged.incrementAndGet();
-                line = "host mismatch (" + where.code() + "): the request names " + DestinationGuard.printable(sent)
-                        + " on a connection that reaches " + DestinationGuard.printable(reaches) + " (" + action + ")";
-            } else {
-                windowSuppressed++;
-                linesSuppressed.incrementAndGet();
-            }
-        }
-        // (The rate limit counts what it would write, whether or not INFO is on.)
-        if (!LOG.isLoggable(System.Logger.Level.INFO)) return;
-        if (summary != null) LOG.log(System.Logger.Level.INFO, summary);
-        if (line != null) LOG.log(System.Logger.Level.INFO, line);
+        log.denied(DecisionLog.Kind.HOST, where.code(), DestinationGuard.printable(sent), null,
+                "reaches", DestinationGuard.printable(reaches), "action", action);
     }
 
     /**

@@ -320,6 +320,51 @@ class Http3ConnectTest {
     }
 
     @Test
+    void aCredentialsBindingHoldsInsideAnInterceptedConnectStreamOverHttp11AndHttp2() throws Exception {
+        HttpsServer origin = httpsOrigin();
+        com.sun.net.httpserver.HttpServer other = TestSupport.origin(TestSupport.fixed(200, "other"));
+        closeables.add(() -> other.stop(0));
+        int tlsPort = origin.getAddress().getPort();
+        proxy = forwardProxy().withMetrics(true).withManInTheMiddle(mitmManager()).withHttp2(true)
+                .withProxyAuthenticator(org.microproxy.extras.BasicCredentials.parse("t",
+                        List.of("alice:pw upstream=localhost ports=" + tlsPort, "erin:pw")))
+                .withFiltersSource((original, ctx) -> new HttpFiltersAdapter(original, ctx) {
+                    @Override
+                    public HttpResponse clientToProxyRequest(HttpObject o) {
+                        if (o instanceof HttpRequest r && r.uri().endsWith("/elsewhere")) {
+                            r.setUri("http://127.0.0.1:" + other.getAddress().getPort() + "/");
+                        }
+                        return null;
+                    }
+                }).start();
+        String target = "localhost:" + tlsPort;
+        for (String user : List.of("alice", "erin")) {
+            String auth = "Basic " + java.util.Base64.getEncoder().encodeToString((user + ":pw").getBytes(StandardCharsets.UTF_8));
+            int moved = user.equals("alice") ? 403 : 200;
+            // HTTP/1.1 inside the stream
+            H3TestClient.Tunnel one = client().open(H3TestClient.connect(target, new io.github.mahmoudimus.http3.HeaderField("proxy-authorization", auth)));
+            assertEquals(200, one.status);
+            SSLSocket tls = tlsOver(one, tlsPort, "http/1.1");
+            write(tls.getOutputStream(), "GET /elsewhere HTTP/1.1\r\nHost: " + target + "\r\nConnection: close\r\n\r\n");
+            String answer = new String(tls.getInputStream().readAllBytes(), StandardCharsets.ISO_8859_1);
+            assertTrue(answer.startsWith("HTTP/1.1 " + moved), user + ": " + answer);
+            tls.close();
+            // HTTP/2 inside the stream
+            H3TestClient.Tunnel two = client().open(H3TestClient.connect(target, new io.github.mahmoudimus.http3.HeaderField("proxy-authorization", auth)));
+            assertEquals(200, two.status);
+            SSLSocket tls2 = tlsOver(two, tlsPort, "h2");
+            try (H2TestClient inner = H2TestClient.over(tls2, target).handshake()) {
+                inner.get(1, "/here");
+                inner.get(3, "/elsewhere");
+                assertEquals(200, inner.response(1).status(), user);
+                assertEquals(moved, inner.response(3).status(), user);
+            }
+        }
+        assertEquals(2, MetricsAssertions.value(proxy.getStats(), "destination.denied.credential_upstream"));
+        assertEquals(2, MetricsAssertions.value(proxy.getStats(), "credential.alice.rq_denied"));
+    }
+
+    @Test
     void plainHttpInsideAConnectStreamIsServedAsHttp() throws Exception {
         List<String> requests = new CopyOnWriteArrayList<>();
         com.sun.net.httpserver.HttpServer origin = TestSupport.origin(TestSupport.echo());

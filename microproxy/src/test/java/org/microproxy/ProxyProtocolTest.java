@@ -84,6 +84,26 @@ class ProxyProtocolTest {
         assertEquals("", response);
     }
 
+    @Test
+    void aHeaderWithAnAddressThatIsNotAStrictLiteralClosesTheConnectionAndLooksNothingUp() throws Exception {
+        for (org.microproxy.ProxyProtocolMode mode : org.microproxy.ProxyProtocolMode.values()) {
+            if (mode == org.microproxy.ProxyProtocolMode.OFF) continue;
+            proxy = TestBootstrap.bootstrap().withPort(0).withAcceptProxyProtocol(mode).start();
+            java.util.List<String> looked = org.microproxy.impl.RecordingResolverProvider.record();
+            try {
+                for (String bad : new String[] {"256.1.1.1", "1.2.3", "127.1", "2130706433", "0177.0.0.1", "a.example", "999999999999"}) {
+                    String response = TestSupport.rawExchange(proxy.getListenAddress(), "PROXY TCP4 " + bad + " 198.51.100.1 51234 443\r\n"
+                            + "GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n");
+                    assertEquals("", response, mode + " " + bad);
+                }
+                assertEquals(java.util.List.of(), looked, mode + ": nothing was looked up");
+            } finally {
+                org.microproxy.impl.RecordingResolverProvider.stop();
+                proxy.abort();
+            }
+        }
+    }
+
     /** An origin that records each connection's bytes up to the end of the first request head. */
     private static TestSupport.RawServer recordingOrigin(CompletableFuture<String> received) {
         return TestSupport.rawServer(s -> {

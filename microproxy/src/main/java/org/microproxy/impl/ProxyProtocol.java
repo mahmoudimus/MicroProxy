@@ -112,14 +112,19 @@ final class ProxyProtocol {
     }
 
     private static Header parseV1(String rest) throws IOException {
-        String[] parts = rest.split(" ");
+        // Single spaces, and no empty field: "a  b" and a trailing space are not the header the spec describes.
+        String[] parts = rest.split(" ", -1);
         if (parts.length >= 1 && parts[0].equals("UNKNOWN")) return new Header(null, null);
         if (parts.length != 5 || !(parts[0].equals("TCP4") || parts[0].equals("TCP6"))) {
             throw new ProtocolException("bad PROXY v1 header");
         }
+        for (String part : parts) {
+            if (part.isEmpty()) throw new ProtocolException("bad PROXY v1 header");
+        }
         try {
-            InetAddress src = literal(parts[1]);
-            InetAddress dst = literal(parts[2]);
+            boolean v6 = parts[0].equals("TCP6");
+            InetAddress src = literal(parts[1], v6);
+            InetAddress dst = literal(parts[2], v6);
             return new Header(
                     new InetSocketAddress(src, port(parts[3])), new InetSocketAddress(dst, port(parts[4])));
         } catch (IllegalArgumentException e) {
@@ -138,15 +143,18 @@ final class ProxyProtocol {
                 new InetSocketAddress(InetAddress.getByAddress(dst), dport));
     }
 
-    private static InetAddress literal(String text) throws IOException {
-        // Only accept literals: never trigger a DNS lookup on untrusted input.
-        if (!Tls.isIpLiteral(text)) throw new IllegalArgumentException(text);
-        return InetAddress.getByName(text);
+    private static InetAddress literal(String text, boolean v6) {
+        // Only strict literals, read by our own parser, and of the family the header names: the JDK's getByName
+        // reads 1.2.3, 127.1, 2130706433 and 010.1.1.1 as addresses, and looks other digit-and-dot strings
+        // (256.1.1.1, 999999999999) up in DNS, on the word of an untrusted header.
+        InetAddress address = ClientAddresses.literal(text);
+        if (address == null || (text.indexOf(':') >= 0) != v6) throw new IllegalArgumentException(text);
+        return address;
     }
 
     private static int port(String text) {
-        int p = Integer.parseInt(text);
-        if (p < 0 || p > 65535) throw new IllegalArgumentException(text);
+        int p = ClientAddresses.port(text, true);
+        if (p < 0) throw new IllegalArgumentException(text);
         return p;
     }
 
@@ -180,6 +188,11 @@ final class ProxyProtocol {
          * @throws IllegalArgumentException for an entry that is neither
          */
         static TrustedSources parse(List<String> sources) {
+            return parse(sources, "PROXY protocol trusted source");
+        }
+
+        /** As {@link #parse(List)}, for a list that is called {@code label} in errors. */
+        static TrustedSources parse(List<String> sources, String label) {
             List<Range> ranges = new ArrayList<>();
             List<String> entries = new ArrayList<>();
             for (String raw : sources) {
@@ -187,18 +200,18 @@ final class ProxyProtocol {
                 if (entry.isEmpty()) continue;
                 int slash = entry.indexOf('/');
                 String text = slash < 0 ? entry : entry.substring(0, slash);
-                byte[] network = address(text, raw);
+                byte[] network = address(text, raw, label);
                 // An IPv4-mapped IPv6 range (::ffff:10.0.0.0/104) is matched as the IPv4 range it maps.
                 int bits = IPV4.matcher(text).matches() || network.length == 16 ? network.length * 8 : 128;
                 int prefix = bits;
                 if (slash >= 0) {
                     String length = entry.substring(slash + 1);
                     if (length.isEmpty() || length.length() > 3 || !length.chars().allMatch(c -> c >= '0' && c <= '9')) {
-                        throw new IllegalArgumentException("bad CIDR prefix length in PROXY protocol trusted source: " + raw);
+                        throw new IllegalArgumentException("bad CIDR prefix length in " + label + ": " + raw);
                     }
                     prefix = Integer.parseInt(length);
                     if (prefix > bits || (bits == 128 && network.length == 4 && prefix < 96)) {
-                        throw new IllegalArgumentException("bad CIDR prefix length in PROXY protocol trusted source: " + raw);
+                        throw new IllegalArgumentException("bad CIDR prefix length in " + label + ": " + raw);
                     }
                 }
                 ranges.add(new Range(network, bits == 128 && network.length == 4 ? prefix - 96 : prefix));
@@ -207,8 +220,8 @@ final class ProxyProtocol {
             return new TrustedSources(ranges, entries);
         }
 
-        private static byte[] address(String text, String raw) {
-            String bad = "PROXY protocol trusted source is not an IP address or CIDR range: " + raw;
+        private static byte[] address(String text, String raw, String label) {
+            String bad = label + " is not an IP address or CIDR range: " + raw;
             if (IPV4.matcher(text).matches()) {
                 String[] octets = text.split("\\.");
                 byte[] bytes = new byte[4];
@@ -235,6 +248,11 @@ final class ProxyProtocol {
                 boolean mapped = bytes[10] == (byte) 0xff && bytes[11] == (byte) 0xff;
                 for (int i = 0; i < 10 && mapped; i++) mapped = bytes[i] == 0;
                 if (mapped) return Arrays.copyOfRange(bytes, 12, 16);
+                // IPv4-compatible (::a.b.c.d), which the destination policy reads as the IPv4 address too (not :: and ::1).
+                boolean compatible = true;
+                for (int i = 0; i < 12 && compatible; i++) compatible = bytes[i] == 0;
+                boolean special = bytes[12] == 0 && bytes[13] == 0 && bytes[14] == 0 && (bytes[15] == 0 || bytes[15] == 1);
+                if (compatible && !special) return Arrays.copyOfRange(bytes, 12, 16);
             }
             return bytes;
         }

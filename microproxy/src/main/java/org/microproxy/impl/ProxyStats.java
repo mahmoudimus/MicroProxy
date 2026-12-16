@@ -72,6 +72,9 @@ final class ProxyStats {
     final ProtocolStats.DestinationStats destination;
     /** {@code host.*}: requests that named another host than their connection reaches. */
     final ProtocolStats.HostStats host;
+    /** {@code auth.*} and {@code credential.<name>.*}: clients that failed to authenticate, and the traffic of each credential. */
+    final ProtocolStats.AuthStats auth;
+    final ProtocolStats.CredentialStats credentials;
     final ProtocolStats.TunnelStats tunnel;
     /** {@code reverse_tunnel.<backend>.*}: a relay's or an agent's reverse tunnels, by backend. */
     final ProtocolStats.ReverseTunnels reverseTunnels;
@@ -113,6 +116,8 @@ final class ProxyStats {
         this.masque = new ProtocolStats.MasqueStats(registry);
         this.destination = new ProtocolStats.DestinationStats(registry);
         this.host = new ProtocolStats.HostStats(registry);
+        this.auth = new ProtocolStats.AuthStats(registry);
+        this.credentials = new ProtocolStats.CredentialStats(registry);
         this.tunnel = new ProtocolStats.TunnelStats(registry);
         this.reverseTunnels = new ProtocolStats.ReverseTunnels(registry);
         this.webSocket = new ProtocolStats.WebSocketStats(registry);
@@ -250,6 +255,7 @@ final class ProxyStats {
      * where both register a name as different kinds of metric.
      */
     static final java.util.Set<String> RESERVED_PREFIXES = java.util.Set.of("cache", "cluster", "connection_pool",
+            "auth", "credential",
             "destination", "hooks", "host", "http", "http2", "http3", "listener", "listener_manager", "masque", "proxy_proto", "quic",
             "quic_transparent", "reverse_tunnel", "script", "server", "socks", "tls_inspector", "tunnel", "websocket",
             "overload");

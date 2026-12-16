@@ -92,6 +92,21 @@ public record BootstrapView(
         return ((DefaultHttpProxyServerBootstrap) bootstrap).proxyProtocolTrustedSources.entries();
     }
 
+    /** The hops whose forwarding headers name the client ({@code withTrustedProxies}); empty for none. */
+    public static List<String> trustedProxies(HttpProxyServerBootstrap bootstrap) {
+        return ((DefaultHttpProxyServerBootstrap) bootstrap).trustedProxies.entries();
+    }
+
+    /** The header the trusted hops write ({@code withTrustedProxyHeader}). */
+    public static String trustedProxyHeader(HttpProxyServerBootstrap bootstrap) {
+        return ((DefaultHttpProxyServerBootstrap) bootstrap).trustedProxyHeader.text();
+    }
+
+    /** The proxy authenticator ({@code withProxyAuthenticator}), or null. */
+    public static org.microproxy.ProxyAuthenticator proxyAuthenticator(HttpProxyServerBootstrap bootstrap) {
+        return ((DefaultHttpProxyServerBootstrap) bootstrap).proxyAuthenticator;
+    }
+
     /** Whether requests with both Transfer-Encoding and Content-Length are accepted ({@code withAllowChunkedLength}). */
     public static boolean allowChunkedLength(HttpProxyServerBootstrap bootstrap) {
         return ((DefaultHttpProxyServerBootstrap) bootstrap).allowChunkedLength;

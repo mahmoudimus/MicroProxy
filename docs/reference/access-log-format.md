@@ -35,12 +35,12 @@ Nested objects, numbers and booleans in the dictionary are written as they are.
 | `%DOWNSTREAM_HANDSHAKE_DURATION%` | milliseconds of the TLS handshake with the client |
 | `%BYTES_RECEIVED%`, `%BYTES_SENT%` | body bytes from and to the client; for tunnels and flows, the payload each way |
 | `%UPSTREAM_WIRE_BYTES_SENT%`, `%UPSTREAM_WIRE_BYTES_RECEIVED%` | bytes to and from the server connection, heads and framing included |
-| `%UPSTREAM_HOST%`, `%UPSTREAM_REMOTE_ADDRESS%` (`_WITHOUT_PORT`) | the server or chained proxy connected to |
+| `%UPSTREAM_HOST%`, `%UPSTREAM_REMOTE_ADDRESS%` (`_WITHOUT_PORT`) | the server or chained proxy connected to, as the address the proxy judged and connected to (`-` for a request refused before a connection was made); `%MP_USER%` is the credential the client authenticated with |
 | `%UPSTREAM_CLUSTER%` | the chained proxy's `host:port`, else the server's |
 | `%UPSTREAM_LOCAL_ADDRESS%` (`_WITHOUT_PORT`) | the proxy's end of that connection |
 | `%UPSTREAM_TRANSPORT_FAILURE_REASON%` | why the TLS handshake with the server failed: the [reason](../guides/mitm.md#server-tls-failures) and the innermost cause's message (`certificate_revoked: Certificate has been revoked, ...`, `hostname_mismatch: No subject alternative ...`, `closed_during_handshake: Connection reset`); empty when a later route connected after a failed handshake |
 | `%UPSTREAM_TLS_VERSION%`, `%UPSTREAM_TLS_CIPHER%`, `%UPSTREAM_PEER_SUBJECT%`, `%UPSTREAM_PEER_ISSUER%` | the TLS session with the server |
-| `%DOWNSTREAM_REMOTE_ADDRESS%` (`_WITHOUT_PORT`), `%DOWNSTREAM_REMOTE_PORT%` | the client (the PROXY protocol's source, when one was accepted) |
+| `%DOWNSTREAM_REMOTE_ADDRESS%` (`_WITHOUT_PORT`), `%DOWNSTREAM_REMOTE_PORT%` | the client: the right-most untrusted address of a trusted hop's `X-Forwarded-For` or `Forwarded` ([`--trusted-proxies`](../security.md#who-the-client-is)), else the PROXY protocol's source when one was accepted, else the TCP peer |
 | `%DOWNSTREAM_DIRECT_REMOTE_ADDRESS%` (`_WITHOUT_PORT`) | the peer of the client's TCP connection: the load balancer when a PROXY protocol header was accepted, else the client |
 | `%DOWNSTREAM_LOCAL_ADDRESS%` (`_WITHOUT_PORT`), `%DOWNSTREAM_LOCAL_PORT%` | the proxy's end of the client connection |
 | `%DOWNSTREAM_TLS_VERSION%`, `%DOWNSTREAM_TLS_CIPHER%`, `%DOWNSTREAM_PEER_SUBJECT%`, `%DOWNSTREAM_PEER_ISSUER%`, `%DOWNSTREAM_PEER_FINGERPRINT_256%` | the TLS session with the client (listener or interception) and its certificate |

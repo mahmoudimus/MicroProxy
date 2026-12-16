@@ -203,12 +203,17 @@ public class FlowContext {
 
     /**
      * The client's address. When a PROXY protocol header was accepted, this is the original client
-     * address it carried rather than the address of the load balancer.
+     * address it carried rather than the address of the load balancer; when the peer is a trusted
+     * proxy ({@link HttpProxyServerBootstrap#withTrustedProxies}), it is the right-most untrusted
+     * address of the header the trusted hops own ({@code X-Forwarded-For} by default, or
+     * {@code Forwarded}; {@link HttpProxyServerBootstrap#withTrustedProxyHeader}). Filters,
+     * scripts, trackers, access logs ({@code %DOWNSTREAM_REMOTE_ADDRESS%}), rate and concurrency
+     * limiters, external authorization and credential bindings all see this one.
      *
      * @return the client's address
      */
     public InetSocketAddress getClientAddress() {
-        return clientAddress.get();
+        return root != this ? root.getClientAddress() : clientAddress.get();
     }
 
     /**

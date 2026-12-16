@@ -80,6 +80,11 @@ destination, the address the client reached at the load balancer, in
 `FlowContext.getProxyProtocolDestinationAddress()` (the proxy's own address stays in
 `getLocalAddress()`; see [Addresses of a flow](filters.md#addresses-of-a-flow)). A v1 `UNKNOWN`
 header, and a v2 `LOCAL` one or one without addresses, leave the TCP peer as the client.
+The addresses of a header are read strictly and never looked up: a v1 header whose address is not
+dotted-decimal IPv4 without leading zeros or standard IPv6 text (`256.1.1.1`, `1.2.3`, `127.1`,
+`2130706433`, `0177.0.0.1`, a host name), one whose `TCP4` or `TCP6` is not the family of its addresses, one with an
+empty field or a trailing space, and one with a port that is not canonical decimal (`01`, `+1`) is malformed, and its connection is closed like any other
+malformed header.
 
 `--proxy-protocol-mode optional` (`allow_proxy_protocol=optional`,
 `withAcceptProxyProtocol(ProxyProtocolMode.OPTIONAL)`) reads a header only when the connection
@@ -95,6 +100,10 @@ apart by its first byte or few, so it is not delayed.
 > (behind a load balancer, on a private network), and name the load balancers with
 > `--proxy-protocol-trusted-sources 10.0.0.0/8,192.0.2.10` (`proxy_protocol_trusted_sources`,
 > `withProxyProtocolTrustedSources(...)`).
+
+Behind a hop that speaks HTTP, `--trusted-proxies` takes the client from its `X-Forwarded-For` or
+`Forwarded` instead, for each request ([Who the client is](../security.md#who-the-client-is)); it
+works on top of PROXY protocol, where the address the header names is the hop.
 
 With trusted sources, only those peers' headers count. A connection from another peer that starts
 with a header is closed rather than served (with its header ignored, a misrouted or forged header

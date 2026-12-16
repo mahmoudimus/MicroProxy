@@ -1,0 +1,342 @@
+package org.microproxy.impl;
+
+import java.net.InetSocketAddress;
+import java.util.EnumMap;
+import java.util.Locale;
+import java.util.Map;
+import java.util.function.Function;
+import java.util.function.LongSupplier;
+import org.microproxy.CredentialBinding;
+
+/**
+ * The proxy's one log of policy decisions: every refusal the destination policy, the {@code CONNECT}
+ * policy, host consistency, loop detection, authentication and credential bindings make, and the
+ * connections the policy let through, in one {@code key=value} line:
+ *
+ * <pre>
+ * policy decision=denied kind=destination reason=loopback client=203.0.113.9:51234 user=alice host=localhost upstream=127.0.0.1:80
+ * </pre>
+ *
+ * <p>{@code decision} is {@code denied} (INFO) or {@code allowed} (DEBUG); {@code kind} is {@code
+ * destination}, {@code host}, {@code loop}, {@code trace}, {@code auth} or {@code credential};
+ * {@code reason} is the code the counters use ({@code destination.denied.<reason>}, {@code
+ * host.mismatch.<where>}, {@code auth.failures.<reason>}); {@code client} is {@link
+ * org.microproxy.FlowContext#getClientAddress()} (the address a PROXY header or a trusted hop gave,
+ * else the peer), {@code direct} the TCP peer when that differs, {@code user} the credential the client
+ * authenticated with, {@code host} the destination as the client named it and {@code upstream} the
+ * resolved {@code address:port} when there is one. Values with spaces, quotes or {@code =} are quoted.
+ *
+ * <p>Denials are limited to {@link #LINES_PER_SECOND} lines a second for each kind, as the
+ * destination policy's always were: the counters count all of them, and the next line of a kind says
+ * how many were left out ({@code decision=suppressed}).
+ *
+ * <p>The request being served is known to the log through {@link #enter}, on the thread that serves
+ * it, so that the code that judges an address (which does not know the client) can say whose request
+ * it was, and apply the credential's binding.
+ */
+final class DecisionLog {
+
+    private static final System.Logger LOG = System.getLogger(DecisionLog.class.getName());
+
+    /** The longest a value is written: what a client chose (a user name, a method, a host) is cut here, quoted or not. */
+    static final int MAX_VALUE = 200;
+
+    /** How many denials of a kind are logged in one second; the rest are counted, and said to be suppressed. */
+    static final int LINES_PER_SECOND = 10;
+
+    /** What a decision is about. */
+    enum Kind {
+        /** An address or name the destination policy judged, including the {@code CONNECT} port and IP-literal rules. */
+        DESTINATION,
+        /** A request that named another host than its connection reaches. */
+        HOST,
+        /** A request that would loop through the proxy. */
+        LOOP,
+        /** A {@code TRACE} refused. */
+        TRACE,
+        /** A client that did not authenticate. */
+        AUTH,
+        /** A request a credential's binding refused. */
+        CREDENTIAL;
+
+        String code() {
+            return name().toLowerCase(Locale.ROOT);
+        }
+    }
+
+    /** One kind's rate limit window. */
+    private static final class Window {
+        long start;
+        boolean started;
+        int lines;
+        long suppressed;
+        long logged;
+        long suppressedTotal;
+        /** Whether a task is waiting to say, when the window ends, how many lines it left out. */
+        boolean flushScheduled;
+    }
+
+    /** Runs a task after a delay: what says how many lines a burst left out when nothing else is denied to say it. */
+    interface Timer {
+        void after(long delayNanos, Runnable task);
+    }
+
+    private static volatile java.util.concurrent.ScheduledExecutorService sharedTimer;
+
+    private static Timer realTimer() {
+        return (delay, task) -> {
+            java.util.concurrent.ScheduledExecutorService t = sharedTimer;
+            if (t == null) {
+                synchronized (DecisionLog.class) {
+                    t = sharedTimer;
+                    if (t == null) {
+                        t = java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+                            Thread th = new Thread(r, "microproxy-decision-log");
+                            th.setDaemon(true);
+                            return th;
+                        });
+                        sharedTimer = t;
+                    }
+                }
+            }
+            t.schedule(task, delay, java.util.concurrent.TimeUnit.NANOSECONDS);
+        };
+    }
+
+    private final LongSupplier clock;
+    private final int linesPerSecond;
+    private final Timer timer;
+    private final Map<Kind, Window> windows = new EnumMap<>(Kind.class);
+    private volatile Function<String, CredentialBinding> bindings = name -> null;
+    /** Told, with the credential's name, of each request its binding refused. */
+    private volatile java.util.function.Consumer<String> credentialRefused = name -> {};
+
+    DecisionLog() {
+        this(System::nanoTime, LINES_PER_SECOND);
+    }
+
+    DecisionLog(LongSupplier clock, int linesPerSecond) {
+        this(clock, linesPerSecond, realTimer());
+    }
+
+    DecisionLog(LongSupplier clock, int linesPerSecond, Timer timer) {
+        this.timer = timer;
+        this.clock = clock;
+        this.linesPerSecond = linesPerSecond;
+        for (Kind k : Kind.values()) windows.put(k, new Window());
+    }
+
+    /** Says how a credential's binding is found by its name (the authenticator's), or null for none. */
+    void bindings(Function<String, CredentialBinding> lookup) {
+        this.bindings = lookup;
+    }
+
+    /** Says whom to tell when a credential's binding refuses a request. */
+    void credentialRefused(java.util.function.Consumer<String> listener) {
+        this.credentialRefused = listener;
+    }
+
+    /** {@return how many lines of {@code kind} were written, and how many the rate limit suppressed (for tests)} */
+    long[] logLines(Kind kind) {
+        Window w = windows.get(kind);
+        synchronized (w) {
+            return new long[] {w.logged, w.suppressedTotal};
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // The request being served
+    // ---------------------------------------------------------------------------------------
+
+    /** The request a thread is serving: its flow, and so the client and the credential. */
+    private record Current(DecisionLog log, ClientFlowContext flow) {}
+
+    private static final ThreadLocal<Current> CURRENT = new ThreadLocal<>();
+
+    /** A scope in which the calling thread serves a request; close it to leave. */
+    interface Scope extends AutoCloseable {
+        @Override
+        void close();
+    }
+
+    /** Makes {@code flow} the request the calling thread is serving, until the scope is closed. */
+    Scope enter(ClientFlowContext flow) {
+        Current previous = CURRENT.get();
+        CURRENT.set(new Current(this, flow));
+        return () -> {
+            if (previous == null) CURRENT.remove();
+            else CURRENT.set(previous);
+        };
+    }
+
+    /** {@return the binding of the credential the request this thread serves authenticated with, or null for none} */
+    CredentialBinding binding() {
+        Current c = CURRENT.get();
+        if (c == null || c.log() != this) return null;
+        String principal = c.flow().principal();
+        if (principal == null) return null;
+        CredentialBinding b = bindings.apply(principal);
+        return b == null || b.isUnrestricted() ? null : b;
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Lines
+    // ---------------------------------------------------------------------------------------
+
+    /**
+     * Logs a refusal, within the kind's rate limit.
+     *
+     * @param kind what it is about
+     * @param reason the reason's code
+     * @param host the destination as the client named it, or null
+     * @param upstream the resolved {@code address:port}, or null
+     */
+    void denied(Kind kind, String reason, String host, String upstream) {
+        denied(kind, reason, host, upstream, NO_EXTRA);
+    }
+
+    private static final String[] NO_EXTRA = {};
+
+    /** As {@link #denied(Kind, String, String, String)}, with more {@code key, value} pairs ({@code extra}, in pairs). */
+    void denied(Kind kind, String reason, String host, String upstream, String... extra) {
+        if (kind == Kind.CREDENTIAL) {
+            Current c = CURRENT.get();
+            if (c != null && c.log() == this && c.flow().principal() != null) credentialRefused.accept(c.flow().principal());
+        }
+        Window w = windows.get(kind);
+        long now = clock.getAsLong();
+        boolean write;
+        long summary = 0;
+        long flushIn = -1;
+        synchronized (w) {
+            if (now - w.start >= 1_000_000_000L || !w.started) {
+                w.started = true;
+                summary = w.suppressed;
+                w.start = now;
+                w.lines = 0;
+                w.suppressed = 0;
+            }
+            if (w.lines < linesPerSecond) {
+                w.lines++;
+                w.logged++;
+                write = true;
+            } else {
+                w.suppressed++;
+                w.suppressedTotal++;
+                write = false;
+                if (!w.flushScheduled) {
+                    w.flushScheduled = true;
+                    flushIn = Math.max(0, w.start + 1_000_000_000L - now);
+                }
+            }
+        }
+        if (flushIn >= 0) {
+            long delay = flushIn;
+            timer.after(delay, () -> flush(kind));
+        }
+        // (The rate limit counts what it would write, whether or not INFO is on.)
+        if (!LOG.isLoggable(System.Logger.Level.INFO)) return;
+        if (summary > 0) {
+            LOG.log(System.Logger.Level.INFO, "policy decision=suppressed kind=" + kind.code() + " count=" + summary
+                    + " window=1s");
+        }
+        if (write) LOG.log(System.Logger.Level.INFO, line("denied", kind, reason, host, upstream, extra));
+    }
+
+    /**
+     * Says how many lines the kind's burst left out, once its window has ended, so that a burst
+     * followed by silence is not left unsaid until the next denial.
+     */
+    void flush(Kind kind) {
+        Window w = windows.get(kind);
+        long summary;
+        long again = -1;
+        synchronized (w) {
+            w.flushScheduled = false;
+            if (w.suppressed == 0) return;
+            long left = w.start + 1_000_000_000L - clock.getAsLong();
+            if (left > 0) {
+                // (Suppressions of a later window: its own end is the one to wait for.)
+                w.flushScheduled = true;
+                again = left;
+                summary = 0;
+            } else {
+                summary = w.suppressed;
+                w.suppressed = 0;
+                w.started = false;
+            }
+        }
+        if (again >= 0) {
+            long delay = again;
+            timer.after(delay, () -> flush(kind));
+            return;
+        }
+        if (LOG.isLoggable(System.Logger.Level.INFO)) {
+            LOG.log(System.Logger.Level.INFO, "policy decision=suppressed kind=" + kind.code() + " count=" + summary
+                    + " window=1s");
+        }
+    }
+
+    /** Logs, at DEBUG, a connection the policy let through. */
+    void allowed(Kind kind, String reason, String host, String upstream) {
+        if (!LOG.isLoggable(System.Logger.Level.DEBUG)) return;
+        LOG.log(System.Logger.Level.DEBUG, line("allowed", kind, reason, host, upstream, NO_EXTRA));
+    }
+
+    private String line(String decision, Kind kind, String reason, String host, String upstream, String[] extra) {
+        StringBuilder b = new StringBuilder(160).append("policy decision=").append(decision).append(" kind=")
+                .append(kind.code()).append(" reason=").append(reason);
+        Current c = CURRENT.get();
+        if (c != null && c.log() == this) {
+            ClientFlowContext flow = c.flow();
+            InetSocketAddress client = flow.getClientAddress();
+            InetSocketAddress direct = flow.getDirectClientAddress();
+            field(b, "client", address(client));
+            if (direct != null && !direct.equals(client)) field(b, "direct", address(direct));
+            String user = flow.principal();
+            if (user != null) field(b, "user", user);
+        }
+        if (host != null) field(b, "host", host);
+        if (upstream != null) field(b, "upstream", upstream);
+        for (int i = 0; i + 1 < extra.length; i += 2) {
+            if (extra[i + 1] != null) field(b, extra[i], extra[i + 1]);
+        }
+        return b.toString();
+    }
+
+    /** {@code ip:port}, {@code [ipv6]:port}; null for none. A port of 0 (a header gave none) is left out. */
+    static String address(InetSocketAddress a) {
+        if (a == null) return null;
+        String host = a.getAddress() != null ? a.getAddress().getHostAddress() : a.getHostString();
+        int percent = host.indexOf('%');
+        if (percent >= 0) host = host.substring(0, percent);
+        boolean v6 = host.indexOf(':') >= 0;
+        String h = v6 ? "[" + host + "]" : host;
+        return a.getPort() == 0 ? (v6 ? h : host) : h + ":" + a.getPort();
+    }
+
+    private static void field(StringBuilder b, String key, String value) {
+        b.append(' ').append(key).append('=');
+        if (value == null || value.isEmpty()) {
+            b.append('-');
+            return;
+        }
+        boolean plain = value.length() <= MAX_VALUE;
+        for (int i = 0; i < value.length() && plain; i++) {
+            char c = value.charAt(i);
+            plain = c > ' ' && c < 0x7f && c != '"' && c != '=' && c != '\\';
+        }
+        if (plain) {
+            b.append(value);
+            return;
+        }
+        b.append('"');
+        int limit = Math.min(value.length(), MAX_VALUE);
+        for (int i = 0; i < limit; i++) {
+            char c = value.charAt(i);
+            if (c == '"' || c == '\\') b.append('\\').append(c);
+            else b.append(c < ' ' || c >= 0x7f ? '?' : c);
+        }
+        b.append('"');
+    }
+}

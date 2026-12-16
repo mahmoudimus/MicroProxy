@@ -122,6 +122,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     final DestinationGuard destinations;
     /** Counts and logs the requests that name another host than their connection reaches. */
     final HostConsistency hosts;
+    /** The one log of policy decisions, and which credential's binding the request a thread serves is under. */
+    final DecisionLog decisions;
     final InetSocketAddress localAddress;
     /**
      * The limits servers' responses are read with: {@code withMaxHeaderSize} and HTTP/1 clients'
@@ -145,6 +147,10 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     final boolean acceptProxyProtocol;
     /** The peers whose PROXY headers are honored. */
     final ProxyProtocol.TrustedSources proxyProtocolTrustedSources;
+    /** The hops whose {@code X-Forwarded-For} and {@code Forwarded} name the client; {@link ProxyProtocol.TrustedSources#all()} (none given) trusts none. */
+    final ProxyProtocol.TrustedSources trustedProxies;
+    /** The one forwarding header the trusted hops write ({@code --trusted-proxy-header}). */
+    final ClientAddresses.Header trustedProxyHeader;
     final boolean sendProxyProtocol;
     /** Whether HTTP/1.1 requests with both Transfer-Encoding and Content-Length are accepted (the latter dropped). */
     final boolean allowChunkedLength;
@@ -424,8 +430,19 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                 : HttpFiltersChain.of(b.filtersSource, b.requestMirror, b.httpCache);
         stats.checkStatsSources(filtersSource);
         this.failureResponder = b.failureResponder;
-        this.destinations = new DestinationGuard(b.destinationPolicy, stats.destination);
-        this.hosts = new HostConsistency(stats.host);
+        this.decisions = new DecisionLog();
+        this.destinations = new DestinationGuard(b.destinationPolicy, stats.destination, decisions);
+        this.hosts = new HostConsistency(stats.host, decisions);
+        // A credential's binding and counters: asked of the authenticator each time, since it may change what it is configured with.
+        decisions.bindings(name -> {
+            ProxyAuthenticator a = proxyAuthenticator;
+            return a == null ? null : a.credentials().get(name);
+        });
+        decisions.credentialRefused(name -> {
+            ProxyAuthenticator a = proxyAuthenticator;
+            if (a != null) stats.credentials.of(name, a.credentials()).denied.inc();
+        });
+        if (b.proxyAuthenticator != null) stats.credentials.prime(b.proxyAuthenticator.credentials().keySet());
         this.serverResolver = destinations.around(b.serverResolver);
         destinations.listensOn(this::ownTcpAddresses, this::ownUdpAddresses);
         // The destinations the operator configured need no allowance (the exact host:port).
@@ -463,6 +480,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         this.proxyProtocolMode = b.proxyProtocolMode;
         this.acceptProxyProtocol = b.proxyProtocolMode != ProxyProtocolMode.OFF;
         this.proxyProtocolTrustedSources = b.proxyProtocolTrustedSources;
+        this.trustedProxies = b.trustedProxies;
+        this.trustedProxyHeader = b.trustedProxyHeader;
         this.sendProxyProtocol = b.sendProxyProtocol;
         this.allowChunkedLength = b.effectivePolicy(1).allowChunkedLength().orElse(false);
         this.maxWebSocketFrameBufferSize = b.maxWebSocketFrameBufferSize;
@@ -1540,7 +1559,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         // (The proxies of an UpstreamProxyManager are the operator's: exempt in this scope only, whenever they are first used.)
         boolean own = chainProxyManager instanceof org.microproxy.UpstreamProxyManager;
         if (own) destinations.operatorConfigured(host, port); // (known, not yet exempt: only the scope below is)
-        try (DestinationGuard.Scope scope = own ? destinations.operator(host, port) : DestinationGuard.Scope.NONE) {
+        try (DestinationGuard.Scope scope = own ? destinations.operator(host, port) : DestinationGuard.Scope.NONE;
+                DestinationGuard.Scope hop = destinations.chainedProxyHop()) {
             InetSocketAddress remote = configured.isUnresolved() ? serverResolver.resolve(host, port)
                     : destinations.checkConnect(configured, host);
             return destinations.verifyConnect(remote, host);
