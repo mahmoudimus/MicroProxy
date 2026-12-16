@@ -113,9 +113,12 @@ final class SharedConnectionPool {
                     borrows.incrementAndGet();
                     return null;
                 }
-                if (live >= maxTotal) {
-                    // Make room by closing the longest-idle connection to some other target.
-                    ServerConnection oldest = oldestIdle();
+                boolean hostFull = liveByHost.getOrDefault(hostKey, 0) >= maxPerHost;
+                if (hostFull || live >= maxTotal) {
+                    // Make room by closing the longest-idle connection: one to this host when the host's limit is
+                    // what is in the way (its idle connections are for another TLS identity or allowance, which
+                    // this request cannot use), else one to any target.
+                    ServerConnection oldest = oldestIdle(hostFull ? hostKey : null);
                     if (oldest != null) {
                         removeIdle(oldest);
                         forget(oldest);
@@ -265,11 +268,12 @@ final class SharedConnectionPool {
         }
     }
 
-    private ServerConnection oldestIdle() {
+    /** The connection idle the longest, of those to {@code hostKey} unless it is null; null if there is none. */
+    private ServerConnection oldestIdle(String hostKey) {
         ServerConnection oldest = null;
         long oldestSince = Long.MAX_VALUE;
         for (Map.Entry<ServerConnection, Long> e : idleSince.entrySet()) {
-            if (e.getValue() < oldestSince) {
+            if (e.getValue() < oldestSince && (hostKey == null || hostKey.equals(e.getKey().hostKey))) {
                 oldestSince = e.getValue();
                 oldest = e.getKey();
             }

@@ -116,6 +116,43 @@ class SharedConnectionPoolUnitTest {
         assertNull(pool.acquire(DIRECT_A, HOST_A, 0), "a closed connection frees its slot");
     }
 
+    /** One host's connections are split by TLS identity and destination allowance, but share the host's limit. */
+    @Test
+    void perHostLimitEvictsAnIdleConnectionOfAnotherKeyToThatHost() throws IOException {
+        pool = new SharedConnectionPool(2, 200, null);
+        ServerConnection other = leaseNew(HOST_B + "|direct", HOST_B);
+        pool.release(other);
+        ServerConnection oldest = leaseNew(DIRECT_A + "|allow=1", HOST_A);
+        ServerConnection newer = leaseNew(DIRECT_A + "|allow=2", HOST_A);
+        pool.release(oldest);
+        pool.release(newer);
+
+        assertNull(pool.acquire(DIRECT_A, HOST_A, 0), "room was made for a connection of its own");
+        assertFalse(oldest.isOpen(), "the one idle the longest");
+        assertTrue(newer.isOpen());
+        assertTrue(other.isOpen(), "closing another host's would not help");
+        assertEquals(1, pool.metrics().evictionCount());
+        assertSame(newer, pool.acquire(DIRECT_A + "|allow=2", HOST_A, 0));
+        assertThrows(SharedConnectionPool.PoolExhaustedException.class, () -> pool.acquire(DIRECT_A, HOST_A, 0),
+                "connections in use are never closed for it");
+    }
+
+    @Test
+    void aRequestWaitingAtThePerHostLimitTakesTheRoomOfAReturnedConnectionItCannotUse() throws Exception {
+        pool = new SharedConnectionPool(1, 200, null);
+        ServerConnection inUse = leaseNew(DIRECT_A + "|allow=1", HOST_A);
+        CompletableFuture<ServerConnection> waiting = CompletableFuture.supplyAsync(() -> {
+            try {
+                return pool.acquire(DIRECT_A, HOST_A, 10_000);
+            } catch (IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+        });
+        pool.release(inUse);
+        assertNull(waiting.get(5, TimeUnit.SECONDS));
+        TestSupport.eventually("the returned connection is closed", () -> !inUse.isOpen());
+    }
+
     @Test
     void cancelledReservationFreesItsSlot() throws IOException {
         pool = new SharedConnectionPool(1, 1, null);
