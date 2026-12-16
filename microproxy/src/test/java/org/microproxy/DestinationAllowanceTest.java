@@ -68,13 +68,14 @@ class DestinationAllowanceTest {
         Allowance everything = Allowance.of("0.0.0.0/0", "::/0");
         Allowance explicit = Allowance.of(
                 "169.254.169.254/32", "169.254.0.0/16", "168.63.129.16/32",
-                "fe80::/10", "fd00:ec2::/32", "fd00::/8",
+                "fe80::/10", "fd00:ec2::/32", "fd00::/8", "100.64.0.0/10", "192.0.0.0/24",
                 "127.0.0.0/8", "::1/128", "0.0.0.0/8", "::/128");
         List<String> forbidden = List.of(
                 "169.254.169.254", "169.254.170.2", "169.254.0.1",
                 "168.63.129.16",
                 "fe80::1", "fe80::a9fe:a9fe",
                 "fd00:ec2::254", "fd00:ec2:0:1::1",
+                "100.100.100.200", "192.0.0.192", "fd20:ce::254", "fd00:c1::a9fe:a9fe", "::ffff:100.100.100.200",
                 "127.0.0.1", "127.0.0.2", "127.255.255.254", "::1",
                 "0.0.0.0", "0.1.2.3", "::",
                 // IPv6 embeddings of metadata, platform endpoint, loopback, and unspecified
@@ -112,7 +113,7 @@ class DestinationAllowanceTest {
         assertEquals(Reason.OWN_PLATFORM, policy.check("v1.internal-api.example", parse("10.2.3.4"), extra).reason());
 
         // Non-denylisted address and name within the allowance succeed
-        assertEquals(Reason.ALLOWED_BY_EXCHANGE, policy.check("tenant.example", parse("10.2.3.4"), extra).reason());
+        assertEquals(Reason.ALLOWED_BY_EXCHANGE, policy.check("app.example", parse("10.2.3.4"), extra).reason());
         assertEquals(Reason.ALLOWED_BY_EXCHANGE, policy.check(parse("fd00:beef::1"), extra).reason());
     }
 

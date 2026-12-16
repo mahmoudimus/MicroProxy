@@ -51,7 +51,9 @@ import java.util.Set;
  * an IPv6 block never allows an address that embeds an IPv4 one) and {@link
  * Builder#allowHost(String...)} (names, which are allowed to resolve to any address except those of
  * instance metadata services: link-local {@code 169.254.0.0/16} and {@code fe80::/10}, {@code
- * fd00:ec2::/32}, the cloud platform endpoint {@code 168.63.129.16} and their IPv6 forms, which only a CIDR allowance opens). They come
+ * fd00:ec2::/32}, the cloud platform endpoint {@code 168.63.129.16}, the other providers' {@code
+ * 100.100.100.200}, {@code 192.0.0.192}, {@code fd20:ce::254} and {@code fd00:c1::a9fe:a9fe}, and the IPv6
+ * forms of the IPv4 ones, which only a CIDR allowance opens). They come
  * from the operator's configuration only: the bootstrap, the command line or a properties file,
  * never from a request. {@link #permitAll()} turns the policy off. Each use of an allowance is
  * logged and counted.
@@ -497,7 +499,8 @@ public final class DestinationPolicy {
      * {@code host:port} named: a reverse proxy's upstream, an agent's target, a health check's
      * target. Such a name may resolve to any address, internal ones included, except the addresses
      * of instance metadata services (link-local {@code 169.254.0.0/16} and {@code fe80::/10},
-     * {@code fd00:ec2::/32}, the platform endpoint {@code 168.63.129.16}, and their IPv6 forms), which only an
+     * {@code fd00:ec2::/32}, the platform endpoint {@code 168.63.129.16}, the other providers' addresses
+     * {@link DestinationPolicy} lists, and the IPv6 forms of the IPv4 ones), which only an
      * explicit CIDR allowance opens.
      *
      * @param address the address the configured name resolved to
@@ -513,11 +516,25 @@ public final class DestinationPolicy {
         return new Verdict(true, Reason.ALLOWED_CONFIGURED, address, v.judged());
     }
 
+    /**
+     * Where cloud providers serve instance metadata outside the link-local ranges and {@code fd00:ec2::/32}:
+     * Alibaba Cloud, Oracle's earlier compute service, Google Cloud over IPv6 and Oracle Cloud over IPv6
+     * (the last from cloud-init's data source, the others from the providers' documentation).
+     */
+    private static final Set<InetAddress> METADATA_ADDRESSES = Set.of(parseLiteral("100.100.100.200"),
+            parseLiteral("192.0.0.192"), parseLiteral("fd20:ce::254"), parseLiteral("fd00:c1::a9fe:a9fe"));
+
     /** Whether the denied {@code bytes} (of reason {@code denial}) are where instance metadata services live. */
     private static boolean metadata(byte[] bytes, Reason denial) {
         if (denial == Reason.LINK_LOCAL || denial == Reason.PLATFORM_ENDPOINT) return true;
-        return bytes.length == 16 && (bytes[0] & 0xff) == 0xfd && bytes[1] == 0 && (bytes[2] & 0xff) == 0x0e
-                && (bytes[3] & 0xff) == 0xc2;
+        if (bytes.length == 16 && (bytes[0] & 0xff) == 0xfd && bytes[1] == 0 && (bytes[2] & 0xff) == 0x0e
+                && (bytes[3] & 0xff) == 0xc2) {
+            return true;
+        }
+        for (InetAddress address : METADATA_ADDRESSES) {
+            if (Arrays.equals(address.getAddress(), bytes)) return true;
+        }
+        return false;
     }
 
     /**
@@ -931,14 +948,15 @@ public final class DestinationPolicy {
     /**
      * Extra address and CIDR blocks that one exchange may reach, returned by {@link
      * HttpFilters#destinationAllowance()}. Supplied by the embedding application's configuration
-     * (such as a tenant's allowed-CIDR list), never parsed from a request.
+     * (such as a list it keeps for the caller), never parsed from a request.
      *
      * <p>An allowance can only open what {@link Builder#allow(String...)} could open, and never
      * opens:
      *
      * <ul>
      *   <li>instance metadata and link-local ranges ({@code 169.254.0.0/16}, {@code fe80::/10},
-     *       {@code fd00:ec2::/32}, {@code 168.63.129.16/32} and their IPv6 forms);
+     *       {@code fd00:ec2::/32}, {@code 168.63.129.16/32}, and the other providers' addresses {@link
+     *       DestinationPolicy} lists, with the IPv6 forms of the IPv4 ones);
      *   <li>loopback ({@code 127.0.0.0/8}, {@code ::1} and their IPv6 forms) and the unspecified
      *       ranges ({@code 0.0.0.0/8}, {@code ::});
      *   <li>the proxy's own listener, admin, stats and relay addresses;

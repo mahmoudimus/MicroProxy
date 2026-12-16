@@ -70,7 +70,7 @@ mode allow does not let it through.
 The service is the operator's own configuration, so it needs no `--allow-internal`: a service on
 loopback or a private network is called as it is (a name, at any address it resolves to). The one
 exception is instance metadata: a service, named or written as an IP literal, at a link-local
-address, `fd00:ec2::/32` or `168.63.129.16` is not called unless the proxy's
+address, `fd00:ec2::/32`, `168.63.129.16` or another provider's metadata address is not called unless the proxy's
 [destination policy](../security.md#which-servers-clients-can-reach-ssrf) allows that block by
 CIDR. Pass the proxy's policy with `ExternalAuthorization.builder().destinationPolicy(policy)` (the
 command line and the properties file use the proxy's own). The JDK's HTTP client connects by

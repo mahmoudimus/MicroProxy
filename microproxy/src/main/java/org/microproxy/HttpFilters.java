@@ -426,15 +426,16 @@ public interface HttpFilters {
 
     /**
      * Extra address and CIDR blocks this exchange may reach beyond what the proxy's {@link
-     * DestinationPolicy} allows: supplied by the embedding application (a tenant's allowed-CIDR
-     * list), never parsed from a request.
+     * DestinationPolicy} allows: supplied by the embedding application (such as a list it keeps
+     * for the caller), never parsed from a request.
      *
      * <p>An allowance can only open what {@link DestinationPolicy.Builder#allow(String...)} could
      * open, and never opens instance metadata or link-local ranges, loopback, unspecified ranges,
      * the proxy's own listener/admin addresses, or anything on the policy's denylist. The
      * embedded-IPv4 rule applies: an IPv4 block allows the IPv6 forms that embed its addresses, and
      * an IPv6 block never allows an address that embeds an IPv4 one. Upstream connections opened
-     * under an allowance are never reused by an exchange without the same allowance.
+     * under an allowance are never reused by an exchange without the same allowance, and the {@linkplain
+     * org.microproxy.cache.HttpCache HTTP cache} stores no response fetched under one.
      *
      * <p>Asked once per exchange, after {@link #clientToProxyRequest}. In an {@link
      * HttpFiltersChain} the members' allowances are combined (their union).

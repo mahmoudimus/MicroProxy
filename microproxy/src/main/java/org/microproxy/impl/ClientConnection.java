@@ -2900,6 +2900,7 @@ final class ClientConnection implements Runnable {
 
         ex.destinationAllowance = destinationAllowance(ex.filters, ex.log);
         ex.destinationAllowanceKey = destinationAllowanceKey(ex.destinationAllowance);
+        ex.flow.destinationAllowance(ex.destinationAllowance);
         try (DestinationGuard.Scope allowed = server.destinations.allowance(ex.destinationAllowance)) {
             return routeFilteredRequest(ex);
         }

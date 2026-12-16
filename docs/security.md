@@ -368,10 +368,10 @@ logged at debug level (`reason=allowed_by_cidr`, `allowed_by_host` or `allowed_b
 IPv4 block allows the IPv6 forms of its addresses; an IPv6 block never allows one that embeds an
 IPv4 address.
 
-**Per-exchange allowances (Java library).** An embedded proxy serving multiple tenants can grant
+**Per-exchange allowances (Java library).** An application that embeds the proxy can grant
 extra CIDR blocks for a single exchange by overriding `HttpFilters.destinationAllowance()` (or
 with `HttpFilters.builder().destinationAllowance(...)`), returning a `DestinationPolicy.Allowance`
-supplied by the embedding application's code (such as a tenant's allowed-CIDR list), never parsed
+supplied by the embedding application's code (such as a list it keeps for the caller), never parsed
 from the request, its headers or a script.
 
 - It applies on every path the destination guard judges for that exchange: the resolver's answer,
@@ -380,20 +380,23 @@ from the request, its headers or a script.
 - It keeps the embedded-IPv4 rule above, and in an `HttpFiltersChain` the filters' allowances are
   unioned; if the hook throws, it fails closed to `Allowance.NONE`.
 - It can only open what a bootstrap `allow(...)` could open, and it **never** opens instance
-  metadata or link-local ranges (`169.254.0.0/16`, `fe80::/10`, `fd00:ec2::/32`, `168.63.129.16/32`
-  and their IPv6 forms), loopback (`127.0.0.0/8`, `::1` and their IPv6 forms) or unspecified
+  metadata or link-local ranges (the addresses listed [below](#which-servers-clients-can-reach-ssrf)
+  under "A host name never opens instance metadata"), loopback (`127.0.0.0/8`, `::1` and their IPv6 forms) or unspecified
   addresses (`0.0.0.0/8`, `::`), the proxy's own listener, admin, stats and relay ports
   (`self_destination`), or anything on the denylist (`deny`, `denyHost`, `own_platform`).
 - Upstream connections opened under an exchange's allowance are isolated by that allowance across
   keep-alive connections, the shared connection pool, HTTP/2 upstream and chained-proxy sessions
   and HTTP/3 origins, and a `CONNECT`'s allowance does not carry into inner intercepted requests:
   an exchange that lacks the allowance never reuses a connection opened under it.
+- The [HTTP cache](guides/caching.md) stores nothing fetched under an allowance. A filter of your own
+  that keeps responses must do the same, or keep them apart: `FlowContext.getDestinationAllowance()`.
 - Each connection it opens produces verdict reason `allowed_by_exchange`, counts in
   `destination.allowed_by_operator`, and logs a DEBUG decision line.
 
 **A host name never opens instance metadata.** `--allow-internal <host>` lets the name resolve to
 any internal address *except* the addresses of metadata services: link-local `169.254.0.0/16` and
-`fe80::/10`, `fd00:ec2::/32`, `168.63.129.16`, and the IPv6 forms of the IPv4 ones. Only an
+`fe80::/10`, `fd00:ec2::/32`, `168.63.129.16`, the other providers' `100.100.100.200`, `192.0.0.192`,
+`fd20:ce::254` and `fd00:c1::a9fe:a9fe`, and the IPv6 forms of the IPv4 ones. Only an
 explicit CIDR block (`--allow-internal 169.254.169.254/32`) opens those, and that holds for a
 configured destination too, whether it is a name or an IP literal (a reverse proxy configured at
 `http://169.254.169.254` needs the CIDR). A name that comes to answer with such an address (a

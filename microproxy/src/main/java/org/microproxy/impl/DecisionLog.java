@@ -217,7 +217,7 @@ final class DecisionLog {
                 w.lines = 0;
                 w.suppressed = 0;
             }
-            if (w.lines < linesPerSecond) {
+            if (closed || w.lines < linesPerSecond) { // (once closed, nothing would say what was left out)
                 w.lines++;
                 w.logged++;
                 write = true;
@@ -225,7 +225,7 @@ final class DecisionLog {
                 w.suppressed++;
                 w.suppressedTotal++;
                 write = false;
-                if (!closed && !w.flushScheduled) {
+                if (!w.flushScheduled) {
                     w.flushScheduled = true;
                     flushIn = Math.max(0, w.start + 1_000_000_000L - now);
                 }

@@ -558,6 +558,18 @@ public class FlowContext {
     }
 
     /**
+     * The extra destinations the exchange in progress may reach ({@link HttpFilters#destinationAllowance()}):
+     * known from after the request filters on, and {@link DestinationPolicy.Allowance#NONE} before then and
+     * for an exchange that was granted none. A filter that keeps responses for other requests must not keep
+     * one fetched under an allowance for an exchange without it.
+     *
+     * @return the exchange's allowance, never null
+     */
+    public DestinationPolicy.Allowance getDestinationAllowance() {
+        return root != this ? root.getDestinationAllowance() : DestinationPolicy.Allowance.NONE;
+    }
+
+    /**
      * Stores a named legacy timing value.
      *
      * @param key the timing measurement name
