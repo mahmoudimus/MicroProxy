@@ -110,6 +110,7 @@ final class DecisionLog {
     private volatile Function<String, CredentialBinding> bindings = name -> null;
     /** Told, with the credential's name, of each request its binding refused. */
     private volatile java.util.function.Consumer<String> credentialRefused = name -> {};
+    private volatile boolean closed;
 
     DecisionLog() {
         this(System::nanoTime, LINES_PER_SECOND);
@@ -224,7 +225,7 @@ final class DecisionLog {
                 w.suppressed++;
                 w.suppressedTotal++;
                 write = false;
-                if (!w.flushScheduled) {
+                if (!closed && !w.flushScheduled) {
                     w.flushScheduled = true;
                     flushIn = Math.max(0, w.start + 1_000_000_000L - now);
                 }
@@ -248,12 +249,13 @@ final class DecisionLog {
      * followed by silence is not left unsaid until the next denial.
      */
     void flush(Kind kind) {
+        if (closed) return;
         Window w = windows.get(kind);
         long summary;
         long again = -1;
         synchronized (w) {
             w.flushScheduled = false;
-            if (w.suppressed == 0) return;
+            if (closed || w.suppressed == 0) return;
             long left = w.start + 1_000_000_000L - clock.getAsLong();
             if (left > 0) {
                 // (Suppressions of a later window: its own end is the one to wait for.)
@@ -274,6 +276,25 @@ final class DecisionLog {
         if (LOG.isLoggable(System.Logger.Level.INFO)) {
             LOG.log(System.Logger.Level.INFO, "policy decision=suppressed kind=" + kind.code() + " count=" + summary
                     + " window=1s");
+        }
+    }
+
+    /** Flushes any pending suppression summaries and cancels future delayed flushes for this server. */
+    void close() {
+        closed = true;
+        for (Kind k : Kind.values()) {
+            Window w = windows.get(k);
+            long summary;
+            synchronized (w) {
+                summary = w.suppressed;
+                w.suppressed = 0;
+                w.started = false;
+                w.flushScheduled = false;
+            }
+            if (summary > 0 && LOG.isLoggable(System.Logger.Level.INFO)) {
+                LOG.log(System.Logger.Level.INFO, "policy decision=suppressed kind=" + k.code() + " count=" + summary
+                        + " window=1s");
+            }
         }
     }
 

@@ -83,7 +83,8 @@ class DestinationCorpusTest {
     }
 
     static DestinationGuard guard(DestinationPolicy policy) {
-        return new DestinationGuard(policy, new ProtocolStats.DestinationStats(StatsRegistry.NOOP));
+        return new DestinationGuard(policy, new ProtocolStats.DestinationStats(StatsRegistry.NOOP),
+                new DecisionLog(System::nanoTime, DecisionLog.LINES_PER_SECOND, (d, t) -> {}));
     }
 
     @Test

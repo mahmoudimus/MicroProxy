@@ -50,6 +50,7 @@ import org.microproxy.ChainedProxyAdapter;
 import org.microproxy.ChainedProxyType;
 import org.microproxy.ClientDetails;
 import org.microproxy.ClientHello;
+import org.microproxy.DestinationPolicy;
 import org.microproxy.FlowContext;
 import org.microproxy.FlowRecord;
 import org.microproxy.FlowTimings;
@@ -672,6 +673,10 @@ final class ClientConnection implements Runnable {
         String tlsIdentityFor;
         /** Their answer for {@link #tlsIdentityFor} ({@link HttpFilters#proxyToServerTlsIdentity}); null for the default. */
         TlsServerIdentity tlsIdentity;
+        /** Extra destination CIDR blocks for this exchange ({@link HttpFilters#destinationAllowance()}). */
+        DestinationPolicy.Allowance destinationAllowance = DestinationPolicy.Allowance.NONE;
+        /** Key suffix isolating upstream connections opened under {@link #destinationAllowance}; empty when none. */
+        String destinationAllowanceKey = "";
         /** The exchange's next TLS handshake with a server sends no SNI: it was rejected ({@link #retryWithoutSni}). */
         boolean omitSni;
         /**
@@ -1118,6 +1123,8 @@ final class ClientConnection implements Runnable {
      * ends ({@link #endTransparentQuic}); null for other clients.
      */
     private volatile HttpFilters quicFilters;
+    /** Extra destination CIDR blocks for a transparent QUIC flow, from its made-up {@code CONNECT}'s filters. */
+    private volatile DestinationPolicy.Allowance quicDestinationAllowance = DestinationPolicy.Allowance.NONE;
     /** The server of a flow intercepted stream by stream ({@link #connectQuic}). */
     private volatile FullFlowContext quicServerFlow;
     /** The relay of a flow intercepted stream by stream, while it is served; closed with the connection. */
@@ -2890,6 +2897,15 @@ final class ClientConnection implements Runnable {
             return respondDirect(ex, shortCircuit, true, ResponseSource.FILTER);
         }
 
+        ex.destinationAllowance = destinationAllowance(ex.filters, ex.log);
+        ex.destinationAllowanceKey = destinationAllowanceKey(ex.destinationAllowance);
+        try (DestinationGuard.Scope allowed = server.destinations.allowance(ex.destinationAllowance)) {
+            return routeFilteredRequest(ex);
+        }
+    }
+
+    /** Routes and forwards a request after {@code clientToProxyRequest} has run, inside its destination allowance scope. */
+    private boolean routeFilteredRequest(Exchange ex) throws IOException {
         if (CONNECT_UDP.equals(ex.channel.tunnelProtocol()) || connectUdpUpgrade(ex)) {
             return handleConnectUdp(ex);
         }
@@ -3197,7 +3213,7 @@ final class ClientConnection implements Runnable {
             // session: the manager's server trust applies, as it does to intercepted requests.
             mitmManager();
         }
-        String key = mode + "|" + hostAndPort + tlsIdentityKey(ex, mode, hostAndPort);
+        String key = mode + "|" + hostAndPort + tlsIdentityKey(ex, mode, hostAndPort) + ex.destinationAllowanceKey;
         if (ex.proxyForm && (usesPool(mode) || mode == Mode.PLAIN && server.chainProxyManager != null && via == null)) {
             // A proxy request carries the client's credentials for the session's server: it goes on
             // connections of the client's own, never pooled, nor ones that hand an HTTP chained
@@ -3779,7 +3795,8 @@ final class ClientConnection implements Runnable {
             }
             boolean noBody = !(ex.request instanceof FullHttpRequest full && full.content().length > 0)
                     && (ex.body == null || !ex.body.hasBody());
-            Http3UpstreamStream stream = server.http3Origins.stream(hostAndPort + mitmPoolKey(Mode.TLS), hostAndPort, trust,
+            Http3UpstreamStream stream = server.http3Origins.stream(
+                    hostAndPort + mitmPoolKey(Mode.TLS) + ex.destinationAllowanceKey, hostAndPort, trust,
                     ex.flow, ex.log, ProxyUtils.isHEAD(ex.request), Http3Connection.replaySafe(ex.request, noBody),
                     () -> resolveServer(hostAndPort, ex));
             if (stream == null) return null;
@@ -5674,7 +5691,7 @@ final class ClientConnection implements Runnable {
             SSLSession serverSession, String serverAlpn, HostAndPort target, String hostAndPort,
             List<ChainedProxy> route, Http2Origins.Key http2Key) throws IOException {
         if (conn != null) {
-            conn.key = mode + "|" + hostAndPort + tlsIdentityKey(ex, mode, hostAndPort);
+            conn.key = mode + "|" + hostAndPort + tlsIdentityKey(ex, mode, hostAndPort) + ex.destinationAllowanceKey;
             recordUpstream(ex, conn);
             try {
                 ex.channel.serverConnectionInUse(conn);
@@ -6409,7 +6426,7 @@ final class ClientConnection implements Runnable {
                 ex.channel.close();
                 return false;
             }
-            conn.key = Mode.TUNNEL + "|" + hostAndPort;
+            conn.key = Mode.TUNNEL + "|" + hostAndPort + ex.destinationAllowanceKey;
             serverConnections.put(conn.key, conn);
         }
         // The bytes read so far are this connection's (an HTTP/1 client's, or those inside an
@@ -6476,7 +6493,7 @@ final class ClientConnection implements Runnable {
                     conn.perRequestLease = false;
                     conn.pool.discarded(conn);
                 }
-                conn.key = Mode.PLAIN + "|" + hostAndPort;
+                conn.key = Mode.PLAIN + "|" + hostAndPort + ex.destinationAllowanceKey;
                 serverConnections.put(conn.key, conn);
             } else if (conn.pool != null && !conn.tlsPending && conn.isOpen()) {
                 conn.pool.release(conn);
@@ -6486,7 +6503,9 @@ final class ClientConnection implements Runnable {
         }
         // The CONNECT exchange is over; the requests that follow are exchanges of their own.
         endExchange(ex);
-        serveRequests();
+        try (DestinationGuard.Scope none = server.destinations.allowance(null)) {
+            serveRequests();
+        }
         return false;
     }
 
@@ -6647,7 +6666,8 @@ final class ClientConnection implements Runnable {
      * that chained proxies open, never as their own requests.
      */
     private ServerConnection proxyConnection(Hop hop, Exchange ex, boolean sessionIdle) throws IOException {
-        String key = hop.mode() + "|" + hop.proxy + (hop.tls ? tlsIdentityKey(ex, Mode.TLS, hop.proxy) : "");
+        String key = hop.mode() + "|" + hop.proxy + (hop.tls ? tlsIdentityKey(ex, Mode.TLS, hop.proxy) : "")
+                + ex.destinationAllowanceKey;
         if (sessionIdle) {
             ServerConnection idle = ex.channel.multiplexed() ? takeStreamConnection(key, ex, hop.proxy)
                     : serverConnections.remove(key);
@@ -6776,7 +6796,9 @@ final class ClientConnection implements Runnable {
         FullFlowContext serverContext = new FullFlowContext(ex.flow, hostAndPort, hop.chained, tunnel.remoteAddress,
                 serverSession(holder));
         ex.attempt = serverContext;
-        ServerConnection conn = new ServerConnection(mode + "|" + hostAndPort, hostAndPort, hop.chained, true, carrier,
+        ServerConnection conn = new ServerConnection(
+                mode + "|" + hostAndPort + tlsIdentityKey(ex, mode, hostAndPort) + ex.destinationAllowanceKey,
+                hostAndPort, hop.chained, true, carrier,
                 in, out, tunnel.remoteAddress, serverContext, server.trackers);
         holder[0] = conn;
         conn.transport = tunnel instanceof Http2UpstreamStream ? carrier : tunnel.transport;
@@ -6816,11 +6838,13 @@ final class ClientConnection implements Runnable {
         }
         // The CONNECT exchange is over; the requests inside the session are exchanges of their own.
         endExchange(ex);
-        if (server.http2 && "h2".equals(tls.getApplicationProtocol())) {
-            serveHttp2(tls, new byte[0], target);
-            return;
+        try (DestinationGuard.Scope none = server.destinations.allowance(null)) {
+            if (server.http2 && "h2".equals(tls.getApplicationProtocol())) {
+                serveHttp2(tls, new byte[0], target);
+                return;
+            }
+            serveRequests();
         }
-        serveRequests();
     }
 
     /**
@@ -7196,6 +7220,7 @@ final class ClientConnection implements Runnable {
         if (filters.clientToProxyRequest(connect) != null) {
             return new QuicDecision(QuicVerdict.DROP, "a filter answered its CONNECT");
         }
+        quicDestinationAllowance = destinationAllowance(filters, logPrefix);
         if (server.mitmManager == null) return new QuicDecision(QuicVerdict.RELAY, "no MITM manager");
         if (!filters.proxyToServerAllowMitm()) return new QuicDecision(QuicVerdict.RELAY, "a filter declined (CONNECT)");
         if (mitmManager() == null) return new QuicDecision(QuicVerdict.RELAY, "no MITM manager for the connection");
@@ -7299,8 +7324,14 @@ final class ClientConnection implements Runnable {
         server.trackers.fire(t -> t.clientDisconnected(flowContext, null));
     }
 
+    /** Extra destination CIDR blocks granted to this transparent QUIC flow by its made-up {@code CONNECT}'s filters. */
+    DestinationPolicy.Allowance quicDestinationAllowance() {
+        return quicDestinationAllowance;
+    }
+
     /** Tells the made-up CONNECT's filters, once, that the flow is over. */
     private void endQuicFilters(boolean completed) {
+        quicDestinationAllowance = DestinationPolicy.Allowance.NONE;
         HttpFilters filters = quicFilters;
         quicFilters = null;
         if (filters == null) return;
@@ -7441,8 +7472,9 @@ final class ClientConnection implements Runnable {
         if (healthy == null && !reserved) throw new OutlierDetector.Ejected(hostAndPort);
         if (healthy != null) route = healthy;
         String hostKey = mode + "|" + hostAndPort;
-        // (The TLS identity keeps connections apart, but the per-host limit counts them all.)
-        String managerKey = mitmPoolKey(mode) + tlsIdentityKey(ex, mode, hostAndPort) + (priorKnowledge ? "|h2c" : "");
+        // (The TLS identity and per-exchange allowance keep connections apart, while the per-host limit counts them all.)
+        String managerKey = mitmPoolKey(mode) + tlsIdentityKey(ex, mode, hostAndPort) + ex.destinationAllowanceKey
+                + (priorKnowledge ? "|h2c" : "");
         ServerConnection conn = reserved ? null : server.pool.acquire(
                 hostKey + "|" + routeKey(route.getFirst()) + managerKey, hostKey, Math.max(1000, server.getConnectTimeout()));
         if (conn != null) {
@@ -7504,7 +7536,8 @@ final class ClientConnection implements Runnable {
         String isolation = via != null ? mode + "|via" + via.id + mitmPoolKey(mode)
                 : mode + "|" + routeKey(route) + mitmPoolKey(mode)
                         + (http2Owner(mode, null) == null ? "" : "|conn" + owner.id);
-        return new Http2Origins.Key(isolation + tlsIdentityKey(ex, mode, hostAndPort), hostAndPort);
+        return new Http2Origins.Key(
+                isolation + tlsIdentityKey(ex, mode, hostAndPort) + ex.destinationAllowanceKey, hostAndPort);
     }
 
     /**
@@ -8383,6 +8416,7 @@ final class ClientConnection implements Runnable {
         }
         if (proxy.getUsername() != null) isolation.append("|cred").append(credentialsId(proxy));
         if (proxy.getLocalAddress() != null) isolation.append("|local").append(proxy.getLocalAddress());
+        isolation.append(ex.destinationAllowanceKey);
         return new Http2Origins.Key(isolation.toString(),
                 new HostAndPort(address.getHostString(), address.getPort()).toString());
     }
@@ -8677,6 +8711,40 @@ final class ClientConnection implements Runnable {
         if (mode != Mode.TLS) return "";
         TlsServerIdentity identity = tlsIdentity(ex, hostAndPort);
         return identity == null ? "" : "|sni=" + identity.serverName() + "|verify=" + identity.verificationHost();
+    }
+
+    /**
+     * The extra CIDR blocks granted to an exchange ({@link HttpFilters#destinationAllowance()}),
+     * failing closed to {@link DestinationPolicy.Allowance#NONE} if the filter throws.
+     */
+    private static DestinationPolicy.Allowance destinationAllowance(HttpFilters filters, String logPrefix) {
+        try {
+            DestinationPolicy.Allowance allowance = filters.destinationAllowance();
+            return allowance == null || allowance.isEmpty() ? DestinationPolicy.Allowance.NONE : allowance;
+        } catch (RuntimeException e) {
+            LOG.log(Level.WARNING, logPrefix + "destinationAllowance threw; allowing nothing extra", e);
+            return DestinationPolicy.Allowance.NONE;
+        }
+    }
+
+    /**
+     * Pool/connection key part isolating connections opened under {@code allowance} from exchanges
+     * without the exact same set of allowed CIDR blocks; empty when no allowance is active.
+     */
+    private static String destinationAllowanceKey(DestinationPolicy.Allowance allowance) {
+        if (allowance == null || allowance.isEmpty()) return "";
+        List<String> sorted = new ArrayList<>(allowance.cidrs());
+        sorted.sort(String::compareTo);
+        try {
+            java.security.MessageDigest sha = java.security.MessageDigest.getInstance("SHA-256");
+            for (int i = 0; i < sorted.size(); i++) {
+                if (i > 0) sha.update((byte) ',');
+                sha.update(sorted.get(i).getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            }
+            return "|allow=" + java.util.HexFormat.of().formatHex(sha.digest());
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     /**

@@ -119,6 +119,8 @@ public final class DestinationPolicy {
         ALLOWED_BY_CIDR(false),
         /** The address is internal, and an operator-configured host name allows the name it was resolved from. */
         ALLOWED_BY_HOST(false),
+        /** The address is internal, and a per-exchange allowance ({@link HttpFilters#destinationAllowance()}) allows it. */
+        ALLOWED_BY_EXCHANGE(false),
         /** The policy is {@link DestinationPolicy#permitAll()}. */
         PERMIT_ALL(false),
         /** The destination is one the operator configured (a reverse proxy's upstream, ...): see {@link DestinationPolicy#checkConfigured}. */
@@ -218,9 +220,10 @@ public final class DestinationPolicy {
             return !allowed;
         }
 
-        /** {@return whether an operator allowance, not the address itself, is what lets the connection through} */
+        /** {@return whether an allowance (bootstrap or per-exchange), not the address itself, is what lets the connection through} */
         public boolean byAllowance() {
-            return reason == Reason.ALLOWED_BY_CIDR || reason == Reason.ALLOWED_BY_HOST;
+            return reason == Reason.ALLOWED_BY_CIDR || reason == Reason.ALLOWED_BY_HOST
+                    || reason == Reason.ALLOWED_BY_EXCHANGE;
         }
 
         @Override
@@ -375,14 +378,36 @@ public final class DestinationPolicy {
      * @return whether the literal is accepted
      */
     public boolean allowsConnectLiteral(InetAddress address) {
+        return allowsConnectLiteral(address, null);
+    }
+
+    /**
+     * As {@link #allowsConnectLiteral(InetAddress)}, also considering a per-exchange {@link
+     * Allowance}: an IP literal in {@code extra} is accepted unless it is denylisted or in a range
+     * a per-exchange allowance can never open (instance metadata, link-local, loopback,
+     * unspecified).
+     *
+     * @param address the address the literal reads as
+     * @param extra extra CIDR blocks for this exchange, or null for none
+     * @return whether the literal is accepted
+     */
+    public boolean allowsConnectLiteral(InetAddress address, Allowance extra) {
+        Objects.requireNonNull(address, "address");
         if (connectIpLiterals) return true;
-        byte[] bytes = address.getAddress();
-        if (bytes.length == 16) {
-            byte[] v4 = embeddedIpv4(bytes);
+        byte[] raw = address.getAddress();
+        byte[] bytes = raw;
+        if (raw.length == 16) {
+            byte[] v4 = embeddedIpv4(raw);
             if (v4 != null) bytes = v4;
         }
         for (Cidr c : cidrs) {
             if (c.contains(bytes)) return true;
+        }
+        if (extra != null && !extra.isEmpty() && !denylisted(null, raw, bytes)) {
+            Reason denial = bytes.length == 4 ? classify4(bytes) : classify6(bytes);
+            if ((denial == null || !forbiddenToExchangeAllowance(bytes, denial)) && extra.containsBytes(bytes)) {
+                return true;
+            }
         }
         return false;
     }
@@ -395,7 +420,18 @@ public final class DestinationPolicy {
      * @return the verdict
      */
     public Verdict check(InetAddress address) {
-        return check(null, address);
+        return check(null, address, null);
+    }
+
+    /**
+     * Judges an address with a per-exchange {@link Allowance}.
+     *
+     * @param address the address
+     * @param extra extra CIDR blocks for this exchange, or null for none
+     * @return the verdict
+     */
+    public Verdict check(InetAddress address, Allowance extra) {
+        return check(null, address, extra);
     }
 
     /**
@@ -407,6 +443,23 @@ public final class DestinationPolicy {
      * @return the verdict
      */
     public Verdict check(String host, InetAddress address) {
+        return check(host, address, null);
+    }
+
+    /**
+     * Judges an address that {@code host} was resolved to, also considering a per-exchange {@link
+     * Allowance}. The per-exchange allowance can only open what {@link Builder#allow(String...)}
+     * could open, and never opens instance metadata or link-local ranges, loopback, unspecified
+     * ranges, or anything on the denylist. An IPv4 block in {@code extra} allows the IPv6 forms
+     * that embed its addresses; an IPv6 block never allows an address that embeds an IPv4 one.
+     *
+     * @param host the canonical name the address came from (lower case, no trailing dot), or null
+     *     when the destination was an address
+     * @param address the address, judged as it is connected to
+     * @param extra extra CIDR blocks for this exchange, or null for none
+     * @return the verdict
+     */
+    public Verdict check(String host, InetAddress address, Allowance extra) {
         Objects.requireNonNull(address, "address");
         byte[] raw = address.getAddress();
         InetAddress judged = address;
@@ -428,6 +481,12 @@ public final class DestinationPolicy {
         // (A host name never opens the addresses of instance metadata services: only a CIDR block does.)
         if (host != null && hostAllowed(host) && !metadata(bytes, denial)) {
             return new Verdict(true, Reason.ALLOWED_BY_HOST, address, judged);
+        }
+        // A per-exchange allowance can only open what a bootstrap CIDR could, and never metadata/link-local,
+        // loopback, or unspecified ranges.
+        if (extra != null && !extra.isEmpty() && !forbiddenToExchangeAllowance(bytes, denial)
+                && extra.containsBytes(bytes)) {
+            return new Verdict(true, Reason.ALLOWED_BY_EXCHANGE, address, judged);
         }
         return new Verdict(false, denial, address, judged);
     }
@@ -459,6 +518,18 @@ public final class DestinationPolicy {
         if (denial == Reason.LINK_LOCAL || denial == Reason.PLATFORM_ENDPOINT) return true;
         return bytes.length == 16 && (bytes[0] & 0xff) == 0xfd && bytes[1] == 0 && (bytes[2] & 0xff) == 0x0e
                 && (bytes[3] & 0xff) == 0xc2;
+    }
+
+    /**
+     * Whether the denied {@code bytes} (of reason {@code denial}) can never be opened by a
+     * per-exchange allowance: instance metadata and link-local ranges, loopback, and the
+     * unspecified / this-network ranges ({@code 0.0.0.0/8}, {@code ::}).
+     */
+    private static boolean forbiddenToExchangeAllowance(byte[] bytes, Reason denial) {
+        return metadata(bytes, denial)
+                || denial == Reason.LOOPBACK
+                || denial == Reason.UNSPECIFIED
+                || denial == Reason.THIS_NETWORK;
     }
 
     /**
@@ -850,6 +921,123 @@ public final class DestinationPolicy {
         @Override
         public String toString() {
             return literal(network).getHostAddress() + "/" + length;
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Allowances: per-exchange CIDR blocks
+    // ---------------------------------------------------------------------------------------
+
+    /**
+     * Extra address and CIDR blocks that one exchange may reach, returned by {@link
+     * HttpFilters#destinationAllowance()}. Supplied by the embedding application's configuration
+     * (such as a tenant's allowed-CIDR list), never parsed from a request.
+     *
+     * <p>An allowance can only open what {@link Builder#allow(String...)} could open, and never
+     * opens:
+     *
+     * <ul>
+     *   <li>instance metadata and link-local ranges ({@code 169.254.0.0/16}, {@code fe80::/10},
+     *       {@code fd00:ec2::/32}, {@code 168.63.129.16/32} and their IPv6 forms);
+     *   <li>loopback ({@code 127.0.0.0/8}, {@code ::1} and their IPv6 forms) and the unspecified
+     *       ranges ({@code 0.0.0.0/8}, {@code ::});
+     *   <li>the proxy's own listener, admin, stats and relay addresses;
+     *   <li>anything on the policy's denylist ({@link Builder#deny}, {@link Builder#denyHost}).
+     * </ul>
+     *
+     * <p>The embedded-IPv4 rule applies: an IPv4 block allows the IPv6 forms that embed its
+     * addresses; an IPv6 block never allows an address that embeds an IPv4 one. Instances are
+     * immutable and thread-safe.
+     */
+    public static final class Allowance {
+
+        /** No extra destinations. */
+        public static final Allowance NONE = new Allowance(List.of());
+
+        private final List<Cidr> cidrs;
+
+        private Allowance(List<Cidr> cidrs) {
+            this.cidrs = List.copyOf(cidrs);
+        }
+
+        /**
+         * Parses an allowance of addresses and CIDR blocks, in the same standard text form as
+         * {@link Builder#allow(String...)}.
+         *
+         * @param cidrs addresses ({@code 10.1.2.3}) or CIDR blocks ({@code 10.0.0.0/8}, {@code
+         *     fd00:1234::/32}); host names and IPv6 forms of IPv4 addresses are refused
+         * @return the allowance, or {@link #NONE} when empty
+         * @throws IllegalArgumentException if any entry is not an address or a CIDR block, or is an
+         *     IPv6 form of an IPv4 address
+         */
+        public static Allowance of(String... cidrs) {
+            Objects.requireNonNull(cidrs, "cidrs");
+            return of(Arrays.asList(cidrs));
+        }
+
+        /**
+         * Parses an allowance of addresses and CIDR blocks, as {@link #of(String...)}.
+         *
+         * @param cidrs addresses or CIDR blocks
+         * @return the allowance, or {@link #NONE} when empty
+         * @throws IllegalArgumentException if any entry is not an address or a CIDR block, or is an
+         *     IPv6 form of an IPv4 address
+         */
+        public static Allowance of(Iterable<String> cidrs) {
+            Objects.requireNonNull(cidrs, "cidrs");
+            Set<Cidr> parsed = new LinkedHashSet<>();
+            for (String c : cidrs) {
+                parsed.add(Cidr.parse(Objects.requireNonNull(c, "cidr")));
+            }
+            return parsed.isEmpty() ? NONE : new Allowance(List.copyOf(parsed));
+        }
+
+        /** {@return whether this allowance adds no CIDR blocks} */
+        public boolean isEmpty() {
+            return cidrs.isEmpty();
+        }
+
+        /** {@return the address blocks as {@code address/length}, in the order given} */
+        public List<String> cidrs() {
+            List<String> out = new ArrayList<>(cidrs.size());
+            for (Cidr c : cidrs) out.add(c.toString());
+            return out;
+        }
+
+        /**
+         * Combines this allowance with {@code other} (their union).
+         *
+         * @param other another allowance, or null
+         * @return an allowance covering both
+         */
+        public Allowance plus(Allowance other) {
+            if (other == null || other.isEmpty()) return this;
+            if (isEmpty()) return other;
+            Set<Cidr> merged = new LinkedHashSet<>(cidrs);
+            merged.addAll(other.cidrs);
+            return new Allowance(List.copyOf(merged));
+        }
+
+        boolean containsBytes(byte[] bytes) {
+            for (Cidr c : cidrs) {
+                if (c.contains(bytes)) return true;
+            }
+            return false;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof Allowance a && a.cidrs.equals(cidrs);
+        }
+
+        @Override
+        public int hashCode() {
+            return cidrs.hashCode();
+        }
+
+        @Override
+        public String toString() {
+            return "Allowance" + cidrs();
         }
     }
 

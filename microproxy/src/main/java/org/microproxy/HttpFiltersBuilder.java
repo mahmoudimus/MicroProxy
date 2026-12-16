@@ -71,6 +71,7 @@ public final class HttpFiltersBuilder {
     private BooleanSupplier allowMitm;
     private Predicate<? super ClientHello> allowMitmFor;
     private Function<String, TlsServerIdentity> tlsIdentity;
+    private DestinationPolicy.Allowance destinationAllowance;
     private int requestBuffer;
     private int responseBuffer;
     private HttpLogger logger;
@@ -248,6 +249,35 @@ public final class HttpFiltersBuilder {
     public HttpFiltersBuilder tlsIdentity(Function<String, TlsServerIdentity> identity) {
         this.tlsIdentity = Objects.requireNonNull(identity);
         return this;
+    }
+
+    /**
+     * Extra address and CIDR blocks these exchanges may reach beyond the proxy's {@link
+     * DestinationPolicy}; see {@link HttpFilters#destinationAllowance()}. Calling this more than
+     * once adds to the allowance.
+     *
+     * @param allowance the extra CIDR blocks
+     * @return this builder
+     */
+    public HttpFiltersBuilder destinationAllowance(DestinationPolicy.Allowance allowance) {
+        Objects.requireNonNull(allowance, "allowance");
+        this.destinationAllowance = this.destinationAllowance == null ? allowance
+                : this.destinationAllowance.plus(allowance);
+        return this;
+    }
+
+    /**
+     * Extra address and CIDR blocks these exchanges may reach beyond the proxy's {@link
+     * DestinationPolicy}; shorthand for {@link #destinationAllowance(DestinationPolicy.Allowance)}
+     * with {@link DestinationPolicy.Allowance#of(String...)}.
+     *
+     * @param cidrs addresses or CIDR blocks in standard text form
+     * @return this builder
+     * @throws IllegalArgumentException if any entry is not an address or a CIDR block, or is an
+     *     IPv6 form of an IPv4 address
+     */
+    public HttpFiltersBuilder destinationAllowance(String... cidrs) {
+        return destinationAllowance(DestinationPolicy.Allowance.of(cidrs));
     }
 
     /**
@@ -441,6 +471,7 @@ public final class HttpFiltersBuilder {
         private final BooleanSupplier allowMitm;
         private final Predicate<? super ClientHello> allowMitmFor;
         private final Function<String, TlsServerIdentity> tlsIdentity;
+        private final DestinationPolicy.Allowance destinationAllowance;
         private final int requestBuffer;
         private final int responseBuffer;
         private final HttpLogger logger;
@@ -472,6 +503,7 @@ public final class HttpFiltersBuilder {
             allowMitm = b.allowMitm;
             allowMitmFor = b.allowMitmFor;
             tlsIdentity = b.tlsIdentity;
+            destinationAllowance = b.destinationAllowance;
             requestBuffer = b.requestBuffer;
             responseBuffer = b.responseBuffer;
             logger = b.logger;
@@ -502,6 +534,7 @@ public final class HttpFiltersBuilder {
             allowMitm = base.allowMitm;
             allowMitmFor = base.allowMitmFor;
             tlsIdentity = base.tlsIdentity;
+            destinationAllowance = base.destinationAllowance;
             requestBuffer = base.requestBuffer;
             responseBuffer = base.responseBuffer;
             logger = base.logger;
@@ -669,6 +702,11 @@ public final class HttpFiltersBuilder {
         @Override
         public boolean proxyToServerAllowMitm(ClientHello clientHello) {
             return allowMitmFor == null || allowMitmFor.test(clientHello);
+        }
+
+        @Override
+        public DestinationPolicy.Allowance destinationAllowance() {
+            return destinationAllowance != null ? destinationAllowance : DestinationPolicy.Allowance.NONE;
         }
 
         @Override

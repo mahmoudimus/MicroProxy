@@ -1507,6 +1507,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             Thread.currentThread().interrupt();
         }
         overload.stop();
+        decisions.close();
         AutoCloseable resource;
         while ((resource = closeOnStop.poll()) != null) {
             try {
