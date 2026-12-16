@@ -67,7 +67,7 @@ final class DestinationGuard {
 
     DestinationGuard(DestinationPolicy policy, ProtocolStats.DestinationStats stats, java.util.function.LongSupplier clock,
             int denialLinesPerSecond) {
-        this(policy, stats, new DecisionLog(clock, denialLinesPerSecond));
+        this(policy, stats, new DecisionLog(clock, denialLinesPerSecond, (d, t) -> {}));
     }
 
     DestinationGuard(DestinationPolicy policy, ProtocolStats.DestinationStats stats, DecisionLog log) {
@@ -92,6 +92,30 @@ final class DestinationGuard {
     private final java.util.Set<Configured> warned = new java.util.HashSet<>();
     /** Set while the calling thread resolves the address of a chained proxy: the operator's route, which no client's binding is about. */
     private final ThreadLocal<Boolean> routeHop = new ThreadLocal<>();
+    /** Extra CIDR blocks granted to the calling thread's exchange ({@link org.microproxy.HttpFilters#destinationAllowance()}). */
+    private final ThreadLocal<DestinationPolicy.Allowance> exchangeAllowance = new ThreadLocal<>();
+
+    /**
+     * Opens a scope in which the calling thread's exchange has {@code extra} CIDR blocks beyond the
+     * policy's bootstrap allowances. {@code null} or {@link DestinationPolicy.Allowance#NONE}
+     * clears any enclosing allowance for the duration of the scope, so an exchange inside an
+     * intercepted session never inherits the outer {@code CONNECT}'s allowance.
+     */
+    Scope allowance(DestinationPolicy.Allowance extra) {
+        DestinationPolicy.Allowance next = extra == null || extra.isEmpty() ? null : extra;
+        DestinationPolicy.Allowance previous = exchangeAllowance.get();
+        if (next == null && previous == null) return Scope.NONE;
+        if (next == null) exchangeAllowance.remove();
+        else exchangeAllowance.set(next);
+        return () -> {
+            if (previous == null) exchangeAllowance.remove();
+            else exchangeAllowance.set(previous);
+        };
+    }
+
+    private DestinationPolicy.Allowance currentAllowance() {
+        return exchangeAllowance.get();
+    }
 
     /**
      * A scope in which the calling thread resolves and judges the address of a chained proxy, the
@@ -269,9 +293,10 @@ final class DestinationGuard {
             throw denied(e, host);
         }
         if (target.literal()) {
+            DestinationPolicy.Allowance allowance = currentAllowance();
             for (InetAddress address : target.addresses()) {
                 Verdict verdict = !target.ambiguous() && configuredFor(null, address, port) != null
-                        ? policy.checkConfigured(address) : policy.check(null, address);
+                        ? policy.checkConfigured(address) : policy.check(null, address, allowance);
                 if (verdict.denied()) throw denied(verdict, target.host(), address, port);
             }
             if (target.ambiguous()) {
@@ -334,7 +359,7 @@ final class DestinationGuard {
         } else if (match != null) {
             verdict = policy.checkConfigured(address);
         } else {
-            verdict = policy.check(name, address);
+            verdict = policy.check(name, address, currentAllowance());
         }
         if (verdict.denied()) {
             // (A name the denylist lists is answered as a listed name is, whichever way the lookup got here.)
@@ -547,7 +572,8 @@ final class DestinationGuard {
                 : configuredFor(admitted.host(), null, target.port()) != null) {
             return;
         }
-        Verdict verdict = admitted.literal() ? policy.check(null, admitted.addresses().getFirst())
+        Verdict verdict = admitted.literal()
+                ? policy.check(null, admitted.addresses().getFirst(), currentAllowance())
                 : policy.checkName(admitted.host());
         if (verdict.byAllowance()) allowedByOperator(verdict, target.host(), target.port());
     }
@@ -589,8 +615,9 @@ final class DestinationGuard {
             return; // refused, and counted, by the destination check
         }
         if (!canonical.literal()) return;
+        DestinationPolicy.Allowance allowance = currentAllowance();
         for (InetAddress address : canonical.addresses()) {
-            if (!policy.allowsConnectLiteral(address)) {
+            if (!policy.allowsConnectLiteral(address, allowance)) {
                 throw denied(Verdict.denied(Reason.CONNECT_IP_LITERAL), target.host(), null, target.port());
             }
         }

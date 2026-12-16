@@ -25,6 +25,7 @@ more with `plusFiltersSource(...)`: several sources run in order as an `HttpFilt
 | `proxyToServerMitmHandshake()` | for a `CONNECT` the proxy intercepts, after authentication and `clientToProxyRequest` | run the server's TLS handshake before answering it (`EAGER`) or after the ClientHello (`DEFERRED`), over the [protocol policy](protocol-policies.md); `builder().mitmServerHandshake(...)` ([MITM](mitm.md#server-tls-failures)) |
 | `proxyToServerTlsIdentity(hostAndPort)` | before a request that reaches its server over TLS chooses a connection | return the server name (SNI) and verification host for it; `builder().tlsIdentity(...)` ([MITM](mitm.md#server-name-and-verification-host)) |
 | `proxyToServerResolutionStarted(hostAndPort)` | before the server's name is resolved | return an address to use instead |
+| `destinationAllowance()` | once per exchange, before routing and name resolution | return a `DestinationPolicy.Allowance` of extra CIDR blocks for this exchange only (supplied by application code, never parsed from the request); `builder().destinationAllowance(...)` ([Security](../security.md#which-servers-clients-can-reach-ssrf)) |
 | `proxyToServerConnectTimeout()` | when a new server connection is needed | change the connect timeout ([below](#per-request-connect-timeout)) |
 | `proxyToServerTlsHandshakeTimeout()` | when a new server connection is needed | change the upstream TLS handshake timeout ([below](#per-request-tls-handshake-timeout)) |
 | `chainedProxyRetryBackoff()` | when an attempt failed and another route remains | change the wait before the next chained proxy ([below](#per-request-retry-backoff)) |
@@ -109,7 +110,7 @@ MicroProxy.bootstrap().withFiltersSource((request, ctx) -> filters).start();
 ```
 
 Other hooks: `onRequestBody`, `onResponseBody`, `beforeResponding`, `onFailure`, `onWebSocketMessage`,
-`resolveWith`, `allowMitm`, `connectTimeout`, `tlsHandshakeTimeout`, `retryBackoff`, `bufferRequests` and
+`resolveWith`, `destinationAllowance`, `allowMitm`, `connectTimeout`, `tlsHandshakeTimeout`, `retryBackoff`, `bufferRequests` and
 `bufferResponses`. Registering a hook twice runs both in order.
 `log(httpLogger)` logs each exchange around the lambdas (see [Request/response
 logging](../observability/request-logging.md)), whether a lambda source returns the built filters, as above,

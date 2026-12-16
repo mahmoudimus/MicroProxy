@@ -698,8 +698,9 @@ final class QuicFlows implements AutoCloseable {
     private QuicSession.Upstream connect(Flow flow, ClientConnection client, ClientHello hello, HostAndPort destination) {
         String hostAndPort = destination.toString();
         InetSocketAddress address = null;
-        // As the client's own request: its credential's binding applies to where it is sent.
-        try (DecisionLog.Scope serving = server.decisions.enter(client.connectionFlowContext())) {
+        // As the client's own request: its credential's binding and exchange allowance apply to where it is sent.
+        try (DecisionLog.Scope serving = server.decisions.enter(client.connectionFlowContext());
+                DestinationGuard.Scope allowed = server.destinations.allowance(client.quicDestinationAllowance())) {
             address = flow.origin.address(destination);
             server.destinations.verifyDatagrams(address, destination.host());
             Duration timeout = options.transparentPendingTimeout();
@@ -783,7 +784,8 @@ final class QuicFlows implements AutoCloseable {
         if (byOrigin) return;
         InetSocketAddress remote;
         DatagramChannel channel;
-        try (DecisionLog.Scope serving = server.decisions.enter(client.connectionFlowContext())) {
+        try (DecisionLog.Scope serving = server.decisions.enter(client.connectionFlowContext());
+                DestinationGuard.Scope allowed = server.destinations.allowance(client.quicDestinationAllowance())) {
             remote = flow.origin.address(destination);
             server.destinations.verifyDatagrams(remote, destination.host());
             channel = DatagramChannel.open(remote.getAddress() instanceof Inet6Address

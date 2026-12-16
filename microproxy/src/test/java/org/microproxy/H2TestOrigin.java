@@ -71,6 +71,8 @@ final class H2TestOrigin implements AutoCloseable {
         boolean cleartext;
         /** Answer the client's PINGs; off, they go unanswered, as from a peer that hung. */
         volatile boolean answerPings = true;
+        /** Address to bind the test listener to; loopback by default. */
+        java.net.InetAddress bindAddress = TestSupport.LOOPBACK;
     }
 
     private static final Object END = new Object();
@@ -104,10 +106,11 @@ final class H2TestOrigin implements AutoCloseable {
         this.handler = handler;
         this.options = options;
         this.context = context;
+        java.net.InetAddress bind = options.bindAddress != null ? options.bindAddress : TestSupport.LOOPBACK;
         if (options.proxyProtocol || options.cleartext) {
-            serverSocket = new ServerSocket(0, 50, TestSupport.LOOPBACK);
+            serverSocket = new ServerSocket(0, 50, bind);
         } else {
-            SSLServerSocket s = (SSLServerSocket) context.getServerSocketFactory().createServerSocket(0, 50, TestSupport.LOOPBACK);
+            SSLServerSocket s = (SSLServerSocket) context.getServerSocketFactory().createServerSocket(0, 50, bind);
             SSLParameters params = alpnH2(s.getSSLParameters());
             if (options.wantClientAuth) params.setWantClientAuth(true);
             s.setSSLParameters(params);

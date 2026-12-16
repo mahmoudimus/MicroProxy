@@ -364,8 +364,32 @@ MicroProxy.bootstrap()
 ```
 
 Each connection an allowance lets through is counted (`destination.allowed_by_operator`) and
-logged at debug level. An IPv4 block allows the IPv6 forms of its addresses; an IPv6 block never
-allows one that embeds an IPv4 address.
+logged at debug level (`reason=allowed_by_cidr`, `allowed_by_host` or `allowed_by_exchange`). An
+IPv4 block allows the IPv6 forms of its addresses; an IPv6 block never allows one that embeds an
+IPv4 address.
+
+**Per-exchange allowances (Java library).** An embedded proxy serving multiple tenants can grant
+extra CIDR blocks for a single exchange by overriding `HttpFilters.destinationAllowance()` (or
+with `HttpFilters.builder().destinationAllowance(...)`), returning a `DestinationPolicy.Allowance`
+supplied by the embedding application's code (such as a tenant's allowed-CIDR list), never parsed
+from the request, its headers or a script.
+
+- It applies on every path the destination guard judges for that exchange: the resolver's answer,
+  an address from `proxyToServerResolutionStarted`, the connect check, the address of a proxy a
+  `ChainedProxyManager` returns, an IP literal handed to a chained proxy and `CONNECT` IP literals.
+- It keeps the embedded-IPv4 rule above, and in an `HttpFiltersChain` the filters' allowances are
+  unioned; if the hook throws, it fails closed to `Allowance.NONE`.
+- It can only open what a bootstrap `allow(...)` could open, and it **never** opens instance
+  metadata or link-local ranges (`169.254.0.0/16`, `fe80::/10`, `fd00:ec2::/32`, `168.63.129.16/32`
+  and their IPv6 forms), loopback (`127.0.0.0/8`, `::1` and their IPv6 forms) or unspecified
+  addresses (`0.0.0.0/8`, `::`), the proxy's own listener, admin, stats and relay ports
+  (`self_destination`), or anything on the denylist (`deny`, `denyHost`, `own_platform`).
+- Upstream connections opened under an exchange's allowance are isolated by that allowance across
+  keep-alive connections, the shared connection pool, HTTP/2 upstream and chained-proxy sessions
+  and HTTP/3 origins, and a `CONNECT`'s allowance does not carry into inner intercepted requests:
+  an exchange that lacks the allowance never reuses a connection opened under it.
+- Each connection it opens produces verdict reason `allowed_by_exchange`, counts in
+  `destination.allowed_by_operator`, and logs a DEBUG decision line.
 
 **A host name never opens instance metadata.** `--allow-internal <host>` lets the name resolve to
 any internal address *except* the addresses of metadata services: link-local `169.254.0.0/16` and
@@ -550,8 +574,9 @@ the session; such a client, if it must, can be given a route of its own: a `CONN
 authority it names.
 
 **A pooled connection is for one origin.** A server connection is found by the request's
-destination (`host:port`) and its TLS settings, so a connection opened for one origin carries no
-request for another; an HTTP/3 connection learned from `Alt-Svc` serves only the origin that
+destination (`host:port`), its TLS settings and any per-exchange `destinationAllowance()`, so a
+connection opened for one origin (or under one exchange's allowance) carries no request for
+another; an HTTP/3 connection learned from `Alt-Svc` serves only the origin that
 advertised it. The one exception is HTTP/2 connection coalescing (off by default,
 `--http2-coalesce`): a connection made for `a.example` carries a request for `b.example` only
 when the destination policy has judged `b.example`, its certificate is valid for it, its TLS

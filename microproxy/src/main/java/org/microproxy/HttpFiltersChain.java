@@ -29,6 +29,7 @@ import org.microproxy.http.WebSocketMessage;
  *   <li>Interception needs every filter's consent (both {@code proxyToServerAllowMitm} hooks), while {@code
  *       proxyToServerAllowOfflineMitm} needs any one filter's.
  *   <li>The first filter that names a TLS identity ({@code proxyToServerTlsIdentity}) sets it.
+ *   <li>Per-exchange destination allowances ({@code destinationAllowance}) are combined (their union).
  *   <li>Notifications go to every filter; {@code exchangeEnded} reaches every filter even when
  *       one of them throws.
  * </ul>
@@ -340,6 +341,15 @@ public final class HttpFiltersChain implements HttpFiltersSource {
                 if (f.proxyToServerAllowOfflineMitm()) return true;
             }
             return false;
+        }
+
+        @Override
+        public DestinationPolicy.Allowance destinationAllowance() {
+            DestinationPolicy.Allowance combined = DestinationPolicy.Allowance.NONE;
+            for (HttpFilters f : members) {
+                combined = combined.plus(f.destinationAllowance());
+            }
+            return combined;
         }
 
         @Override
