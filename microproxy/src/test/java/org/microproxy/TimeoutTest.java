@@ -86,7 +86,7 @@ class TimeoutTest {
 
     @Test
     void aRequestHeadDeadlineReturns408WhileBytesKeepArriving() throws Exception {
-        proxy = Launcher.start(new String[] {"--allow-all-destinations", "--port", "0", "--metrics", "--request-head-timeout", "1000",
+        proxy = Launcher.start(new String[] {"--allow-all-destinations", "--connect-any-port", "--connect-ip-literals", "--port", "0", "--metrics", "--request-head-timeout", "1000",
                 "--http1-policy", "request_head_timeout=250"},
                 new java.io.PrintStream(java.io.OutputStream.nullOutputStream()));
         try (Socket client = new Socket(proxy.getListenAddress().getAddress(), proxy.getListenAddress().getPort())) {
@@ -126,7 +126,7 @@ class TimeoutTest {
             s.getOutputStream().write("HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                     .getBytes(StandardCharsets.ISO_8859_1));
         })) {
-            proxy = Launcher.start(new String[] {"--allow-all-destinations", "--port", "0", "--request-head-timeout", "0"},
+            proxy = Launcher.start(new String[] {"--allow-all-destinations", "--connect-any-port", "--connect-ip-literals", "--port", "0", "--request-head-timeout", "0"},
                     new java.io.PrintStream(java.io.OutputStream.nullOutputStream()));
             try (Socket client = new Socket(proxy.getListenAddress().getAddress(), proxy.getListenAddress().getPort())) {
                 client.setSoTimeout(3_000);

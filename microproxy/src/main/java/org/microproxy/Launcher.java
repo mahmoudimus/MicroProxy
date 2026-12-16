@@ -253,6 +253,20 @@ public final class Launcher {
                                            and IPv6 forms of them, are denied otherwise (403)
               --allow-all-destinations     do not judge destinations at all (the proxy may reach
                                            internal services, instance metadata and itself)
+              --deny-destination <cidr|host> never connect to the platform's own hosts (repeatable):
+                                           an address or CIDR block (10.0.0.0/8), a host name
+                                           (auth.example) or a suffix (*.example or .example: the
+                                           domain and everything under it). Names are judged before
+                                           they are resolved, addresses after; it beats every
+                                           allowance, --allow-all-destinations included
+              --connect-port <port|range>  also allow CONNECT (and SOCKS CONNECT) to this port or
+                                           range, 8443 or 8000-8100 (repeatable); 443 only otherwise
+              --connect-any-port           allow CONNECT to every port
+              --connect-udp-port <port|range>  also allow CONNECT-UDP (MASQUE) to this port or range
+                                           (repeatable); 443 only otherwise
+              --connect-udp-any-port       allow CONNECT-UDP to every port
+              --connect-ip-literals        allow CONNECT to an IP address (203.0.113.7:443), which
+                                           is refused unless an --allow-internal block covers it
               --dnssec                     resolve server names with DNSSEC validation
               --dnssec-resolver <spec>     DoH URL or comma-separated resolver IPs for --dnssec
               --activity-log-format <fmt>  access log to the System.Logger: CLF, ELF, JSON,
@@ -667,6 +681,12 @@ public final class Launcher {
         boolean dnssec = false;
         List<String> allowInternal = new ArrayList<>();
         boolean allowAllDestinations = false;
+        List<String> denyDestination = new ArrayList<>();
+        List<String> connectPorts = new ArrayList<>();
+        List<String> connectUdpPorts = new ArrayList<>();
+        boolean connectAnyPort = false;
+        boolean connectUdpAnyPort = false;
+        boolean connectIpLiterals = false;
         String upstream = null;
         String upstreamHttps = null;
         String noProxy = null;
@@ -882,6 +902,12 @@ public final class Launcher {
                 case "--keep-alt-svc-h3" -> bootstrap.withAltSvcH3Stripping(false);
                 case "--allow-internal" -> allowInternal.add(value(queue, arg));
                 case "--allow-all-destinations" -> allowAllDestinations = true;
+                case "--deny-destination" -> denyDestination.add(value(queue, arg));
+                case "--connect-port" -> connectPorts.add(value(queue, arg));
+                case "--connect-any-port" -> connectAnyPort = true;
+                case "--connect-udp-port" -> connectUdpPorts.add(value(queue, arg));
+                case "--connect-udp-any-port" -> connectUdpAnyPort = true;
+                case "--connect-ip-literals" -> connectIpLiterals = true;
                 case "--dnssec" -> dnssec = true;
                 case "--dnssec-resolver" -> {
                     dnssec = true;
@@ -1120,13 +1146,27 @@ public final class Launcher {
             if (fromEnv != null) bootstrap.withChainProxyManager(fromEnv);
         }
         DestinationPolicy destinationPolicy = null;
-        if (allowAllDestinations || !allowInternal.isEmpty()) {
-            DestinationPolicy.Builder policy = DestinationPolicy.builder().permitAll(allowAllDestinations);
+        if (allowAllDestinations || !allowInternal.isEmpty() || !denyDestination.isEmpty() || !connectPorts.isEmpty()
+                || !connectUdpPorts.isEmpty() || connectAnyPort || connectUdpAnyPort || connectIpLiterals) {
+            // (What a --config file set stays: the flags add to it. A flag only turns something on.)
+            DestinationPolicy.Builder policy = bootstrap instanceof org.microproxy.impl.DefaultHttpProxyServerBootstrap d
+                    ? d.destinationPolicy().toBuilder() : DestinationPolicy.builder();
+            if (allowAllDestinations) policy.permitAll(true);
             for (String entry : allowInternal) {
                 String e = entry.strip();
                 if (DestinationPolicy.isAddressOrCidr(e)) policy.allow(e);
                 else policy.allowHost(e);
             }
+            for (String entry : denyDestination) {
+                String e = entry.strip();
+                if (DestinationPolicy.isAddressOrCidr(e)) policy.deny(e);
+                else policy.denyHost(e);
+            }
+            for (String spec : connectPorts) policy.connectPorts(spec);
+            for (String spec : connectUdpPorts) policy.connectUdpPorts(spec);
+            if (connectAnyPort) policy.connectAnyPort(true);
+            if (connectUdpAnyPort) policy.connectUdpAnyPort(true);
+            if (connectIpLiterals) policy.connectIpLiterals(true);
             destinationPolicy = policy.build();
             bootstrap.withDestinationPolicy(destinationPolicy);
         }

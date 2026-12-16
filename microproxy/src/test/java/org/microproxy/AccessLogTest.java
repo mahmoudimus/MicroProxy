@@ -343,7 +343,7 @@ class AccessLogTest {
         HttpServer origin = TestSupport.origin(TestSupport.fixed(200, "hello"));
         closing.add(() -> origin.stop(0));
         Path log = dir.resolve("access.log");
-        HttpProxyServer proxy = Launcher.start(new String[] {"--allow-all-destinations", "--port", "0", "--access-log", log.toString(),
+        HttpProxyServer proxy = Launcher.start(new String[] {"--allow-all-destinations", "--connect-any-port", "--connect-ip-literals", "--port", "0", "--access-log", log.toString(),
             "--access-log-format", "%RESPONSE_CODE% %RESPONSE_FLAGS% %REQ(:PATH)% %MP_FLOW%",
             "--access-log-filter", "status>=400 || response_flag"}, new java.io.PrintStream(OutputStream.nullOutputStream()));
         closing.add(proxy::stop);
@@ -356,7 +356,7 @@ class AccessLogTest {
     @Test
     void theLauncherWritesJsonLines(@TempDir Path dir) throws Exception {
         Path log = dir.resolve("access.jsonl");
-        HttpProxyServer proxy = Launcher.start(new String[] {"--allow-all-destinations", "--port", "0", "--access-log", log.toString(),
+        HttpProxyServer proxy = Launcher.start(new String[] {"--allow-all-destinations", "--connect-any-port", "--connect-ip-literals", "--port", "0", "--access-log", log.toString(),
             "--access-log-json", "{\"code\":\"%RESPONSE_CODE%\",\"flags\":\"%RESPONSE_FLAGS%\",\"host\":\"%REQ(:AUTHORITY)%\"}"},
                 new java.io.PrintStream(OutputStream.nullOutputStream()));
         closing.add(proxy::stop);

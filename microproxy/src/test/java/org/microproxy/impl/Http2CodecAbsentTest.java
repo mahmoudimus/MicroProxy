@@ -52,6 +52,16 @@ class Http2CodecAbsentTest {
         isolated.close();
     }
 
+    /** {@code DestinationPolicy.permitAll()} with any CONNECT port and IP literals, as {@link TestBootstrap} does, in the isolated classes. */
+    private Object anywhere() throws Exception {
+        Class<?> policy = load("org.microproxy.DestinationPolicy");
+        Object builder = policy.getMethod("toBuilder").invoke(policy.getMethod("permitAll").invoke(null));
+        Class<?> type = builder.getClass();
+        type.getMethod("connectAnyPort", boolean.class).invoke(builder, true);
+        type.getMethod("connectIpLiterals", boolean.class).invoke(builder, true);
+        return type.getMethod("build").invoke(builder);
+    }
+
     private Class<?> load(String name) throws ClassNotFoundException {
         return isolated.loadClass(name);
     }
@@ -62,7 +72,7 @@ class Http2CodecAbsentTest {
         Object b = load("org.microproxy.MicroProxy").getMethod("bootstrap").invoke(null);
         Class<?> destinationPolicy = load("org.microproxy.DestinationPolicy");
         load("org.microproxy.HttpProxyServerBootstrap").getMethod("withDestinationPolicy", destinationPolicy)
-                .invoke(b, destinationPolicy.getMethod("permitAll").invoke(null));
+                .invoke(b, anywhere());
         bootstrapType.getMethod("withPort", int.class).invoke(b, 0);
         Class<?> caType = load("org.microproxy.tls.CertificateAuthority");
         Object mitm = load("org.microproxy.tls.CertificateAuthorityMitmManager")
@@ -179,7 +189,7 @@ class Http2CodecAbsentTest {
             Object b = load("org.microproxy.MicroProxy").getMethod("bootstrap").invoke(null);
             Class<?> destinationPolicy = load("org.microproxy.DestinationPolicy");
             load("org.microproxy.HttpProxyServerBootstrap").getMethod("withDestinationPolicy", destinationPolicy)
-                    .invoke(b, destinationPolicy.getMethod("permitAll").invoke(null));
+                    .invoke(b, anywhere());
             bootstrapType.getMethod("withPort", int.class).invoke(b, 0);
             bootstrapType.getMethod(option, boolean.class).invoke(b, true);
             InvocationTargetException e = assertThrows(InvocationTargetException.class, () -> start(b));

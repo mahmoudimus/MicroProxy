@@ -1638,7 +1638,9 @@ final class ClientConnection implements Runnable {
                 return;
             }
             if (server.reverseProxy != null && server.reverseProxy.rawTcp()) {
-                serveImplicitConnect(server.reverseProxy.hostAndPort());
+                try (DestinationGuard.Scope own = server.destinations.operator(server.reverseProxy.host(), server.reverseProxy.port())) {
+                    serveImplicitConnect(server.reverseProxy.hostAndPort());
+                }
                 return;
             }
             serveRequests();
@@ -2730,6 +2732,14 @@ final class ClientConnection implements Runnable {
         if (ProxyUtils.isCONNECT(ex.request)) {
             // A relay sends CONNECT down its agents' tunnels (connectThroughTunnel); an agent's
             // tunnel takes it to the TCP ports it allows.
+            if (!ex.channel.supportsTunnels()) {
+                // A future transport may carry requests without supporting tunnels.
+                FullHttpResponse notImplemented = errorResponse(ex, HttpResponseStatus.valueOf(501),
+                        "Not Implemented: CONNECT on this transport");
+                return respondDirect(ex, notImplemented, true, ResponseSource.PROXY);
+            }
+            // Opened last, so no return below leaves it open: try (own) closes it.
+            DestinationGuard.Scope agentScope = DestinationGuard.Scope.NONE;
             if (server.reverseProxy != null && !ex.implicit && server.relay == null) {
                 TunnelTcp tcp = agentTcp;
                 if (tcp == null) {
@@ -2737,14 +2747,16 @@ final class ClientConnection implements Runnable {
                             true);
                 }
                 if (!tcp.allows(ex.request.uri())) return refuseTunnelTcp(ex);
+                // The operator listed this TCP target for the agent's tunnel: its connection is the operator's own.
+                try {
+                    HostAndPort allowed = HostAndPort.parse(ex.request.uri(), 443);
+                    agentScope = server.destinations.operator(allowed.host(), allowed.port());
+                } catch (IllegalArgumentException e) {
+                    // not a target: the destination check refuses it
+                }
             }
-            if (!ex.channel.supportsTunnels()) {
-                // A future transport may carry requests without supporting tunnels.
-                FullHttpResponse notImplemented = errorResponse(ex, HttpResponseStatus.valueOf(501),
-                        "Not Implemented: CONNECT on this transport");
-                return respondDirect(ex, notImplemented, true, ResponseSource.PROXY);
-            }
-            try {
+            DestinationGuard.Scope own = agentScope;
+            try (own) {
                 // A relay sends CONNECT down its agents' tunnels.
                 if (server.relay != null && !ex.implicit) return connectThroughTunnel(ex);
                 return handleConnect(ex);
@@ -2759,8 +2771,10 @@ final class ClientConnection implements Runnable {
             // Every request goes to the one upstream, unless a filter pointed it at an absolute URI
             // of its own (as in an intercepted session, below); its TLS is set up as an
             // intercepted server's.
-            return proxyRequest(ex, server.reverseProxy.hostAndPort(), server.reverseProxy.tls(),
-                    server.reverseProxy.h2c());
+            try (DestinationGuard.Scope own = server.destinations.operator(server.reverseProxy.host(), server.reverseProxy.port())) {
+                return proxyRequest(ex, server.reverseProxy.hostAndPort(), server.reverseProxy.tls(),
+                        server.reverseProxy.h2c());
+            }
         }
 
         if (mitmHostAndPort == null
@@ -4988,6 +5002,14 @@ final class ClientConnection implements Runnable {
         }
         String hostAndPort = target.toString();
         try {
+            // The port and the IP literal a client asks for (a SOCKS client's request is a CONNECT too). Not for a
+            // connection the proxy made a CONNECT of: the port of transparent TLS is the listener's, the operator's
+            // choice, but its host is the client's SNI, so the IP-literal rule applies (RFC 6066 forbids a literal in
+            // SNI). Not for a tcp:// reverse proxy, whose target is the operator's, nor a reverse proxy's agent tunnel,
+            // whose TCP ports the operator listed (TunnelTcp).
+            if (server.reverseProxy == null) {
+                server.destinations.checkConnectTarget(hostAndPort, false, !ex.implicit || ex.socks != 0);
+            }
             server.destinations.checkDestination(hostAndPort, false);
         } catch (DestinationDeniedException e) {
             return respondFailure(ex, unresolved(hostAndPort, e), false);
@@ -5227,6 +5249,7 @@ final class ClientConnection implements Runnable {
         }
         String hostAndPort = target.toString();
         try {
+            server.destinations.checkConnectTarget(hostAndPort, true);
             server.destinations.checkDestination(hostAndPort, false, true);
         } catch (DestinationDeniedException e) {
             server.stats.masque.rejectedPolicy.inc();

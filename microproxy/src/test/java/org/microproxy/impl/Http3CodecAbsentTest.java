@@ -53,6 +53,16 @@ class Http3CodecAbsentTest {
         isolated = new URLClassLoader(urls, ClassLoader.getPlatformClassLoader());
     }
 
+    /** {@code DestinationPolicy.permitAll()} with any CONNECT port and IP literals, as {@link TestBootstrap} does, in the isolated classes. */
+    private Object anywhere() throws Exception {
+        Class<?> policy = load("org.microproxy.DestinationPolicy");
+        Object builder = policy.getMethod("toBuilder").invoke(policy.getMethod("permitAll").invoke(null));
+        Class<?> type = builder.getClass();
+        type.getMethod("connectAnyPort", boolean.class).invoke(builder, true);
+        type.getMethod("connectIpLiterals", boolean.class).invoke(builder, true);
+        return type.getMethod("build").invoke(builder);
+    }
+
     private Class<?> load(String name) throws ClassNotFoundException {
         return isolated.loadClass(name);
     }
@@ -61,7 +71,7 @@ class Http3CodecAbsentTest {
         Object b = load("org.microproxy.MicroProxy").getMethod("bootstrap").invoke(null);
         Class<?> destinationPolicy = load("org.microproxy.DestinationPolicy");
         load("org.microproxy.HttpProxyServerBootstrap").getMethod("withDestinationPolicy", destinationPolicy)
-                .invoke(b, destinationPolicy.getMethod("permitAll").invoke(null));
+                .invoke(b, anywhere());
         load("org.microproxy.HttpProxyServerBootstrap").getMethod("withPort", int.class).invoke(b, 0);
         return b;
     }

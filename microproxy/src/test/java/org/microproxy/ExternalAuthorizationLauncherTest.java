@@ -166,7 +166,7 @@ class ExternalAuthorizationLauncherTest {
             TestSupport.fixed(ok ? 200 : 401, ok ? "" : "who?").handle(exchange);
         });
         closeables.add(() -> service.stop(0));
-        HttpProxyServer proxy = Launcher.start(new String[] {"--port", "0", "--allow-all-destinations", "--ext-authz",
+        HttpProxyServer proxy = Launcher.start(new String[] {"--port", "0", "--allow-all-destinations", "--connect-any-port", "--connect-ip-literals", "--ext-authz",
                 TestSupport.url(service, "/"), "--ext-authz-timeout", "5000",
                 "--ext-authz-allowed-headers", "authorization", "--ext-authz-allowed-upstream-headers", "x-user"},
                 new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8));

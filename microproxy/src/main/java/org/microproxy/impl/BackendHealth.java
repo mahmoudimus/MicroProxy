@@ -321,6 +321,14 @@ final class BackendHealth {
      */
     private static Socket open(DefaultHttpProxyServer server, ReverseProxyMode target, ChainedProxy proxy,
             long deadline) throws IOException {
+        // (The target of a health check is the operator's own: exempt in this scope, on this thread, for it alone.)
+        try (DestinationGuard.Scope own = server.destinations.operator(target.host(), target.port())) {
+            return openIn(server, target, proxy, deadline);
+        }
+    }
+
+    private static Socket openIn(DefaultHttpProxyServer server, ReverseProxyMode target, ChainedProxy proxy,
+            long deadline) throws IOException {
         InetSocketAddress remote;
         if (proxy == null) {
             remote = server.serverResolver.resolve(target.host(), target.port());

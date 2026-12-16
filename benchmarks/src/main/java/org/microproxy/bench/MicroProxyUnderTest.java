@@ -47,8 +47,10 @@ final class MicroProxyUnderTest implements ProxyUnderTest {
                 .withProxyAlias(ALIAS)
                 // The origins listen on loopback, which the default destination policy denies: allow
                 // it, rather than turn the policy off, so the benchmark pays for the check as a
-                // deployment does.
-                .withDestinationPolicy(DestinationPolicy.builder().allow("127.0.0.0/8", "::1/128").build());
+                // deployment does. They listen on ephemeral ports and the clients name them by IP
+                // literal, which the default CONNECT policy (port 443, no IP literal) refuses.
+                .withDestinationPolicy(DestinationPolicy.builder().allow("127.0.0.0/8", "::1/128")
+                        .connectAnyPort(true).connectIpLiterals(true).build());
         if (options.mitm() != null) {
             // Servers are validated against the benchmark CA, as LittleProxy's manager does.
             bootstrap.withManInTheMiddle(new CertificateAuthorityMitmManager(options.mitm(), options.mitm().clientContext()))

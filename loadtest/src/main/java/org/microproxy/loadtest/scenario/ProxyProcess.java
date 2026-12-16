@@ -150,6 +150,10 @@ public final class ProxyProcess implements AutoCloseable {
             // The origins are local addresses, which the default destination policy denies: allow
             // each, rather than turn the policy off, so the run pays for the check as a deployment does.
             for (String origin : ctx.originAddresses) cmd.addAll(List.of("--allow-internal", origin));
+            // The clients CONNECT to the origins by IP literal and on the origins' ephemeral port, which the
+            // default CONNECT policy (port 443, no IP literal) refuses: allow that port, not every one.
+            cmd.add("--connect-ip-literals");
+            if (ctx.originPort > 0) cmd.addAll(List.of("--connect-port", Integer.toString(ctx.originPort)));
             if (o.h2c()) cmd.add("--http2-cleartext");
             cmd.addAll(s.getArgs("mp-args"));
         } else if (kind.equals("littleproxy")) {

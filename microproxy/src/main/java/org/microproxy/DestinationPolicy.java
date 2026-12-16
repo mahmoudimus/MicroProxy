@@ -66,6 +66,27 @@ import java.util.Set;
  * <p>The proxy's own listener, admin and stats addresses are refused whatever else is allowed,
  * even by {@link #permitAll()}.
  *
+ * <p>The operator lists the platform's own hosts, domain suffixes and address blocks that the proxy
+ * must never forward to with {@link Builder#denyHost(String...)} and {@link
+ * Builder#deny(String...)}: its authentication server, its admin and internal APIs, its public API
+ * domains. The denylist beats every allowance, {@link #permitAll()} and the implicit allowance of
+ * a configured upstream included, and it is judged twice: the requested <em>name</em>, before it is
+ * resolved (and by name alone for a destination that goes to a chained proxy), and the resolved
+ * <em>address</em>, so that a name outside the list that resolves into a listed block is refused too.
+ * The one exception is the operator's own connection to a destination it configured (a reverse
+ * proxy's upstream, an agent's target, a mirror's target, a chained proxy, a health check, the
+ * authorization service): exactly that {@code host:port} is exempt in that connection, never for a
+ * destination a client, a filter or a script chooses, and the proxy warns at start when it is also
+ * listed. Denylist host entries are ASCII: an internationalized name is written as its A-label.
+ *
+ * <p>The policy also decides which {@code CONNECT} requests the proxy accepts, whatever the
+ * address ({@link Builder#connectPort(int...)}, {@link Builder#connectAnyPort(boolean)}, {@link
+ * Builder#connectIpLiterals(boolean)}): by default only port 443, and no IP literal that no
+ * allowance covers. It applies to {@code CONNECT} requests, SOCKS {@code CONNECT} and CONNECT-UDP
+ * (which has a port set of its own: {@link Builder#connectUdpPort(int...)}); not to requests in
+ * absolute form ({@code GET http://host:8080/}), which this policy judges by address as always.
+ * It is independent of {@link #permitAll()}.
+ *
  * <p>Destinations are canonicalized first. Whatever spelling a client uses, the address judged is
  * the one the connection goes to: an IPv4 literal written as a decimal number, with octal or
  * hexadecimal parts or in short form ({@code 2130706433}, {@code 0177.0.0.1}, {@code 0x7f.1},
@@ -134,6 +155,12 @@ public final class DestinationPolicy {
         DISCARD(true),
         /** A host name reserved for local use ({@code localhost}, {@code *.internal}, ...). */
         RESERVED_NAME(true),
+        /** The name or the address is on the operator's denylist of the platform's own hosts and blocks. */
+        OWN_PLATFORM(true),
+        /** A {@code CONNECT} (or CONNECT-UDP) to a port the operator did not allow: by default only 443. */
+        CONNECT_PORT(true),
+        /** A {@code CONNECT} (or CONNECT-UDP) to an IP literal that no allowance covers and that the operator did not allow. */
+        CONNECT_IP_LITERAL(true),
         /** The authority carries user information ({@code user@host}). */
         USERINFO(true),
         /** The address and port are one the proxy itself listens on (its listener, admin or stats port): never allowed. */
@@ -209,11 +236,21 @@ public final class DestinationPolicy {
     private final boolean permitAll;
     private final List<Cidr> cidrs;
     private final List<String> hosts;
+    private final List<Cidr> denyCidrs;
+    private final List<String> denyHosts;
+    private final PortSet connectPorts;
+    private final PortSet connectUdpPorts;
+    private final boolean connectIpLiterals;
 
     private DestinationPolicy(Builder b) {
         this.permitAll = b.permitAll;
         this.cidrs = List.copyOf(b.cidrs);
         this.hosts = List.copyOf(b.hosts);
+        this.denyCidrs = List.copyOf(b.denyCidrs);
+        this.denyHosts = List.copyOf(b.denyHosts);
+        this.connectPorts = b.connectPorts.copy();
+        this.connectUdpPorts = b.connectUdpPorts.copy();
+        this.connectIpLiterals = b.connectIpLiterals;
     }
 
     /**
@@ -254,6 +291,11 @@ public final class DestinationPolicy {
         b.permitAll = permitAll;
         b.cidrs.addAll(cidrs);
         b.hosts.addAll(hosts);
+        b.denyCidrs.addAll(denyCidrs);
+        b.denyHosts.addAll(denyHosts);
+        b.connectPorts = connectPorts.copy();
+        b.connectUdpPorts = connectUdpPorts.copy();
+        b.connectIpLiterals = connectIpLiterals;
         return b;
     }
 
@@ -272,6 +314,73 @@ public final class DestinationPolicy {
     /** {@return the host names the operator allows, in canonical form (lower case, no trailing dot), in the order given} */
     public List<String> allowedHosts() {
         return hosts;
+    }
+
+    /** {@return the address blocks of the denylist (the platform's own), as {@code address/length}, in the order given} */
+    public List<String> deniedCidrs() {
+        List<String> out = new ArrayList<>(denyCidrs.size());
+        for (Cidr c : denyCidrs) out.add(c.toString());
+        return out;
+    }
+
+    /**
+     * {@return the host names of the denylist, in canonical form, in the order given: an exact
+     * name, or {@code *.suffix}, which matches the suffix itself and every name under it}
+     */
+    public List<String> deniedHosts() {
+        return denyHosts;
+    }
+
+    /** {@return whether the policy has a denylist: it is then judged even by {@link #permitAll()}} */
+    public boolean hasDenylist() {
+        return !denyCidrs.isEmpty() || !denyHosts.isEmpty();
+    }
+
+    /** {@return the ports a {@code CONNECT} may go to, as {@code 443} or {@code 8000-8100}; {@code *} for any port} */
+    public List<String> connectPorts() {
+        return connectPorts.describe();
+    }
+
+    /** {@return the ports CONNECT-UDP may go to, as {@link #connectPorts()} gives them} */
+    public List<String> connectUdpPorts() {
+        return connectUdpPorts.describe();
+    }
+
+    /** {@return whether a {@code CONNECT} to any IP literal is accepted} */
+    public boolean connectsToIpLiterals() {
+        return connectIpLiterals;
+    }
+
+    /**
+     * Whether a {@code CONNECT} (or, with {@code udp}, a CONNECT-UDP request) may go to {@code port}.
+     *
+     * @param port the port of the target
+     * @param udp whether the target is a UDP one
+     * @return whether the port is allowed
+     */
+    public boolean allowsConnectPort(int port, boolean udp) {
+        return (udp ? connectUdpPorts : connectPorts).contains(port);
+    }
+
+    /**
+     * Whether a {@code CONNECT} may name {@code address} as an IP literal: when the operator
+     * allows IP literals, or an address allowance ({@link Builder#allow}) covers it explicitly.
+     * ({@link #permitAll()} is not an allowance of an address.)
+     *
+     * @param address the address the literal reads as
+     * @return whether the literal is accepted
+     */
+    public boolean allowsConnectLiteral(InetAddress address) {
+        if (connectIpLiterals) return true;
+        byte[] bytes = address.getAddress();
+        if (bytes.length == 16) {
+            byte[] v4 = embeddedIpv4(bytes);
+            if (v4 != null) bytes = v4;
+        }
+        for (Cidr c : cidrs) {
+            if (c.contains(bytes)) return true;
+        }
+        return false;
     }
 
     /**
@@ -305,6 +414,7 @@ public final class DestinationPolicy {
                 judged = literal(v4);
             }
         }
+        if (denylisted(host, raw, bytes)) return new Verdict(false, Reason.OWN_PLATFORM, address, judged);
         if (permitAll) return new Verdict(true, Reason.PERMIT_ALL, address, judged);
         Reason denial = bytes.length == 4 ? classify4(bytes) : classify6(bytes);
         if (denial == null) return new Verdict(true, Reason.PUBLIC, address, judged);
@@ -335,7 +445,8 @@ public final class DestinationPolicy {
         Verdict v = check(null, address);
         if (v.allowed()) return v;
         byte[] bytes = v.judged().getAddress();
-        if (metadata(bytes, v.reason())) return v;
+        // (What the address is by itself, not what denied it: the denylist may list an instance metadata address too.)
+        if (metadata(bytes, bytes.length == 4 ? classify4(bytes) : classify6(bytes))) return v;
         return new Verdict(true, Reason.ALLOWED_CONFIGURED, address, v.judged());
     }
 
@@ -356,10 +467,33 @@ public final class DestinationPolicy {
      */
     public Verdict checkName(String host) {
         Objects.requireNonNull(host, "host");
+        if (denyHostMatches(host)) return Verdict.denied(Reason.OWN_PLATFORM);
         if (permitAll) return new Verdict(true, Reason.PERMIT_ALL, null, null);
         if (!reservedName(host)) return new Verdict(true, Reason.PUBLIC, null, null);
         if (hostAllowed(host)) return new Verdict(true, Reason.ALLOWED_BY_HOST, null, null);
         return Verdict.denied(Reason.RESERVED_NAME);
+    }
+
+    /** Whether the name, or the address ({@code raw} as it is, {@code bytes} as judged: the embedded IPv4 one), is on the denylist. */
+    private boolean denylisted(String host, byte[] raw, byte[] bytes) {
+        if (host != null && denyHostMatches(host)) return true;
+        for (Cidr c : denyCidrs) {
+            if (c.contains(bytes) || c.contains(raw)) return true;
+        }
+        return false;
+    }
+
+    /** Whether the canonical name is a denylisted one: equal to an entry, or (for {@code *.suffix}) the suffix or under it. */
+    private boolean denyHostMatches(String host) {
+        for (String pattern : denyHosts) {
+            if (pattern.startsWith("*.")) {
+                String suffix = pattern.substring(2);
+                if (host.equals(suffix) || host.endsWith(pattern.substring(1))) return true;
+            } else if (pattern.equals(host)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private boolean hostAllowed(String host) {
@@ -380,18 +514,23 @@ public final class DestinationPolicy {
 
     @Override
     public boolean equals(Object o) {
-        return o instanceof DestinationPolicy p && p.permitAll == permitAll && p.cidrs.equals(cidrs) && p.hosts.equals(hosts);
+        return o instanceof DestinationPolicy p && p.permitAll == permitAll && p.cidrs.equals(cidrs) && p.hosts.equals(hosts)
+                && p.denyCidrs.equals(denyCidrs) && p.denyHosts.equals(denyHosts) && p.connectPorts.equals(connectPorts)
+                && p.connectUdpPorts.equals(connectUdpPorts) && p.connectIpLiterals == connectIpLiterals;
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(permitAll, cidrs, hosts);
+        return Objects.hash(permitAll, cidrs, hosts, denyCidrs, denyHosts, connectPorts, connectUdpPorts, connectIpLiterals);
     }
 
     @Override
     public String toString() {
-        return permitAll ? "DestinationPolicy[permit all]"
-                : "DestinationPolicy[deny internal, allow " + allowedCidrs() + " and hosts " + hosts + "]";
+        return (permitAll ? "DestinationPolicy[permit all" : "DestinationPolicy[deny internal, allow " + allowedCidrs()
+                + " and hosts " + hosts)
+                + (hasDenylist() ? ", deny " + deniedCidrs() + " and hosts " + denyHosts : "")
+                + ", connect ports " + connectPorts() + ", udp ports " + connectUdpPorts()
+                + (connectIpLiterals ? ", ip literals" : "") + "]";
     }
 
     // ---------------------------------------------------------------------------------------
@@ -708,6 +847,78 @@ public final class DestinationPolicy {
     }
 
     // ---------------------------------------------------------------------------------------
+    // Ports
+    // ---------------------------------------------------------------------------------------
+
+    /** The ports a kind of {@code CONNECT} may go to: 443 and what the operator adds, or any port. */
+    private static final class PortSet {
+        private boolean any;
+        private final List<int[]> ranges = new ArrayList<>();
+
+        PortSet() {
+            ranges.add(new int[] {443, 443});
+        }
+
+        PortSet copy() {
+            PortSet c = new PortSet();
+            c.any = any;
+            c.ranges.clear();
+            for (int[] r : ranges) c.ranges.add(r.clone());
+            return c;
+        }
+
+        void add(int from, int to) {
+            if (from < 1 || to > 65535 || from > to) {
+                throw new IllegalArgumentException("not a port or a port range (1-65535): " + from + (from == to ? "" : "-" + to));
+            }
+            for (int[] r : ranges) {
+                if (r[0] == from && r[1] == to) return;
+            }
+            ranges.add(new int[] {from, to});
+        }
+
+        void add(String spec) {
+            String t = Objects.requireNonNull(spec, "port").strip();
+            int dash = t.indexOf('-');
+            try {
+                if (dash < 0) {
+                    int port = Integer.parseInt(t);
+                    add(port, port);
+                } else {
+                    add(Integer.parseInt(t.substring(0, dash).strip()), Integer.parseInt(t.substring(dash + 1).strip()));
+                }
+            } catch (NumberFormatException e) {
+                throw new IllegalArgumentException("not a port or a port range (8443 or 8000-8100): " + spec);
+            }
+        }
+
+        boolean contains(int port) {
+            if (any) return true;
+            for (int[] r : ranges) {
+                if (port >= r[0] && port <= r[1]) return true;
+            }
+            return false;
+        }
+
+        List<String> describe() {
+            if (any) return List.of("*");
+            List<String> out = new ArrayList<>(ranges.size());
+            for (int[] r : ranges) out.add(r[0] == r[1] ? Integer.toString(r[0]) : r[0] + "-" + r[1]);
+            return out;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof PortSet p && p.any == any && p.describe().equals(describe());
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(any, describe());
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------
     // Builder
     // ---------------------------------------------------------------------------------------
 
@@ -716,6 +927,11 @@ public final class DestinationPolicy {
         private boolean permitAll;
         private final Set<Cidr> cidrs = new LinkedHashSet<>();
         private final Set<String> hosts = new LinkedHashSet<>();
+        private final Set<Cidr> denyCidrs = new LinkedHashSet<>();
+        private final Set<String> denyHosts = new LinkedHashSet<>();
+        private PortSet connectPorts = new PortSet();
+        private PortSet connectUdpPorts = new PortSet();
+        private boolean connectIpLiterals;
 
         private Builder() {}
 
@@ -746,6 +962,132 @@ public final class DestinationPolicy {
         public Builder allowHost(String... hosts) {
             Objects.requireNonNull(hosts, "hosts");
             for (String h : hosts) this.hosts.add(canonicalHost(Objects.requireNonNull(h, "host")));
+            return this;
+        }
+
+        /**
+         * Adds address blocks of the platform's own, which the proxy never connects to: not for a
+         * name, nor for a literal, whatever else is allowed (an allowance, {@link
+         * DestinationPolicy#permitAll()}, a configured upstream's implicit one). An IPv4 block also
+         * covers the IPv6 forms of its addresses.
+         *
+         * @param cidrs addresses or CIDR blocks, in standard text form
+         * @return this builder
+         * @throws IllegalArgumentException if one is not an address or a block, or is an IPv6 form of an IPv4 address
+         */
+        public Builder deny(String... cidrs) {
+            Objects.requireNonNull(cidrs, "cidrs");
+            for (String c : cidrs) this.denyCidrs.add(Cidr.parse(Objects.requireNonNull(c, "cidr")));
+            return this;
+        }
+
+        /**
+         * Adds host names of the platform's own, which the proxy never connects to. A name is
+         * matched after canonicalization (case-insensitive, no trailing dot), before it is
+         * resolved. {@code api.example} is that name; {@code *.example} and {@code .example} are
+         * <em>the suffix and every name under it</em> (unlike {@link #allowHost}, which a
+         * wildcard does not extend to the domain itself: a deny that left the domain out would be
+         * a trap).
+         *
+         * @param hosts host names; an internationalized name only as its A-label ({@code xn--...})
+         * @return this builder
+         * @throws IllegalArgumentException if one is empty, an IP literal (use {@link #deny}), not ASCII or not a host name
+         */
+        public Builder denyHost(String... hosts) {
+            Objects.requireNonNull(hosts, "hosts");
+            for (String h : hosts) {
+                String t = Objects.requireNonNull(h, "host").strip();
+                if (t.startsWith(".")) t = "*" + t;
+                if (!t.chars().allMatch(c -> c < 128)) {
+                    // IDNA2003 (what the JDK has, and the proxy applies to a name a client sends) and IDNA2008/UTS 46 (what
+                    // browsers send) make different A-labels of the same name ("stra\u00dfe" is "strasse" or "xn--strae-oqa"):
+                    // an entry that guessed would leave the other spelling open. The operator writes the A-label it means.
+                    throw new IllegalArgumentException("not an ASCII host name: " + h + " (write an internationalized name as"
+                            + " its A-label, xn--..., as the browsers' IDNA2008 gives it; the JDK's IDNA2003 reads some names differently)");
+                }
+                this.denyHosts.add(canonicalHost(t));
+            }
+            return this;
+        }
+
+        /**
+         * Allows {@code CONNECT} to these ports besides 443.
+         *
+         * @param ports ports, 1 to 65535
+         * @return this builder
+         */
+        public Builder connectPort(int... ports) {
+            Objects.requireNonNull(ports, "ports");
+            for (int p : ports) connectPorts.add(p, p);
+            return this;
+        }
+
+        /**
+         * Allows {@code CONNECT} to a port or a port range besides 443.
+         *
+         * @param spec {@code 8443} or {@code 8000-8100}
+         * @return this builder
+         */
+        public Builder connectPorts(String spec) {
+            connectPorts.add(spec);
+            return this;
+        }
+
+        /**
+         * Allows {@code CONNECT} to every port, or goes back to 443 and the ports added.
+         *
+         * @param any whether any port is allowed
+         * @return this builder
+         */
+        public Builder connectAnyPort(boolean any) {
+            connectPorts.any = any;
+            return this;
+        }
+
+        /**
+         * Allows CONNECT-UDP to these ports besides 443 (the port of HTTP/3).
+         *
+         * @param ports ports, 1 to 65535
+         * @return this builder
+         */
+        public Builder connectUdpPort(int... ports) {
+            Objects.requireNonNull(ports, "ports");
+            for (int p : ports) connectUdpPorts.add(p, p);
+            return this;
+        }
+
+        /**
+         * Allows CONNECT-UDP to a port or a port range besides 443.
+         *
+         * @param spec {@code 3478} or {@code 10000-20000}
+         * @return this builder
+         */
+        public Builder connectUdpPorts(String spec) {
+            connectUdpPorts.add(spec);
+            return this;
+        }
+
+        /**
+         * Allows CONNECT-UDP to every port, or goes back to 443 and the ports added.
+         *
+         * @param any whether any port is allowed
+         * @return this builder
+         */
+        public Builder connectUdpAnyPort(boolean any) {
+            connectUdpPorts.any = any;
+            return this;
+        }
+
+        /**
+         * Allows {@code CONNECT} and CONNECT-UDP to an IP literal ({@code CONNECT 203.0.113.7:443}),
+         * or, by default, only to one that an {@link #allow address allowance} covers. The
+         * address is judged by the destination policy as always.
+         *
+         * @param allow whether any IP literal is accepted
+         * @return this builder
+         */
+        public Builder connectIpLiterals(boolean allow) {
+            this.connectIpLiterals = allow;
             return this;
         }
 
