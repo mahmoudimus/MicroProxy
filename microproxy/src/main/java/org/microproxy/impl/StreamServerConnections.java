@@ -53,19 +53,23 @@ final class StreamServerConnections {
         }
         ConcurrentLinkedDeque<ServerConnection> deque = idle.computeIfAbsent(c.key, k -> new ConcurrentLinkedDeque<>());
         if (deque.size() >= maxIdlePerKey) {
-            owned.remove(c);
-            giveUp(c);
+            if (owned.remove(c)) giveUp(c);
             return;
         }
         deque.addFirst(c);
     }
 
-    /** Forgets a connection that closed. */
-    void remove(ServerConnection c) {
-        if (owned.remove(c)) {
-            ConcurrentLinkedDeque<ServerConnection> deque = idle.get(c.key);
-            if (deque != null) deque.remove(c);
-        }
+    /**
+     * Forgets a connection that closed, or that goes back to the pool: another client may use it
+     * from then on, so this one must not close it when it leaves.
+     *
+     * @return whether it was owned; if not, whoever forgot it decides what becomes of it
+     */
+    boolean remove(ServerConnection c) {
+        if (!owned.remove(c)) return false;
+        ConcurrentLinkedDeque<ServerConnection> deque = idle.get(c.key);
+        if (deque != null) deque.remove(c);
+        return true;
     }
 
     /**
@@ -74,9 +78,10 @@ final class StreamServerConnections {
      */
     void releaseAll() {
         for (ServerConnection c : List.copyOf(owned)) {
+            // Given back to the pool since the copy was made: perhaps another client's by now.
+            if (!owned.remove(c)) continue;
             ConcurrentLinkedDeque<ServerConnection> deque = idle.get(c.key);
             boolean wasIdle = deque != null && deque.remove(c);
-            owned.remove(c);
             if (wasIdle && c.pool != null && !c.inExchange && c.isOpen()) {
                 c.pool.release(c);
             } else {

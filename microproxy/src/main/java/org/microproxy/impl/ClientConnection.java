@@ -1518,9 +1518,10 @@ final class ClientConnection implements Runnable {
     /** Gives up the server connections of the session served now (not its streams'). */
     private void releaseSessionConnections() {
         for (ServerConnection c : List.copyOf(serverConnections.values())) {
+            // Given back to the pool since the copy was made: perhaps another client's by now.
+            if (!serverConnections.remove(c.key, c)) continue;
             if (c.pool != null && !c.inExchange && c.isOpen()) {
                 // An intercepted session's idle server connection outlives the client.
-                serverConnections.remove(c.key, c);
                 c.pool.release(c);
             } else {
                 c.close();
@@ -4991,8 +4992,12 @@ final class ClientConnection implements Runnable {
         }
         conn.kept(server.upstreamLimits);
         if (conn.perRequestLease) {
-            serverConnections.remove(conn.key, conn);
-            conn.pool.release(conn);
+            // Forgotten before it is released: from then on another client may be using it, and this
+            // one must not close it when it leaves. If it is leaving now, it has closed it already.
+            boolean owned = ex.channel.multiplexed() ? streamConnections.remove(conn)
+                    : serverConnections.remove(conn.key, conn);
+            if (owned) conn.pool.release(conn);
+            else conn.close();
         } else if (ex.channel.multiplexed()) {
             streamConnections.release(conn);
         }
