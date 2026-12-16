@@ -24,7 +24,7 @@ from aioquic.quic.configuration import QuicConfiguration
 from aioquic.quic.connection import QuicConnection
 from aioquic.quic.events import ConnectionTerminated, DatagramFrameReceived, StreamDataReceived
 from aioquic.quic.packet import QuicProtocolVersion
-from aioquic.tls import CipherSuite
+from aioquic.tls import CipherSuite, Epoch
 
 ALPN = "microproxy-test"
 
@@ -85,6 +85,53 @@ async def echo_stream(protocol, seed, size):
     return len(received)
 
 
+class KeyPhases:
+    """Follows the 1-RTT key phase aioquic sends in, and the first packet number sent in it.
+
+    aioquic's request_key_update starts an update at once, even when the peer has acknowledged no
+    packet of the current phase. RFC 9001 section 6.1 forbids that, and a peer that sees the second
+    update before it has acknowledged the first may close with KEY_UPDATE_ERROR (section 6.2). The
+    phase changes on aioquic's own updates and on the peer's, so it is read from each packet
+    aioquic protects."""
+
+    def __init__(self, quic):
+        self._quic = quic
+        self.phase = None
+        self.first = None
+        pair = quic._cryptos[Epoch.ONE_RTT]
+        encrypt = pair.encrypt_packet
+
+        def tracked(plain_header, plain_payload, packet_number):
+            protected = encrypt(plain_header, plain_payload, packet_number)
+            if pair.send.key_phase != self.phase:
+                self.phase = pair.send.key_phase
+                self.first = packet_number
+            return protected
+
+        pair.encrypt_packet = tracked
+
+    def acknowledged(self):
+        """True once the peer has acknowledged a packet sent in the current phase."""
+        return self.first is not None and self._quic._spaces[Epoch.ONE_RTT].largest_acked_packet >= self.first
+
+
+async def update_keys(protocol, phases, timeout=20):
+    """Starts a key update once a packet of the current phase is acknowledged, then waits for the
+    first packet of the new phase, so that each call is one update."""
+    deadline = time.monotonic() + timeout
+    while not phases.acknowledged():
+        if time.monotonic() > deadline:
+            raise AssertionError("no packet of key phase %s acknowledged" % phases.phase)
+        await asyncio.sleep(0.005)
+    before = phases.phase
+    protocol.request_key_update()
+    protocol.transmit()
+    while phases.phase == before:
+        if time.monotonic() > deadline:
+            raise AssertionError("the key update did not start")
+        await asyncio.sleep(0.005)
+
+
 async def migrate(protocol):
     """Moves the connection to a new UDP socket on a new port, with the server's next connection
     ID, as a client whose NAT rebinds or that changes networks would: aioquic switches at once,
@@ -130,6 +177,7 @@ async def main(args):
     start = time.monotonic()
     async with connect(args.host, args.port, configuration, ClientProtocol) as protocol:
         quic = protocol._quic
+        phases = KeyPhases(quic)
         result["cipher_suite"] = CipherSuite(quic.tls.key_schedule.cipher_suite).name
         result["version"] = quic._version
         if args.expect_server_close:
@@ -152,8 +200,7 @@ async def main(args):
             result["migrated_while_busy"] = not all(t.done() for t in tasks)
         for _ in range(args.key_updates):
             await asyncio.sleep(0.05)
-            protocol.request_key_update()
-            protocol.transmit()
+            await update_keys(protocol, phases)
         total = sum(await asyncio.gather(*tasks))
 
         if args.uni_size:
