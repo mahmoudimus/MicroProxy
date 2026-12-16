@@ -206,7 +206,7 @@ class ActivityTrackerTest {
 
     @Test
     void throwingTrackerBreaksNeitherTheRequestNorLaterTrackers() throws Exception {
-        proxy = MicroProxy.bootstrap().withPort(0)
+        proxy = TestBootstrap.bootstrap().withPort(0)
                 .plusActivityTracker(new ThrowingTracker())
                 .plusActivityTracker(recording)
                 .start();
@@ -224,7 +224,7 @@ class ActivityTrackerTest {
 
     @Test
     void clientDisconnectIsReportedWithoutAnyRequest() throws Exception {
-        proxy = MicroProxy.bootstrap().withPort(0).plusActivityTracker(new ThrowingTracker())
+        proxy = TestBootstrap.bootstrap().withPort(0).plusActivityTracker(new ThrowingTracker())
                 .plusActivityTracker(recording).start();
         InetSocketAddress local;
         try (Socket s = new Socket(TestSupport.LOOPBACK, proxy.getListenAddress().getPort())) {
@@ -240,7 +240,7 @@ class ActivityTrackerTest {
 
     @Test
     void throwingTrackerDoesNotKeepATimedOutConnectionOpen() throws IOException, InterruptedException {
-        proxy = MicroProxy.bootstrap().withPort(0).withIdleConnectionTimeout(Duration.ofMillis(200))
+        proxy = TestBootstrap.bootstrap().withPort(0).withIdleConnectionTimeout(Duration.ofMillis(200))
                 .plusActivityTracker(new ThrowingTracker()).plusActivityTracker(recording).start();
         try (Socket s = new Socket(TestSupport.LOOPBACK, proxy.getListenAddress().getPort())) {
             s.setSoTimeout(5000);

@@ -147,7 +147,7 @@ class UpstreamProxyManagerTest {
     void routesThroughUpstreamExceptNoProxyHosts() {
         HttpServer origin = TestSupport.origin(echo());
         List<String> upstreamSaw = new CopyOnWriteArrayList<>();
-        HttpProxyServer upstream = MicroProxy.bootstrap().withPort(0)
+        HttpProxyServer upstream = TestBootstrap.bootstrap().withPort(0)
                 .withProxyAuthenticator((u, p) -> u.equals("me") && p.equals("pw"))
                 .withFiltersSource(new HttpFiltersSourceAdapter() {
                     @Override
@@ -157,7 +157,7 @@ class UpstreamProxyManagerTest {
                     }
                 }).start();
         int upstreamPort = upstream.getListenAddress().getPort();
-        HttpProxyServer proxy = MicroProxy.bootstrap().withPort(0)
+        HttpProxyServer proxy = TestBootstrap.bootstrap().withPort(0)
                 .withChainProxyManager(new UpstreamProxyManager("http://me:pw@127.0.0.1:" + upstreamPort, null,
                         NoProxyRules.parse("localhost")))
                 .start();

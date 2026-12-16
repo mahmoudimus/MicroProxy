@@ -26,6 +26,7 @@ import org.microproxy.ChainedProxyConnectException;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.MicroProxy;
 import org.microproxy.ProxyFailure.ConnectFailed.Reason;
+import org.microproxy.TestBootstrap;
 
 /**
  * A write to a chained HTTP/2 proxy that fails (the {@code CONNECT}'s own HEADERS), decided by
@@ -118,7 +119,7 @@ class Http2UpstreamWriteFailureTest {
     }
 
     private FakeSocket start() throws Exception {
-        server = MicroProxy.bootstrap().withPort(0).start();
+        server = TestBootstrap.bootstrap().withPort(0).start();
         DefaultHttpProxyServer impl = (DefaultHttpProxyServer) server;
         assertNotNull(impl.http2Proxies, "the http2-codec module");
         FakeSocket socket = new FakeSocket();

@@ -79,7 +79,7 @@ class Http2ProtocolTest {
     }
 
     private HttpProxyServer start(Http2Options options) {
-        return start(options, MicroProxy.bootstrap());
+        return start(options, TestBootstrap.bootstrap());
     }
 
     private HttpProxyServer start(Http2Options options, HttpProxyServerBootstrap bootstrap) {
@@ -196,7 +196,7 @@ class Http2ProtocolTest {
     void dataBeyondTheWindowIsAFlowControlError() throws Exception {
         CountDownLatch hold = new CountDownLatch(1);
         start(Http2Options.builder().initialWindowSize(65_535).build(),
-                MicroProxy.bootstrap().withFiltersSource(new HttpFiltersSourceAdapter() {
+                TestBootstrap.bootstrap().withFiltersSource(new HttpFiltersSourceAdapter() {
                     @Override
                     public HttpFilters filterRequest(org.microproxy.http.HttpRequest req, FlowContext ctx) {
                         return new HttpFiltersAdapter(req, ctx) {
@@ -287,7 +287,7 @@ class Http2ProtocolTest {
 
     @Test
     void idleConnectionsAreClosedWithGoAway() throws IOException {
-        start(Http2Options.DEFAULT, MicroProxy.bootstrap().withIdleConnectionTimeout(Duration.ofMillis(500)));
+        start(Http2Options.DEFAULT, TestBootstrap.bootstrap().withIdleConnectionTimeout(Duration.ofMillis(500)));
         try (H2TestClient h2 = connect().handshake()) {
             h2.get(1, "/once");
             assertEquals(200, h2.response(1).status());
@@ -300,7 +300,7 @@ class Http2ProtocolTest {
     @Test
     void connectCannotEscapeTheInterceptedServer() throws IOException {
         List<String> sent = new java.util.concurrent.CopyOnWriteArrayList<>();
-        start(Http2Options.DEFAULT, MicroProxy.bootstrap().plusActivityTracker(new ActivityTrackerAdapter() {
+        start(Http2Options.DEFAULT, TestBootstrap.bootstrap().plusActivityTracker(new ActivityTrackerAdapter() {
             @Override
             public void requestSentToServer(FullFlowContext ctx, org.microproxy.http.HttpRequest request) {
                 sent.add(request.method() + " " + request.uri() + " to " + ctx.getServerHostAndPort());
@@ -321,7 +321,7 @@ class Http2ProtocolTest {
     @Test
     void aStreamTheClientResetsIsLoggedAsDr() throws Exception {
         RecordedFlows flows = new RecordedFlows();
-        start(Http2Options.DEFAULT, MicroProxy.bootstrap().plusActivityTracker(flows));
+        start(Http2Options.DEFAULT, TestBootstrap.bootstrap().plusActivityTracker(flows));
         try (H2TestClient h2 = connect().handshake()) {
             h2.get(1, "/slow");
             assertTrue(slowArrived.await(10, TimeUnit.SECONDS), "the request reached the origin");
@@ -337,7 +337,7 @@ class Http2ProtocolTest {
     @Test
     void otherAuthoritiesGetMisdirectedRequest() throws IOException {
         RecordedFlows flows = new RecordedFlows();
-        start(Http2Options.DEFAULT, MicroProxy.bootstrap().plusActivityTracker(flows));
+        start(Http2Options.DEFAULT, TestBootstrap.bootstrap().plusActivityTracker(flows));
         try (H2TestClient h2 = connect().handshake()) {
             List<HeaderField> fields = new ArrayList<>(h2.request("GET", "/x"));
             fields.set(2, new HeaderField(":authority", "other.example:443"));

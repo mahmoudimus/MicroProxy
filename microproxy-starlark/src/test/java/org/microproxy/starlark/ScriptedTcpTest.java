@@ -22,6 +22,7 @@ import org.junit.jupiter.api.Test;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.MicroProxy;
 import org.microproxy.SocksClient;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 
 /**
@@ -84,7 +85,7 @@ class ScriptedTcpTest {
     private HttpProxyServer start(String source) throws Exception {
         ScriptedProxy script = ScriptedProxy.builder(source, "tcp.star").build();
         assertTrue(script.definesTcpHooks());
-        HttpProxyServer proxy = MicroProxy.bootstrap().withPort(0).withTcpInterceptor(script.tcpInterceptor()).start();
+        HttpProxyServer proxy = TestBootstrap.bootstrap().withPort(0).withTcpInterceptor(script.tcpInterceptor()).start();
         closeables.add(proxy::abort);
         return proxy;
     }
@@ -139,7 +140,7 @@ class ScriptedTcpTest {
     void theHooksSeeASocksClientsTunnel() throws Exception {
         TestSupport.RawServer origin = lineServer("220 mail.test ESMTP ready");
         ScriptedProxy script = ScriptedProxy.builder(inDocs(BANNER), "tcp.star").build();
-        HttpProxyServer proxy = MicroProxy.bootstrap().withPort(0).withSocksServer(true)
+        HttpProxyServer proxy = TestBootstrap.bootstrap().withPort(0).withSocksServer(true)
                 .withTcpInterceptor(script.tcpInterceptor()).start();
         closeables.add(proxy::abort);
         try (SocksClient c = new SocksClient(proxy)) {

@@ -29,6 +29,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.function.BiPredicate;
 import java.util.function.LongSupplier;
+import org.microproxy.DestinationPolicy;
 import org.microproxy.FlowContext;
 import org.microproxy.HttpFilters;
 import org.microproxy.HttpFiltersBuilder.Body;
@@ -128,6 +129,7 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
     private final BiPredicate<HttpRequest, FlowContext> when;
     private final HttpClient ownClient;
     private final boolean closesClient;
+    private final DestinationPolicy destinationPolicy;
     private final Map<List<String>, Cached> cache;
     private final LongSupplier clock;
 
@@ -140,6 +142,7 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
 
     private ExternalAuthorization(Builder b) {
         service = b.service;
+        destinationPolicy = b.destinationPolicy;
         timeout = b.timeout;
         failureModeAllow = b.failureModeAllow;
         allowedRequestHeaders = b.allowedRequestHeaders;
@@ -178,6 +181,7 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
     public Builder toBuilder() {
         Builder b = new Builder();
         b.service = service;
+        b.destinationPolicy = destinationPolicy;
         b.timeout = timeout;
         b.failureModeAllow = failureModeAllow;
         b.allowedRequestHeaders = allowedRequestHeaders;
@@ -345,6 +349,34 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
 
     private record Cached(Answer answer, long expiresAt) {}
 
+    /**
+     * Refuses to call a service at an address of an instance metadata service (link-local, {@code
+     * fd00:ec2::/32, 168.63.129.16}), as a name or as an IP literal, unless the {@linkplain Builder#destinationPolicy destination policy} allows that
+     * block by CIDR. The service is the operator's own configuration, so it needs no allowance for
+     * its address otherwise, internal or not (an IP literal is allowed as it is). The JDK's HTTP
+     * client connects by itself, so this is checked just before, from the same lookup it makes: a
+     * name that answers differently in the moment between is not caught here. The client never
+     * follows a redirect ({@code Redirect.NEVER}), so nothing else is connected to.
+     */
+    private void checkServiceAddress() throws IOException {
+        if (destinationPolicy.permitsAll()) return;
+        String host = service.getHost();
+        if (host.startsWith("[") && host.endsWith("]")) host = host.substring(1, host.length() - 1);
+        java.net.InetAddress literal = DestinationPolicy.parseLiteral(host);
+        // (A literal is the configured address, as written; the one that is a metadata endpoint needs a CIDR too.)
+        java.net.InetAddress[] addresses = literal != null ? new java.net.InetAddress[] {literal}
+                : java.net.InetAddress.getAllByName(host);
+        for (java.net.InetAddress address : addresses) {
+            DestinationPolicy.Verdict verdict = destinationPolicy.checkConfigured(address);
+            if (verdict.denied()) throw refused(verdict);
+        }
+    }
+
+    private static IOException refused(DestinationPolicy.Verdict verdict) {
+        return new IOException("the authorization service is at a destination the proxy does not connect to ("
+                + verdict.reason().code() + "); allow its block with the destination policy");
+    }
+
     private HttpClient client() {
         HttpClient c = client;
         if (c != null) return c;
@@ -394,6 +426,7 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
 
     /** Sends {@code check} to the service; throws on any failure, a {@code 5xx} included. */
     Answer ask(java.net.http.HttpRequest check) throws IOException, InterruptedException, TimeoutException {
+        checkServiceAddress();
         CompletableFuture<java.net.http.HttpResponse<byte[]>> pending = client().sendAsync(check, BODY);
         java.net.http.HttpResponse<byte[]> response;
         try {
@@ -759,6 +792,7 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
         private int cacheMaxEntries = 10_000;
         private BiPredicate<HttpRequest, FlowContext> when;
         private HttpClient httpClient;
+        private DestinationPolicy destinationPolicy = DestinationPolicy.denyInternal();
         private LongSupplier clock = System::nanoTime;
 
         private Builder() {}
@@ -790,6 +824,23 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
                         + service);
             }
             this.service = service;
+            return this;
+        }
+
+        /**
+         * The policy that judges the service's address. The service is the operator's own
+         * configuration and needs no allowance, internal or not: only the addresses of instance
+         * metadata services (link-local, {@code fd00:ec2::/32}) are refused, unless the policy allows
+         * that block by CIDR. Set the policy the proxy runs with ({@link
+         * org.microproxy.HttpProxyServerBootstrap#withDestinationPolicy}); {@link
+         * DestinationPolicy#permitAll()} judges nothing. The service is resolved once more just
+         * before each call; see {@link DestinationPolicy}.
+         *
+         * @param policy the policy, {@link DestinationPolicy#denyInternal()} by default
+         * @return this builder
+         */
+        public Builder destinationPolicy(DestinationPolicy policy) {
+            this.destinationPolicy = Objects.requireNonNull(policy, "policy");
             return this;
         }
 

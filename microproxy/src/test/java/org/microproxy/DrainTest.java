@@ -75,7 +75,7 @@ class DrainTest {
 
     @Test
     void theStateGoesFromLiveToStopped() {
-        proxy = MicroProxy.bootstrap().withPort(0).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).start();
         assertEquals(ServerState.LIVE, proxy.state());
         assertEquals(Duration.ofSeconds(10), proxy.getDrainTime());
         proxy.stop();
@@ -85,7 +85,7 @@ class DrainTest {
     @Test
     void anImmediateDrainLetsTheExchangeInProgressFinishAndClosesNewConnectionsAfterOneRequest() throws Exception {
         StatsRegistry stats = StatsRegistry.create();
-        proxy = MicroProxy.bootstrap().withPort(0).withStats(stats).withDrainStrategy(DrainStrategy.IMMEDIATE).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withStats(stats).withDrainStrategy(DrainStrategy.IMMEDIATE).start();
         InetSocketAddress address = proxy.getListenAddress();
         try (Client inFlight = new Client(address); Client idle = new Client(address)) {
             assertEquals(200, idle.get(url("/warm")).status);
@@ -130,7 +130,7 @@ class DrainTest {
 
     @Test
     void theDrainClosesWhatIsStillOpenWhenItsTimeIsOver() throws Exception {
-        proxy = MicroProxy.bootstrap().withPort(0).withDrainStrategy(DrainStrategy.IMMEDIATE).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withDrainStrategy(DrainStrategy.IMMEDIATE).start();
         try (Client inFlight = new Client(proxy.getListenAddress())) {
             inFlight.send(url("/slow"));
             assertTrue(slowArrived.await(10, TimeUnit.SECONDS));
@@ -143,7 +143,7 @@ class DrainTest {
 
     @Test
     void aGradualDrainBarelyTouchesItsFirstRequests() throws Exception {
-        proxy = MicroProxy.bootstrap().withPort(0).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).start();
         CompletableFuture<Void> drain = CompletableFuture.runAsync(() -> proxy.drain(Duration.ofHours(1)));
         eventually("draining", () -> proxy.state() == ServerState.DRAINING);
         try (Client c = new Client(proxy.getListenAddress())) {
@@ -160,7 +160,7 @@ class DrainTest {
 
     @Test
     void anHttp2ConnectionIsSentGoAwayAndItsStreamIsServed() throws Exception {
-        proxy = MicroProxy.bootstrap().withPort(0).withHttp2Cleartext(true)
+        proxy = TestBootstrap.bootstrap().withPort(0).withHttp2Cleartext(true)
                 .withDrainStrategy(DrainStrategy.IMMEDIATE).start();
         String authority = "127.0.0.1:" + origin.getAddress().getPort();
         try (H2TestClient c = H2TestClient.cleartext(proxy.getListenAddress(), authority).handshake()) {
@@ -174,7 +174,7 @@ class DrainTest {
             drain.get(10, TimeUnit.SECONDS);
         }
         // On a new connection, the first stream is served and named the last one.
-        proxy = MicroProxy.bootstrap().withPort(0).withHttp2Cleartext(true).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withHttp2Cleartext(true).start();
         proxy.setHealthCheckFailed(true);
         try (H2TestClient c = H2TestClient.cleartext(proxy.getListenAddress(), authority).handshake()) {
             c.get(1, "/first");
@@ -185,7 +185,7 @@ class DrainTest {
 
     @Test
     void stoppingTheListenersRefusesNewConnectionsAndKeepsOpenOnes() throws Exception {
-        proxy = MicroProxy.bootstrap().withPort(0).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).start();
         InetSocketAddress address = proxy.getListenAddress();
         try (Client open = new Client(address)) {
             assertEquals(200, open.get(url("/one")).status);
@@ -200,7 +200,7 @@ class DrainTest {
 
     @Test
     void stopWaitsAtMostTheDrainTime() throws Exception {
-        proxy = MicroProxy.bootstrap().withPort(0).withDrainTime(Duration.ofMillis(300)).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withDrainTime(Duration.ofMillis(300)).start();
         assertEquals(Duration.ofMillis(300), proxy.getDrainTime());
         try (Client inFlight = new Client(proxy.getListenAddress())) {
             inFlight.send(url("/slow"));
@@ -216,7 +216,7 @@ class DrainTest {
 
     @Test
     void stopEndsADrainInProgress() throws Exception {
-        proxy = MicroProxy.bootstrap().withPort(0).withDrainTime(Duration.ofMillis(200)).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withDrainTime(Duration.ofMillis(200)).start();
         CompletableFuture<Void> drain = CompletableFuture.runAsync(() -> proxy.drain(Duration.ofHours(1)));
         eventually("draining", () -> proxy.state() == ServerState.DRAINING);
         proxy.stop();
@@ -229,7 +229,7 @@ class DrainTest {
 
     @Test
     void theHealthCheckPathAnswersFromTheProxy() throws Exception {
-        proxy = MicroProxy.bootstrap().withPort(0).withHealthCheckPath("/healthz", false).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withHealthCheckPath("/healthz", false).start();
         try (Client c = new Client(proxy.getListenAddress())) {
             assertEquals(200, c.get("/healthz?probe=1").status);
             assertFalse(proxy.isHealthCheckFailed());
@@ -253,7 +253,7 @@ class DrainTest {
 
     @Test
     void aPassThroughHealthCheckGoesToTheServerUnlessItFails() throws Exception {
-        proxy = MicroProxy.bootstrap().withPort(0)
+        proxy = TestBootstrap.bootstrap().withPort(0)
                 .withReverseProxy("http://127.0.0.1:" + origin.getAddress().getPort())
                 .withHealthCheckPath("/healthz", true).start();
         try (Client c = new Client(proxy.getListenAddress())) {
@@ -261,7 +261,7 @@ class DrainTest {
             proxy.setHealthCheckFailed(true);
             assertEquals(503, c.get("/healthz").status);
         }
-        assertThrows(IllegalArgumentException.class, () -> MicroProxy.bootstrap().withHealthCheckPath("healthz", false));
+        assertThrows(IllegalArgumentException.class, () -> TestBootstrap.bootstrap().withHealthCheckPath("healthz", false));
     }
 
     @Test
@@ -269,12 +269,12 @@ class DrainTest {
         Path file = dir.resolve("proxy.properties");
         Files.writeString(file, "drain_time = 3\ndrain_strategy = IMMEDIATE\nhealth_check_path = /ready\n"
                 + "health_check_pass_through = true\n");
-        HttpProxyServerBootstrap b = MicroProxy.bootstrapFromFile(file);
+        HttpProxyServerBootstrap b = TestBootstrap.bootstrapFromFile(file);
         assertArrayEquals(new Object[] {Duration.ofSeconds(3), DrainStrategy.IMMEDIATE}, BootstrapView.drain(b));
         assertArrayEquals(new Object[] {"/ready", true}, BootstrapView.healthCheck(b));
         assertArrayEquals(new Object[] {Duration.ofSeconds(10), DrainStrategy.GRADUAL},
-                BootstrapView.drain(MicroProxy.bootstrap()));
-        assertThrows(IllegalArgumentException.class, () -> MicroProxy.bootstrap().withDrainTime(Duration.ofSeconds(-1)));
+                BootstrapView.drain(TestBootstrap.bootstrap()));
+        assertThrows(IllegalArgumentException.class, () -> TestBootstrap.bootstrap().withDrainTime(Duration.ofSeconds(-1)));
         assertThrows(IllegalArgumentException.class, () -> DrainStrategy.parse("slow"));
         assertEquals(DrainStrategy.GRADUAL, DrainStrategy.parse(" Gradual "));
     }

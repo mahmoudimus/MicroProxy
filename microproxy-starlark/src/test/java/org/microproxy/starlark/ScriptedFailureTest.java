@@ -25,6 +25,7 @@ import org.microproxy.HttpProxyServer;
 import org.microproxy.HttpProxyServerBootstrap;
 import org.microproxy.MicroProxy;
 import org.microproxy.ProxyFailure;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 import org.microproxy.http.DefaultFullHttpResponse;
 import org.microproxy.http.HttpResponseStatus;
@@ -73,7 +74,7 @@ class ScriptedFailureTest {
 
     @Test
     void unresolvedHost() throws Exception {
-        start(DESCRIBE, MicroProxy.bootstrap().withServerResolver((host, port) -> {
+        start(DESCRIBE, TestBootstrap.bootstrap().withServerResolver((host, port) -> {
             throw new UnknownHostException(host);
         }));
         HttpResponse<String> response = get(client(proxy), "http://Nowhere.test/x");
@@ -85,7 +86,7 @@ class ScriptedFailureTest {
     @Test
     void refusedPort() throws Exception {
         int port = closedPort();
-        start(DESCRIBE, MicroProxy.bootstrap());
+        start(DESCRIBE, TestBootstrap.bootstrap());
         HttpResponse<String> response = get(client(proxy), "http://127.0.0.1:" + port + "/r");
         assertEquals(503, response.statusCode());
         assertTrue(response.body().startsWith("connect_failed 127.0.0.1 502 "), response.body());
@@ -104,7 +105,7 @@ class ScriptedFailureTest {
                 def on_request(req, ctx):
                     if ctx.failure != None or ctx.response_flags or ctx.response_code_details != None:
                         return response(500, "not fresh")
-                """, MicroProxy.bootstrap());
+                """, TestBootstrap.bootstrap());
         HttpResponse<String> response = get(client(proxy), "http://127.0.0.1:" + port + "/r");
         assertEquals(599, response.statusCode());
         assertEquals("connect_failed UF proxy_failure:connect_failed True", response.body());
@@ -120,7 +121,7 @@ class ScriptedFailureTest {
                     def on_failure(req, failure, ctx):
                         if failure.kind == "server_timeout":
                             return response(504, "the site is slow\\n", headers={"Retry-After": "5"})
-                    """, MicroProxy.bootstrap().withIdleConnectionTimeout(Duration.ofMillis(300)));
+                    """, TestBootstrap.bootstrap().withIdleConnectionTimeout(Duration.ofMillis(300)));
             HttpResponse<String> response = get(client(proxy), "http://127.0.0.1:" + silent.port() + "/");
             assertEquals(504, response.statusCode());
             assertEquals("the site is slow\n", response.body());
@@ -136,7 +137,7 @@ class ScriptedFailureTest {
                     if req.path == "/script":
                         return response(503, "script")
                     return None
-                """, MicroProxy.bootstrap().withFailureResponder(responder));
+                """, TestBootstrap.bootstrap().withFailureResponder(responder));
         assertEquals("script", get(client(proxy), "http://127.0.0.1:" + port + "/script").body());
         assertTrue(responderSaw.isEmpty());
         HttpResponse<String> java = get(client(proxy), "http://127.0.0.1:" + port + "/other");
@@ -152,12 +153,12 @@ class ScriptedFailureTest {
                     if req.path == "/wrong-type":
                         return "not a response"
                     fail("boom")
-                """, MicroProxy.bootstrap().withFailureResponder(responder));
+                """, TestBootstrap.bootstrap().withFailureResponder(responder));
         assertEquals(599, get(client(proxy), "http://127.0.0.1:" + port + "/boom").statusCode());
         assertEquals(599, get(client(proxy), "http://127.0.0.1:" + port + "/wrong-type").statusCode());
 
         proxy.abort();
-        start("def on_failure(req, failure, ctx):\n    fail('boom')\n", MicroProxy.bootstrap());
+        start("def on_failure(req, failure, ctx):\n    fail('boom')\n", TestBootstrap.bootstrap());
         HttpResponse<String> fallback = get(client(proxy), "http://127.0.0.1:" + port + "/");
         assertEquals(502, fallback.statusCode(), "the proxy's default, not a script error");
     }
@@ -171,7 +172,7 @@ class ScriptedFailureTest {
                 def on_failure(req, failure, ctx):
                     return response(failure.status, "%s %s %s %s" % (failure.kind, req.method, req.path, failure.host))
                 """, "large.star").maxBodySize(10).build();
-        proxy = MicroProxy.bootstrap().withPort(0).withFiltersSource(script).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withFiltersSource(script).start();
         HttpResponse<String> response = send(client(proxy), HttpRequest.newBuilder(URI.create("http://127.0.0.1:1/upload"))
                 .POST(HttpRequest.BodyPublishers.ofString("x".repeat(1000))).build());
         assertEquals(413, response.statusCode());
@@ -188,7 +189,7 @@ class ScriptedFailureTest {
                     if failure.kind == "connect_failed" and host != None:
                         return response(code, "down: " + cast(str, host))
                     return None
-                """, MicroProxy.bootstrap());
+                """, TestBootstrap.bootstrap());
         assertEquals("down: 127.0.0.1", get(client(proxy), "http://127.0.0.1:" + port + "/").body());
 
         String error = assertThrows(ScriptException.class, () -> StarlarkScript.compile("""
@@ -244,6 +245,8 @@ class ScriptedFailureTest {
             for (int i = 0; i < components.length; i++) {
                 types[i] = components[i].getType();
                 values[i] = types[i] == int.class ? (Object) 1 : types[i] == String.class ? "notebooks"
+                        : types[i] == org.microproxy.DestinationPolicy.Verdict.class
+                        ? org.microproxy.DestinationPolicy.Verdict.denied(org.microproxy.DestinationPolicy.Reason.LOOPBACK)
                         : types[i].getConstructor(String.class).newInstance("cause");
             }
             failures.add((ProxyFailure) kind.getDeclaredConstructor(types).newInstance(values));

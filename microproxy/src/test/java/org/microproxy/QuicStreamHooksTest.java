@@ -81,7 +81,7 @@ class QuicStreamHooksTest {
 
     /** A transparent proxy whose QUIC goes to {@code origin}, intercepting with a CA the clients trust. */
     private HttpProxyServerBootstrap transparent(QuicEchoOrigin origin) {
-        return MicroProxy.bootstrap()
+        return TestBootstrap.bootstrap()
                 .withPort(0)
                 .withTransparent(true)
                 .withTransparentTlsPort(origin.port())

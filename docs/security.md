@@ -170,11 +170,128 @@ leaves both limits off so that existing deployments keep working, and documents 
 
 ## Which servers clients can reach (SSRF)
 
-- **Forward proxy:** the client chooses the server, by design, as with any forward proxy. If
-  clients must not reach internal addresses through it, refuse them in a filter
-  (`clientToProxyRequest`), a script or a [`BlockList`](guides/addons.md), or resolve names
-  yourself in `proxyToServerResolutionStarted`, which may return the address to connect to; or
-  route everything through an upstream with [chained proxies](guides/chained-proxies.md).
+**The proxy does not connect to internal destinations unless the operator allows them.** This is
+the default in the library and on the command line, and it changed in the release that added it:
+a proxy that used to reach loopback, private networks or instance metadata now answers `403`.
+
+The destination policy ([`DestinationPolicy`](java-api.md)) judges the *address* a connection is
+about to be made to, on every connection the proxy opens to a server: HTTP/1, HTTP/2 and HTTP/3
+requests, `CONNECT` tunnels, SOCKS, WebSockets, CONNECT-UDP and transparent QUIC flows, health
+checks of a reverse proxy's upstreams, and the call to an
+[external authorization](guides/external-authorization.md) service. What it denies:
+
+- IPv4: `0.0.0.0/8`, loopback `127.0.0.0/8`, link-local `169.254.0.0/16` (cloud instance metadata
+  and container credential endpoints), `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`,
+  `100.64.0.0/10`, `198.18.0.0/15`, the documentation ranges, `192.0.0.0/24`, `192.88.99.0/24`,
+  `240.0.0.0/4`, multicast `224.0.0.0/4`, the broadcast address and the host platform endpoint
+  of a public cloud, `168.63.129.16/32`;
+- IPv6: `::`, `::1`, `fe80::/10`, `fec0::/10`, unique local `fc00::/7` (`fd00:ec2::254` is in
+  it), `ff00::/8`, `100::/64`, `2001:2::/48`, `2001:db8::/32`, `3fff::/20` and the reserved
+  `2001:10::/28` (deprecated ORCHID) and `5f00::/16` (SRv6 SIDs);
+- IPv6 forms of an IPv4 address, judged by the IPv4 address they embed: IPv4-mapped
+  (`::ffff:127.0.0.1`), IPv4-compatible, NAT64 (`64:ff9b::/96`, `64:ff9b:1::/48`), 6to4
+  (`2002::/16`) and Teredo (`2001::/32`, the client address);
+- host names reserved for local use (`localhost`, `*.localhost`, `*.local`, `*.localdomain`,
+  `*.internal`, `*.home.arpa`);
+- the unspecified address (`0.0.0.0/8`, `::`), which the system takes for "this host", and the
+  proxy's own listener, admin, stats and relay tunnel ports at every address of this host
+  (loopback, the host's name, each interface), whatever it is bound to and whatever else is
+  allowed.
+
+A denied request is answered `403` (a refused `CONNECT` too; HTTP/2 and HTTP/3 streams and
+CONNECT-UDP requests get the same status; a SOCKS client the "connection not allowed" reply). The
+answer says nothing about why. The reason is in the log (the address that was judged, never the
+client's credentials) and in the `destination.denied.<reason>` [stats](reference/stats.md).
+
+**A name that resolved to a denied address is answered as a name that did not resolve** (`502`
+with the same body, the SOCKS "host unreachable" reply), so that a client cannot tell which names
+are internal by the difference. The log and the stats keep the real reason. An IP literal, or a
+reserved name such as `localhost`, which need no lookup to judge, are answered `403`.
+
+**What is judged is the address, after canonicalization.** The host is read before it is judged:
+user information (`user@host`) is refused; percent-encoding is decoded once and refused if
+anything is still encoded; a trailing dot is removed; non-ASCII names go through IDNA. A host
+whose last label is a number is an IPv4 literal in the forms resolvers accept: `2130706433`,
+`0x7f.1`, `0177.0.0.1`, `127.1`. The C library and the JDK read some of these differently
+(`0177.0.0.1` is `127.0.0.1` to `inet_aton` and `177.0.0.1` to the JDK), so every reading is
+judged and any form other than plain dotted decimal is refused even when no reading is denied. A
+name is resolved by the proxy's resolver, *each time*, and the address that comes back is judged
+again at the connect, on the very address the socket is opened to: a name that answers a public
+address first and `127.0.0.1` later (DNS rebinding) is denied the second time, and so is an
+address a filter's `proxyToServerResolutionStarted` returns.
+
+**Chained proxies.** The final destination is judged before the request goes to any route,
+whether the route is direct, chosen by `NO_PROXY` rules (they go direct and are still judged) or
+chained: by its name (the reserved names above) and, if it is an IP literal, by its address. A
+chained proxy resolves other names itself, where the proxy cannot see the address: trust the
+chained proxy not to relay into the network behind it, or allow only what you mean it to reach.
+
+The address of the chained proxy itself is judged too, resolved by the proxy's own resolver, and
+the proxy is never one's own chained proxy (the self rule below). Which proxies are the
+operator's static choice is decided by who chose them: those of an `UpstreamProxyManager`
+(`--upstream-proxy`, `--upstream-https-proxy`, `--env-proxy`, or one built on a bootstrap) are the
+configuration and are allowed as configured, with the exact `host:port` as for any configured
+destination. A proxy that any other `ChainedProxyManager` or a script's `upstream()` returns may
+depend on the request, and no code can tell otherwise, so it is judged by the whole policy: allow
+its address with `--allow-internal` if it is on an internal network.
+
+**Allowing destinations.** Allowances come from operator configuration only, never from a
+request, header or script:
+
+```bash
+java -jar microproxy.jar --allow-internal 10.20.0.0/16 --allow-internal api.internal
+java -jar microproxy.jar --allow-all-destinations     # judge nothing
+```
+
+```java
+MicroProxy.bootstrap()
+        .withDestinationPolicy(DestinationPolicy.builder()
+                .allow("10.20.0.0/16")             // an address or CIDR block
+                .allowHost("api.internal")         // any address this name resolves to
+                .build())                          // or DestinationPolicy.permitAll()
+        .start();
+```
+
+Each connection an allowance lets through is counted (`destination.allowed_by_operator`) and
+logged at debug level. An IPv4 block allows the IPv6 forms of its addresses; an IPv6 block never
+allows one that embeds an IPv4 address.
+
+**A host name never opens instance metadata.** `--allow-internal <host>` lets the name resolve to
+any internal address *except* the addresses of metadata services: link-local `169.254.0.0/16` and
+`fe80::/10`, `fd00:ec2::/32`, `168.63.129.16`, and the IPv6 forms of the IPv4 ones. Only an
+explicit CIDR block (`--allow-internal 169.254.169.254/32`) opens those, and that holds for a
+configured destination too, whether it is a name or an IP literal (a reverse proxy configured at
+`http://169.254.169.254` needs the CIDR). A name that comes to answer with such an address (a
+rebinding attack on an allowed name) is refused.
+
+**What the operator configured needs no allowance.** These destinations are the operator's own
+choice, so the proxy connects to them without `--allow-internal`: a reverse proxy's upstream
+(`--reverse`, `--mode reverse:...`, `withReverseProxy`), an agent's target and its TCP host and
+`--tunnel-tcp-ports`, the health checks of those, the proxies of an `UpstreamProxyManager`, a
+request mirror's own target, the [external authorization](guides/external-authorization.md)
+service and a DNS or DNS-over-HTTPS resolver. Exactly the configured `host:port` is allowed: an
+IP literal is that address, a name is any address it resolves to (except instance metadata, as
+above); datagrams (HTTP/3, CONNECT-UDP) only to the port of the same number, so that an Alt-Svc
+port the server advertises gets the whole policy. A destination that a filter, a script, a
+resolution hook or the client chooses, and is not one of those, is judged by the whole policy: a
+filter that points a reverse proxy at another port on loopback, or at `169.254.169.254`, gets
+`403`; so does a mirror target chosen per request (`RequestMirror.choose`, `req.mirror = "..."`),
+whose copy is not made. The addresses a DNS-over-HTTPS resolver answers are judged like any
+other, since they come back through the proxy's resolver. The proxy's own addresses are never
+allowed: an upstream that is the proxy's own listener or admin address fails at startup (when
+the port is given) or is refused with `403`.
+
+The proxy's own listener, admin, stats and relay tunnel ports cannot be allowed: even
+`--allow-all-destinations` (`permitAll()`) refuses a connection to them at any address of this
+host, and the unspecified address (`0.0.0.0`, `::`) is refused outright. That is documented
+behaviour, not a bug.
+
+**Logging.** Denials are logged at INFO, at most ten lines a second; a line says how many were
+left out, and `destination.denied.<reason>` counts all of them.
+
+- **Forward proxy:** the client chooses the server, by design, as with any forward proxy; the
+  destination policy decides which are off limits. Filters may refuse more (`clientToProxyRequest`,
+  a script or a [`BlockList`](guides/addons.md)).
 - **Reverse proxy:** the client never picks the server. Absolute-form URIs are made origin-form
   for the upstream, `:authority` chooses nothing, and `CONNECT` is refused
   ([Reverse proxy](guides/reverse-proxy.md)).

@@ -83,7 +83,7 @@ class ReplayTest {
 
     /** Records some traffic with {@code recorder} first among the filters. */
     private void record(HttpFiltersSource recorder) {
-        proxy = MicroProxy.bootstrap().withPort(0).withFiltersSource(recorder).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withFiltersSource(recorder).start();
         HttpClient client = client(proxy);
         get(client, url(origin, "/seq"));
         get(client, url(origin, "/seq"));
@@ -98,7 +98,7 @@ class ReplayTest {
     private List<ResponseSource> sources = new CopyOnWriteArrayList<>();
 
     private HttpClient replaying(ServerReplay replay) {
-        proxy = MicroProxy.bootstrap().withPort(0).withFiltersSource(replay)
+        proxy = TestBootstrap.bootstrap().withPort(0).withFiltersSource(replay)
                 .plusActivityTracker(new ActivityTrackerAdapter() {
                     @Override
                     public void responseSentToClient(FlowContext ctx, org.microproxy.http.HttpResponse r, ResponseSource s) {
@@ -166,7 +166,7 @@ class ReplayTest {
     void unmatchedRequestsAreForwardedAnsweredOrKilled() throws Exception {
         Path file = dir.resolve("one.har");
         HarRecorder har = HarRecorder.builder(file).build();
-        proxy = MicroProxy.bootstrap().withPort(0).withFiltersSource(har).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withFiltersSource(har).start();
         get(client(proxy), url(origin, "/only"));
         proxy.stop();
         har.close();
@@ -193,7 +193,7 @@ class ReplayTest {
 
         Path again = dir.resolve("again.har");
         HarRecorder second = HarRecorder.builder(again).build();
-        proxy = MicroProxy.bootstrap().withPort(0)
+        proxy = TestBootstrap.bootstrap().withPort(0)
                 .withFiltersSource(HttpFiltersChain.of(second, ModifyHeaders.of("|~q|X-Replayed|yes"))).start();
         ClientReplay.Result result = ClientReplay.builder(proxy.getListenAddress()).concurrency(2).build()
                 .replay(RecordedExchange.load(file));
@@ -216,7 +216,7 @@ class ReplayTest {
         try {
             RecordedExchange e = new RecordedExchange(null, "GET", url(secure, "/s"), List.of(), new byte[0], 0, "",
                     List.of(), new byte[0], true);
-            proxy = MicroProxy.bootstrap().withPort(0)
+            proxy = TestBootstrap.bootstrap().withPort(0)
                     .withManInTheMiddle(new CertificateAuthorityMitmManager(
                             CertificateAuthority.generate("Replay Proxy CA"), originCa.clientContext()))
                     .start();

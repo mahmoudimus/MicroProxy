@@ -26,6 +26,7 @@ import org.microproxy.HttpFiltersSourceAdapter;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.HttpProxyServerBootstrap;
 import org.microproxy.MicroProxy;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 import org.microproxy.http.HttpObject;
 import org.microproxy.http.HttpRequest;
@@ -85,7 +86,7 @@ class OtlpExportTest {
             Histogram score = registry.histogram("script.score_ms");
             for (double v : new double[] {0.2, 3, 3, 70, 1e7}) score.record(v);
             Telemetry telemetry = telemetry().traces(false).logs(false).protocol(protocol).build();
-            start(telemetry, MicroProxy.bootstrap().withName("edge").withStats(registry));
+            start(telemetry, TestBootstrap.bootstrap().withName("edge").withStats(registry));
             // Before any traffic, every value is still: compare them all.
             assertTrue(telemetry.flush(Duration.ofSeconds(10)));
             List<TestCollector.Metric> exported = collector.metricExports.getLast();
@@ -174,7 +175,7 @@ class OtlpExportTest {
     @Test
     void accessLogRecordsAreLogRecords() {
         Telemetry telemetry = telemetry().metrics(false).build();
-        start(telemetry, MicroProxy.bootstrap());
+        start(telemetry, TestBootstrap.bootstrap());
         assertEquals(200, TestSupport.get(TestSupport.client(proxy), TestSupport.url(origin, "/logged")).statusCode());
         TestCollector.Log log = collector.awaitLog("the access log record", l -> l.body().contains("/logged"));
         assertTrue(log.body().contains("\"GET /logged HTTP/1.1\" 200"), log.body());
@@ -209,7 +210,7 @@ class OtlpExportTest {
     void exportsAreRetriedOn503AndWaitForRetryAfter() {
         collector.failNext(2, 503, null);
         Telemetry telemetry = telemetry().metrics(false).logs(false).build();
-        start(telemetry, MicroProxy.bootstrap().withMetrics(true));
+        start(telemetry, TestBootstrap.bootstrap().withMetrics(true));
         TestSupport.get(TestSupport.client(proxy), TestSupport.url(origin, "/retried"));
         collector.awaitSpans("the spans, after two refusals", s -> s.size() >= 2);
         assertEquals(3, collector.requests.size());
@@ -233,7 +234,7 @@ class OtlpExportTest {
         // between the two (a GC pause, a busy CPU) longer than a batch's delay would send them in
         // two batches: here a batch is sent when it holds both, and only then.
         Telemetry telemetry = telemetry().metrics(false).logs(false).spanQueue(2048, 2, Duration.ofHours(1)).build();
-        start(telemetry, MicroProxy.bootstrap().withMetrics(true));
+        start(telemetry, TestBootstrap.bootstrap().withMetrics(true));
         TestSupport.get(TestSupport.client(proxy), TestSupport.url(origin, "/rejected"));
         StatsRegistry stats = proxy.getStats();
         TestSupport.eventually("the failure counted", () -> ((Counter) stats.get("otel.spans_failed")).value() == 2);
@@ -246,7 +247,7 @@ class OtlpExportTest {
     void exportsAreGzippedWithTheConfiguredHeaders() {
         Telemetry telemetry = telemetry().metrics(false).logs(false).compression(true)
                 .header("Authorization", "Bearer secret-token").header("X-Tenant", "a b").build();
-        start(telemetry, MicroProxy.bootstrap());
+        start(telemetry, TestBootstrap.bootstrap());
         TestSupport.get(TestSupport.client(proxy), TestSupport.url(origin, "/gzip"));
         collector.awaitSpans("the spans", s -> s.size() >= 2);
         TestCollector.Request request = collector.requests.getFirst();
@@ -266,7 +267,7 @@ class OtlpExportTest {
             Telemetry telemetry = Telemetry.builder().endpoint("http://127.0.0.1:" + hung.port()).metrics(false)
                     .logs(false).spanQueue(4, 2, Duration.ofMillis(1)).timeout(Duration.ofSeconds(2))
                     .retry(1, Duration.ofMillis(10), Duration.ofMillis(10)).build();
-            start(telemetry, MicroProxy.bootstrap().withMetrics(true));
+            start(telemetry, TestBootstrap.bootstrap().withMetrics(true));
             long started = System.nanoTime();
             for (int i = 0; i < 20; i++) {
                 assertEquals(200, TestSupport.get(TestSupport.client(proxy), TestSupport.url(origin, "/" + i)).statusCode());
@@ -287,7 +288,7 @@ class OtlpExportTest {
     void spanLimitsBoundWhatFiltersAdd() {
         Telemetry telemetry = telemetry().metrics(false).logs(false)
                 .spanLimits(new SpanLimits(40, 8, 2, 1)).build();
-        start(telemetry, MicroProxy.bootstrap().withFiltersSource(new HttpFiltersSourceAdapter() {
+        start(telemetry, TestBootstrap.bootstrap().withFiltersSource(new HttpFiltersSourceAdapter() {
             @Override
             public HttpFilters filterRequest(HttpRequest originalRequest, FlowContext ctx) {
                 return new HttpFiltersAdapter(originalRequest, ctx) {
@@ -318,7 +319,7 @@ class OtlpExportTest {
     @Test
     void customAttributesAndEventsReachTheSpan() {
         Telemetry telemetry = telemetry().metrics(false).logs(false).build();
-        start(telemetry, MicroProxy.bootstrap().withFiltersSource(new HttpFiltersSourceAdapter() {
+        start(telemetry, TestBootstrap.bootstrap().withFiltersSource(new HttpFiltersSourceAdapter() {
             @Override
             public HttpFilters filterRequest(HttpRequest originalRequest, FlowContext ctx) {
                 return new HttpFiltersAdapter(originalRequest, ctx) {
@@ -346,7 +347,7 @@ class OtlpExportTest {
         Telemetry telemetry = Telemetry.fromEnvironment(Map.of("OTEL_SDK_DISABLED", "true",
                 "OTEL_EXPORTER_OTLP_ENDPOINT", collector.endpoint())).build();
         assertFalse(telemetry.isEnabled());
-        HttpProxyServerBootstrap bootstrap = MicroProxy.bootstrap();
+        HttpProxyServerBootstrap bootstrap = TestBootstrap.bootstrap();
         telemetry.install(bootstrap);
         assertSame(FlowTracer.NOOP, bootstrap.getTracer());
         assertFalse(bootstrap.getStats().enabled());

@@ -68,7 +68,7 @@ class PathNormalizationTest {
     }
 
     private HttpProxyServerBootstrap reverse() {
-        return MicroProxy.bootstrap().withReverseProxy(upstream()).withMetrics(true);
+        return TestBootstrap.bootstrap().withReverseProxy(upstream()).withMetrics(true);
     }
 
     /** A rule as a filter writes it: anything under {@code /admin} is refused. */
@@ -223,7 +223,7 @@ class PathNormalizationTest {
 
     @Test
     void forwardProxyRequestsAndTheHealthCheckSeeTheNormalizedPath() throws Exception {
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withNormalizePath(true).withMergeSlashes(true)
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withNormalizePath(true).withMergeSlashes(true)
                 .withHealthCheckPath("/healthz", false));
         String target = "http://127.0.0.1:" + origin.port();
         assertEquals("GET /a/c?q=//x HTTP/1.1", body(get(proxy, target + "//a/./b/../c?q=//x")));
@@ -234,7 +234,7 @@ class PathNormalizationTest {
 
     @Test
     void commandLineFlags() throws Exception {
-        Launcher.Parsed parsed = Launcher.parse(new String[] {"--reverse", upstream(), "--normalize-path",
+        Launcher.Parsed parsed = Launcher.parse(new String[] {"--allow-all-destinations", "--reverse", upstream(), "--normalize-path",
                 "--merge-slashes", "--path-with-escaped-slashes", "reject", "--metrics"},
                 new PrintStream(new ByteArrayOutputStream()));
         resources.addAll(parsed.resources());
@@ -269,7 +269,7 @@ class PathNormalizationTest {
         assertEquals(Map.of("normalize_path", true, "merge_slashes", true, "path_with_escaped_slashes_action", "redirect"),
                 bootstrap.get("path_normalization"));
 
-        HttpProxyServer defaults = proxies.start(MicroProxy.bootstrap()
+        HttpProxyServer defaults = proxies.start(TestBootstrap.bootstrap()
                 .withAdmin(new InetSocketAddress(TestSupport.LOOPBACK, 0)));
         String defaultDump = http.send(java.net.http.HttpRequest.newBuilder(java.net.URI.create(
                 "http://127.0.0.1:" + defaults.getAdminAddress().getPort() + "/config_dump")).build(),

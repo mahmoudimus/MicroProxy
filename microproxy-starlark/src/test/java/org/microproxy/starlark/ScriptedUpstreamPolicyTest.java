@@ -33,6 +33,7 @@ import org.microproxy.RecordedFlows;
 import org.microproxy.ResponseFlag;
 import org.microproxy.RetryBackoff;
 import org.microproxy.RetryPolicy;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 import org.microproxy.stats.StatsRegistry;
 
@@ -140,7 +141,7 @@ class ScriptedUpstreamPolicyTest {
                     if req.path.startswith("/listed"):
                         return {"retry_on": ["retriable-status-codes"], "retriable_status_codes": [503]}
                     return None
-                """, MicroProxy.bootstrap());
+                """, TestBootstrap.bootstrap());
         HttpResponse<String> flaky = get(proxy, origin.url("/flaky"));
         assertEquals(200, flaky.statusCode(), flaky.body());
         assertEquals(2, origin.arrivals.get());
@@ -162,7 +163,7 @@ class ScriptedUpstreamPolicyTest {
         HttpProxyServer proxy = start("""
                 def upstream_policy(req, ctx):
                     return {"retry_on": "5xx", "per_try_timeout_ms": 10000000000000}
-                """, MicroProxy.bootstrap());
+                """, TestBootstrap.bootstrap());
         HttpResponse<String> response = get(proxy, origin.url("/huge"));
         assertEquals(200, response.statusCode(), response.body());
         assertEquals("ok", response.body());
@@ -179,7 +180,7 @@ class ScriptedUpstreamPolicyTest {
                     if req.path == "/off":
                         return {"retry_on": ""}
                     return None
-                """, MicroProxy.bootstrap().withRetryPolicy(retry5xx()));
+                """, TestBootstrap.bootstrap().withRetryPolicy(retry5xx()));
         assertEquals(503, get(proxy, origin.url("/off")).statusCode(), "a policy that retries nothing");
         assertEquals(200, get(proxy, origin.url("/on")).statusCode(), "the proxy's policy");
         assertEquals(1, stat("upstream_rq_retry"));
@@ -206,7 +207,7 @@ class ScriptedUpstreamPolicyTest {
                     if req.path == "/error":
                         return {"retry_on": ""} if 1 // 0 else None
                     return None
-                """, MicroProxy.bootstrap().withRetryPolicy(retry5xx()));
+                """, TestBootstrap.bootstrap().withRetryPolicy(retry5xx()));
         List<String> paths = List.of("/unknown", "/type", "/name", "/negative", "/code", "/list", "/error");
         for (String path : paths) {
             HttpResponse<String> response = get(proxy, origin.url(path));
@@ -223,7 +224,7 @@ class ScriptedUpstreamPolicyTest {
         HttpProxyServer proxy = start("""
                 def upstream_policy(req, ctx):
                     return {"retry_on": "5xx", "num_retries": 3}
-                """, MicroProxy.bootstrap()
+                """, TestBootstrap.bootstrap()
                 .withCircuitBreakers(CircuitBreakers.of(new CircuitBreakers.Thresholds(1024, 1024, 1024, 0))));
         HttpResponse<String> response = get(proxy, origin.url("/refused"));
         assertEquals(503, response.statusCode(), response.body());
@@ -241,7 +242,7 @@ class ScriptedUpstreamPolicyTest {
         HttpProxyServer proxy = start("""
                 def upstream_policy(req, ctx):
                     return {"retry_on": "5xx", "num_retries": 3}
-                """, MicroProxy.bootstrap().withRetryPolicy(RetryPolicy.builder().budget(0, 0).build()));
+                """, TestBootstrap.bootstrap().withRetryPolicy(RetryPolicy.builder().budget(0, 0).build()));
         HttpResponse<String> response = get(proxy, origin.url("/budget"));
         assertEquals(503, response.statusCode(), response.body());
         assertEquals(1, origin.arrivals.get(), "no retry sent");
@@ -259,7 +260,7 @@ class ScriptedUpstreamPolicyTest {
         HttpProxyServer proxy = start("""
                 def upstream_policy(req, ctx):
                     return {"max_stream_duration_ms": 300} if req.path == "/stall" else None
-                """, MicroProxy.bootstrap());
+                """, TestBootstrap.bootstrap());
         long started = System.nanoTime();
         HttpResponse<String> response = get(proxy, origin.url("/stall"));
         long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
@@ -276,7 +277,7 @@ class ScriptedUpstreamPolicyTest {
         HttpProxyServer proxy = start("""
                 def upstream_policy(req, ctx):
                     return {"max_stream_duration_ms": 0} if req.path == "/slow" else None
-                """, MicroProxy.bootstrap().withMaxStreamDuration(Duration.ofMillis(300)));
+                """, TestBootstrap.bootstrap().withMaxStreamDuration(Duration.ofMillis(300)));
         HttpResponse<String> slow = get(proxy, origin.url("/slow"));
         assertEquals(200, slow.statusCode(), "the script lifted the limit");
         assertEquals("ok", slow.body());
@@ -291,7 +292,7 @@ class ScriptedUpstreamPolicyTest {
         HttpProxyServer proxy = start("""
                 def upstream_policy(req, ctx):
                     return {"stream_idle_timeout_ms": 300} if req.path == "/stalled" else None
-                """, MicroProxy.bootstrap().withReverseProxy("http://" + upstream).withHttp2Cleartext(true)
+                """, TestBootstrap.bootstrap().withReverseProxy("http://" + upstream).withHttp2Cleartext(true)
                 .withIdleConnectionTimeout(Duration.ofSeconds(30)).withStreamIdleTimeout(Duration.ofSeconds(30)));
         H2StreamClient client = H2StreamClient.cleartext(proxy.getListenAddress(), upstream);
         closeables.add(client);

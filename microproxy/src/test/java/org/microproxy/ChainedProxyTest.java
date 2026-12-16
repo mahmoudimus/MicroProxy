@@ -78,13 +78,13 @@ class ChainedProxyTest {
     }
 
     private HttpProxyServer downstream(ChainedProxy... chain) {
-        return start(MicroProxy.bootstrap().withProxyAlias("downstream")
+        return start(TestBootstrap.bootstrap().withProxyAlias("downstream")
                 .withChainProxyManager((req, queue, details) -> queue.addAll(List.of(chain))));
     }
 
     @Test
     void requestsAreForwardedInAbsoluteFormToHttpUpstream() {
-        HttpProxyServer up = upstream(MicroProxy.bootstrap());
+        HttpProxyServer up = upstream(TestBootstrap.bootstrap());
         HttpProxyServer down = downstream(http(up.getListenAddress()));
         HttpResponse<String> response = get(client(down), url(origin, "/chained"));
         assertEquals(200, response.statusCode());
@@ -95,7 +95,7 @@ class ChainedProxyTest {
 
     @Test
     void upstreamCredentialsAreSentForPlainAndConnect() throws Exception {
-        HttpProxyServer up = upstream(MicroProxy.bootstrap()
+        HttpProxyServer up = upstream(TestBootstrap.bootstrap()
                 .withProxyAuthenticator((u, p) -> u.equals("chain") && p.equals("secret")));
         ChainedProxy authenticated = new ChainedProxyAdapter() {
             @Override
@@ -141,7 +141,7 @@ class ChainedProxyTest {
                 failures.incrementAndGet();
             }
         };
-        HttpProxyServer up = upstream(MicroProxy.bootstrap());
+        HttpProxyServer up = upstream(TestBootstrap.bootstrap());
         HttpProxyServer down = downstream(dead, http(up.getListenAddress()));
         assertEquals(200, get(client(down), url(origin, "/fallback")).statusCode());
         assertEquals(1, failures.get());
@@ -167,7 +167,7 @@ class ChainedProxyTest {
     @Test
     void encryptedConnectionToChainedProxy() {
         SelfSignedSslContextSource tls = new SelfSignedSslContextSource();
-        HttpProxyServer up = upstream(MicroProxy.bootstrap().withSslContextSource(tls));
+        HttpProxyServer up = upstream(TestBootstrap.bootstrap().withSslContextSource(tls));
         ChainedProxy encrypted = new ChainedProxyAdapter() {
             @Override
             public InetSocketAddress getChainedProxyAddress() {
@@ -195,8 +195,8 @@ class ChainedProxyTest {
         CertificateAuthority proxyCa = CertificateAuthority.generate("Proxy CA");
         HttpsServer secure = TestSupport.httpsOrigin(originCa.serverContext("127.0.0.1"), echo());
         try {
-            HttpProxyServer up = upstream(MicroProxy.bootstrap());
-            HttpProxyServer down = start(MicroProxy.bootstrap()
+            HttpProxyServer up = upstream(TestBootstrap.bootstrap());
+            HttpProxyServer down = start(TestBootstrap.bootstrap()
                     .withChainProxyManager((req, q, d) -> q.add(http(up.getListenAddress())))
                     .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext())));
             HttpResponse<String> response = get(client(down, proxyCa.clientContext()), url(secure, "/m"));

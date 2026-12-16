@@ -3,6 +3,7 @@ package org.microproxy.bench;
 import java.net.InetSocketAddress;
 import java.util.logging.Level;
 import java.util.logging.Logger;
+import org.microproxy.DestinationPolicy;
 import org.microproxy.FlowContext;
 import org.microproxy.HttpFilters;
 import org.microproxy.HttpFiltersAdapter;
@@ -43,7 +44,11 @@ final class MicroProxyUnderTest implements ProxyUnderTest {
                 .withMaxInitialLineLength(MAX_INITIAL_LINE_LENGTH)
                 .withMaxHeaderSize(MAX_HEADER_SIZE)
                 .withMaxChunkSize(MAX_CHUNK_SIZE)
-                .withProxyAlias(ALIAS);
+                .withProxyAlias(ALIAS)
+                // The origins listen on loopback, which the default destination policy denies: allow
+                // it, rather than turn the policy off, so the benchmark pays for the check as a
+                // deployment does.
+                .withDestinationPolicy(DestinationPolicy.builder().allow("127.0.0.0/8", "::1/128").build());
         if (options.mitm() != null) {
             // Servers are validated against the benchmark CA, as LittleProxy's manager does.
             bootstrap.withManInTheMiddle(new CertificateAuthorityMitmManager(options.mitm(), options.mitm().clientContext()))

@@ -21,6 +21,7 @@ import org.junit.jupiter.api.Test;
 import org.microproxy.HttpFiltersChain;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.MicroProxy;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 import org.microproxy.extras.MapRemote;
 import org.microproxy.tls.CertificateAuthority;
@@ -67,7 +68,7 @@ class ScriptedMitmTest {
                         # The server handshake belongs to the CONNECT; the client's to this session.
                         res.headers["X-Timings"] = "%s %s" % (t.tls_ms != None, t.client_tls_ms != None)
                 """.replace("INTERCEPT", intercept ? "True" : "False"), "mitm.star").build();
-        proxy = MicroProxy.bootstrap().withPort(0)
+        proxy = TestBootstrap.bootstrap().withPort(0)
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
                 .withFiltersSource(script)
                 .withChainProxyManager(script)
@@ -95,7 +96,7 @@ class ScriptedMitmTest {
                 def on_response(req, res, ctx):
                     res.headers["X-Version"] = req.http_version
                 """, "version.star").build();
-        proxy = MicroProxy.bootstrap().withPort(0)
+        proxy = TestBootstrap.bootstrap().withPort(0)
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
                 .withHttp2(true)
                 .withFiltersSource(script)
@@ -133,7 +134,7 @@ class ScriptedMitmTest {
                     """.replace("PORT", String.valueOf(other.getAddress().getPort())), "move.star").build();
             // Scripts compose with the addons like any filters source: here map_remote runs after the
             // script and sees the URL the script made.
-            proxy = MicroProxy.bootstrap().withPort(0)
+            proxy = TestBootstrap.bootstrap().withPort(0)
                     .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
                     .withFiltersSource(HttpFiltersChain.of(script, MapRemote.of("|/moved/|/mapped/")))
                     .start();

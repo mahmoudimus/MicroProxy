@@ -45,7 +45,7 @@ class FlowTracerTest {
     @Test
     void anExchangeIsTracedFromItsRequestToItsRecord() {
         origin = TestSupport.origin(TestSupport.echo());
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withTracer(tracer).plusActivityTracker(flows));
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withTracer(tracer).plusActivityTracker(flows));
         assertEquals(1, tracer.started.get());
         String body = get(client(proxy), TestSupport.url(origin, "/traced")).body();
         // The tracer's request id reached the server, and its context replaced the client's.
@@ -69,7 +69,7 @@ class FlowTracerTest {
     void strippedTracingHeadersAreGoneBeforeTheTraceInjects() {
         origin = TestSupport.origin(TestSupport.echo());
         tracer.inject = false;
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withTracer(tracer).withoutTracingHeadersUpstream());
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withTracer(tracer).withoutTracingHeadersUpstream());
         String body = TestSupport.send(client(proxy), java.net.http.HttpRequest.newBuilder(
                 java.net.URI.create(TestSupport.url(origin, "/stripped")))
                 .header("traceparent", "00-11111111111111111111111111111111-2222222222222222-01").build()).body();
@@ -82,7 +82,7 @@ class FlowTracerTest {
         origin = TestSupport.origin(TestSupport.fixed(200, "ok"));
         try (Socket refusing = TestSupport.refusingPort()) {
             ChainedProxy dead = ChainTestSupport.http((InetSocketAddress) refusing.getLocalSocketAddress());
-            HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withTracer(tracer)
+            HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withTracer(tracer)
                     .withChainProxyManager(always(dead, ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION)));
             assertEquals(200, get(client(proxy), TestSupport.url(origin, "/failover")).statusCode());
             TestSupport.eventually("the record", () -> tracer.ended.size() == 1);
@@ -144,7 +144,7 @@ class FlowTracerTest {
     @Test
     void aFailingTracerTracesNothing() {
         origin = TestSupport.origin(TestSupport.fixed(200, "ok"));
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withTracer(new FlowTracer() {
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withTracer(new FlowTracer() {
             @Override
             public FlowTrace startExchange(FlowContext flow, HttpRequest request) {
                 throw new IllegalStateException("broken tracer");

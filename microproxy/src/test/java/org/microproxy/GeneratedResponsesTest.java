@@ -71,7 +71,7 @@ class GeneratedResponsesTest {
         hooked.clear();
         sent.clear();
         tracked.clear();
-        return policy.apply(MicroProxy.bootstrap().withPort(0).withHttp2Cleartext(true)
+        return policy.apply(TestBootstrap.bootstrap().withPort(0).withHttp2Cleartext(true)
                 .plusActivityTracker(new ActivityTrackerAdapter() {
                     @Override
                     public void responseSentToClient(FlowContext ctx, HttpResponse response, ResponseSource source) {
@@ -229,7 +229,7 @@ class GeneratedResponsesTest {
     void theResponseSourceIsKnownInsideTheHooks() throws Exception {
         List<String> seen = new CopyOnWriteArrayList<>();
         origin = TestSupport.origin(TestSupport.fixed(200, "ok"));
-        proxy = MicroProxy.bootstrap().withPort(0).withFiltersSource((original, ctx) -> new HttpFilters() {
+        proxy = TestBootstrap.bootstrap().withPort(0).withFiltersSource((original, ctx) -> new HttpFilters() {
             @Override
             public HttpObject serverToProxyResponse(HttpObject o) {
                 if (o instanceof HttpResponse r) {

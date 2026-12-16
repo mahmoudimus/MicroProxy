@@ -261,11 +261,11 @@ class TunnelAgentViaProxyTest {
         FakeRelay relay = relay();
         List<String> attempts = new CopyOnWriteArrayList<>();
         RecordedFlows flows = new RecordedFlows();
-        HttpProxyServer forward = start(MicroProxy.bootstrap().withPort(0)
+        HttpProxyServer forward = start(TestBootstrap.bootstrap().withPort(0)
                 .withProxyAuthenticator(only("agent", "p@ss:w0rd", attempts)).plusActivityTracker(flows));
         // Percent-encoded user information, decoded before it is sent.
         URI via = URI.create("http://agent:p%40ss%3Aw0rd@127.0.0.1:" + forward.getListenAddress().getPort());
-        HttpProxyServer agent = start(MicroProxy.bootstrap().withAgent(agent(origin, relay).via(via).build()));
+        HttpProxyServer agent = start(TestBootstrap.bootstrap().withAgent(agent(origin, relay).via(via).build()));
 
         Dial d = relay.next();
         // The relay's TLS runs inside the CONNECT tunnel, end to end: SNI and the upgrade are the relay's.
@@ -290,14 +290,14 @@ class TunnelAgentViaProxyTest {
         HttpServer origin = origin();
         FakeRelay relay = relay();
         RecordedFlows flows = new RecordedFlows();
-        HttpProxyServer forward = start(MicroProxy.bootstrap().withPort(0)
+        HttpProxyServer forward = start(TestBootstrap.bootstrap().withPort(0)
                 .withProxyAuthenticator(only("agent", "secret", new CopyOnWriteArrayList<>())).plusActivityTracker(flows));
         URI via = URI.create("http://127.0.0.1:" + forward.getListenAddress().getPort());
         List<Integer> failures = new CopyOnWriteArrayList<>();
         List<Long> waitsAt = new CopyOnWriteArrayList<>();
         List<java.util.logging.LogRecord> log = agentLog();
         Duration wait = Duration.ofMillis(300);
-        start(TunnelProbe.recordingBackoff(MicroProxy.bootstrap().withAgent(agent(origin, relay).via(via).build()),
+        start(TunnelProbe.recordingBackoff(TestBootstrap.bootstrap().withAgent(agent(origin, relay).via(via).build()),
                 failures, n -> {
                     waitsAt.add(System.nanoTime());
                     return wait;
@@ -334,7 +334,7 @@ class TunnelAgentViaProxyTest {
         FakeConnectProxy proxy = proxy(null);
         // An interim 100 first, then an HTTP/1.0 200 with a header: both are fine.
         proxy.reply = "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.0 200 Connection established\r\nProxy-Agent: fake\r\n\r\n";
-        start(MicroProxy.bootstrap().withAgent(agent(origin, relay).via(proxy.uri("http", "agent:pw")).build()));
+        start(TestBootstrap.bootstrap().withAgent(agent(origin, relay).via(proxy.uri("http", "agent:pw")).build()));
 
         Dial d = relay.next();
         assertServes(d);
@@ -348,7 +348,7 @@ class TunnelAgentViaProxyTest {
         HttpServer origin = origin();
         FakeRelay relay = relay();
         FakeConnectProxy proxy = proxy(CA.serverContext("127.0.0.1"));
-        start(MicroProxy.bootstrap().withAgent(agent(origin, relay).via(proxy.uri("https", null))
+        start(TestBootstrap.bootstrap().withAgent(agent(origin, relay).via(proxy.uri("https", null))
                 .viaTrust(CA.clientContext()).build()));
         Dial d = relay.next();
         assertEquals("localhost", d.sni());
@@ -364,7 +364,7 @@ class TunnelAgentViaProxyTest {
         FakeConnectProxy proxy = proxy(CA.serverContext("127.0.0.1"));
         List<Integer> failures = new CopyOnWriteArrayList<>();
         // The relay's trust knows the CA, but the proxy is checked with the JVM's default, which does not.
-        start(TunnelProbe.recordingBackoff(MicroProxy.bootstrap().withAgent(agent(origin, relay)
+        start(TunnelProbe.recordingBackoff(TestBootstrap.bootstrap().withAgent(agent(origin, relay)
                 .via(proxy.uri("https", null)).build()), failures, n -> Duration.ofMillis(20), Duration.ofSeconds(10)));
         TestSupport.eventually("two failed dials", () -> failures.size() >= 2);
         assertTrue(proxy.connections.get() >= 2);
@@ -389,7 +389,7 @@ class TunnelAgentViaProxyTest {
             proxy.reply = reply;
             proxy.speaksFirst = c.get(1).equals("first");
             List<Integer> failures = new CopyOnWriteArrayList<>();
-            HttpProxyServer agent = start(TunnelProbe.recordingBackoff(MicroProxy.bootstrap().withAgent(
+            HttpProxyServer agent = start(TunnelProbe.recordingBackoff(TestBootstrap.bootstrap().withAgent(
                     agent(origin, relay).via(proxy.uri("http", null)).build()), failures, n -> Duration.ofMillis(20),
                     Duration.ofSeconds(10)));
             TestSupport.eventually("two failed dials for " + reply, () -> failures.size() >= 2);
@@ -411,7 +411,7 @@ class TunnelAgentViaProxyTest {
         HttpServer origin = origin();
         FakeRelay relay = relay();
         FakeConnectProxy proxy = proxy(null);
-        HttpProxyServer agent = start(MicroProxy.bootstrap().withAgent(agent(origin, relay)
+        HttpProxyServer agent = start(TestBootstrap.bootstrap().withAgent(agent(origin, relay)
                 .via(proxy.uri("http", null)).noProxy(NoProxyRules.parse("example.com, localhost")).build()));
         assertServes(relay.next());
         assertEquals(0, proxy.connections.get(), "the proxy was not used");
@@ -419,7 +419,7 @@ class TunnelAgentViaProxyTest {
 
         // A rule for another port does not match: the relay is reached through the proxy.
         FakeRelay other = relay();
-        start(MicroProxy.bootstrap().withAgent(agent(origin, other)
+        start(TestBootstrap.bootstrap().withAgent(agent(origin, other)
                 .via(proxy.uri("http", null)).noProxy(NoProxyRules.parse("localhost:1")).build()));
         assertServes(other.next());
         assertEquals(1, proxy.heads.size());
@@ -437,7 +437,7 @@ class TunnelAgentViaProxyTest {
         AgentOptions options = agent(origin, relay)
                 .viaEnvironment(Map.of("HTTPS_PROXY", hostPort, "NO_PROXY", "example.com")).build();
         assertEquals(URI.create("http://" + hostPort), options.via());
-        HttpProxyServer agent = start(MicroProxy.bootstrap().withAgent(options));
+        HttpProxyServer agent = start(TestBootstrap.bootstrap().withAgent(options));
         assertServes(relay.next());
         assertEquals(1, proxy.heads.size());
         agent.abort();
@@ -447,7 +447,7 @@ class TunnelAgentViaProxyTest {
         options = agent(origin, direct).viaEnvironment(Map.of("https_proxy", "http://" + hostPort,
                 "HTTPS_PROXY", "http://127.0.0.1:1", "no_proxy", "localhost", "NO_PROXY", "")).build();
         assertEquals(URI.create("http://" + hostPort), options.via());
-        start(MicroProxy.bootstrap().withAgent(options));
+        start(TestBootstrap.bootstrap().withAgent(options));
         assertServes(direct.next());
         assertEquals(1, proxy.heads.size(), "the proxy saw no second CONNECT");
 

@@ -223,14 +223,14 @@ class ProtocolPolicyTest {
                 null, Duration.ZERO, 100, 0, HeadersWithUnderscoresAction.ALLOW);
         java.util.List<Object> littleProxy = java.util.Arrays.asList(0, Duration.ZERO, Duration.ofSeconds(5), Duration.ZERO,
                 null, Duration.ZERO, 0, 0, HeadersWithUnderscoresAction.ALLOW);
-        HttpProxyServerBootstrap plain = MicroProxy.bootstrap();
-        HttpProxyServerBootstrap compat = MicroProxy.bootstrap().withLittleProxyCompatibility();
+        HttpProxyServerBootstrap plain = TestBootstrap.bootstrap();
+        HttpProxyServerBootstrap compat = TestBootstrap.bootstrap().withLittleProxyCompatibility();
         for (int version = 1; version <= 3; version++) {
             assertEquals(microProxy, BootstrapView.effectiveLimits(plain, version), "HTTP/" + version);
             assertEquals(version == 1 ? littleProxy : microProxy, BootstrapView.effectiveLimits(compat, version),
                     "HTTP/" + version + " with LittleProxy compatibility");
         }
-        HttpProxyServerBootstrap allPresets = MicroProxy.bootstrap().onHttp2(p -> p.preset(ProtocolPolicy.littleProxy()))
+        HttpProxyServerBootstrap allPresets = TestBootstrap.bootstrap().onHttp2(p -> p.preset(ProtocolPolicy.littleProxy()))
                 .onHttp3(p -> p.preset(ProtocolPolicy.defaults()));
         assertEquals(littleProxy, BootstrapView.effectiveLimits(allPresets, 2));
         assertEquals(microProxy, BootstrapView.effectiveLimits(allPresets, 3));
@@ -238,7 +238,7 @@ class ProtocolPolicyTest {
 
     @Test
     void theLimitsLayerAsTheOtherFields() {
-        HttpProxyServerBootstrap b = MicroProxy.bootstrap().withLittleProxyCompatibility()
+        HttpProxyServerBootstrap b = TestBootstrap.bootstrap().withLittleProxyCompatibility()
                 .withMaxRequestsPerConnection(10)
                 .withMaxConnectionDuration(Duration.ofMinutes(2))
                 .withDrainTimeout(Duration.ofSeconds(1))
@@ -266,38 +266,38 @@ class ProtocolPolicyTest {
         assertEquals(Optional.of(30), policy(b, 2).maxHeadersCount());
         assertEquals(Optional.of(90), policy(b, 1).maxHeadersCount());
 
-        assertThrows(IllegalArgumentException.class, () -> MicroProxy.bootstrap().withMaxHeadersCount(-1));
-        assertThrows(IllegalArgumentException.class, () -> MicroProxy.bootstrap().withMaxRequestHeadersKb(8193));
-        assertThrows(IllegalArgumentException.class, () -> MicroProxy.bootstrap().withDrainTimeout(Duration.ofSeconds(-1)));
+        assertThrows(IllegalArgumentException.class, () -> TestBootstrap.bootstrap().withMaxHeadersCount(-1));
+        assertThrows(IllegalArgumentException.class, () -> TestBootstrap.bootstrap().withMaxRequestHeadersKb(8193));
+        assertThrows(IllegalArgumentException.class, () -> TestBootstrap.bootstrap().withDrainTimeout(Duration.ofSeconds(-1)));
     }
 
     @Test
     void theUpstreamLimitsAreTheServers() {
         assertEquals(java.util.List.of(0, Duration.ZERO, Duration.ofSeconds(5)),
-                BootstrapView.upstreamConnectionLimits(MicroProxy.bootstrap()));
-        HttpProxyServerBootstrap b = MicroProxy.bootstrap().withUpstreamMaxRequestsPerConnection(100)
+                BootstrapView.upstreamConnectionLimits(TestBootstrap.bootstrap()));
+        HttpProxyServerBootstrap b = TestBootstrap.bootstrap().withUpstreamMaxRequestsPerConnection(100)
                 .withUpstreamMaxConnectionDuration(Duration.ofMinutes(1)).withUpstreamDrainTimeout(Duration.ZERO);
         assertEquals(java.util.List.of(100, Duration.ofMinutes(1), Duration.ZERO), BootstrapView.upstreamConnectionLimits(b));
-        assertThrows(IllegalArgumentException.class, () -> MicroProxy.bootstrap().withUpstreamMaxRequestsPerConnection(-1));
+        assertThrows(IllegalArgumentException.class, () -> TestBootstrap.bootstrap().withUpstreamMaxRequestsPerConnection(-1));
         assertThrows(IllegalArgumentException.class,
-                () -> MicroProxy.bootstrap().withUpstreamMaxConnectionDuration(Duration.ofMillis(-1)));
-        assertThrows(IllegalArgumentException.class, () -> MicroProxy.bootstrap().withUpstreamDrainTimeout(Duration.ofMillis(-1)));
+                () -> TestBootstrap.bootstrap().withUpstreamMaxConnectionDuration(Duration.ofMillis(-1)));
+        assertThrows(IllegalArgumentException.class, () -> TestBootstrap.bootstrap().withUpstreamDrainTimeout(Duration.ofMillis(-1)));
     }
 
     @Test
     void compatibilityMakesLittleProxyHttp1sDefaultsOnly() {
-        HttpProxyServerBootstrap compat = MicroProxy.bootstrap().withLittleProxyCompatibility();
+        HttpProxyServerBootstrap compat = TestBootstrap.bootstrap().withLittleProxyCompatibility();
         assertEquals(ProtocolPolicy.littleProxy().orElse(policy(compat, 1)), policy(compat, 1));
         assertEquals(Optional.of(true), policy(compat, 1).resolveBeforeProxyToServerRequest());
         assertEquals(ProtocolPolicy.defaults(), policy(compat, 2));
         assertEquals(ProtocolPolicy.defaults(), policy(compat, 3));
-        assertEquals(Optional.of(false), policy(MicroProxy.bootstrap(), 1).resolveBeforeProxyToServerRequest());
+        assertEquals(Optional.of(false), policy(TestBootstrap.bootstrap(), 1).resolveBeforeProxyToServerRequest());
         assertEquals(Optional.of(false), policy(compat, 1).allowChunkedLength());
     }
 
     @Test
     void explicitFieldsWinOverTheProtocolsDefaultsAndTheProtocolsOwnOverAllProtocols() {
-        HttpProxyServerBootstrap b = MicroProxy.bootstrap().withLittleProxyCompatibility()
+        HttpProxyServerBootstrap b = TestBootstrap.bootstrap().withLittleProxyCompatibility()
                 .withTlsRetryWithoutSni(false)
                 .onAllProtocols(p -> p.filterConnectAnswer(true).servePlainHttpAfterConnect(false))
                 .onHttp2(p -> p.servePlainHttpAfterConnect(true))
@@ -314,13 +314,13 @@ class ProtocolPolicyTest {
         assertEquals(Optional.of(true), policy(b, 3).tlsRetryWithoutSni());
 
         // HTTP/1's own fields win over all protocols', in whatever order they were set.
-        HttpProxyServerBootstrap order = MicroProxy.bootstrap().onHttp1(p -> p.tlsRetryWithoutSni(true))
+        HttpProxyServerBootstrap order = TestBootstrap.bootstrap().onHttp1(p -> p.tlsRetryWithoutSni(true))
                 .withTlsRetryWithoutSni(false);
         assertEquals(Optional.of(true), policy(order, 1).tlsRetryWithoutSni());
         assertEquals(Optional.of(false), policy(order, 2).tlsRetryWithoutSni());
 
         // HTTP/1's chunked-length field over the server's.
-        HttpProxyServerBootstrap chunked = MicroProxy.bootstrap().withAllowChunkedLength(true);
+        HttpProxyServerBootstrap chunked = TestBootstrap.bootstrap().withAllowChunkedLength(true);
         assertEquals(Optional.of(true), policy(chunked, 1).allowChunkedLength());
         chunked.onHttp1(p -> p.allowChunkedLength(false));
         assertEquals(Optional.of(false), policy(chunked, 1).allowChunkedLength());
@@ -328,7 +328,7 @@ class ProtocolPolicyTest {
 
     @Test
     void aClonedBootstrapKeepsItsPolicies() {
-        HttpProxyServer server = MicroProxy.bootstrap().withPort(0)
+        HttpProxyServer server = TestBootstrap.bootstrap().withPort(0)
                 .onHttp2(p -> p.tlsRetryWithoutSni(true)).onHttp1(p -> p.allowChunkedLength(true)).start();
         try {
             assertEquals(Optional.of(true), server.getProtocolPolicy(org.microproxy.http.HttpVersion.HTTP_2_0)

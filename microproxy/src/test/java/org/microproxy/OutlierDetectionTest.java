@@ -109,7 +109,7 @@ class OutlierDetectionTest {
         HttpServer b = server(new AtomicInteger(200), bHits, "B");
         HttpServer origin = server(new AtomicInteger(200), new AtomicInteger(), "origin");
         ChainedProxy viaA = ChainTestSupport.http(address(a));
-        HttpProxyServer proxy = start(MicroProxy.bootstrap()
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap()
                 .withChainProxyManager(ChainTestSupport.always(viaA, ChainTestSupport.http(address(b))))
                 .withOutlierDetection(OutlierDetection.builder().maxEjectionPercent(50).build()));
         String target = url(origin, "/");
@@ -177,7 +177,7 @@ class OutlierDetectionTest {
         HttpServer b = server(new AtomicInteger(200), new AtomicInteger(), "B");
         HttpServer origin = server(new AtomicInteger(200), new AtomicInteger(), "origin");
         ChainedProxy viaA = ChainTestSupport.http(address(a));
-        HttpProxyServer proxy = start(MicroProxy.bootstrap()
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap()
                 .withChainProxyManager(ChainTestSupport.always(viaA, ChainTestSupport.http(address(b))))
                 .withOutlierDetection(OutlierDetection.builder().maxEjectionPercent(50).build()));
         String target = url(origin, "/");
@@ -207,7 +207,7 @@ class OutlierDetectionTest {
         HttpServer b = server(bStatus, bHits, "B");
         HttpServer origin = server(new AtomicInteger(200), new AtomicInteger(), "origin");
         ChainedProxy viaB = ChainTestSupport.http(address(b));
-        HttpProxyServer proxy = start(MicroProxy.bootstrap()
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap()
                 .withChainProxyManager(ChainTestSupport.always(ChainTestSupport.http(address(a)), viaB))
                 .withOutlierDetection(OutlierDetection.builder().maxEjectionPercent(50).build()));
         String target = url(origin, "/");
@@ -237,7 +237,7 @@ class OutlierDetectionTest {
                 ChainTestSupport.http(address(b)));
         String target = url(origin, "/");
         // Envoy's 10%: one of two is 50%, over it.
-        HttpProxyServer strict = start(MicroProxy.bootstrap().withChainProxyManager(route)
+        HttpProxyServer strict = start(TestBootstrap.bootstrap().withChainProxyManager(route)
                 .withOutlierDetection(OutlierDetection.defaults()));
         for (int i = 0; i < 6; i++) assertEquals("A", fresh(strict, target).body());
         assertEquals(1, value(stats, outliers(a) + "ejections_overflow"));
@@ -246,7 +246,7 @@ class OutlierDetectionTest {
 
         // always_eject_one_host: the first of a route may go whatever the percentage.
         // (Stats of its own: the same cluster names as the first proxy's.)
-        HttpProxyServer lenient = proxies.start(MicroProxy.bootstrap().withChainProxyManager(route)
+        HttpProxyServer lenient = proxies.start(TestBootstrap.bootstrap().withChainProxyManager(route)
                 .withOutlierDetection(OutlierDetection.builder().alwaysEjectOneHost(true).build()));
         OutlierDetectionProbe.clock(lenient, now::get);
         aHits.set(0);
@@ -262,7 +262,7 @@ class OutlierDetectionTest {
         HttpServer origin = server(status, hits, "down");
         HttpServer other = server(new AtomicInteger(200), new AtomicInteger(), "other");
         // A server reached directly is the whole of its route: only 100% lets it be ejected.
-        HttpProxyServer proxy = start(MicroProxy.bootstrap()
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap()
                 .withOutlierDetection(OutlierDetection.builder().maxEjectionPercent(100).build()));
         String target = url(origin, "/");
         HttpClient client = client(proxy);
@@ -295,9 +295,9 @@ class OutlierDetectionTest {
     void connectionFailuresEjectAChainedProxyThatFailoverThenSkipsForRequestsAndTunnels() throws Exception {
         try (Socket refusing = TestSupport.refusingPort()) {
             HttpServer origin = server(new AtomicInteger(200), new AtomicInteger(), "origin");
-            HttpProxyServer live = proxies.start(MicroProxy.bootstrap());
+            HttpProxyServer live = proxies.start(TestBootstrap.bootstrap());
             ChainedProxy dead = ChainTestSupport.http(new InetSocketAddress("127.0.0.1", refusing.getLocalPort()));
-            HttpProxyServer proxy = start(MicroProxy.bootstrap()
+            HttpProxyServer proxy = start(TestBootstrap.bootstrap()
                     .withChainProxyManager(ChainTestSupport.always(dead,
                             ChainTestSupport.http(new InetSocketAddress("127.0.0.1", live.getListenAddress().getPort()))))
                     .withOutlierDetection(OutlierDetection.builder().maxEjectionPercent(50).build()));
@@ -328,7 +328,7 @@ class OutlierDetectionTest {
             accepted.incrementAndGet();
             TestSupport.readUntil(socket.getInputStream(), "\r\n\r\n");
         })) {
-            HttpProxyServer proxy = start(MicroProxy.bootstrap()
+            HttpProxyServer proxy = start(TestBootstrap.bootstrap()
                     .withOutlierDetection(OutlierDetection.builder().maxEjectionPercent(100).build()));
             String target = "http://127.0.0.1:" + closing.port() + "/";
             for (int i = 0; i < 5; i++) assertEquals(502, fresh(proxy, target).statusCode());
@@ -352,11 +352,11 @@ class OutlierDetectionTest {
         servers.add(origin);
         String target = "https://127.0.0.1:" + origin.getAddress().getPort() + "/";
         String hostAndPort = "127.0.0.1:" + origin.getAddress().getPort();
-        HttpProxyServer a = proxies.start(MicroProxy.bootstrap());
-        HttpProxyServer b = proxies.start(MicroProxy.bootstrap());
+        HttpProxyServer a = proxies.start(TestBootstrap.bootstrap());
+        HttpProxyServer b = proxies.start(TestBootstrap.bootstrap());
         ChainedProxy viaA = ChainTestSupport.http(new InetSocketAddress("127.0.0.1", a.getListenAddress().getPort()));
         ChainedProxy viaB = ChainTestSupport.http(new InetSocketAddress("127.0.0.1", b.getListenAddress().getPort()));
-        HttpProxyServer proxy = start(MicroProxy.bootstrap()
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap()
                 .withChainProxyManager(ChainTestSupport.always(viaA, viaB))
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, trusted.clientContext()))
                 .withOutlierDetection(OutlierDetection.builder().maxEjectionPercent(50).build()));
@@ -373,7 +373,7 @@ class OutlierDetectionTest {
 
         // Reached directly, the server's failed handshakes are its own, and count.
         // (Stats of its own, as the stats above are the first proxy's.)
-        HttpProxyServer direct = proxies.start(MicroProxy.bootstrap()
+        HttpProxyServer direct = proxies.start(TestBootstrap.bootstrap()
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, trusted.clientContext()))
                 .withOutlierDetection(OutlierDetection.builder().maxEjectionPercent(100).build()));
         OutlierDetectionProbe.clock(direct, now::get);
@@ -393,11 +393,11 @@ class OutlierDetectionTest {
                 TestSupport.fixed(200, "origin"));
         servers.add(origin);
         String hostAndPort = "127.0.0.1:" + origin.getAddress().getPort();
-        HttpProxyServer a = proxies.start(MicroProxy.bootstrap());
-        HttpProxyServer b = proxies.start(MicroProxy.bootstrap());
+        HttpProxyServer a = proxies.start(TestBootstrap.bootstrap());
+        HttpProxyServer b = proxies.start(TestBootstrap.bootstrap());
         ChainedProxy viaA = ChainTestSupport.http(new InetSocketAddress("127.0.0.1", a.getListenAddress().getPort()));
         ChainedProxy viaB = ChainTestSupport.http(new InetSocketAddress("127.0.0.1", b.getListenAddress().getPort()));
-        HttpProxyServer proxy = start(MicroProxy.bootstrap()
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap()
                 .onAllProtocols(p -> p.mitmServerHandshake(MitmServerHandshake.EAGER))
                 .withChainProxyManager(ChainTestSupport.always(viaA, viaB))
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, trusted.clientContext()))
@@ -415,7 +415,7 @@ class OutlierDetectionTest {
         HttpServer a = server(new AtomicInteger(502), aHits, "A");
         HttpServer b = server(new AtomicInteger(200), new AtomicInteger(), "B");
         HttpServer origin = server(new AtomicInteger(200), new AtomicInteger(), "origin");
-        HttpProxyServer proxy = start(MicroProxy.bootstrap()
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap()
                 .withChainProxyManager(ChainTestSupport.always(ChainTestSupport.http(address(a)),
                         ChainTestSupport.http(address(b))))
                 .withRetryPolicy(RetryPolicy.builder().retryOn(RetryPolicy.RetryOn.FIVE_XX).numRetries(1)
@@ -439,7 +439,7 @@ class OutlierDetectionTest {
         HttpServer a = server(new AtomicInteger(502), aHits, "A");
         HttpServer b = server(new AtomicInteger(200), new AtomicInteger(), "B");
         HttpServer origin = server(new AtomicInteger(200), new AtomicInteger(), "origin");
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().withSharedServerConnectionPool(true)
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withSharedServerConnectionPool(true)
                 .withChainProxyManager(ChainTestSupport.always(ChainTestSupport.http(address(a)),
                         ChainTestSupport.http(address(b))))
                 .withOutlierDetection(OutlierDetection.builder().maxEjectionPercent(50).build()));
@@ -457,18 +457,18 @@ class OutlierDetectionTest {
         HttpServer a = server(new AtomicInteger(502), aHits, "A");
         HttpServer b = server(new AtomicInteger(200), new AtomicInteger(), "B");
         HttpServer origin = server(new AtomicInteger(200), new AtomicInteger(), "origin");
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withStats(stats).withChainProxyManager(
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withStats(stats).withChainProxyManager(
                 ChainTestSupport.always(ChainTestSupport.http(address(a)), ChainTestSupport.http(address(b)))));
         assertFalse(OutlierDetectionProbe.enabled(proxy));
         for (int i = 0; i < 12; i++) assertEquals("A", fresh(proxy, url(origin, "/")).body());
         assertEquals(12, aHits.get());
         assertNull(stats.get(outliers(a) + "ejections_enforced_total"), "no outlier stats without outlier detection");
-        assertNull(MicroProxy.bootstrap().getOutlierDetection());
+        assertNull(TestBootstrap.bootstrap().getOutlierDetection());
     }
 
     @Test
     void theAdminListenerShowsTheSettings() throws Exception {
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().withAdmin(new InetSocketAddress(TestSupport.LOOPBACK, 0))
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withAdmin(new InetSocketAddress(TestSupport.LOOPBACK, 0))
                 .withOutlierDetection(OutlierDetection.builder().consecutive5xx(3).baseEjectionTime(Duration.ofSeconds(5))
                         .build()));
         Map<?, ?> dump = (Map<?, ?>) AdminTest.Json.parse(admin(proxy, "/config_dump"));
@@ -479,7 +479,7 @@ class OutlierDetectionTest {
         assertEquals("PT5M", outlier.get("max_ejection_time"));
         assertEquals(10L, ((Number) outlier.get("max_ejection_percent")).longValue());
 
-        HttpProxyServer without = proxies.start(MicroProxy.bootstrap().withAdmin(new InetSocketAddress(TestSupport.LOOPBACK, 0)));
+        HttpProxyServer without = proxies.start(TestBootstrap.bootstrap().withAdmin(new InetSocketAddress(TestSupport.LOOPBACK, 0)));
         Map<?, ?> none = (Map<?, ?>) AdminTest.Json.parse(admin(without, "/config_dump"));
         Map<?, ?> noneBootstrap = (Map<?, ?>) ((Map<?, ?>) ((List<?>) none.get("configs")).get(0)).get("bootstrap");
         assertTrue(noneBootstrap.containsKey("outlier_detection"));
@@ -549,9 +549,9 @@ class OutlierDetectionTest {
         Path config = dir.resolve("proxy.properties");
         Files.writeString(config, "outlier_detection = consecutive_5xx=2,max_ejection_percent=100\n");
         assertEquals(OutlierDetection.builder().consecutive5xx(2).maxEjectionPercent(100).build(),
-                MicroProxy.bootstrapFromFile(config).getOutlierDetection());
+                TestBootstrap.bootstrapFromFile(config).getOutlierDetection());
         Files.writeString(config, "outlier_detection = off\n");
-        assertNull(MicroProxy.bootstrapFromFile(config).getOutlierDetection());
+        assertNull(TestBootstrap.bootstrapFromFile(config).getOutlierDetection());
     }
 
     private static HttpProxyServerBootstrap fromArgs(String... args) {

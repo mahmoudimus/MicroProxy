@@ -96,7 +96,7 @@ class FilterCallbacksTest {
     @Test
     void successfulRequestRunsTheConnectionHooksInOrder() {
         RecordingFilters filters = new RecordingFilters();
-        proxy = MicroProxy.bootstrap().withPort(0).withFiltersSource(RecordingFilters.sourceOf(filters)).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withFiltersSource(RecordingFilters.sourceOf(filters)).start();
         assertEquals(200, get(client(proxy), url(origin, "/ok")).statusCode());
         assertInOrder(filters.events, "clientToProxyRequest:head", "proxyToServerRequest:head",
                 "proxyToServerResolutionStarted", "proxyToServerResolutionSucceeded",
@@ -111,7 +111,7 @@ class FilterCallbacksTest {
     @Test
     void resolutionFailureCallsResolutionFailedAndNoConnectionHooks() {
         RecordingFilters filters = new RecordingFilters();
-        proxy = MicroProxy.bootstrap().withPort(0)
+        proxy = TestBootstrap.bootstrap().withPort(0)
                 .withFiltersSource(RecordingFilters.sourceOf(filters))
                 .withServerResolver((host, port) -> {
                     throw new UnknownHostException(host);
@@ -130,7 +130,7 @@ class FilterCallbacksTest {
     @Test
     void refusedConnectionCallsConnectionFailed() throws Exception {
         RecordingFilters filters = new RecordingFilters();
-        proxy = MicroProxy.bootstrap().withPort(0).withFiltersSource(RecordingFilters.sourceOf(filters)).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withFiltersSource(RecordingFilters.sourceOf(filters)).start();
         HttpResponse<String> response = get(client(proxy), "http://127.0.0.1:" + closedPort() + "/some-resource");
         assertEquals(502, response.statusCode());
         assertInOrder(filters.events, "clientToProxyRequest:head", "proxyToServerRequest:head",
@@ -176,7 +176,7 @@ class FilterCallbacksTest {
     void unreachableChainedProxyCallsConnectionFailed() throws Exception {
         RecordingFilters filters = new RecordingFilters();
         InetSocketAddress unreachable = new InetSocketAddress(TestSupport.LOOPBACK, closedPort());
-        proxy = MicroProxy.bootstrap().withPort(0)
+        proxy = TestBootstrap.bootstrap().withPort(0)
                 .withFiltersSource(RecordingFilters.sourceOf(filters))
                 .withChainProxyManager((request, queue, details) ->
                         queue.add(recordingChainedProxy(filters.events, unreachable, null)))
@@ -201,10 +201,10 @@ class FilterCallbacksTest {
         CertificateAuthority upstreamCa = CertificateAuthority.generate("Upstream CA");
         CertificateAuthority otherCa = CertificateAuthority.generate("Other CA");
         SSLContext upstreamTls = upstreamCa.serverContext("127.0.0.1", "localhost");
-        upstream = MicroProxy.bootstrap().withPort(0).withSslContextSource(() -> upstreamTls).start();
+        upstream = TestBootstrap.bootstrap().withPort(0).withSslContextSource(() -> upstreamTls).start();
 
         RecordingFilters filters = new RecordingFilters();
-        proxy = MicroProxy.bootstrap().withPort(0)
+        proxy = TestBootstrap.bootstrap().withPort(0)
                 .withFiltersSource(RecordingFilters.sourceOf(filters))
                 .withChainProxyManager((request, queue, details) -> queue.add(recordingChainedProxy(
                         filters.events, upstream.getListenAddress(), otherCa.clientContext())))
@@ -226,7 +226,7 @@ class FilterCallbacksTest {
         HttpsServer secure = TestSupport.httpsOrigin(originCa.serverContext("localhost", "127.0.0.1"), echo());
         Map<String, RecordingFilters> byMethod = new ConcurrentHashMap<>();
         try {
-            proxy = MicroProxy.bootstrap().withPort(0)
+            proxy = TestBootstrap.bootstrap().withPort(0)
                     .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
                     .withFiltersSource(new HttpFiltersSourceAdapter() {
                         @Override
@@ -257,7 +257,7 @@ class FilterCallbacksTest {
     @Test
     void serverTimeoutCallsTimedOutButNoResponseHooks() throws Exception {
         RecordingFilters filters = new RecordingFilters();
-        proxy = MicroProxy.bootstrap().withPort(0).withIdleConnectionTimeout(Duration.ofMillis(500))
+        proxy = TestBootstrap.bootstrap().withPort(0).withIdleConnectionTimeout(Duration.ofMillis(500))
                 .withFiltersSource(RecordingFilters.sourceOf(filters)).start();
         try (TestSupport.RawServer silent = TestSupport.rawServer(s -> {
             TestSupport.readUntil(s.getInputStream(), "\r\n\r\n");
@@ -281,7 +281,7 @@ class FilterCallbacksTest {
     @Test
     void unresolvedAddressFromResolutionStartedIsResolved() {
         AtomicReference<InetSocketAddress> resolved = new AtomicReference<>();
-        proxy = MicroProxy.bootstrap().withPort(0).withFiltersSource(RecordingFilters.sourceOf(new HttpFilters() {
+        proxy = TestBootstrap.bootstrap().withPort(0).withFiltersSource(RecordingFilters.sourceOf(new HttpFilters() {
             @Override
             public InetSocketAddress proxyToServerResolutionStarted(String hostAndPort) {
                 return InetSocketAddress.createUnresolved("localhost", origin.getAddress().getPort());
@@ -310,7 +310,7 @@ class FilterCallbacksTest {
             }
         };
         // The configured resolver (e.g. a DNSSEC one) must be the one that resolves the name.
-        proxy = MicroProxy.bootstrap().withPort(0)
+        proxy = TestBootstrap.bootstrap().withPort(0)
                 .withFiltersSource(RecordingFilters.sourceOf(filters))
                 .withServerResolver((host, port) -> {
                     lookups.add(host + ":" + port);
@@ -338,7 +338,7 @@ class FilterCallbacksTest {
     @Test
     void streamedRequestBodyReachesFiltersAsHeadThenChunksThenLast() {
         RecordingFilters filters = new RecordingFilters();
-        proxy = MicroProxy.bootstrap().withPort(0).withFiltersSource(RecordingFilters.sourceOf(filters)).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withFiltersSource(RecordingFilters.sourceOf(filters)).start();
         byte[] body = new byte[20_000];
         Arrays.fill(body, (byte) 'x');
         HttpResponse<String> response = send(client(proxy), HttpRequest.newBuilder(URI.create(url(origin, "/up")))
@@ -363,7 +363,7 @@ class FilterCallbacksTest {
     @Test
     void bodilessRequestStillEndsWithLastContent() {
         RecordingFilters filters = new RecordingFilters();
-        proxy = MicroProxy.bootstrap().withPort(0).withFiltersSource(RecordingFilters.sourceOf(filters)).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withFiltersSource(RecordingFilters.sourceOf(filters)).start();
         assertEquals(200, get(client(proxy), url(origin, "/get")).statusCode());
         assertInOrder(filters.events, "clientToProxyRequest:head", "proxyToServerRequest:head",
                 "proxyToServerRequestSending", "clientToProxyRequest:last", "proxyToServerRequest:last",

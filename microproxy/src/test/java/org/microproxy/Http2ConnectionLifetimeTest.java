@@ -74,7 +74,7 @@ class Http2ConnectionLifetimeTest {
     }
 
     private H2TestClient client(UnaryOperator<HttpProxyServerBootstrap> configure) throws Exception {
-        proxy = configure.apply(MicroProxy.bootstrap().withPort(0).withHttp2Cleartext(true).withStats(stats)
+        proxy = configure.apply(TestBootstrap.bootstrap().withPort(0).withHttp2Cleartext(true).withStats(stats)
                 .plusActivityTracker(flows)).start();
         return H2TestClient.cleartext(proxy.getListenAddress(), "127.0.0.1:" + origin.getAddress().getPort()).handshake();
     }
@@ -165,7 +165,7 @@ class Http2ConnectionLifetimeTest {
 
     @Test
     void aDrainTimeoutOfZeroSendsGoAwayBeforeItCloses() throws Exception {
-        proxy = MicroProxy.bootstrap().withPort(0).withHttp2Cleartext(true).withStats(stats)
+        proxy = TestBootstrap.bootstrap().withPort(0).withHttp2Cleartext(true).withStats(stats)
                 .withMaxConnectionDuration(Duration.ofMillis(200)).withDrainTimeout(Duration.ZERO).start();
         String authority = "127.0.0.1:" + origin.getAddress().getPort();
         // Many at once: GOAWAY and the close race on threads of their own unless the close waits for it.
@@ -198,7 +198,7 @@ class Http2ConnectionLifetimeTest {
         HttpsServer https = TestSupport.httpsOrigin(originCa.serverContext("localhost", "127.0.0.1"),
                 TestSupport.fixed(200, "inside"));
         try {
-            proxy = MicroProxy.bootstrap().withPort(0).withStats(stats).withHttp2(true)
+            proxy = TestBootstrap.bootstrap().withPort(0).withStats(stats).withHttp2(true)
                     .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
                     .withMaxConnectionDuration(Duration.ofMillis(300)).withDrainTimeout(Duration.ofSeconds(20)).start();
             InetSocketAddress address = proxy.getListenAddress();
@@ -240,7 +240,7 @@ class Http2ConnectionLifetimeTest {
                 TestSupport.fixed(200, "inside"));
         try {
             // HTTP/1's limit would close the session inside the stream after one request, were it its own.
-            proxy = MicroProxy.bootstrap().withPort(0).withStats(stats).withHttp2Cleartext(true)
+            proxy = TestBootstrap.bootstrap().withPort(0).withStats(stats).withHttp2Cleartext(true)
                     .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
                     .onHttp1(p -> p.maxRequestsPerConnection(1))
                     .onHttp2(p -> p.maxRequestsPerConnection(5)).start();

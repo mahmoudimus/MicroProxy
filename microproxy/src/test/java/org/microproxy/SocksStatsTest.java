@@ -30,7 +30,7 @@ class SocksStatsTest {
     void start() {
         echo = TestSupport.rawServer(s -> s.getInputStream().transferTo(s.getOutputStream()));
         ProxyAuthenticator alice = (user, password) -> "alice".equals(user) && "secret".equals(password);
-        proxy = proxies.start(MicroProxy.bootstrap().withSocksServer(true).withMetrics(true).withProxyAuthenticator(alice));
+        proxy = proxies.start(TestBootstrap.bootstrap().withSocksServer(true).withMetrics(true).withProxyAuthenticator(alice));
         r = proxy.getStats();
     }
 

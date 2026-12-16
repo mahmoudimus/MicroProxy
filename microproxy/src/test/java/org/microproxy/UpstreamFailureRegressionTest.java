@@ -67,7 +67,7 @@ class UpstreamFailureRegressionTest {
 
     /** Records each failure and keeps the default answer. */
     private HttpProxyServerBootstrap recordingFailures() {
-        return MicroProxy.bootstrap().withFailureResponder((request, failure) -> {
+        return TestBootstrap.bootstrap().withFailureResponder((request, failure) -> {
             failures.add(failure);
             return null;
         });
@@ -120,21 +120,21 @@ class UpstreamFailureRegressionTest {
 
     @Test
     void unresolvableChainedProxyFallsBackToTheNextCandidate() throws Exception {
-        HttpProxyServer upstream = proxies.start(MicroProxy.bootstrap().withProxyAlias("upstream"));
-        HttpProxyServer viaUpstream = proxies.start(MicroProxy.bootstrap().withProxyAlias("downstream")
+        HttpProxyServer upstream = proxies.start(TestBootstrap.bootstrap().withProxyAlias("upstream"));
+        HttpProxyServer viaUpstream = proxies.start(TestBootstrap.bootstrap().withProxyAlias("downstream")
                 .withChainProxyManager(always(UNRESOLVABLE, ChainTestSupport.http(upstream.getListenAddress()))));
         HttpResponse<String> response = get(client(viaUpstream), TestSupport.url(origin, "/next"));
         assertEquals(200, response.statusCode());
         assertEquals(List.of("1.1 downstream", "1.1 upstream"), TestSupport.echoedHeader(response.body(), "via"));
 
-        HttpProxyServer direct = proxies.start(MicroProxy.bootstrap()
+        HttpProxyServer direct = proxies.start(TestBootstrap.bootstrap()
                 .withChainProxyManager(always(UNRESOLVABLE, ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION)));
         assertEquals(200, get(client(direct), TestSupport.url(origin, "/direct")).statusCode());
     }
 
     @Test
     void unresolvableChainedProxyLeaksNoConnections() throws Exception {
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withSharedServerConnectionPool(true)
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withSharedServerConnectionPool(true)
                 .withChainProxyManager(always(UNRESOLVABLE)));
         String request = "GET " + TestSupport.url(origin, "/") + " HTTP/1.1\r\nHost: x\r\n\r\n";
         try (Socket s = ChainTestSupport.open(proxy.getListenAddress())) {
@@ -240,7 +240,7 @@ class UpstreamFailureRegressionTest {
             }
         };
         List<String> received = new CopyOnWriteArrayList<>();
-        HttpProxyServer upstream = proxies.start(MicroProxy.bootstrap().withSslContextSource(upstreamTls)
+        HttpProxyServer upstream = proxies.start(TestBootstrap.bootstrap().withSslContextSource(upstreamTls)
                 .withAuthenticateSslClients(true)
                 .plusActivityTracker(new ActivityTrackerAdapter() {
                     @Override

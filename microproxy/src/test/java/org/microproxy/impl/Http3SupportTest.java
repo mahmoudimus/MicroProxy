@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.microproxy.Http3Options;
 import org.microproxy.MicroProxy;
 import org.microproxy.SslContextSource;
+import org.microproxy.TestBootstrap;
 import org.microproxy.tls.CertificateAuthority;
 import org.microproxy.tls.CertificateAuthorityMitmManager;
 
@@ -31,35 +32,35 @@ class Http3SupportTest {
     @Test
     void enablingHttp3WithoutTheModulesFailsAtStartup() {
         Http3Support.presentForTesting = false;
-        IllegalStateException served = assertThrows(IllegalStateException.class, () -> MicroProxy.bootstrap().withPort(0)
+        IllegalStateException served = assertThrows(IllegalStateException.class, () -> TestBootstrap.bootstrap().withPort(0)
                 .withReverseProxy("http://127.0.0.1:1").withHttp3(true).start());
         assertTrue(served.getMessage().contains("quic") && served.getMessage().contains("http3-codec"), served.getMessage());
         IllegalStateException upstream = assertThrows(IllegalStateException.class,
-                () -> MicroProxy.bootstrap().withPort(0).withHttp3Upstream(true).start());
+                () -> TestBootstrap.bootstrap().withPort(0).withHttp3Upstream(true).start());
         assertTrue(upstream.getMessage().contains("class path"), upstream.getMessage());
     }
 
     @Test
     void http3IsServedByAReverseProxyOrNextToAForwardProxysTlsListener() {
         IllegalStateException e = assertThrows(IllegalStateException.class,
-                () -> MicroProxy.bootstrap().withPort(0).withHttp3(true).start());
+                () -> TestBootstrap.bootstrap().withPort(0).withHttp3(true).start());
         assertTrue(e.getMessage().contains("TLS listener"), e.getMessage());
-        IllegalStateException transparent = assertThrows(IllegalStateException.class, () -> MicroProxy.bootstrap()
+        IllegalStateException transparent = assertThrows(IllegalStateException.class, () -> TestBootstrap.bootstrap()
                 .withPort(0).withTransparent(true).withSslContextSource(new org.microproxy.tls.SelfSignedSslContextSource())
                 .withHttp3(true).start());
         assertTrue(transparent.getMessage().contains("transparent"), transparent.getMessage());
         IllegalStateException tcp = assertThrows(IllegalStateException.class,
-                () -> MicroProxy.bootstrap().withPort(0).withReverseProxy("tcp://127.0.0.1:1").withHttp3(true).start());
+                () -> TestBootstrap.bootstrap().withPort(0).withReverseProxy("tcp://127.0.0.1:1").withHttp3(true).start());
         assertTrue(tcp.getMessage().contains("tcp://"), tcp.getMessage());
     }
 
     @Test
     void http3NeedsACertificate() {
-        IllegalStateException none = assertThrows(IllegalStateException.class, () -> MicroProxy.bootstrap().withPort(0)
+        IllegalStateException none = assertThrows(IllegalStateException.class, () -> TestBootstrap.bootstrap().withPort(0)
                 .withReverseProxy("http://127.0.0.1:1").withHttp3(true).start());
         assertTrue(none.getMessage().contains("needs a certificate"), none.getMessage());
         SslContextSource opaque = org.microproxy.tls.SslContexts::systemDefault;
-        IllegalStateException noKey = assertThrows(IllegalStateException.class, () -> MicroProxy.bootstrap().withPort(0)
+        IllegalStateException noKey = assertThrows(IllegalStateException.class, () -> TestBootstrap.bootstrap().withPort(0)
                 .withReverseProxy("http://127.0.0.1:1").withSslContextSource(opaque).withHttp3(true).start());
         assertTrue(noKey.getMessage().contains("getKeyMaterial"), noKey.getMessage());
     }
@@ -71,7 +72,7 @@ class Http3SupportTest {
         assertEquals(2, key.chain().size());
         assertEquals(mitm.getCertificateAuthority().getCertificate(), key.chain().get(1));
         assertTrue(key == mitm.keyMaterialFor("example.com"), "cached per host");
-        org.microproxy.HttpProxyServer proxy = MicroProxy.bootstrap().withPort(0)
+        org.microproxy.HttpProxyServer proxy = TestBootstrap.bootstrap().withPort(0)
                 .withReverseProxy("http://127.0.0.1:1").withManInTheMiddle(mitm).withHttp3(true).start();
         proxy.abort();
     }
@@ -96,7 +97,7 @@ class Http3SupportTest {
         DefaultHttpProxyServerBootstrap none = DefaultHttpProxyServerBootstrap.fromProperties(new Properties());
         assertFalse(none.http3);
         assertEquals(Http3Options.DEFAULT, none.http3Options);
-        assertThrows(IllegalArgumentException.class, () -> MicroProxy.bootstrap().withHttp3UpstreamHosts("("));
+        assertThrows(IllegalArgumentException.class, () -> TestBootstrap.bootstrap().withHttp3UpstreamHosts("("));
     }
 
     @Test

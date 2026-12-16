@@ -21,6 +21,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.MicroProxy;
+import org.microproxy.TestBootstrap;
 import org.microproxy.contentviews.DecodeException;
 import org.microproxy.contentviews.Grpc;
 import org.microproxy.contentviews.ProtoSchema;
@@ -215,7 +216,7 @@ class ProtoModulesTest {
             exchange.close();
         });
         ScriptedProxy script = ScriptedProxy.builder(ScriptedReadmeTest.inDocs(GRPC_REWRITE), "grpc.star").build();
-        proxy = MicroProxy.bootstrap().withPort(0).withFiltersSource(script).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withFiltersSource(script).start();
         HttpResponse<byte[]> response = client(proxy).send(HttpRequest.newBuilder(URI.create(url(origin, "/pkg.Svc/Get")))
                         .timeout(Duration.ofSeconds(20)).POST(HttpRequest.BodyPublishers.ofByteArray(Grpc.join(List.of())))
                         .build(),

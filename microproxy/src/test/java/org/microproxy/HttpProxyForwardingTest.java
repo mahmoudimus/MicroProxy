@@ -80,7 +80,7 @@ class HttpProxyForwardingTest {
 
     /** Starts the corporate proxy: a plain forward proxy, asking for credentials if {@code authenticator}. */
     private void startCorp(ProxyAuthenticator authenticator) {
-        HttpProxyServerBootstrap b = MicroProxy.bootstrap().withPort(0).withProxyAlias("corp")
+        HttpProxyServerBootstrap b = TestBootstrap.bootstrap().withPort(0).withProxyAlias("corp")
                 .plusActivityTracker(new ActivityTrackerAdapter() {
                     @Override
                     public void clientConnected(FlowContext ctx) {
@@ -99,7 +99,7 @@ class HttpProxyForwardingTest {
 
     /** MicroProxy: intercepts, which is what serves plain HTTP inside a tunnel as HTTP. */
     private static HttpProxyServerBootstrap microProxy() {
-        return MicroProxy.bootstrap().withPort(0).withProxyAlias("mp")
+        return TestBootstrap.bootstrap().withPort(0).withProxyAlias("mp")
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, serverCa.clientContext()));
     }
 

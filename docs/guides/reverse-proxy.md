@@ -58,6 +58,17 @@ scheme `https` by default, the port 443 for `https` and 80 for `http` and `h2c`.
   that offers it.
 - Filters, scripts, the cache, logging and failure answers work as for any request.
 
+## The upstream is allowed, anything else is judged
+
+The upstream you configure is your own choice, so it needs no `--allow-internal`: a reverse proxy
+to `http://127.0.0.1:8080` or `http://backend.internal:8080` works under the proxy's default
+[destination policy](../security.md#which-servers-clients-can-reach-ssrf), which denies internal
+destinations. Exactly the configured `host:port` is allowed (a name, at any address it resolves
+to, except those of instance metadata). A request a filter or script sends to another destination,
+such as another port on loopback or `169.254.169.254`, is judged by the whole policy and gets
+`403`. An upstream that is the proxy's own listener or admin address is refused: it fails at
+startup when the listen port is given, else every request gets `403`.
+
 ## Path normalization
 
 A rule on a path prefix (a filter checking `/admin`, a script's `req.path.startswith`, a

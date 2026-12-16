@@ -9,6 +9,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.MicroProxy;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 import org.microproxy.tls.CertificateAuthority;
 import org.microproxy.tls.CertificateAuthorityMitmManager;
@@ -45,7 +46,7 @@ class ScriptedTlsOriginationTest {
                 def on_failure(req, failure, ctx):
                     return response(599, "%s %s %s" % (failure.kind, ",".join(ctx.response_flags), req.url))
                 """, "origination.star").build();
-        proxy = MicroProxy.bootstrap().withPort(0)
+        proxy = TestBootstrap.bootstrap().withPort(0)
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(
                         CertificateAuthority.generate("Scripted Origination Proxy CA"), originCa.clientContext()))
                 .withFiltersSource(script).start();

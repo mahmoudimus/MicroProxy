@@ -1,0 +1,474 @@
+package org.microproxy.impl;
+
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.UnknownHostException;
+import java.util.Locale;
+import org.microproxy.DestinationPolicy;
+import org.microproxy.DestinationPolicy.Reason;
+import org.microproxy.DestinationPolicy.Verdict;
+import org.microproxy.HostResolver;
+
+/**
+ * Enforces a {@link DestinationPolicy} where the proxy opens connections: it canonicalizes
+ * destinations ({@link DestinationHost}), judges the address a connection is about to be made to,
+ * and logs and counts what it denies and what operator allowances let through.
+ *
+ * <p>Three kinds of checks, so that no path depends on another:
+ *
+ * <ul>
+ *   <li>{@link #around(HostResolver)} wraps the proxy's resolver: the host is canonicalized and
+ *       judged before it is looked up, and the answer is judged <em>every time</em>, so a name
+ *       that answers differently on a later lookup (DNS rebinding) is judged again;
+ *   <li>{@link #checkConnect} judges the very {@link InetSocketAddress} that is about to be
+ *       connected, right before the connect, whoever made it (the resolver, a filter's {@code
+ *       proxyToServerResolutionStarted}, an address resolved ahead): what was judged is what is
+ *       connected to;
+ *   <li>{@link #checkDestination} judges a destination that is handed to a chained proxy, which
+ *       resolves it itself.
+ * </ul>
+ *
+ * <p>With {@link DestinationPolicy#permitAll()} nothing here does anything.
+ */
+final class DestinationGuard {
+
+    private static final System.Logger LOG = System.getLogger(DestinationGuard.class.getName());
+
+    private final DestinationPolicy policy;
+    private final ProtocolStats.DestinationStats stats;
+    private final boolean active;
+    /** The TCP and UDP addresses the proxy itself listens on, asked when judging a connection (they are bound after the guard is made). */
+    private volatile java.util.function.Supplier<java.util.List<InetSocketAddress>> ownTcp = java.util.List::of;
+    private volatile java.util.function.Supplier<java.util.List<InetSocketAddress>> ownUdp = java.util.List::of;
+    /** What a final check is of: a TCP connection or UDP datagrams (the proxy's own ports differ), or only the policy. */
+    private enum Transport { NONE, TCP, UDP }
+    private volatile LocalAddresses locals = new LocalAddresses(0, java.util.Set.of());
+
+    /** The destinations the operator configured: allowed as the policy says, by exact {@code host:port}. */
+    private volatile java.util.List<Configured> configured = java.util.List.of();
+    private final java.util.function.LongSupplier clock;
+    private final int denialLinesPerSecond;
+    private final Object logLock = new Object();
+    private long windowStart;
+    private boolean windowStarted;
+    private int windowLines;
+    private long windowSuppressed;
+    private final java.util.concurrent.atomic.AtomicLong linesLogged = new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLong linesSuppressed = new java.util.concurrent.atomic.AtomicLong();
+
+    private record LocalAddresses(long takenNanos, java.util.Set<InetAddress> addresses) {}
+
+    /** An operator-configured destination: a canonical name or an address, and a port. */
+    private record Configured(String name, InetAddress literal, int port) {}
+
+    /** How many denials are logged in one second; the rest are counted, and said to be suppressed. */
+    static final int DENIAL_LINES_PER_SECOND = 10;
+
+    DestinationGuard(DestinationPolicy policy, ProtocolStats.DestinationStats stats) {
+        this(policy, stats, System::nanoTime, DENIAL_LINES_PER_SECOND);
+    }
+
+    DestinationGuard(DestinationPolicy policy, ProtocolStats.DestinationStats stats, java.util.function.LongSupplier clock,
+            int denialLinesPerSecond) {
+        this.policy = policy;
+        this.stats = stats;
+        this.active = !policy.permitsAll();
+        this.clock = clock;
+        this.denialLinesPerSecond = denialLinesPerSecond;
+    }
+
+    /**
+     * Says that the operator configured a connection to {@code host:port} (a reverse proxy's
+     * upstream, an agent's target): exactly that destination needs no allowance. An IP literal is
+     * that address; a name is any address it resolves to except instance metadata's
+     * ({@link DestinationPolicy#checkConfigured}). The proxy's own addresses stay refused.
+     */
+    void operatorConfigured(String host, int port) {
+        InetAddress literal = DestinationPolicy.parseLiteral(host);
+        String name = null;
+        if (literal == null) {
+            try {
+                DestinationHost.Target target = DestinationHost.canonicalize(host);
+                if (target.literal()) return; // an unusual spelling of an address: not implied, spell it plainly
+                name = target.host();
+            } catch (DestinationDeniedException e) {
+                return;
+            }
+        }
+        Configured entry = new Configured(name, literal, port);
+        synchronized (this) {
+            if (configured.contains(entry)) return;
+            java.util.List<Configured> next = new java.util.ArrayList<>(configured);
+            next.add(entry);
+            configured = java.util.List.copyOf(next);
+        }
+    }
+
+    /**
+     * Fails at startup when a configured destination is the proxy itself: one of {@code requested}
+     * (the addresses the proxy is asked to listen on, with their ports).
+     *
+     * @throws IllegalStateException naming the destination
+     */
+    void refuseConfiguredSelf(java.util.List<InetSocketAddress> requested) {
+        for (Configured c : configured) {
+            for (InetSocketAddress mine : requested) {
+                if (mine == null || mine.getPort() == 0 || mine.getPort() != c.port()) continue;
+                InetAddress bound = mine.getAddress();
+                boolean same = c.literal() != null
+                        ? bound.isAnyLocalAddress() ? isLocal(c.literal()) : bound.equals(c.literal())
+                        : "localhost".equals(c.name()) && (bound.isAnyLocalAddress() || bound.isLoopbackAddress());
+                if (same) {
+                    throw new IllegalStateException("the upstream " + (c.literal() != null ? c.literal().getHostAddress() : c.name())
+                            + ":" + c.port() + " is this proxy's own listener or admin address: it would forward to itself");
+                }
+            }
+        }
+    }
+
+    private Configured configuredFor(String name, InetAddress address, int port) {
+        for (Configured c : configured) {
+            if (c.port() != port) continue;
+            if (c.name() != null ? c.name().equals(name) : address != null && c.literal().equals(address)) return c;
+        }
+        return null;
+    }
+
+    /** {@return how many denials were written to the log, and how many were suppressed by the rate limit (for tests)} */
+    long[] logLines() {
+        return new long[] {linesLogged.get(), linesSuppressed.get()};
+    }
+
+    /**
+     * Says where the proxy itself listens (its listeners, the admin and stats ports): a connection
+     * to one of them is refused whatever the policy allows, so that a forward proxy cannot be
+     * pointed at its own control surface or loop back into itself.
+     */
+    void listensOn(java.util.function.Supplier<java.util.List<InetSocketAddress>> tcp) {
+        this.ownTcp = tcp;
+    }
+
+    /** As {@link #listensOn(java.util.function.Supplier)}, with the UDP addresses (HTTP/3, transparent QUIC) too. */
+    void listensOn(java.util.function.Supplier<java.util.List<InetSocketAddress>> tcp,
+            java.util.function.Supplier<java.util.List<InetSocketAddress>> udp) {
+        this.ownTcp = tcp;
+        this.ownUdp = udp;
+    }
+
+    /** {@return the policy enforced} */
+    DestinationPolicy policy() {
+        return policy;
+    }
+
+    /** {@return whether anything is judged: false for a policy that permits all} */
+    boolean active() {
+        return active;
+    }
+
+    /** {@return {@code delegate}, with its host canonicalized and judged before, and its answers after} */
+    HostResolver around(HostResolver delegate) {
+        return (host, port) -> resolve(delegate, host, port);
+    }
+
+    private InetSocketAddress resolve(HostResolver delegate, String host, int port) throws UnknownHostException {
+        if (!active) return checkConnect(delegate.resolve(host, port), host);
+        DestinationHost.Target target = admit(host, port);
+        InetSocketAddress remote = delegate.resolve(target.host(), port);
+        return checkConnect(remote, target.host());
+    }
+
+    /**
+     * Canonicalizes {@code host} and judges what can be judged without an address: a literal by
+     * its address (by every address it reads as), a name by whether it is reserved for local use.
+     *
+     * @throws DestinationDeniedException if the destination is denied (counted and logged)
+     */
+    DestinationHost.Target admit(String host, int port) throws DestinationDeniedException {
+        DestinationHost.Target target;
+        try {
+            target = DestinationHost.canonicalize(host);
+        } catch (DestinationDeniedException e) {
+            throw denied(e, host);
+        }
+        if (target.literal()) {
+            for (InetAddress address : target.addresses()) {
+                Verdict verdict = !target.ambiguous() && configuredFor(null, address, port) != null
+                        ? policy.checkConfigured(address) : policy.check(null, address);
+                if (verdict.denied()) throw denied(verdict, target.host(), address);
+            }
+            if (target.ambiguous()) {
+                Verdict verdict = new Verdict(false, Reason.NON_CANONICAL_ADDRESS, target.addresses().getFirst(),
+                        target.addresses().getFirst());
+                throw denied(verdict, host, target.addresses().getFirst());
+            }
+        } else if (configuredFor(target.host(), null, port) == null) {
+            Verdict verdict = policy.checkName(target.host());
+            if (verdict.denied()) throw denied(verdict, target.host(), null);
+        }
+        return target;
+    }
+
+    /**
+     * Judges the address that a connection to {@code host} is about to be made to, right before
+     * the connect. An address that is unresolved is returned as it is: nothing can connect to it.
+     *
+     * @param remote the address the connection goes to
+     * @param host the host it was reached by (any spelling; allowed host names match it), or null
+     * @return {@code remote}
+     * @throws DestinationDeniedException if the address is denied (counted and logged)
+     */
+    InetSocketAddress checkConnect(InetSocketAddress remote, String host) throws DestinationDeniedException {
+        return judge(remote, host, true, Transport.NONE);
+    }
+
+    /**
+     * As {@link #checkConnect}, without logging or counting an operator allowance again: for the
+     * connect that follows an address already judged and counted. The address connected to is
+     * judged here, whoever chose it.
+     */
+    InetSocketAddress verifyConnect(InetSocketAddress remote, String host) throws DestinationDeniedException {
+        return judge(remote, host, false, Transport.TCP);
+    }
+
+    /** As {@link #verifyConnect(InetSocketAddress, String)} for UDP datagrams (QUIC, CONNECT-UDP): the proxy's UDP ports are its own. */
+    InetSocketAddress verifyDatagrams(InetSocketAddress remote, String host) throws DestinationDeniedException {
+        return judge(remote, host, false, Transport.UDP);
+    }
+
+
+
+    private InetSocketAddress judge(InetSocketAddress remote, String host, boolean logAllowance, Transport transport)
+            throws DestinationDeniedException {
+        InetAddress address = remote.getAddress();
+        if (address == null) return remote;
+        String name = canonicalName(host);
+        // The unspecified address (0.0.0.0/8, ::) is "this host" to the system: refused whatever the policy says.
+        if (unspecified(address)) {
+            Verdict v = new Verdict(false, isZero(address.getAddress()) ? Reason.UNSPECIFIED : Reason.THIS_NETWORK, address, address);
+            throw denied(v, host, address, name != null);
+        }
+        // (A configured literal is that address on that port; a configured name, any address it resolves to; both by
+        // the TCP port or, for datagrams, the port of the same number.)
+        Configured match = active ? configuredFor(name, address, remote.getPort()) : null;
+        Verdict verdict;
+        if (!active) {
+            verdict = new Verdict(true, Reason.PERMIT_ALL, address, address);
+        } else if (match != null) {
+            verdict = policy.checkConfigured(address);
+        } else {
+            verdict = policy.check(name, address);
+        }
+        if (verdict.denied()) throw denied(verdict, host, address, name != null);
+        if (transport != Transport.NONE && listensOn(verdict, remote.getPort(), transport == Transport.UDP)) {
+            throw denied(new Verdict(false, Reason.SELF_DESTINATION, address, verdict.judged()), host, address, name != null);
+        }
+        if (logAllowance && verdict.byAllowance()) allowedByOperator(verdict, host);
+        return remote;
+    }
+
+    private static boolean unspecified(InetAddress address) {
+        byte[] b = address.getAddress();
+        return b.length == 4 ? b[0] == 0 : isZero(b);
+    }
+
+    private static boolean isZero(byte[] b) {
+        for (byte x : b) {
+            if (x != 0) return false;
+        }
+        return true;
+    }
+
+    /**
+     * Whether the address and port are where the proxy itself listens: a port it listens on (TCP
+     * or UDP, as the connection is), at any address of this host, whatever it is bound to. A
+     * proxy bound to one address is still reached at the others by "this host" names, so a
+     * connection to its port at any local address is refused.
+     */
+    private boolean listensOn(Verdict verdict, int port, boolean udp) {
+        for (InetSocketAddress mine : (udp ? ownUdp : ownTcp).get()) {
+            if (mine == null || mine.getAddress() == null || mine.getPort() != port) continue;
+            InetAddress bound = mine.getAddress();
+            if (isLocal(verdict.address()) || isLocal(verdict.judged()) || bound.equals(verdict.address())
+                    || bound.equals(verdict.judged())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Whether {@code address} is the wildcard, a loopback address or one of this host's interface addresses. */
+    private boolean isLocal(InetAddress address) {
+        if (address == null) return false;
+        if (address.isAnyLocalAddress() || address.isLoopbackAddress()) return true;
+        LocalAddresses current = locals;
+        long now = System.nanoTime();
+        if (current.addresses().isEmpty() || now - current.takenNanos() > 5_000_000_000L) {
+            java.util.Set<InetAddress> found = new java.util.HashSet<>();
+            try {
+                InetAddress me = InetAddress.getLocalHost();
+                found.add(me);
+                found.addAll(java.util.Arrays.asList(InetAddress.getAllByName(me.getHostName())));
+            } catch (java.io.IOException | SecurityException e) {
+                // the host's own name does not resolve: the interfaces below are what is known
+            }
+            try {
+                java.util.Enumeration<java.net.NetworkInterface> interfaces = java.net.NetworkInterface.getNetworkInterfaces();
+                while (interfaces != null && interfaces.hasMoreElements()) {
+                    interfaces.nextElement().getInetAddresses().asIterator().forEachRemaining(found::add);
+                }
+            } catch (java.net.SocketException e) {
+                // No list: only the wildcard and loopback are known to be this host's.
+            }
+            current = new LocalAddresses(now, java.util.Set.copyOf(found));
+            locals = current;
+        }
+        return current.addresses().contains(address);
+    }
+
+    /**
+     * Judges the destination {@code hostAndPort} of a connection that may be handed to a chained
+     * proxy, which resolves it itself: its name and, for an IP literal, its address.
+     *
+     * @param hostAndPort the destination, {@code host:port}
+     * @param viaProxy whether a chained proxy is among the routes: an operator allowance is then
+     *     logged here, as no address is judged later
+     * @throws DestinationDeniedException if the destination is denied (counted and logged)
+     */
+    void checkDestination(String hostAndPort, boolean viaProxy) throws DestinationDeniedException {
+        checkDestination(hostAndPort, viaProxy, false);
+    }
+
+    /** As {@link #checkDestination(String, boolean)}; {@code udp} for a destination that datagrams go to (CONNECT-UDP). */
+    void checkDestination(String hostAndPort, boolean viaProxy, boolean udp) throws DestinationDeniedException {
+        HostAndPort target;
+        try {
+            target = HostAndPort.parse(hostAndPort, 80);
+        } catch (IllegalArgumentException e) {
+            if (!active) return;
+            throw denied(new DestinationDeniedException(Verdict.denied(Reason.MALFORMED_HOST), "malformed destination"),
+                    hostAndPort);
+        }
+        if (!active) {
+            // Nothing is judged but the proxy itself, by an address literal.
+            InetAddress literal = DestinationPolicy.parseLiteral(target.host());
+            if (literal != null) {
+                InetSocketAddress at = new InetSocketAddress(literal, target.port());
+                if (udp) verifyDatagrams(at, null);
+                else verifyConnect(at, null);
+            }
+            return;
+        }
+        DestinationHost.Target admitted = admit(target.host(), target.port());
+        for (InetAddress address : admitted.addresses()) {
+            InetSocketAddress at = new InetSocketAddress(address, target.port());
+            if (udp) verifyDatagrams(at, null);
+            else verifyConnect(at, null);
+        }
+        if (!viaProxy) return;
+        if (admitted.literal() ? configuredFor(null, admitted.addresses().getFirst(), target.port()) != null
+                : configuredFor(admitted.host(), null, target.port()) != null) {
+            return;
+        }
+        Verdict verdict = admitted.literal() ? policy.check(null, admitted.addresses().getFirst())
+                : policy.checkName(admitted.host());
+        if (verdict.byAllowance()) allowedByOperator(verdict, target.host());
+    }
+
+    /** The failure of a request whose authority has user information (counted and logged). */
+    org.microproxy.ProxyFailure userInfoFailure() {
+        Verdict verdict = Verdict.denied(Reason.USERINFO);
+        record(verdict, null);
+        return new org.microproxy.ProxyFailure.DestinationDenied(null, verdict);
+    }
+
+    /** The canonical name of {@code host}, or null when it is null, a literal or refused. */
+    private static String canonicalName(String host) {
+        if (host == null) return null;
+        try {
+            DestinationHost.Target target = DestinationHost.canonicalize(host);
+            return target.literal() ? null : target.host();
+        } catch (DestinationDeniedException e) {
+            return null;
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Counting and logging
+    // ---------------------------------------------------------------------------------------
+
+    private DestinationDeniedException denied(DestinationDeniedException e, String host) {
+        record(e.verdict(), host);
+        return e;
+    }
+
+    private DestinationDeniedException denied(Verdict verdict, String host, InetAddress address) {
+        return denied(verdict, host, address, false);
+    }
+
+    /**
+     * A refusal. {@code byName}: the destination was a host name that resolved to the denied
+     * address, so the client is answered as if the name had not resolved (the log and the stats
+     * keep the real reason): it cannot tell internal names from unknown ones.
+     */
+    private DestinationDeniedException denied(Verdict verdict, String host, InetAddress address, boolean byName) {
+        String detail = "destination denied: " + verdict.reason().code();
+        record(verdict, host);
+        return new DestinationDeniedException(verdict, detail, byName);
+    }
+
+    private void record(Verdict verdict, String host) {
+        stats.denied(verdict.reason());
+        String line = null;
+        String summary = null;
+        long now = clock.getAsLong();
+        synchronized (logLock) {
+            if (now - windowStart >= 1_000_000_000L || !windowStarted) {
+                windowStarted = true;
+                if (windowSuppressed > 0) {
+                    summary = windowSuppressed + " destination denial(s) not logged in the last second (see the"
+                            + " destination.denied stats)";
+                }
+                windowStart = now;
+                windowLines = 0;
+                windowSuppressed = 0;
+            }
+            if (windowLines < denialLinesPerSecond) {
+                windowLines++;
+                linesLogged.incrementAndGet();
+                line = "destination denied (" + verdict.reason().code() + "): host " + printable(host)
+                        + (verdict.address() == null ? "" : ", resolved address " + verdict.address().getHostAddress()
+                                + (verdict.judged() != null && !verdict.judged().equals(verdict.address())
+                                        ? " (judged as " + verdict.judged().getHostAddress() + ")" : ""));
+            } else {
+                windowSuppressed++;
+                linesSuppressed.incrementAndGet();
+            }
+        }
+        // (The rate limit counts what it would write, whether or not INFO is on.)
+        if (!LOG.isLoggable(System.Logger.Level.INFO)) return;
+        if (summary != null) LOG.log(System.Logger.Level.INFO, summary);
+        if (line != null) LOG.log(System.Logger.Level.INFO, line);
+    }
+
+    private void allowedByOperator(Verdict verdict, String host) {
+        stats.allowedByOperator();
+        if (LOG.isLoggable(System.Logger.Level.DEBUG)) {
+            LOG.log(System.Logger.Level.DEBUG, "internal destination allowed by operator configuration ("
+                    + verdict.reason().code() + "): host " + printable(host) + (verdict.address() == null ? ""
+                    : ", resolved address " + verdict.address().getHostAddress()));
+        }
+    }
+
+    /** {@code host} as a client sent it, safe to log: no control characters, and no user information. */
+    static String printable(String host) {
+        if (host == null) return "-";
+        int at = host.lastIndexOf('@');
+        String s = at >= 0 ? host.substring(at + 1) : host;
+        StringBuilder b = new StringBuilder(Math.min(s.length(), 128));
+        for (int i = 0; i < s.length() && b.length() < 128; i++) {
+            char c = s.charAt(i);
+            b.append(c < ' ' || c == 0x7f ? '?' : c);
+        }
+        return b.toString().toLowerCase(Locale.ROOT);
+    }
+}

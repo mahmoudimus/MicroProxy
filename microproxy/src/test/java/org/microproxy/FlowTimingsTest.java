@@ -81,7 +81,7 @@ class FlowTimingsTest {
     @Test
     void directRequestRecordsEveryServerPhaseInOrder() throws Exception {
         Instant before = Instant.now().minusMillis(1);
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().plusActivityTracker(completed));
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().plusActivityTracker(completed));
         assertEquals(200, get(client(proxy), url(origin, "/slow")).statusCode());
 
         FlowTimings t = completed.await(1);
@@ -101,7 +101,7 @@ class FlowTimingsTest {
 
     @Test
     void keepAliveReuseHasNoLookupOrConnect() throws Exception {
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().plusActivityTracker(completed));
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().plusActivityTracker(completed));
         HttpClient client = client(proxy);
         assertEquals(200, get(client, url(origin, "/one")).statusCode());
         assertEquals(200, get(client, url(origin, "/two")).statusCode());
@@ -122,7 +122,7 @@ class FlowTimingsTest {
         CertificateAuthority proxyCa = CertificateAuthority.generate("Timing Proxy CA");
         HttpsServer secure = TestSupport.httpsOrigin(originCa.serverContext("127.0.0.1"), echo());
         try {
-            HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().plusActivityTracker(completed)
+            HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().plusActivityTracker(completed)
                     .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext())));
             assertEquals(200, get(client(proxy, proxyCa.clientContext()), url(secure, "/inside")).statusCode());
 
@@ -146,7 +146,7 @@ class FlowTimingsTest {
 
     @Test
     void proxyAnswersHaveOnlyATotal() throws Exception {
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().plusActivityTracker(completed)
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().plusActivityTracker(completed)
                 .withFiltersSource((request, ctx) -> HttpFilters.builder()
                         .onRequest(r -> new org.microproxy.http.DefaultFullHttpResponse(
                                 org.microproxy.http.HttpVersion.HTTP_1_1,

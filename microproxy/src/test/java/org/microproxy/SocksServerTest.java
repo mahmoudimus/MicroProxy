@@ -77,7 +77,7 @@ class SocksServerTest {
     }
 
     private static HttpProxyServerBootstrap socks() {
-        return MicroProxy.bootstrap().withSocksServer(true);
+        return TestBootstrap.bootstrap().withSocksServer(true);
     }
 
     private static void assertEchoes(SocksClient c) throws IOException {
@@ -391,7 +391,7 @@ class SocksServerTest {
                 () -> proxies.start(socks().withReverseProxy("http://127.0.0.1:1")));
         assertThrows(IllegalStateException.class,
                 () -> proxies.start(socks().withSslContextSource(() -> proxyCa.serverContext("localhost"))));
-        assertThrows(IllegalStateException.class, () -> proxies.start(MicroProxy.bootstrap().withSocksDetection(true)
+        assertThrows(IllegalStateException.class, () -> proxies.start(TestBootstrap.bootstrap().withSocksDetection(true)
                 .withReverseProxy("http://127.0.0.1:1")));
     }
 
@@ -494,7 +494,7 @@ class SocksServerTest {
     @Test
     void chainedProxiesCarryTheTunnel() throws Exception {
         ChainTestSupport.RequestLog upstreamLog = new ChainTestSupport.RequestLog();
-        HttpProxyServer upstream = proxies.start(MicroProxy.bootstrap().plusActivityTracker(upstreamLog));
+        HttpProxyServer upstream = proxies.start(TestBootstrap.bootstrap().plusActivityTracker(upstreamLog));
         HttpProxyServer proxy = proxies.start(socks()
                 .withChainProxyManager(ChainTestSupport.always(ChainTestSupport.http(upstream.getListenAddress()))));
         try (SocksClient c = new SocksClient(proxy)) {
@@ -548,7 +548,7 @@ class SocksServerTest {
     @Test
     void anHttpProxyReachedThroughTheSocksServerGetsTheClientsProxyRequests() throws Exception {
         ChainTestSupport.RequestLog corpLog = new ChainTestSupport.RequestLog();
-        HttpProxyServer corp = proxies.start(MicroProxy.bootstrap().plusActivityTracker(corpLog));
+        HttpProxyServer corp = proxies.start(TestBootstrap.bootstrap().plusActivityTracker(corpLog));
         HttpProxyServer proxy = proxies.start(socks());
         String target = "127.0.0.1:" + origin.getAddress().getPort();
         try (SocksClient c = new SocksClient(proxy)) {
@@ -605,7 +605,7 @@ class SocksServerTest {
     @Test
     void theRegularListenerTellsSocksFromHttp() throws Exception {
         List<String> seen = new CopyOnWriteArrayList<>();
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withSocksDetection(true)
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withSocksDetection(true)
                 .withFiltersSource((request, ctx) -> {
                     seen.add(request.method() + " socks" + ctx.socksVersion().orElse(0));
                     return null;
@@ -625,7 +625,7 @@ class SocksServerTest {
 
     @Test
     void withoutSocksTheListenerAnswersSocksBytesAsBadHttp() throws Exception {
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap());
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap());
         try (SocksClient c = new SocksClient(proxy)) {
             c.write(new byte[] {5, 1, 0});
             c.socket.shutdownOutput();

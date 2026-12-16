@@ -54,7 +54,7 @@ class Http2DefaultsTest {
     }
 
     private static HttpProxyServerBootstrap mitm() {
-        return MicroProxy.bootstrap().withPort(0)
+        return TestBootstrap.bootstrap().withPort(0)
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()));
     }
 
@@ -146,7 +146,7 @@ class Http2DefaultsTest {
     @Test
     void theTlsListenerOffersH2ByDefault() throws Exception {
         CertificateAuthority listenerCa = CertificateAuthority.generate("H2 Defaults Listener CA");
-        HttpProxyServerBootstrap bootstrap = MicroProxy.bootstrap().withPort(0)
+        HttpProxyServerBootstrap bootstrap = TestBootstrap.bootstrap().withPort(0)
                 .withSslContextSource(() -> listenerCa.serverContext("localhost", "127.0.0.1"))
                 .withFiltersSource((request, ctx) -> new HttpFiltersAdapter(request, ctx) {
                     @Override
@@ -182,7 +182,7 @@ class Http2DefaultsTest {
     // --- the launcher and properties ----------------------------------------------------------------
 
     private HttpProxyServer launch(String... args) throws IOException {
-        HttpProxyServer proxy = Launcher.start(args, new PrintStream(new ByteArrayOutputStream(), true,
+        HttpProxyServer proxy = Launcher.start(TestBootstrap.permissive(args), new PrintStream(new ByteArrayOutputStream(), true,
                 StandardCharsets.UTF_8));
         closeables.add(proxy::abort);
         return proxy;

@@ -89,7 +89,7 @@ class ConnectTimeoutPerRequestTest {
     @Test
     void aFilterShortensTheConnectTimeout() {
         assumeTrue(saturated, "connections to a full backlog do not hang on this OS");
-        proxy = MicroProxy.bootstrap().withPort(0).withConnectTimeout(30_000)
+        proxy = TestBootstrap.bootstrap().withPort(0).withConnectTimeout(30_000)
                 .withFiltersSource(timeout(Duration.ofMillis(300))).start();
         assertGivesUpAfterAboutThreeHundredMillis();
     }
@@ -97,7 +97,7 @@ class ConnectTimeoutPerRequestTest {
     @Test
     void theShortestTimeoutInAChainWins() {
         assumeTrue(saturated, "connections to a full backlog do not hang on this OS");
-        proxy = MicroProxy.bootstrap().withPort(0).withConnectTimeout(30_000)
+        proxy = TestBootstrap.bootstrap().withPort(0).withConnectTimeout(30_000)
                 .withFiltersSource(timeout(Duration.ofSeconds(20)))
                 .plusFiltersSource(timeout(null))
                 .plusFiltersSource(timeout(Duration.ofMillis(300)))
@@ -109,7 +109,7 @@ class ConnectTimeoutPerRequestTest {
     @Test
     void lambdaBuiltFiltersSetItWithConnectTimeout() {
         assumeTrue(saturated, "connections to a full backlog do not hang on this OS");
-        proxy = MicroProxy.bootstrap().withPort(0).withConnectTimeout(30_000)
+        proxy = TestBootstrap.bootstrap().withPort(0).withConnectTimeout(30_000)
                 .withFiltersSource(HttpFilters.builder().connectTimeout(Duration.ofMillis(300)).build()).start();
         assertGivesUpAfterAboutThreeHundredMillis();
         assertThrows(IllegalArgumentException.class, () -> HttpFilters.builder().connectTimeout(Duration.ZERO));
@@ -118,7 +118,7 @@ class ConnectTimeoutPerRequestTest {
     @Test
     void nonPositiveOrMissingTimeoutsKeepTheServers() {
         assumeTrue(saturated, "connections to a full backlog do not hang on this OS");
-        proxy = MicroProxy.bootstrap().withPort(0).withConnectTimeout(300)
+        proxy = TestBootstrap.bootstrap().withPort(0).withConnectTimeout(300)
                 .withFiltersSource(timeout(Duration.ofSeconds(-1))).start();
         assertGivesUpAfterAboutThreeHundredMillis();
     }
@@ -129,7 +129,7 @@ class ConnectTimeoutPerRequestTest {
         HttpServer origin = TestSupport.origin(TestSupport.fixed(200, "ok"));
         try {
             InetSocketAddress hole = new InetSocketAddress(TestSupport.LOOPBACK, blackhole.getLocalPort());
-            proxy = MicroProxy.bootstrap().withPort(0).withConnectTimeout(30_000)
+            proxy = TestBootstrap.bootstrap().withPort(0).withConnectTimeout(30_000)
                     .withChainProxyManager(ChainTestSupport.always(ChainTestSupport.http(hole), ChainTestSupport.http(hole),
                             ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION))
                     .withFiltersSource(timeout(Duration.ofMillis(300))).start();

@@ -130,7 +130,7 @@ class ExternalAuthorizationLauncherTest {
         assertEquals(Duration.ofSeconds(5), fromFile.cacheTtl());
         assertEquals(7, fromFile.cacheMaxEntries());
         HttpFiltersChain chain = assertInstanceOf(HttpFiltersChain.class,
-                MicroProxy.bootstrapFromFile(config).getFiltersSource());
+                TestBootstrap.bootstrapFromFile(config).getFiltersSource());
         assertInstanceOf(ConcurrencyLimiter.class, chain.sources().get(0), "the limiter stays first");
         assertInstanceOf(ExternalAuthorization.class, chain.sources().get(1));
 
@@ -149,10 +149,10 @@ class ExternalAuthorizationLauncherTest {
         Path config = dir.resolve("proxy.properties");
         Files.writeString(config, "ext_authz_timeout=100\n");
         IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
-                () -> MicroProxy.bootstrapFromFile(config));
+                () -> TestBootstrap.bootstrapFromFile(config));
         assertEquals("ext_authz_timeout needs ext_authz", e.getMessage());
         Files.writeString(config, "ext_authz=http://a\next_authz_failure_mode_allow=perhaps\n");
-        e = assertThrows(IllegalArgumentException.class, () -> MicroProxy.bootstrapFromFile(config));
+        e = assertThrows(IllegalArgumentException.class, () -> TestBootstrap.bootstrapFromFile(config));
         assertTrue(e.getMessage().startsWith("ext_authz_failure_mode_allow=perhaps"), e.getMessage());
     }
 
@@ -166,7 +166,7 @@ class ExternalAuthorizationLauncherTest {
             TestSupport.fixed(ok ? 200 : 401, ok ? "" : "who?").handle(exchange);
         });
         closeables.add(() -> service.stop(0));
-        HttpProxyServer proxy = Launcher.start(new String[] {"--port", "0", "--ext-authz",
+        HttpProxyServer proxy = Launcher.start(new String[] {"--port", "0", "--allow-all-destinations", "--ext-authz",
                 TestSupport.url(service, "/"), "--ext-authz-timeout", "5000",
                 "--ext-authz-allowed-headers", "authorization", "--ext-authz-allowed-upstream-headers", "x-user"},
                 new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8));

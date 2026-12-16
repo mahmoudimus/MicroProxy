@@ -32,6 +32,7 @@ import org.microproxy.HttpFiltersSourceAdapter;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.HttpProxyServerBootstrap;
 import org.microproxy.MicroProxy;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 import org.microproxy.http.DefaultFullHttpResponse;
 import org.microproxy.http.FullHttpResponse;
@@ -69,7 +70,7 @@ class MessageSemanticsTest {
     }
 
     private void start() {
-        start(MicroProxy.bootstrap());
+        start(TestBootstrap.bootstrap());
     }
 
     private void start(HttpProxyServerBootstrap bootstrap) {
@@ -161,7 +162,7 @@ class MessageSemanticsTest {
 
     @Test
     void gatewayTimeoutKeepsTheClientConnectionOpen() throws Exception {
-        start(MicroProxy.bootstrap().withIdleConnectionTimeout(Duration.ofMillis(500)));
+        start(TestBootstrap.bootstrap().withIdleConnectionTimeout(Duration.ofMillis(500)));
         try (TestSupport.RawServer silent = TestSupport.rawServer(socket -> {
                     TestSupport.readUntil(socket.getInputStream(), "\r\n\r\n");
                     Thread.sleep(5000);
@@ -195,7 +196,7 @@ class MessageSemanticsTest {
     void shortCircuitResponseKeepsTheClientConnectionOpen() throws Exception {
         FullHttpResponse ok = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK);
         HttpUtil.setContentLength(ok, 0);
-        start(MicroProxy.bootstrap().withFiltersSource(filters(shortCircuit(ok))));
+        start(TestBootstrap.bootstrap().withFiltersSource(filters(shortCircuit(ok))));
         try (Socket s = connect()) {
             ByteReader in = new ByteReader(s.getInputStream(), 1024);
             for (int i = 0; i < 2; i++) {
@@ -213,7 +214,7 @@ class MessageSemanticsTest {
         FullHttpResponse ok = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK);
         HttpUtil.setContentLength(ok, 0);
         HttpUtil.setKeepAlive(ok, false);
-        start(MicroProxy.bootstrap().withFiltersSource(filters(shortCircuit(ok))));
+        start(TestBootstrap.bootstrap().withFiltersSource(filters(shortCircuit(ok))));
         try (Socket s = connect()) {
             ByteReader in = new ByteReader(s.getInputStream(), 1024);
             write(s.getOutputStream(), get(originAuthority(), "/short"));
@@ -229,7 +230,7 @@ class MessageSemanticsTest {
         FullHttpResponse chunked = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK,
                 "short-circuit body");
         HttpUtil.setTransferEncodingChunked(chunked, true);
-        start(MicroProxy.bootstrap().withFiltersSource(filters(shortCircuit(chunked))));
+        start(TestBootstrap.bootstrap().withFiltersSource(filters(shortCircuit(chunked))));
         try (Socket s = connect()) {
             ByteReader in = new ByteReader(s.getInputStream(), 1024);
             for (int i = 0; i < 2; i++) {
@@ -329,7 +330,7 @@ class MessageSemanticsTest {
 
     @Test
     void bufferedResponsesGetAnExactContentLength() throws Exception {
-        start(MicroProxy.bootstrap().withFiltersSource(new HttpFiltersSourceAdapter() {
+        start(TestBootstrap.bootstrap().withFiltersSource(new HttpFiltersSourceAdapter() {
             @Override
             public int getMaximumResponseBufferSizeInBytes() {
                 return 100_000;
@@ -428,7 +429,7 @@ class MessageSemanticsTest {
 
     @Test
     void connectResponseHeadersCanBeChangedByResponseFilters() throws Exception {
-        start(MicroProxy.bootstrap().withFiltersSource(filters(new HttpFilters() {
+        start(TestBootstrap.bootstrap().withFiltersSource(filters(new HttpFilters() {
             @Override
             public HttpObject serverToProxyResponse(HttpObject o) {
                 if (o instanceof HttpResponse r) r.headers().set("X-Server-Side", "1");
@@ -460,7 +461,7 @@ class MessageSemanticsTest {
 
     @Test
     void connectCanBeRefusedByAResponseFilter() throws Exception {
-        start(MicroProxy.bootstrap().withFiltersSource(new HttpFiltersSourceAdapter() {
+        start(TestBootstrap.bootstrap().withFiltersSource(new HttpFiltersSourceAdapter() {
             @Override
             public HttpFilters filterRequest(HttpRequest originalRequest, FlowContext ctx) {
                 boolean connect = originalRequest.method().equals(HttpMethod.CONNECT);

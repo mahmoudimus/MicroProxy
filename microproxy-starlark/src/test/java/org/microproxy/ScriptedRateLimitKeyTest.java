@@ -50,7 +50,7 @@ class ScriptedRateLimitKeyTest {
     }
 
     private HttpProxyServer launch(String... args) throws Exception {
-        HttpProxyServer proxy = Launcher.start(args, new PrintStream(OutputStream.nullOutputStream()));
+        HttpProxyServer proxy = Launcher.start(org.microproxy.TestBootstrap.permissive(args), new PrintStream(OutputStream.nullOutputStream()));
         closeables.add(proxy::abort);
         return proxy;
     }
@@ -93,7 +93,7 @@ class ScriptedRateLimitKeyTest {
         HttpServer origin = echoOrigin();
         ScriptedProxy script = ScriptedProxy.builder(SCRIPT, "key.star").build();
         LocalRateLimiter limiter = LocalRateLimiter.parse("1/1h,key=header:x-rl-key").build();
-        HttpProxyServer proxy = MicroProxy.bootstrap().withPort(0)
+        HttpProxyServer proxy = TestBootstrap.bootstrap().withPort(0)
                 .withFiltersSource(HttpFiltersChain.of(limiter, script)).start();
         closeables.add(proxy::abort);
         HttpClient client = client(proxy);

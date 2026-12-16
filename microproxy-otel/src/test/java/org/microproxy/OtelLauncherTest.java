@@ -57,7 +57,7 @@ class OtelLauncherTest {
         HttpServer origin = TestSupport.origin(TestSupport.echo());
         HttpProxyServer proxy = null;
         try {
-            proxy = Launcher.start(new String[] {"--port", "0", "--otel",
+            proxy = Launcher.start(new String[] {"--allow-all-destinations", "--port", "0", "--otel",
                 "--otel-endpoint", "http://127.0.0.1:" + collector.getAddress().getPort(),
                 "--otel-protocol", "http/json", "--otel-header", "x-token=abc%20def",
                 "--otel-service-name", "edge", "--otel-sampler", "traceidratio:1",
@@ -90,13 +90,13 @@ class OtelLauncherTest {
 
     @Test
     void theEnvironmentTurnsItOnAndOff() throws Exception {
-        HttpProxyServerBootstrap bootstrap = MicroProxy.bootstrap();
+        HttpProxyServerBootstrap bootstrap = TestBootstrap.bootstrap();
         new OtelLauncherExtension(Map.of()).configure(bootstrap, out());
         assertSame(FlowTracer.NOOP, bootstrap.getTracer(), "off without --otel or an endpoint");
 
         OtelLauncherExtension fromEnv = new OtelLauncherExtension(Map.of("OTEL_EXPORTER_OTLP_ENDPOINT",
                 "http://127.0.0.1:1", "OTEL_SERVICE_NAME", "from-env", "OTEL_METRICS_EXPORTER", "none"));
-        bootstrap = MicroProxy.bootstrap();
+        bootstrap = TestBootstrap.bootstrap();
         fromEnv.configure(bootstrap, out());
         assertTrue(bootstrap.getTracer() instanceof org.microproxy.otel.Telemetry, bootstrap.getTracer().toString());
         assertTrue(console.toString(StandardCharsets.UTF_8).contains("service from-env"));
@@ -105,14 +105,14 @@ class OtelLauncherTest {
         OtelLauncherExtension disabled = new OtelLauncherExtension(Map.of("OTEL_SDK_DISABLED", "true",
                 "OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:1"));
         assertTrue(disabled.parseOption("--otel", new ArrayDeque<>()));
-        bootstrap = MicroProxy.bootstrap();
+        bootstrap = TestBootstrap.bootstrap();
         disabled.configure(bootstrap, out());
         assertSame(FlowTracer.NOOP, bootstrap.getTracer());
         assertTrue(console.toString(StandardCharsets.UTF_8).contains("OpenTelemetry: off"));
 
         OtelLauncherExtension optionsAlone = new OtelLauncherExtension(Map.of());
         assertTrue(optionsAlone.parseOption("--otel-service-name", new ArrayDeque<>(List.of("x"))));
-        assertThrows(IllegalArgumentException.class, () -> optionsAlone.configure(MicroProxy.bootstrap(), out()));
+        assertThrows(IllegalArgumentException.class, () -> optionsAlone.configure(TestBootstrap.bootstrap(), out()));
         assertThrows(IllegalArgumentException.class,
                 () -> optionsAlone.parseOption("--otel-protocol", new ArrayDeque<>(List.of("grpc"))));
     }

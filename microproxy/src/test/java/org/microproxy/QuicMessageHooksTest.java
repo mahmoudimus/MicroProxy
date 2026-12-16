@@ -94,7 +94,7 @@ class QuicMessageHooksTest {
             throws Exception {
         origin = new DoqOrigin(originCa, Map.of("allowed.test", "192.0.2.10", "blocked.test", "192.0.2.66"), "doq", ECHO);
         closeables.add(origin);
-        HttpProxyServerBootstrap bootstrap = MicroProxy.bootstrap()
+        HttpProxyServerBootstrap bootstrap = TestBootstrap.bootstrap()
                 .withPort(0)
                 .withTransparent(true)
                 .withTransparentTlsPort(origin.port())

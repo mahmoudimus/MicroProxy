@@ -32,6 +32,17 @@ can choose them too.
 java -jar microproxy.jar --upstream-proxy http://proxy.corp:3128 --no-proxy "localhost,.corp,10.0.0.0/8"
 ```
 
+The [destination policy](../security.md#which-servers-clients-can-reach-ssrf) applies before the
+route is chosen: a request for `localhost`, `10.1.2.3` or the instance metadata address is
+refused with `403` whether `NO_PROXY` sends it direct or a chained proxy would carry it (the
+example's `localhost` and `10.0.0.0/8` go direct, where they would be denied unless allowed
+with `--allow-internal`). The chained proxy is handed the destination's name, which it resolves
+itself. The chained proxy's own address is judged too: the proxies of an `UpstreamProxyManager`
+(the command line's, the environment's) are your configuration, allowed as configured (except the
+proxy's own address and instance metadata); a proxy that another `ChainedProxyManager` or a
+script's `upstream()` returns is judged by the whole policy, and needs `--allow-internal` if it is
+on an internal network.
+
 For servers or proxies signed by a private CA, `SslContexts.systemDefaultPlus(caCert)` trusts the
 JDK's roots plus extra anchors and keeps host-name checks. Use it as the MITM manager's upstream
 context, or as a chained proxy's.

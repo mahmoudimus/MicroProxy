@@ -154,6 +154,8 @@ See [Chained proxies](../guides/chained-proxies.md), [DNSSEC](../guides/dnssec.m
 | `--env-proxy` | take upstream proxies from http_proxy/https_proxy/no_proxy | `use_env_proxy` |
 | `--chained-proxy-backoff` | <initial>[:<max>]  millis to wait between failed chained proxy attempts, doubling up to max (default 8 x initial; 0 = no waiting, the default), with full jitter | `chained_proxy_backoff_initial_ms`, `chained_proxy_backoff_max_ms` |
 | `--chained-proxy-backoff-deterministic` | <initial>[:<max>]  the same, without jitter: exactly initial, 2 x initial, 4 x initial, ... up to max | `chained_proxy_backoff_initial_ms`, `chained_proxy_backoff_max_ms`, `chained_proxy_backoff_jitter=false` |
+| `--allow-internal <cidr\|host>` | allow connections to a destination that is [denied by default](../security.md#which-servers-clients-can-reach-ssrf) (repeatable): an address or CIDR block (`10.0.0.0/8`, `fd00::/8`) or a host name (`api.internal`, `*.corp.example`; a name never opens instance metadata addresses, only a CIDR does) | `allow_internal` (comma-separated) |
+| `--allow-all-destinations` | do not judge destinations at all: the proxy may reach loopback, private networks, instance metadata and its own listeners' addresses again (not recommended) | `allow_all_destinations` |
 | `--dnssec` | resolve server names with DNSSEC validation | `dnssec` |
 | `--dnssec-resolver <spec>` | DoH URL or comma-separated resolver IPs for --dnssec | `dnssec_resolver` |
 | `--shared-pool` | share server connections between clients | `use_shared_server_connection_pool` |

@@ -88,7 +88,7 @@ class Http3ZeroRttTest {
             closeables.add(relay);
             ports.add(relay);
         }
-        proxy = MicroProxy.bootstrap()
+        proxy = TestBootstrap.bootstrap()
                 .withPort(0)
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
                 .withServerResolver((host, port) -> {
@@ -145,7 +145,7 @@ class Http3ZeroRttTest {
         HttpServer backend = TestSupport.origin(TestSupport.echo());
         closeables.add(() -> backend.stop(0));
         SelfSignedSslContextSource tls = new SelfSignedSslContextSource();
-        proxy = MicroProxy.bootstrap()
+        proxy = TestBootstrap.bootstrap()
                 .withPort(0)
                 .withReverseProxy("http://127.0.0.1:" + backend.getAddress().getPort())
                 .withSslContextSource(tls)
@@ -213,7 +213,7 @@ class Http3ZeroRttTest {
         H3TestOrigin origin = new H3TestOrigin(originCa, 0, true);
         closeables.add(origin);
         SelfSignedSslContextSource tls = new SelfSignedSslContextSource();
-        proxy = MicroProxy.bootstrap()
+        proxy = TestBootstrap.bootstrap()
                 .withPort(0)
                 .withReverseProxy("https://origin.test:" + origin.port())
                 .withSslContextSource(tls)
@@ -251,7 +251,7 @@ class Http3ZeroRttTest {
         closeables.add(echo);
         String target = "127.0.0.1:" + echo.port();
         SelfSignedSslContextSource tls = new SelfSignedSslContextSource();
-        proxy = MicroProxy.bootstrap()
+        proxy = TestBootstrap.bootstrap()
                 .withPort(0)
                 .withSslContextSource(tls)
                 .withHttp3(true)

@@ -13,6 +13,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.MicroProxy;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 import org.microproxy.tls.CertificateAuthority;
 import org.microproxy.tls.CertificateAuthorityMitmManager;
@@ -33,7 +34,7 @@ class CachedHttpsTest {
             exchange.getResponseBody().write(body);
             exchange.close();
         });
-        HttpProxyServer proxy = MicroProxy.bootstrap().withPort(0)
+        HttpProxyServer proxy = TestBootstrap.bootstrap().withPort(0)
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
                 .withHttpCache(HttpCache.builder().build())
                 .start();

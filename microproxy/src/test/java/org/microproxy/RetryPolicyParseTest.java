@@ -158,7 +158,7 @@ class RetryPolicyParseTest {
                 retry_non_idempotent = true
                 retry_max_replay_bytes = 4096
                 """);
-        RetryPolicy p = MicroProxy.bootstrapFromFile(config).getRetryPolicy();
+        RetryPolicy p = TestBootstrap.bootstrapFromFile(config).getRetryPolicy();
         assertEquals(EnumSet.of(RetryOn.RESET, RetryOn.GATEWAY_ERROR, RetryOn.RETRIABLE_4XX), p.retryOn());
         assertEquals(2, p.numRetries());
         assertEquals(Optional.of(Duration.ofMillis(1500)), p.perTryTimeout());
@@ -170,19 +170,19 @@ class RetryPolicyParseTest {
 
         Path none = dir.resolve("none.properties");
         Files.writeString(none, "max_total_connections = 10\n");
-        assertNull(MicroProxy.bootstrapFromFile(none).getRetryPolicy());
+        assertNull(TestBootstrap.bootstrapFromFile(none).getRetryPolicy());
         Path bad = dir.resolve("bad.properties");
         Files.writeString(bad, "retry_on = sometimes\n");
-        assertThrows(IllegalArgumentException.class, () -> MicroProxy.bootstrapFromFile(bad));
+        assertThrows(IllegalArgumentException.class, () -> TestBootstrap.bootstrapFromFile(bad));
     }
 
     @Test
     void theConfigDumpShowsThePolicy() throws Exception {
         RetryPolicy policy = RetryPolicy.builder().retryOn(RetryOn.CONNECT_FAILURE, RetryOn.FIVE_XX).numRetries(2)
                 .perTryTimeout(Duration.ofMillis(300)).retriableStatusCodes(429).build();
-        HttpProxyServer proxy = MicroProxy.bootstrap().withPort(0).withAdmin(new InetSocketAddress(TestSupport.LOOPBACK, 0))
+        HttpProxyServer proxy = TestBootstrap.bootstrap().withPort(0).withAdmin(new InetSocketAddress(TestSupport.LOOPBACK, 0))
                 .withRetryPolicy(policy).start();
-        HttpProxyServer off = MicroProxy.bootstrap().withPort(0).withAdmin(new InetSocketAddress(TestSupport.LOOPBACK, 0))
+        HttpProxyServer off = TestBootstrap.bootstrap().withPort(0).withAdmin(new InetSocketAddress(TestSupport.LOOPBACK, 0))
                 .start();
         try {
             Map<?, ?> retry = (Map<?, ?>) bootstrap(proxy).get("retry_policy");

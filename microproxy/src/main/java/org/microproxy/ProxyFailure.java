@@ -401,6 +401,26 @@ public sealed interface ProxyFailure {
     }
 
     /**
+     * The destination is one the proxy does not connect to: its {@linkplain DestinationPolicy
+     * destination policy} denies the address it resolves to (or the address it is), the host is
+     * reserved for local use, or the authority is malformed or carries user information. Nothing
+     * was connected to. Default {@code 403}, response flag {@code NR}; the default answer does not
+     * say why. The proxy's log, its {@code destination.denied.*} stats and {@link #verdict()} do.
+     *
+     * @param hostAndPort the destination host and port as the proxy took it (without user
+     *     information), or {@code null} when unavailable
+     * @param verdict what the policy said: always a denial; its {@link DestinationPolicy.Verdict#reason()}
+     *     is the reason, its {@link DestinationPolicy.Verdict#address()} the address that was judged
+     *     when there was one
+     */
+    record DestinationDenied(String hostAndPort, DestinationPolicy.Verdict verdict) implements ProxyFailure {
+        @Override
+        public HttpResponseStatus status() {
+            return HttpResponseStatus.FORBIDDEN;
+        }
+    }
+
+    /**
      * The proxy refuses the request: an origin-form request without {@link
      * HttpProxyServerBootstrap#withAllowRequestToOriginServer}, an {@code https://} request without
      * {@link HttpProxyServerBootstrap#withTlsOrigination}, or a {@code CONNECT} target that is not

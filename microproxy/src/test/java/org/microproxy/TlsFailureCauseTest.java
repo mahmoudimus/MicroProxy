@@ -69,7 +69,7 @@ class TlsFailureCauseTest {
 
     /** A forward proxy validating servers with {@code serverTrust}, recording what sees each failure. */
     private HttpProxyServer start(SSLContext serverTrust) {
-        return MicroProxy.bootstrap().withPort(0)
+        return TestBootstrap.bootstrap().withPort(0)
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, serverTrust))
                 .plusActivityTracker(flows)
                 .plusActivityTracker(new ActivityTrackerAdapter() {

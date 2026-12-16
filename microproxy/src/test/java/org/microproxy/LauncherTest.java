@@ -80,7 +80,7 @@ class LauncherTest {
     }
 
     private Launcher.Parsed parse(String... args) throws IOException {
-        Launcher.Parsed parsed = Launcher.parse(args, out());
+        Launcher.Parsed parsed = Launcher.parse(TestBootstrap.permissive(args), out());
         if (parsed != null) closeables.addAll(parsed.resources());
         return parsed;
     }
@@ -90,7 +90,7 @@ class LauncherTest {
     }
 
     private HttpProxyServer launch(String... args) throws IOException {
-        HttpProxyServer server = Launcher.start(args, out());
+        HttpProxyServer server = Launcher.start(TestBootstrap.permissive(args), out());
         servers.add(server);
         return server;
     }
@@ -955,7 +955,7 @@ class LauncherTest {
     void launchedProxyChainsThroughTheUpstreamExceptForNoProxyHosts() throws IOException {
         HttpServer origin = origin(echo());
         AtomicInteger upstreamRequests = new AtomicInteger();
-        HttpProxyServer upstream = MicroProxy.bootstrap().withPort(0).withProxyAlias("upstream")
+        HttpProxyServer upstream = TestBootstrap.bootstrap().withPort(0).withProxyAlias("upstream")
                 .plusActivityTracker(new ActivityTrackerAdapter() {
                     @Override
                     public void requestReceivedFromClient(FlowContext ctx, org.microproxy.http.HttpRequest req) {
@@ -982,7 +982,7 @@ class LauncherTest {
 
         HttpServer origin = origin(echo());
         List<String> versions = new CopyOnWriteArrayList<>();
-        HttpProxyServer upstream = MicroProxy.bootstrap().withPort(0).withProxyAlias("upstream")
+        HttpProxyServer upstream = TestBootstrap.bootstrap().withPort(0).withProxyAlias("upstream")
                 .withHttp2Cleartext(true)
                 .plusActivityTracker(new ActivityTrackerAdapter() {
                     @Override

@@ -52,7 +52,7 @@ class HttpFilterTest {
     }
 
     private void start(Function<org.microproxy.http.HttpRequest, HttpFilters> filters, int requestBuffer, int responseBuffer) {
-        proxy = MicroProxy.bootstrap().withPort(0).withFiltersSource(new HttpFiltersSource() {
+        proxy = TestBootstrap.bootstrap().withPort(0).withFiltersSource(new HttpFiltersSource() {
             @Override
             public HttpFilters filterRequest(org.microproxy.http.HttpRequest originalRequest, FlowContext ctx) {
                 return filters.apply(originalRequest);
@@ -197,7 +197,7 @@ class HttpFilterTest {
                 return new HttpFiltersAdapter(originalRequest, ctx);
             }
         };
-        proxy = MicroProxy.bootstrap().withPort(0)
+        proxy = TestBootstrap.bootstrap().withPort(0)
                 .withFiltersSource(HttpFiltersChain.of(quiet, noOverrides, observing)).start();
         HttpResponse<String> response = get(client(proxy), url(origin, "/streamed"));
         assertTrue(response.body().startsWith("method: GET"), response.body());

@@ -27,6 +27,7 @@ import org.junit.jupiter.api.Timeout;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.MicroProxy;
 import org.microproxy.ReverseTunnelHarness;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 import org.microproxy.WebSocketTestSupport;
 import org.microproxy.http.WebSocketFrame;
@@ -358,7 +359,7 @@ class ReverseTunnelTracingTest {
     void otlpAccessLogsCarryTunnelAttributesAndNonTunnelFlowsOmitThem() {
         startTunnel(telemetry("relay").logs(true).build(), telemetry("agent").logs(true).build());
         extraProxy = telemetry("plain").logs(true).build()
-                .install(MicroProxy.bootstrap().withPort(0).withReverseProxy(TestSupport.url(origin, "")))
+                .install(TestBootstrap.bootstrap().withPort(0).withReverseProxy(TestSupport.url(origin, "")))
                 .start();
 
         assertEquals(200, get(tunnel.userAddress().getPort(), "/logged",

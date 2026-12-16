@@ -99,7 +99,7 @@ class TlsProtocolPinningTest {
     @Test
     void theListenerOffersTls13And12ByDefault() throws Exception {
         Recording tls = new Recording();
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withSslContextSource(tls));
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withSslContextSource(tls));
         assertEquals("TLSv1.3", handshake(proxy.getListenAddress(), "TLSv1.3"));
         assertEquals("TLSv1.2", handshake(proxy.getListenAddress(), "TLSv1.2"));
         assertEquals(List.of(DEFAULT, DEFAULT), tls.seen, "pinned before the configure hook runs");
@@ -108,12 +108,12 @@ class TlsProtocolPinningTest {
     @Test
     void peersOutsideThePinnedProtocolsAreRefused() throws Exception {
         Recording tls = new Recording();
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withSslContextSource(tls).withTlsProtocols("TLSv1.3"));
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withSslContextSource(tls).withTlsProtocols("TLSv1.3"));
         assertEquals("TLSv1.3", handshake(proxy.getListenAddress(), "TLSv1.3", "TLSv1.2"));
         assertThrows(IOException.class, () -> handshake(proxy.getListenAddress(), "TLSv1.2"));
         assertEquals(List.of("TLSv1.3"), tls.seen.getFirst());
 
-        HttpProxyServer older = proxies.start(MicroProxy.bootstrap().withSslContextSource(new Recording())
+        HttpProxyServer older = proxies.start(TestBootstrap.bootstrap().withSslContextSource(new Recording())
                 .withTlsProtocols("TLSv1.2"));
         assertEquals("TLSv1.2", handshake(older.getListenAddress(), "TLSv1.3", "TLSv1.2"), "the setting is honoured");
         assertThrows(IOException.class, () -> handshake(older.getListenAddress(), "TLSv1.3"));
@@ -122,7 +122,7 @@ class TlsProtocolPinningTest {
     @Test
     void aConfigureHookThatSetsItsOwnProtocolsWins() throws Exception {
         Recording tls = new Recording("TLSv1.2");
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withSslContextSource(tls).withTlsProtocols("TLSv1.3"));
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withSslContextSource(tls).withTlsProtocols("TLSv1.3"));
         assertEquals("TLSv1.2", handshake(proxy.getListenAddress(), "TLSv1.3", "TLSv1.2"));
         assertThrows(IOException.class, () -> handshake(proxy.getListenAddress(), "TLSv1.3"));
         assertEquals(List.of("TLSv1.3"), tls.seen.getFirst(), "the hook saw the pinned protocols first");
@@ -131,7 +131,7 @@ class TlsProtocolPinningTest {
     @Test
     void withoutPinningTheContextsDefaultsApply() throws Exception {
         Recording tls = new Recording();
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withSslContextSource(tls).withTlsProtocols());
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withSslContextSource(tls).withTlsProtocols());
         handshake(proxy.getListenAddress(), "TLSv1.3");
         SSLSocket fresh = (SSLSocket) tls.getSslContext().getSocketFactory().createSocket();
         fresh.setUseClientMode(false);
@@ -196,14 +196,14 @@ class TlsProtocolPinningTest {
         };
         try (SSLServerSocket tls12 = tlsOrigin(originCa.serverContext("127.0.0.1"), "TLSv1.2");
                 SSLServerSocket tls13 = tlsOrigin(originCa.serverContext("127.0.0.1"), "TLSv1.3")) {
-            HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withManInTheMiddle(recording));
+            HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withManInTheMiddle(recording));
             var response = get(client(proxy, proxyCa.clientContext()), "https://127.0.0.1:" + tls12.getLocalPort() + "/");
             assertEquals(200, response.statusCode());
             assertEquals("secure", response.body());
             assertEquals(List.of(DEFAULT), serverSide);
 
             // Pinned to TLS 1.3, the proxy refuses the TLS 1.2 origin.
-            HttpProxyServer strict = proxies.start(MicroProxy.bootstrap().withManInTheMiddle(recording)
+            HttpProxyServer strict = proxies.start(TestBootstrap.bootstrap().withManInTheMiddle(recording)
                     .withTlsProtocols("TLSv1.3")
                     .withFailureResponder((request, failure) -> {
                         failures.add(failure);
@@ -234,7 +234,7 @@ class TlsProtocolPinningTest {
                 socket.setEnabledProtocols(new String[] {"TLSv1.2"});
             }
         };
-        HttpProxyServer upstream = proxies.start(MicroProxy.bootstrap().withSslContextSource(upstreamTls)
+        HttpProxyServer upstream = proxies.start(TestBootstrap.bootstrap().withSslContextSource(upstreamTls)
                 .withTlsProtocols("TLSv1.2"));
         List<List<String>> seen = new CopyOnWriteArrayList<>();
         SSLContext trusting = SslContexts.trusting(upstreamTls.getCertificate());
@@ -259,11 +259,11 @@ class TlsProtocolPinningTest {
                 seen.add(List.of(socket.getEnabledProtocols()));
             }
         };
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withChainProxyManager(ChainTestSupport.always(chained)));
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withChainProxyManager(ChainTestSupport.always(chained)));
         assertEquals(200, get(client(proxy), TestSupport.url(origin, "/")).statusCode());
         assertEquals(List.of(DEFAULT), seen);
 
-        HttpProxyServer strict = proxies.start(MicroProxy.bootstrap().withTlsProtocols("TLSv1.3")
+        HttpProxyServer strict = proxies.start(TestBootstrap.bootstrap().withTlsProtocols("TLSv1.3")
                 .withChainProxyManager(ChainTestSupport.always(chained)));
         assertEquals(502, get(client(strict), TestSupport.url(origin, "/")).statusCode(),
                 "the TLS 1.2-only chained proxy is refused");
@@ -272,7 +272,7 @@ class TlsProtocolPinningTest {
     @Test
     void protocolsTheContextDoesNotSupportFailClearly() throws Exception {
         List<Throwable> handshakeFailures = new CopyOnWriteArrayList<>();
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withSslContextSource(new Recording())
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withSslContextSource(new Recording())
                 .withTlsProtocols("TLSv9")
                 .plusActivityTracker(new ActivityTrackerAdapter() {
                     @Override
@@ -289,14 +289,14 @@ class TlsProtocolPinningTest {
 
     @Test
     void configuredFromPropertiesAndTheCommandLine(@TempDir Path dir) throws IOException {
-        assertEquals(DEFAULT, BootstrapView.tlsProtocols(MicroProxy.bootstrap()));
-        assertEquals(List.of("TLSv1.3"), BootstrapView.tlsProtocols(MicroProxy.bootstrap().withTlsProtocols(" TLSv1.3", "")));
+        assertEquals(DEFAULT, BootstrapView.tlsProtocols(TestBootstrap.bootstrap()));
+        assertEquals(List.of("TLSv1.3"), BootstrapView.tlsProtocols(TestBootstrap.bootstrap().withTlsProtocols(" TLSv1.3", "")));
 
         Path props = dir.resolve("tls.properties");
         Files.writeString(props, "tls_protocols=TLSv1.2, TLSv1.3\n");
-        assertEquals(List.of("TLSv1.2", "TLSv1.3"), BootstrapView.tlsProtocols(MicroProxy.bootstrapFromFile(props)));
+        assertEquals(List.of("TLSv1.2", "TLSv1.3"), BootstrapView.tlsProtocols(TestBootstrap.bootstrapFromFile(props)));
         Files.writeString(props, "tls_protocols=\n");
-        assertEquals(List.of(), BootstrapView.tlsProtocols(MicroProxy.bootstrapFromFile(props)), "empty: JDK defaults");
+        assertEquals(List.of(), BootstrapView.tlsProtocols(TestBootstrap.bootstrapFromFile(props)), "empty: JDK defaults");
 
         PrintStream quiet = new PrintStream(OutputStream.nullOutputStream());
         assertEquals(List.of("TLSv1.3"), BootstrapView.tlsProtocols(

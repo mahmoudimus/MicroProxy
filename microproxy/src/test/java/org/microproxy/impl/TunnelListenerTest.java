@@ -35,6 +35,7 @@ import org.microproxy.HttpProxyServerBootstrap;
 import org.microproxy.MicroProxy;
 import org.microproxy.RelayOptions;
 import org.microproxy.SslContextSource;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 import org.microproxy.TunnelAuthenticator;
 import org.microproxy.TunnelHello;
@@ -78,7 +79,7 @@ class TunnelListenerTest {
     }
 
     private TunnelListener relay(RelayOptions.Builder options) {
-        return relay(options, MicroProxy.bootstrap().withPort(0));
+        return relay(options, TestBootstrap.bootstrap().withPort(0));
     }
 
     private TunnelListener relay(RelayOptions.Builder options, HttpProxyServerBootstrap bootstrap) {
@@ -296,11 +297,11 @@ class TunnelListenerTest {
 
     @Test
     void aRelayWithoutTlsForAgentsDoesNotStartUnlessATestAllowsPlaintext() throws Exception {
-        String e = assertThrows(IllegalStateException.class, () -> MicroProxy.bootstrap().withPort(0)
+        String e = assertThrows(IllegalStateException.class, () -> TestBootstrap.bootstrap().withPort(0)
                 .withRelay(RelayOptions.builder().authenticator(TOKENS).tunnelPort(0).build()).start()).getMessage();
         assertTrue(e.contains("only inside TLS"), e);
         // Built directly, without the bootstrap's check, it refuses all the same.
-        HttpProxyServer plain = MicroProxy.bootstrap().withPort(0).start();
+        HttpProxyServer plain = TestBootstrap.bootstrap().withPort(0).start();
         servers.add(plain);
         String direct = assertThrows(IllegalStateException.class, () -> new TunnelListener((DefaultHttpProxyServer) plain,
                 RelayOptions.builder().authenticator(TOKENS).tunnelPort(0).build())).getMessage();
@@ -329,7 +330,7 @@ class TunnelListenerTest {
     @Test
     void theListenersTlsServesAgentsWhenTheRelayHasNoneOfItsOwn() throws Exception {
         TunnelListener relay = relay(RelayOptions.builder().authenticator(TOKENS).tunnelPort(0),
-                MicroProxy.bootstrap().withPort(0).withSslContextSource(RELAY_TLS));
+                TestBootstrap.bootstrap().withPort(0).withSslContextSource(RELAY_TLS));
         agent(relay, "agent-1");
         assertEquals("200 agent-1 GET /", get(relay.registry(), "notebooks", "/"));
     }
@@ -338,7 +339,7 @@ class TunnelListenerTest {
 
     @Test
     void anAgentThatSaysNothingIsClosedAfterTheRequestHeadTimeout() throws Exception {
-        TunnelListener relay = relay(options(), MicroProxy.bootstrap().withPort(0)
+        TunnelListener relay = relay(options(), TestBootstrap.bootstrap().withPort(0)
                 .withRequestHeadTimeout(Duration.ofMillis(300)));
         long start = System.nanoTime();
         Socket silent = dial(relay, false);
@@ -350,7 +351,7 @@ class TunnelListenerTest {
 
     @Test
     void anAgentThatSendsItsHeadSlowlyIsClosedAtTheTimeoutNotJustWhenItPauses() throws Exception {
-        TunnelListener relay = relay(options(), MicroProxy.bootstrap().withPort(0)
+        TunnelListener relay = relay(options(), TestBootstrap.bootstrap().withPort(0)
                 .withRequestHeadTimeout(Duration.ofMillis(500)));
         Socket slow = dial(relay, false);
         OutputStream out = slow.getOutputStream();
@@ -403,7 +404,7 @@ class TunnelListenerTest {
 
     @Test
     void timeoutsAndMalformedUpgradesCountTowardsTheLimit() throws Exception {
-        TunnelListener relay = relay(options().maxUpgradeAttemptsPerAddress(2), MicroProxy.bootstrap().withPort(0)
+        TunnelListener relay = relay(options().maxUpgradeAttemptsPerAddress(2), TestBootstrap.bootstrap().withPort(0)
                 .withRequestHeadTimeout(Duration.ofMillis(200)));
         assertEquals("", readToEnd(dial(relay, false)), "silent: closed at the head timeout");
         await("the timeout counted", () -> relay.failedUpgrades(TestSupport.LOOPBACK) == 1);
@@ -520,7 +521,7 @@ class TunnelListenerTest {
 
     @Test
     void anAddressHasNoMoreUpgradesInProgressThanItMayFailAndTheRestAreClosedAtOnce() throws Exception {
-        TunnelListener relay = relay(options().maxUpgradeAttemptsPerAddress(3), MicroProxy.bootstrap().withPort(0)
+        TunnelListener relay = relay(options().maxUpgradeAttemptsPerAddress(3), TestBootstrap.bootstrap().withPort(0)
                 .withRequestHeadTimeout(Duration.ofSeconds(60)));
         List<Socket> silent = new ArrayList<>();
         for (int i = 0; i < 3; i++) silent.add(dial(relay, true)); // connected, and saying nothing
@@ -663,7 +664,7 @@ class TunnelListenerTest {
     void anIdleTunnelSurvivesThreeIdleTimeoutsThroughPings() throws Exception {
         Duration idle = Duration.ofMillis(600);
         TunnelListener relay = relay(options().keepaliveInterval(Duration.ofMillis(150)).pingAckTimeout(Duration.ofSeconds(5)),
-                MicroProxy.bootstrap().withPort(0).withIdleConnectionTimeout(idle));
+                TestBootstrap.bootstrap().withPort(0).withIdleConnectionTimeout(idle));
         TunnelTestAgent agent = agent(relay, "kept");
         long start = System.nanoTime();
         await("three idle timeouts", () -> System.nanoTime() - start > 3 * idle.toNanos() && agent.pings() >= 3);

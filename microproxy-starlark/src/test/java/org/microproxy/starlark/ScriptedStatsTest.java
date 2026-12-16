@@ -21,6 +21,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.HttpProxyServerBootstrap;
 import org.microproxy.MicroProxy;
+import org.microproxy.TestBootstrap;
 import org.microproxy.stats.Counter;
 import org.microproxy.stats.Gauge;
 import org.microproxy.stats.Histogram;
@@ -64,7 +65,7 @@ class ScriptedStatsTest {
         origin = origin(echo());
         StatsRegistry registry = StatsRegistry.create();
         ScriptedProxy script = ScriptedProxy.builder(SOURCE, "stats.star").stats(registry).build();
-        proxy = MicroProxy.bootstrap().withPort(0).withStats(registry).withFiltersSource(script).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withStats(registry).withFiltersSource(script).start();
         HttpClient client = client(proxy);
         assertEquals(200, get(client, url(origin, "/a")).statusCode());
         assertEquals(403, get(client, url(origin, "/blocked")).statusCode());
@@ -99,7 +100,7 @@ class ScriptedStatsTest {
         StatsRegistry registry = StatsRegistry.create();
         ScriptedProxy script = ScriptedProxy.builder(ScriptedReadmeTest.inDocs(README_EXAMPLE), "readme.star")
                 .stats(registry).build();
-        proxy = MicroProxy.bootstrap().withPort(0).withStats(registry).withFiltersSource(script).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withStats(registry).withFiltersSource(script).start();
         assertEquals(403, get(client(proxy), url(origin, "/admin/users")).statusCode());
         assertEquals(200, get(client(proxy), url(origin, "/")).statusCode());
         assertEquals(1, ((Counter) registry.get("script.blocked")).value());
@@ -118,7 +119,7 @@ class ScriptedStatsTest {
                 def on_response(req, res, ctx):
                     pass
                 """, "hooks.star").stats(registry).build();
-        proxy = MicroProxy.bootstrap().withPort(0).withStats(registry).withFiltersSource(script).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withStats(registry).withFiltersSource(script).start();
         HttpClient client = client(proxy);
         assertEquals(200, get(client, url(origin, "/ok")).statusCode());
         get(client, url(origin, "/fail"));
@@ -138,7 +139,7 @@ class ScriptedStatsTest {
     void withoutMetricsScriptStatsCountNothing() throws Exception {
         origin = origin(echo());
         ScriptedProxy script = ScriptedProxy.builder(SOURCE, "stats.star").build();
-        proxy = MicroProxy.bootstrap().withPort(0).withFiltersSource(script).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withFiltersSource(script).start();
         assertEquals(403, get(client(proxy), url(origin, "/blocked")).statusCode());
         assertEquals(200, get(client(proxy), url(origin, "/x")).statusCode());
     }
@@ -151,7 +152,7 @@ class ScriptedStatsTest {
                 def on_request(req, ctx):
                     stats.counter("path" + req.path.replace("/", "_")).inc()
                 """, "bounded.star").stats(registry).build();
-        proxy = MicroProxy.bootstrap().withPort(0).withStats(registry).withFiltersSource(script).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withStats(registry).withFiltersSource(script).start();
         HttpClient client = client(proxy);
         for (String path : List.of("/a", "/b", "/c", "/d", "/e", "/a")) {
             assertEquals(200, get(client, url(origin, path)).statusCode(), "past the limit, requests still go on");
@@ -185,7 +186,7 @@ class ScriptedStatsTest {
                 def on_request(req, ctx):
                     stats.counter("launched").inc()
                 """);
-        HttpProxyServerBootstrap bootstrap = MicroProxy.bootstrap().withPort(0).withMetrics(true);
+        HttpProxyServerBootstrap bootstrap = TestBootstrap.bootstrap().withPort(0).withMetrics(true);
         StarlarkLauncherExtension extension = new StarlarkLauncherExtension();
         assertTrue(extension.parseOption("--script", new java.util.ArrayDeque<>(List.of(file.toString()))));
         extension.configure(bootstrap, new java.io.PrintStream(java.io.OutputStream.nullOutputStream()));

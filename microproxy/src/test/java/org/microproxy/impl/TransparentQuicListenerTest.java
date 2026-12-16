@@ -37,6 +37,7 @@ import org.microproxy.Http3Options;
 import org.microproxy.HttpFiltersAdapter;
 import org.microproxy.HttpProxyServerBootstrap;
 import org.microproxy.MicroProxy;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TlsHellos;
 import org.microproxy.http.HttpObject;
 import org.microproxy.http.HttpResponse;
@@ -73,7 +74,7 @@ class TransparentQuicListenerTest {
     /** A transparent proxy relaying every flow (no MITM manager) to {@link #server}, recording tracker events. */
     private HttpProxyServerBootstrap relaying(Http3Options options) throws IOException {
         server = socket(LOOPBACK);
-        return MicroProxy.bootstrap()
+        return TestBootstrap.bootstrap()
                 .withPort(0)
                 .withTransparent(true)
                 .withTransparentTlsPort(server.getLocalPort())

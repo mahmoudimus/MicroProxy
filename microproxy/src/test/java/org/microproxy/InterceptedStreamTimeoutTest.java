@@ -51,7 +51,7 @@ class InterceptedStreamTimeoutTest {
 
     /** An h2c forward proxy that intercepts CONNECT streams. */
     private HttpProxyServerBootstrap h2c() {
-        return MicroProxy.bootstrap().withPort(0).withMetrics(true).plusActivityTracker(flows)
+        return TestBootstrap.bootstrap().withPort(0).withMetrics(true).plusActivityTracker(flows)
                 .withHttp2Cleartext(true).withManInTheMiddle(new CertificateAuthorityMitmManager(
                         Http2ConnectTest.proxyCa, Http2ConnectTest.originCa.clientContext()));
     }

@@ -20,6 +20,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.MicroProxy;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 
 /** The {@code authenticate} hook, with the script installed as the proxy authenticator. */
@@ -41,7 +42,7 @@ class ScriptedAuthTest {
 
     private void start(ScriptedProxy script) {
         assertTrue(script.definesAuthenticate());
-        proxy = MicroProxy.bootstrap().withPort(0)
+        proxy = TestBootstrap.bootstrap().withPort(0)
                 .withFiltersSource(script).withChainProxyManager(script).withProxyAuthenticator(script).start();
     }
 

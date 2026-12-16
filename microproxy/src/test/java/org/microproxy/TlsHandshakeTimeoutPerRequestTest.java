@@ -98,7 +98,7 @@ class TlsHandshakeTimeoutPerRequestTest {
     }
 
     private HttpProxyServerBootstrap bootstrap(Duration serverTimeout) {
-        return MicroProxy.bootstrap().withPort(0).withTlsHandshakeTimeout(serverTimeout)
+        return TestBootstrap.bootstrap().withPort(0).withTlsHandshakeTimeout(serverTimeout)
                 .plusActivityTracker(new ActivityTrackerAdapter() {
                     @Override
                     public void tlsHandshakeFailed(FlowContext flowContext, boolean clientSide, Throwable cause) {

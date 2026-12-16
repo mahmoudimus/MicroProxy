@@ -42,7 +42,7 @@ class TimeoutTest {
     @Test
     void silentServerGivesGatewayTimeout() throws Exception {
         AtomicBoolean timedOut = new AtomicBoolean();
-        proxy = MicroProxy.bootstrap().withPort(0).withIdleConnectionTimeout(Duration.ofMillis(500))
+        proxy = TestBootstrap.bootstrap().withPort(0).withIdleConnectionTimeout(Duration.ofMillis(500))
                 .withFiltersSource(new HttpFiltersSourceAdapter() {
                     @Override
                     public HttpFilters filterRequest(HttpRequest req, FlowContext ctx) {
@@ -69,7 +69,7 @@ class TimeoutTest {
     @Test
     void idleClientConnectionsAreClosed() throws Exception {
         AtomicInteger timeouts = new AtomicInteger();
-        proxy = MicroProxy.bootstrap().withPort(0).withIdleConnectionTimeout(Duration.ofMillis(300))
+        proxy = TestBootstrap.bootstrap().withPort(0).withIdleConnectionTimeout(Duration.ofMillis(300))
                 .plusActivityTracker(new ActivityTrackerAdapter() {
                     @Override
                     public void connectionTimedOut(FlowContext ctx) {
@@ -86,7 +86,7 @@ class TimeoutTest {
 
     @Test
     void aRequestHeadDeadlineReturns408WhileBytesKeepArriving() throws Exception {
-        proxy = Launcher.start(new String[] {"--port", "0", "--metrics", "--request-head-timeout", "1000",
+        proxy = Launcher.start(new String[] {"--allow-all-destinations", "--port", "0", "--metrics", "--request-head-timeout", "1000",
                 "--http1-policy", "request_head_timeout=250"},
                 new java.io.PrintStream(java.io.OutputStream.nullOutputStream()));
         try (Socket client = new Socket(proxy.getListenAddress().getAddress(), proxy.getListenAddress().getPort())) {
@@ -126,7 +126,7 @@ class TimeoutTest {
             s.getOutputStream().write("HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                     .getBytes(StandardCharsets.ISO_8859_1));
         })) {
-            proxy = Launcher.start(new String[] {"--port", "0", "--request-head-timeout", "0"},
+            proxy = Launcher.start(new String[] {"--allow-all-destinations", "--port", "0", "--request-head-timeout", "0"},
                     new java.io.PrintStream(java.io.OutputStream.nullOutputStream()));
             try (Socket client = new Socket(proxy.getListenAddress().getAddress(), proxy.getListenAddress().getPort())) {
                 client.setSoTimeout(3_000);
@@ -165,7 +165,7 @@ class TimeoutTest {
                 }
                 assumeTrue(saturated, "connections to a full backlog do not hang on this OS");
 
-                proxy = MicroProxy.bootstrap().withPort(0).withConnectTimeout(300).start();
+                proxy = TestBootstrap.bootstrap().withPort(0).withConnectTimeout(300).start();
                 long start = System.nanoTime();
                 var response = get(client(proxy), "http://127.0.0.1:" + full.getLocalPort() + "/");
                 long took = Duration.ofNanos(System.nanoTime() - start).toMillis();
@@ -191,7 +191,7 @@ class TimeoutTest {
             }
             serverSawClose.countDown();
         })) {
-            proxy = MicroProxy.bootstrap().withPort(0).withIdleConnectionTimeout(Duration.ofMillis(300))
+            proxy = TestBootstrap.bootstrap().withPort(0).withIdleConnectionTimeout(Duration.ofMillis(300))
                     .plusActivityTracker(new ActivityTrackerAdapter() {
                         @Override
                         public void connectionTimedOut(FlowContext ctx) {
@@ -218,7 +218,7 @@ class TimeoutTest {
 
     @Test
     void incompleteRequestIsDroppedAfterTheIdleTimeout() throws Exception {
-        proxy = MicroProxy.bootstrap().withPort(0).withIdleConnectionTimeout(Duration.ofMillis(300)).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withIdleConnectionTimeout(Duration.ofMillis(300)).start();
         try (Socket s = new Socket(TestSupport.LOOPBACK, proxy.getListenAddress().getPort())) {
             s.setSoTimeout(3000);
             // No line end: the request never completes.
@@ -240,7 +240,7 @@ class TimeoutTest {
             TestSupport.write(s.getOutputStream(), "hello");
             Thread.sleep(1000);
         })) {
-            proxy = MicroProxy.bootstrap().withPort(0).start();
+            proxy = TestBootstrap.bootstrap().withPort(0).start();
             try (Socket c = new Socket(TestSupport.LOOPBACK, proxy.getListenAddress().getPort())) {
                 c.setSoTimeout(3000);
                 TestSupport.write(c.getOutputStream(), "GET http://127.0.0.1:" + slowBody.port() + "/ HTTP/1.1\r\nHost: x\r\n\r\n");
@@ -261,7 +261,7 @@ class TimeoutTest {
             TestSupport.write(s.getOutputStream(), "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc");
             Thread.sleep(5000);
         })) {
-            proxy = MicroProxy.bootstrap().withPort(0).withIdleConnectionTimeout(Duration.ofMillis(300)).start();
+            proxy = TestBootstrap.bootstrap().withPort(0).withIdleConnectionTimeout(Duration.ofMillis(300)).start();
             long start = System.nanoTime();
             assertThrows(UncheckedIOException.class, () -> get(client(proxy), "http://127.0.0.1:" + stalling.port() + "/"),
                     "a truncated body is not passed off as complete");
@@ -283,7 +283,7 @@ class TimeoutTest {
             exchange.close();
         });
         try {
-            proxy = MicroProxy.bootstrap().withPort(0).withIdleConnectionTimeout(Duration.ofMillis(500))
+            proxy = TestBootstrap.bootstrap().withPort(0).withIdleConnectionTimeout(Duration.ofMillis(500))
                     .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext())).start();
             long start = System.nanoTime();
             var response = get(client(proxy, proxyCa.clientContext()), TestSupport.url(silent, "/hang"));
@@ -296,7 +296,7 @@ class TimeoutTest {
 
     @Test
     void idleTimeoutCanBeChangedAtRuntime() throws Exception {
-        proxy = MicroProxy.bootstrap().withPort(0).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).start();
         assertEquals(Duration.ofSeconds(70), proxy.getIdleConnectionTimeout());
         proxy.setIdleConnectionTimeout(Duration.ofMillis(300));
         assertEquals(Duration.ofMillis(300), proxy.getIdleConnectionTimeout());

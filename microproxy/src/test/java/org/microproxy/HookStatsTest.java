@@ -60,7 +60,7 @@ class HookStatsTest {
     @Test
     void tcpHooksAreCounted() throws Exception {
         try (TestSupport.RawServer echo = TcpInterceptorTest.lineEcho()) {
-            HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withMetrics(true).withTcpInterceptor(EDITING));
+            HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withMetrics(true).withTcpInterceptor(EDITING));
             StatsRegistry r = proxy.getStats();
             try (Socket s = ChainTestSupport.open(proxy.getListenAddress())) {
                 assertEquals(200, ChainTestSupport.status(ChainTestSupport.connect(s, "127.0.0.1:" + echo.port())));
@@ -95,7 +95,7 @@ class HookStatsTest {
         origin.setExecutor(Executors.newCachedThreadPool());
         origin.start();
         // PINGs from the client are dropped; everything else goes on as it is.
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withMetrics(true)
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withMetrics(true)
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
                 .withHttp2(true)
                 .withFrameInterceptor((frame, direction, ctx) -> frame instanceof Http2Frame.Ping p && !p.ack() ? null : frame));
@@ -117,7 +117,7 @@ class HookStatsTest {
     @Test
     void nothingIsCountedWithoutMetrics() throws Exception {
         try (TestSupport.RawServer echo = TcpInterceptorTest.lineEcho()) {
-            HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withTcpInterceptor(EDITING));
+            HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withTcpInterceptor(EDITING));
             try (Socket s = ChainTestSupport.open(proxy.getListenAddress())) {
                 assertEquals(200, ChainTestSupport.status(ChainTestSupport.connect(s, "127.0.0.1:" + echo.port())));
                 TcpInterceptorTest.send(s, "hello secret");

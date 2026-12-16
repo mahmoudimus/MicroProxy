@@ -158,7 +158,7 @@ class Http2ProxyTest {
     }
 
     private HttpProxyServerBootstrap mitm() {
-        return MicroProxy.bootstrap().withPort(0).withProxyAlias("h2proxy")
+        return TestBootstrap.bootstrap().withPort(0).withProxyAlias("h2proxy")
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
                 .withHttp2(true);
     }
@@ -592,7 +592,7 @@ class Http2ProxyTest {
 
     @Test
     void withoutHttp2ClientsGetHttp11() {
-        proxy = MicroProxy.bootstrap().withPort(0)
+        proxy = TestBootstrap.bootstrap().withPort(0)
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
                 .withHttp2(false)
                 .start();

@@ -87,7 +87,7 @@ class HttpsProxyForwardingTest {
 
     /** Starts the corporate proxy: a TLS listener, offering HTTP/2 if {@code h2}, else HTTP/1.1 only. */
     private void startCorp(boolean h2, ProxyAuthenticator authenticator) {
-        HttpProxyServerBootstrap b = MicroProxy.bootstrap().withPort(0).withProxyAlias("corp")
+        HttpProxyServerBootstrap b = TestBootstrap.bootstrap().withPort(0).withProxyAlias("corp")
                 .withSslContextSource(() -> serverCa.serverContext("localhost", "127.0.0.1"))
                 .plusActivityTracker(new ActivityTrackerAdapter() {
                     @Override
@@ -109,7 +109,7 @@ class HttpsProxyForwardingTest {
 
     /** MicroProxy: intercepts, offers HTTP/2 to clients and to servers. */
     private static HttpProxyServerBootstrap microProxy() {
-        return MicroProxy.bootstrap().withPort(0).withProxyAlias("mp")
+        return TestBootstrap.bootstrap().withPort(0).withProxyAlias("mp")
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, serverCa.clientContext()))
                 .withHttp2(true)
                 .withHttp2Upstream(true);

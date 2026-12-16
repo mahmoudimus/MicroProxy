@@ -80,7 +80,7 @@ class Http2MasqueTest {
 
     /** A forward proxy serving h2c, with CONNECT-UDP on its TCP listener and no HTTP/3. */
     private static HttpProxyServerBootstrap h2c() {
-        return MicroProxy.bootstrap().withPort(0).withProxyAlias("mq").withHttp2Cleartext(true).withConnectUdp(true);
+        return TestBootstrap.bootstrap().withPort(0).withProxyAlias("mq").withHttp2Cleartext(true).withConnectUdp(true);
     }
 
     private H2StreamClient client() throws IOException {
@@ -156,7 +156,7 @@ class Http2MasqueTest {
     @Test
     void anHttp3ForwardProxyServesItOnItsTlsListenersH2() throws Exception {
         Http3MasqueTest.UdpEcho udp = echo();
-        proxy = MicroProxy.bootstrap().withPort(0).withSslContextSource(TLS).withHttp3(true).withHttp2(true).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withSslContextSource(TLS).withHttp3(true).withHttp2(true).start();
         H2StreamClient client = H2StreamClient.tls(proxy.getListenAddress(), SslContexts.trusting(TLS.getCertificate()),
                 "localhost:" + proxy.getListenAddress().getPort());
         closeables.add(client);
@@ -359,7 +359,7 @@ class Http2MasqueTest {
     @Test
     void aProxyThatDoesNotServeItAnswers501() throws Exception {
         Http3MasqueTest.UdpEcho udp = echo();
-        proxy = MicroProxy.bootstrap().withPort(0).withHttp2Cleartext(true).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withHttp2Cleartext(true).start();
         H2StreamClient client = client();
         assertEquals(501, client.open(client.connectUdp(wellKnown("127.0.0.1", udp.port())), false).status());
         assertEquals(0, udp.count.get());
@@ -384,7 +384,7 @@ class Http2MasqueTest {
 
     @Test
     void aReverseProxyCannotServeIt() {
-        assertThrows(IllegalStateException.class, () -> MicroProxy.bootstrap().withPort(0)
+        assertThrows(IllegalStateException.class, () -> TestBootstrap.bootstrap().withPort(0)
                 .withReverseProxy("http://127.0.0.1:9").withConnectUdp(true).start());
     }
 
@@ -608,7 +608,7 @@ class Http2MasqueTest {
         CountDownLatch ending = new CountDownLatch(1);
         CountDownLatch proceed = new CountDownLatch(1);
         AtomicBoolean holding = new AtomicBoolean();
-        proxy = MicroProxy.bootstrap().withPort(0).withConnectUdp(true).withMetrics(true)
+        proxy = TestBootstrap.bootstrap().withPort(0).withConnectUdp(true).withMetrics(true)
                 .withHttp3Options(Http3Options.builder().connectUdpMaxFlows(1, 1).connectUdpReleaseWait(Duration.ZERO).build())
                 .withUdpInterceptor(new UdpInterceptor() {
                     @Override
@@ -815,7 +815,7 @@ class Http2MasqueTest {
     void http11UpgradeCarriesCapsulesOnTheConnection() throws Exception {
         Http3MasqueTest.UdpEcho udp = echo();
         List<String> seen = new CopyOnWriteArrayList<>();
-        proxy = MicroProxy.bootstrap().withPort(0).withProxyAlias("mq").withConnectUdp(true)
+        proxy = TestBootstrap.bootstrap().withPort(0).withProxyAlias("mq").withConnectUdp(true)
                 .withFiltersSource((original, ctx) -> new HttpFiltersAdapter(original, ctx) {
                     @Override
                     public HttpResponse clientToProxyRequest(HttpObject o) {
@@ -850,7 +850,7 @@ class Http2MasqueTest {
     @Test
     void anIdleHttp11FlowEndsItsConnection() throws Exception {
         Http3MasqueTest.UdpEcho udp = echo();
-        proxy = MicroProxy.bootstrap().withPort(0).withConnectUdp(true)
+        proxy = TestBootstrap.bootstrap().withPort(0).withConnectUdp(true)
                 .withHttp3Options(Http3Options.builder().connectUdpIdleTimeout(Duration.ofMillis(400)).build()).start();
         try (Socket s = new Socket(TestSupport.LOOPBACK, proxy.getListenAddress().getPort())) {
             s.setSoTimeout(10_000);
@@ -866,7 +866,7 @@ class Http2MasqueTest {
     @Test
     void http11UpgradeIsRefusedLikeTheOthers() throws Exception {
         Http3MasqueTest.UdpEcho udp = echo();
-        proxy = MicroProxy.bootstrap().withPort(0).withConnectUdp(true).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withConnectUdp(true).start();
         try (Socket s = new Socket(TestSupport.LOOPBACK, proxy.getListenAddress().getPort())) {
             s.setSoTimeout(10_000);
             TestSupport.write(s.getOutputStream(), "GET /somewhere/else HTTP/1.1\r\nHost: localhost\r\n"

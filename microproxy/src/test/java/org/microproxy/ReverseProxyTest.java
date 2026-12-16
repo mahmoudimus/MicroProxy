@@ -78,7 +78,7 @@ class ReverseProxyTest {
     void originFormRequestsGoToAnHttpUpstreamWithItsHost() throws Exception {
         origin = TestSupport.origin(TestSupport.echo());
         String upstream = "127.0.0.1:" + origin.getAddress().getPort();
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withReverseProxy("http://" + upstream));
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withReverseProxy("http://" + upstream));
         String response = get(proxy, "/hello?x=1", "proxy.test");
         assertTrue(response.startsWith("HTTP/1.1 200"), response);
         assertEquals("/hello?x=1", echoedUri(body(response)));
@@ -100,7 +100,7 @@ class ReverseProxyTest {
         });
         try {
             String elsewhere = "http://127.0.0.1:" + other.getAddress().getPort();
-            HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap()
+            HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap()
                     .withReverseProxy("http://127.0.0.1:" + origin.getAddress().getPort())
                     .withFiltersSource(HttpFilters.builder().onRequest(req -> {
                         if (req.uri().startsWith("/elsewhere/")) {
@@ -124,7 +124,7 @@ class ReverseProxyTest {
     @Test
     void theClientsHostIsKeptOnRequest() throws Exception {
         origin = TestSupport.origin(TestSupport.echo());
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap()
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap()
                 .withReverseProxy("http://127.0.0.1:" + origin.getAddress().getPort()).withKeepHostHeader(true));
         String response = get(proxy, "/kept", "proxy.test");
         assertEquals(List.of("proxy.test"), echoedHeader(body(response), "host"));
@@ -136,7 +136,7 @@ class ReverseProxyTest {
         origin = secure;
         int port = secure.getAddress().getPort();
         // The MITM manager's server context validates the upstream.
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withReverseProxy("https://localhost:" + port)
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withReverseProxy("https://localhost:" + port)
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(CertificateAuthority.generate("unused"),
                         originCa.clientContext())));
         String response = get(proxy, "/secure", "proxy.test");
@@ -145,14 +145,14 @@ class ReverseProxyTest {
         assertEquals(List.of("localhost:" + port), echoedHeader(body(response), "host"));
 
         // Without that trust, the JVM's default refuses the upstream: 502.
-        HttpProxyServer untrusting = proxies.start(MicroProxy.bootstrap().withReverseProxy("https://localhost:" + port));
+        HttpProxyServer untrusting = proxies.start(TestBootstrap.bootstrap().withReverseProxy("https://localhost:" + port));
         assertTrue(get(untrusting, "/secure", "proxy.test").startsWith("HTTP/1.1 502"));
     }
 
     @Test
     void filtersApply() throws Exception {
         origin = TestSupport.origin(TestSupport.echo());
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap()
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap()
                 .withReverseProxy("http://127.0.0.1:" + origin.getAddress().getPort())
                 .withFiltersSource((request, ctx) -> HttpFilters.builder()
                         .onRequest(r -> {
@@ -177,7 +177,7 @@ class ReverseProxyTest {
     @Test
     void connectIsRefused() throws Exception {
         origin = TestSupport.origin(TestSupport.echo());
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap()
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap()
                 .withReverseProxy("http://127.0.0.1:" + origin.getAddress().getPort()));
         assertEquals(400, ChainTestSupport.connectStatus(proxy.getListenAddress(), "example.com:443"));
     }
@@ -185,7 +185,7 @@ class ReverseProxyTest {
     @Test
     void aTcpUpstreamGetsTheRawBytes() throws Exception {
         try (TestSupport.RawServer echo = TestSupport.rawServer(ClientHelloInterceptionTest::echoBytes)) {
-            HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withReverseProxy("tcp://127.0.0.1:" + echo.port()));
+            HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withReverseProxy("tcp://127.0.0.1:" + echo.port()));
             try (Socket s = ChainTestSupport.open(proxy.getListenAddress())) {
                 byte[] bytes = {0, 1, 2, 'n', 'o', 't', ' ', 'h', 't', 't', 'p'};
                 s.getOutputStream().write(bytes);
@@ -199,7 +199,7 @@ class ReverseProxyTest {
     void aTlsListenerTerminatesTlsWithHttp2() throws Exception {
         origin = TestSupport.origin(TestSupport.echo());
         SelfSignedSslContextSource listener = new SelfSignedSslContextSource(false, true, "localhost");
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap()
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap()
                 .withReverseProxy("http://127.0.0.1:" + origin.getAddress().getPort())
                 .withSslContextSource(listener).withHttp2(true));
         HttpClient client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_2)
@@ -232,7 +232,7 @@ class ReverseProxyTest {
         try (TestSupport.RawServer other = forbidden(reached)) {
             String elsewhere = "127.0.0.1:" + other.port();
             for (boolean keepHost : new boolean[] {false, true}) {
-                HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withReverseProxy("http://" + upstream)
+                HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withReverseProxy("http://" + upstream)
                         .withKeepHostHeader(keepHost)
                         // Filters that leave the URI alone: the client's absolute URI is not theirs.
                         .withFiltersSource(HttpFilters.builder().onRequest(r -> {
@@ -258,11 +258,11 @@ class ReverseProxyTest {
         origin = TestSupport.origin(TestSupport.echo());
         AtomicInteger reached = new AtomicInteger();
         try (TestSupport.RawServer other = forbidden(reached)) {
-            HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap()
+            HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap()
                     .withReverseProxy("http://127.0.0.1:" + origin.getAddress().getPort()));
             assertEquals(400, ChainTestSupport.connectStatus(proxy.getListenAddress(), "127.0.0.1:" + other.port()));
             // Nor does a MITM manager change that: there is no session to intercept.
-            HttpProxyServer intercepting = proxies.start(MicroProxy.bootstrap()
+            HttpProxyServer intercepting = proxies.start(TestBootstrap.bootstrap()
                     .withReverseProxy("http://127.0.0.1:" + origin.getAddress().getPort())
                     .withManInTheMiddle(new CertificateAuthorityMitmManager(CertificateAuthority.generate("unused"),
                             originCa.clientContext())));
@@ -279,9 +279,9 @@ class ReverseProxyTest {
         SelfSignedSslContextSource listener = new SelfSignedSslContextSource(false, true, "localhost");
         try (TestSupport.RawServer other = forbidden(reached)) {
             String elsewhere = "127.0.0.1:" + other.port();
-            HttpProxyServer tls = proxies.start(MicroProxy.bootstrap().withReverseProxy("http://" + upstream)
+            HttpProxyServer tls = proxies.start(TestBootstrap.bootstrap().withReverseProxy("http://" + upstream)
                     .withSslContextSource(listener).withHttp2(true));
-            HttpProxyServer cleartext = proxies.start(MicroProxy.bootstrap().withReverseProxy("http://" + upstream)
+            HttpProxyServer cleartext = proxies.start(TestBootstrap.bootstrap().withReverseProxy("http://" + upstream)
                     .withHttp2Cleartext(true));
             try (H2StreamClient overTls = H2StreamClient.tls(tls.getListenAddress(),
                             SslContexts.trusting(listener.getCertificate()), elsewhere);

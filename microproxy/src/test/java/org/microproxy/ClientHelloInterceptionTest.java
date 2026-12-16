@@ -60,7 +60,7 @@ class ClientHelloInterceptionTest {
     }
 
     private HttpProxyServerBootstrap mitm() {
-        return MicroProxy.bootstrap().withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()));
+        return TestBootstrap.bootstrap().withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()));
     }
 
     /** A context that trusts both the proxy's and the origin's CA, to see who answered. */
@@ -157,7 +157,7 @@ class ClientHelloInterceptionTest {
     @Test
     void theMitmManagerDecidesByTheClientHello() throws Exception {
         List<String> asked = new CopyOnWriteArrayList<>();
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withManInTheMiddle(
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withManInTheMiddle(
                 new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()) {
                     @Override
                     public boolean shouldIntercept(ClientHello clientHello, FlowContext flow) {

@@ -44,6 +44,7 @@ import org.microproxy.HttpFiltersBuilder.Body;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.MicroProxy;
 import org.microproxy.SelectiveFilters;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 import org.microproxy.http.DefaultFullHttpResponse;
 import org.microproxy.http.DefaultHttpContent;
@@ -207,7 +208,7 @@ class ResponseCompressorTest {
     }
 
     private HttpProxyServer proxy(ResponseCompressor compressor) {
-        HttpProxyServer proxy = MicroProxy.bootstrap().withPort(0).withMetrics(true).plusFiltersSource(compressor).start();
+        HttpProxyServer proxy = TestBootstrap.bootstrap().withPort(0).withMetrics(true).plusFiltersSource(compressor).start();
         closeables.add(proxy::abort);
         return proxy;
     }
@@ -448,7 +449,7 @@ class ResponseCompressorTest {
     @Test
     void theHttpCacheKeepsCompressedAndPlainVariantsApart() throws Exception {
         HttpServer origin = origin();
-        HttpProxyServer proxy = MicroProxy.bootstrap().withPort(0)
+        HttpProxyServer proxy = TestBootstrap.bootstrap().withPort(0)
                 .withHttpCache(org.microproxy.cache.HttpCache.builder()
                         .store(new org.microproxy.cache.MemoryCacheStore(8 << 20)).build())
                 .plusFiltersSource(ResponseCompressor.create())
@@ -477,7 +478,7 @@ class ResponseCompressorTest {
     @Test
     void aRevalidatedCachedResponseKeepsItsWeakETag() throws Exception {
         HttpServer origin = origin();
-        HttpProxyServer proxy = MicroProxy.bootstrap().withPort(0)
+        HttpProxyServer proxy = TestBootstrap.bootstrap().withPort(0)
                 .withHttpCache(org.microproxy.cache.HttpCache.builder()
                         .store(new org.microproxy.cache.MemoryCacheStore(8 << 20)).build())
                 .plusFiltersSource(ResponseCompressor.create())
@@ -569,7 +570,7 @@ class ResponseCompressorTest {
     void http2AndHttp3ClientsGetCompressedResponses() throws Exception {
         HttpServer origin = origin();
         SelfSignedSslContextSource tls = new SelfSignedSslContextSource();
-        HttpProxyServer proxy = MicroProxy.bootstrap()
+        HttpProxyServer proxy = TestBootstrap.bootstrap()
                 .withPort(0)
                 .withReverseProxy("http://127.0.0.1:" + origin.getAddress().getPort())
                 .withSslContextSource(tls)

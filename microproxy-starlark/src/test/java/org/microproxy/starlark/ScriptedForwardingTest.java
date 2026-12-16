@@ -17,6 +17,7 @@ import org.microproxy.FlowContext;
 import org.microproxy.H2StreamClient;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.MicroProxy;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 import org.microproxy.http.HttpRequest;
 import org.microproxy.tls.CertificateAuthority;
@@ -46,7 +47,7 @@ class ScriptedForwardingTest {
     void scriptsBlockAndMarkForwardedConnects() throws Exception {
         echo = TestSupport.rawServer(s -> s.getInputStream().transferTo(s.getOutputStream()));
         List<String> corpSaw = new CopyOnWriteArrayList<>();
-        corp = MicroProxy.bootstrap().withPort(0)
+        corp = TestBootstrap.bootstrap().withPort(0)
                 .withSslContextSource(() -> serverCa.serverContext("localhost", "127.0.0.1"))
                 .withHttp2(true)
                 .plusActivityTracker(new ActivityTrackerAdapter() {
@@ -67,7 +68,7 @@ class ScriptedForwardingTest {
                         req.headers["X-Forwarded-Via"] = ctx.forwarded_via
                     return None
                 """, "forwarding.star").build();
-        proxy = MicroProxy.bootstrap().withPort(0)
+        proxy = TestBootstrap.bootstrap().withPort(0)
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, serverCa.clientContext()))
                 .withHttp2(true)
                 .withHttp2Upstream(true)
@@ -95,7 +96,7 @@ class ScriptedForwardingTest {
         try {
             List<String> corpSaw = new CopyOnWriteArrayList<>();
             // A plain-HTTP forward proxy.
-            corp = MicroProxy.bootstrap().withPort(0)
+            corp = TestBootstrap.bootstrap().withPort(0)
                     .plusActivityTracker(new ActivityTrackerAdapter() {
                         @Override
                         public void requestReceivedFromClient(FlowContext ctx, HttpRequest r) {
@@ -113,7 +114,7 @@ class ScriptedForwardingTest {
                             req.headers["X-Forwarded-Via"] = ctx.forwarded_via
                         return None
                     """, "plain-forwarding.star").build();
-            proxy = MicroProxy.bootstrap().withPort(0)
+            proxy = TestBootstrap.bootstrap().withPort(0)
                     .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, serverCa.clientContext()))
                     .withFiltersSource(script)
                     .start();

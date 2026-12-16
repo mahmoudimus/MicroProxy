@@ -21,6 +21,7 @@ import org.microproxy.RelayOptions;
 import org.microproxy.RetryBackoff;
 import org.microproxy.ReverseProxyMode;
 import org.microproxy.SslContextSource;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 import org.microproxy.TunnelTokens;
 import org.microproxy.impl.TunnelProbe;
@@ -53,7 +54,7 @@ class ScriptedRelayRoutingTest {
     }
 
     private void agent(HttpProxyServer relay, String backend, HttpServer origin) {
-        HttpProxyServer agent = MicroProxy.bootstrap().withAgent(AgentOptions.builder()
+        HttpProxyServer agent = TestBootstrap.bootstrap().withAgent(AgentOptions.builder()
                 .relay(URI.create("https://localhost:" + TunnelProbe.tunnelPort(relay)))
                 .backend(backend)
                 .target(ReverseProxyMode.parse("http://127.0.0.1:" + origin.getAddress().getPort()))
@@ -97,7 +98,7 @@ class ScriptedRelayRoutingTest {
                     return None
                 """, "routing.star").build();
         SslContextSource tls = () -> TUNNEL_TLS;
-        HttpProxyServer relay = MicroProxy.bootstrap().withPort(0)
+        HttpProxyServer relay = TestBootstrap.bootstrap().withPort(0)
                 .withRelay(RelayOptions.builder()
                         .authenticator(TunnelTokens.parse("nb=nb-t0ken,grafana=grafana-t0ken", "test"))
                         .tunnelPort(0).tls(tls)

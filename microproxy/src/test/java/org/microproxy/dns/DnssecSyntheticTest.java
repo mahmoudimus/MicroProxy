@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.microproxy.TestBootstrap;
 
 /**
  * A small signed hierarchy built in the test: the root and {@code test.} are signed; {@code
@@ -168,7 +169,7 @@ class DnssecSyntheticTest {
                 org.microproxy.TestSupport.fixed(200, "validated"));
         int port = origin.getAddress().getPort();
         put("local.test.", DnsRecord.A, signed(test, List.of(a("local.test.", 127, 0, 0, 1))), List.of());
-        org.microproxy.HttpProxyServer proxy = org.microproxy.MicroProxy.bootstrap().withPort(0)
+        org.microproxy.HttpProxyServer proxy = org.microproxy.TestBootstrap.bootstrap().withPort(0)
                 .withServerResolver(resolver()).start();
         try {
             var client = org.microproxy.TestSupport.client(proxy);

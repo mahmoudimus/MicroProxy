@@ -54,7 +54,7 @@ class LingeringCloseTest {
 
     @Test
     void aMalformedRequestKeepsIts400WithBytesUnreadBehindIt() throws Exception {
-        proxy = MicroProxy.bootstrap().withPort(0).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).start();
         try (Socket client = connect()) {
             OutputStream out = client.getOutputStream();
             // A request line the proxy refuses at once, and more than it reads with it.
@@ -68,7 +68,7 @@ class LingeringCloseTest {
 
     @Test
     void aShortCircuitResponseKeepsItsAnswerWhileTheBodyStillComes() throws Exception {
-        proxy = MicroProxy.bootstrap().withPort(0)
+        proxy = TestBootstrap.bootstrap().withPort(0)
                 .withFiltersSource(RecordingFilters.sourceOf(new HttpFilters() {
                     @Override
                     public org.microproxy.http.HttpResponse clientToProxyRequest(HttpObject o) {
@@ -102,7 +102,7 @@ class LingeringCloseTest {
             s.getOutputStream().flush();
             answered.set(true);
         })) {
-            proxy = MicroProxy.bootstrap().withPort(0).start();
+            proxy = TestBootstrap.bootstrap().withPort(0).start();
             try (Socket client = connect()) {
                 OutputStream out = client.getOutputStream();
                 out.write(("POST http://127.0.0.1:" + origin.port() + "/ HTTP/1.1\r\nHost: 127.0.0.1:" + origin.port()

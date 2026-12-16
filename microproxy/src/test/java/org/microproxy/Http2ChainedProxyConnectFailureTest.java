@@ -167,7 +167,7 @@ class Http2ChainedProxyConnectFailureTest {
                 proxyFailures.add(cause);
             }
         };
-        HttpProxyServer server = MicroProxy.bootstrap().withPort(0).withChainProxyManager(always(proxy))
+        HttpProxyServer server = TestBootstrap.bootstrap().withPort(0).withChainProxyManager(always(proxy))
                 .plusActivityTracker(flows).start();
         closeables.add(server::abort);
         return server;

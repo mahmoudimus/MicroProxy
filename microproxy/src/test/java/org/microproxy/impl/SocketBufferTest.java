@@ -17,6 +17,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import org.junit.jupiter.api.Test;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.MicroProxy;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 
 /**
@@ -81,7 +82,7 @@ class SocketBufferTest {
             exchange.getResponseBody().write(body);
             exchange.close();
         });
-        var bootstrap = MicroProxy.bootstrap().withPort(0);
+        var bootstrap = TestBootstrap.bootstrap().withPort(0);
         ((DefaultHttpProxyServerBootstrap) bootstrap).socketBuffers = buffers;
         HttpProxyServer proxy = bootstrap.start();
         try (Socket client = new Socket(InetAddress.getLoopbackAddress(), proxy.getListenAddress().getPort())) {
@@ -165,9 +166,9 @@ class SocketBufferTest {
 
     @Test
     void theBootstrapMethodsReachTheServerAndAreUnsetByDefault() throws Exception {
-        assertEquals(List.of(0, 0, 0, 0), sizes(((DefaultHttpProxyServerBootstrap) MicroProxy.bootstrap()).socketBuffers),
+        assertEquals(List.of(0, 0, 0, 0), sizes(((DefaultHttpProxyServerBootstrap) TestBootstrap.bootstrap()).socketBuffers),
                 "unset by default");
-        var bootstrap = MicroProxy.bootstrap().withPort(0).withUpstreamReceiveBufferSize(1)
+        var bootstrap = TestBootstrap.bootstrap().withPort(0).withUpstreamReceiveBufferSize(1)
                 .withUpstreamSendBufferSize(2).withClientReceiveBufferSize(3).withClientSendBufferSize(4);
         assertEquals(List.of(1, 2, 3, 4), sizes(((DefaultHttpProxyServerBootstrap) bootstrap).socketBuffers));
         HttpProxyServer proxy = bootstrap.start();
@@ -184,7 +185,7 @@ class SocketBufferTest {
 
     @Test
     void negativeSizesAreRejectedAndZeroIsUnset() {
-        var bootstrap = MicroProxy.bootstrap();
+        var bootstrap = TestBootstrap.bootstrap();
         assertThrows(IllegalArgumentException.class, () -> bootstrap.withUpstreamReceiveBufferSize(-1));
         assertThrows(IllegalArgumentException.class, () -> bootstrap.withUpstreamSendBufferSize(-1));
         assertThrows(IllegalArgumentException.class, () -> bootstrap.withClientSendBufferSize(-1));

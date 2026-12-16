@@ -511,7 +511,7 @@ class OverloadManagerTest {
             }
             TestSupport.fixed(200, "ok").handle(exchange);
         });
-        HttpProxyServer proxy = MicroProxy.bootstrap().withPort(0)
+        HttpProxyServer proxy = TestBootstrap.bootstrap().withPort(0)
                 .withOverloadManager(OverloadManager.builder().activeRequestsMonitor(2)
                         .action(OverloadAction.REDUCE_TIMEOUTS, Trigger.threshold(0.5)).build())
                 .start();
@@ -541,7 +541,7 @@ class OverloadManagerTest {
     @Test
     void aProxyRefreshesOnItsTimerAndStopsWithIt() {
         Fake fake = new Fake();
-        HttpProxyServer proxy = MicroProxy.bootstrap().withPort(0).withName("overload-timer")
+        HttpProxyServer proxy = TestBootstrap.bootstrap().withPort(0).withName("overload-timer")
                 .withOverloadManager(OverloadManager.builder().heapMonitor(Long.MAX_VALUE / 2).monitor(FAKE, fake::get)
                         .action(OverloadAction.DISABLE_HTTP_KEEPALIVE, Trigger.threshold(0.5))
                         .refreshInterval(Duration.ofMillis(20)).build())
@@ -561,7 +561,7 @@ class OverloadManagerTest {
 
     @Test
     void aProxyWithoutTheConnectionLimitRefusesTheConnectionsMonitor() {
-        HttpProxyServerBootstrap b = MicroProxy.bootstrap().withPort(0)
+        HttpProxyServerBootstrap b = TestBootstrap.bootstrap().withPort(0)
                 .withOverloadManager(OverloadManager.builder().connectionsMonitor().build());
         IllegalStateException e = assertThrows(IllegalStateException.class, b::start);
         assertTrue(e.getMessage().contains("global_downstream_max_connections"), e.getMessage());

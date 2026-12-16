@@ -172,6 +172,8 @@ replay](../guides/addons.md)), and so are `--mitm` and its CA options.
 | `quic_congestion` | congestion control of the proxy's QUIC connections, to clients and to servers: `cubic`, `newreno` or `bbr` (experimental; see [Congestion control](../guides/http3.md#http3-congestion-control)) | `cubic` |
 | `qlog_dir` / `qlog_max_files` | write a qlog file per QUIC connection into this directory (see [qlog](../observability/qlog.md#qlog-files)) / how many it keeps | off / `1000` |
 | `listener_keystore` / `listener_keystore_password` | serve TLS on the listener with this PKCS#12 or JKS key store's first key entry (HTTPS, HTTP/2 unless `http2=false`, and the certificate `http3` presents) | none / empty |
+| `allow_internal` | addresses, CIDR blocks and host names the proxy may connect to although they are [denied by default](../security.md#which-servers-clients-can-reach-ssrf) (comma-separated: `10.0.0.0/8,api.internal`) | none |
+| `allow_all_destinations` | do not judge destinations at all | `false` |
 | `dnssec` | resolve server names with DNSSEC validation | `false` |
 | `dnssec_resolver` | DoH URL or comma-separated resolver IPs for `dnssec` | `/etc/resolv.conf` |
 | `activity_log_format` | access log to the `System.Logger`: `CLF`, `ELF`, `JSON`, `JSON_EXTENDED`, `SQUID`, `W3C`, `LTSV`, `CSV`, `HAPROXY`, `ENVOY` | off |

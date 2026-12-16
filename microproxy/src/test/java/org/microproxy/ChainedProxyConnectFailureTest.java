@@ -83,7 +83,7 @@ class ChainedProxyConnectFailureTest {
                 proxyFailures.add(cause);
             }
         };
-        HttpProxyServer server = MicroProxy.bootstrap().withPort(0).withChainProxyManager(always(proxy))
+        HttpProxyServer server = TestBootstrap.bootstrap().withPort(0).withChainProxyManager(always(proxy))
                 .plusActivityTracker(flows)
                 .plusActivityTracker(new ActivityTrackerAdapter() {
                     @Override
@@ -168,7 +168,7 @@ class ChainedProxyConnectFailureTest {
                 return resetting;
             }
         };
-        HttpProxyServer server = MicroProxy.bootstrap().withPort(0).withChainProxyManager(always(proxy))
+        HttpProxyServer server = TestBootstrap.bootstrap().withPort(0).withChainProxyManager(always(proxy))
                 .plusActivityTracker(flows).start();
         closeables.add(server::abort);
         for (int i = 0; i < runs; i++) {
@@ -244,7 +244,7 @@ class ChainedProxyConnectFailureTest {
                 proxyFailures.add(cause);
             }
         };
-        HttpProxyServer server = MicroProxy.bootstrap().withPort(0).withChainProxyManager(always(proxy)).start();
+        HttpProxyServer server = TestBootstrap.bootstrap().withPort(0).withChainProxyManager(always(proxy)).start();
         Socket client = open(server.getListenAddress());
         closeables.add(client);
         TestSupport.write(client.getOutputStream(), "CONNECT origin.test:443 HTTP/1.1\r\nHost: origin.test:443\r\n\r\n");

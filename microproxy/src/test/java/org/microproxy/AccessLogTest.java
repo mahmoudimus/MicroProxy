@@ -62,7 +62,7 @@ class AccessLogTest {
     }
 
     private HttpProxyServerBootstrap bootstrap() {
-        return MicroProxy.bootstrap().plusActivityTracker(flows);
+        return TestBootstrap.bootstrap().plusActivityTracker(flows);
     }
 
     private static Set<ResponseFlag> flags(ResponseFlag... flags) {
@@ -141,7 +141,7 @@ class AccessLogTest {
     void aFailedTlsHandshakeIsUfWithTheTransportFailureReason() {
         SelfSignedSslContextSource upstreamTls = new SelfSignedSslContextSource();
         SelfSignedSslContextSource otherTls = new SelfSignedSslContextSource();
-        InetSocketAddress upstream = proxies.start(MicroProxy.bootstrap().withSslContextSource(upstreamTls))
+        InetSocketAddress upstream = proxies.start(TestBootstrap.bootstrap().withSslContextSource(upstreamTls))
                 .getListenAddress();
         HttpProxyServer proxy = proxies.start(bootstrap()
                 .withChainProxyManager(always(encrypted(upstream, otherTls.getSslContext()))));
@@ -343,7 +343,7 @@ class AccessLogTest {
         HttpServer origin = TestSupport.origin(TestSupport.fixed(200, "hello"));
         closing.add(() -> origin.stop(0));
         Path log = dir.resolve("access.log");
-        HttpProxyServer proxy = Launcher.start(new String[] {"--port", "0", "--access-log", log.toString(),
+        HttpProxyServer proxy = Launcher.start(new String[] {"--allow-all-destinations", "--port", "0", "--access-log", log.toString(),
             "--access-log-format", "%RESPONSE_CODE% %RESPONSE_FLAGS% %REQ(:PATH)% %MP_FLOW%",
             "--access-log-filter", "status>=400 || response_flag"}, new java.io.PrintStream(OutputStream.nullOutputStream()));
         closing.add(proxy::stop);
@@ -356,7 +356,7 @@ class AccessLogTest {
     @Test
     void theLauncherWritesJsonLines(@TempDir Path dir) throws Exception {
         Path log = dir.resolve("access.jsonl");
-        HttpProxyServer proxy = Launcher.start(new String[] {"--port", "0", "--access-log", log.toString(),
+        HttpProxyServer proxy = Launcher.start(new String[] {"--allow-all-destinations", "--port", "0", "--access-log", log.toString(),
             "--access-log-json", "{\"code\":\"%RESPONSE_CODE%\",\"flags\":\"%RESPONSE_FLAGS%\",\"host\":\"%REQ(:AUTHORITY)%\"}"},
                 new java.io.PrintStream(OutputStream.nullOutputStream()));
         closing.add(proxy::stop);
@@ -370,7 +370,7 @@ class AccessLogTest {
         List<String> lines = new java.util.concurrent.CopyOnWriteArrayList<>();
         // the logger before the recorded flows: trackers run in order, so once both records are
         // there, the logger has seen both requests too
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().plusActivityTracker(ActivityLogger.builder()
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().plusActivityTracker(ActivityLogger.builder()
                 .format(LogFormat.envoy("%RESPONSE_CODE% %RESPONSE_FLAGS_LONG%"))
                 .filter(AccessLogFilter.responseFlag(ResponseFlag.DNS_RESOLUTION_FAILED))
                 .sink(lines::add)

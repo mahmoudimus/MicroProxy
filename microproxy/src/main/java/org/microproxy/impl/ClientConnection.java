@@ -2784,6 +2784,11 @@ final class ClientConnection implements Runnable {
         }
         boolean pinned = mitmHostAndPort != null && !redirected;
         ex.proxyForm = pinned && ProxyUtils.isAbsoluteUri(ex.request.uri());
+        if (!pinned && server.destinations.active() && ProxyUtils.hasUserInfo(ex.request.uri(),
+                ex.request.headers().get(HttpHeaderNames.HOST))) {
+            // An authority with user information names a host two parsers may read differently.
+            return respondFailure(ex, server.destinations.userInfoFailure(), false);
+        }
         String hostAndPort = pinned ? mitmHostAndPort : identifyHostAndPort(ex.request);
         if (hostAndPort == null) {
             return respondFailure(ex, new ProxyFailure.NoRoute(null), false);
@@ -2943,6 +2948,14 @@ final class ClientConnection implements Runnable {
     /** Proxies a request as {@link #proxyRequest} says, taking the circuit breaker slots it needs on {@code ex}. */
     private boolean proxyRequestHoldingSlots(Exchange ex, String hostAndPort, boolean tls, boolean priorKnowledge)
             throws IOException {
+        // Before any route is chosen (the chained proxy manager, NO_PROXY rules): the destination's
+        // name, and an IP literal's address, are judged whichever way the request would go.
+        // (A relay's request goes down an agent's tunnel, to no address of the network: nothing to judge.)
+        try {
+            if (ex.tunnelBackend == null) server.destinations.checkDestination(hostAndPort, false);
+        } catch (DestinationDeniedException e) {
+            return respondFailure(ex, unresolved(hostAndPort, e), false);
+        }
         // (A reverse proxy's upstream says whether it is reached over TLS, whatever the client's scheme.)
         Mode mode = tls || ex.channel.secureWebSocket() && server.reverseProxy == null ? Mode.TLS : Mode.PLAIN;
         // (HTTP/2 to servers is on: a proxy with an h2c:// upstream does not start without it.)
@@ -3054,7 +3067,7 @@ final class ClientConnection implements Runnable {
                 ex.preResolve(hostAndPort, resolveServer(hostAndPort, ex));
             } catch (UnknownHostException e) {
                 reportServerFailure(new FullFlowContext(ex.flow, hostAndPort, null, null), e);
-                return respondFailure(ex, new ProxyFailure.UnresolvedHost(hostAndPort, e), false);
+                return respondFailure(ex, unresolved(hostAndPort, e), false);
             }
         }
 
@@ -4963,6 +4976,9 @@ final class ClientConnection implements Runnable {
         try {
             target = HostAndPort.parse(request.uri(), 443);
         } catch (IllegalArgumentException e) {
+            if (server.destinations.active() && request.uri().indexOf('@') >= 0) {
+                return respondFailure(ex, server.destinations.userInfoFailure(), false);
+            }
             return respondFailure(ex, new ProxyFailure.BadRequest("invalid CONNECT target"), false);
         }
         if (mitmHostAndPort != null) {
@@ -4971,6 +4987,11 @@ final class ClientConnection implements Runnable {
             return forwardConnect(ex);
         }
         String hostAndPort = target.toString();
+        try {
+            server.destinations.checkDestination(hostAndPort, false);
+        } catch (DestinationDeniedException e) {
+            return respondFailure(ex, unresolved(hostAndPort, e), false);
+        }
         // An HTTP/2 stream's CONNECT is intercepted inside the stream (interceptStream), as an
         // HTTP/1 connection's is.
         boolean mitm = server.mitmManager != null && mitmHostAndPort == null && server.reverseProxy == null
@@ -5058,7 +5079,8 @@ final class ClientConnection implements Runnable {
                 } catch (IOException e) {
                     LOG.log(Level.DEBUG, ex.log + "CONNECT to " + hostAndPort + " failed: " + unwrap(e));
                     // (An open circuit breaker is an answer of its own: no interception without the server.)
-                    if (!mitm || !ex.filters.proxyToServerAllowOfflineMitm() || e instanceof UpstreamCircuitBreakers.Overflow) {
+                    if (!mitm || !ex.filters.proxyToServerAllowOfflineMitm() || e instanceof UpstreamCircuitBreakers.Overflow
+                            || e instanceof DestinationDeniedException) {
                         return respondFailure(ex, connectFailure(hostAndPort, e), false);
                     }
                     LOG.log(Level.DEBUG, ex.log + "intercepting " + hostAndPort + " without a server connection");
@@ -5204,6 +5226,12 @@ final class ClientConnection implements Runnable {
                     + " by the template " + server.connectUdpTemplate), true);
         }
         String hostAndPort = target.toString();
+        try {
+            server.destinations.checkDestination(hostAndPort, false, true);
+        } catch (DestinationDeniedException e) {
+            server.stats.masque.rejectedPolicy.inc();
+            return respondFailure(ex, unresolved(hostAndPort, e), false);
+        }
         List<ChainedProxy> route = lookupRoute(connectRequest(hostAndPort));
         if (route == null || !route.contains(ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION)) {
             // A chained proxy carries no UDP: only a direct route (or a fallback to one) will do.
@@ -5264,7 +5292,7 @@ final class ClientConnection implements Runnable {
             address = resolveServer(hostAndPort, ex);
         } catch (UnknownHostException e) {
             place.release();
-            return respondFailure(ex, new ProxyFailure.UnresolvedHost(hostAndPort, e), false);
+            return respondFailure(ex, unresolved(hostAndPort, e), false);
         }
         if (address.isUnresolved()) {
             place.release();
@@ -5273,6 +5301,7 @@ final class ClientConnection implements Runnable {
         }
         DatagramChannel socket;
         try {
+            server.destinations.verifyDatagrams(address, target.host());
             socket = DatagramChannel.open(address.getAddress() instanceof Inet6Address
                     ? StandardProtocolFamily.INET6 : StandardProtocolFamily.INET);
             try {
@@ -6943,6 +6972,7 @@ final class ClientConnection implements Runnable {
             throw new IOException("the MITM manager's server trust cannot validate a QUIC handshake");
         }
         quicServerFlow = new FullFlowContext(flowContext, hostAndPort, null, address);
+        server.destinations.verifyDatagrams(address, destination.host());
         return QuicSession.connect(server, hello, trust, address, timeout);
     }
 
@@ -7320,6 +7350,13 @@ final class ClientConnection implements Runnable {
         return queue.isEmpty() ? null : new ArrayList<>(queue);
     }
 
+    private static boolean hasChainedProxy(List<ChainedProxy> route) {
+        for (ChainedProxy candidate : route) {
+            if (candidate != ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION) return true;
+        }
+        return false;
+    }
+
     private static boolean isNextHopOrigin(ChainedProxy proxy, Mode mode) {
         return proxy == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION
                 || mode != Mode.PLAIN
@@ -7354,6 +7391,10 @@ final class ClientConnection implements Runnable {
                 return retryWithoutSni(ex, hostAndPort, rejected, () -> connectThrough(via, hostAndPort, ex, mode));
             }
         }
+        // Where a chained proxy may resolve the destination itself, its name (and an IP literal's
+        // address) is judged before any route is tried, once: a refusal is the destination's, not
+        // a failure of a route. A direct connection's address is judged where it is resolved.
+        server.destinations.checkDestination(hostAndPort, hasChainedProxy(route));
         IOException last = prior;
         boolean connecting = prior != null;
         int failures = priorFailures;
@@ -7765,21 +7806,30 @@ final class ClientConnection implements Runnable {
             // QUIC intercepted inside a CONNECT-UDP flow: its server is where the flow went.
             remote = new InetSocketAddress(pinned.getAddress(), target.port());
         }
+        // (An address the resolver answered was judged as it was: it is behind the destination guard.)
+        boolean judged = false;
         try {
             if (remote == null) {
                 ex.flow.markFirst(ClientFlowContext.DNS_START);
                 remote = server.serverResolver.resolve(target.host(), target.port());
+                judged = true;
                 ex.flow.mark(ClientFlowContext.DNS_END);
             } else if (remote.isUnresolved()) {
                 // A filter may name another host rather than an address: resolve it the same way.
                 ex.flow.markFirst(ClientFlowContext.DNS_START);
                 remote = server.serverResolver.resolve(remote.getHostString(), remote.getPort());
+                judged = true;
                 ex.flow.mark(ClientFlowContext.DNS_END);
             }
+        } catch (DestinationDeniedException e) {
+            // Refused, not unresolved: filters were told the name did not resolve for no reason it has.
+            throw e;
         } catch (UnknownHostException e) {
             filters.proxyToServerResolutionFailed(hostAndPort);
             throw e;
         }
+        // An address a filter chose (or the flow's pinned server) is judged like any other.
+        if (!judged) server.destinations.checkConnect(remote, target.host());
         filters.proxyToServerResolutionSucceeded(hostAndPort, remote);
         return remote;
     }
@@ -7849,16 +7899,17 @@ final class ClientConnection implements Runnable {
             if (remote == null) {
                 throw new ConnectException("chained proxy has no address");
             }
-            if (remote.isUnresolved()) {
-                ex.flow.markFirst(ClientFlowContext.DNS_START);
-                try {
-                    remote = new InetSocketAddress(InetAddress.getByName(remote.getHostString()), remote.getPort());
-                } catch (UnknownHostException e) {
-                    // The route failed, not the server's name: a ConnectFailed, not an UnresolvedHost.
-                    throw new UnresolvedChainedProxy(remote, e);
-                }
-                ex.flow.mark(ClientFlowContext.DNS_END);
+            // Through the proxy's resolver, and judged (an UpstreamProxyManager's are the operator's; others' are not)
+            ex.flow.markFirst(ClientFlowContext.DNS_START);
+            try {
+                remote = server.resolveChainedProxy(remote);
+            } catch (DestinationDeniedException e) {
+                throw e;
+            } catch (UnknownHostException e) {
+                // The route failed, not the server's name: a ConnectFailed, not an UnresolvedHost.
+                throw new UnresolvedChainedProxy(remote, e);
             }
+            ex.flow.mark(ClientFlowContext.DNS_END);
         }
         ServerConnection[] holder = new ServerConnection[1];
         FullFlowContext serverContext = new FullFlowContext(ex.flow, hostAndPort, proxy, remote, serverSession(holder));
@@ -7876,6 +7927,8 @@ final class ClientConnection implements Runnable {
             }
             ex.flow.markFirst(ClientFlowContext.CONNECT_START);
             long connectStart = cluster.enabled ? ClientFlowContext.now() : 0;
+            // The address connected to, not the name: judged right here (a chained proxy's was, resolved).
+            if (proxy == null) server.destinations.verifyConnect(remote, target.host());
             try {
                 plain.connect(remote, connectTimeoutMillis(ex));
             } catch (java.net.SocketException e) {
@@ -8829,6 +8882,7 @@ final class ClientConnection implements Runnable {
             case ProxyFailure.TlsFailed f -> badGateway(ex);
             case ProxyFailure.BadServerResponse f -> badGateway(ex);
             case ProxyFailure.NoRoute f -> badGateway(ex);
+            case ProxyFailure.DestinationDenied f -> errorResponse(ex, f.status(), "Forbidden");
         };
     }
 
@@ -8844,9 +8898,24 @@ final class ClientConnection implements Runnable {
             return new ProxyFailure.TlsFailed(hostAndPort, unwrap(e));
         }
         if (e instanceof UnknownHostException unknown) {
-            return new ProxyFailure.UnresolvedHost(hostAndPort, unknown);
+            return unresolved(hostAndPort, unknown);
         }
         return new ProxyFailure.ConnectFailed(hostAndPort, e);
+    }
+
+    /**
+     * The failure of a destination that cannot be connected to before connecting: a name that did
+     * not resolve, or (an {@link UnknownHostException} too, so that no such place treats it as
+     * more) a destination the {@linkplain org.microproxy.DestinationPolicy destination policy}
+     * refused.
+     */
+    private static ProxyFailure unresolved(String hostAndPort, UnknownHostException e) {
+        // A name that resolved to a denied address is answered as a name that did not resolve: a client
+        // cannot tell the internal names from the unknown ones. (The log and the stats keep the reason.)
+        return e instanceof DestinationDeniedException denied && !denied.byName()
+                ? new ProxyFailure.DestinationDenied(hostAndPort, denied.verdict())
+                : new ProxyFailure.UnresolvedHost(hostAndPort, e instanceof DestinationDeniedException
+                        ? new UnknownHostException(hostAndPort == null ? null : HostAndPort.parse(hostAndPort, 80).host()) : e);
     }
 
     private void reportServerFailure(FullFlowContext serverContext, Throwable cause) {

@@ -35,6 +35,7 @@ import org.microproxy.ClientHello;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.HttpProxyServerBootstrap;
 import org.microproxy.MicroProxy;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 import org.microproxy.extras.TlsFingerprints;
 import org.microproxy.tls.CertificateAuthority;
@@ -145,7 +146,7 @@ class BrowserFingerprintUpstreamTest {
     void byDefaultTheOriginGetsChromesExactHello() throws Exception {
         startOrigin();
         // HTTP/2 upstream is on by default, so the proxy offers h2 and http/1.1, as Chrome does
-        assertEquals("ok", fetchThroughProxy(MicroProxy.bootstrap()));
+        assertEquals("ok", fetchThroughProxy(TestBootstrap.bootstrap()));
         assertEquals(1, hellos.size());
         ClientHello hello = hellos.get(0);
         assertEquals("localhost", hello.sni());
@@ -156,7 +157,7 @@ class BrowserFingerprintUpstreamTest {
     @Test
     void withHttp1OnlyUpstreamsOnlyTheAlpnPartDiffers() throws Exception {
         startOrigin();
-        assertEquals("ok", fetchThroughProxy(MicroProxy.bootstrap().withHttp2Upstream(false)));
+        assertEquals("ok", fetchThroughProxy(TestBootstrap.bootstrap().withHttp2Upstream(false)));
         ClientHello hello = hellos.get(0);
         assertNotNull(hello);
         assertEquals(List.of("http/1.1"), hello.alpnProtocols());
@@ -165,7 +166,7 @@ class BrowserFingerprintUpstreamTest {
     @Test
     void aResumedConnectionsHelloHasChromesJa3Too() throws Exception {
         startOrigin();
-        proxy = MicroProxy.bootstrap().withAddress(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0))
+        proxy = TestBootstrap.bootstrap().withAddress(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0))
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa,
                         FingerprintSslContext.builder(BrowserProfiles.chrome156()).trustManager(trusting(originCa)).build()))
                 .start();
@@ -185,7 +186,7 @@ class BrowserFingerprintUpstreamTest {
     @Test
     void firefoxsHelloOnANewAndOnAResumedConnection() throws Exception {
         startOrigin();
-        proxy = MicroProxy.bootstrap().withAddress(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0))
+        proxy = TestBootstrap.bootstrap().withAddress(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0))
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa,
                         FingerprintSslContext.builder(BrowserProfiles.firefox159()).trustManager(trusting(originCa)).build()))
                 .start();

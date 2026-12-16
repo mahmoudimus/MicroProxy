@@ -157,7 +157,7 @@ class TlsRetryWithoutSniTest {
 
     /** A forward proxy that trusts the origin's CA, records flows and failures, and counts. */
     private HttpProxyServerBootstrap forward() {
-        return MicroProxy.bootstrap().withPort(0)
+        return TestBootstrap.bootstrap().withPort(0)
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
                 .withStats(stats)
                 .plusActivityTracker(flows)
@@ -382,11 +382,11 @@ class TlsRetryWithoutSniTest {
 
     @Test
     void configuredFromTheBootstrapPropertiesAndCommandLine() throws IOException {
-        assertFalse(BootstrapView.retriesTlsWithoutSni(MicroProxy.bootstrap()));
-        assertTrue(BootstrapView.retriesTlsWithoutSni(MicroProxy.bootstrap().withLittleProxyCompatibility()));
+        assertFalse(BootstrapView.retriesTlsWithoutSni(TestBootstrap.bootstrap()));
+        assertTrue(BootstrapView.retriesTlsWithoutSni(TestBootstrap.bootstrap().withLittleProxyCompatibility()));
         assertFalse(BootstrapView.retriesTlsWithoutSni(
-                MicroProxy.bootstrap().withTlsRetryWithoutSni(false).withLittleProxyCompatibility()));
-        assertTrue(BootstrapView.retriesTlsWithoutSni(MicroProxy.bootstrap().withTlsRetryWithoutSni(true)));
+                TestBootstrap.bootstrap().withTlsRetryWithoutSni(false).withLittleProxyCompatibility()));
+        assertTrue(BootstrapView.retriesTlsWithoutSni(TestBootstrap.bootstrap().withTlsRetryWithoutSni(true)));
 
         Properties props = new Properties();
         props.setProperty("tls_retry_without_sni", "true");

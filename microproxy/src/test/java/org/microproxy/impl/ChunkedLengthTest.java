@@ -26,6 +26,7 @@ import org.microproxy.HttpFiltersSourceAdapter;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.HttpProxyServerBootstrap;
 import org.microproxy.MicroProxy;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 import org.microproxy.extras.AccessLogFormat;
 import org.microproxy.http.DefaultHttpRequest;
@@ -183,11 +184,11 @@ class ChunkedLengthTest {
         startOrigin();
         String request = "POST " + target("/one") + " HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n"
                 + "Transfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n";
-        startProxy(MicroProxy.bootstrap());
+        startProxy(TestBootstrap.bootstrap());
         assertTrue(exchange(request).startsWith("HTTP/1.1 400 "));
         proxy.abort();
         // LittleProxy (Netty's HttpObjectDecoder, RFC 9112 mode) answers 400 too.
-        startProxy(MicroProxy.bootstrap().withLittleProxyCompatibility());
+        startProxy(TestBootstrap.bootstrap().withLittleProxyCompatibility());
         assertTrue(exchange(request).startsWith("HTTP/1.1 400 "));
         assertTrue(received.isEmpty(), received.toString());
     }
@@ -198,7 +199,7 @@ class ChunkedLengthTest {
         List<String> seenByFilters = new CopyOnWriteArrayList<>();
         List<String> logged = new CopyOnWriteArrayList<>();
         AccessLogFormat format = AccessLogFormat.envoy("%MP_CHUNKED_LENGTH% %RESPONSE_CODE%");
-        startProxy(MicroProxy.bootstrap().withName("edge").withAllowChunkedLength(true).withMetrics(true)
+        startProxy(TestBootstrap.bootstrap().withName("edge").withAllowChunkedLength(true).withMetrics(true)
                 .withFiltersSource(new HttpFiltersSourceAdapter() {
                     @Override
                     public HttpFilters filterRequest(HttpRequest request, FlowContext ctx) {
@@ -243,7 +244,7 @@ class ChunkedLengthTest {
     @Test
     void aLongerContentLengthCannotHideARequestInTheBody() throws Exception {
         startOrigin();
-        startProxy(MicroProxy.bootstrap().withAllowChunkedLength(true));
+        startProxy(TestBootstrap.bootstrap().withAllowChunkedLength(true));
         // A hop that framed by Content-Length would take the empty chunked body and the request
         // after it for one 60-byte body; one that frames by chunked would see two requests. The
         // proxy forwards the first and closes the connection before the second.
@@ -260,7 +261,7 @@ class ChunkedLengthTest {
     @Test
     void aMalformedChunkIsStillRefused() throws Exception {
         startOrigin();
-        startProxy(MicroProxy.bootstrap().withAllowChunkedLength(true));
+        startProxy(TestBootstrap.bootstrap().withAllowChunkedLength(true));
         String response = exchange("POST " + target("/one") + " HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n"
                 + "Transfer-Encoding: chunked\r\n\r\nzz\r\nhello\r\n0\r\n\r\n" + SMUGGLED);
         assertTrue(response.startsWith("HTTP/1.1 400 "), response);
@@ -274,7 +275,7 @@ class ChunkedLengthTest {
     @Test
     void obsoleteFoldingAndBadCodingsAreStillRefused() throws Exception {
         startOrigin();
-        startProxy(MicroProxy.bootstrap().withAllowChunkedLength(true));
+        startProxy(TestBootstrap.bootstrap().withAllowChunkedLength(true));
         for (String headers : List.of(
                 "Content-Length: 4\r\nTransfer-Encoding: gzip\r\n",
                 "Content-Length: 4\r\nTransfer-Encoding:\r\n chunked\r\n",
@@ -294,7 +295,7 @@ class ChunkedLengthTest {
     @Test
     void otherRequestsKeepTheirConnection() throws Exception {
         startOrigin();
-        startProxy(MicroProxy.bootstrap().withAllowChunkedLength(true));
+        startProxy(TestBootstrap.bootstrap().withAllowChunkedLength(true));
         // Without both framings, pipelined requests are served one after another as usual.
         String response = exchange("POST " + target("/one") + " HTTP/1.1\r\nHost: x\r\n"
                 + "Transfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n"
@@ -315,7 +316,7 @@ class ChunkedLengthTest {
             HttpCodec.readRequest(in, LIMITS);
             write(s.getOutputStream(), "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
         });
-        startProxy(MicroProxy.bootstrap());
+        startProxy(TestBootstrap.bootstrap());
         try (Socket s = new Socket(proxy.getListenAddress().getAddress(), proxy.getListenAddress().getPort())) {
             s.setSoTimeout(20_000);
             write(s.getOutputStream(), "GET " + target("/one") + " HTTP/1.1\r\nHost: x\r\n\r\n"
@@ -335,7 +336,7 @@ class ChunkedLengthTest {
 
     @Test
     void offByDefaultAndSetFromProperties() {
-        DefaultHttpProxyServerBootstrap b = (DefaultHttpProxyServerBootstrap) MicroProxy.bootstrap();
+        DefaultHttpProxyServerBootstrap b = (DefaultHttpProxyServerBootstrap) TestBootstrap.bootstrap();
         assertFalse(b.allowChunkedLength);
         b.withLittleProxyCompatibility();
         assertFalse(b.allowChunkedLength, "compatibility mode does not turn it on");

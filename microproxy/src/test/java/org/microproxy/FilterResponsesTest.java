@@ -79,7 +79,7 @@ class FilterResponsesTest {
     }
 
     private HttpProxyServer start(HttpFiltersSource source) {
-        proxy = MicroProxy.bootstrap().withPort(0).withFiltersSource(source)
+        proxy = TestBootstrap.bootstrap().withPort(0).withFiltersSource(source)
                 .plusActivityTracker(new ActivityTrackerAdapter() {
                     @Override
                     public void serverConnected(FullFlowContext ctx, InetSocketAddress address) {
@@ -259,7 +259,7 @@ class FilterResponsesTest {
         HttpsServer secure = TestSupport.httpsOrigin(originCa.serverContext("localhost", "127.0.0.1"), echo());
         List<String> calls = new CopyOnWriteArrayList<>();
         try {
-            proxy = MicroProxy.bootstrap().withPort(0)
+            proxy = TestBootstrap.bootstrap().withPort(0)
                     .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
                     .withFiltersSource(new HttpFiltersSourceAdapter() {
                         @Override
@@ -324,11 +324,11 @@ class FilterResponsesTest {
     }
 
     @Test
-    void requestsToTheProxyAsOriginAreForwardedWhenAllowed() {
-        // The origin-form request is forwarded to its Host, which is the proxy itself; the second
-        // pass carries the proxy's Via header, and the filter answers it.
+    void requestsToTheProxyAsOriginAreNotForwardedToItselfEvenWhenAllowed() {
+        // The origin-form request names the proxy itself as its Host: it is allowed (a request to the origin
+        // server) but not forwarded, for the proxy does not connect to its own listener (it would loop).
         AtomicBoolean sawRequestWithoutVia = new AtomicBoolean();
-        proxy = MicroProxy.bootstrap().withPort(0)
+        proxy = TestBootstrap.bootstrap().withPort(0)
                 .withAllowRequestToOriginServer(true)
                 .withProxyAlias("loop-alias")
                 .withFiltersSource(RecordingFilters.sourceOf(new HttpFilters() {
@@ -348,8 +348,8 @@ class FilterResponsesTest {
         HttpClient direct = HttpClient.newBuilder().proxy(HttpClient.Builder.NO_PROXY).build();
         HttpResponse<String> response = get(direct,
                 "http://127.0.0.1:" + proxy.getListenAddress().getPort() + "/originrequest");
-        assertEquals(204, response.statusCode());
-        assertTrue(sawRequestWithoutVia.get());
+        assertEquals(403, response.statusCode());
+        assertTrue(sawRequestWithoutVia.get(), "the request was seen once, and went no further");
     }
 
 }

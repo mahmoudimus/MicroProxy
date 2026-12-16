@@ -32,6 +32,7 @@ import org.microproxy.HttpFiltersChain;
 import org.microproxy.HttpFiltersSource;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.MicroProxy;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 
 /** HAR files written by {@link HarRecorder}, checked by parsing them back. */
@@ -97,7 +98,7 @@ class HarRecorderTest {
     }
 
     private HttpClient start(HttpFiltersSource... sources) {
-        proxy = MicroProxy.bootstrap().withPort(0).withFiltersSource(HttpFiltersChain.of(sources)).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withFiltersSource(HttpFiltersChain.of(sources)).start();
         return client(proxy);
     }
 

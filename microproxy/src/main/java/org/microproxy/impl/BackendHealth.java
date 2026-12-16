@@ -325,17 +325,18 @@ final class BackendHealth {
         if (proxy == null) {
             remote = server.serverResolver.resolve(target.host(), target.port());
         } else {
+            // The chained proxy resolves the target: its name and literal are judged here.
+            server.destinations.checkDestination(target.host() + ":" + target.port(), true);
             remote = proxy.getChainedProxyAddress();
             if (remote == null) throw new ConnectException("chained proxy has no address");
-            if (remote.isUnresolved()) {
-                remote = new InetSocketAddress(InetAddress.getByName(remote.getHostString()), remote.getPort());
-            }
+            remote = server.resolveChainedProxy(remote);
         }
         Socket plain = new Socket(Proxy.NO_PROXY);
         try {
             InetSocketAddress local = proxy != null && proxy.getLocalAddress() != null ? proxy.getLocalAddress()
                     : server.localAddress;
             if (local != null) plain.bind(local);
+            if (proxy == null) server.destinations.verifyConnect(remote, target.host());
             plain.connect(remote, remainingMillis(deadline));
             plain.setTcpNoDelay(true);
             plain.setSoTimeout(remainingMillis(deadline));

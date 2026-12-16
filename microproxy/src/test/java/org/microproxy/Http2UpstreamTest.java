@@ -77,7 +77,7 @@ class Http2UpstreamTest {
     }
 
     static HttpProxyServerBootstrap mitm() {
-        return MicroProxy.bootstrap().withPort(0).withProxyAlias("h2up")
+        return TestBootstrap.bootstrap().withPort(0).withProxyAlias("h2up")
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
                 .withHttp2Upstream(true);
     }
@@ -435,7 +435,7 @@ class Http2UpstreamTest {
                 return originCa.clientContext();
             }
         };
-        proxy = MicroProxy.bootstrap().withPort(0).withManInTheMiddle(perClient).withHttp2Upstream(true)
+        proxy = TestBootstrap.bootstrap().withPort(0).withManInTheMiddle(perClient).withHttp2Upstream(true)
                 .withSharedServerConnectionPool(true).withPoolSharedMitmConnections(true).start();
         for (int i = 0; i < 3; i++) {
             assertEquals(200, TestSupport.send(http1Client(), get(origin.url("/a"))).statusCode());
@@ -462,7 +462,7 @@ class Http2UpstreamTest {
                 return next.getAndIncrement() % 2 == 0 ? a : b;
             }
         };
-        proxy = MicroProxy.bootstrap().withPort(0).withManInTheMiddle(chooser).withHttp2Upstream(true)
+        proxy = TestBootstrap.bootstrap().withPort(0).withManInTheMiddle(chooser).withHttp2Upstream(true)
                 .withSharedServerConnectionPool(true).withPoolSharedMitmConnections(true).start();
         before = origin.accepts.get();
         for (int i = 0; i < 4; i++) {
@@ -687,7 +687,7 @@ class Http2UpstreamTest {
     void http2InsideAChainedProxysConnectTunnel() throws Exception {
         origin(Http2UpstreamTest::echo);
         ChainTestSupport.RequestLog upstreamLog = new ChainTestSupport.RequestLog();
-        HttpProxyServer upstream = MicroProxy.bootstrap().withPort(0).plusActivityTracker(upstreamLog).start();
+        HttpProxyServer upstream = TestBootstrap.bootstrap().withPort(0).plusActivityTracker(upstreamLog).start();
         closeables.add(upstream::abort);
         proxy = mitm().withHttp2(true)
                 .withChainProxyManager(ChainTestSupport.always(ChainTestSupport.http(upstream.getListenAddress())))

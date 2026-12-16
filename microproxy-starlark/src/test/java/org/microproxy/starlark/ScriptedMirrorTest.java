@@ -25,6 +25,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.MicroProxy;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 import org.microproxy.extras.RequestMirror;
 
@@ -122,7 +123,7 @@ class ScriptedMirrorTest {
         // The mirror's own share: none, so only what scripts choose is copied.
         RequestMirror mirror = RequestMirror.builder().target("http://127.0.0.1:" + mirrorServer.getLocalPort())
                 .percent(0).build();
-        HttpProxyServer proxy = MicroProxy.bootstrap().withPort(0).withFiltersSource(script)
+        HttpProxyServer proxy = TestBootstrap.bootstrap().withPort(0).withFiltersSource(script)
                 .withRequestMirror(mirror).start();
         closeables.add(proxy::abort);
         HttpClient client = client(proxy);

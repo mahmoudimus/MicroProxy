@@ -700,6 +700,7 @@ final class QuicFlows implements AutoCloseable {
         InetSocketAddress address = null;
         try {
             address = flow.origin.address(destination);
+            server.destinations.verifyDatagrams(address, destination.host());
             Duration timeout = options.transparentPendingTimeout();
             return client.connectQuic(hello, destination, address, timeout);
         } catch (IOException | RuntimeException e) {
@@ -783,6 +784,7 @@ final class QuicFlows implements AutoCloseable {
         DatagramChannel channel;
         try {
             remote = flow.origin.address(destination);
+            server.destinations.verifyDatagrams(remote, destination.host());
             channel = DatagramChannel.open(remote.getAddress() instanceof Inet6Address
                     ? StandardProtocolFamily.INET6 : StandardProtocolFamily.INET);
             try {

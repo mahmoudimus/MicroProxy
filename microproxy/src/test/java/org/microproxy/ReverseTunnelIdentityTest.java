@@ -177,7 +177,7 @@ class ReverseTunnelIdentityTest {
 
     private HttpProxyServer relay(ProxyAuthenticator authenticator, HttpFiltersSource filters) {
         SslContextSource tls = () -> TUNNEL_TLS;
-        HttpProxyServerBootstrap b = MicroProxy.bootstrap().withPort(0).withHttp2Cleartext(true)
+        HttpProxyServerBootstrap b = TestBootstrap.bootstrap().withPort(0).withHttp2Cleartext(true)
                 .withRelay(RelayOptions.builder().authenticator(TOKENS).tunnelPort(0).tls(tls)
                         .route(RelayOptions.Route.hostSuffix(".relay.test")).build())
                 .plusActivityTracker(relayFlows);
@@ -198,7 +198,7 @@ class ReverseTunnelIdentityTest {
                 .trust(CA.clientContext())
                 .connections(1)
                 .backoff(RetryBackoff.fixed(Duration.ofMillis(50)));
-        HttpProxyServer agent = MicroProxy.bootstrap().withAgent(options.apply(b).build())
+        HttpProxyServer agent = TestBootstrap.bootstrap().withAgent(options.apply(b).build())
                 .plusActivityTracker(agentFlows).start();
         closing.add(agent::abort);
         TestSupport.eventually("the tunnel of nb", () -> TunnelProbe.hasAgents(relay, "nb"));
@@ -582,7 +582,7 @@ class ReverseTunnelIdentityTest {
         });
         closing.add(server);
         RecordedFlows flows = new RecordedFlows();
-        HttpProxyServer proxy = MicroProxy.bootstrap().withPort(0)
+        HttpProxyServer proxy = TestBootstrap.bootstrap().withPort(0)
                 .withReverseProxy(ReverseProxyMode.parse("http://127.0.0.1:" + server.port()))
                 .plusActivityTracker(flows).start();
         closing.add(proxy::abort);

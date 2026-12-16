@@ -57,7 +57,7 @@ class Http2WebSocketTest {
     }
 
     private static HttpProxyServerBootstrap h2c() {
-        return MicroProxy.bootstrap().withPort(0).withProxyAlias("ws2").withHttp2Cleartext(true);
+        return TestBootstrap.bootstrap().withPort(0).withProxyAlias("ws2").withHttp2Cleartext(true);
     }
 
     private H2StreamClient client(TestSupport.RawServer origin) throws IOException {
@@ -389,7 +389,7 @@ class Http2WebSocketTest {
     }
 
     private static HttpProxyServerBootstrap mitm() {
-        return MicroProxy.bootstrap().withPort(0).withProxyAlias("ws2")
+        return TestBootstrap.bootstrap().withPort(0).withProxyAlias("ws2")
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
                 .withHttp2(true).withHttp2Upstream(true);
     }

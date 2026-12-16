@@ -52,7 +52,7 @@ class Http3WebSocketTest {
     }
 
     private static HttpProxyServerBootstrap forwardProxy() {
-        return MicroProxy.bootstrap().withPort(0).withProxyAlias("ws3").withSslContextSource(TLS).withHttp3(true);
+        return TestBootstrap.bootstrap().withPort(0).withProxyAlias("ws3").withSslContextSource(TLS).withHttp3(true);
     }
 
     private H3TestClient client() throws IOException {
@@ -301,7 +301,7 @@ class Http3WebSocketTest {
     @Test
     void aReverseProxyServesWebSocketsOverHttp3ToItsUpstream() throws Exception {
         try (EchoServer server = new EchoServer()) {
-            proxy = MicroProxy.bootstrap().withPort(0).withReverseProxy("http://127.0.0.1:" + server.raw().port())
+            proxy = TestBootstrap.bootstrap().withPort(0).withReverseProxy("http://127.0.0.1:" + server.raw().port())
                     .withSslContextSource(TLS).withHttp3(true).start();
             H3TestClient.Tunnel ws = client().open(H3TestClient.extendedConnect("websocket", "https",
                     "localhost:" + proxy.getListenAddress().getPort(), "/reverse",

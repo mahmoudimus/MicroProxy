@@ -36,6 +36,7 @@ import org.microproxy.MicroProxy;
 import org.microproxy.RecordedFlows;
 import org.microproxy.ResponseFlag;
 import org.microproxy.ResponseSource;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 import org.microproxy.http.DefaultFullHttpResponse;
 import org.microproxy.http.DefaultHttpRequest;
@@ -353,7 +354,7 @@ class LocalRateLimiterTest {
         LocalRateLimiter limiter = LocalRateLimiter.builder().maxTokens(1).fillInterval(Duration.ofHours(1))
                 .responseHeaders(true).build();
         RecordedFlows flows = new RecordedFlows();
-        HttpProxyServer proxy = MicroProxy.bootstrap().withPort(0).withMetrics(true).withFiltersSource(limiter)
+        HttpProxyServer proxy = TestBootstrap.bootstrap().withPort(0).withMetrics(true).withFiltersSource(limiter)
                 .plusActivityTracker(flows).start();
         closeables.add(proxy::abort);
         HttpClient client = client(proxy);
@@ -388,7 +389,7 @@ class LocalRateLimiterTest {
         LocalRateLimiter limiter = LocalRateLimiter.builder().maxTokens(1).fillInterval(Duration.ofHours(1))
                 .shadow(true).build();
         RecordedFlows flows = new RecordedFlows();
-        HttpProxyServer proxy = MicroProxy.bootstrap().withPort(0).withMetrics(true).withFiltersSource(limiter)
+        HttpProxyServer proxy = TestBootstrap.bootstrap().withPort(0).withMetrics(true).withFiltersSource(limiter)
                 .plusActivityTracker(flows).start();
         closeables.add(proxy::abort);
         HttpClient client = client(proxy);

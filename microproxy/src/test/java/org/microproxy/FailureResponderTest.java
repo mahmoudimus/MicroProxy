@@ -77,7 +77,7 @@ class FailureResponderTest {
     }
 
     private HttpProxyServerBootstrap bootstrap() {
-        return MicroProxy.bootstrap().plusActivityTracker(serverFailures);
+        return TestBootstrap.bootstrap().plusActivityTracker(serverFailures);
     }
 
     private HttpProxyServer withResponder() {
@@ -163,7 +163,7 @@ class FailureResponderTest {
     void untrustedChainedProxy() {
         SelfSignedSslContextSource upstreamTls = new SelfSignedSslContextSource();
         SelfSignedSslContextSource otherTls = new SelfSignedSslContextSource();
-        InetSocketAddress upstream = proxies.start(MicroProxy.bootstrap().withSslContextSource(upstreamTls))
+        InetSocketAddress upstream = proxies.start(TestBootstrap.bootstrap().withSslContextSource(upstreamTls))
                 .getListenAddress();
         HttpProxyServer proxy = proxies.start(bootstrap().withFailureResponder(responder)
                 .withChainProxyManager(always(encrypted(upstream, otherTls.getSslContext()))));

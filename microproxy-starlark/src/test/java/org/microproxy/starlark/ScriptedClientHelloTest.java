@@ -14,6 +14,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.MicroProxy;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 import org.microproxy.TlsHellos;
 import org.microproxy.tls.CertificateAuthority;
@@ -47,7 +48,7 @@ class ScriptedClientHelloTest {
 
     private void start(String source) throws Exception {
         ScriptedProxy script = ScriptedProxy.builder(source, "hello.star").build();
-        proxy = MicroProxy.bootstrap().withPort(0)
+        proxy = TestBootstrap.bootstrap().withPort(0)
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
                 .withFiltersSource(script)
                 .start();

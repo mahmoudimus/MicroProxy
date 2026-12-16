@@ -36,6 +36,7 @@ import org.junit.jupiter.api.Test;
 import org.microproxy.Http2Options;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.MicroProxy;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 import org.microproxy.tls.CertificateAuthority;
 import org.microproxy.tls.CertificateAuthorityMitmManager;
@@ -140,7 +141,7 @@ class BrowserHttp2FingerprintTest {
         CompletableFuture<Seen> seen = startOrigin();
         org.microproxy.tls.BrowserProfile chrome = org.microproxy.tls.BrowserProfile.chrome156();
         // no Http2Options.upstreamProfile: the HTTP/2 profile comes with the TLS socket
-        proxy = MicroProxy.bootstrap()
+        proxy = TestBootstrap.bootstrap()
                 .withAddress(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0))
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, chrome.sslContext(trusting(originCa))))
                 .withFiltersSource(chrome.filtersSource(true))
@@ -168,7 +169,7 @@ class BrowserHttp2FingerprintTest {
     void theProxysHttp2ConnectionOpensAsChromes() throws Exception {
         CompletableFuture<Seen> seen = startOrigin();
         SSLContext chrome = FingerprintSslContext.builder(BrowserProfiles.chrome156()).trustManager(trusting(originCa)).build();
-        proxy = MicroProxy.bootstrap()
+        proxy = TestBootstrap.bootstrap()
                 .withAddress(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0))
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, chrome))
                 .withHttp2Options(Http2Options.builder().upstreamProfile(Http2ClientProfile.chrome156()).build())
@@ -198,7 +199,7 @@ class BrowserHttp2FingerprintTest {
     void theFirefoxProfileGivesItsHttp2FingerprintAndHeaders() throws Exception {
         CompletableFuture<Seen> seen = startOrigin();
         org.microproxy.tls.BrowserProfile firefox = org.microproxy.tls.BrowserProfile.firefox159();
-        proxy = MicroProxy.bootstrap()
+        proxy = TestBootstrap.bootstrap()
                 .withAddress(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0))
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, firefox.sslContext(trusting(originCa))))
                 .withFiltersSource(firefox.filtersSource(true))

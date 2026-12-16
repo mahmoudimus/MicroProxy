@@ -49,7 +49,7 @@ class HttpFiltersBuilderTest {
     }
 
     private void start(HttpFilters filters) {
-        proxy = MicroProxy.bootstrap().withPort(0).withFiltersSource((request, ctx) -> filters).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withFiltersSource((request, ctx) -> filters).start();
     }
 
     private static org.microproxy.http.HttpResponse forbidden() {

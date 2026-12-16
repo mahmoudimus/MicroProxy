@@ -16,6 +16,7 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.MicroProxy;
+import org.microproxy.TestBootstrap;
 import org.microproxy.thirdparty.starlark.eval.EvalException;
 import org.microproxy.thirdparty.starlark.eval.Mutability;
 import org.microproxy.thirdparty.starlark.eval.StarlarkInt;
@@ -54,7 +55,7 @@ class TypedScriptTest {
                             text = cast(str, resp.text)  # the checker does not narrow `str | None`
                             resp.text = text.replace("method", "METHOD")
                     """, "typed.star").build();
-            proxy = MicroProxy.bootstrap().withPort(0).withFiltersSource(script).start();
+            proxy = TestBootstrap.bootstrap().withPort(0).withFiltersSource(script).start();
             HttpResponse<String> ok = get(client(proxy), url(origin, "/hello"));
             assertEquals(List.of("GET /hello"), echoedHeader(ok.body(), "x-tag"));
             assertEquals("200", ok.headers().firstValue("x-status").orElseThrow());

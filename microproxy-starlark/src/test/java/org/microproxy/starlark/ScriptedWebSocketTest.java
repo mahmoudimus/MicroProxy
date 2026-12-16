@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.microproxy.H2StreamClient;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.MicroProxy;
+import org.microproxy.TestBootstrap;
 import org.microproxy.WebSocketTestSupport;
 import org.microproxy.WebSocketTestSupport.EchoServer;
 import org.microproxy.http.WebSocketFrame;
@@ -26,7 +27,7 @@ class ScriptedWebSocketTest {
     }
 
     private void start(String source) throws Exception {
-        proxy = MicroProxy.bootstrap().withPort(0)
+        proxy = TestBootstrap.bootstrap().withPort(0)
                 .withFiltersSource(ScriptedProxy.builder(source, "ws.star").build()).start();
     }
 
@@ -66,7 +67,7 @@ class ScriptedWebSocketTest {
 
     @Test
     void theHookSeesFramesOfWebSocketsOverHttp2() throws Exception {
-        proxy = MicroProxy.bootstrap().withPort(0).withHttp2Cleartext(true)
+        proxy = TestBootstrap.bootstrap().withPort(0).withHttp2Cleartext(true)
                 .withFiltersSource(ScriptedProxy.builder("""
                         def on_request(req, ctx):
                             ctx.vars["version"] = req.http_version

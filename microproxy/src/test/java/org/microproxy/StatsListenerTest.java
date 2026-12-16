@@ -53,7 +53,7 @@ class StatsListenerTest {
     }
 
     private static HttpProxyServerBootstrap withStats() {
-        return MicroProxy.bootstrap().withPort(0).withStatsListener(ANY_LOOPBACK_PORT);
+        return TestBootstrap.bootstrap().withPort(0).withStatsListener(ANY_LOOPBACK_PORT);
     }
 
     private HttpResponse<String> stats(String method, String path) throws Exception {
@@ -118,7 +118,7 @@ class StatsListenerTest {
 
     @Test
     void extraPathsAreChecked() {
-        HttpProxyServerBootstrap b = MicroProxy.bootstrap();
+        HttpProxyServerBootstrap b = TestBootstrap.bootstrap();
         assertThrows(IllegalArgumentException.class, () -> b.withStatsListenerPaths(Map.of("metrics", "/stats")));
         assertThrows(IllegalArgumentException.class, () -> b.withStatsListenerPaths(Map.of("/ready", "/live")));
         assertThrows(IllegalArgumentException.class, () -> b.withStatsListenerPaths(Map.of("/", "/live")));
@@ -197,7 +197,7 @@ class StatsListenerTest {
             adminPort = free.getLocalPort();
         }
         try (ServerSocket taken = new ServerSocket(0, 50, TestSupport.LOOPBACK)) {
-            HttpProxyServerBootstrap b = MicroProxy.bootstrap().withPort(0)
+            HttpProxyServerBootstrap b = TestBootstrap.bootstrap().withPort(0)
                     .withAdmin(new InetSocketAddress(TestSupport.LOOPBACK, adminPort))
                     .withStatsListener(new InetSocketAddress(TestSupport.LOOPBACK, taken.getLocalPort()));
             UncheckedIOException e = assertThrows(UncheckedIOException.class, b::start);
@@ -222,7 +222,7 @@ class StatsListenerTest {
         Path props = dir.resolve("p.properties");
         Files.writeString(props, "port=0\nstats_address=127.0.0.1:0\n"
                 + "stats_paths=/metrics=/stats/prometheus, /health/liveness=/live\n");
-        proxy = MicroProxy.bootstrapFromFile(props).start();
+        proxy = TestBootstrap.bootstrapFromFile(props).start();
         assertEquals(200, get("/metrics").statusCode());
         assertEquals("ALIVE\n", get("/health/liveness").body());
         assertEquals(Map.of("/metrics", "/stats/prometheus", "/health/liveness", "/live"),

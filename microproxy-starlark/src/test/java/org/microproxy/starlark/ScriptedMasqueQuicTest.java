@@ -20,6 +20,7 @@ import org.microproxy.Http3Options;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.MasqueBridge;
 import org.microproxy.MicroProxy;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 import org.microproxy.tls.CertificateAuthority;
 import org.microproxy.tls.CertificateAuthorityMitmManager;
@@ -62,7 +63,7 @@ class ScriptedMasqueQuicTest {
         closeables.add(() -> origin.stop(0));
         ScriptedProxy script = ScriptedProxy.builder(SCRIPT + ScriptedHttp3Test.ON_FRAME,
                 "masque.star").build();
-        HttpProxyServer proxy = MicroProxy.bootstrap()
+        HttpProxyServer proxy = TestBootstrap.bootstrap()
                 .withPort(0)
                 .withSslContextSource(TLS)
                 .withHttp3(true)

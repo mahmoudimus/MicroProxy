@@ -116,7 +116,7 @@ class MitmChainedProxyTest {
     };
 
     private HttpProxyServer mitmDownstream(ChainedProxy chained) {
-        return proxies.start(MicroProxy.bootstrap()
+        return proxies.start(TestBootstrap.bootstrap()
                 .withChainProxyManager(always(chained))
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
                 .withFiltersSource(recordingFilters));
@@ -124,7 +124,7 @@ class MitmChainedProxyTest {
 
     /** The chained proxy for an upstream reached in plain TCP or over TLS. */
     private ChainedProxy upstream(boolean encryptedChain) {
-        HttpProxyServerBootstrap b = MicroProxy.bootstrap().plusActivityTracker(upstreamLog);
+        HttpProxyServerBootstrap b = TestBootstrap.bootstrap().plusActivityTracker(upstreamLog);
         if (encryptedChain) b.withSslContextSource(UPSTREAM_TLS);
         InetSocketAddress address = proxies.start(b).getListenAddress();
         return encryptedChain ? encrypted(address, SslContexts.trusting(UPSTREAM_TLS.getCertificate())) : http(address);
@@ -187,7 +187,7 @@ class MitmChainedProxyTest {
 
     @Test
     void untrustedChainedProxyCertificateMeansBadGateway() throws Exception {
-        InetSocketAddress address = proxies.start(MicroProxy.bootstrap().withSslContextSource(UPSTREAM_TLS)
+        InetSocketAddress address = proxies.start(TestBootstrap.bootstrap().withSslContextSource(UPSTREAM_TLS)
                 .plusActivityTracker(upstreamLog)).getListenAddress();
         HttpProxyServer down = mitmDownstream(encrypted(address, new SelfSignedSslContextSource().getSslContext()));
         assertEquals(502, connectStatus(down.getListenAddress(), secureTarget()));
@@ -200,7 +200,7 @@ class MitmChainedProxyTest {
 
     @Test
     void missingClientCertificateMeansBadGateway() throws Exception {
-        InetSocketAddress address = proxies.start(MicroProxy.bootstrap().withSslContextSource(UPSTREAM_TLS)
+        InetSocketAddress address = proxies.start(TestBootstrap.bootstrap().withSslContextSource(UPSTREAM_TLS)
                 .withAuthenticateSslClients(true).plusActivityTracker(upstreamLog)).getListenAddress();
         HttpProxyServer down = mitmDownstream(encrypted(address, SslContexts.trusting(UPSTREAM_TLS.getCertificate())));
         assertEquals(502, connectStatus(down.getListenAddress(), secureTarget()));
@@ -210,7 +210,7 @@ class MitmChainedProxyTest {
 
     @Test
     void clientCertificateNotRequiredThroughMitmChain() {
-        InetSocketAddress address = proxies.start(MicroProxy.bootstrap().withSslContextSource(UPSTREAM_TLS)
+        InetSocketAddress address = proxies.start(TestBootstrap.bootstrap().withSslContextSource(UPSTREAM_TLS)
                 .plusActivityTracker(upstreamLog)).getListenAddress();
         HttpProxyServer down = mitmDownstream(encrypted(address, UPSTREAM_TLS.getSslContext()));
         assertEquals(200, TestSupport.get(client(down, proxyCa.clientContext()), url(secureOrigin, "/c")).statusCode());

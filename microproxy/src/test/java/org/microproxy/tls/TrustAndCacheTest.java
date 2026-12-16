@@ -14,6 +14,7 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.MicroProxy;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 import org.microproxy.http.DefaultHttpRequest;
 import org.microproxy.http.HttpMethod;
@@ -56,7 +57,7 @@ class TrustAndCacheTest {
         CertificateAuthority originCa = CertificateAuthority.generate("SAN Origin CA");
         CertificateAuthority proxyCa = CertificateAuthority.generate("SAN Proxy CA");
         HttpsServer secure = TestSupport.httpsOrigin(originCa.serverContext("127.0.0.1", "alias.test"), TestSupport.fixed(200, "ok"));
-        HttpProxyServer proxy = MicroProxy.bootstrap().withPort(0)
+        HttpProxyServer proxy = TestBootstrap.bootstrap().withPort(0)
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext())).start();
         try {
             HttpResponse<String> r = TestSupport.get(TestSupport.client(proxy, proxyCa.clientContext()), TestSupport.url(secure, "/"));

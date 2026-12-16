@@ -44,7 +44,7 @@ class LauncherScriptTest {
                 """);
         HttpServer origin = origin(echo());
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        HttpProxyServer proxy = Launcher.start(new String[] {"--port", "0", "--script", script.toString()},
+        HttpProxyServer proxy = Launcher.start(new String[] {"--allow-all-destinations", "--port", "0", "--script", script.toString()},
                 new PrintStream(out, true, StandardCharsets.UTF_8));
         try {
             HttpResponse<String> response = get(client(proxy), url(origin, "/"));
@@ -81,7 +81,7 @@ class LauncherScriptTest {
             s.getOutputStream().flush();
             s.getInputStream().read();
         })) {
-            HttpProxyServer proxy = Launcher.start(new String[] {"--port", "0", "--script", tcp.toString()}, console);
+            HttpProxyServer proxy = Launcher.start(new String[] {"--allow-all-destinations", "--port", "0", "--script", tcp.toString()}, console);
             try (Socket s = new Socket(proxy.getListenAddress().getAddress(),
                     proxy.getListenAddress().getPort())) {
                 s.setSoTimeout(20_000);
@@ -126,7 +126,7 @@ class LauncherScriptTest {
                 """);
         HttpServer origin = origin(echo());
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        HttpProxyServer proxy = Launcher.start(new String[] {"--port", "0", "--http2-cleartext", "--script", script.toString()},
+        HttpProxyServer proxy = Launcher.start(new String[] {"--allow-all-destinations", "--port", "0", "--http2-cleartext", "--script", script.toString()},
                 new PrintStream(out, true, StandardCharsets.UTF_8));
         try (RawH2 h2 = new RawH2(proxy.getListenAddress(), "127.0.0.1:" + origin.getAddress().getPort())) {
             h2.request(1, "GET", "/", null);
@@ -147,7 +147,7 @@ class LauncherScriptTest {
                 """);
         HttpServer origin = origin(echo());
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        HttpProxyServer proxy = Launcher.start(new String[] {"--port", "0", "--script", script.toString()},
+        HttpProxyServer proxy = Launcher.start(new String[] {"--allow-all-destinations", "--port", "0", "--script", script.toString()},
                 new PrintStream(out, true, StandardCharsets.UTF_8));
         try {
             assertEquals(407, get(client(proxy), url(origin, "/")).statusCode());
@@ -172,7 +172,7 @@ class LauncherScriptTest {
         Files.writeString(file, "NAME=from-file\nSECRET=s3cret value\n");
         HttpServer origin = origin(echo());
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        HttpProxyServer proxy = Launcher.start(new String[] {"--port", "0", "--script", script.toString(),
+        HttpProxyServer proxy = Launcher.start(new String[] {"--allow-all-destinations", "--port", "0", "--script", script.toString(),
                 "--script-var", "NAME=from-flag", "--script-var-file", file.toString(),
                 "--script-var", "GREETING=a=b"}, new PrintStream(out, true, StandardCharsets.UTF_8));
         try {
@@ -213,7 +213,7 @@ class LauncherScriptTest {
         Path tokens = dir.resolve("tokens.properties");
         Files.writeString(tokens, "TOKENS=alice:" + ScriptedReadmeTest.sha256("alice's token") + "\n");
         HttpServer origin = origin(echo());
-        HttpProxyServer proxy = Launcher.start(new String[] {"--port", "0", "--script", script.toString(),
+        HttpProxyServer proxy = Launcher.start(new String[] {"--allow-all-destinations", "--port", "0", "--script", script.toString(),
                 "--script-var-file", tokens.toString()}, new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8));
         try {
             String request = "GET " + url(origin, "/") + " HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n";
@@ -234,7 +234,7 @@ class LauncherScriptTest {
         Path script = dir.resolve("bad.star");
         Files.writeString(script, "def on_request(\n");
         IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
-                () -> Launcher.start(new String[] {"--port", "0", "--script", script.toString()}, System.out));
+                () -> Launcher.start(new String[] {"--allow-all-destinations", "--port", "0", "--script", script.toString()}, System.out));
         assertTrue(e.getMessage().contains("bad.star"), e.getMessage());
     }
 }

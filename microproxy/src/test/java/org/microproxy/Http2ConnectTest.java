@@ -77,11 +77,11 @@ class Http2ConnectTest {
     }
 
     private static HttpProxyServerBootstrap h2c() {
-        return MicroProxy.bootstrap().withPort(0).withProxyAlias("cx").withHttp2Cleartext(true);
+        return TestBootstrap.bootstrap().withPort(0).withProxyAlias("cx").withHttp2Cleartext(true);
     }
 
     private static HttpProxyServerBootstrap tlsListener() {
-        return MicroProxy.bootstrap().withPort(0).withProxyAlias("cx").withSslContextSource(LISTENER_TLS).withHttp2(true);
+        return TestBootstrap.bootstrap().withPort(0).withProxyAlias("cx").withSslContextSource(LISTENER_TLS).withHttp2(true);
     }
 
     private static CertificateAuthorityMitmManager mitmManager() {
@@ -373,7 +373,7 @@ class Http2ConnectTest {
 
     @Test
     void withoutHttp2TheTlsListenerOffersNoH2() throws Exception {
-        proxy = MicroProxy.bootstrap().withPort(0).withSslContextSource(LISTENER_TLS).withHttp2(false).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withSslContextSource(LISTENER_TLS).withHttp2(false).start();
         try (Socket raw = new Socket(proxy.getListenAddress().getAddress(), proxy.getListenAddress().getPort())) {
             SSLSocket tls = (SSLSocket) proxyCa.clientContext().getSocketFactory()
                     .createSocket(raw, "localhost", proxy.getListenAddress().getPort(), true);

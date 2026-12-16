@@ -83,7 +83,7 @@ class ConnectionLifetimeTest {
     }
 
     private InetSocketAddress start(UnaryOperator<HttpProxyServerBootstrap> configure) {
-        proxy = configure.apply(MicroProxy.bootstrap().withPort(0).withStats(stats).plusActivityTracker(flows)).start();
+        proxy = configure.apply(TestBootstrap.bootstrap().withPort(0).withStats(stats).plusActivityTracker(flows)).start();
         return proxy.getListenAddress();
     }
 
@@ -250,7 +250,7 @@ class ConnectionLifetimeTest {
     @Test
     void theDurationEndsASocksTunnel() throws Exception {
         try (TestSupport.RawServer echo = TcpInterceptorTest.lineEcho()) {
-            HttpProxyServer server = MicroProxy.bootstrap().withPort(0).withStats(stats).plusActivityTracker(flows)
+            HttpProxyServer server = TestBootstrap.bootstrap().withPort(0).withStats(stats).plusActivityTracker(flows)
                     .withSocksServer(true).withMaxConnectionDuration(Duration.ofMillis(300))
                     .withDrainTimeout(Duration.ofMillis(300)).start();
             proxy = server;

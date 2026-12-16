@@ -19,6 +19,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.microproxy.GrpcPeers;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.MicroProxy;
+import org.microproxy.TestBootstrap;
 import org.microproxy.tls.CertificateAuthority;
 import org.microproxy.tls.CertificateAuthorityMitmManager;
 
@@ -81,7 +82,7 @@ class ScriptedGrpcInteropTest {
     @Test
     void grpcioCallsThroughAnOnFrameScriptThatPassesFramesOn() throws Exception {
         ScriptedProxy script = ScriptedProxy.builder(PASS_ON, "grpc.star").build();
-        proxy = MicroProxy.bootstrap().withPort(0).withProxyAlias("scripted")
+        proxy = TestBootstrap.bootstrap().withPort(0).withProxyAlias("scripted")
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
                 .withHttp2(true)
                 .withHttp2Upstream(true)

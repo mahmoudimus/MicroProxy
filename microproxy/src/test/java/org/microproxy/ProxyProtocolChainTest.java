@@ -40,7 +40,7 @@ class ProxyProtocolChainTest {
     }
 
     private HttpProxyServer downstream(ChainedProxyManager chain) {
-        return proxies.start(MicroProxy.bootstrap().withSendProxyProtocol(true).withChainProxyManager(chain));
+        return proxies.start(TestBootstrap.bootstrap().withSendProxyProtocol(true).withChainProxyManager(chain));
     }
 
     /** A plain origin that records the head of the first request on each connection. */
@@ -99,7 +99,7 @@ class ProxyProtocolChainTest {
         List<String> heads = new java.util.concurrent.CopyOnWriteArrayList<>();
         try (TestSupport.RawServer origin = recordingOrigin(heads)) {
             // The upstream does not accept the PROXY protocol: a header sent to it would be a bad request.
-            HttpProxyServer upstream = proxies.start(MicroProxy.bootstrap());
+            HttpProxyServer upstream = proxies.start(TestBootstrap.bootstrap());
             HttpProxyServer proxy = downstream(always(http(upstream.getListenAddress())));
             HttpResponse<String> response = TestSupport.get(TestSupport.client(proxy), "http://127.0.0.1:" + origin.port() + "/p");
             assertEquals(200, response.statusCode());
@@ -152,7 +152,7 @@ class ProxyProtocolChainTest {
                     TestSupport.write(tls.getOutputStream(), "HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nsecret");
                 });
                 ChainTestSupport.RecordingConnectProxy intermediate = new ChainTestSupport.RecordingConnectProxy()) {
-            HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withSendProxyProtocol(true)
+            HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withSendProxyProtocol(true)
                     .withChainProxyManager(always(http(intermediate.address())))
                     .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext())));
             HttpResponse<String> response = TestSupport.get(TestSupport.client(proxy, proxyCa.clientContext()),

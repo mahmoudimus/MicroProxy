@@ -233,7 +233,7 @@ class TunnelAgentTest {
     void maxRequestsPerConnectionRetiresTheAgentsListenerConnectionsButNotItsTunnel() throws Exception {
         HttpServer origin = origin(TestSupport.echo());
         FakeRelay relay = relay();
-        HttpProxyServer agent = start(MicroProxy.bootstrap().withMaxRequestsPerConnection(1)
+        HttpProxyServer agent = start(TestBootstrap.bootstrap().withMaxRequestsPerConnection(1)
                 .withAgent(agent(origin, relay).connections(1).build()));
         H2TestClient h2 = relayClient(relay.next());
 
@@ -250,7 +250,7 @@ class TunnelAgentTest {
     void maxConnectionDurationRetiresTheAgentsListenerConnectionsButNotItsTunnel() throws Exception {
         HttpServer origin = origin(TestSupport.echo());
         FakeRelay relay = relay();
-        HttpProxyServer agent = start(MicroProxy.bootstrap().withMaxConnectionDuration(Duration.ofMillis(300))
+        HttpProxyServer agent = start(TestBootstrap.bootstrap().withMaxConnectionDuration(Duration.ofMillis(300))
                 .withAgent(agent(origin, relay).connections(1).build()));
         H2TestClient h2 = relayClient(relay.next());
         assertServes(h2, 1, 1);
@@ -270,7 +270,7 @@ class TunnelAgentTest {
         HttpServer origin = origin(TestSupport.echo());
         FakeRelay relay = relay();
         AtomicReference<Double> pressure = new AtomicReference<>(0.0);
-        HttpProxyServer agent = start(MicroProxy.bootstrap()
+        HttpProxyServer agent = start(TestBootstrap.bootstrap()
                 .withOverloadManager(OverloadManager.builder().monitor("test.fake", pressure::get)
                         .action(OverloadAction.DISABLE_HTTP_KEEPALIVE, Trigger.threshold(0.8)).build())
                 .withAgent(agent(origin, relay).connections(1).build()));
@@ -292,7 +292,7 @@ class TunnelAgentTest {
         HttpServer origin = origin(TestSupport.echo());
         FakeRelay relay = relay();
         AtomicReference<Double> pressure = new AtomicReference<>(0.0);
-        HttpProxyServer agent = start(MicroProxy.bootstrap().withIdleConnectionTimeout(Duration.ofSeconds(30))
+        HttpProxyServer agent = start(TestBootstrap.bootstrap().withIdleConnectionTimeout(Duration.ofSeconds(30))
                 .withOverloadManager(OverloadManager.builder().monitor("test.fake", pressure::get)
                         .action(OverloadAction.REDUCE_TIMEOUTS, Trigger.threshold(0.8))
                         .timerMinimum(Timer.IDLE_CONNECTION, Duration.ofMillis(300)).build())
@@ -320,7 +320,7 @@ class TunnelAgentTest {
     void aStreamFromTheRelayReachesTheTarget() throws Exception {
         HttpServer origin = origin(TestSupport.echo());
         FakeRelay relay = relay();
-        start(MicroProxy.bootstrap().withAgent(agent(origin, relay).connections(1).build()));
+        start(TestBootstrap.bootstrap().withAgent(agent(origin, relay).connections(1).build()));
 
         Dial d = relay.next();
         // The upgrade: TLS with SNI and ALPN http/1.1, then the agent's request with its credentials.
@@ -349,7 +349,7 @@ class TunnelAgentTest {
             echo.handle(exchange);
         });
         FakeRelay relay = relay();
-        start(MicroProxy.bootstrap().withAgent(agent(origin, relay).connections(1).build()));
+        start(TestBootstrap.bootstrap().withAgent(agent(origin, relay).connections(1).build()));
         H2TestClient h2 = relayClient(relay.next());
         String originHost = "127.0.0.1:" + origin.getAddress().getPort();
 
@@ -380,7 +380,7 @@ class TunnelAgentTest {
     void keepsTwoTunnelsByDefaultSpreadOverTheRelays() throws Exception {
         HttpServer origin = origin(TestSupport.echo());
         FakeRelay one = relay();
-        start(MicroProxy.bootstrap().withAgent(agent(origin, one).build()));
+        start(TestBootstrap.bootstrap().withAgent(agent(origin, one).build()));
         Dial a = one.next();
         Dial b = one.next();
         assertTrue(a.socket() != b.socket());
@@ -393,7 +393,7 @@ class TunnelAgentTest {
 
         FakeRelay first = relay();
         FakeRelay second = relay();
-        start(MicroProxy.bootstrap().withAgent(agent(origin, first, second).connections(2).build()));
+        start(TestBootstrap.bootstrap().withAgent(agent(origin, first, second).connections(2).build()));
         assertNotNull(first.next());
         assertNotNull(second.next());
     }
@@ -402,7 +402,7 @@ class TunnelAgentTest {
     void redialsWhenTheRelayClosesATunnel() throws Exception {
         HttpServer origin = origin(TestSupport.echo());
         FakeRelay relay = relay();
-        start(MicroProxy.bootstrap().withAgent(agent(origin, relay).connections(1).build()));
+        start(TestBootstrap.bootstrap().withAgent(agent(origin, relay).connections(1).build()));
         Dial first = relay.next();
         first.socket().close();
         Dial second = relay.next();
@@ -419,7 +419,7 @@ class TunnelAgentTest {
         relay.answer = n -> n < 2 ? 401 : 101;
         List<Integer> failures = new CopyOnWriteArrayList<>();
         Duration healthyAfter = Duration.ofMillis(200);
-        start(TunnelProbe.recordingBackoff(MicroProxy.bootstrap().withAgent(agent(origin, relay).connections(1).build()),
+        start(TunnelProbe.recordingBackoff(TestBootstrap.bootstrap().withAgent(agent(origin, relay).connections(1).build()),
                 failures, n -> Duration.ofMillis(20), healthyAfter));
 
         Dial third = relay.next();
@@ -445,7 +445,7 @@ class TunnelAgentTest {
         FakeRelay relay = relay();
         relay.answer = n -> 401;
         Duration wait = Duration.ofMillis(300);
-        start(MicroProxy.bootstrap().withAgent(agent(origin, relay).connections(1).backoff(RetryBackoff.fixed(wait))
+        start(TestBootstrap.bootstrap().withAgent(agent(origin, relay).connections(1).backoff(RetryBackoff.fixed(wait))
                 .build()));
         // Each dial sends its upgrade and is refused; the next comes only after the wait.
         TestSupport.eventually("four refused upgrades", () -> relay.upgrades.get() >= 4);
@@ -463,7 +463,7 @@ class TunnelAgentTest {
         // Signed by another CA, and by the right CA for another name.
         FakeRelay untrusted = relay(CertificateAuthority.generate("other CA").serverContext("localhost", "127.0.0.1"));
         FakeRelay wrongName = relay(CA.serverContext("relay.other.test"));
-        start(MicroProxy.bootstrap().withAgent(agent(origin, untrusted, wrongName).connections(2).build()));
+        start(TestBootstrap.bootstrap().withAgent(agent(origin, untrusted, wrongName).connections(2).build()));
         TestSupport.eventually("both relays dialed twice",
                 () -> untrusted.failedHandshakes.get() >= 2 && wrongName.failedHandshakes.get() >= 2);
         assertEquals(0, untrusted.upgrades.get());
@@ -487,7 +487,7 @@ class TunnelAgentTest {
             exchange.close();
         });
         FakeRelay relay = relay();
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().withDrainTime(Duration.ofSeconds(10))
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withDrainTime(Duration.ofSeconds(10))
                 .withAgent(agent(origin, relay).connections(1).build()));
         H2TestClient h2 = relayClient(relay.next());
         h2.get(1, "/slow");
@@ -511,7 +511,7 @@ class TunnelAgentTest {
     void aSilentRelayIsRedialedAfterTheIdleTimeout() throws Exception {
         HttpServer origin = origin(TestSupport.echo());
         FakeRelay relay = relay();
-        start(MicroProxy.bootstrap().withIdleConnectionTimeout(Duration.ofMillis(500))
+        start(TestBootstrap.bootstrap().withIdleConnectionTimeout(Duration.ofMillis(500))
                 .withAgent(agent(origin, relay).connections(1).build()));
         H2TestClient h2 = relayClient(relay.next());
         // The relay sends nothing more: the agent's side goes away, and dials again.
@@ -523,7 +523,7 @@ class TunnelAgentTest {
     void theRelaysPingsKeepAnIdleTunnelOpen() throws Exception {
         HttpServer origin = origin(TestSupport.echo());
         FakeRelay relay = relay();
-        start(MicroProxy.bootstrap().withIdleConnectionTimeout(Duration.ofMillis(500))
+        start(TestBootstrap.bootstrap().withIdleConnectionTimeout(Duration.ofMillis(500))
                 .withAgent(agent(origin, relay).connections(1).build()));
         H2TestClient h2 = relayClient(relay.next());
         // Three idle timeouts' worth of nothing but PINGs, each acknowledged.
@@ -546,7 +546,7 @@ class TunnelAgentTest {
     void theAgentsListenerIsOnLoopbackServingH2cAndLiveAnswers() throws Exception {
         HttpServer origin = origin(TestSupport.echo());
         FakeRelay relay = relay();
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().withAdmin(new InetSocketAddress(TestSupport.LOOPBACK, 0))
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withAdmin(new InetSocketAddress(TestSupport.LOOPBACK, 0))
                 .withAgent(agent(origin, relay).connections(1).build()));
         InetSocketAddress listener = proxy.getListenAddress();
         assertTrue(listener.getAddress().isLoopbackAddress(), listener.toString());
@@ -570,7 +570,7 @@ class TunnelAgentTest {
     void aGivenPortOrAddressIsKept() throws Exception {
         HttpServer origin = origin(TestSupport.echo());
         FakeRelay relay = relay();
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().withPort(0).withAllowLocalOnly(false)
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withPort(0).withAllowLocalOnly(false)
                 .withAgent(agent(origin, relay).connections(1).build()));
         assertTrue(proxy.getListenAddress().getAddress().isAnyLocalAddress(), proxy.getListenAddress().toString());
     }
@@ -616,7 +616,7 @@ class TunnelAgentTest {
         // Not token68 three times (a space), then a valid token: the supplier is asked for each dial.
         AtomicInteger asked = new AtomicInteger();
         List<Integer> failures = new CopyOnWriteArrayList<>();
-        start(TunnelProbe.recordingBackoff(MicroProxy.bootstrap().withAgent(agent(origin, relay).connections(1)
+        start(TunnelProbe.recordingBackoff(TestBootstrap.bootstrap().withAgent(agent(origin, relay).connections(1)
                 .token(() -> asked.incrementAndGet() <= 3 ? "not a t0ken" : TOKEN).build()),
                 failures, n -> Duration.ofMillis(20), Duration.ofSeconds(10)));
 
@@ -638,7 +638,7 @@ class TunnelAgentTest {
         HttpServer origin = origin(TestSupport.echo());
         FakeRelay a = relay();
         FakeRelay b = relay();
-        start(MicroProxy.bootstrap().withAgent(agent(origin, a, b).connections(2).build()));
+        start(TestBootstrap.bootstrap().withAgent(agent(origin, a, b).connections(2).build()));
         Dial onA = a.next();
         Dial onB = b.next();
 
@@ -682,7 +682,7 @@ class TunnelAgentTest {
             exchange.close();
         });
         FakeRelay relay = relay();
-        start(TunnelProbe.keepalive(MicroProxy.bootstrap().withIdleConnectionTimeout(Duration.ZERO)
+        start(TunnelProbe.keepalive(TestBootstrap.bootstrap().withIdleConnectionTimeout(Duration.ZERO)
                 .withAgent(agent(origin, relay).connections(1).build()),
                 Duration.ofMillis(300), Duration.ofMillis(300)));
         H2TestClient h2 = relayClient(relay.next());
@@ -700,7 +700,7 @@ class TunnelAgentTest {
     void aRelayThatAnswersTheAgentsPingsKeepsItsTunnel() throws Exception {
         HttpServer origin = origin(TestSupport.echo());
         FakeRelay relay = relay();
-        start(TunnelProbe.keepalive(MicroProxy.bootstrap().withIdleConnectionTimeout(Duration.ZERO)
+        start(TunnelProbe.keepalive(TestBootstrap.bootstrap().withIdleConnectionTimeout(Duration.ZERO)
                 .withAgent(agent(origin, relay).connections(1).build()),
                 Duration.ofMillis(200), Duration.ofMillis(300)));
         H2TestClient h2 = relayClient(relay.next());

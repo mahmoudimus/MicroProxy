@@ -33,7 +33,7 @@ class Http2TunnelTest {
     }
 
     private HttpProxyServerBootstrap h2c() {
-        return MicroProxy.bootstrap().withPort(0).withHttp2Cleartext(true);
+        return TestBootstrap.bootstrap().withPort(0).withHttp2Cleartext(true);
     }
 
     private static List<HeaderField> connect(String authority) {

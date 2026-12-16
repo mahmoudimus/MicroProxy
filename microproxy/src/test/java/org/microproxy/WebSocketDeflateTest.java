@@ -54,7 +54,7 @@ class WebSocketDeflateTest {
 
     @Test
     void withContextTakeoverBothWaysFiltersSeePlaintext() throws Exception {
-        startRewriting(MicroProxy.bootstrap());
+        startRewriting(TestBootstrap.bootstrap());
         try (WebSocketPeer.Server server = new WebSocketPeer.Server("permessage-deflate");
                 WebSocketPeer client = WebSocketPeer.connect(proxy, server.port(), OFFER)) {
             assertEquals("permessage-deflate", header(client.head, "Sec-WebSocket-Extensions"));
@@ -79,7 +79,7 @@ class WebSocketDeflateTest {
 
     @Test
     void withoutContextTakeoverEveryMessageStandsAlone() throws Exception {
-        startRewriting(MicroProxy.bootstrap());
+        startRewriting(TestBootstrap.bootstrap());
         // Each peer resets its decompressor after every message, so a proxy that kept its
         // context would send data they cannot read.
         try (WebSocketPeer.Server server = new WebSocketPeer.Server(
@@ -106,7 +106,7 @@ class WebSocketDeflateTest {
 
     @Test
     void contextTakeoverIsDecidedPerDirection() throws Exception {
-        startRewriting(MicroProxy.bootstrap());
+        startRewriting(TestBootstrap.bootstrap());
         // The client resets after each message (and so must the proxy towards the server); the
         // server keeps its context (and so may the proxy towards the client).
         try (WebSocketPeer.Server server = new WebSocketPeer.Server("permessage-deflate; client_no_context_takeover");
@@ -127,7 +127,7 @@ class WebSocketDeflateTest {
 
     @Test
     void smallWindowsGetNoBackReferencesFromTheProxy() throws Exception {
-        startRewriting(MicroProxy.bootstrap());
+        startRewriting(TestBootstrap.bootstrap());
         byte[] block = new byte[2048];
         new Random(7).nextBytes(block);
         byte[] payload = new byte[block.length * 4];
@@ -160,7 +160,7 @@ class WebSocketDeflateTest {
     @Test
     void frameFiltersSeeEachFrameInflatedAndTheProxyCompressesThemAgain() throws Exception {
         List<String> frames = new CopyOnWriteArrayList<>();
-        proxy = MicroProxy.bootstrap().withPort(0).withFiltersSource(HttpFilters.builder()
+        proxy = TestBootstrap.bootstrap().withPort(0).withFiltersSource(HttpFilters.builder()
                 .onWebSocketFrame((frame, fromClient) -> {
                     if (!fromClient || frame.opcode() >= WebSocketFrame.OPCODE_CLOSE) return frame;
                     frames.add(frame.opcode() + "/" + frame.rsv() + "/" + frame.payloadAsText());
@@ -193,7 +193,7 @@ class WebSocketDeflateTest {
             } else {
                 filters.onWebSocketFrame((f, c) -> f);
             }
-            proxy = MicroProxy.bootstrap().withPort(0).withMaxWebSocketMessageSize(64 * 1024)
+            proxy = TestBootstrap.bootstrap().withPort(0).withMaxWebSocketMessageSize(64 * 1024)
                     .withFiltersSource(filters.build()).start();
             try (WebSocketPeer.Server server = new WebSocketPeer.Server("permessage-deflate");
                     WebSocketPeer client = WebSocketPeer.connect(proxy, server.port(), OFFER)) {
@@ -218,7 +218,7 @@ class WebSocketDeflateTest {
 
     @Test
     void invalidCompressedDataClosesWith1002() throws Exception {
-        startRewriting(MicroProxy.bootstrap());
+        startRewriting(TestBootstrap.bootstrap());
         try (WebSocketPeer.Server server = new WebSocketPeer.Server("permessage-deflate");
                 WebSocketPeer client = WebSocketPeer.connect(proxy, server.port(), OFFER)) {
             client.send(WebSocketFrame.of(true, 4, WebSocketFrame.OPCODE_TEXT, new byte[] {(byte) 0xff, (byte) 0xfe, 1}));
@@ -228,7 +228,7 @@ class WebSocketDeflateTest {
 
     @Test
     void uncompressedMessagesStayUncompressed() throws Exception {
-        startRewriting(MicroProxy.bootstrap());
+        startRewriting(TestBootstrap.bootstrap());
         try (WebSocketPeer.Server server = new WebSocketPeer.Server("permessage-deflate");
                 WebSocketPeer client = WebSocketPeer.connect(proxy, server.port(), OFFER)) {
             server.compressReplies = false;
@@ -243,7 +243,7 @@ class WebSocketDeflateTest {
 
     @Test
     void repliesFromFiltersAreCompressedTowardsTheirPeer() throws Exception {
-        proxy = MicroProxy.bootstrap().withPort(0).withFiltersSource((request, ctx) -> new HttpFilters() {
+        proxy = TestBootstrap.bootstrap().withPort(0).withFiltersSource((request, ctx) -> new HttpFilters() {
             @Override
             public List<WebSocketMessage> filterWebSocketMessages(WebSocketMessage message, boolean fromClient) {
                 return fromClient ? List.of(message.withText("answered by the proxy").withFromClient(false))
@@ -262,7 +262,7 @@ class WebSocketDeflateTest {
 
     @Test
     void offersKeepOnlyWhatTheRelayCanRead() throws Exception {
-        startRewriting(MicroProxy.bootstrap());
+        startRewriting(TestBootstrap.bootstrap());
         try (WebSocketPeer.Server server = new WebSocketPeer.Server(null);
                 WebSocketPeer client = WebSocketPeer.connect(proxy, server.port(),
                         "x-webkit-deflate-frame, permessage-deflate; client_max_window_bits, permessage-deflate; foo=1")) {
@@ -279,7 +279,7 @@ class WebSocketDeflateTest {
 
     @Test
     void anExtensionTheProxyCannotReadLeavesFramesAsTheyAre() throws Exception {
-        startRewriting(MicroProxy.bootstrap());
+        startRewriting(TestBootstrap.bootstrap());
         try (WebSocketPeer.Server server = new WebSocketPeer.Server("x-mystery");
                 WebSocketPeer client = WebSocketPeer.connect(proxy, server.port(), OFFER)) {
             client.sendText("ping hello");
@@ -290,7 +290,7 @@ class WebSocketDeflateTest {
 
     @Test
     void withoutFiltersCompressedFramesPassByteForByte() throws Exception {
-        proxy = MicroProxy.bootstrap().withPort(0).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).start();
         try (WebSocketPeer.Server server = new WebSocketPeer.Server("permessage-deflate");
                 WebSocketPeer client = WebSocketPeer.connect(proxy, server.port(), OFFER)) {
             assertEquals("permessage-deflate", header(client.head, "Sec-WebSocket-Extensions"));
@@ -304,7 +304,7 @@ class WebSocketDeflateTest {
     @Test
     void framesOnlyWatchedArePassedCompressed() throws Exception {
         List<Integer> rsv = new CopyOnWriteArrayList<>();
-        proxy = MicroProxy.bootstrap().withPort(0).withFiltersSource((request, ctx) -> new HttpFilters() {
+        proxy = TestBootstrap.bootstrap().withPort(0).withFiltersSource((request, ctx) -> new HttpFilters() {
             @Override
             public void webSocketFrameReceived(WebSocketFrame frame, boolean fromClient) {
                 if (fromClient) rsv.add(frame.rsv());

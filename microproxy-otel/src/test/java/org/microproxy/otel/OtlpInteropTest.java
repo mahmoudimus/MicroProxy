@@ -23,6 +23,7 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.MicroProxy;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 import org.microproxy.extras.JsonForTests;
 
@@ -154,7 +155,7 @@ class OtlpInteropTest {
                 Telemetry telemetry = Telemetry.builder().endpoint(collector.endpoint()).protocol(protocol)
                         .spanQueue(2048, 512, Duration.ofMillis(20)).logQueue(2048, 512, Duration.ofMillis(20))
                         .metricInterval(Duration.ofHours(1)).build();
-                HttpProxyServer proxy = telemetry.install(MicroProxy.bootstrap().withPort(0)).start();
+                HttpProxyServer proxy = telemetry.install(TestBootstrap.bootstrap().withPort(0)).start();
                 try {
                     TestSupport.send(TestSupport.client(proxy), java.net.http.HttpRequest.newBuilder(
                             java.net.URI.create(TestSupport.url(origin, "/interop?x=1")))

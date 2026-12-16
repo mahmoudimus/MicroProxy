@@ -31,6 +31,7 @@ import org.microproxy.H2StreamClient;
 import org.microproxy.Http3Options;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.MicroProxy;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 import org.microproxy.stats.StatsRegistry;
 import org.microproxy.udp.UdpContext;
@@ -100,7 +101,7 @@ class UdpFlowToTargetDropsTest {
         CountDownLatch release = new CountDownLatch(1);
         AtomicBoolean held = new AtomicBoolean();
         AtomicReference<UdpFlow> flowRef = new AtomicReference<>();
-        proxy = MicroProxy.bootstrap().withPort(0).withHttp2Cleartext(true).withConnectUdp(true).withMetrics(true)
+        proxy = TestBootstrap.bootstrap().withPort(0).withHttp2Cleartext(true).withConnectUdp(true).withMetrics(true)
                 .withHttp3Options(Http3Options.builder().connectUdpQueue(maxItems, maxBytes).build())
                 .withUdpInterceptor(new UdpInterceptor() {
                     @Override

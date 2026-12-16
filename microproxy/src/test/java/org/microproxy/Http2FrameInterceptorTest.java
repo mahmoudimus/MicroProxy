@@ -590,7 +590,7 @@ class Http2FrameInterceptorTest {
         try {
             behaviour = (f, d, c) -> f instanceof Http2Frame.Headers h && d == FrameDirection.FROM_CLIENT
                     ? h.withHeader("x-h2c", "seen") : f;
-            proxy = MicroProxy.bootstrap().withPort(0).withHttp2Cleartext(true).withFrameInterceptor(recorder).start();
+            proxy = TestBootstrap.bootstrap().withPort(0).withHttp2Cleartext(true).withFrameInterceptor(recorder).start();
             try (H2TestClient c = H2TestClient.cleartext(proxy.getListenAddress(),
                     "127.0.0.1:" + plain.getAddress().getPort()).handshake()) {
                 c.get(1, "/h2c");
@@ -612,7 +612,7 @@ class Http2FrameInterceptorTest {
             assertEquals("echo:x", post(c, 1, "x").text());
         }
         assertTrue(seen.isEmpty());
-        assertNull(MicroProxy.bootstrap().getFrameInterceptor());
-        assertInstanceOf(FrameInterceptor.class, MicroProxy.bootstrap().withFrameInterceptor(recorder).getFrameInterceptor());
+        assertNull(TestBootstrap.bootstrap().getFrameInterceptor());
+        assertInstanceOf(FrameInterceptor.class, TestBootstrap.bootstrap().withFrameInterceptor(recorder).getFrameInterceptor());
     }
 }

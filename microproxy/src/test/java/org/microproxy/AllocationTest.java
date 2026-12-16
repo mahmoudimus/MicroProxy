@@ -63,7 +63,7 @@ class AllocationTest {
 
     @Test
     void smallKeepAliveRequestsAllocateLittle() throws Exception {
-        proxy = MicroProxy.bootstrap().withPort(0).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).start();
         long perRequest = bytesPerRequest();
         System.out.println("AllocationTest: " + perRequest + " bytes allocated per small keep-alive request");
     }
@@ -75,7 +75,7 @@ class AllocationTest {
      */
     @Test
     void smallKeepAliveRequestsAllocateLittleWithMetrics() throws Exception {
-        proxy = MicroProxy.bootstrap().withPort(0).withName("alloc").withMetrics(true).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withName("alloc").withMetrics(true).start();
         long perRequest = bytesPerRequest();
         System.out.println("AllocationTest: " + perRequest + " bytes allocated per small keep-alive request with metrics");
         org.microproxy.stats.StatsRegistry stats = proxy.getStats();
@@ -160,8 +160,8 @@ class AllocationTest {
      */
     @Test
     void http2StreamsAllocateNoMoreWithMetrics() throws Exception {
-        HttpProxyServer plain = MicroProxy.bootstrap().withPort(0).withHttp2Cleartext(true).start();
-        proxy = MicroProxy.bootstrap().withPort(0).withName("alloc2").withMetrics(true).withHttp2Cleartext(true).start();
+        HttpProxyServer plain = TestBootstrap.bootstrap().withPort(0).withHttp2Cleartext(true).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withName("alloc2").withMetrics(true).withHttp2Cleartext(true).start();
         String authority = "127.0.0.1:" + origin.getLocalPort();
         try (H2TestClient a = H2TestClient.cleartext(plain.getListenAddress(), authority).handshake();
                 H2TestClient b = H2TestClient.cleartext(proxy.getListenAddress(), authority).handshake()) {
@@ -201,9 +201,9 @@ class AllocationTest {
     void http3StreamsAllocateNoMoreWithMetrics() throws Exception {
         org.microproxy.tls.SelfSignedSslContextSource tls = new org.microproxy.tls.SelfSignedSslContextSource();
         String upstream = "http://127.0.0.1:" + origin.getLocalPort();
-        HttpProxyServer plain = MicroProxy.bootstrap().withPort(0).withReverseProxy(upstream).withSslContextSource(tls)
+        HttpProxyServer plain = TestBootstrap.bootstrap().withPort(0).withReverseProxy(upstream).withSslContextSource(tls)
                 .withHttp3(true).start();
-        proxy = MicroProxy.bootstrap().withPort(0).withName("alloc3").withMetrics(true).withReverseProxy(upstream)
+        proxy = TestBootstrap.bootstrap().withPort(0).withName("alloc3").withMetrics(true).withReverseProxy(upstream)
                 .withSslContextSource(tls).withHttp3(true).start();
         try (H3TestClient a = h3(plain, tls); H3TestClient b = h3(proxy, tls)) {
             Comparison bytes = compare(http3Round(a), http3Round(b), 500);

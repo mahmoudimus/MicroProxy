@@ -84,7 +84,7 @@ class InterceptedQuicZeroRttTest {
     @Test
     void theTransparentListenerResumesAndTakesEarlyData() throws Exception {
         H3TestOrigin origin = closing(new H3TestOrigin(originCa));
-        proxy = MicroProxy.bootstrap()
+        proxy = TestBootstrap.bootstrap()
                 .withPort(0)
                 .withTransparent(true)
                 .withTransparentTlsPort(origin.port())
@@ -122,7 +122,7 @@ class InterceptedQuicZeroRttTest {
     @Test
     void http3InsideConnectUdpFlowsResumesAndTakesEarlyDataOnceInAll() throws Exception {
         H3TestOrigin origin = closing(new H3TestOrigin(originCa));
-        proxy = MicroProxy.bootstrap()
+        proxy = TestBootstrap.bootstrap()
                 .withPort(0)
                 .withSslContextSource(TLS)
                 .withHttp3(true)
@@ -176,7 +176,7 @@ class InterceptedQuicZeroRttTest {
     @Test
     void quicInterceptedStreamByStreamGetsNoTickets() throws Exception {
         QuicEchoOrigin origin = closing(new QuicEchoOrigin(originCa, "microproxy-echo"));
-        proxy = MicroProxy.bootstrap()
+        proxy = TestBootstrap.bootstrap()
                 .withPort(0)
                 .withTransparent(true)
                 .withTransparentTlsPort(origin.port())

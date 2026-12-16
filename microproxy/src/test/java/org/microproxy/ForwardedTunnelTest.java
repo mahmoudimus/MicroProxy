@@ -120,7 +120,7 @@ class ForwardedTunnelTest {
      */
     private void start(Way way, HttpProxyServerBootstrap microProxy) {
         this.way = way;
-        HttpProxyServerBootstrap b = MicroProxy.bootstrap().withPort(0).withProxyAlias("corp")
+        HttpProxyServerBootstrap b = TestBootstrap.bootstrap().withPort(0).withProxyAlias("corp")
                 .withServerResolver(ForwardedTunnelTest::resolve)
                 .plusActivityTracker(new ActivityTrackerAdapter() {
                     @Override
@@ -143,7 +143,7 @@ class ForwardedTunnelTest {
 
     /** MicroProxy: intercepts everything, offers HTTP/2 to clients and to servers. */
     private static HttpProxyServerBootstrap microProxy() {
-        return MicroProxy.bootstrap().withPort(0).withProxyAlias("mp")
+        return TestBootstrap.bootstrap().withPort(0).withProxyAlias("mp")
                 .withServerResolver(ForwardedTunnelTest::resolve)
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, serverCa.clientContext()))
                 .withHttp2(true)

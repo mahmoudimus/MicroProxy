@@ -65,7 +65,7 @@ class HttpsTest {
     @Test
     void connectTunnelsTlsEndToEnd() {
         List<String> methods = new CopyOnWriteArrayList<>();
-        proxy = MicroProxy.bootstrap().withPort(0).withFiltersSource(new HttpFiltersSourceAdapter() {
+        proxy = TestBootstrap.bootstrap().withPort(0).withFiltersSource(new HttpFiltersSourceAdapter() {
             @Override
             public HttpFilters filterRequest(org.microproxy.http.HttpRequest req, FlowContext ctx) {
                 methods.add(req.method() + " " + req.uri());
@@ -87,7 +87,7 @@ class HttpsTest {
     void mitmDecryptsRequestsAndResponses() throws Exception {
         List<String> seen = new CopyOnWriteArrayList<>();
         AtomicInteger handshakes = new AtomicInteger();
-        proxy = MicroProxy.bootstrap().withPort(0)
+        proxy = TestBootstrap.bootstrap().withPort(0)
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
                 .plusActivityTracker(new ActivityTrackerAdapter() {
                     @Override
@@ -136,7 +136,7 @@ class HttpsTest {
 
     @Test
     void mitmCanShortCircuitInsideTls() {
-        proxy = MicroProxy.bootstrap().withPort(0)
+        proxy = TestBootstrap.bootstrap().withPort(0)
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
                 .withFiltersSource(new HttpFiltersSourceAdapter() {
                     @Override
@@ -161,7 +161,7 @@ class HttpsTest {
 
     @Test
     void mitmCanBeSkippedPerRequest() {
-        proxy = MicroProxy.bootstrap().withPort(0)
+        proxy = TestBootstrap.bootstrap().withPort(0)
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
                 .withFiltersSource(new HttpFiltersSourceAdapter() {
                     @Override
@@ -184,7 +184,7 @@ class HttpsTest {
     @Test
     void mitmRefusesUntrustedUpstreamCertificates() {
         // The proxy validates the origin against the JDK trust store, which does not know originCa.
-        proxy = MicroProxy.bootstrap().withPort(0)
+        proxy = TestBootstrap.bootstrap().withPort(0)
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa))
                 .start();
         // The server handshake waits for the client's ClientHello, so the CONNECT succeeds and the

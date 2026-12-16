@@ -62,7 +62,7 @@ class HeaderLimitsTest {
      * request itself: {@code fields=<n> check=<x-check>}, what it saw of the request head.
      */
     private void start(Consumer<HttpProxyServerBootstrap> configure) {
-        HttpProxyServerBootstrap b = MicroProxy.bootstrap().withPort(0).withName(NAME).withMetrics(true)
+        HttpProxyServerBootstrap b = TestBootstrap.bootstrap().withPort(0).withName(NAME).withMetrics(true)
                 .withSslContextSource(tls).withHttp2(true).withHttp3(true).plusActivityTracker(flows)
                 .withFiltersSource((request, ctx) -> new HttpFiltersAdapter(request, ctx) {
                     @Override
@@ -423,7 +423,7 @@ class HeaderLimitsTest {
 
     @Test
     void anHttp1ResponseOverTheCountIsABadGateway() throws Exception {
-        proxy = MicroProxy.bootstrap().withPort(0).plusActivityTracker(flows).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).plusActivityTracker(flows).start();
         assertTrue(rawGet(proxy, h1Origin(100).port()).startsWith("HTTP/1.1 200 "));
         assertTrue(rawGet(proxy, h1Origin(101).port()).startsWith("HTTP/1.1 502 "));
         assertBadGateway(FlowRecord.Kind.HTTP1);
@@ -431,10 +431,10 @@ class HeaderLimitsTest {
 
     @Test
     void theResponseLimitFollowsHttp1sCount() throws Exception {
-        proxy = MicroProxy.bootstrap().withPort(0).withLittleProxyCompatibility().start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withLittleProxyCompatibility().start();
         assertTrue(rawGet(proxy, h1Origin(300).port()).startsWith("HTTP/1.1 200 "), "no limit for LittleProxy");
         proxy.abort();
-        proxy = MicroProxy.bootstrap().withPort(0).withMaxHeadersCount(10).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withMaxHeadersCount(10).start();
         assertTrue(rawGet(proxy, h1Origin(10).port()).startsWith("HTTP/1.1 200 "));
         assertTrue(rawGet(proxy, h1Origin(11).port()).startsWith("HTTP/1.1 502 "));
     }
@@ -443,7 +443,7 @@ class HeaderLimitsTest {
     static final CertificateAuthority proxyCa = CertificateAuthority.generate("Header Limits Proxy CA");
 
     private HttpProxyServerBootstrap mitm() {
-        return MicroProxy.bootstrap().withPort(0).plusActivityTracker(flows)
+        return TestBootstrap.bootstrap().withPort(0).plusActivityTracker(flows)
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()));
     }
 

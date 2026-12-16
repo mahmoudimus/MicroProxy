@@ -92,7 +92,7 @@ class AddonsTest {
     }
 
     private HttpClient start(HttpFiltersSource... addons) {
-        proxy = MicroProxy.bootstrap().withPort(0).withFiltersSource(HttpFiltersChain.of(addons)).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withFiltersSource(HttpFiltersChain.of(addons)).start();
         return client(proxy);
     }
 

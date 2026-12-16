@@ -27,7 +27,7 @@ class Http3ReverseProxyTest {
     void setUp() {
         origin = TestSupport.origin(TestSupport.echo());
         tls = new SelfSignedSslContextSource();
-        proxy = MicroProxy.bootstrap()
+        proxy = TestBootstrap.bootstrap()
                 .withPort(0)
                 .withReverseProxy("http://127.0.0.1:" + origin.getAddress().getPort())
                 .withSslContextSource(tls)
@@ -88,7 +88,7 @@ class Http3ReverseProxyTest {
             exchange.sendResponseHeaders(200, -1);
             exchange.close();
         });
-        HttpProxyServer stripping = MicroProxy.bootstrap()
+        HttpProxyServer stripping = TestBootstrap.bootstrap()
                 .withPort(0)
                 .withReverseProxy("http://127.0.0.1:" + advertising.getAddress().getPort())
                 .withSslContextSource(tls)

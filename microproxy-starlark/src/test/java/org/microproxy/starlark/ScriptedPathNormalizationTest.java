@@ -10,6 +10,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.MicroProxy;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 
 /** A script's {@code on_request} sees the path that path normalization made, and that is the one forwarded. */
@@ -38,7 +39,7 @@ class ScriptedPathNormalizationTest {
     }
 
     private HttpProxyServer start(boolean normalize) throws Exception {
-        return MicroProxy.bootstrap().withPort(0)
+        return TestBootstrap.bootstrap().withPort(0)
                 .withReverseProxy("http://127.0.0.1:" + origin.getAddress().getPort())
                 .withNormalizePath(normalize)
                 .withFiltersSource(ScriptedProxy.builder(SCRIPT, "paths.star").build())

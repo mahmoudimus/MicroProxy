@@ -59,6 +59,9 @@ class Http3CodecAbsentTest {
 
     private Object bootstrap() throws Exception {
         Object b = load("org.microproxy.MicroProxy").getMethod("bootstrap").invoke(null);
+        Class<?> destinationPolicy = load("org.microproxy.DestinationPolicy");
+        load("org.microproxy.HttpProxyServerBootstrap").getMethod("withDestinationPolicy", destinationPolicy)
+                .invoke(b, destinationPolicy.getMethod("permitAll").invoke(null));
         load("org.microproxy.HttpProxyServerBootstrap").getMethod("withPort", int.class).invoke(b, 0);
         return b;
     }

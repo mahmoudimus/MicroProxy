@@ -25,6 +25,7 @@ import org.microproxy.FlowTrace;
 import org.microproxy.FlowTracer;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.MicroProxy;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 import org.microproxy.http.HttpHeaders;
 import org.microproxy.otel.Telemetry;
@@ -106,7 +107,7 @@ class ScriptedTraceTest {
     void scriptsReadTheIdsAndAddToTheSpan() throws Exception {
         origin = origin(echo());
         List<Recorded> traces = new CopyOnWriteArrayList<>();
-        proxy = MicroProxy.bootstrap().withPort(0)
+        proxy = TestBootstrap.bootstrap().withPort(0)
                 .withFiltersSource(ScriptedProxy.builder(SCRIPT, "trace.star").build())
                 .withTracer(new FlowTracer() {
                     @Override
@@ -131,7 +132,7 @@ class ScriptedTraceTest {
     void theReadmesExampleRuns() throws Exception {
         origin = origin(echo());
         List<Recorded> traces = new CopyOnWriteArrayList<>();
-        proxy = MicroProxy.bootstrap().withPort(0)
+        proxy = TestBootstrap.bootstrap().withPort(0)
                 .withFiltersSource(ScriptedProxy.builder(ScriptedReadmeTest.inDocs(README), "readme.star").build())
                 .withTracer((flow, request) -> {
                     Recorded r = new Recorded();
@@ -147,7 +148,7 @@ class ScriptedTraceTest {
     @Test
     void withoutATracerTheIdsAreNoneAndTheCallsDoNothing() throws Exception {
         origin = origin(echo());
-        proxy = MicroProxy.bootstrap().withPort(0)
+        proxy = TestBootstrap.bootstrap().withPort(0)
                 .withFiltersSource(ScriptedProxy.builder(SCRIPT, "trace.star").build()).start();
         HttpResponse<String> response = get(client(proxy), url(origin, "/untraced"));
         assertEquals(200, response.statusCode());
@@ -171,7 +172,7 @@ class ScriptedTraceTest {
             Telemetry telemetry = Telemetry.builder().endpoint("http://127.0.0.1:" + collector.getAddress().getPort())
                     .protocol(Telemetry.Protocol.HTTP_JSON).metrics(false).logs(false)
                     .spanQueue(64, 64, Duration.ofMillis(10)).build();
-            proxy = telemetry.install(MicroProxy.bootstrap().withPort(0)
+            proxy = telemetry.install(TestBootstrap.bootstrap().withPort(0)
                     .withFiltersSource(ScriptedProxy.builder(SCRIPT, "trace.star").build())).start();
             HttpResponse<String> response = TestSupport.send(client(proxy),
                     HttpRequest.newBuilder(URI.create(url(origin, "/exported"))).header("X-Tenant", "acme").build());

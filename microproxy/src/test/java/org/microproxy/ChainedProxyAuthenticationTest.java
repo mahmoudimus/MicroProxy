@@ -81,7 +81,7 @@ class ChainedProxyAuthenticationTest {
 
     /** An upstream proxy, optionally requiring credentials, that records what reaches it. */
     private HttpProxyServer upstream(boolean requireAuth) {
-        HttpProxyServerBootstrap b = MicroProxy.bootstrap().withProxyAlias("upstream")
+        HttpProxyServerBootstrap b = TestBootstrap.bootstrap().withProxyAlias("upstream")
                 .plusActivityTracker(new ActivityTrackerAdapter() {
                     @Override
                     public void requestReceivedFromClient(FlowContext ctx, org.microproxy.http.HttpRequest request) {
@@ -116,7 +116,7 @@ class ChainedProxyAuthenticationTest {
     void authenticatedUserReachesTheChainedProxyManager() throws Exception {
         List<ClientDetails> seen = new CopyOnWriteArrayList<>();
         List<String> users = new CopyOnWriteArrayList<>();
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap()
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap()
                 .withProxyAuthenticator(only("user1", "user2", null))
                 .withChainProxyManager((request, queue, details) -> {
                     seen.add(details);
@@ -137,7 +137,7 @@ class ChainedProxyAuthenticationTest {
     @Test
     void clientCredentialsAreNotForwardedToAnUpstreamWithoutCredentials() {
         HttpProxyServer up = upstream(false);
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap()
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap()
                 .withProxyAuthenticator(only("clientUser", "clientPass", null))
                 .withChainProxyManager(always(http(up.getListenAddress()))));
         HttpResponse<String> response = get(proxy, url(origin, "/"), basic("clientUser", "clientPass"));
@@ -149,7 +149,7 @@ class ChainedProxyAuthenticationTest {
     @Test
     void eachProxyChecksItsOwnCredentials() throws Exception {
         HttpProxyServer up = upstream(true);
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap()
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap()
                 .withProxyAuthenticator(only("clientUser", "clientPass", null))
                 .withChainProxyManager(always(authenticated(up.getListenAddress(), "upstreamUser", "upstreamPass"))));
         assertEquals(200, get(proxy, url(origin, "/"), basic("clientUser", "clientPass")).statusCode());
@@ -162,7 +162,7 @@ class ChainedProxyAuthenticationTest {
     @Test
     void upstream407IsRelayedForPlainRequests() throws Exception {
         HttpProxyServer up = upstream(true);
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap()
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap()
                 .withChainProxyManager(always(authenticated(up.getListenAddress(), "upstreamUser", "wrong"))));
         HttpResponse<String> response = get(proxy, url(origin, "/"), null);
         // As in LittleProxy: the status reaches the client, the hop-by-hop Proxy-Authenticate does not
@@ -177,7 +177,7 @@ class ChainedProxyAuthenticationTest {
         // LittleProxy scenario 3: the downstream does not authenticate, so the client's
         // Proxy-Authorization is a hop-by-hop header the downstream drops.
         HttpProxyServer up = upstream(true);
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withChainProxyManager(always(http(up.getListenAddress()))));
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withChainProxyManager(always(http(up.getListenAddress()))));
         HttpResponse<String> response = get(proxy, url(origin, "/"), basic("upstreamUser", "upstreamPass"));
         assertEquals(407, response.statusCode());
         assertEquals(List.of("none"), upstreamProxyAuthorization);
@@ -186,7 +186,7 @@ class ChainedProxyAuthenticationTest {
     @Test
     void upstream407OnConnectIsBadGateway() throws Exception {
         HttpProxyServer up = upstream(true);
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap()
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap()
                 .withChainProxyManager(always(authenticated(up.getListenAddress(), "upstreamUser", "wrong"))));
         try (Socket s = open(proxy.getListenAddress())) {
             assertEquals(502, status(connect(s, secureTarget())));

@@ -81,7 +81,7 @@ class ReverseTunnelRoutingTest {
 
     private HttpProxyServer relay(RelayOptions.Builder options, HttpFiltersSource filters, HttpCache cache) {
         SslContextSource tls = () -> TUNNEL_TLS;
-        HttpProxyServerBootstrap b = MicroProxy.bootstrap().withPort(0)
+        HttpProxyServerBootstrap b = TestBootstrap.bootstrap().withPort(0)
                 .withRelay(options.authenticator(TOKENS).tunnelPort(0).tls(tls).build())
                 .plusActivityTracker(flows);
         if (filters != null) b.withFiltersSource(filters);
@@ -93,7 +93,7 @@ class ReverseTunnelRoutingTest {
 
     /** A real agent of {@code backend} in front of {@code origin}, its tunnel up once this returns. */
     private void agent(HttpProxyServer relay, String backend, String token, Origin origin) {
-        HttpProxyServer agent = MicroProxy.bootstrap().withAgent(AgentOptions.builder()
+        HttpProxyServer agent = TestBootstrap.bootstrap().withAgent(AgentOptions.builder()
                 .relay(URI.create("https://localhost:" + TunnelProbe.tunnelPort(relay)))
                 .backend(backend)
                 .target(ReverseProxyMode.parse("http://127.0.0.1:" + origin.server().getAddress().getPort()))

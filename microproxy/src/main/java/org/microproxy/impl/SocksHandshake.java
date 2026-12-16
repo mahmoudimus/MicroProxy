@@ -273,6 +273,7 @@ final class SocksHandshake {
             case ProxyFailure.UnknownBackend f -> Socks.REPLY_GENERAL_FAILURE;
             case ProxyFailure.BadRequest f -> Socks.REPLY_GENERAL_FAILURE;
             case ProxyFailure.RequestTooLarge f -> Socks.REPLY_GENERAL_FAILURE;
+            case ProxyFailure.DestinationDenied f -> Socks.REPLY_NOT_ALLOWED;
         };
     }
 

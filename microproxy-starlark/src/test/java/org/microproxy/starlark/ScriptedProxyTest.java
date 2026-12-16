@@ -30,6 +30,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.MicroProxy;
+import org.microproxy.TestBootstrap;
 
 class ScriptedProxyTest {
 
@@ -48,7 +49,7 @@ class ScriptedProxyTest {
     }
 
     private void start(ScriptedProxy script) {
-        proxy = MicroProxy.bootstrap().withPort(0).withFiltersSource(script).withChainProxyManager(script).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withFiltersSource(script).withChainProxyManager(script).start();
     }
 
     private void start(String source) throws Exception {

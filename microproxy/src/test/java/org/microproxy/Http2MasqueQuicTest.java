@@ -73,7 +73,7 @@ class Http2MasqueQuicTest {
 
     /** A forward proxy serving h2c and CONNECT-UDP, deciding on the QUIC of flows to any port. */
     private HttpProxyServerBootstrap forwardProxy() {
-        return MicroProxy.bootstrap()
+        return TestBootstrap.bootstrap()
                 .withPort(0)
                 .withHttp2Cleartext(true)
                 .withConnectUdp(true)

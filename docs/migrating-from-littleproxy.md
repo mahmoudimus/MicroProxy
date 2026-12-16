@@ -196,6 +196,12 @@ The public API keeps LittleProxy's shape (`HttpProxyServerBootstrap`, `HttpFilte
 
 ## Behaviour differences
 
+**Internal destinations are denied by default.** LittleProxy connects to whatever a request names.
+MicroProxy answers `403` for loopback, private, link-local (instance metadata), reserved and
+multicast addresses, IPv6 forms of them and local host names. Embedders that proxy to such
+addresses call `withDestinationPolicy(DestinationPolicy.permitAll())` or allow specific ranges
+(see [Security](security.md#which-servers-clients-can-reach-ssrf)).
+
 Where MicroProxy deliberately behaves otherwise than LittleProxy and a filter may depend on it,
 a [protocol policy](guides/protocol-policies.md) field chooses, for HTTP/1, HTTP/2 or HTTP/3
 clients separately. `ProtocolPolicy.littleProxy()` sets the behavior fields below to LittleProxy's

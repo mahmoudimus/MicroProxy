@@ -92,7 +92,7 @@ class AuthenticationSchemesTest {
     }
 
     private HttpProxyServerBootstrap bootstrap(ProxyAuthenticator authenticator) {
-        return MicroProxy.bootstrap().withPort(0).withProxyAuthenticator(authenticator)
+        return TestBootstrap.bootstrap().withPort(0).withProxyAuthenticator(authenticator)
                 .withFiltersSource(new HttpFiltersSourceAdapter() {
                     @Override
                     public HttpFilters filterRequest(HttpRequest request, FlowContext ctx) {

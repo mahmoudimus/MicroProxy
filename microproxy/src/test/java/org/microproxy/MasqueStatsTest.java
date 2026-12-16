@@ -43,7 +43,7 @@ class MasqueStatsTest {
     }
 
     private HttpProxyServerBootstrap forwardProxy() {
-        return MicroProxy.bootstrap().withPort(0).withSslContextSource(TLS).withHttp3(true).withMetrics(true);
+        return TestBootstrap.bootstrap().withPort(0).withSslContextSource(TLS).withHttp3(true).withMetrics(true);
     }
 
     private H3TestClient client(boolean datagrams) throws IOException {

@@ -13,6 +13,7 @@ import java.util.Properties;
 import org.junit.jupiter.api.Test;
 import org.microproxy.MicroProxy;
 import org.microproxy.ProxyProtocolMode;
+import org.microproxy.TestBootstrap;
 
 /** PROXY protocol signature detection, trusted sources and the mode's configuration. */
 class ProxyProtocolDetectionTest {
@@ -108,7 +109,7 @@ class ProxyProtocolDetectionTest {
 
     @Test
     void theBooleanSetterMapsToRequiredOrOff() {
-        DefaultHttpProxyServerBootstrap b = (DefaultHttpProxyServerBootstrap) MicroProxy.bootstrap();
+        DefaultHttpProxyServerBootstrap b = (DefaultHttpProxyServerBootstrap) TestBootstrap.bootstrap();
         assertEquals(ProxyProtocolMode.OFF, b.proxyProtocolMode);
         b.withAcceptProxyProtocol(true);
         assertEquals(ProxyProtocolMode.REQUIRED, b.proxyProtocolMode);

@@ -106,7 +106,7 @@ class ReverseTunnelSameListenerTest {
                 tracked.add(httpRequest.uri());
             }
         };
-        HttpProxyServerBootstrap b = MicroProxy.bootstrap().withPort(0).withRelay(options.build())
+        HttpProxyServerBootstrap b = TestBootstrap.bootstrap().withPort(0).withRelay(options.build())
                 .withFiltersSource(counting).plusActivityTracker(flows).plusActivityTracker(requests);
         if (tls) b.withSslContextSource(() -> RELAY_TLS);
         HttpProxyServer relay = b.start();
@@ -134,7 +134,7 @@ class ReverseTunnelSameListenerTest {
                 .backoff(RetryBackoff.fixed(Duration.ofMillis(50)));
         if (tls) options.trust(CA.clientContext());
         else options.allowPlaintextForTests(true);
-        HttpProxyServer agent = MicroProxy.bootstrap().withAgent(options.build()).start();
+        HttpProxyServer agent = TestBootstrap.bootstrap().withAgent(options.build()).start();
         closing.add(agent::abort);
         TestSupport.eventually("the tunnel of nb", () -> TunnelProbe.agents(relay, "nb") == before + 1);
     }
@@ -194,7 +194,7 @@ class ReverseTunnelSameListenerTest {
         // connection limits (it is no agent's until its head is read); once upgraded, the tunnel
         // is the relay's, as on a tunnel port, and its slot is given back.
         HttpServer origin = origin();
-        HttpProxyServer relay = MicroProxy.bootstrap().withPort(0).withRelay(options().build())
+        HttpProxyServer relay = TestBootstrap.bootstrap().withPort(0).withRelay(options().build())
                 .withSslContextSource(() -> RELAY_TLS).withGlobalDownstreamMaxConnections(1).start();
         closing.add(relay::abort);
         agent(relay, origin, true);
@@ -355,7 +355,7 @@ class ReverseTunnelSameListenerTest {
                 .connections(1)
                 .backoff(RetryBackoff.fixed(Duration.ofMillis(50)))
                 .build();
-        HttpProxyServer agent = MicroProxy.bootstrap().withAgent(options).start();
+        HttpProxyServer agent = TestBootstrap.bootstrap().withAgent(options).start();
         closing.add(agent::abort);
         TestSupport.eventually("the tunnel of nb", () -> TunnelProbe.hasAgents(relay, "nb"));
         assertEquals(200, exchange(relay, get(PATH)));
@@ -398,14 +398,14 @@ class ReverseTunnelSameListenerTest {
     @Test
     void anH2cOnlyListenerRefusesSameListenerEvenWithATunnelPort() {
         String e = assertThrows(IllegalStateException.class, () -> {
-            HttpProxyServer relay = MicroProxy.bootstrap().withPort(0).withHttp2CleartextOnly(true)
+            HttpProxyServer relay = TestBootstrap.bootstrap().withPort(0).withHttp2CleartextOnly(true)
                     .withRelay(options().tunnelPort(0).tls(() -> RELAY_TLS).allowPlaintextForTests(true).build())
                     .start();
             closing.add(relay::abort);
         }).getMessage();
         assertTrue(e.contains("h2c-only"), e);
         // Without sameListener such a relay starts: its agents use the tunnel port.
-        HttpProxyServer relay = MicroProxy.bootstrap().withPort(0).withHttp2CleartextOnly(true)
+        HttpProxyServer relay = TestBootstrap.bootstrap().withPort(0).withHttp2CleartextOnly(true)
                 .withRelay(options().sameListener(false).tunnelPort(0).tls(() -> RELAY_TLS).build()).start();
         closing.add(relay::abort);
         assertTrue(TunnelProbe.tunnelPort(relay) > 0);

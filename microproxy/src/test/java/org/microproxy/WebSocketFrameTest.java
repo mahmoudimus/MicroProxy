@@ -54,7 +54,7 @@ class WebSocketFrameTest {
     void framesAreDecodedForFiltersAndRelayedUnchanged() throws Exception {
         List<Seen> seen = new CopyOnWriteArrayList<>();
         List<byte[]> raw = new CopyOnWriteArrayList<>();
-        proxy = MicroProxy.bootstrap().withPort(0).withMaxWebSocketFrameBufferSize(1000)
+        proxy = TestBootstrap.bootstrap().withPort(0).withMaxWebSocketFrameBufferSize(1000)
                 .withFiltersSource(new HttpFiltersSourceAdapter() {
                     @Override
                     public HttpFilters filterRequest(HttpRequest req, FlowContext ctx) {
@@ -143,7 +143,7 @@ class WebSocketFrameTest {
 
     @Test
     void filtersRewriteAndDropFramesInBothDirections() throws Exception {
-        proxy = MicroProxy.bootstrap().withPort(0).withMaxWebSocketFrameBufferSize(1000)
+        proxy = TestBootstrap.bootstrap().withPort(0).withMaxWebSocketFrameBufferSize(1000)
                 .withFiltersSource(new HttpFiltersSourceAdapter() {
                     @Override
                     public HttpFilters filterRequest(HttpRequest req, FlowContext ctx) {

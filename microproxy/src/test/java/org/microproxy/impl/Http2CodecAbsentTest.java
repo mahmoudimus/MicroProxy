@@ -60,6 +60,9 @@ class Http2CodecAbsentTest {
     private Object bootstrap(Object proxyCa) throws Exception {
         Class<?> bootstrapType = load("org.microproxy.HttpProxyServerBootstrap");
         Object b = load("org.microproxy.MicroProxy").getMethod("bootstrap").invoke(null);
+        Class<?> destinationPolicy = load("org.microproxy.DestinationPolicy");
+        load("org.microproxy.HttpProxyServerBootstrap").getMethod("withDestinationPolicy", destinationPolicy)
+                .invoke(b, destinationPolicy.getMethod("permitAll").invoke(null));
         bootstrapType.getMethod("withPort", int.class).invoke(b, 0);
         Class<?> caType = load("org.microproxy.tls.CertificateAuthority");
         Object mitm = load("org.microproxy.tls.CertificateAuthorityMitmManager")
@@ -174,6 +177,9 @@ class Http2CodecAbsentTest {
         Class<?> bootstrapType = load("org.microproxy.HttpProxyServerBootstrap");
         for (String option : new String[] {"withHttp2", "withHttp2Upstream", "withHttp2Cleartext"}) {
             Object b = load("org.microproxy.MicroProxy").getMethod("bootstrap").invoke(null);
+            Class<?> destinationPolicy = load("org.microproxy.DestinationPolicy");
+            load("org.microproxy.HttpProxyServerBootstrap").getMethod("withDestinationPolicy", destinationPolicy)
+                    .invoke(b, destinationPolicy.getMethod("permitAll").invoke(null));
             bootstrapType.getMethod("withPort", int.class).invoke(b, 0);
             bootstrapType.getMethod(option, boolean.class).invoke(b, true);
             InvocationTargetException e = assertThrows(InvocationTargetException.class, () -> start(b));

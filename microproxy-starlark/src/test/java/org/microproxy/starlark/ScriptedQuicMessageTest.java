@@ -36,6 +36,7 @@ import org.microproxy.DoqOrigin;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.HttpProxyServerBootstrap;
 import org.microproxy.MicroProxy;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 import org.microproxy.dns.DnsMessage;
 import org.microproxy.quic.MessageFramer;
@@ -153,7 +154,7 @@ class ScriptedQuicMessageTest {
         closeables.add(origin);
         ScriptedProxy script = ScriptedProxy.builder(source, "messages.star").build();
         assertTrue(script.definesQuicHooks());
-        HttpProxyServerBootstrap bootstrap = MicroProxy.bootstrap()
+        HttpProxyServerBootstrap bootstrap = TestBootstrap.bootstrap()
                 .withPort(0)
                 .withTransparent(true)
                 .withTransparentTlsPort(origin.port())

@@ -122,7 +122,7 @@ class ReverseTunnelAccessTest {
         SslContextSource tls = () -> TUNNEL_TLS;
         RelayOptions.Builder r = RelayOptions.builder().authenticator(TOKENS).tunnelPort(0).tls(tls);
         options.accept(r);
-        HttpProxyServerBootstrap b = MicroProxy.bootstrap().withPort(0).withHttp2Cleartext(true).withRelay(r.build());
+        HttpProxyServerBootstrap b = TestBootstrap.bootstrap().withPort(0).withHttp2Cleartext(true).withRelay(r.build());
         if (more != null) more.accept(b);
         HttpProxyServer relay = b.start();
         closing.add(relay::abort);
@@ -140,7 +140,7 @@ class ReverseTunnelAccessTest {
                 .connections(1)
                 .backoff(RetryBackoff.fixed(Duration.ofMillis(50)));
         if (more != null) a = more.apply(a);
-        HttpProxyServer agent = MicroProxy.bootstrap().withAgent(a.build()).start();
+        HttpProxyServer agent = TestBootstrap.bootstrap().withAgent(a.build()).start();
         closing.add(agent::abort);
         TestSupport.eventually("agent for " + backend, () -> TunnelProbe.hasAgents(relay, backend));
         return agent;
@@ -717,24 +717,24 @@ class ReverseTunnelAccessTest {
 
         // Startup refuses combining withProxyAuthenticator with RelayOptions.userAuthenticator or backend access.
         SslContextSource tls = () -> TUNNEL_TLS;
-        assertThrows(IllegalStateException.class, () -> MicroProxy.bootstrap().withPort(0)
+        assertThrows(IllegalStateException.class, () -> TestBootstrap.bootstrap().withPort(0)
                 .withProxyAuthenticator((u, p) -> true)
                 .withRelay(RelayOptions.builder().authenticator(TOKENS).tunnelPort(0).tls(tls)
                         .userAuthenticator(auth).build())
                 .start());
-        assertThrows(IllegalStateException.class, () -> MicroProxy.bootstrap().withPort(0)
+        assertThrows(IllegalStateException.class, () -> TestBootstrap.bootstrap().withPort(0)
                 .withProxyAuthenticator((u, p) -> true)
                 .withRelay(RelayOptions.builder().authenticator(TOKENS).tunnelPort(0).tls(tls)
                         .backend("pub").access(Access.PUBLIC).build())
                 .start());
 
         // Startup refuses combining HttpCache with userAuthenticator or non-public backend access.
-        assertThrows(IllegalStateException.class, () -> MicroProxy.bootstrap().withPort(0)
+        assertThrows(IllegalStateException.class, () -> TestBootstrap.bootstrap().withPort(0)
                 .withHttpCache(HttpCache.builder().build())
                 .withRelay(RelayOptions.builder().authenticator(TOKENS).tunnelPort(0).tls(tls)
                         .userAuthenticator(auth).build())
                 .start());
-        assertThrows(IllegalStateException.class, () -> MicroProxy.bootstrap().withPort(0)
+        assertThrows(IllegalStateException.class, () -> TestBootstrap.bootstrap().withPort(0)
                 .withHttpCache(HttpCache.builder().build())
                 .withRelay(RelayOptions.builder().authenticator(TOKENS).tunnelPort(0).tls(tls)
                         .backend("priv").access(Access.users("alice")).build())

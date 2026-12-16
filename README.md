@@ -109,6 +109,15 @@ Next: the [Quick start](docs/getting-started/quick-start.md), [Your first
 filter](docs/getting-started/first-filter.md) (with the imports) and [Your first Starlark
 script](docs/getting-started/first-script.md).
 
+## Security note: internal destinations are denied
+
+The proxy refuses to connect to loopback, private and link-local addresses (cloud instance
+metadata among them), reserved ranges, IPv6 forms of those, and its own listeners: `403`, in the
+library and on the command line. Allow the destinations you mean to reach with
+`--allow-internal <cidr|host>` or `DestinationPolicy.builder().allow(...)`, or restore the old
+behaviour with `--allow-all-destinations` or `DestinationPolicy.permitAll()`. See
+[Security](docs/security.md#which-servers-clients-can-reach-ssrf).
+
 ## Install
 
 All modules are on Maven Central under `io.github.mahmoudimus`, at the same version. The core

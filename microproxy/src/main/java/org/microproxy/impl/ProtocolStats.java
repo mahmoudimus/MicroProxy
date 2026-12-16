@@ -205,6 +205,42 @@ final class ProtocolStats {
     }
 
     // ---------------------------------------------------------------------------------------
+    // destination.*
+    // ---------------------------------------------------------------------------------------
+
+    /** {@code destination.*}: what the destination policy ({@link org.microproxy.DestinationPolicy}) denied and allowed. */
+    static final class DestinationStats {
+        final Counter denied;
+        private final java.util.Map<org.microproxy.DestinationPolicy.Reason, Counter> deniedBy =
+                new java.util.EnumMap<>(org.microproxy.DestinationPolicy.Reason.class);
+        final Counter allowedByOperator;
+
+        DestinationStats(StatsRegistry registry) {
+            denied = registry.counter("destination.denied", "Destinations the policy refused, by any reason");
+            for (org.microproxy.DestinationPolicy.Reason reason : org.microproxy.DestinationPolicy.Reason.values()) {
+                if (reason.denied()) {
+                    deniedBy.put(reason, registry.counter("destination.denied." + reason.code(),
+                            "Destinations the policy refused, by reason"));
+                }
+            }
+            allowedByOperator = registry.counter("destination.allowed_by_operator",
+                    "Connections to an internal destination that an operator allowance let through");
+        }
+
+        /** Counts a refusal. */
+        void denied(org.microproxy.DestinationPolicy.Reason reason) {
+            denied.inc();
+            Counter byReason = deniedBy.get(reason);
+            if (byReason != null) byReason.inc();
+        }
+
+        /** Counts a use of an operator allowance. */
+        void allowedByOperator() {
+            allowedByOperator.inc();
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------
     // masque.*
     // ---------------------------------------------------------------------------------------
 

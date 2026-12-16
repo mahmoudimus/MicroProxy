@@ -48,7 +48,7 @@ public final class H2specTarget {
     };
 
     static HttpProxyServer start(int port) {
-        return MicroProxy.bootstrap()
+        return TestBootstrap.bootstrap()
                 .withPort(port)
                 .withFrameInterceptor(Boolean.getBoolean("h2spec.intercept") ? COPYING : null)
                 .withHttp2Cleartext(true)

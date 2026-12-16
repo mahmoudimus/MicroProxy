@@ -73,7 +73,7 @@ class AltSvcStrippingTest {
     }
 
     private static HttpProxyServerBootstrap intercepting() {
-        return MicroProxy.bootstrap().withPort(0)
+        return TestBootstrap.bootstrap().withPort(0)
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()));
     }
 
@@ -84,7 +84,7 @@ class AltSvcStrippingTest {
 
     @Test
     void aPlainForwardProxyPassesAltSvcOn() {
-        proxy = MicroProxy.bootstrap().withPort(0).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).start();
         assertEquals(ADVERTISED, altSvc(get(client(proxy), url(origin, "/"))));
     }
 
@@ -98,7 +98,7 @@ class AltSvcStrippingTest {
 
     @Test
     void transparentProxiesStripByDefault() {
-        proxy = MicroProxy.bootstrap().withPort(0).withTransparent(true).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withTransparent(true).start();
         assertEquals(STRIPPED, altSvc(get(client(proxy), url(origin, "/"))));
     }
 
@@ -150,7 +150,7 @@ class AltSvcStrippingTest {
         proxy = intercepting().withAltSvcH3Stripping(false).start();
         assertEquals(ADVERTISED, altSvc(get(client(proxy, proxyCa.clientContext()), url(secureOrigin, "/"))));
         proxy.abort();
-        proxy = MicroProxy.bootstrap().withPort(0).withoutHttp3Advertisement().start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withoutHttp3Advertisement().start();
         assertEquals(STRIPPED, altSvc(get(client(proxy), url(origin, "/"))));
     }
 
@@ -158,7 +158,7 @@ class AltSvcStrippingTest {
     void filtersSeeServerResponsesStrippedAndShortCircuitsAreStrippedToo() {
         List<String> seenBeforeStripping = new CopyOnWriteArrayList<>();
         List<String> seenByProxyToClient = new CopyOnWriteArrayList<>();
-        proxy = MicroProxy.bootstrap().withPort(0).withoutHttp3Advertisement()
+        proxy = TestBootstrap.bootstrap().withPort(0).withoutHttp3Advertisement()
                 .withFiltersSource(new HttpFiltersSourceAdapter() {
                     @Override
                     public HttpFilters filterRequest(HttpRequest originalRequest, FlowContext flowContext) {
@@ -214,9 +214,9 @@ class AltSvcStrippingTest {
         Path props = Files.createTempFile("altsvc", ".properties");
         try {
             Files.writeString(props, "strip_alt_svc_h3=true\n");
-            assertTrue(BootstrapView.stripsAltSvcH3(MicroProxy.bootstrapFromFile(props)));
+            assertTrue(BootstrapView.stripsAltSvcH3(TestBootstrap.bootstrapFromFile(props)));
             Files.writeString(props, "transparent=true\nstrip_alt_svc_h3=false\n");
-            assertFalse(BootstrapView.stripsAltSvcH3(MicroProxy.bootstrapFromFile(props)));
+            assertFalse(BootstrapView.stripsAltSvcH3(TestBootstrap.bootstrapFromFile(props)));
         } finally {
             Files.delete(props);
         }

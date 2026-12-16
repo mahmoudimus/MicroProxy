@@ -106,7 +106,7 @@ class MitmHandshakeClosedTest {
     }
 
     private HttpProxyServerBootstrap proxy(Stack stack) throws Exception {
-        return MicroProxy.bootstrap().withPort(0)
+        return TestBootstrap.bootstrap().withPort(0)
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, stack.context()))
                 .plusActivityTracker(flows)
                 .plusActivityTracker(new ActivityTrackerAdapter() {

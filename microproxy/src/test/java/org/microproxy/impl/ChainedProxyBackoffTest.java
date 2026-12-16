@@ -29,6 +29,7 @@ import org.microproxy.HttpFilters;
 import org.microproxy.HttpProxyServerBootstrap;
 import org.microproxy.MicroProxy;
 import org.microproxy.RetryBackoff;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 import org.microproxy.http.HttpResponse;
 
@@ -134,7 +135,7 @@ class ChainedProxyBackoffTest {
 
     @Test
     void deterministicBackoffWaitsExactlyDoublingTimes() throws Exception {
-        start(MicroProxy.bootstrap().withChainedProxyRetryBackoff(
+        start(TestBootstrap.bootstrap().withChainedProxyRetryBackoff(
                         RetryBackoff.exponential(Duration.ofMillis(100), Duration.ofMillis(300))),
                 refused(), refused(), refused(), refused(), ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION);
         proxy.backoffRandom = null;
@@ -145,7 +146,7 @@ class ChainedProxyBackoffTest {
 
     @Test
     void aFilterBackoffWinsOverTheServers() throws Exception {
-        start(MicroProxy.bootstrap()
+        start(TestBootstrap.bootstrap()
                         .withChainedProxyRetryBackoff(RetryBackoff.fixed(Duration.ofSeconds(5)))
                         .withFiltersSource((request, flow) -> new HttpFilters() {
                             @Override
@@ -161,7 +162,7 @@ class ChainedProxyBackoffTest {
 
     @Test
     void aFilterBackoffAppliesWhenTheServerHasNone() throws Exception {
-        start(MicroProxy.bootstrap().withFiltersSource(
+        start(TestBootstrap.bootstrap().withFiltersSource(
                         HttpFilters.builder().retryBackoff(RetryBackoff.fixed(Duration.ofMillis(7))).build()),
                 refused(), refused(), ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION);
         List<Duration> waits = recordWaits();
@@ -172,7 +173,7 @@ class ChainedProxyBackoffTest {
 
     @Test
     void aFilterCanTurnTheServersBackoffOff() throws Exception {
-        start(MicroProxy.bootstrap().withMetrics(true)
+        start(TestBootstrap.bootstrap().withMetrics(true)
                         .withChainedProxyRetryBackoff(RetryBackoff.fixed(Duration.ofSeconds(5)))
                         .withFiltersSource(HttpFilters.builder().retryBackoff(RetryBackoff.none()).build()),
                 refused(), refused(), ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION);
@@ -185,7 +186,7 @@ class ChainedProxyBackoffTest {
     @Test
     void theFilterBackoffIsAskedOnlyAfterAFailure() throws Exception {
         AtomicInteger asked = new AtomicInteger();
-        start(MicroProxy.bootstrap().withFiltersSource((request, flow) -> new HttpFilters() {
+        start(TestBootstrap.bootstrap().withFiltersSource((request, flow) -> new HttpFilters() {
             @Override
             public RetryBackoff chainedProxyRetryBackoff() {
                 asked.incrementAndGet();
@@ -199,7 +200,7 @@ class ChainedProxyBackoffTest {
 
     @Test
     void aFilterThatThrowsGetsTheServersBackoff() throws Exception {
-        start(MicroProxy.bootstrap()
+        start(TestBootstrap.bootstrap()
                         .withChainedProxyRetryBackoff(RetryBackoff.fixed(Duration.ofMillis(3)))
                         .withFiltersSource((request, flow) -> new HttpFilters() {
                             @Override
@@ -215,7 +216,7 @@ class ChainedProxyBackoffTest {
 
     @Test
     void theWaitsAreCappedByTheBudgetExactly() throws Exception {
-        start(MicroProxy.bootstrap().withConnectTimeout(600)
+        start(TestBootstrap.bootstrap().withConnectTimeout(600)
                         .withChainedProxyRetryBackoff(RetryBackoff.fixed(Duration.ofMillis(500))),
                 refused(), refused(), refused(), refused(), ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION);
         List<Duration> waits = recordWaits();
@@ -227,7 +228,7 @@ class ChainedProxyBackoffTest {
     @Test
     void anUnbudgetedPolicyWaitsTheWholeDoublingSequence() throws Exception {
         // As LittleProxy forks that added a backoff: 3.1 s of waits with a 2 s connect timeout.
-        start(MicroProxy.bootstrap().withConnectTimeout(2000)
+        start(TestBootstrap.bootstrap().withConnectTimeout(2000)
                         .withChainedProxyRetryBackoff(
                                 RetryBackoff.exponential(Duration.ofMillis(100), Duration.ofSeconds(5)).unbudgeted()),
                 refused(), refused(), refused(), refused(), refused(), ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION);
@@ -239,7 +240,7 @@ class ChainedProxyBackoffTest {
 
     @Test
     void theSameWaitsAreCutAtTheDefaultBudget() throws Exception {
-        start(MicroProxy.bootstrap().withConnectTimeout(2000)
+        start(TestBootstrap.bootstrap().withConnectTimeout(2000)
                         .withChainedProxyRetryBackoff(RetryBackoff.exponential(Duration.ofMillis(100), Duration.ofSeconds(5))),
                 refused(), refused(), refused(), refused(), refused(), ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION);
         List<Duration> waits = recordWaits();
@@ -250,7 +251,7 @@ class ChainedProxyBackoffTest {
 
     @Test
     void aPolicysOwnBudgetReplacesTheDefault() throws Exception {
-        start(MicroProxy.bootstrap().withConnectTimeout(60_000)
+        start(TestBootstrap.bootstrap().withConnectTimeout(60_000)
                         .withFiltersSource(HttpFilters.builder().retryBackoff(
                                 RetryBackoff.fixed(Duration.ofMillis(400)).withBudget(Duration.ofMillis(1000))).build()),
                 refused(), refused(), refused(), refused(), ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION);
@@ -285,7 +286,7 @@ class ChainedProxyBackoffTest {
     void failoversAndBackoffsAreCountedPerCluster() throws Exception {
         ChainedProxy first = refused();
         ChainedProxy second = refused();
-        start(MicroProxy.bootstrap().withMetrics(true)
+        start(TestBootstrap.bootstrap().withMetrics(true)
                         .withChainedProxyRetryBackoff(Duration.ofMillis(400), Duration.ofMillis(400)),
                 first, second, ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION);
         // The first wait holds until the test has looked at the stats during it.
@@ -328,7 +329,7 @@ class ChainedProxyBackoffTest {
 
     @Test
     void noWaitingUnlessConfigured() throws Exception {
-        start(MicroProxy.bootstrap(), refused(), refused(), refused(), ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION);
+        start(TestBootstrap.bootstrap(), refused(), refused(), refused(), ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION);
         List<Duration> waits = recordWaits();
         assertEquals(200, timedGet(origin())[0]);
         assertEquals(List.of(), waits);
@@ -336,7 +337,7 @@ class ChainedProxyBackoffTest {
 
     @Test
     void waitsBetweenAttemptsAndCountsTowardsTheConnectPhase() throws Exception {
-        start(MicroProxy.bootstrap().withChainedProxyRetryBackoff(Duration.ofMillis(100), Duration.ofMillis(150)),
+        start(TestBootstrap.bootstrap().withChainedProxyRetryBackoff(Duration.ofMillis(100), Duration.ofMillis(150)),
                 refused(), refused(), refused(), ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION);
         // The waits are recorded and really slept, so they show in the exchange's timings.
         List<Duration> waits = new CopyOnWriteArrayList<>();
@@ -353,14 +354,14 @@ class ChainedProxyBackoffTest {
 
     @Test
     void neverWaitsBeforeTheFirstAttemptOrAfterTheLast() throws Exception {
-        start(MicroProxy.bootstrap().withChainedProxyRetryBackoff(Duration.ofSeconds(1), Duration.ofSeconds(1)),
+        start(TestBootstrap.bootstrap().withChainedProxyRetryBackoff(Duration.ofSeconds(1), Duration.ofSeconds(1)),
                 refused());
         List<Duration> one = recordWaits();
         assertEquals(502, timedGet(origin())[0]);
         assertEquals(List.of(), one, "a single failed attempt waits for nothing");
         proxy.abort();
 
-        start(MicroProxy.bootstrap().withChainedProxyRetryBackoff(Duration.ofSeconds(1), Duration.ofSeconds(1)),
+        start(TestBootstrap.bootstrap().withChainedProxyRetryBackoff(Duration.ofSeconds(1), Duration.ofSeconds(1)),
                 refused(), refused());
         List<Duration> two = recordWaits();
         assertEquals(502, timedGet(origin())[0]);
@@ -369,7 +370,7 @@ class ChainedProxyBackoffTest {
 
     @Test
     void theWaitsOfOneRequestAreBoundedByTheConnectTimeout() throws Exception {
-        start(MicroProxy.bootstrap().withConnectTimeout(600)
+        start(TestBootstrap.bootstrap().withConnectTimeout(600)
                         .withChainedProxyRetryBackoff(Duration.ofMillis(500), Duration.ofMillis(500)),
                 refused(), refused(), refused(), refused(), refused(), refused());
         List<Duration> waits = recordWaits();
@@ -386,7 +387,7 @@ class ChainedProxyBackoffTest {
         CountDownLatch firstFailed = new CountDownLatch(1);
         CountDownLatch ended = new CountDownLatch(1);
         // A ten-minute wait, without a budget to shorten it: only the client leaving ends it in time.
-        start(MicroProxy.bootstrap()
+        start(TestBootstrap.bootstrap()
                         .withChainedProxyRetryBackoff(RetryBackoff.fixed(Duration.ofMinutes(10)).unbudgeted())
                         .withFiltersSource((request, flow) -> new HttpFilters() {
                             @Override
@@ -452,17 +453,17 @@ class ChainedProxyBackoffTest {
         jitterOnly.setProperty("chained_proxy_backoff_jitter", "false");
         assertThrows(IllegalArgumentException.class, () -> DefaultHttpProxyServerBootstrap.fromProperties(jitterOnly));
         assertThrows(IllegalArgumentException.class,
-                () -> MicroProxy.bootstrap().withChainedProxyRetryBackoff(Duration.ZERO, Duration.ofSeconds(1)));
-        DefaultHttpProxyServerBootstrap off = (DefaultHttpProxyServerBootstrap) MicroProxy.bootstrap()
+                () -> TestBootstrap.bootstrap().withChainedProxyRetryBackoff(Duration.ZERO, Duration.ofSeconds(1)));
+        DefaultHttpProxyServerBootstrap off = (DefaultHttpProxyServerBootstrap) TestBootstrap.bootstrap()
                 .withChainedProxyRetryBackoff(Duration.ofMillis(1), Duration.ofMillis(2))
                 .withChainedProxyRetryBackoff(null, null);
         assertEquals(RetryBackoff.none(), off.chainedProxyBackoff);
         assertEquals(RetryBackoff.none(), new DefaultHttpProxyServerBootstrap().chainedProxyBackoff, "off by default");
-        assertEquals(RetryBackoff.none(), ((DefaultHttpProxyServerBootstrap) MicroProxy.bootstrap()
+        assertEquals(RetryBackoff.none(), ((DefaultHttpProxyServerBootstrap) TestBootstrap.bootstrap()
                 .withChainedProxyRetryBackoff(RetryBackoff.fixed(Duration.ofMillis(1)))
                 .withChainedProxyRetryBackoff((RetryBackoff) null)).chainedProxyBackoff);
         assertEquals(RetryBackoff.exponentialWithJitter(Duration.ofMillis(5), Duration.ofMillis(5)),
-                ((DefaultHttpProxyServerBootstrap) MicroProxy.bootstrap()
+                ((DefaultHttpProxyServerBootstrap) TestBootstrap.bootstrap()
                         .withChainedProxyRetryBackoff(Duration.ofMillis(5), null)).chainedProxyBackoff,
                 "a missing maximum is the initial wait");
     }

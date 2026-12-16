@@ -142,7 +142,7 @@ public final class ReverseTunnelHarness implements AutoCloseable {
                 .authenticator(TunnelTokens.parse(spec.backend + "=" + TOKEN, "harness")).defaultBackend(spec.backend);
         spec.relayOptions.accept(options);
         if (port != 0) options.tunnelPort(port); // a restart: where the agent redials
-        HttpProxyServerBootstrap b = MicroProxy.bootstrap().withName("relay").withPort(0).withRelay(options.build());
+        HttpProxyServerBootstrap b = TestBootstrap.bootstrap().withName("relay").withPort(0).withRelay(options.build());
         spec.relay.accept(b);
         relay = b.start();
         tunnelPort = RelayProbe.tunnelAddress(relay).getPort();
@@ -174,7 +174,7 @@ public final class ReverseTunnelHarness implements AutoCloseable {
                 .connections(spec.connections)
                 .backoff(RetryBackoff.fixed(Duration.ofMillis(50)));
         spec.agentOptions.accept(options);
-        HttpProxyServerBootstrap b = MicroProxy.bootstrap().withName("agent").withAgent(options.build());
+        HttpProxyServerBootstrap b = TestBootstrap.bootstrap().withName("agent").withAgent(options.build());
         spec.agent.accept(b);
         agent = b.start();
     }

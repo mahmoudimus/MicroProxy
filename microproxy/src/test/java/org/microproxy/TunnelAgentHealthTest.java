@@ -122,7 +122,7 @@ class TunnelAgentHealthTest {
     void anUnhealthyTargetPausesTheTunnelWhichStaysConnectedAndResumesWhenHealthy() throws Exception {
         HttpServer origin = origin();
         FakeRelay relay = relay();
-        start(MicroProxy.bootstrap().withHttp2Options(Http2Options.builder().maxConcurrentStreams(7).build())
+        start(TestBootstrap.bootstrap().withHttp2Options(Http2Options.builder().maxConcurrentStreams(7).build())
                 .withAgent(checked(agent(origin, relay)).build()));
         H2TestClient h2 = relayClient(relay.next());
         assertEquals(7L, h2.setting(MAX), "the configured limit while healthy");
@@ -159,7 +159,7 @@ class TunnelAgentHealthTest {
     void aTunnelOpenedWhileTheTargetIsUnhealthyStartsPaused() throws Exception {
         HttpServer origin = origin();
         FakeRelay relay = relay();
-        start(MicroProxy.bootstrap().withAgent(checked(agent(origin, relay)).build()));
+        start(TestBootstrap.bootstrap().withAgent(checked(agent(origin, relay)).build()));
         Dial first = relay.next();
         H2TestClient h2 = relayClient(first);
         assertEquals(100L, h2.setting(MAX), "Http2Options' default limit");
@@ -183,7 +183,7 @@ class TunnelAgentHealthTest {
     void streamsThatCrossThePauseAreNotCountedAsRapidResetsUntilItIsAcknowledged() throws Exception {
         HttpServer origin = origin();
         FakeRelay relay = relay();
-        start(MicroProxy.bootstrap().withHttp2Options(Http2Options.builder().maxRapidResets(3)
+        start(TestBootstrap.bootstrap().withHttp2Options(Http2Options.builder().maxRapidResets(3)
                         .rateWindow(Duration.ofMinutes(1)).build())
                 .withAgent(checked(agent(origin, relay)).build()));
         H2TestClient h2 = relayClient(relay.next());
@@ -210,7 +210,7 @@ class TunnelAgentHealthTest {
         HttpServer origin = origin();
         healthStatus.set(500);
         FakeRelay relay = relay();
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().withAgent(agent(origin, relay).build()));
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withAgent(agent(origin, relay).build()));
         H2TestClient h2 = relayClient(relay.next());
         assertEquals(100L, h2.setting(MAX));
         for (int id = 1; id <= 9; id += 2) {
@@ -226,7 +226,7 @@ class TunnelAgentHealthTest {
     void aHealthCheckOfAnUnreachableTargetPausesTheTunnel() throws Exception {
         HttpServer origin = origin();
         FakeRelay relay = relay();
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().withAgent(checked(agent(origin, relay)).build()));
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withAgent(checked(agent(origin, relay)).build()));
         assertTrue(org.microproxy.impl.TunnelHealthProbe.checksHealth(proxy));
         H2TestClient h2 = relayClient(relay.next());
         assertEquals(100L, h2.setting(MAX));
@@ -247,7 +247,7 @@ class TunnelAgentHealthTest {
 
     /** A reverse proxy to {@code origin} that trusts it, as an agent of it is. */
     private HttpProxyServer reverseProxyTo(H2TestOrigin origin, boolean http2Upstream) {
-        return start(MicroProxy.bootstrap().withPort(0).withReverseProxy("https://localhost:" + origin.port())
+        return start(TestBootstrap.bootstrap().withPort(0).withReverseProxy("https://localhost:" + origin.port())
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(Http2UpstreamTest.proxyCa,
                         Http2UpstreamTest.originCa.clientContext()))
                 .withHttp2Upstream(http2Upstream));

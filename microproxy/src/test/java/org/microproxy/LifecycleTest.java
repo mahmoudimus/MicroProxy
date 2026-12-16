@@ -41,7 +41,7 @@ class LifecycleTest {
 
     @Test
     void stopReleasesThePort() {
-        HttpProxyServer proxy = MicroProxy.bootstrap().withPort(0).start();
+        HttpProxyServer proxy = TestBootstrap.bootstrap().withPort(0).start();
         int port = proxy.getListenAddress().getPort();
         proxy.stop();
         assertThrows(ConnectException.class, () -> new Socket(TestSupport.LOOPBACK, port).close());
@@ -57,7 +57,7 @@ class LifecycleTest {
             }
             TestSupport.fixed(200, "late").handle(exchange);
         });
-        HttpProxyServer proxy = MicroProxy.bootstrap().withPort(0).start();
+        HttpProxyServer proxy = TestBootstrap.bootstrap().withPort(0).start();
         try {
             var future = client(proxy).sendAsync(
                     java.net.http.HttpRequest.newBuilder(java.net.URI.create(TestSupport.url(origin, "/"))).build(),
@@ -73,7 +73,7 @@ class LifecycleTest {
     @Test
     void closeIsStop() {
         int port;
-        try (HttpProxyServer proxy = MicroProxy.bootstrap().withPort(0).start()) {
+        try (HttpProxyServer proxy = TestBootstrap.bootstrap().withPort(0).start()) {
             port = proxy.getListenAddress().getPort();
         }
         assertThrows(ConnectException.class, () -> new Socket(TestSupport.LOOPBACK, port).close());
@@ -81,7 +81,7 @@ class LifecycleTest {
 
     @Test
     void cloneCopiesConfiguration() {
-        HttpProxyServer first = MicroProxy.bootstrap().withPort(0).withIdleConnectionTimeout(42).start();
+        HttpProxyServer first = TestBootstrap.bootstrap().withPort(0).withIdleConnectionTimeout(42).start();
         HttpProxyServer second = first.clone().start();
         try {
             assertNotEquals(first.getListenAddress().getPort(), second.getListenAddress().getPort());
@@ -102,7 +102,7 @@ class LifecycleTest {
                 idle_connection_timeout=12
                 connect_timeout=1234
                 """);
-        HttpProxyServer proxy = MicroProxy.bootstrapFromFile(props).start();
+        HttpProxyServer proxy = TestBootstrap.bootstrapFromFile(props).start();
         try {
             assertEquals(Duration.ofSeconds(12), proxy.getIdleConnectionTimeout());
             assertEquals(1234, proxy.getConnectTimeout());
@@ -128,7 +128,7 @@ class LifecycleTest {
                 dnssec=true
                 dnssec_resolver=https://cloudflare-dns.com/dns-query
                 """);
-        HttpProxyServer proxy = MicroProxy.bootstrapFromFile(props).start();
+        HttpProxyServer proxy = TestBootstrap.bootstrapFromFile(props).start();
         try {
             // An IP literal needs no lookup, so this works offline even with DNSSEC enabled.
             assertEquals(200, get(client(proxy), TestSupport.url(origin, "/")).statusCode());
@@ -143,7 +143,7 @@ class LifecycleTest {
     void launcherStartsAProxyWithMitm(@TempDir Path dir) throws IOException {
         ByteArrayOutputStream console = new ByteArrayOutputStream();
         Path ca = dir.resolve("ca.p12");
-        HttpProxyServer proxy = Launcher.start(new String[] {"--port", "0", "--mitm", "--mitm-ca", ca.toString(), "--dnssec", "--shared-pool", "--activity-log-format", "clf"},
+        HttpProxyServer proxy = Launcher.start(new String[] {"--allow-all-destinations", "--port", "0", "--mitm", "--mitm-ca", ca.toString(), "--dnssec", "--shared-pool", "--activity-log-format", "clf"},
                 new PrintStream(console, true));
         try {
             assertTrue(Files.isRegularFile(ca));
@@ -152,8 +152,8 @@ class LifecycleTest {
         } finally {
             proxy.abort();
         }
-        assertNull(Launcher.start(new String[] {"--help"}, new PrintStream(new ByteArrayOutputStream())));
-        assertThrows(IllegalArgumentException.class, () -> Launcher.start(new String[] {"--bogus"}, System.out));
+        assertNull(Launcher.start(new String[] {"--allow-all-destinations", "--help"}, new PrintStream(new ByteArrayOutputStream())));
+        assertThrows(IllegalArgumentException.class, () -> Launcher.start(new String[] {"--allow-all-destinations", "--bogus"}, System.out));
     }
 
     @Test
@@ -169,7 +169,7 @@ class LifecycleTest {
         Path cacheDir = dir.resolve("cache");
         String target = url(origin, "/page");
         ByteArrayOutputStream console = new ByteArrayOutputStream();
-        HttpProxyServer online = Launcher.start(new String[] {"--port", "0", "--cache-dir", cacheDir.toString()},
+        HttpProxyServer online = Launcher.start(new String[] {"--allow-all-destinations", "--port", "0", "--cache-dir", cacheDir.toString()},
                 new PrintStream(console, true));
         try {
             assertEquals("page #1", get(client(online), target).body());
@@ -178,7 +178,7 @@ class LifecycleTest {
             online.abort();
         }
         // A new process with the same directory, offline: the page is still there.
-        HttpProxyServer offline = Launcher.start(new String[] {"--port", "0", "--cache-dir", cacheDir.toString(), "--offline"},
+        HttpProxyServer offline = Launcher.start(new String[] {"--allow-all-destinations", "--port", "0", "--cache-dir", cacheDir.toString(), "--offline"},
                 new PrintStream(new ByteArrayOutputStream(), true));
         try {
             assertEquals("page #1", get(client(offline), target).body());
@@ -188,7 +188,7 @@ class LifecycleTest {
             offline.abort();
             origin.stop(0);
         }
-        assertThrows(IllegalArgumentException.class, () -> Launcher.start(new String[] {"--offline"}, System.out));
+        assertThrows(IllegalArgumentException.class, () -> Launcher.start(new String[] {"--allow-all-destinations", "--offline"}, System.out));
     }
 
     // --- clones (LittleProxy's ClonedProxyTest) ------------------------------------------------
@@ -196,7 +196,7 @@ class LifecycleTest {
     @Test
     void cloneServesRequestsOnItsOwnPort() {
         HttpServer origin = origin(TestSupport.fixed(200, "success"));
-        HttpProxyServer original = MicroProxy.bootstrap().withPort(0).withName("original").start();
+        HttpProxyServer original = TestBootstrap.bootstrap().withPort(0).withName("original").start();
         HttpProxyServer clone = original.clone().withName("clone").start();
         try {
             assertNotEquals(original.getListenAddress(), clone.getListenAddress());
@@ -212,7 +212,7 @@ class LifecycleTest {
     @Test
     void stoppingTheCloneLeavesTheOriginalRunning() {
         HttpServer origin = origin(TestSupport.fixed(200, "success"));
-        HttpProxyServer original = MicroProxy.bootstrap().withPort(0).start();
+        HttpProxyServer original = TestBootstrap.bootstrap().withPort(0).start();
         HttpProxyServer clone = original.clone().start();
         try {
             clone.abort();
@@ -226,7 +226,7 @@ class LifecycleTest {
     @Test
     void stoppingTheOriginalLeavesTheCloneRunning() {
         HttpServer origin = origin(TestSupport.fixed(200, "success"));
-        HttpProxyServer original = MicroProxy.bootstrap().withPort(0).start();
+        HttpProxyServer original = TestBootstrap.bootstrap().withPort(0).start();
         HttpProxyServer clone = original.clone().start();
         try {
             original.stop();
@@ -243,7 +243,7 @@ class LifecycleTest {
         try (ServerSocket free = new ServerSocket(0, 1, TestSupport.LOOPBACK)) {
             port = free.getLocalPort();
         }
-        HttpProxyServer original = MicroProxy.bootstrap().withAddress(new InetSocketAddress(TestSupport.LOOPBACK, port))
+        HttpProxyServer original = TestBootstrap.bootstrap().withAddress(new InetSocketAddress(TestSupport.LOOPBACK, port))
                 .withThrottling(1, 2).start();
         try {
             original.setIdleConnectionTimeout(Duration.ofSeconds(5));
@@ -274,7 +274,7 @@ class LifecycleTest {
             }
             TestSupport.fixed(200, "too late").handle(exchange);
         });
-        HttpProxyServer proxy = MicroProxy.bootstrap().withPort(0).start();
+        HttpProxyServer proxy = TestBootstrap.bootstrap().withPort(0).start();
         try {
             CompletableFuture<HttpResponse<String>> future = client(proxy).sendAsync(
                     HttpRequest.newBuilder(URI.create(url(origin, "/"))).build(), HttpResponse.BodyHandlers.ofString());
@@ -292,7 +292,7 @@ class LifecycleTest {
     @Test
     void gracefulStopClosesIdleKeepAliveConnectionsWithoutWaiting() throws Exception {
         HttpServer origin = origin(TestSupport.fixed(200, "ok"));
-        HttpProxyServer proxy = MicroProxy.bootstrap().withPort(0).start();
+        HttpProxyServer proxy = TestBootstrap.bootstrap().withPort(0).start();
         try (Socket s = new Socket(TestSupport.LOOPBACK, proxy.getListenAddress().getPort())) {
             s.setSoTimeout(5000);
             TestSupport.write(s.getOutputStream(), "GET " + url(origin, "/") + " HTTP/1.1\r\nHost: x\r\n\r\n");
@@ -314,7 +314,7 @@ class LifecycleTest {
     void stopAndAbortEndTheAcceptorThread() {
         for (boolean graceful : new boolean[] {true, false}) {
             String name = "stop-threads-" + graceful;
-            HttpProxyServer proxy = MicroProxy.bootstrap().withPort(0).withName(name).start();
+            HttpProxyServer proxy = TestBootstrap.bootstrap().withPort(0).withName(name).start();
             assertEquals(1, liveThreads(name + "-acceptor"), "the acceptor runs while the proxy does");
             if (graceful) {
                 proxy.stop();
@@ -331,11 +331,11 @@ class LifecycleTest {
 
     @Test
     void stopAndAbortAreIdempotent() {
-        HttpProxyServer proxy = MicroProxy.bootstrap().withPort(0).start();
+        HttpProxyServer proxy = TestBootstrap.bootstrap().withPort(0).start();
         proxy.stop();
         proxy.stop();
         proxy.abort();
-        HttpProxyServer aborted = MicroProxy.bootstrap().withPort(0).start();
+        HttpProxyServer aborted = TestBootstrap.bootstrap().withPort(0).start();
         aborted.abort();
         aborted.abort();
         aborted.stop();
@@ -343,10 +343,10 @@ class LifecycleTest {
 
     @Test
     void startingOnABusyPortFails() {
-        HttpProxyServer first = MicroProxy.bootstrap().withPort(0).start();
+        HttpProxyServer first = TestBootstrap.bootstrap().withPort(0).start();
         try {
             UncheckedIOException e = assertThrows(UncheckedIOException.class,
-                    () -> MicroProxy.bootstrap().withPort(first.getListenAddress().getPort()).start());
+                    () -> TestBootstrap.bootstrap().withPort(first.getListenAddress().getPort()).start());
             assertTrue(e.getMessage().startsWith("unable to bind"), e.getMessage());
         } finally {
             first.abort();
@@ -356,7 +356,7 @@ class LifecycleTest {
     @Test
     void closeOnStopResourcesCloseInReverseOrder() {
         List<String> closed = new CopyOnWriteArrayList<>();
-        HttpProxyServer proxy = MicroProxy.bootstrap().withPort(0).start();
+        HttpProxyServer proxy = TestBootstrap.bootstrap().withPort(0).start();
         proxy.closeOnStop(() -> closed.add("first"));
         proxy.closeOnStop(() -> {
             closed.add("second");

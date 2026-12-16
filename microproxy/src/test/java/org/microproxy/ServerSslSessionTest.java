@@ -108,7 +108,7 @@ class ServerSslSessionTest {
     }
 
     private HttpProxyServerBootstrap mitm() {
-        return MicroProxy.bootstrap().withPort(0).withStats(stats)
+        return TestBootstrap.bootstrap().withPort(0).withStats(stats)
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
                 .plusActivityTracker(tracker);
     }
@@ -183,7 +183,7 @@ class ServerSslSessionTest {
     @Test
     void aTunnelThatIsNotInterceptedHasNoSession() throws Exception {
         HttpsServer origin = httpsOrigin();
-        proxy = MicroProxy.bootstrap().withPort(0).plusActivityTracker(tracker).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).plusActivityTracker(tracker).start();
         HttpResponse<String> r = TestSupport.get(TestSupport.client(proxy, originCa.clientContext()),
                 TestSupport.url(origin, "/tunnel"));
         assertEquals(200, r.statusCode());
@@ -197,7 +197,7 @@ class ServerSslSessionTest {
     // --- chained proxies --------------------------------------------------------------------
 
     private java.net.InetSocketAddress tlsUpstream() {
-        return proxies.start(MicroProxy.bootstrap().withProxyAlias("upstream").withSslContextSource(UPSTREAM_TLS))
+        return proxies.start(TestBootstrap.bootstrap().withProxyAlias("upstream").withSslContextSource(UPSTREAM_TLS))
                 .getListenAddress();
     }
 
@@ -231,7 +231,7 @@ class ServerSslSessionTest {
     @Test
     void aTunnelThroughATlsChainedProxyThatIsNotInterceptedHasNoServerSession() throws Exception {
         HttpsServer origin = httpsOrigin();
-        proxy = proxies.start(throughTlsProxy(MicroProxy.bootstrap().withPort(0).plusActivityTracker(tracker)));
+        proxy = proxies.start(throughTlsProxy(TestBootstrap.bootstrap().withPort(0).plusActivityTracker(tracker)));
         assertEquals(200, TestSupport.get(TestSupport.client(proxy, originCa.clientContext()),
                 TestSupport.url(origin, "/tunnel")).statusCode());
         assertFalse(otherHooks.isEmpty());
@@ -248,7 +248,7 @@ class ServerSslSessionTest {
             TlsRetryWithoutSniTest.PickyOrigin origin = new TlsRetryWithoutSniTest.PickyOrigin(
                     TlsRetryWithoutSniTest.originCa.serverContext("localhost", "127.0.0.1"));
             closeables.add(origin);
-            proxy = MicroProxy.bootstrap().withPort(0).withTlsRetryWithoutSni(true)
+            proxy = TestBootstrap.bootstrap().withPort(0).withTlsRetryWithoutSni(true)
                     .onAllProtocols(p -> p.mitmServerHandshake(mode))
                     .withManInTheMiddle(new CertificateAuthorityMitmManager(TlsRetryWithoutSniTest.proxyCa,
                             TlsRetryWithoutSniTest.originCa.clientContext()))

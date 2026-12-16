@@ -56,7 +56,7 @@ class Http2CleartextTest {
     }
 
     private HttpProxyServerBootstrap h2c() {
-        return MicroProxy.bootstrap().withPort(0).withProxyAlias("h2c").withHttp2Cleartext(true);
+        return TestBootstrap.bootstrap().withPort(0).withProxyAlias("h2c").withHttp2Cleartext(true);
     }
 
     private String authority(HttpServer server) {
@@ -129,7 +129,7 @@ class Http2CleartextTest {
 
     @Test
     void offByDefault() throws Exception {
-        proxy = MicroProxy.bootstrap().withPort(0).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).start();
         try (Socket s = new Socket(proxy.getListenAddress().getAddress(), proxy.getListenAddress().getPort())) {
             s.setSoTimeout(10_000);
             s.getOutputStream().write("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
@@ -143,7 +143,7 @@ class Http2CleartextTest {
     @Test
     void anH2cOnlyListenerServesHttp2WithPriorKnowledge() throws Exception {
         // withHttp2CleartextOnly implies withHttp2Cleartext.
-        proxy = MicroProxy.bootstrap().withPort(0).withProxyAlias("h2c").withHttp2CleartextOnly(true).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withProxyAlias("h2c").withHttp2CleartextOnly(true).start();
         try (H2TestClient c = client(origin)) {
             c.get(1, "/only");
             H2TestClient.Response r = c.response(1);
@@ -186,20 +186,20 @@ class Http2CleartextTest {
 
     @Test
     void anH2cOnlyListenerTakesNothingButHttp2() {
-        HttpProxyServerBootstrap tls = MicroProxy.bootstrap().withPort(0).withHttp2CleartextOnly(true)
+        HttpProxyServerBootstrap tls = TestBootstrap.bootstrap().withPort(0).withHttp2CleartextOnly(true)
                 .withSslContextSource(new org.microproxy.tls.SelfSignedSslContextSource());
-        HttpProxyServerBootstrap socks = MicroProxy.bootstrap().withPort(0).withHttp2CleartextOnly(true)
+        HttpProxyServerBootstrap socks = TestBootstrap.bootstrap().withPort(0).withHttp2CleartextOnly(true)
                 .withSocksDetection(true);
-        HttpProxyServerBootstrap transparent = MicroProxy.bootstrap().withPort(0).withHttp2CleartextOnly(true)
+        HttpProxyServerBootstrap transparent = TestBootstrap.bootstrap().withPort(0).withHttp2CleartextOnly(true)
                 .withTransparent(true);
-        HttpProxyServerBootstrap rawTcp = MicroProxy.bootstrap().withPort(0).withHttp2CleartextOnly(true)
+        HttpProxyServerBootstrap rawTcp = TestBootstrap.bootstrap().withPort(0).withHttp2CleartextOnly(true)
                 .withReverseProxy("tcp://127.0.0.1:" + origin.getAddress().getPort());
         for (HttpProxyServerBootstrap b : List.of(tls, socks, transparent, rawTcp)) {
             IllegalStateException e = assertThrows(IllegalStateException.class, b::start);
             assertTrue(e.getMessage().contains("h2c-only"), e.getMessage());
         }
         // A reverse proxy to an HTTP upstream, for HTTP/2 clients, is fine.
-        proxy = MicroProxy.bootstrap().withPort(0).withHttp2CleartextOnly(true)
+        proxy = TestBootstrap.bootstrap().withPort(0).withHttp2CleartextOnly(true)
                 .withReverseProxy("http://127.0.0.1:" + origin.getAddress().getPort()).start();
     }
 

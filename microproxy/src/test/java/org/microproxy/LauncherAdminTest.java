@@ -49,11 +49,11 @@ class LauncherAdminTest {
     }
 
     private HttpProxyServerBootstrap parse(String... args) throws IOException {
-        return Launcher.parse(args, out()).bootstrap();
+        return Launcher.parse(TestBootstrap.permissive(args), out()).bootstrap();
     }
 
     private HttpProxyServer launch(String... args) throws IOException {
-        HttpProxyServer server = Launcher.start(args, out());
+        HttpProxyServer server = Launcher.start(TestBootstrap.permissive(args), out());
         servers.add(server);
         return server;
     }
@@ -74,7 +74,7 @@ class LauncherAdminTest {
         Files.writeString(tokenFile, "\n");
         assertThrows(IllegalArgumentException.class, () -> parse("--admin-token-file", tokenFile.toString()));
         // The command line goes to /server_info.
-        assertEquals(List.of("--port", "0", "--metrics"), BootstrapView.commandLineOptions(parse("--port", "0", "--metrics")));
+        assertEquals(List.of("--allow-all-destinations", "--port", "0", "--metrics"), BootstrapView.commandLineOptions(parse("--port", "0", "--metrics")));
     }
 
     @Test
