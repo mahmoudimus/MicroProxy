@@ -1,0 +1,20 @@
+name: Pinned .NET SDK
+description: >-
+  Installs the .NET SDK the proof jobs use, from GitHub's cache when it has it: the download is 240 MB. The SDK goes
+  into a directory of its own, dotnet-10.0.400 in the runner's temporary directory, so that nothing else the runner
+  image has is cached with it or used by the proofs. setup-dotnet's installer leaves a version that is already there
+  as it is.
+runs:
+  using: composite
+  steps:
+    - name: Restore the SDK, and save it at the end of the job when there was none
+      uses: actions/cache@v6.1.0
+      with:
+        path: ${{ runner.temp }}/dotnet-10.0.400
+        key: dotnet-sdk-10.0.400-${{ runner.os }}-${{ runner.arch }}
+    - uses: actions/setup-dotnet@v6.1.0
+      env:
+        DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet-10.0.400
+      with:
+        dotnet-version: '10.0.400'
+        skip-lts-prepass: true
