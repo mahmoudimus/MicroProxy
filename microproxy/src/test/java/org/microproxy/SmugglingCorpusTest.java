@@ -187,7 +187,7 @@ class SmugglingCorpusTest {
     private void warm() throws IOException {
         try (Conn c = new Conn()) {
             Reply r = c.send(get("/warm"));
-            assertEquals("ok:/warm", r.body(), "warm-up");
+            assertEquals("ok:/warm", r.body(), "warm-up: " + r);
         }
     }
 

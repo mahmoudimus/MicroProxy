@@ -11,6 +11,7 @@ import static org.microproxy.TestSupport.url;
 import com.sun.net.httpserver.HttpServer;
 import com.sun.net.httpserver.HttpsServer;
 import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -75,6 +76,79 @@ class SharedConnectionPoolTest {
         assertEquals(1, metrics.idleConnections());
         assertEquals(3, metrics.borrowCount());
         assertEquals(3, metrics.returnCount());
+    }
+
+    /**
+     * An HTTP/2 client's request gives its server connection back to the pool as it ends. The
+     * client then leaves while another client's request is on that connection: that request must
+     * get its whole response.
+     */
+    @Test
+    void anHttp2ClientThatLeavesDoesNotCloseAConnectionItGaveBack() throws Exception {
+        CountDownLatch headSent = new CountDownLatch(1);
+        CountDownLatch finish = new CountDownLatch(1);
+        AtomicInteger accepted = new AtomicInteger();
+        try (TestSupport.RawServer server = TestSupport.rawServer(socket -> {
+            accepted.incrementAndGet();
+            var in = socket.getInputStream();
+            String head;
+            while (!(head = TestSupport.readUntil(in, "\r\n\r\n")).isEmpty()) {
+                TestSupport.write(socket.getOutputStream(), "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n");
+                if (head.startsWith("GET /held ")) {
+                    headSent.countDown();
+                    try {
+                        finish.await(30, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                TestSupport.write(socket.getOutputStream(), "body");
+            }
+        })) {
+            proxy = bootstrap().withSharedServerConnectionPool(true).withHttp2Cleartext(true)
+                    .withName("edge").withMetrics(true).start();
+            String authority = "127.0.0.1:" + server.port();
+            try (H2TestClient leaving = H2TestClient.cleartext(proxy.getListenAddress(), authority).handshake();
+                    Socket staying = RawProxyClient.open(proxy.getListenAddress())) {
+                leaving.get(1, "/first");
+                assertEquals("body", leaving.response(1).text());
+                TestSupport.write(staying.getOutputStream(),
+                        "GET http://" + authority + "/held HTTP/1.1\r\nHost: " + authority + "\r\n\r\n");
+                assertTrue(headSent.await(10, TimeUnit.SECONDS));
+                assertEquals(1, accepted.get(), "the second client's request is on the connection the first gave back");
+                leaving.close();
+                awaitClients(1);
+                finish.countDown();
+                staying.setSoTimeout(10_000);
+                assertEquals("body", RawProxyClient.read(staying.getInputStream(), false).body());
+            }
+        } finally {
+            finish.countDown();
+        }
+    }
+
+    @Test
+    void anHttp2ClientsConnectionStaysPooledWhenItLeaves() throws Exception {
+        proxy = bootstrap().withSharedServerConnectionPool(true).withHttp2Cleartext(true)
+                    .withName("edge").withMetrics(true).start();
+        for (int i = 0; i < 3; i++) {
+            try (H2TestClient h2 = H2TestClient.cleartext(proxy.getListenAddress(),
+                    "127.0.0.1:" + origin.getAddress().getPort()).handshake()) {
+                h2.get(1, "/c" + i);
+                assertEquals(200, h2.response(1).status());
+            }
+            awaitClients(0);
+        }
+        assertEquals(1, serverConnections.get());
+        PoolMetrics metrics = proxy.getServerConnectionPoolMetrics();
+        assertEquals(1, metrics.totalConnections());
+        assertEquals(1, metrics.idleConnections());
+    }
+
+    /** Waits until the proxy is done with every client connection but {@code n}. */
+    private void awaitClients(int n) {
+        TestSupport.eventually(n + " client connections",
+                () -> MetricsAssertions.value(proxy.getStats(), "http.edge.downstream_cx_active") == n);
     }
 
     @Test
