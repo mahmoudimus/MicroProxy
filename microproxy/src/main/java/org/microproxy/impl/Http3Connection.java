@@ -485,7 +485,9 @@ final class Http3Connection extends Http3Endpoint {
             s.requestRead(http1);
         }
         if (!proxyRequest && misdirected(request.authority())) {
-            server.hosts.mismatch(client.hostMismatchWhere(), request.authority(), String.valueOf(target), "421");
+            try (DecisionLog.Scope serving = server.decisions.enter(s.flowContext())) {
+                server.hosts.mismatch(client.hostMismatchWhere(), request.authority(), String.valueOf(target), "421");
+            }
             LOG.log(Level.DEBUG, s.logPrefix() + "421 for " + request.authority() + ": this connection reaches " + target);
             FullHttpResponse response = ProxyUtils.createFullHttpResponse(HttpVersion.HTTP_1_1,
                     HttpResponseStatus.valueOf(421), "Misdirected Request");

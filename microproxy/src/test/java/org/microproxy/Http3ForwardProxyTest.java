@@ -132,6 +132,35 @@ class Http3ForwardProxyTest {
     }
 
     @Test
+    void aCredentialsBindingIsJudgedOnTheStream() throws Exception {
+        origin = TestSupport.origin(TestSupport.echo());
+        int port = origin.getAddress().getPort();
+        proxy = forwardProxy().withMetrics(true).withTrustedProxies("127.0.0.1").withProxyAuthenticator(
+                org.microproxy.extras.BasicCredentials.parse("test", List.of("alice:pw source=10.0.0.0/8 upstream=127.0.0.1/32 ports=" + port,
+                        "bob:pw upstream=203.0.113.0/24"))).start();
+        try (H3TestClient client = client(originAuthority())) {
+            List<HeaderField> head = new java.util.ArrayList<>(List.of(new HeaderField(":method", "GET"), new HeaderField(":scheme", "http"),
+                    new HeaderField(":authority", originAuthority()), new HeaderField(":path", "/")));
+            String alice = "Basic " + Base64.getEncoder().encodeToString("alice:pw".getBytes(StandardCharsets.UTF_8));
+            String bob = "Basic " + Base64.getEncoder().encodeToString("bob:pw".getBytes(StandardCharsets.UTF_8));
+            java.util.function.BiFunction<String, String, List<HeaderField>> as = (credentials, forwardedFor) -> {
+                List<HeaderField> h = new java.util.ArrayList<>(head);
+                h.add(new HeaderField("proxy-authorization", credentials));
+                if (forwardedFor != null) h.add(new HeaderField("x-forwarded-for", forwardedFor));
+                return h;
+            };
+            // the source is the client a trusted hop's header names, for each stream
+            assertEquals(200, client.readResponse(client.send(as.apply(alice, "10.1.2.3"), true)).status());
+            assertEquals(403, client.readResponse(client.send(as.apply(alice, "203.0.113.9"), true)).status());
+            assertEquals(403, client.readResponse(client.send(as.apply(alice, null), true)).status());
+            // the upstream is another's: refused for bob, wherever he comes from
+            assertEquals(403, client.readResponse(client.send(as.apply(bob, null), true)).status());
+        }
+        assertEquals(2, MetricsAssertions.value(proxy.getStats(), "destination.denied.credential_source"));
+        assertEquals(1, MetricsAssertions.value(proxy.getStats(), "destination.denied.credential_upstream"));
+    }
+
+    @Test
     void aForwardProxyServesHttp3OnlyNextToItsTlsListener() {
         IllegalStateException e = assertThrows(IllegalStateException.class,
                 () -> TestBootstrap.bootstrap().withPort(0).withHttp3(true).start());

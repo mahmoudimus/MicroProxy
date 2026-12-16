@@ -1071,6 +1071,8 @@ final class ClientConnection implements Runnable {
     // They only read mitmHostAndPort, which was written before their threads started; the MITM
     // choice is made under mitmLock, since CONNECT streams may ask for it at once.
     private boolean authenticated;
+    /** The {@code Proxy-Authorization} of the request that authenticated the connection, to tell another credential's from it. */
+    private String authenticatedWith;
     /** Whether a request has been accepted on this connection, and as whom. */
     private boolean accepted;
     private String acceptedUser;
@@ -1211,6 +1213,12 @@ final class ClientConnection implements Runnable {
         }
         this.authenticated = true;
         this.pinnedServer = address;
+    }
+
+    /** Gives this session's connection the client of the exchange that opened it: the address a trusted hop gave, and the credential. */
+    private void inheritClient(ClientFlowContext opener) {
+        flowContext.derivedClientAddress(opener.derivedClientAddressOrNull());
+        flowContext.principal(opener.principal());
     }
 
     /**
@@ -1895,7 +1903,13 @@ final class ClientConnection implements Runnable {
             LOG.log(Level.WARNING, logPrefix + "proxy authenticator threw; refusing the SOCKS client", e);
             return false;
         }
-        return recordAuthentication(result);
+        boolean accepted = recordAuthentication(result);
+        if (!accepted) {
+            try (DecisionLog.Scope serving = server.decisions.enter(flowContext)) {
+                authFailed(request);
+            }
+        }
+        return accepted;
     }
 
     /** The target of the request a SOCKS client is authenticated with, before it has named one. */
@@ -1998,6 +2012,30 @@ final class ClientConnection implements Runnable {
      * any transport. Returns whether the client connection stays open.
      */
     private boolean handleRequest(ClientChannel channel, HttpRequest request) throws IOException {
+        ClientFlowContext flow = channel.flowContext();
+        deriveClientAddress(flow, request);
+        // The request this thread serves, for the log of policy decisions and the credential's binding.
+        try (DecisionLog.Scope serving = server.decisions.enter(flow)) {
+            return serveRequest(channel, request);
+        }
+    }
+
+    /**
+     * Gives the exchange the client address that a trusted hop's forwarding header (the one
+     * {@code --trusted-proxy-header} names) carries, when the peer is a trusted proxy ({@link DefaultHttpProxyServer#trustedProxies}):
+     * the right-most untrusted address. Requests in a session (a {@code CONNECT} was judged) and made-up
+     * ones (SOCKS, transparent) carry no such header, and keep what the connection has.
+     */
+    private void deriveClientAddress(ClientFlowContext flow, HttpRequest request) {
+        if (server.trustedProxies.all() || mitmHostAndPort != null || implicitConnect || socksConnect != 0) return;
+        InetSocketAddress peer = flow.connectionClientAddress();
+        InetSocketAddress derived = ClientAddresses.derive(peer, server.trustedProxies, server.trustedProxyHeader,
+                request.headers().getAll("X-Forwarded-For"), request.headers().getAll("Forwarded"));
+        flow.derivedClientAddress(derived == peer ? null : derived);
+    }
+
+    /** Handles one request, as {@link #handleRequest} says, with the decision log and the client address in place. */
+    private boolean serveRequest(ClientChannel channel, HttpRequest request) throws IOException {
         // Header names first, for every protocol: what the trackers, authentication and filters see
         // has no dropped field, and a refused request reaches none of them. (A made-up CONNECT has
         // only the proxy's own fields.)
@@ -2139,7 +2177,7 @@ final class ClientConnection implements Runnable {
             HttpResponse refusal = null;
             if (mitmHostAndPort == null && channel.multiplexed()) {
                 refusal = authenticateStream(ex);
-            } else if (mitmHostAndPort == null && (!authenticated || server.proxyAuthenticator.authenticateEveryRequest())) {
+            } else if (mitmHostAndPort == null && mustAuthenticate(ex)) {
                 refusal = authenticate(ex);
             }
             if (refusal != null) {
@@ -2156,6 +2194,18 @@ final class ClientConnection implements Runnable {
             // The credentials were for this proxy, whatever their scheme: never forward them. Inside
             // an intercepted session they are the intercepted server's (a CONNECT forwarded there).
             if (mitmHostAndPort == null) request.headers().remove(HttpHeaderNames.PROXY_AUTHORIZATION);
+            // The credential may be used from some addresses only: judged on every request, as a hop in front
+            // may send requests of different clients on one connection. (A session's CONNECT was judged.)
+            HttpResponse sourceRefusal = mitmHostAndPort == null ? refuseSource(ex) : null;
+            if (sourceRefusal != null) {
+                ex.flow.setResponseCodeDetails("credential_source_denied");
+                requestStarted(ex);
+                try {
+                    return respondDirect(ex, sourceRefusal, false, ResponseSource.PROXY);
+                } finally {
+                    recordExchange(ex);
+                }
+            }
         }
 
         HttpResponse local = answerLocally(ex);
@@ -2255,6 +2305,7 @@ final class ClientConnection implements Runnable {
             ex.flow.setResponseCodeDetails("loop_detected");
             LOG.log(Level.WARNING, ex.log + "refusing " + request.method() + " " + request.uri()
                     + ": its Via already names this proxy (" + server.proxyAlias + ")");
+            refused(DecisionLog.Kind.LOOP, "via", request);
             return errorResponse(ex, HttpResponseStatus.valueOf(508, "Loop Detected"),
                     "Loop Detected: this request has already been through this proxy");
         }
@@ -2262,6 +2313,7 @@ final class ClientConnection implements Runnable {
         if (trace && !server.allowTrace) {
             stats.rqTraceRefused.inc();
             ex.flow.setResponseCodeDetails("trace_refused");
+            refused(DecisionLog.Kind.TRACE, "not_allowed", request);
             FullHttpResponse refused = errorResponse(ex, HttpResponseStatus.METHOD_NOT_ALLOWED, "TRACE is not allowed");
             refused.headers().set("Allow", ALLOWED_METHODS);
             return refused;
@@ -2272,6 +2324,7 @@ final class ClientConnection implements Runnable {
         String digits = fields.size() == 1 ? HttpHeaders.trimOws(fields.getFirst()) : "";
         if (digits.isEmpty() || !digits.chars().allMatch(c -> c >= '0' && c <= '9')) {
             ex.flow.setResponseCodeDetails("invalid_max_forwards");
+            refused(DecisionLog.Kind.LOOP, "invalid_max_forwards", request);
             return errorResponse(ex, HttpResponseStatus.BAD_REQUEST, "Bad Request: invalid Max-Forwards");
         }
         java.math.BigInteger remaining = new java.math.BigInteger(digits);
@@ -2661,6 +2714,7 @@ final class ClientConnection implements Runnable {
         ProxyStats stats = server.stats;
         if (!stats.enabled) return;
         ClientFlowContext flow = ex.flow;
+        countCredential(flow);
         HttpResponse sent = ex.sentResponse;
         int status = sent == null ? 0 : sent.status().code();
         long start = flow.startNanos();
@@ -2683,6 +2737,20 @@ final class ClientConnection implements Runnable {
         }
         // Last, as it ends the request's downstream_rq_active.
         http.requestEnded(ex.kind, ex.counted, status, nanos, flags);
+    }
+
+    /**
+     * Counts the exchange against the credential its client authenticated with: its request and its
+     * bytes, in the credential's own series if the authenticator is configured with it, else in {@code other}.
+     */
+    private void countCredential(ClientFlowContext flow) {
+        String principal = flow.principal();
+        org.microproxy.ProxyAuthenticator authenticator = server.proxyAuthenticator;
+        if (principal == null || authenticator == null) return;
+        ProtocolStats.CredentialStats.Series series = server.stats.credentials.of(principal, authenticator.credentials());
+        series.requests.inc();
+        series.rxBytes.add(flow.bytesReceived());
+        series.txBytes.add(flow.bytesSent());
     }
 
     /** Records a request the client connection refused before it became an exchange: it could not be read. */
@@ -2883,6 +2951,9 @@ final class ClientConnection implements Runnable {
                 && !ProxyUtils.isAbsoluteUri(ex.request.uri())) {
             // An origin-form request means the client thinks we are the origin; refusing avoids
             // proxying to ourselves in a loop.
+            HostAndPort looped = targetOf(ex.request);
+            server.decisions.denied(DecisionLog.Kind.LOOP, "origin_form", looped == null ? null : DestinationGuard.printable(looped.host()), null,
+                    "port", looped == null ? null : Integer.toString(looped.port()));
             return respondFailure(ex, new ProxyFailure.BadRequest("the proxy needs an absolute URI"), true);
         }
 
@@ -5519,7 +5590,11 @@ final class ClientConnection implements Runnable {
             if (masque != null && masque.inspects(target.port())) {
                 // QUIC inside the flow is decided on as transparent QUIC is, by a client connection of
                 // this client's, with the flow's target as the server.
-                flow.inspectQuic(masque.attach(flow, targetAddress -> new ClientConnection(this, targetAddress)));
+                flow.inspectQuic(masque.attach(flow, targetAddress -> {
+                    ClientConnection inner = new ClientConnection(this, targetAddress);
+                    inner.inheritClient(ex.flow);
+                    return inner;
+                }));
             }
             HttpResponse accepted = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.SWITCHING_PROTOCOLS);
             accepted.headers().set(HttpHeaderNames.UPGRADE, CONNECT_UDP);
@@ -6835,6 +6910,7 @@ final class ClientConnection implements Runnable {
             return false;
         }
         ClientConnection inner = new ClientConnection(this, tunnel, via);
+        inner.inheritClient(ex.flow);
         LOG.log(Level.DEBUG, ex.log + "intercepting " + hostAndPort + " inside the stream: " + inner.logPrefix.strip());
         inner.serveTunnel(ex, conn, serverSession, serverAlpn, target, hostAndPort, route, http2Key);
         return false;
@@ -7095,6 +7171,19 @@ final class ClientConnection implements Runnable {
             // A redirected client cannot send credentials (as over transparent TLS).
             flowContext.addResponseFlag(ResponseFlag.UNAUTHORIZED_EXTERNAL_SERVICE);
             return new QuicDecision(QuicVerdict.DROP, "the authenticator refused a client without credentials");
+        }
+        String principal = flowContext.principal();
+        if (principal != null && server.proxyAuthenticator != null) {
+            // The credential may be used from some addresses only, as for any request (and its upstream list is
+            // judged where the flow's datagrams are sent, in this client's scope: see QuicFlows).
+            org.microproxy.CredentialBinding binding = server.proxyAuthenticator.credentials().get(principal);
+            if (binding != null && !binding.permitsSource(flowContext.getClientAddress())) {
+                try (DecisionLog.Scope serving = server.decisions.enter(flowContext)) {
+                    HostAndPort named = HostAndPort.parse(hostAndPort, 443);
+                    server.destinations.sourceDenied(named.host(), named.port());
+                }
+                return new QuicDecision(QuicVerdict.DROP, "the credential is not for this client address");
+            }
         }
         HttpFilters filters = NOOP;
         if (server.filtersSource.getClass() != HttpFiltersSourceAdapter.class) {
@@ -9131,12 +9220,77 @@ final class ClientConnection implements Runnable {
     // Authentication
     // ---------------------------------------------------------------------------------------
 
+    /**
+     * Refuses a request from a client address that the credential it authenticated with is not bound
+     * to ({@link org.microproxy.CredentialBinding}): {@code 403}, counted in {@code
+     * destination.denied.credential_source} and logged. Null when the request may go on.
+     */
+    private HttpResponse refuseSource(Exchange ex) {
+        String principal = ex.flow.principal();
+        if (principal == null) return null;
+        org.microproxy.CredentialBinding binding = server.proxyAuthenticator.credentials().get(principal);
+        if (binding == null || binding.permitsSource(ex.flow.getClientAddress())) return null;
+        HostAndPort target = targetOf(ex.request);
+        server.destinations.sourceDenied(target == null ? null : target.host(), target == null ? -1 : target.port());
+        return errorResponse(ex, HttpResponseStatus.FORBIDDEN, "Forbidden");
+    }
+
+    /** Counts and logs a client that did not authenticate: {@code missing} when the request carried no credentials at all. */
+    private void authFailed(HttpRequest request) {
+        boolean missing = request.headers().get(HttpHeaderNames.PROXY_AUTHORIZATION) == null;
+        server.stats.auth.failed(missing ? "missing" : "rejected");
+        HostAndPort target = targetOf(request);
+        server.decisions.denied(DecisionLog.Kind.AUTH, missing ? "missing" : "rejected", target == null ? null : DestinationGuard.printable(target.host()),
+                null, "port", target == null ? null : Integer.toString(target.port()));
+    }
+
+    /** Logs a request the proxy refused to forward (a loop, a TRACE), with the destination it named. */
+    private void refused(DecisionLog.Kind kind, String reason, HttpRequest request) {
+        HostAndPort target = targetOf(request);
+        server.decisions.denied(kind, reason, target == null ? null : DestinationGuard.printable(target.host()), null,
+                "port", target == null ? null : Integer.toString(target.port()), "method", request.method().name());
+    }
+
+    /** The destination a request names (for the log of a decision made before it is routed), or null. */
+    private static HostAndPort targetOf(HttpRequest request) {
+        String target = identifyHostAndPort(request);
+        if (target == null) return null;
+        try {
+            return HostAndPort.parse(target, 80);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    /**
+     * Whether {@code ex}'s request is authenticated, rather than served as the client the connection
+     * authenticated as. The first request of a connection always is; so is every request when the
+     * authenticator asks for it, when a credential is bound to anything (its binding is for the
+     * credential of this request), or when the peer is a trusted hop (which sends the requests of many
+     * clients on one connection); and so is one that carries another {@code Proxy-Authorization} than
+     * the one that authenticated the connection. A request in a made-up exchange (SOCKS, transparent) has
+     * no credentials of its own, and keeps what the handshake decided.
+     */
+    private boolean mustAuthenticate(Exchange ex) {
+        org.microproxy.ProxyAuthenticator authenticator = server.proxyAuthenticator;
+        if (!authenticated) return true;
+        if (authenticator.authenticateEveryRequest()) return true;
+        if (ex.socks != 0 || ex.implicit) return false;
+        if (authenticator.hasBindings()) return true;
+        if (!server.trustedProxies.all() && server.trustedProxies.trusts(flowContext.connectionClientAddress())) return true;
+        String presented = ex.request.headers().get(HttpHeaderNames.PROXY_AUTHORIZATION);
+        return presented != null && !presented.equals(authenticatedWith);
+    }
+
     /** Asks the authenticator about {@code ex}'s request: null if it may proceed, else the answer. */
     private HttpResponse authenticate(Exchange ex) {
         AuthResult result = server.proxyAuthenticator.authenticate(ex.request, ex.flow);
         if (recordAuthentication(result)) {
+            authenticatedWith = ex.request.headers().get(HttpHeaderNames.PROXY_AUTHORIZATION);
             return null;
         }
+        authenticatedWith = null;
+        authFailed(ex.request);
         HttpResponse challenge = result instanceof AuthResult.Rejected rejected ? rejected.challenge() : null;
         if (challenge == null) {
             return authenticationRequired();
@@ -9159,11 +9313,13 @@ final class ClientConnection implements Runnable {
             accepted = true;
             acceptedUser = ok.userName();
             clientDetails.setUserName(ok.userName());
+            flowContext.principal(ok.userName());
             authenticated = true;
             return true;
         }
         authenticated = false;
         clientDetails.setUserName(null);
+        flowContext.principal(null);
         return false;
     }
 
@@ -9177,8 +9333,11 @@ final class ClientConnection implements Runnable {
             if (ok.userName() != null) clientDetails.setUserName(ok.userName());
             ex.streamAuthenticated = true;
             ex.streamUser = ok.userName();
+            ex.flow.principal(ok.userName());
             return null;
         }
+        ex.flow.principal(null);
+        authFailed(ex.request);
         HttpResponse challenge = result instanceof AuthResult.Rejected rejected ? rejected.challenge() : null;
         if (challenge == null) {
             return authenticationRequired();
@@ -9227,6 +9386,7 @@ final class ClientConnection implements Runnable {
                 ex.flow.getClientDetails().setUserName(null);
                 ex.flow.addResponseFlag(ResponseFlag.UNAUTHORIZED_EXTERNAL_SERVICE);
                 ex.flow.setResponseCodeDetails("auth_rejected");
+                tunnelAuthFailed(ex, ex.request.headers().get(HttpHeaderNames.AUTHORIZATION) == null ? "missing" : "rejected");
                 HttpResponse challenge = result instanceof AuthResult.Rejected rejected ? rejected.challenge() : null;
                 if (challenge == null) {
                     return unauthorized(ex, userAuth.getRealm());
@@ -9243,6 +9403,7 @@ final class ClientConnection implements Runnable {
                 ex.flow.getClientDetails().setUserName(null);
                 ex.flow.addResponseFlag(ResponseFlag.UNAUTHORIZED_EXTERNAL_SERVICE);
                 ex.flow.setResponseCodeDetails("auth_rejected");
+                tunnelAuthFailed(ex, "missing");
                 return unauthorized(ex, null);
             }
         }
@@ -9250,10 +9411,19 @@ final class ClientConnection implements Runnable {
             if (user == null || !allowed.users().contains(user)) {
                 ex.flow.addResponseFlag(ResponseFlag.UNAUTHORIZED_EXTERNAL_SERVICE);
                 ex.flow.setResponseCodeDetails("access_denied");
+                tunnelAuthFailed(ex, "access_denied");
                 return errorResponse(ex, HttpResponseStatus.FORBIDDEN, "Forbidden\n");
             }
         }
         return null;
+    }
+
+    /** Counts and logs a refusal by a relay's user authentication ({@code reason}: {@code missing}, {@code rejected}, {@code access_denied}). */
+    private void tunnelAuthFailed(Exchange ex, String reason) {
+        server.stats.auth.failed(reason);
+        HostAndPort target = targetOf(ex.request);
+        server.decisions.denied(DecisionLog.Kind.AUTH, reason, target == null ? null : DestinationGuard.printable(target.host()), null,
+                "port", target == null ? null : Integer.toString(target.port()), "backend", ex.flow.tunnelBackend().orElse(null));
     }
 
     private static FullHttpResponse unauthorized(Exchange ex, String realm) {

@@ -74,6 +74,37 @@ public interface ProxyAuthenticator {
     }
 
     /**
+     * The credentials this authenticator is configured with, and what each is bound to, by the user
+     * name that {@link AuthResult#accept} gives for it. The proxy enforces the bindings after the
+     * client has authenticated ({@link CredentialBinding}), and keeps request and byte counters for
+     * these credentials only: {@code credential.<name>.*}, a series of its own for each, so that
+     * the number of series is the number you configured. Every other user name an authenticator
+     * accepts is counted together in {@code credential.other.*}.
+     *
+     * <p>The default is none: an authenticator that does not say who its credentials are has its
+     * users counted in {@code other}, and no binding applies.
+     *
+     * @return the configured credentials, by name; empty by default
+     */
+    default java.util.Map<String, CredentialBinding> credentials() {
+        return java.util.Map.of();
+    }
+
+    /**
+     * Whether any of the {@linkplain #credentials() configured credentials} is bound to something. The
+     * proxy then authenticates every request, not the first one of a connection, so that a credential's
+     * binding is judged for the credential each request carries.
+     *
+     * @return whether a credential has a source or upstream binding
+     */
+    default boolean hasBindings() {
+        for (CredentialBinding b : credentials().values()) {
+            if (!b.isUnrestricted()) return true;
+        }
+        return false;
+    }
+
+    /**
      * Whether to authenticate every request rather than the first one accepted on each client
      * connection, e.g. because tokens expire. Requests inside an intercepted session are still
      * covered by their CONNECT. Off by default.

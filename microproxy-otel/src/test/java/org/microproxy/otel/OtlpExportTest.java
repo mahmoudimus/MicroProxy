@@ -167,6 +167,37 @@ class OtlpExportTest {
         }
     }
 
+    @Test
+    void denialsAndCredentialCountersAreExportedByReason() throws Exception {
+        StatsRegistry registry = StatsRegistry.builder().prefix("envoy").build();
+        Telemetry telemetry = telemetry().traces(false).logs(false).build();
+        org.microproxy.extras.BasicCredentials credentials = org.microproxy.extras.BasicCredentials.parse("test",
+                List.of("alice:pw upstream=203.0.113.0/24"));
+        // The proxy's own policy: loopback is denied, and alice may reach nothing the origin is.
+        start(telemetry, MicroProxy.bootstrap().withName("edge").withStats(registry).withProxyAuthenticator(credentials));
+        String auth = "Basic " + java.util.Base64.getEncoder().encodeToString("alice:pw".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        String raw = TestSupport.rawExchange(proxy.getListenAddress(), "GET http://127.0.0.1:" + origin.getAddress().getPort()
+                + "/ HTTP/1.1\r\nHost: x\r\nProxy-Authorization: " + auth + "\r\nConnection: close\r\n\r\n");
+        assertTrue(raw.startsWith("HTTP/1.1 403"), raw);
+        TestSupport.eventually("the request counted", () -> ((Counter) registry.get("credential.alice.rq_total")).value() == 1);
+        assertTrue(telemetry.flush(Duration.ofSeconds(10)));
+        List<TestCollector.Metric> exported = collector.metricExports.getLast();
+        // Denied by the policy first (loopback), so the binding never judged it: the reason is the policy's.
+        TestCollector.Metric loopback = metric(exported, "envoy.destination.denied.loopback");
+        assertEquals(1, loopback.points().getFirst().value());
+        assertEquals(1, metric(exported, "envoy.destination.denied").points().getFirst().value());
+        for (org.microproxy.DestinationPolicy.Reason reason : org.microproxy.DestinationPolicy.Reason.values()) {
+            if (reason.denied()) metric(exported, "envoy.destination.denied." + reason.code());
+        }
+        TestCollector.Metric requests = metric(exported, "envoy.credential.rq_total");
+        assertTrue(requests.points().stream().anyMatch(p -> p.value() == 1
+                && p.attributes().equals(Map.of("microproxy_credential", "alice"))), requests.toString());
+        assertTrue(requests.points().stream().anyMatch(p -> p.value() == 0
+                && p.attributes().equals(Map.of("microproxy_credential", "other"))), requests.toString());
+        metric(exported, "envoy.credential.tx_bytes");
+        metric(exported, "envoy.auth.failures");
+    }
+
     private static TestCollector.Metric metric(List<TestCollector.Metric> exported, String name) {
         return exported.stream().filter(e -> e.name().equals(name)).findFirst()
                 .orElseThrow(() -> new AssertionError("no " + name));

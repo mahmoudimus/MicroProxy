@@ -51,7 +51,7 @@ in on:
 
 | Method | The address |
 |---|---|
-| `getClientAddress()` | the client: the PROXY protocol header's source when one was accepted, else the TCP peer |
+| `getClientAddress()` | the client: for each request, the address a trusted hop's `X-Forwarded-For` or `Forwarded` (the one it writes) names ([`--trusted-proxies`](../security.md#who-the-client-is)), else the PROXY protocol header's source when one was accepted, else the TCP peer. Scripts' `ctx.client_ip` and `ctx.client_port`, and external authorization, see the same |
 | `getDirectClientAddress()` | the TCP peer: the load balancer that sent the PROXY header, or the client |
 | `getLocalAddress()` | the proxy's own address that the client connected to: the TCP socket's local address on every TCP listener (plain, TLS, h2c, SOCKS, transparent, reverse), the UDP address for HTTP/3 and transparent QUIC, the outer connection's inside an intercepted `CONNECT` stream |
 | `getProxyProtocolDestinationAddress()` | the PROXY header's destination, the address the client reached at the load balancer; `null` without a header |

@@ -682,4 +682,128 @@ final class ProtocolStats {
             webSocketMessage = new HookStats(registry, "websocket_message");
         }
     }
+    // ---------------------------------------------------------------------------------------
+    // auth.* and credential.<name>.*
+    // ---------------------------------------------------------------------------------------
+
+    /** {@code auth.*}: clients that did not authenticate, by what was wrong. */
+    static final class AuthStats {
+        final Counter failures;
+        private final Counter missing;
+        private final Counter rejected;
+        private final Counter accessDenied;
+
+        AuthStats(StatsRegistry registry) {
+            failures = registry.counter("auth.failures", "Requests refused for want of valid proxy credentials, by any reason");
+            missing = registry.counter("auth.failures.missing", "Requests that carried no credentials");
+            rejected = registry.counter("auth.failures.rejected", "Requests whose credentials the authenticator refused");
+            accessDenied = registry.counter("auth.failures.access_denied",
+                    "Requests of an authenticated relay user that a backend's access rule refused");
+        }
+
+        /** Counts a failure: {@code missing} credentials, ones that were {@code rejected}, or a user the backend's rule refused ({@code access_denied}). */
+        void failed(String reason) {
+            failures.inc();
+            switch (reason) {
+                case "missing" -> missing.inc();
+                case "access_denied" -> accessDenied.inc();
+                default -> rejected.inc();
+            }
+        }
+    }
+
+    /**
+     * {@code credential.<name>.*}: requests and bytes by the credential the client authenticated
+     * with. Only the credentials the authenticator says it is configured with ({@link
+     * org.microproxy.ProxyAuthenticator#credentials()}) get a series of their own, and at most the
+     * registry's {@code maxClusters} of them; every other user name shares {@code credential.other.*}.
+     * The number of series is therefore the number configured (bounded), whatever clients send.
+     */
+    static final class CredentialStats {
+
+        /** The counters of one credential (or of {@code other}). */
+        static final class Series {
+            final Counter requests;
+            final Counter denied;
+            final Counter rxBytes;
+            final Counter txBytes;
+
+            Series(StatsRegistry registry, String name) {
+                String prefix = "credential." + name + ".";
+                requests = registry.counter(prefix + "rq_total", "Requests of the credential, whatever their outcome");
+                denied = registry.counter(prefix + "rq_denied", "Requests of the credential that its binding refused");
+                rxBytes = registry.counter(prefix + "rx_bytes", "Bytes the credential's clients sent to the proxy");
+                txBytes = registry.counter(prefix + "tx_bytes", "Bytes the proxy sent to the credential's clients");
+            }
+        }
+
+        static final String OTHER = StatsRegistry.OTHER_CLUSTER;
+
+        private final StatsRegistry registry;
+        private final Map<String, Series> series = new ConcurrentHashMap<>();
+        /** The credential each series was made for: two names that sanitize alike never share one. */
+        private final Map<String, String> owners = new ConcurrentHashMap<>();
+        private final ReentrantLock lock = new ReentrantLock();
+        private volatile Series other;
+
+        CredentialStats(StatsRegistry registry) {
+            this.registry = registry;
+        }
+
+        /** Makes the series of the configured credentials, and {@code other}'s, so that they read 0 before anything is counted. */
+        void prime(java.util.Collection<String> credentials) {
+            if (!registry.enabled()) return;
+            other();
+            for (String name : credentials) of(name, null);
+        }
+
+        private Series other() {
+            Series o = other;
+            if (o == null) {
+                lock.lock();
+                try {
+                    o = other;
+                    if (o == null) {
+                        o = new Series(registry, OTHER);
+                        other = o;
+                    }
+                } finally {
+                    lock.unlock();
+                }
+            }
+            return o;
+        }
+
+        /**
+         * The series of {@code credential}: its own when {@code configured} has it (or, with {@code
+         * configured} null, always) and the limit allows, else {@code other}'s. A null name, a name
+         * that is not configured and a name that sanitizes like another's are {@code other}'s.
+         */
+        Series of(String credential, Map<String, ?> configured) {
+            if (credential == null || (configured != null && !configured.containsKey(credential))) return other();
+            String name = org.microproxy.stats.TagExtractor.sanitize(credential);
+            if (name.equals(OTHER)) return other();
+            Series s = series.get(name);
+            if (s != null) return credential.equals(owners.get(name)) ? s : other();
+            lock.lock();
+            try {
+                s = series.get(name);
+                if (s != null) return credential.equals(owners.get(name)) ? s : other();
+                if (series.size() >= registry.maxClusters()) return other();
+                s = new Series(registry, name);
+                owners.put(name, credential);
+                series.put(name, s);
+                return s;
+            } finally {
+                lock.unlock();
+            }
+        }
+
+        /** {@return the names of the series that exist, {@code other} included once it does (for tests)} */
+        java.util.SortedSet<String> names() {
+            java.util.SortedSet<String> all = new java.util.TreeSet<>(series.keySet());
+            if (other != null) all.add(OTHER);
+            return all;
+        }
+    }
 }

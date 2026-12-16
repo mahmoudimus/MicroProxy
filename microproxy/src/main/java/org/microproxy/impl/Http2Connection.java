@@ -1068,7 +1068,9 @@ final class Http2Connection extends Http2Endpoint {
         Throwable failure = null;
         try {
             if (misdirected) {
-                server.hosts.mismatch(client.hostMismatchWhere(), s.request.headers().get(HttpHeaderNames.HOST), String.valueOf(target), "421");
+                try (DecisionLog.Scope serving = server.decisions.enter(s.flowContext())) {
+                    server.hosts.mismatch(client.hostMismatchWhere(), s.request.headers().get(HttpHeaderNames.HOST), String.valueOf(target), "421");
+                }
                 LOG.log(Level.DEBUG, s.logPrefix() + "421 for " + s.request.headers().get(HttpHeaderNames.HOST)
                         + ": this connection reaches " + target);
                 FullHttpResponse response = ProxyUtils.createFullHttpResponse(HttpVersion.HTTP_1_1,

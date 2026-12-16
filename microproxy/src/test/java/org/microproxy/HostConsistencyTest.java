@@ -111,6 +111,26 @@ class HostConsistencyTest {
     }
 
     @Test
+    void aMismatchIsOneDecisionLineWithTheTwoAuthorities() throws Exception {
+        proxy = intercepting().start();
+        try (PolicyLines lines = new PolicyLines(false);
+                SSLSocket tls = TlsHellos.throughConnect(proxy, "localhost:" + port, "localhost", proxyCa.clientContext(),
+                        "http/1.1")) {
+            assertEquals(421, RawProxyClient.exchange(tls, get("other.example", "/x")).status());
+            assertEquals(1, lines.all().size(), lines.all().toString());
+            java.util.Map<String, String> f = PolicyLines.fields(lines.all().getFirst());
+            assertEquals("denied", f.get("decision"));
+            assertEquals("host", f.get("kind"));
+            assertEquals("mitm", f.get("reason"));
+            assertEquals("other.example", f.get("host"));
+            assertEquals("localhost:" + port, f.get("reaches"));
+            assertEquals("421", f.get("action"));
+            assertTrue(f.get("client").startsWith("127.0.0.1:"), lines.all().toString());
+        }
+        assertEquals(1, stat("host.mismatch.mitm"));
+    }
+
+    @Test
     void theMisdirectedRequestIsRecordedAs421() throws Exception {
         RecordedFlows flows = new RecordedFlows();
         proxy = intercepting().plusActivityTracker(flows).start();
@@ -221,6 +241,25 @@ class HostConsistencyTest {
         }
         assertEquals(List.of("GET /d " + target), received);
         assertEquals(2, stat("host.mismatch.mitm"), "the :authority and the Host that were refused");
+    }
+
+    @Test
+    void anHttp2MismatchLineHasTheClientAndTheCredentialLikeAnyOther() throws Exception {
+        proxy = intercepting().withHttp2(true).withProxyAuthenticator(
+                org.microproxy.extras.BasicCredentials.parse("t", List.of("alice:pw"))).start();
+        String auth = "Proxy-Authorization: Basic " + java.util.Base64.getEncoder().encodeToString("alice:pw".getBytes());
+        try (PolicyLines lines = new PolicyLines(false);
+                H2TestClient h2 = H2TestClient.connect(proxy.getListenAddress(), "localhost:" + port, proxyCa.clientContext(), auth).handshake()) {
+            List<HeaderField> fields = new ArrayList<>(h2.request("GET", "/a"));
+            fields.set(2, new HeaderField(":authority", "other.example:" + port));
+            h2.headers(1, fields, true);
+            assertEquals(421, h2.response(1).status());
+            assertEquals(1, lines.all().size(), lines.all().toString());
+            java.util.Map<String, String> f = PolicyLines.fields(lines.all().getFirst());
+            assertEquals("host", f.get("kind"));
+            assertEquals("alice", f.get("user"));
+            assertTrue(f.get("client").startsWith("127.0.0.1:"), f.toString());
+        }
     }
 
     // --- transparent TLS ------------------------------------------------------------------------

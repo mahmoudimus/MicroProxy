@@ -7,6 +7,7 @@ import java.util.Locale;
 import org.microproxy.DestinationPolicy;
 import org.microproxy.DestinationPolicy.Reason;
 import org.microproxy.DestinationPolicy.Verdict;
+import org.microproxy.CredentialBinding;
 import org.microproxy.HostResolver;
 
 /**
@@ -47,15 +48,10 @@ final class DestinationGuard {
 
     /** The destinations the operator configured: allowed as the policy says, by exact {@code host:port}. */
     private volatile java.util.List<Configured> configured = java.util.List.of();
-    private final java.util.function.LongSupplier clock;
-    private final int denialLinesPerSecond;
-    private final Object logLock = new Object();
-    private long windowStart;
-    private boolean windowStarted;
-    private int windowLines;
-    private long windowSuppressed;
-    private final java.util.concurrent.atomic.AtomicLong linesLogged = new java.util.concurrent.atomic.AtomicLong();
-    private final java.util.concurrent.atomic.AtomicLong linesSuppressed = new java.util.concurrent.atomic.AtomicLong();
+    /** Where decisions are logged (one line each, rate-limited), and which request this thread is serving. */
+    private final DecisionLog log;
+    /** The proxy's resolver, which {@link #around} wrapped: for looking up a name a credential's binding has to judge by address. */
+    private volatile HostResolver delegate;
 
     private record LocalAddresses(long takenNanos, java.util.Set<InetAddress> addresses) {}
 
@@ -63,20 +59,23 @@ final class DestinationGuard {
     private record Configured(String name, InetAddress literal, int port) {}
 
     /** How many denials are logged in one second; the rest are counted, and said to be suppressed. */
-    static final int DENIAL_LINES_PER_SECOND = 10;
+    static final int DENIAL_LINES_PER_SECOND = DecisionLog.LINES_PER_SECOND;
 
     DestinationGuard(DestinationPolicy policy, ProtocolStats.DestinationStats stats) {
-        this(policy, stats, System::nanoTime, DENIAL_LINES_PER_SECOND);
+        this(policy, stats, new DecisionLog());
     }
 
     DestinationGuard(DestinationPolicy policy, ProtocolStats.DestinationStats stats, java.util.function.LongSupplier clock,
             int denialLinesPerSecond) {
+        this(policy, stats, new DecisionLog(clock, denialLinesPerSecond));
+    }
+
+    DestinationGuard(DestinationPolicy policy, ProtocolStats.DestinationStats stats, DecisionLog log) {
         this.policy = policy;
         this.stats = stats;
         // (A denylist is judged even when everything else is permitted.)
         this.active = !policy.permitsAll() || policy.hasDenylist();
-        this.clock = clock;
-        this.denialLinesPerSecond = denialLinesPerSecond;
+        this.log = log;
     }
 
     /** A scope in which the calling thread connects to a destination the operator configured; close it to leave. */
@@ -91,6 +90,22 @@ final class DestinationGuard {
     /** The configured destination the calling thread is connecting to for the operator, if any (see {@link #operator}). */
     private final ThreadLocal<Configured> operatorScope = new ThreadLocal<>();
     private final java.util.Set<Configured> warned = new java.util.HashSet<>();
+    /** Set while the calling thread resolves the address of a chained proxy: the operator's route, which no client's binding is about. */
+    private final ThreadLocal<Boolean> routeHop = new ThreadLocal<>();
+
+    /**
+     * A scope in which the calling thread resolves and judges the address of a chained proxy, the
+     * operator's choice of route: the policy applies, but a credential's binding, which is about the
+     * destination the client asked for, does not.
+     */
+    Scope chainedProxyHop() {
+        Boolean previous = routeHop.get();
+        routeHop.set(Boolean.TRUE);
+        return () -> {
+            if (previous == null) routeHop.remove();
+            else routeHop.set(previous);
+        };
+    }
 
     private Configured entryFor(String host, int port) {
         InetAddress literal = DestinationPolicy.parseLiteral(host);
@@ -194,7 +209,7 @@ final class DestinationGuard {
 
     /** {@return how many denials were written to the log, and how many were suppressed by the rate limit (for tests)} */
     long[] logLines() {
-        return new long[] {linesLogged.get(), linesSuppressed.get()};
+        return log.logLines(DecisionLog.Kind.DESTINATION);
     }
 
     /**
@@ -225,12 +240,17 @@ final class DestinationGuard {
 
     /** {@return {@code delegate}, with its host canonicalized and judged before, and its answers after} */
     HostResolver around(HostResolver delegate) {
+        this.delegate = delegate;
         return (host, port) -> resolve(delegate, host, port);
     }
 
     private InetSocketAddress resolve(HostResolver delegate, String host, int port) throws UnknownHostException {
-        if (!active) return checkConnect(delegate.resolve(host, port), host);
+        if (!active) {
+            bindingAdmit(host, port);
+            return checkConnect(delegate.resolve(host, port), host);
+        }
         DestinationHost.Target target = admit(host, port);
+        bindingAdmit(host, port);
         InetSocketAddress remote = delegate.resolve(target.host(), port);
         return checkConnect(remote, target.host());
     }
@@ -252,16 +272,16 @@ final class DestinationGuard {
             for (InetAddress address : target.addresses()) {
                 Verdict verdict = !target.ambiguous() && configuredFor(null, address, port) != null
                         ? policy.checkConfigured(address) : policy.check(null, address);
-                if (verdict.denied()) throw denied(verdict, target.host(), address);
+                if (verdict.denied()) throw denied(verdict, target.host(), address, port);
             }
             if (target.ambiguous()) {
                 Verdict verdict = new Verdict(false, Reason.NON_CANONICAL_ADDRESS, target.addresses().getFirst(),
                         target.addresses().getFirst());
-                throw denied(verdict, host, target.addresses().getFirst());
+                throw denied(verdict, host, target.addresses().getFirst(), port);
             }
         } else if (configuredFor(target.host(), null, port) == null) {
             Verdict verdict = policy.checkName(target.host());
-            if (verdict.denied()) throw denied(verdict, target.host(), null);
+            if (verdict.denied()) throw denied(verdict, target.host(), null, port);
         }
         return target;
     }
@@ -303,7 +323,7 @@ final class DestinationGuard {
         // The unspecified address (0.0.0.0/8, ::) is "this host" to the system: refused whatever the policy says.
         if (unspecified(address)) {
             Verdict v = new Verdict(false, isZero(address.getAddress()) ? Reason.UNSPECIFIED : Reason.THIS_NETWORK, address, address);
-            throw denied(v, host, address, name != null);
+            throw denied(v, host, address, remote.getPort(), name != null);
         }
         // (A configured literal is that address on that port; a configured name, any address it resolves to; both by
         // the TCP port or, for datagrams, the port of the same number.)
@@ -319,13 +339,105 @@ final class DestinationGuard {
         if (verdict.denied()) {
             // (A name the denylist lists is answered as a listed name is, whichever way the lookup got here.)
             boolean listedName = verdict.reason() == Reason.OWN_PLATFORM && name != null && policy.checkName(name).denied();
-            throw denied(verdict, host, address, name != null && !listedName);
+            throw denied(verdict, host, address, remote.getPort(), name != null && !listedName);
         }
         if (transport != Transport.NONE && listensOn(verdict, remote.getPort(), transport == Transport.UDP)) {
-            throw denied(new Verdict(false, Reason.SELF_DESTINATION, address, verdict.judged()), host, address, name != null);
+            throw denied(new Verdict(false, Reason.SELF_DESTINATION, address, verdict.judged()), host, address,
+                    remote.getPort(), name != null);
         }
-        if (logAllowance && verdict.byAllowance()) allowedByOperator(verdict, host);
+        // A credential's binding narrows what the policy allowed (it is judged after it, so it can never allow
+        // more), except for a connection the operator configured for itself, which no client's binding is about.
+        if (match == null && routeHop.get() == null) {
+            CredentialBinding binding = log.binding();
+            if (binding != null && !binding.upstream().permits(name, address, remote.getPort())) {
+                throw bindingDenied(host, address, remote.getPort(), name != null);
+            }
+        }
+        if (logAllowance) {
+            if (verdict.byAllowance()) stats.allowedByOperator();
+            log.allowed(DecisionLog.Kind.DESTINATION, verdict.reason().code(), printable(host),
+                    upstream(address, remote.getPort()));
+        }
         return remote;
+    }
+
+    /**
+     * Judges, for the request this thread serves, the part of a credential's upstream list that
+     * needs no address: the port, an IP literal's address and a name. A name the list does not
+     * name, which it may still reach by address (a CIDR entry), is looked up once and judged by
+     * the address it resolves to, so that a connection already open to it (pooled, HTTP/2) is not
+     * what lets it through. Does nothing for a request whose credential is bound to nothing.
+     *
+     * @throws DestinationDeniedException if the binding refuses the destination (counted and logged)
+     */
+    private void bindingAdmit(String host, int port) throws DestinationDeniedException {
+        bindingAdmit(host, port, false);
+    }
+
+    /**
+     * As {@link #bindingAdmit(String, int)}; {@code viaProxy} when a chained proxy is among the routes: it
+     * resolves the name itself, so a name that cannot be looked up here is refused (its address cannot be
+     * judged), where a direct route's would fail as an unresolved name anyway.
+     */
+    private void bindingAdmit(String host, int port, boolean viaProxy) throws DestinationDeniedException {
+        CredentialBinding binding = log.binding();
+        if (binding == null) return;
+        DestinationPolicy.Scope upstream = binding.upstream();
+        if (upstream.isAny()) return;
+        // (Where the operator chose the destination, no client's binding applies: see judge.)
+        if (operatorScope.get() != null || routeHop.get() != null) return;
+        DestinationHost.Target target;
+        try {
+            target = DestinationHost.canonicalize(host);
+        } catch (DestinationDeniedException e) {
+            throw denied(e, host);
+        }
+        if (!upstream.permitsPort(port)) throw bindingDenied(host, null, port, false);
+        if (target.literal()) {
+            for (InetAddress address : target.addresses()) {
+                if (!upstream.permits(null, address, port)) throw bindingDenied(host, address, port, false);
+            }
+            return;
+        }
+        if (upstream.permitsName(target.host())) return;
+        if (!upstream.hasAddresses()) throw bindingDenied(host, null, port, false);
+        HostResolver lookup = delegate;
+        if (lookup == null) {
+            if (viaProxy) throw bindingDenied(host, null, port, true);
+            return;
+        }
+        try {
+            // Judged as the connect will be, but not counted as an allowance: the connect that follows is the one that counts.
+            judge(lookup.resolve(target.host(), port), target.host(), false, Transport.NONE);
+        } catch (DestinationDeniedException e) {
+            throw e;
+        } catch (UnknownHostException e) {
+            // Unresolved: a direct request fails as any other does, where it is resolved; one a chained proxy would
+            // resolve cannot be judged, and is refused.
+            if (viaProxy) throw bindingDenied(host, null, port, true);
+        }
+    }
+
+    /** The refusal of a destination outside the upstream list of the credential the request authenticated with. */
+    private DestinationDeniedException bindingDenied(String host, InetAddress address, int port, boolean byName) {
+        Verdict verdict = new Verdict(false, Reason.CREDENTIAL_UPSTREAM, address, address);
+        return denied(verdict, host, address, port, byName);
+    }
+
+    /**
+     * Refuses a request whose client address is not one of the source blocks of the credential it
+     * authenticated with: counted in {@code destination.denied.credential_source} and logged.
+     *
+     * @param host the destination the request named, for the log
+     * @param port its port, or -1
+     */
+    void sourceDenied(String host, int port) {
+        record(Verdict.denied(Reason.CREDENTIAL_SOURCE), host, null, port);
+    }
+
+    /** {@return the binding of the credential the request this thread serves authenticated with, or null} */
+    CredentialBinding binding() {
+        return log.binding();
     }
 
     private static boolean unspecified(InetAddress address) {
@@ -411,13 +523,14 @@ final class DestinationGuard {
                     hostAndPort);
         }
         if (!active) {
-            // Nothing is judged but the proxy itself, by an address literal.
+            // Nothing is judged but the proxy itself, by an address literal; then the credential's binding.
             InetAddress literal = DestinationPolicy.parseLiteral(target.host());
             if (literal != null) {
                 InetSocketAddress at = new InetSocketAddress(literal, target.port());
                 if (udp) verifyDatagrams(at, null);
                 else verifyConnect(at, null);
             }
+            bindingAdmit(target.host(), target.port(), viaProxy);
             return;
         }
         DestinationHost.Target admitted = admit(target.host(), target.port());
@@ -426,6 +539,9 @@ final class DestinationGuard {
             if (udp) verifyDatagrams(at, null);
             else verifyConnect(at, null);
         }
+        // The credential's binding after the policy, so that it only narrows it (and the reason of a destination
+        // that both refuse is the policy's); a route (a chained proxy that resolves the name itself) is no way round it.
+        bindingAdmit(target.host(), target.port(), viaProxy);
         if (!viaProxy) return;
         if (admitted.literal() ? configuredFor(null, admitted.addresses().getFirst(), target.port()) != null
                 : configuredFor(admitted.host(), null, target.port()) != null) {
@@ -433,7 +549,7 @@ final class DestinationGuard {
         }
         Verdict verdict = admitted.literal() ? policy.check(null, admitted.addresses().getFirst())
                 : policy.checkName(admitted.host());
-        if (verdict.byAllowance()) allowedByOperator(verdict, target.host());
+        if (verdict.byAllowance()) allowedByOperator(verdict, target.host(), target.port());
     }
 
     /**
@@ -464,7 +580,7 @@ final class DestinationGuard {
             return; // not a target: the destination check refuses it
         }
         if (checkPort && !policy.allowsConnectPort(target.port(), udp)) {
-            throw denied(Verdict.denied(Reason.CONNECT_PORT), hostAndPort, null);
+            throw denied(Verdict.denied(Reason.CONNECT_PORT), target.host(), null, target.port());
         }
         DestinationHost.Target canonical;
         try {
@@ -475,7 +591,7 @@ final class DestinationGuard {
         if (!canonical.literal()) return;
         for (InetAddress address : canonical.addresses()) {
             if (!policy.allowsConnectLiteral(address)) {
-                throw denied(Verdict.denied(Reason.CONNECT_IP_LITERAL), hostAndPort, null);
+                throw denied(Verdict.denied(Reason.CONNECT_IP_LITERAL), target.host(), null, target.port());
             }
         }
     }
@@ -483,7 +599,7 @@ final class DestinationGuard {
     /** The failure of a request whose authority has user information (counted and logged). */
     org.microproxy.ProxyFailure userInfoFailure() {
         Verdict verdict = Verdict.denied(Reason.USERINFO);
-        record(verdict, null);
+        record(verdict, null, null, -1);
         return new org.microproxy.ProxyFailure.DestinationDenied(null, verdict);
     }
 
@@ -503,12 +619,12 @@ final class DestinationGuard {
     // ---------------------------------------------------------------------------------------
 
     private DestinationDeniedException denied(DestinationDeniedException e, String host) {
-        record(e.verdict(), host);
+        record(e.verdict(), host, null, -1);
         return e;
     }
 
-    private DestinationDeniedException denied(Verdict verdict, String host, InetAddress address) {
-        return denied(verdict, host, address, false);
+    private DestinationDeniedException denied(Verdict verdict, String host, InetAddress address, int port) {
+        return denied(verdict, host, address, port, false);
     }
 
     /**
@@ -516,53 +632,33 @@ final class DestinationGuard {
      * address, so the client is answered as if the name had not resolved (the log and the stats
      * keep the real reason): it cannot tell internal names from unknown ones.
      */
-    private DestinationDeniedException denied(Verdict verdict, String host, InetAddress address, boolean byName) {
+    private DestinationDeniedException denied(Verdict verdict, String host, InetAddress address, int port, boolean byName) {
         String detail = "destination denied: " + verdict.reason().code();
-        record(verdict, host);
+        record(verdict, host, address, port);
         return new DestinationDeniedException(verdict, detail, byName);
     }
 
-    private void record(Verdict verdict, String host) {
+    /** Counts a refusal and logs it, in the request's own terms (the client, the credential) when one is being served. */
+    private void record(Verdict verdict, String host, InetAddress address, int port) {
         stats.denied(verdict.reason());
-        String line = null;
-        String summary = null;
-        long now = clock.getAsLong();
-        synchronized (logLock) {
-            if (now - windowStart >= 1_000_000_000L || !windowStarted) {
-                windowStarted = true;
-                if (windowSuppressed > 0) {
-                    summary = windowSuppressed + " destination denial(s) not logged in the last second (see the"
-                            + " destination.denied stats)";
-                }
-                windowStart = now;
-                windowLines = 0;
-                windowSuppressed = 0;
-            }
-            if (windowLines < denialLinesPerSecond) {
-                windowLines++;
-                linesLogged.incrementAndGet();
-                line = "destination denied (" + verdict.reason().code() + "): host " + printable(host)
-                        + (verdict.address() == null ? "" : ", resolved address " + verdict.address().getHostAddress()
-                                + (verdict.judged() != null && !verdict.judged().equals(verdict.address())
-                                        ? " (judged as " + verdict.judged().getHostAddress() + ")" : ""));
-            } else {
-                windowSuppressed++;
-                linesSuppressed.incrementAndGet();
-            }
-        }
-        // (The rate limit counts what it would write, whether or not INFO is on.)
-        if (!LOG.isLoggable(System.Logger.Level.INFO)) return;
-        if (summary != null) LOG.log(System.Logger.Level.INFO, summary);
-        if (line != null) LOG.log(System.Logger.Level.INFO, line);
+        boolean credential = verdict.reason() == Reason.CREDENTIAL_SOURCE || verdict.reason() == Reason.CREDENTIAL_UPSTREAM;
+        InetAddress shown = address != null ? address : verdict.address();
+        String judged = verdict.address() != null && verdict.judged() != null && !verdict.judged().equals(verdict.address())
+                ? verdict.judged().getHostAddress() : null;
+        log.denied(credential ? DecisionLog.Kind.CREDENTIAL : DecisionLog.Kind.DESTINATION, verdict.reason().code(),
+                host == null ? null : printable(host), shown == null ? null : upstream(shown, port), "judged_as", judged,
+                "port", shown == null && port > 0 ? Integer.toString(port) : null);
     }
 
-    private void allowedByOperator(Verdict verdict, String host) {
+    private void allowedByOperator(Verdict verdict, String host, int port) {
         stats.allowedByOperator();
-        if (LOG.isLoggable(System.Logger.Level.DEBUG)) {
-            LOG.log(System.Logger.Level.DEBUG, "internal destination allowed by operator configuration ("
-                    + verdict.reason().code() + "): host " + printable(host) + (verdict.address() == null ? ""
-                    : ", resolved address " + verdict.address().getHostAddress()));
-        }
+        log.allowed(DecisionLog.Kind.DESTINATION, verdict.reason().code(), printable(host),
+                verdict.address() == null ? null : upstream(verdict.address(), port));
+    }
+
+    /** {@code address:port} ({@code [address]:port} for IPv6), or just the address when the port is not known. */
+    static String upstream(InetAddress address, int port) {
+        return DecisionLog.address(new InetSocketAddress(address, Math.max(port, 0)));
     }
 
     /** {@code host} as a client sent it, safe to log: no control characters, and no user information. */

@@ -168,7 +168,11 @@ public final class DestinationPolicy {
         /** The host is not a well-formed name or address, or is encoded in a way that is refused. */
         MALFORMED_HOST(true),
         /** An IPv4 literal in a form (decimal number, octal, hexadecimal, short) that resolvers read differently. */
-        NON_CANONICAL_ADDRESS(true);
+        NON_CANONICAL_ADDRESS(true),
+        /** The client's address is outside the source CIDRs bound to the credential it authenticated with. */
+        CREDENTIAL_SOURCE(true),
+        /** The destination is outside the upstream list bound to the credential the client authenticated with. */
+        CREDENTIAL_UPSTREAM(true);
 
         private final boolean denial;
 
@@ -498,12 +502,15 @@ public final class DestinationPolicy {
 
     private boolean hostAllowed(String host) {
         for (String pattern : hosts) {
-            if (pattern.startsWith("*.") ? host.endsWith(pattern.substring(1)) && host.length() > pattern.length() - 1
-                    : pattern.equals(host)) {
-                return true;
-            }
+            if (hostMatches(pattern, host)) return true;
         }
         return false;
+    }
+
+    /** Whether the canonical {@code host} is {@code pattern}, or (for {@code *.suffix}) a name under the suffix, not the suffix itself. */
+    private static boolean hostMatches(String pattern, String host) {
+        return pattern.startsWith("*.") ? host.endsWith(pattern.substring(1)) && host.length() > pattern.length() - 1
+                : pattern.equals(host);
     }
 
     private static boolean reservedName(String host) {
@@ -847,6 +854,171 @@ public final class DestinationPolicy {
     }
 
     // ---------------------------------------------------------------------------------------
+    // Scopes: allowlists that narrow
+    // ---------------------------------------------------------------------------------------
+
+    /**
+     * A list of upstreams that something may reach: host names, {@code *.suffix}es, addresses and
+     * CIDR blocks, and ports, matched as this policy matches its allowances. Unlike a policy's
+     * allowances, which let a connection through that would be denied, a scope only <em>narrows</em>:
+     * it is judged in addition to the policy and can never allow what the policy denies. Used to
+     * bind a credential to the upstreams it may reach ({@link CredentialBinding}).
+     *
+     * <p>An upstream is permitted when its port is in the port list (or the list is empty) and it
+     * matches an entry: its name is a listed host, or under a listed {@code *.suffix} (not the
+     * suffix itself), or its address is in a listed CIDR block (the IPv6 forms of an IPv4 address
+     * by the address they embed). A scope with no hosts and no blocks restricts ports only.
+     * Instances are immutable.
+     */
+    public static final class Scope {
+
+        /** A scope that permits everything. */
+        public static final Scope ANY = new Scope(List.of(), List.of(), new PortSet(true));
+
+        private final List<String> hosts;
+        private final List<Cidr> cidrs;
+        private final PortSet ports;
+
+        private Scope(List<String> hosts, List<Cidr> cidrs, PortSet ports) {
+            this.hosts = List.copyOf(hosts);
+            this.cidrs = List.copyOf(cidrs);
+            this.ports = ports;
+        }
+
+        /**
+         * Parses a scope.
+         *
+         * @param upstreams host names ({@code api.example.com}), suffixes ({@code *.cdn.example.com}:
+         *     the names under it, not the suffix itself), addresses and CIDR blocks ({@code 203.0.113.0/24})
+         * @param ports ports or ranges ({@code 443}, {@code 8000-8100}); none for any port
+         * @return the scope
+         * @throws IllegalArgumentException for an entry that is none of these
+         */
+        public static Scope of(List<String> upstreams, List<String> ports) {
+            Objects.requireNonNull(upstreams, "upstreams");
+            Objects.requireNonNull(ports, "ports");
+            List<String> hosts = new ArrayList<>();
+            List<Cidr> cidrs = new ArrayList<>();
+            for (String raw : upstreams) {
+                String entry = Objects.requireNonNull(raw, "upstream").strip();
+                if (entry.isEmpty()) continue;
+                if (entry.startsWith("[")) {
+                    throw new IllegalArgumentException("write an IPv6 address without brackets (" + entry.replaceAll("[\\[\\]]", "")
+                            + "), and its prefix length after it: " + entry);
+                }
+                if (isAddressOrCidr(entry)) {
+                    Cidr c = Cidr.parse(entry);
+                    if (!cidrs.contains(c)) cidrs.add(c);
+                } else {
+                    String h = Builder.canonicalHost(entry);
+                    if (!hosts.contains(h)) hosts.add(h);
+                }
+            }
+            PortSet set = new PortSet(false);
+            boolean any = true;
+            for (String p : ports) {
+                String t = Objects.requireNonNull(p, "port").strip();
+                if (t.isEmpty()) continue;
+                set.add(t);
+                any = false;
+            }
+            return hosts.isEmpty() && cidrs.isEmpty() && any ? ANY : new Scope(hosts, cidrs, any ? new PortSet(true) : set);
+        }
+
+        /** {@return whether this scope permits every upstream} */
+        public boolean isAny() {
+            return hosts.isEmpty() && cidrs.isEmpty() && ports.any;
+        }
+
+        /** {@return whether the scope lists host names or suffixes} */
+        public boolean hasHosts() {
+            return !hosts.isEmpty();
+        }
+
+        /** {@return whether the scope lists addresses or CIDR blocks} */
+        public boolean hasAddresses() {
+            return !cidrs.isEmpty();
+        }
+
+        /** {@return whether the scope limits ports} */
+        public boolean hasPorts() {
+            return !ports.any;
+        }
+
+        /** {@return the host names, suffixes and CIDR blocks, as parsed} */
+        public List<String> upstreams() {
+            List<String> all = new ArrayList<>(hosts);
+            for (Cidr c : cidrs) all.add(c.toString());
+            return all;
+        }
+
+        /** {@return the ports and port ranges, or {@code ["*"]} for any} */
+        public List<String> ports() {
+            return ports.describe();
+        }
+
+        /** {@return whether {@code port} is one the scope permits} */
+        public boolean permitsPort(int port) {
+            return ports.contains(port);
+        }
+
+        /**
+         * Whether the host name side of the scope settles the question before an address is known:
+         * true when the scope lists no upstreams at all, or {@code host} is a listed one.
+         *
+         * @param host the canonical name (lower case, no trailing dot), or null for an IP literal
+         * @return whether the name is permitted without looking at an address
+         */
+        public boolean permitsName(String host) {
+            if (hosts.isEmpty() && cidrs.isEmpty()) return true;
+            if (host == null) return false;
+            for (String pattern : hosts) {
+                if (hostMatches(pattern, host)) return true;
+            }
+            return false;
+        }
+
+        /**
+         * Whether an upstream is permitted: its port, and either its name or its address.
+         *
+         * @param host the canonical name it was reached by, or null for an IP literal or an unknown name
+         * @param address the address connected to, or null while it is not known
+         * @param port the port
+         * @return whether the scope permits it; with no address, only the name side is judged
+         */
+        public boolean permits(String host, InetAddress address, int port) {
+            if (!ports.contains(port)) return false;
+            if (permitsName(host)) return true;
+            if (address == null || cidrs.isEmpty()) return false;
+            byte[] raw = address.getAddress();
+            byte[] bytes = raw;
+            if (raw.length == 16) {
+                byte[] v4 = embeddedIpv4(raw);
+                if (v4 != null) bytes = v4;
+            }
+            for (Cidr c : cidrs) {
+                if (c.contains(bytes) || c.contains(raw)) return true;
+            }
+            return false;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof Scope s && s.hosts.equals(hosts) && s.cidrs.equals(cidrs) && s.ports.equals(ports);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(hosts, cidrs, ports);
+        }
+
+        @Override
+        public String toString() {
+            return "Scope" + upstreams() + " ports " + ports();
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------
     // Ports
     // ---------------------------------------------------------------------------------------
 
@@ -857,6 +1029,11 @@ public final class DestinationPolicy {
 
         PortSet() {
             ranges.add(new int[] {443, 443});
+        }
+
+        /** A set that is empty (so that a scope adds only what it is given), or permits every port. */
+        PortSet(boolean any) {
+            this.any = any;
         }
 
         PortSet copy() {

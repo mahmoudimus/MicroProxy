@@ -236,6 +236,13 @@ public final class Launcher {
                                            comes; any client can then claim any address)
               --proxy-protocol-trusted-sources <list>  IPs/CIDRs whose PROXY headers count
               --send-proxy-protocol        send a PROXY protocol v1 header upstream
+              --trusted-proxies <list>     IPs/CIDRs of the hops whose X-Forwarded-For and
+                                           Forwarded name the client (the right-most untrusted
+                                           address); the client address of logs, stats and limits
+              --trusted-proxy-header <h>   the header the trusted hops write: x-forwarded-for
+                                           (default) or forwarded; the other is ignored
+              --proxy-auth-file <file>     Basic proxy credentials, one user:password a line, each
+                                           optionally bound with source=, upstream= and ports=
               --upstream-proxy <url>       chain to http(s)://[user:pw@]host:port or socks5://...;
                                            h2://... (TLS, ALPN h2) or h2c://... (prior knowledge)
                                            speaks HTTP/2 to it, tunnels and requests as streams
@@ -899,6 +906,10 @@ public final class Launcher {
                 case "--proxy-protocol-trusted-sources" ->
                         bootstrap.withProxyProtocolTrustedSources(value(queue, arg).split(","));
                 case "--send-proxy-protocol" -> bootstrap.withSendProxyProtocol(true);
+                case "--trusted-proxy-header" -> bootstrap.withTrustedProxyHeader(value(queue, arg));
+                case "--trusted-proxies" -> bootstrap.withTrustedProxies(value(queue, arg).split(","));
+                case "--proxy-auth-file" -> bootstrap.withProxyAuthenticator(
+                        org.microproxy.extras.BasicCredentials.load(java.nio.file.Path.of(value(queue, arg))));
                 case "--upstream-proxy" -> upstream = value(queue, arg);
                 case "--upstream-https-proxy" -> upstreamHttps = value(queue, arg);
                 case "--no-proxy" -> noProxy = value(queue, arg);

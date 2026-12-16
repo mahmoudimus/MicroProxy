@@ -150,6 +150,9 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     ProxyProtocolMode proxyProtocolMode = ProxyProtocolMode.OFF;
     /** The peers whose PROXY headers are honored; empty for every peer. */
     ProxyProtocol.TrustedSources proxyProtocolTrustedSources = ProxyProtocol.TrustedSources.ALL;
+    /** The hops whose forwarding headers are believed; none by default ({@code ALL} here means: none given). */
+    ProxyProtocol.TrustedSources trustedProxies = ProxyProtocol.TrustedSources.ALL;
+    ClientAddresses.Header trustedProxyHeader = ClientAddresses.Header.X_FORWARDED_FOR;
     boolean sendProxyProtocol;
     /** Accept requests with both Transfer-Encoding and Content-Length (dropping the latter). */
     boolean allowChunkedLength;
@@ -306,6 +309,8 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         c.allowTrace = allowTrace;
         c.proxyProtocolMode = proxyProtocolMode;
         c.proxyProtocolTrustedSources = proxyProtocolTrustedSources;
+        c.trustedProxies = trustedProxies;
+        c.trustedProxyHeader = trustedProxyHeader;
         c.sendProxyProtocol = sendProxyProtocol;
         c.allowChunkedLength = allowChunkedLength;
         c.maxWebSocketFrameBufferSize = maxWebSocketFrameBufferSize;
@@ -535,6 +540,13 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
             withProxyProtocolTrustedSources(p.getProperty("proxy_protocol_trusted_sources").split(","));
         }
         if (p.containsKey("send_proxy_protocol")) withSendProxyProtocol(bool(p, "send_proxy_protocol"));
+        if (p.containsKey("trusted_proxies")) {
+            withTrustedProxies(p.getProperty("trusted_proxies").split(","));
+        }
+        if (p.containsKey("trusted_proxy_header")) withTrustedProxyHeader(p.getProperty("trusted_proxy_header"));
+        if (p.containsKey("proxy_auth_file")) {
+            withProxyAuthenticator(org.microproxy.extras.BasicCredentials.load(java.nio.file.Path.of(p.getProperty("proxy_auth_file").strip())));
+        }
         if (p.containsKey("allow_chunked_length")) withAllowChunkedLength(bool(p, "allow_chunked_length"));
         if (p.containsKey("use_shared_server_connection_pool")) {
             withSharedServerConnectionPool(bool(p, "use_shared_server_connection_pool"));
@@ -1761,6 +1773,18 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     @Override
     public HttpProxyServerBootstrap withProxyProtocolTrustedSources(String... sources) {
         this.proxyProtocolTrustedSources = ProxyProtocol.TrustedSources.parse(List.of(sources));
+        return this;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withTrustedProxies(String... sources) {
+        this.trustedProxies = ProxyProtocol.TrustedSources.parse(List.of(sources), "trusted proxy");
+        return this;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withTrustedProxyHeader(String header) {
+        this.trustedProxyHeader = ClientAddresses.Header.parse(Objects.requireNonNull(header, "header"));
         return this;
     }
 

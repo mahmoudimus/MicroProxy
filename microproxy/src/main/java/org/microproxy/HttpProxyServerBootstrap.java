@@ -1540,6 +1540,40 @@ public interface HttpProxyServerBootstrap {
     }
 
     /**
+     * The hops in front of the proxy whose {@code X-Forwarded-For} and {@code Forwarded} headers are
+     * believed, as IP addresses or CIDR ranges ({@code 10.0.0.0/8}, {@code 192.0.2.10}, {@code
+     * fd00::/8}). A request that arrives from a trusted peer (the address that connected, or the one
+     * a PROXY protocol header named) has its client address taken from the header: the right-most
+     * address that is not itself trusted, never a value from an untrusted peer, and never one to the
+     * left of it. That address is {@link FlowContext#getClientAddress()} for the request: what logs,
+     * statistics, filters and scripts, rate and concurrency limiters, external authorization and the
+     * source CIDRs of a {@link CredentialBinding} see; {@link FlowContext#getDirectClientAddress()}
+     * stays the TCP peer. A request from any other peer is judged by its own address, whatever
+     * headers it carries. None (the default) trusts no hop: the headers are never read.
+     *
+     * @param sources IP addresses or CIDR ranges; none to trust no hop
+     * @return this bootstrap
+     * @throws IllegalArgumentException if an entry is not an IP literal or a CIDR range
+     */
+    default HttpProxyServerBootstrap withTrustedProxies(String... sources) {
+        throw new UnsupportedOperationException(getClass().getName() + " does not support trusted proxies");
+    }
+
+    /**
+     * The one header the {@linkplain #withTrustedProxies trusted hops} write to name the client:
+     * {@code x-forwarded-for} (the default) or {@code forwarded} (RFC 7239). Only that header is read;
+     * the other is ignored even when present, because a client can write it, and a hop that writes only
+     * {@code Forwarded} would otherwise let a client's own {@code X-Forwarded-For} name it.
+     *
+     * @param header {@code x-forwarded-for} or {@code forwarded}
+     * @return this bootstrap
+     * @throws IllegalArgumentException for any other value
+     */
+    default HttpProxyServerBootstrap withTrustedProxyHeader(String header) {
+        throw new UnsupportedOperationException(getClass().getName() + " does not support trusted proxies");
+    }
+
+    /**
      * Send a PROXY protocol v1 header to the final server: first on a direct connection, or
      * through the tunnel once an HTTP chained proxy has accepted the CONNECT. It is not sent where
      * there is no tunnel to the final server: through SOCKS chained proxies, or with plain

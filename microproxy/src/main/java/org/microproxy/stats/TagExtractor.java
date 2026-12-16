@@ -45,6 +45,8 @@ import java.util.regex.Pattern;
  *       rule runs right after {@code envoy_cluster_name}, before the rules that read the end of a
  *       name, so that a backend called {@code replies} (or {@code close_codes}, ...) stays the
  *       backend
+ *   <li>{@code microproxy_credential}: the credential in {@code credential.<name>.} (the
+ *       credentials the authenticator is configured with, and {@code other})
  *   <li>{@code microproxy_close_code}: the code at the end of {@code close_codes.<code>}
  *   <li>{@code microproxy_budget}: the budget at the end of {@code budget_exceeded.<kind>}
  *       ({@code steps}, {@code memory}, {@code time})
@@ -106,6 +108,7 @@ public final class TagExtractor {
             rule("envoy_cluster_name", "^cluster\\.(([^.]+)\\.)"),
             // Before the rules that read the end of a name: a backend may be called "replies".
             rule("microproxy_tunnel_backend", "^reverse_tunnel\\.(([^.]+)\\.)"),
+            rule("microproxy_credential", "^credential\\.(([^.]+)\\.)"),
             rule("envoy_listener_address", "^listener\\.(([0-9._]+_[0-9]+|\\[[0-9a-fA-F_]*\\]_[0-9]+|[^.]+)\\.)"),
             rule("envoy_response_code_class", "_rq_(([1-5]))xx$"),
             rule("microproxy_response_flag", "\\.downstream_rq_response_flag(\\.([A-Za-z]+))$"),

@@ -69,5 +69,12 @@ See the [comparison and timing audit](../security-timing-audit.md) for the scope
 - **Credentials stay here:** whatever the scheme, `Proxy-Authorization` is removed from every
   request before filters see it, so it is never forwarded, even by a transparent proxy.
 - To accept Basic as well, fall back to `ProxyAuthenticator.super.authenticate(request, flow)`.
+- **A file of Basic credentials**, for the command line: `--proxy-auth-file credentials.txt`
+  (`proxy_auth_file`) is `BasicCredentials.load(path)`, `user:password` a line, each credential
+  optionally bound to the client addresses it may be used from, the upstreams it may reach and the
+  ports ([Credential binding](../security.md#credential-binding)). An authenticator of your own
+  publishes the credentials it is configured with, and their bindings, by overriding
+  `credentials()`; the proxy enforces them and counts each one's requests and bytes
+  (`credential.<name>.*`), the others together in `credential.other`.
 - A Starlark script can be the authenticator, with an `authenticate` hook (see
   [Scripting with Starlark](scripting.md)).
