@@ -79,7 +79,7 @@ class ResponseSourceTest {
     }
 
     private HttpProxyServer proxy(HttpFilters filters) {
-        HttpProxyServerBootstrap b = MicroProxy.bootstrap().plusActivityTracker(sources);
+        HttpProxyServerBootstrap b = TestBootstrap.bootstrap().plusActivityTracker(sources);
         if (filters != null) b.withFiltersSource((request, ctx) -> filters);
         return proxies.start(b);
     }
@@ -88,7 +88,7 @@ class ResponseSourceTest {
     void filtersHearOfEachResponseOnceItIsSentWithItsSourceAndTotalTime() throws Exception {
         List<String> sent = new CopyOnWriteArrayList<>();
         int closed = closedPort();
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withFiltersSource((request, ctx) -> new HttpFilters() {
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withFiltersSource((request, ctx) -> new HttpFilters() {
             @Override
             public HttpResponse clientToProxyRequest(org.microproxy.http.HttpObject o) {
                 return o instanceof org.microproxy.http.HttpRequest r && r.uri().endsWith("/blocked")
@@ -169,7 +169,7 @@ class ResponseSourceTest {
 
     @Test
     void cacheAnswers() throws Exception {
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().plusActivityTracker(sources)
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().plusActivityTracker(sources)
                 .withHttpCache(HttpCache.builder().build()));
         assertEquals("cached body", get(client(proxy), url(origin, "/cacheable")).body());
         assertEquals("SERVER 200 upstream=200", sources.await(1));
@@ -179,7 +179,7 @@ class ResponseSourceTest {
 
     @Test
     void offlineCacheMisses() throws Exception {
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().plusActivityTracker(sources)
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().plusActivityTracker(sources)
                 .withHttpCache(HttpCache.builder().offline(true).build()));
         assertEquals(504, get(client(proxy), url(origin, "/missing")).statusCode());
         assertEquals("CACHE 504 upstream=-", sources.await(1));
@@ -187,7 +187,7 @@ class ResponseSourceTest {
 
     @Test
     void connectAndAuthenticationAnswersAreTheProxys() throws Exception {
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().plusActivityTracker(sources)
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().plusActivityTracker(sources)
                 .withProxyAuthenticator((user, password) -> "secret".equals(password)));
         try (Socket s = ChainTestSupport.open(proxy.getListenAddress())) {
             assertEquals(407, ChainTestSupport.status(ChainTestSupport.connect(s, "127.0.0.1:1")));

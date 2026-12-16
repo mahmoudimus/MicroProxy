@@ -98,7 +98,7 @@ class ReverseTunnelTcpTest {
 
     private HttpProxyServer relay(UnaryOperator<HttpProxyServerBootstrap> more) {
         SslContextSource tls = () -> TUNNEL_TLS;
-        HttpProxyServer relay = more.apply(MicroProxy.bootstrap().withPort(0)
+        HttpProxyServer relay = more.apply(TestBootstrap.bootstrap().withPort(0)
                 .withRelay(RelayOptions.builder().authenticator(TOKENS).tunnelPort(0).tls(tls)
                         .route(Route.hostSuffix(".relay.test")).build()))
                 .start();
@@ -121,7 +121,7 @@ class ReverseTunnelTcpTest {
 
     /** A real agent of {@code nb} allowing {@code tcpPorts}, its tunnel up once this returns. */
     private HttpProxyServer agent(HttpProxyServer relay, Set<Integer> tcpPorts, UnaryOperator<HttpProxyServerBootstrap> more) {
-        HttpProxyServer agent = more.apply(MicroProxy.bootstrap()
+        HttpProxyServer agent = more.apply(TestBootstrap.bootstrap()
                 .withAgent(agentOptions(TunnelProbe.tunnelPort(relay), tcpPorts).build())).start();
         closing.add(agent::abort);
         TestSupport.eventually("the tunnel of nb", () -> TunnelProbe.hasAgents(relay, "nb"));
@@ -380,7 +380,7 @@ class ReverseTunnelTcpTest {
         TunnelAgentTest.FakeRelay relay = new TunnelAgentTest.FakeRelay(TUNNEL_TLS);
         closing.add(relay);
         RecordedFlows flows = new RecordedFlows();
-        HttpProxyServer agent = MicroProxy.bootstrap().plusActivityTracker(flows).withAgent(AgentOptions.builder()
+        HttpProxyServer agent = TestBootstrap.bootstrap().plusActivityTracker(flows).withAgent(AgentOptions.builder()
                 .relay(relay.uri()).backend("nb").target(ReverseProxyMode.parse("http://" + HOST + ":9"))
                 .token(() -> "nb-t0ken").trust(CA.clientContext()).connections(1)
                 .backoff(RetryBackoff.fixed(Duration.ofMillis(50)))
@@ -417,7 +417,7 @@ class ReverseTunnelTcpTest {
     @Test
     void aReverseProxyThatIsNoAgentStillRefusesConnectWith400() throws Exception {
         Server echo = echo();
-        HttpProxyServer reverse = MicroProxy.bootstrap().withPort(0)
+        HttpProxyServer reverse = TestBootstrap.bootstrap().withPort(0)
                 .withReverseProxy(ReverseProxyMode.parse("http://" + HOST + ":" + echo.port())).start();
         closing.add(reverse::abort);
         assertEquals(400, status(connect(reverse, HOST + ":" + echo.port())));

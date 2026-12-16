@@ -95,7 +95,7 @@ class TlsOriginationTest {
     }
 
     private HttpProxyServerBootstrap forward(MitmManager mitm) {
-        HttpProxyServerBootstrap b = MicroProxy.bootstrap().withPort(0).withProxyAlias("orig")
+        HttpProxyServerBootstrap b = TestBootstrap.bootstrap().withPort(0).withProxyAlias("orig")
                 .plusActivityTracker(flows)
                 .plusActivityTracker(new ActivityTrackerAdapter() {
                     @Override
@@ -191,7 +191,7 @@ class TlsOriginationTest {
         // Requests marked X-Route: chain go through a chained proxy; the others directly. Each
         // route has its own pooled connection to the server.
         ChainTestSupport.RequestLog chainLog = new ChainTestSupport.RequestLog();
-        HttpProxyServer chain = MicroProxy.bootstrap().withPort(0).plusActivityTracker(chainLog).start();
+        HttpProxyServer chain = TestBootstrap.bootstrap().withPort(0).plusActivityTracker(chainLog).start();
         closeables.add(chain::abort);
         ChainedProxy viaChain = ChainTestSupport.http(chain.getListenAddress());
         proxy = forward().withSharedServerConnectionPool(true).withPoolSharedMitmConnections(true)
@@ -217,7 +217,7 @@ class TlsOriginationTest {
     @Test
     void throughAChainedProxyTheTlsRunsInsideItsTunnel() throws Exception {
         ChainTestSupport.RequestLog chainLog = new ChainTestSupport.RequestLog();
-        HttpProxyServer chain = MicroProxy.bootstrap().withPort(0).plusActivityTracker(chainLog).start();
+        HttpProxyServer chain = TestBootstrap.bootstrap().withPort(0).plusActivityTracker(chainLog).start();
         closeables.add(chain::abort);
         proxy = forward().withChainProxyManager(ChainTestSupport.always(ChainTestSupport.http(chain.getListenAddress())))
                 .start();
@@ -235,8 +235,8 @@ class TlsOriginationTest {
         // UpstreamProxyManager picks the HTTPS (CONNECT) upstream for an https:// URI.
         ChainTestSupport.RequestLog plainLog = new ChainTestSupport.RequestLog();
         ChainTestSupport.RequestLog httpsLog = new ChainTestSupport.RequestLog();
-        HttpProxyServer forPlain = MicroProxy.bootstrap().withPort(0).plusActivityTracker(plainLog).start();
-        HttpProxyServer forHttps = MicroProxy.bootstrap().withPort(0).plusActivityTracker(httpsLog).start();
+        HttpProxyServer forPlain = TestBootstrap.bootstrap().withPort(0).plusActivityTracker(plainLog).start();
+        HttpProxyServer forHttps = TestBootstrap.bootstrap().withPort(0).plusActivityTracker(httpsLog).start();
         closeables.add(forPlain::abort);
         closeables.add(forHttps::abort);
         proxy = forward().withChainProxyManager(new UpstreamProxyManager(
@@ -642,7 +642,7 @@ class TlsOriginationTest {
         // A filter's (or script's) https:// URI is the operator's choice, not the client's.
         HttpServer plain = TestSupport.origin(TestSupport.echo());
         closeables.add(() -> plain.stop(0));
-        proxy = MicroProxy.bootstrap().withPort(0).withTlsOrigination(false)
+        proxy = TestBootstrap.bootstrap().withPort(0).withTlsOrigination(false)
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
                 .withFiltersSource(HttpFilters.builder().onRequest(req -> {
                     if (req.uri().endsWith("/moved")) req.setUri(https(origin, "/secure"));

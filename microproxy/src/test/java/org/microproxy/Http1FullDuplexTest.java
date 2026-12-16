@@ -1685,7 +1685,7 @@ class Http1FullDuplexTest {
     // ---- helpers -------------------------------------------------------------------------------
 
     private HttpProxyServerBootstrap bootstrap(String target) {
-        return MicroProxy.bootstrap()
+        return TestBootstrap.bootstrap()
                 .withPort(0)
                 .withReverseProxy(target)
                 .withMetrics(true);

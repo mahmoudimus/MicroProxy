@@ -80,7 +80,7 @@ class MitmRedirectTest {
                     return null;
                 })
                 .build();
-        return MicroProxy.bootstrap().withPort(0)
+        return TestBootstrap.bootstrap().withPort(0)
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
                 .withHttp2(http2)
                 .withFiltersSource(filters)
@@ -149,7 +149,7 @@ class MitmRedirectTest {
             req.headers().set(HttpHeaderNames.HOST, "elsewhere.invalid");
             return null;
         }).build();
-        proxy = MicroProxy.bootstrap().withPort(0)
+        proxy = TestBootstrap.bootstrap().withPort(0)
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
                 .withFiltersSource(filters).start();
         HttpResponse<String> response = get(client(proxy, proxyCa.clientContext()), url(origin, "/x"));
@@ -165,7 +165,7 @@ class MitmRedirectTest {
             req.setUri("https://" + authority(other) + "/secure");
             return null;
         }).build();
-        proxy = MicroProxy.bootstrap().withPort(0)
+        proxy = TestBootstrap.bootstrap().withPort(0)
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
                 .withFiltersSource(filters).start();
         HttpResponse<String> response = get(client(proxy), url(plain, "/insecure"));
@@ -178,7 +178,7 @@ class MitmRedirectTest {
     @Test
     void mapRemoteMovesInterceptedRequestsToAnotherHost() {
         String from = "https://" + authority(origin).replace(".", "\\.") + "/api/";
-        proxy = MicroProxy.bootstrap().withPort(0)
+        proxy = TestBootstrap.bootstrap().withPort(0)
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
                 .withFiltersSource(org.microproxy.extras.MapRemote.of(
                         "|~m GET|" + from + "|https://localhost:" + other.getAddress().getPort() + "/v2/"))

@@ -173,7 +173,7 @@ class WebSocketClientServerTest {
 
     @Test
     void wsThroughConnectTunnel() throws Exception {
-        proxy = MicroProxy.bootstrap().withPort(0).withTransparent(true).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withTransparent(true).start();
         try (UpperCaseServer server = new UpperCaseServer(null); Socket s = connectThroughProxy(server.port())) {
             assertEquals(MESSAGE.toUpperCase(Locale.ROOT), exchange(s, server.port()));
         }
@@ -186,7 +186,7 @@ class WebSocketClientServerTest {
         List<Seen> frames = new CopyOnWriteArrayList<>();
         List<String> requests = new CopyOnWriteArrayList<>();
         // Not transparent: the upgrade must survive the proxy's hop-by-hop header rewriting.
-        proxy = MicroProxy.bootstrap().withPort(0)
+        proxy = TestBootstrap.bootstrap().withPort(0)
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
                 .withFiltersSource(new HttpFiltersSourceAdapter() {
                     @Override

@@ -25,6 +25,7 @@ import org.junit.jupiter.api.Timeout;
 import org.microproxy.H3TestClient;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.MicroProxy;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 import org.microproxy.tls.SelfSignedSslContextSource;
 
@@ -122,7 +123,7 @@ class ScriptedUdpTest {
         ScriptedProxy script = ScriptedProxy.builder(source, "udp.star").build();
         assertTrue(script.definesUdpHooks());
         assertFalse(script.definesTcpHooks());
-        HttpProxyServer proxy = MicroProxy.bootstrap().withPort(0).withSslContextSource(TLS).withHttp3(true)
+        HttpProxyServer proxy = TestBootstrap.bootstrap().withPort(0).withSslContextSource(TLS).withHttp3(true)
                 .withUdpInterceptor(script.udpInterceptor()).start();
         closeables.add(proxy::abort);
         InetSocketAddress address = new InetSocketAddress(TestSupport.LOOPBACK, proxy.getListenAddress().getPort());

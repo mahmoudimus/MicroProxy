@@ -49,7 +49,7 @@ class AlpnMirroringTest {
     }
 
     private HttpProxyServerBootstrap mitm() {
-        return MicroProxy.bootstrap().withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()));
+        return TestBootstrap.bootstrap().withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()));
     }
 
     /** Answers an HTTP/1.1 request on {@code s} with its negotiated ALPN protocol as the body. */

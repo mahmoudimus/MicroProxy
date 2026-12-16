@@ -266,7 +266,7 @@ class RetryBudgetTest {
     @Test
     void aTwentyPercentBudgetRetriesTwoOfTenRequestsFailingTogether() throws Exception {
         Origin origin = new Origin(10);
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().withRetryPolicy(retry5xx().budget(20, 0).build()));
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withRetryPolicy(retry5xx().budget(20, 0).build()));
         assertEquals(sorted(2, 8), failTogether(proxy, origin, 10, 2));
         assertEquals(2, stat("upstream_rq_retry"));
         assertEquals(8, stat("upstream_rq_retry_overflow"));
@@ -284,7 +284,7 @@ class RetryBudgetTest {
     void theMinimumRetryConcurrencyHoldsWhereTheShareIsSmaller() throws Exception {
         // 20% of 4 requests in progress is 0 retries; the minimum of 3 lets 3 through, and no more.
         Origin origin = new Origin(4);
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().withRetryPolicy(retry5xx().budget(Budget.defaults()).build()));
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withRetryPolicy(retry5xx().budget(Budget.defaults()).build()));
         assertEquals(sorted(3, 1), failTogether(proxy, origin, 4, 3));
         assertEquals(1, stat("upstream_rq_retry_overflow"));
         TestSupport.eventually("four records", () -> flows.records.size() == 4);
@@ -294,7 +294,7 @@ class RetryBudgetTest {
     @Test
     void withoutABudgetEveryRequestFailingTogetherIsRetried() throws Exception {
         Origin origin = new Origin(10);
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().withRetryPolicy(retry5xx().build()));
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withRetryPolicy(retry5xx().build()));
         assertEquals(sorted(10, 0), failTogether(proxy, origin, 10, 10));
         assertEquals(0, stat("upstream_rq_retry_overflow"));
     }
@@ -303,7 +303,7 @@ class RetryBudgetTest {
     void aRetryEndsItsShareOfTheBudget() throws Exception {
         // A budget that allows one retry at a time: each request in turn gets one.
         Origin origin = new Origin(0);
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().withRetryPolicy(retry5xx().budget(0, 1).build()));
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withRetryPolicy(retry5xx().budget(0, 1).build()));
         assertEquals(200, get(proxy, origin.url("/once")).statusCode());
         assertEquals(200, get(proxy, origin.url("/once/again")).statusCode());
         assertEquals(4, origin.arrivals.get());
@@ -314,7 +314,7 @@ class RetryBudgetTest {
     @Test
     void aBudgetOfNothingRefusesEveryRetry() throws Exception {
         Origin origin = new Origin(0);
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().withRetryPolicy(retry5xx().budget(0, 0).build()));
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withRetryPolicy(retry5xx().budget(0, 0).build()));
         HttpResponse<String> response = get(proxy, origin.url("/once"));
         assertEquals(503, response.statusCode());
         assertEquals("503", response.body(), "the server's own answer");
@@ -333,7 +333,7 @@ class RetryBudgetTest {
     @Test
     void aMaxRetriesBreakerOfOneRetriesOneOfThreeRequestsFailingTogether() throws Exception {
         Origin origin = new Origin(3);
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().withRetryPolicy(retry5xx().build())
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withRetryPolicy(retry5xx().build())
                 .withCircuitBreakers(CircuitBreakers.of(new CircuitBreakers.Thresholds(1024, 1024, 1024, 1))));
         List<CompletableFuture<HttpResponse<String>>> sent = sendAll(proxy, origin.url("/fail"), 3);
         TestSupport.eventually("2 refused retries answered 503", () -> done(sent, 503) == 2);
@@ -353,7 +353,7 @@ class RetryBudgetTest {
     @Test
     void aMaxRetriesBreakerOfOneRetriesRequestsOneAfterAnother() throws Exception {
         Origin origin = new Origin(0);
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().withRetryPolicy(retry5xx().numRetries(2).build())
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withRetryPolicy(retry5xx().numRetries(2).build())
                 .withCircuitBreakers(CircuitBreakers.of(new CircuitBreakers.Thresholds(1024, 1024, 1024, 1))));
         assertEquals(200, get(proxy, origin.url("/once")).statusCode());
         assertEquals(200, get(proxy, origin.url("/once/next")).statusCode());
@@ -365,7 +365,7 @@ class RetryBudgetTest {
     @Test
     void aMaxRetriesBreakerOfZeroRefusesEveryRetry() throws Exception {
         Origin origin = new Origin(0);
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().withRetryPolicy(retry5xx().build())
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withRetryPolicy(retry5xx().build())
                 .withCircuitBreakers(CircuitBreakers.of(new CircuitBreakers.Thresholds(1024, 1024, 1024, 0))));
         assertEquals(503, get(proxy, origin.url("/once")).statusCode());
         assertEquals(1, stat("upstream_rq_retry_overflow"));
@@ -379,7 +379,7 @@ class RetryBudgetTest {
      */
     private void aMaxRetriesBreakerOfZeroRefusesTheRetryOf(String url, RetryPolicy policy, int status,
             AtomicInteger arrivals) throws Exception {
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().withRetryPolicy(policy)
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withRetryPolicy(policy)
                 .withCircuitBreakers(CircuitBreakers.of(new CircuitBreakers.Thresholds(1024, 1024, 1024, 0))));
         assertEquals(status, get(proxy, url).statusCode());
         assertEquals(0, stat("upstream_rq_retry"));
@@ -496,7 +496,7 @@ class RetryBudgetTest {
     /** A {@code 503}'s retry to an {@code h2c://} upstream (HTTP/2 with prior knowledge) of a reverse proxy with {@code max_retries}. */
     private HttpResponse<String> h2cRetry(int maxRetries, AtomicInteger streams) throws Exception {
         H2TestOrigin origin = h2FailingOnce(true, streams);
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().withReverseProxy("h2c://127.0.0.1:" + origin.port())
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withReverseProxy("h2c://127.0.0.1:" + origin.port())
                 .withRetryPolicy(retry5xx().build()).withCircuitBreakers(maxRetries(maxRetries)));
         HttpClient client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
         closeables.add(client::close);
@@ -589,7 +589,7 @@ class RetryBudgetTest {
                     exchange.close();
                 });
         closeables.add(() -> tcp.stop(0));
-        HttpProxyServer proxy = start(MicroProxy.bootstrap()
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap()
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(Http2UpstreamTest.proxyCa,
                         Http2UpstreamTest.originCa.clientContext()))
                 .withHttp3Upstream(true)
@@ -676,7 +676,7 @@ class RetryBudgetTest {
         CountDownLatch bodyEnds = new CountDownLatch(1);
         closeables.add(bodyEnds::countDown);
         TestSupport.RawServer origin = scripted(streamsTheRetriedBody(bodyEnds));
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().withRetryPolicy(retry5xx().build())
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withRetryPolicy(retry5xx().build())
                 .withCircuitBreakers(CircuitBreakers.of(new CircuitBreakers.Thresholds(1024, 1024, 1024, 1))));
         try (Socket a = new Socket(TestSupport.LOOPBACK, proxy.getListenAddress().getPort())) {
             a.setSoTimeout(20_000);
@@ -724,7 +724,7 @@ class RetryBudgetTest {
                 TestSupport.write(out, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
             }
         });
-        HttpProxyServer proxy = start(MicroProxy.bootstrap()
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap()
                 .withRetryPolicy(RetryPolicy.builder().retryOn(RetryOn.RESET).numRetries(2).backoff(RetryBackoff.none())
                         .build())
                 .withCircuitBreakers(CircuitBreakers.of(new CircuitBreakers.Thresholds(1024, 1024, 1024, 1))));
@@ -745,7 +745,7 @@ class RetryBudgetTest {
         // Envoy: "If this field is set, the retry budget will override any configured retry
         // circuit breaker." max_retries=1, and the budget's minimum of 3 retries 3 of 10.
         Origin origin = new Origin(10);
-        HttpProxyServer proxy = start(MicroProxy.bootstrap()
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap()
                 .withRetryPolicy(retry5xx().budget(Budget.defaults()).build())
                 .withCircuitBreakers(CircuitBreakers.of(new CircuitBreakers.Thresholds(1024, 1024, 1024, 1))));
         List<CompletableFuture<HttpResponse<String>>> sent = sendAll(proxy, origin.url("/fail"), 10);
@@ -783,7 +783,7 @@ class RetryBudgetTest {
     void theFiltersRetryPolicyReplacesTheServers() throws Exception {
         Origin origin = new Origin(0);
         // The server retries 5xx; /once/off has a policy that retries nothing.
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().withRetryPolicy(retry5xx().build())
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withRetryPolicy(retry5xx().build())
                 .withFiltersSource(policyFor("/once/off", RetryPolicy.builder().build())));
         assertEquals(503, get(proxy, origin.url("/once/off")).statusCode());
         assertEquals(0, stat("upstream_rq_retry"));
@@ -795,7 +795,7 @@ class RetryBudgetTest {
     @Test
     void theFiltersRetryPolicyAppliesWithoutOneOfTheServers() throws Exception {
         Origin origin = new Origin(0);
-        HttpProxyServer proxy = start(MicroProxy.bootstrap()
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap()
                 .withFiltersSource(policyFor("/once/retried", retry5xx().build())));
         assertEquals(503, get(proxy, origin.url("/once/plain")).statusCode(), "no policy: not retried");
         assertEquals(200, get(proxy, origin.url("/once/retried")).statusCode());
@@ -813,7 +813,7 @@ class RetryBudgetTest {
         };
         HttpFiltersSource builder = HttpFilters.builder().retryPolicy(retry5xx().build()).build();
         HttpFiltersSource later = policyFor("/", RetryPolicy.builder().build());
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().withFiltersSource(HttpFiltersChain.of(none, builder, later)));
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withFiltersSource(HttpFiltersChain.of(none, builder, later)));
         assertEquals(200, get(proxy, origin.url("/once")).statusCode(), "the builder's policy, not the later filter's");
         assertEquals(1, stat("upstream_rq_retry"));
     }
@@ -823,7 +823,7 @@ class RetryBudgetTest {
         Origin origin = new Origin(0);
         HttpFiltersSource policies = HttpFiltersChain.of(policyFor("/once/own", retry5xx().budget(100, 1).build()),
                 policyFor("/once/kept", retry5xx().build()));
-        HttpProxyServer proxy = start(MicroProxy.bootstrap()
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap()
                 .withRetryPolicy(RetryPolicy.builder().budget(0, 0).build()).withFiltersSource(policies));
         assertEquals(503, get(proxy, origin.url("/once/kept")).statusCode(), "the server's budget refuses it");
         assertEquals(1, stat("upstream_rq_retry_overflow"));
@@ -835,7 +835,7 @@ class RetryBudgetTest {
     @Test
     void aFilterWhoseRetryPolicyThrowsLeavesTheServers() throws Exception {
         Origin origin = new Origin(0);
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().withRetryPolicy(retry5xx().build())
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withRetryPolicy(retry5xx().build())
                 .withFiltersSource(new HttpFiltersSourceAdapter() {
                     @Override
                     public HttpFilters filterRequest(org.microproxy.http.HttpRequest request, FlowContext ctx) {
@@ -855,7 +855,7 @@ class RetryBudgetTest {
     void theFiltersRetryPolicyIsHeldToTheMaxRetriesBreaker() throws Exception {
         // No server policy: the filter's alone retries, and max_retries=0 refuses it as overflow.
         Origin origin = new Origin(0);
-        HttpProxyServer proxy = start(MicroProxy.bootstrap()
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap()
                 .withFiltersSource(policyFor("/once", retry5xx().numRetries(3).build()))
                 .withCircuitBreakers(CircuitBreakers.of(new CircuitBreakers.Thresholds(1024, 1024, 1024, 0))));
         HttpResponse<String> response = get(proxy, origin.url("/once"));
@@ -873,7 +873,7 @@ class RetryBudgetTest {
     void theFiltersRetryPolicyTakesAMaxRetriesSlotForEachRetry() throws Exception {
         // max_retries=1 and the filter's policy: one of three requests failing together is retried.
         Origin origin = new Origin(3);
-        HttpProxyServer proxy = start(MicroProxy.bootstrap()
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap()
                 .withFiltersSource(policyFor("/fail", retry5xx().build()))
                 .withCircuitBreakers(CircuitBreakers.of(new CircuitBreakers.Thresholds(1024, 1024, 1024, 1))));
         List<CompletableFuture<HttpResponse<String>>> sent = sendAll(proxy, origin.url("/fail"), 3);
@@ -891,14 +891,14 @@ class RetryBudgetTest {
     void aPerTryTimeoutTooLongToCountInNanosecondsNeverRunsOut() throws Exception {
         // 10^13 ms is past Long.MAX_VALUE ns (about 292 years): it saturates, as the other timeouts do.
         Origin origin = new Origin(0);
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().withFiltersSource(
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withFiltersSource(
                 policyFor("/once", retry5xx().perTryTimeout(Duration.ofMillis(10_000_000_000_000L)).build())));
         HttpResponse<String> response = get(proxy, origin.url("/once"));
         assertEquals(200, response.statusCode());
         assertEquals("200", response.body());
         assertEquals(1, stat("upstream_rq_retry"));
         assertEquals(0, stat("upstream_rq_per_try_timeout"));
-        HttpProxyServer forever = start(MicroProxy.bootstrap().withRetryPolicy(retry5xx()
+        HttpProxyServer forever = start(TestBootstrap.bootstrap().withRetryPolicy(retry5xx()
                 .perTryTimeout(Duration.ofSeconds(Long.MAX_VALUE)).build()));
         assertEquals(200, get(forever, origin.url("/once/forever")).statusCode());
         assertEquals(0, stat("upstream_rq_per_try_timeout"));
@@ -974,21 +974,21 @@ class RetryBudgetTest {
     void theRetryBudgetPropertySetsTheBudget(@TempDir Path dir) throws Exception {
         Path config = dir.resolve("proxy.properties");
         Files.writeString(config, "retry_on = gateway-error\nretry_budget = 15,2\n");
-        RetryPolicy p = MicroProxy.bootstrapFromFile(config).getRetryPolicy();
+        RetryPolicy p = TestBootstrap.bootstrapFromFile(config).getRetryPolicy();
         assertEquals(Optional.of(new Budget(15, 2)), p.budget());
         Path off = dir.resolve("off.properties");
         Files.writeString(off, "retry_on = gateway-error\nretry_budget = off\n");
-        assertEquals(Optional.empty(), MicroProxy.bootstrapFromFile(off).getRetryPolicy().budget());
+        assertEquals(Optional.empty(), TestBootstrap.bootstrapFromFile(off).getRetryPolicy().budget());
         Path bad = dir.resolve("bad.properties");
         Files.writeString(bad, "retry_budget = 200\n");
-        assertThrows(IllegalArgumentException.class, () -> MicroProxy.bootstrapFromFile(bad));
+        assertThrows(IllegalArgumentException.class, () -> TestBootstrap.bootstrapFromFile(bad));
     }
 
     @Test
     void theConfigDumpShowsTheBudget() throws Exception {
-        HttpProxyServer proxy = startUncounted(MicroProxy.bootstrap()
+        HttpProxyServer proxy = startUncounted(TestBootstrap.bootstrap()
                 .withAdmin(new InetSocketAddress(TestSupport.LOOPBACK, 0)).withRetryPolicy(retry5xx().budget(25, 4).build()));
-        HttpProxyServer without = startUncounted(MicroProxy.bootstrap()
+        HttpProxyServer without = startUncounted(TestBootstrap.bootstrap()
                 .withAdmin(new InetSocketAddress(TestSupport.LOOPBACK, 0)).withRetryPolicy(retry5xx().build()));
         Map<?, ?> budget = (Map<?, ?>) retryPolicy(proxy).get("retry_budget");
         assertEquals(25.0, ((Number) budget.get("budget_percent")).doubleValue());

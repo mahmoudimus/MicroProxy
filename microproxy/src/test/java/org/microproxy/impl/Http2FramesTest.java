@@ -18,6 +18,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.microproxy.FlowContext;
 import org.microproxy.MicroProxy;
+import org.microproxy.TestBootstrap;
 import org.microproxy.frames.Field;
 import org.microproxy.frames.FrameContext;
 import org.microproxy.frames.FrameDirection;
@@ -39,7 +40,7 @@ class Http2FramesTest {
     /** An endpoint whose interceptor is {@code behaviour}. */
     private static final class Endpoint extends Http2Endpoint {
         Endpoint(FrameInterceptor interceptor) {
-            super(new DefaultHttpProxyServer((DefaultHttpProxyServerBootstrap) MicroProxy.bootstrap().withPort(0)
+            super(new DefaultHttpProxyServer((DefaultHttpProxyServerBootstrap) TestBootstrap.bootstrap().withPort(0)
                     .withFrameInterceptor(interceptor)), "[test] ", new FlowController(),
                     new ProtocolStats.Http2Stats(org.microproxy.stats.StatsRegistry.NOOP, "downstream"));
         }

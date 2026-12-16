@@ -97,7 +97,7 @@ class MitmPerConnectionTest {
 
     /** A proxy where alice, bob and carol log in with password {@code pw}. */
     private HttpProxyServerBootstrap bootstrap(MitmManager mitm) {
-        return MicroProxy.bootstrap().withPort(0)
+        return TestBootstrap.bootstrap().withPort(0)
                 .withProxyAuthenticator((user, password) -> List.of("alice", "bob", "carol").contains(user)
                         && "pw".equals(password))
                 .withManInTheMiddle(mitm)

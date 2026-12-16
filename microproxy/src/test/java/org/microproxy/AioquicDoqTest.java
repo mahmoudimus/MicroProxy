@@ -120,7 +120,7 @@ class AioquicDoqTest {
     }
 
     private void proxyTo(int port) {
-        proxy = MicroProxy.bootstrap()
+        proxy = TestBootstrap.bootstrap()
                 .withPort(0)
                 .withTransparent(true)
                 .withTransparentTlsPort(port)

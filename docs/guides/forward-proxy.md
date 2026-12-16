@@ -22,6 +22,12 @@ HttpProxyServer proxy = MicroProxy.bootstrap()
         .start();
 ```
 
+**Internal destinations are denied.** The proxy answers `403` to a request or `CONNECT` whose
+server is on loopback, a private or link-local network (cloud instance metadata among them) or
+another internal range, and to the proxy's own listener and admin ports. Allow the ones clients
+may reach with `--allow-internal <cidr|host>`, or turn the check off with
+`--allow-all-destinations` (`DestinationPolicy.permitAll()`). See [Security](../security.md#which-servers-clients-can-reach-ssrf).
+
 ## HTTP/1.0 and 1.1 proxying
 
 Keep-alive on both sides, pipelining, chunked bodies and trailers, `Expect: 100-continue` (a

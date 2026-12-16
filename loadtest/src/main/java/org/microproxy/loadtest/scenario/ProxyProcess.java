@@ -147,6 +147,9 @@ public final class ProxyProcess implements AutoCloseable {
                     "--connect-timeout", s.get("connect-timeout-ms"), "--proxy-alias", "loadtest",
                     "--request-head-timeout", Long.toString(headTimeoutSeconds(s, o) * 1000L)));
             if (adminPort > 0) cmd.addAll(List.of("--admin-port", Integer.toString(adminPort)));
+            // The origins are local addresses, which the default destination policy denies: allow
+            // each, rather than turn the policy off, so the run pays for the check as a deployment does.
+            for (String origin : ctx.originAddresses) cmd.addAll(List.of("--allow-internal", origin));
             if (o.h2c()) cmd.add("--http2-cleartext");
             cmd.addAll(s.getArgs("mp-args"));
         } else if (kind.equals("littleproxy")) {

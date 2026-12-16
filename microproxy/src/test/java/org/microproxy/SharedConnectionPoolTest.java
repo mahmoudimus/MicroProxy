@@ -54,7 +54,7 @@ class SharedConnectionPoolTest {
     }
 
     private HttpProxyServerBootstrap bootstrap() {
-        return MicroProxy.bootstrap().withPort(0).plusActivityTracker(new ActivityTrackerAdapter() {
+        return TestBootstrap.bootstrap().withPort(0).plusActivityTracker(new ActivityTrackerAdapter() {
             @Override
             public void serverConnected(FullFlowContext ctx, InetSocketAddress address) {
                 serverConnections.incrementAndGet();
@@ -193,7 +193,7 @@ class SharedConnectionPoolTest {
     }
 
     private static HttpProxyServer countingUpstream(AtomicInteger requests) {
-        return MicroProxy.bootstrap().withPort(0).plusActivityTracker(new ActivityTrackerAdapter() {
+        return TestBootstrap.bootstrap().withPort(0).plusActivityTracker(new ActivityTrackerAdapter() {
             @Override
             public void requestReceivedFromClient(FlowContext ctx, org.microproxy.http.HttpRequest request) {
                 requests.incrementAndGet();

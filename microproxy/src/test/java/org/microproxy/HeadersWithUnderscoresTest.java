@@ -81,7 +81,7 @@ class HeadersWithUnderscoresTest {
 
     /** A forward proxy with metrics, a tracker and a filter that note what they see; HTTP/1 and h2c on one listener. */
     private HttpProxyServerBootstrap bootstrap() {
-        return MicroProxy.bootstrap().withPort(0).withName("us").withMetrics(true)
+        return TestBootstrap.bootstrap().withPort(0).withName("us").withMetrics(true)
                 .plusActivityTracker(flows)
                 .plusActivityTracker(new ActivityTrackerAdapter() {
                     @Override

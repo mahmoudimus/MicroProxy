@@ -120,7 +120,7 @@ class ProxyProtocolOptionalTest {
     }
 
     private HttpProxyServer optional() {
-        return start(MicroProxy.bootstrap().withAcceptProxyProtocol(ProxyProtocolMode.OPTIONAL));
+        return start(TestBootstrap.bootstrap().withAcceptProxyProtocol(ProxyProtocolMode.OPTIONAL));
     }
 
     private long count(String name) {
@@ -269,7 +269,7 @@ class ProxyProtocolOptionalTest {
     @Test
     void aSignatureThatStallsIsClosedWithinTheDeadline() throws Exception {
         // The deadline is the idle timeout here, which is shorter than the PROXY header timeout.
-        start(MicroProxy.bootstrap().withAcceptProxyProtocol(ProxyProtocolMode.OPTIONAL)
+        start(TestBootstrap.bootstrap().withAcceptProxyProtocol(ProxyProtocolMode.OPTIONAL)
                 .withIdleConnectionTimeout(Duration.ofMillis(500)));
         for (byte[] partial : List.of(ascii("PROX"), new byte[] {0x0D, 0x0A, 0x0D, 0x0A, 0x00}, ascii("PROXY TCP4 1.2"))) {
             try (Socket s = connect()) {
@@ -286,7 +286,7 @@ class ProxyProtocolOptionalTest {
     @Test
     void aHeaderDrippedSlowerThanTheDeadlineIsClosed() throws Exception {
         // Each byte comes well within the idle timeout, but the header as a whole does not.
-        start(MicroProxy.bootstrap().withAcceptProxyProtocol(ProxyProtocolMode.OPTIONAL)
+        start(TestBootstrap.bootstrap().withAcceptProxyProtocol(ProxyProtocolMode.OPTIONAL)
                 .withIdleConnectionTimeout(Duration.ofSeconds(1)));
         try (Socket s = connect()) {
             OutputStream out = s.getOutputStream();
@@ -317,7 +317,7 @@ class ProxyProtocolOptionalTest {
     @Test
     void tlsListenerServesClientHelloWithOrWithoutHeader() throws Exception {
         SelfSignedSslContextSource tls = new SelfSignedSslContextSource();
-        start(MicroProxy.bootstrap().withSslContextSource(tls).withAcceptProxyProtocol(ProxyProtocolMode.OPTIONAL));
+        start(TestBootstrap.bootstrap().withSslContextSource(tls).withAcceptProxyProtocol(ProxyProtocolMode.OPTIONAL));
         for (boolean header : new boolean[] {false, true}) {
             connected.clear();
             logged.clear();
@@ -340,7 +340,7 @@ class ProxyProtocolOptionalTest {
 
     @Test
     void socksListenerReadsTheHeaderFirst() throws Exception {
-        start(MicroProxy.bootstrap().withSocksServer(true).withAcceptProxyProtocol(ProxyProtocolMode.OPTIONAL));
+        start(TestBootstrap.bootstrap().withSocksServer(true).withAcceptProxyProtocol(ProxyProtocolMode.OPTIONAL));
         for (byte[] prefix : List.of(V2_TCP4, new byte[0])) {
             connected.clear();
             try (SocksClient socks = new SocksClient(proxy)) {
@@ -361,7 +361,7 @@ class ProxyProtocolOptionalTest {
 
     @Test
     void h2cOnlyListenerReadsTheHeaderBeforeThePreface() throws Exception {
-        start(MicroProxy.bootstrap().withHttp2CleartextOnly(true).withAcceptProxyProtocol(ProxyProtocolMode.OPTIONAL));
+        start(TestBootstrap.bootstrap().withHttp2CleartextOnly(true).withAcceptProxyProtocol(ProxyProtocolMode.OPTIONAL));
         // Not a preface either way: the listener answers SETTINGS then GOAWAY PROTOCOL_ERROR, which
         // shows the header was taken off first (it would otherwise be the bad preface).
         byte[] expected = {
@@ -378,7 +378,7 @@ class ProxyProtocolOptionalTest {
 
     @Test
     void headersFromUntrustedPeersAreRejected() throws Exception {
-        start(MicroProxy.bootstrap().withAcceptProxyProtocol(ProxyProtocolMode.OPTIONAL)
+        start(TestBootstrap.bootstrap().withAcceptProxyProtocol(ProxyProtocolMode.OPTIONAL)
                 .withProxyProtocolTrustedSources("192.0.2.0/24", "2001:db8::/32"));
         // The test client is on loopback, which is not trusted: its header is refused, and the
         // connection closed rather than served with either address.
@@ -393,7 +393,7 @@ class ProxyProtocolOptionalTest {
 
     @Test
     void headersFromTrustedPeersAreHonored() throws Exception {
-        start(MicroProxy.bootstrap().withAcceptProxyProtocol(ProxyProtocolMode.OPTIONAL)
+        start(TestBootstrap.bootstrap().withAcceptProxyProtocol(ProxyProtocolMode.OPTIONAL)
                 .withProxyProtocolTrustedSources("127.0.0.0/8", "::1"));
         assertTrue(exchange(ascii(V1_TCP4), get(origin)).startsWith("HTTP/1.1 200"));
         assertClient("203.0.113.7", 51234);
@@ -401,7 +401,7 @@ class ProxyProtocolOptionalTest {
 
     @Test
     void requiredModeClosesUntrustedPeersWithOrWithoutHeader() throws Exception {
-        start(MicroProxy.bootstrap().withAcceptProxyProtocol(ProxyProtocolMode.REQUIRED)
+        start(TestBootstrap.bootstrap().withAcceptProxyProtocol(ProxyProtocolMode.REQUIRED)
                 .withProxyProtocolTrustedSources("192.0.2.10"));
         assertEquals("", exchange(ascii(V1_TCP4), get(origin)));
         assertEquals("", exchange(new byte[0], get(origin)));
@@ -411,7 +411,7 @@ class ProxyProtocolOptionalTest {
 
     @Test
     void requiredModeStillRejectsAConnectionWithoutHeader() throws Exception {
-        start(MicroProxy.bootstrap().withAcceptProxyProtocol(ProxyProtocolMode.REQUIRED));
+        start(TestBootstrap.bootstrap().withAcceptProxyProtocol(ProxyProtocolMode.REQUIRED));
         assertEquals("", exchange(new byte[0], get(origin)));
         assertEquals("", exchange(ascii("\r\n"), get(origin)));
         assertTrue(connected.isEmpty(), connected.toString());
@@ -434,7 +434,7 @@ class ProxyProtocolOptionalTest {
 
     @Test
     void adminShowsTheModeAndTrustedSources() throws Exception {
-        start(MicroProxy.bootstrap().withAdmin(new InetSocketAddress(TestSupport.LOOPBACK, 0))
+        start(TestBootstrap.bootstrap().withAdmin(new InetSocketAddress(TestSupport.LOOPBACK, 0))
                 .withAcceptProxyProtocol(ProxyProtocolMode.OPTIONAL).withProxyProtocolTrustedSources("10.0.0.0/8")
                 .withAllowChunkedLength(true));
         java.net.http.HttpClient http = java.net.http.HttpClient.newHttpClient();
@@ -476,7 +476,7 @@ class ProxyProtocolOptionalTest {
             heads.add(TestSupport.readUntil(s.getInputStream(), "\r\n\r\n"));
             TestSupport.write(s.getOutputStream(), "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
         })) {
-            start(MicroProxy.bootstrap().withAcceptProxyProtocol(ProxyProtocolMode.OPTIONAL).withSendProxyProtocol(true));
+            start(TestBootstrap.bootstrap().withAcceptProxyProtocol(ProxyProtocolMode.OPTIONAL).withSendProxyProtocol(true));
             String request = "GET http://127.0.0.1:" + raw.port() + "/ HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
             assertTrue(exchange(ascii(V1_TCP4), request).startsWith("HTTP/1.1 200"));
             assertTrue(exchange(new byte[0], request).startsWith("HTTP/1.1 200"));

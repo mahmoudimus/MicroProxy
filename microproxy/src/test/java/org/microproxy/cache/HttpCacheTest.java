@@ -31,6 +31,7 @@ import org.microproxy.HttpFilters;
 import org.microproxy.HttpFiltersSource;
 import org.microproxy.HttpFiltersSourceAdapter;
 import org.microproxy.HttpProxyServer;
+import org.microproxy.TestBootstrap;
 import org.microproxy.http.HttpObject;
 import org.microproxy.MicroProxy;
 import org.microproxy.TestSupport;
@@ -105,7 +106,7 @@ class HttpCacheTest {
                 };
             }
         };
-        proxy = MicroProxy.bootstrap().withPort(0).withFiltersSource(restamp).withHttpCache(cache).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withFiltersSource(restamp).withHttpCache(cache).start();
     }
 
     private void handle(HttpExchange exchange) throws IOException {

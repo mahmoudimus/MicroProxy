@@ -9,6 +9,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
 import org.microproxy.MicroProxy;
+import org.microproxy.TestBootstrap;
 import org.microproxy.http.HttpHeaders;
 
 /** What the proxy learns about servers that speak HTTP/3: Alt-Svc, its expiry, and forced hosts. */
@@ -18,7 +19,7 @@ class Http3OriginsTest {
 
     private Http3Origins origins(String... forced) {
         DefaultHttpProxyServer server = new DefaultHttpProxyServer(
-                (DefaultHttpProxyServerBootstrap) MicroProxy.bootstrap().withPort(0).withHttp3Upstream(true));
+                (DefaultHttpProxyServerBootstrap) TestBootstrap.bootstrap().withPort(0).withHttp3Upstream(true));
         Http3Origins origins = new Http3Origins(server, List.of(forced));
         origins.clock = now::get;
         return origins;

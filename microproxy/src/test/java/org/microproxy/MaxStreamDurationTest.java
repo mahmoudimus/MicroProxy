@@ -159,7 +159,7 @@ class MaxStreamDurationTest {
     }
 
     private HttpProxyServerBootstrap bootstrap() {
-        return MicroProxy.bootstrap().withPort(0).withMetrics(true).plusActivityTracker(flows)
+        return TestBootstrap.bootstrap().withPort(0).withMetrics(true).plusActivityTracker(flows)
                 .withIdleConnectionTimeout(Duration.ofSeconds(30));
     }
 

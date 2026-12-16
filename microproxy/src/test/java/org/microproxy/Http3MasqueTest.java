@@ -120,7 +120,7 @@ class Http3MasqueTest {
     }
 
     private static HttpProxyServerBootstrap forwardProxy() {
-        return MicroProxy.bootstrap().withPort(0).withProxyAlias("mq").withSslContextSource(TLS).withHttp3(true);
+        return TestBootstrap.bootstrap().withPort(0).withProxyAlias("mq").withSslContextSource(TLS).withHttp3(true);
     }
 
     private String proxyAuthority() {

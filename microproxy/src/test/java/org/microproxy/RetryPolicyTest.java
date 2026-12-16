@@ -188,7 +188,7 @@ class RetryPolicyTest {
     // ---------------------------------------------------------------------------------------
 
     private HttpProxyServer start(RetryPolicy policy) {
-        return start(MicroProxy.bootstrap().withRetryPolicy(policy));
+        return start(TestBootstrap.bootstrap().withRetryPolicy(policy));
     }
 
     private HttpProxyServer start(HttpProxyServerBootstrap bootstrap) {
@@ -245,7 +245,7 @@ class RetryPolicyTest {
                 };
             }
         };
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().withFiltersSource(resolver)
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withFiltersSource(resolver)
                 .withRetryPolicy(policy(RetryOn.CONNECT_FAILURE).build()));
         HttpResponse<String> response = get(proxy, "http://retry.test/connect");
         assertEquals(200, response.statusCode(), response.body());
@@ -271,7 +271,7 @@ class RetryPolicyTest {
     @Test
     void aNameThatDoesNotResolveIsNotRetried() throws Exception {
         AtomicInteger resolutions = new AtomicInteger();
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().withServerResolver((host, port) -> {
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withServerResolver((host, port) -> {
             resolutions.incrementAndGet();
             throw new UnknownHostException(host);
         }).withRetryPolicy(policy(RetryOn.CONNECT_FAILURE).numRetries(3).build()));
@@ -286,7 +286,7 @@ class RetryPolicyTest {
     @Test
     void anOpenCircuitBreakerIsNotRetried() throws Exception {
         ScriptedOrigin origin = new ScriptedOrigin(statuses(200));
-        HttpProxyServer proxy = start(MicroProxy.bootstrap()
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap()
                 .withCircuitBreakers(CircuitBreakers.of(new CircuitBreakers.Thresholds(1, 1024, 1024, 3)))
                 .withRetryPolicy(policy(RetryOn.CONNECT_FAILURE).numRetries(3).build()));
         String target = "127.0.0.1:" + origin.server.getLocalPort();
@@ -313,7 +313,7 @@ class RetryPolicyTest {
         Socket second = TestSupport.refusingPort();
         closeables.add(first);
         closeables.add(second);
-        HttpProxyServer upstream = proxies.start(MicroProxy.bootstrap());
+        HttpProxyServer upstream = proxies.start(TestBootstrap.bootstrap());
         AtomicInteger lookups = new AtomicInteger();
         // The first attempt's route is two refusing chained proxies: it runs out of them (URX).
         // The retry's route is a working one.
@@ -325,7 +325,7 @@ class RetryPolicyTest {
                 queue.add(ChainTestSupport.http(upstream.getListenAddress()));
             }
         };
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().withChainProxyManager(chains)
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withChainProxyManager(chains)
                 .withRetryPolicy(policy(RetryOn.CONNECT_FAILURE).build()));
         HttpResponse<String> response = get(proxy, origin.url("/urx"));
         assertEquals(200, response.statusCode(), response.body());
@@ -357,7 +357,7 @@ class RetryPolicyTest {
     @Test
     void aServerThatClosesBeforeTheHeadIsA502WithoutAPolicy() throws Exception {
         ScriptedOrigin origin = new ScriptedOrigin((n, r, out, s) -> s.close());
-        HttpProxyServer proxy = start(MicroProxy.bootstrap());
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap());
         assertEquals(502, get(proxy, origin.url("/reset")).statusCode());
         assertEquals(1, origin.received.size());
         // Nor does connect-failure alone retry it.
@@ -704,7 +704,7 @@ class RetryPolicyTest {
                 return 1 << 20;
             }
         };
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().withFiltersSource(buffering)
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withFiltersSource(buffering)
                 .withRetryPolicy(policy(RetryOn.FIVE_XX).maxReplayBytes(1_000).build()));
         ScriptedOrigin large = new ScriptedOrigin(statuses(503, 200));
         byte[] body = H2TestOrigin.bytes(5_000, 9);
@@ -772,8 +772,8 @@ class RetryPolicyTest {
         ScriptedOrigin origin = new ScriptedOrigin(statuses(200));
         Socket refusing = TestSupport.refusingPort();
         closeables.add(refusing);
-        HttpProxyServer upstream = proxies.start(MicroProxy.bootstrap());
-        HttpProxyServer proxy = start(MicroProxy.bootstrap()
+        HttpProxyServer upstream = proxies.start(TestBootstrap.bootstrap());
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap()
                 .withChainProxyManager(ChainTestSupport.always(
                         ChainTestSupport.http(new InetSocketAddress(TestSupport.LOOPBACK, refusing.getLocalPort())),
                         ChainTestSupport.http(upstream.getListenAddress())))
@@ -787,9 +787,9 @@ class RetryPolicyTest {
 
     @Test
     void withoutAPolicyNothingNewIsRetried() throws Exception {
-        assertEquals(null, MicroProxy.bootstrap().getRetryPolicy(), "off by default");
+        assertEquals(null, TestBootstrap.bootstrap().getRetryPolicy(), "off by default");
         ScriptedOrigin origin = new ScriptedOrigin(statuses(503, 200));
-        HttpProxyServer proxy = start(MicroProxy.bootstrap());
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap());
         assertEquals(503, get(proxy, origin.url("/off")).statusCode());
         assertEquals(1, origin.received.size());
         // A policy that names no condition retries nothing either.

@@ -33,6 +33,7 @@ import org.junit.jupiter.api.Timeout;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.MicroProxy;
 import org.microproxy.QuicEchoOrigin;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 import org.microproxy.tls.CertificateAuthority;
 import org.microproxy.tls.CertificateAuthorityMitmManager;
@@ -131,7 +132,7 @@ class ScriptedQuicTest {
         ScriptedProxy script = ScriptedProxy.builder(source, "quic.star").build();
         assertTrue(script.definesQuicHooks());
         assertFalse(script.definesTcpHooks());
-        HttpProxyServer proxy = MicroProxy.bootstrap()
+        HttpProxyServer proxy = TestBootstrap.bootstrap()
                 .withPort(0)
                 .withTransparent(true)
                 .withTransparentTlsPort(origin.port())

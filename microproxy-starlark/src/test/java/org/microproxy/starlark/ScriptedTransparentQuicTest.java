@@ -29,6 +29,7 @@ import org.microproxy.FlowContext;
 import org.microproxy.H3TestClient;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.MicroProxy;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 import org.microproxy.tls.CertificateAuthority;
 import org.microproxy.tls.CertificateAuthorityMitmManager;
@@ -64,7 +65,7 @@ class ScriptedTransparentQuicTest {
         origin = TestSupport.httpsOrigin(ORIGIN_CA.serverContext("origin.test", "skip.test"), TestSupport.echo());
         skipped = quicServer(origin.getAddress().getPort());
         ScriptedProxy script = ScriptedProxy.builder(SCRIPT + ScriptedHttp3Test.ON_FRAME, "quic.star").build();
-        proxy = MicroProxy.bootstrap()
+        proxy = TestBootstrap.bootstrap()
                 .withPort(0)
                 .withTransparent(true)
                 .withTransparentTlsPort(origin.getAddress().getPort())

@@ -36,7 +36,7 @@ class LittleProxyCompatibilityTest {
 
     private RecordingFilters start(boolean compatible) {
         RecordingFilters filters = new RecordingFilters();
-        proxy = MicroProxy.bootstrap().withPort(0).withLittleProxyCompatibility(compatible)
+        proxy = TestBootstrap.bootstrap().withPort(0).withLittleProxyCompatibility(compatible)
                 .withFiltersSource(RecordingFilters.sourceOf(filters)).start();
         return filters;
     }
@@ -97,7 +97,7 @@ class LittleProxyCompatibilityTest {
                     write(socket.getOutputStream(), "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: "
                             + header.length() + "\r\n\r\n" + header);
                 })) {
-            proxy = MicroProxy.bootstrap().withPort(0).withSendProxyProtocol(true)
+            proxy = TestBootstrap.bootstrap().withPort(0).withSendProxyProtocol(true)
                     .withLittleProxyCompatibility(compatible).start();
             String header = get(client(proxy), "http://127.0.0.1:" + raw.port() + "/").body();
             proxy.abort();

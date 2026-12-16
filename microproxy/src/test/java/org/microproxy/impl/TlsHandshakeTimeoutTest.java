@@ -19,6 +19,7 @@ import org.microproxy.ChainedProxy;
 import org.microproxy.ChainedProxyAdapter;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.MicroProxy;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 import org.microproxy.http.HttpMethod;
 import org.microproxy.tls.SelfSignedSslContextSource;
@@ -54,7 +55,7 @@ class TlsHandshakeTimeoutTest {
 
     @Test
     void clientsThatStallTheHandshakeAreDisconnected() throws Exception {
-        proxy = MicroProxy.bootstrap().withPort(0).withSslContextSource(new SelfSignedSslContextSource())
+        proxy = TestBootstrap.bootstrap().withPort(0).withSslContextSource(new SelfSignedSslContextSource())
                 .withIdleConnectionTimeout(30).withTlsHandshakeTimeout(Duration.ofMillis(400)).start();
         try (Socket s = new Socket(proxy.getListenAddress().getAddress(), proxy.getListenAddress().getPort())) {
             s.setSoTimeout(10_000);
@@ -99,7 +100,7 @@ class TlsHandshakeTimeoutTest {
                     return SslContexts.trustAll();
                 }
             };
-            proxy = MicroProxy.bootstrap().withPort(0).withTlsHandshakeTimeout(Duration.ofMillis(400))
+            proxy = TestBootstrap.bootstrap().withPort(0).withTlsHandshakeTimeout(Duration.ofMillis(400))
                     .withChainProxyManager((request, chain, client) -> chain.add(tlsUpstream)).start();
             try (Socket s = new Socket(proxy.getListenAddress().getAddress(), proxy.getListenAddress().getPort())) {
                 s.setSoTimeout(10_000);

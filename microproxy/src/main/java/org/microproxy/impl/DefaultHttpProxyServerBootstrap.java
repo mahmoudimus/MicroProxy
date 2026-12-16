@@ -20,6 +20,7 @@ import org.microproxy.AgentOptions;
 import org.microproxy.ChainedProxyManager;
 import org.microproxy.CircuitBreakers;
 import org.microproxy.DefaultHostResolver;
+import org.microproxy.DestinationPolicy;
 import org.microproxy.DrainStrategy;
 import org.microproxy.FailureResponder;
 import org.microproxy.HeadersWithUnderscoresAction;
@@ -128,6 +129,8 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     Duration tlsHandshakeTimeout = Duration.ofSeconds(10);
     boolean littleProxyCompatibility;
     HostResolver serverResolver = new DefaultHostResolver();
+    /** Which destinations may be connected to: internal ones are denied unless the operator allows them. */
+    DestinationPolicy destinationPolicy = DestinationPolicy.denyInternal();
     final List<ActivityTracker> activityTrackers = new ArrayList<>();
     long readThrottleBytesPerSecond;
     long writeThrottleBytesPerSecond;
@@ -282,6 +285,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         c.tlsHandshakeTimeout = tlsHandshakeTimeout;
         c.littleProxyCompatibility = littleProxyCompatibility;
         c.serverResolver = serverResolver;
+        c.destinationPolicy = destinationPolicy;
         c.activityTrackers.addAll(activityTrackers);
         c.readThrottleBytesPerSecond = readThrottleBytesPerSecond;
         c.writeThrottleBytesPerSecond = writeThrottleBytesPerSecond;
@@ -673,6 +677,17 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
             }
         }
         if (p.containsKey("dnssec")) withUseDnsSec(bool(p, "dnssec"));
+        if (p.containsKey("allow_all_destinations") || p.containsKey("allow_internal")) {
+            DestinationPolicy.Builder policy = DestinationPolicy.builder().permitAll(bool(p, "allow_all_destinations"));
+            if (p.containsKey("allow_internal")) {
+                for (String entry : HostRules.split(p.getProperty("allow_internal"))) {
+                    if (entry.isBlank()) continue;
+                    if (DestinationPolicy.isAddressOrCidr(entry.strip())) policy.allow(entry.strip());
+                    else policy.allowHost(entry.strip());
+                }
+            }
+            withDestinationPolicy(policy.build());
+        }
         if (p.containsKey("stats_prefix")) {
             withStats(StatsRegistry.builder().prefix(p.getProperty("stats_prefix")).build());
         } else if (bool(p, "metrics")) {
@@ -727,7 +742,8 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
             throw new IllegalArgumentException("local_rate_limit_shadow needs local_rate_limit");
         }
         if (p.containsKey("ext_authz")) {
-            ExternalAuthorization.Builder authz = ExternalAuthorization.builder().set("service", p.getProperty("ext_authz"));
+            ExternalAuthorization.Builder authz = ExternalAuthorization.builder().set("service", p.getProperty("ext_authz"))
+                    .destinationPolicy(destinationPolicy);
             for (String name : ExternalAuthorization.Builder.SETTINGS) {
                 if (p.containsKey("ext_authz_" + name)) authz.set(name, p.getProperty("ext_authz_" + name));
             }
@@ -1600,6 +1616,12 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     @Override
     public HttpProxyServerBootstrap withServerResolver(HostResolver serverResolver) {
         this.serverResolver = Objects.requireNonNull(serverResolver);
+        return this;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withDestinationPolicy(DestinationPolicy policy) {
+        this.destinationPolicy = Objects.requireNonNull(policy, "policy");
         return this;
     }
 

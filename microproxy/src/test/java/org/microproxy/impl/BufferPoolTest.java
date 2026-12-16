@@ -19,6 +19,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Test;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.MicroProxy;
+import org.microproxy.TestBootstrap;
 
 class BufferPoolTest {
 
@@ -135,7 +136,7 @@ class BufferPoolTest {
                     // test origin
                 }
             });
-            HttpProxyServer proxy = MicroProxy.bootstrap().withPort(0).start();
+            HttpProxyServer proxy = TestBootstrap.bootstrap().withPort(0).start();
             DefaultHttpProxyServer server = (DefaultHttpProxyServer) proxy;
             try (Socket client = new Socket(proxy.getListenAddress().getAddress(), proxy.getListenAddress().getPort())) {
                 OutputStream out = client.getOutputStream();

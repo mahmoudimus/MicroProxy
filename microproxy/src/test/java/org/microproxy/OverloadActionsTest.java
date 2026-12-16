@@ -121,7 +121,7 @@ class OverloadActionsTest {
     /** A forward proxy (HTTP/1 and h2c) to the origin, its overload manager made by {@code manager}. */
     private HttpProxyServer forwardProxy(OverloadManager manager, UnaryOperator<HttpProxyServerBootstrap> more) {
         startOrigin();
-        proxy = more.apply(MicroProxy.bootstrap().withPort(0).withMetrics(true).withHttp2Cleartext(true)
+        proxy = more.apply(TestBootstrap.bootstrap().withPort(0).withMetrics(true).withHttp2Cleartext(true)
                 .withIdleConnectionTimeout(Duration.ofSeconds(30)).plusActivityTracker(flows)
                 .withOverloadManager(manager)).start();
         return proxy;
@@ -131,7 +131,7 @@ class OverloadActionsTest {
     private SelfSignedSslContextSource http3Proxy(OverloadManager manager) {
         startOrigin();
         SelfSignedSslContextSource tls = new SelfSignedSslContextSource();
-        proxy = MicroProxy.bootstrap().withPort(0).withMetrics(true).withSslContextSource(tls).withHttp3(true)
+        proxy = TestBootstrap.bootstrap().withPort(0).withMetrics(true).withSslContextSource(tls).withHttp3(true)
                 .withIdleConnectionTimeout(Duration.ofSeconds(30))
                 .withReverseProxy("http://127.0.0.1:" + origin.getAddress().getPort())
                 .plusActivityTracker(flows).withOverloadManager(manager).start();
@@ -494,7 +494,7 @@ class OverloadActionsTest {
     void aStalledHttp3BodyGets408AtTheReducedStreamIdleTimeout() throws Exception {
         startOrigin();
         SelfSignedSslContextSource tls = new SelfSignedSslContextSource();
-        proxy = MicroProxy.bootstrap().withPort(0).withMetrics(true).withSslContextSource(tls).withHttp3(true)
+        proxy = TestBootstrap.bootstrap().withPort(0).withMetrics(true).withSslContextSource(tls).withHttp3(true)
                 .withIdleConnectionTimeout(Duration.ofSeconds(30)).withStreamIdleTimeout(Duration.ofSeconds(30))
                 .withReverseProxy("http://" + target()).plusActivityTracker(flows)
                 .withOverloadManager(overload().action(OverloadAction.REDUCE_TIMEOUTS, Trigger.threshold(0.9))
@@ -876,7 +876,7 @@ class OverloadActionsTest {
     void theSessionInsideAnInterceptedHttp3ConnectKeepsItsIdleTimeoutUnderReduceTimeouts() throws Exception {
         startOrigin();
         SelfSignedSslContextSource tls = new SelfSignedSslContextSource();
-        proxy = MicroProxy.bootstrap().withPort(0).withMetrics(true).withSslContextSource(tls).withHttp3(true)
+        proxy = TestBootstrap.bootstrap().withPort(0).withMetrics(true).withSslContextSource(tls).withHttp3(true)
                 .withIdleConnectionTimeout(Duration.ofSeconds(30)).withManInTheMiddle(mitm()).plusActivityTracker(flows)
                 .withOverloadManager(overload().action(OverloadAction.REDUCE_TIMEOUTS, Trigger.threshold(0.9))
                         .timerMinimum(Timer.STREAM_IDLE, Duration.ofMillis(200)).build())

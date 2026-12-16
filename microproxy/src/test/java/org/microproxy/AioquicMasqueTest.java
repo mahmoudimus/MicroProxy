@@ -43,7 +43,7 @@ class AioquicMasqueTest {
     void setUp() throws Exception {
         AioquicPeers.assumeAvailable();
         ca = AioquicPeers.certificates(dir.resolve("ca.pem"), TLS.getCertificate());
-        proxy = MicroProxy.bootstrap()
+        proxy = TestBootstrap.bootstrap()
                 .withPort(0)
                 .withSslContextSource(TLS)
                 .withHttp3(true)

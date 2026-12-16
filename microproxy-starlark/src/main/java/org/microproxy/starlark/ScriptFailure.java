@@ -21,7 +21,7 @@ import org.microproxy.thirdparty.starlark.syntax.TypeConstructor;
  *       "connect_failed"}, {@code "tls_failed"}, {@code "server_timeout"}, {@code
  *       "bad_server_response"}, {@code "no_route"}, {@code "no_connection_available"}, {@code
  *       "no_tunnel_agent"}, {@code "no_healthy_upstream"}, {@code "unknown_backend"}, {@code
- *       "bad_request"}, {@code "request_too_large"});
+ *       "bad_request"}, {@code "request_too_large"}, {@code "destination_denied"});
  *   <li>{@code status}: the status of the proxy's default answer;
  *   <li>{@code host}: the server's name (without the port), the backend's name for {@code
  *       no_tunnel_agent} and {@code unknown_backend}, or {@code None} when the failure concerns no
@@ -69,6 +69,7 @@ public final class ScriptFailure implements Structure {
             case ProxyFailure.UnknownBackend f -> "unknown_backend";
             case ProxyFailure.BadRequest f -> "bad_request";
             case ProxyFailure.RequestTooLarge f -> "request_too_large";
+            case ProxyFailure.DestinationDenied f -> "destination_denied";
         };
     }
 
@@ -86,6 +87,7 @@ public final class ScriptFailure implements Structure {
             case ProxyFailure.UnknownBackend f -> f.backend();
             case ProxyFailure.BadRequest f -> null;
             case ProxyFailure.RequestTooLarge f -> null;
+            case ProxyFailure.DestinationDenied f -> f.hostAndPort();
         };
     }
 
@@ -115,6 +117,7 @@ public final class ScriptFailure implements Structure {
             case ProxyFailure.UnknownBackend f -> "no such backend";
             case ProxyFailure.BadRequest f -> f.reason();
             case ProxyFailure.RequestTooLarge f -> "request body larger than " + f.maxBytes() + " bytes";
+            case ProxyFailure.DestinationDenied f -> "destination refused: " + f.verdict().reason().code();
         };
     }
 

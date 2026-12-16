@@ -41,6 +41,7 @@ import org.microproxy.OverloadAction;
 import org.microproxy.OverloadManager;
 import org.microproxy.AuthResult;
 import org.microproxy.ProxyAuthenticator;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TunnelAuthenticator;
 import org.microproxy.TunnelPrincipal;
 import org.microproxy.RecordedFlows;
@@ -91,7 +92,7 @@ class TunnelRelayTest {
 
     /** A relay on any port, its agents on a tunnel port of its own, configured further by {@code more}. */
     private DefaultHttpProxyServer relay(RelayOptions.Builder options, Consumer<HttpProxyServerBootstrap> more) {
-        HttpProxyServerBootstrap b = MicroProxy.bootstrap().withPort(0).withRelay(options.build()).plusActivityTracker(flows);
+        HttpProxyServerBootstrap b = TestBootstrap.bootstrap().withPort(0).withRelay(options.build()).plusActivityTracker(flows);
         more.accept(b);
         DefaultHttpProxyServer server = (DefaultHttpProxyServer) b.start();
         servers.add(server);
@@ -309,7 +310,7 @@ class TunnelRelayTest {
     @Test
     void aRelayServesHttp3OnlyNextToItsTlsListener() {
         String e = assertThrows(IllegalStateException.class,
-                () -> MicroProxy.bootstrap().withPort(0).withHttp3(true).withRelay(options().build()).start()).getMessage();
+                () -> TestBootstrap.bootstrap().withPort(0).withHttp3(true).withRelay(options().build()).start()).getMessage();
         assertTrue(e.startsWith("a relay (withRelay) serves HTTP/3"), e);
     }
 

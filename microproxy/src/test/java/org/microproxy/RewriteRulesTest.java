@@ -62,7 +62,7 @@ class RewriteRulesTest {
             exchange.getResponseBody().write(body);
             exchange.close();
         });
-        proxy = MicroProxy.bootstrap().withPort(0).withFiltersSource(RewriteRules.builder()
+        proxy = TestBootstrap.bootstrap().withPort(0).withFiltersSource(RewriteRules.builder()
                 .add(RewriteRules.Rule.matching("http://127\\.0\\.0\\.1:\\d+/(page|gzip|zstd|br|image|big).*")
                         .replaceInBody("W(o)rld", "W$1rld!")
                         .replaceLiteralInBody("Hello", "Howdy")
@@ -142,7 +142,7 @@ class RewriteRulesTest {
         CertificateAuthority proxyCa = CertificateAuthority.generate("Rewrite Proxy CA");
         HttpsServer secure = TestSupport.httpsOrigin(originCa.serverContext("127.0.0.1"),
                 TestSupport.fixed(200, "secret page"));
-        HttpProxyServer mitm = MicroProxy.bootstrap().withPort(0)
+        HttpProxyServer mitm = TestBootstrap.bootstrap().withPort(0)
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
                 .withFiltersSource(RewriteRules.builder()
                         .add(RewriteRules.Rule.prefix("https://127.0.0.1:" + secure.getAddress().getPort() + "/")

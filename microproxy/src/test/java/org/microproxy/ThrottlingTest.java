@@ -81,7 +81,7 @@ class ThrottlingTest {
 
     @Test
     void readThrottleLimitsDownloads() throws Exception {
-        proxy = MicroProxy.bootstrap().withPort(0).withThrottling(200_000, 0).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withThrottling(200_000, 0).start();
         HttpClient client = client(proxy);
         long start = System.nanoTime();
         HttpResponse<byte[]> response = client.send(download(), HttpResponse.BodyHandlers.ofByteArray());
@@ -98,7 +98,7 @@ class ThrottlingTest {
 
     @Test
     void writeThrottleLimitsUploads() throws Exception {
-        proxy = MicroProxy.bootstrap().withPort(0).withThrottling(0, 200_000).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withThrottling(0, 200_000).start();
         long start = System.nanoTime();
         HttpResponse<String> response = client(proxy).send(upload(200_000), HttpResponse.BodyHandlers.ofString());
         long took = millisSince(start);
@@ -108,7 +108,7 @@ class ThrottlingTest {
 
     @Test
     void throttleChangesApplyToOpenConnections() throws Exception {
-        proxy = MicroProxy.bootstrap().withPort(0).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).start();
         HttpClient client = client(proxy); // one client, so the same connections throughout
         assertEquals("100000", client.send(upload(100_000), HttpResponse.BodyHandlers.ofString()).body());
 
@@ -127,7 +127,7 @@ class ThrottlingTest {
 
     @Test
     void readAndWriteThrottlesCombine() throws Exception {
-        proxy = MicroProxy.bootstrap().withPort(0).withThrottling(200_000, 200_000).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withThrottling(200_000, 200_000).start();
         byte[] body = new byte[150_000];
         new Random(7).nextBytes(body);
         long start = System.nanoTime();
@@ -143,7 +143,7 @@ class ThrottlingTest {
 
     @Test
     void theLimitIsSharedByAllConnections() throws Exception {
-        proxy = MicroProxy.bootstrap().withPort(0).withThrottling(400_000, 0).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withThrottling(400_000, 0).start();
         long start = System.nanoTime();
         // Two clients, so two client and two server connections, downloading at once.
         CompletableFuture<HttpResponse<byte[]>> first =

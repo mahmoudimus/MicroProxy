@@ -52,6 +52,7 @@ import org.microproxy.HttpProxyServerBootstrap;
 import org.microproxy.MetricsAssertions;
 import org.microproxy.MicroProxy;
 import org.microproxy.SelectiveFilters;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 import org.microproxy.cache.HttpCache;
 import org.microproxy.cache.MemoryCacheStore;
@@ -234,7 +235,7 @@ class RequestMirrorTest {
         ServerSocket mirrorServer = recordingMirror(received);
         HttpServer origin = origin();
         RequestMirror mirror = RequestMirror.builder().target(target(mirrorServer)).build();
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().withMetrics(true).withFiltersSource(mirror));
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withMetrics(true).withFiltersSource(mirror));
 
         byte[] body = bytes(1 << 20, 7);
         HttpResponse<String> response = post(client(proxy), TestSupport.url(origin, "/upload?x=1"), body, true);
@@ -272,7 +273,7 @@ class RequestMirrorTest {
         BlockingQueue<Received> received = new LinkedBlockingQueue<>();
         ServerSocket mirrorServer = recordingMirror(received);
         HttpServer origin = origin();
-        HttpProxyServer proxy = start(MicroProxy.bootstrap()
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap()
                 .withFiltersSource(RequestMirror.builder().target(target(mirrorServer)).build()));
         HttpClient client = client(proxy);
 
@@ -306,7 +307,7 @@ class RequestMirrorTest {
         BlockingQueue<Received> received = new LinkedBlockingQueue<>();
         ServerSocket mirrorServer = recordingMirror(received);
         HttpServer origin = origin();
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().withFiltersSource(
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withFiltersSource(
                 RequestMirror.builder().target(target(mirrorServer)).hostSuffix(false).build()));
         assertEquals(200, TestSupport.get(client(proxy), TestSupport.url(origin, "/a")).statusCode());
         Received copy = received.poll(20, TimeUnit.SECONDS);
@@ -329,7 +330,7 @@ class RequestMirrorTest {
         });
         HttpServer origin = origin();
         RequestMirror mirror = RequestMirror.builder().target(target(mirrorServer)).build();
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().withFiltersSource(mirror));
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withFiltersSource(mirror));
 
         try (Socket client = new Socket(TestSupport.LOOPBACK, proxy.getListenAddress().getPort())) {
             client.setSoTimeout(20_000);
@@ -362,7 +363,7 @@ class RequestMirrorTest {
             s.getOutputStream().flush();
         });
         RequestMirror mirror = RequestMirror.builder().target(target(mirrorServer)).build();
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().withRequestMirror(mirror));
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withRequestMirror(mirror));
         try (Socket client = new Socket(TestSupport.LOOPBACK, proxy.getListenAddress().getPort())) {
             client.setSoTimeout(20_000);
             TestSupport.write(client.getOutputStream(), "POST " + target(origin) + "/trailers"
@@ -428,7 +429,7 @@ class RequestMirrorTest {
         ServerSocket mirrorServer = recordingMirror(received);
         try (Socket refusing = TestSupport.refusingPort()) {
             RequestMirror mirror = RequestMirror.builder().target(target(mirrorServer)).build();
-            HttpProxyServer proxy = start(MicroProxy.bootstrap().withRequestMirror(mirror));
+            HttpProxyServer proxy = start(TestBootstrap.bootstrap().withRequestMirror(mirror));
             HttpResponse<String> response = TestSupport.get(client(proxy),
                     "http://127.0.0.1:" + refusing.getLocalPort() + "/unreachable");
             assertEquals(502, response.statusCode());
@@ -459,7 +460,7 @@ class RequestMirrorTest {
         });
         try (Socket refusing = TestSupport.refusingPort()) {
             RequestMirror mirror = RequestMirror.builder().target(target(mirrorServer)).build();
-            HttpProxyServer proxy = start(MicroProxy.bootstrap().withRequestMirror(mirror));
+            HttpProxyServer proxy = start(TestBootstrap.bootstrap().withRequestMirror(mirror));
             HttpResponse<String> response = post(client(proxy),
                     "http://127.0.0.1:" + refusing.getLocalPort() + "/upload", "hello".getBytes(ISO_8859_1), false);
             assertEquals(502, response.statusCode());
@@ -489,7 +490,7 @@ class RequestMirrorTest {
         });
         closeables.add(() -> origin.stop(0));
         RequestMirror mirror = RequestMirror.builder().target(target(mirrorServer)).build();
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().withRequestMirror(mirror)
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withRequestMirror(mirror)
                 .withHttpCache(HttpCache.builder().store(new MemoryCacheStore(1 << 20)).build()));
         HttpClient client = client(proxy);
         assertEquals("cached", TestSupport.get(client, TestSupport.url(origin, "/c")).body());
@@ -520,7 +521,7 @@ class RequestMirrorTest {
                         ? new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK) : null;
             }
         };
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().plusFiltersSource(mirror).plusFiltersSource(answering));
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().plusFiltersSource(mirror).plusFiltersSource(answering));
         HttpClient client = client(proxy);
         assertEquals(200, TestSupport.get(client, TestSupport.url(origin, "/answered")).statusCode());
         assertEquals(200, TestSupport.get(client, TestSupport.url(origin, "/real")).statusCode());
@@ -563,7 +564,7 @@ class RequestMirrorTest {
                 return null;
             }
         };
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().withRequestMirror(mirror).plusFiltersSource(choosing));
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withRequestMirror(mirror).plusFiltersSource(choosing));
         HttpClient client = client(proxy);
         for (String path : List.of("/copy", "/plain", "/auto-skip", "/auto", "/elsewhere")) {
             assertEquals(200, TestSupport.get(client, TestSupport.url(origin, path)).statusCode(), path);
@@ -612,7 +613,7 @@ class RequestMirrorTest {
         HttpFiltersSource first = (request, flow) -> null;
         HttpFiltersSource second = (request, flow) -> null;
         HttpCache cache = HttpCache.builder().store(new MemoryCacheStore(1 << 20)).build();
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().withMetrics(true).plusFiltersSource(first)
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withMetrics(true).plusFiltersSource(first)
                 .withRequestMirror(mirror).plusFiltersSource(second).withHttpCache(cache)
                 .withAdmin(new InetSocketAddress(TestSupport.LOOPBACK, 0)));
         HttpFiltersSource chain = BootstrapView.serverFilters(proxy);
@@ -733,7 +734,7 @@ class RequestMirrorTest {
         });
         HttpServer origin = origin();
         RequestMirror mirror = RequestMirror.builder().target(target(mirrorServer)).bufferBytes(64 * 1024).build();
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().withFiltersSource(mirror));
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withFiltersSource(mirror));
 
         byte[] body = bytes(16 << 20, 11);
         // The client sends the head and a first piece well under the copy's buffer, then holds the
@@ -773,7 +774,7 @@ class RequestMirrorTest {
         try (Socket refusing = TestSupport.refusingPort()) {
             RequestMirror mirror = RequestMirror.builder()
                     .target("http://127.0.0.1:" + refusing.getLocalPort()).build();
-            HttpProxyServer proxy = start(MicroProxy.bootstrap().withMetrics(true).withFiltersSource(mirror));
+            HttpProxyServer proxy = start(TestBootstrap.bootstrap().withMetrics(true).withFiltersSource(mirror));
             byte[] body = bytes(10_000, 5);
             HttpResponse<String> response = post(client(proxy), TestSupport.url(origin, "/x"), body, false);
             assertEquals(200, response.statusCode());
@@ -795,7 +796,7 @@ class RequestMirrorTest {
         HttpServer origin = origin();
         RequestMirror mirror = RequestMirror.builder().target(target(mirrorServer))
                 .timeout(Duration.ofMillis(300)).build();
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().withFiltersSource(mirror));
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withFiltersSource(mirror));
         assertEquals(200, TestSupport.get(client(proxy), TestSupport.url(origin, "/slow")).statusCode());
         assertNotNull(received.poll(20, TimeUnit.SECONDS), "the copy arrived in full");
         eventually("the copy to time out", () -> mirror.failed() == 1);
@@ -816,7 +817,7 @@ class RequestMirrorTest {
         });
         HttpServer origin = origin();
         RequestMirror mirror = RequestMirror.builder().target(target(mirrorServer)).build();
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().withFiltersSource(mirror));
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withFiltersSource(mirror));
         try (Socket client = new Socket(TestSupport.LOOPBACK, proxy.getListenAddress().getPort())) {
             TestSupport.write(client.getOutputStream(), "POST " + TestSupport.url(origin, "/cut")
                     + " HTTP/1.1\r\nHost: x\r\nContent-Length: 1000\r\n\r\n0123456789");
@@ -836,7 +837,7 @@ class RequestMirrorTest {
         });
         HttpServer origin = origin();
         RequestMirror mirror = RequestMirror.builder().target(target(mirrorServer)).maxInFlight(1).build();
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().withFiltersSource(mirror));
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withFiltersSource(mirror));
         HttpClient client = client(proxy);
         assertEquals(200, TestSupport.get(client, TestSupport.url(origin, "/1")).statusCode());
         assertNotNull(received.poll(20, TimeUnit.SECONDS));

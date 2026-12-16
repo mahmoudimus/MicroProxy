@@ -106,7 +106,7 @@ class HttpLoggerTest {
     }
 
     private HttpClient start(HttpFiltersSource... sources) {
-        HttpProxyServerBootstrap b = MicroProxy.bootstrap().withPort(0);
+        HttpProxyServerBootstrap b = TestBootstrap.bootstrap().withPort(0);
         for (HttpFiltersSource s : sources) b.plusFiltersSource(s);
         proxy = b.start();
         return client(proxy);
@@ -534,7 +534,7 @@ class HttpLoggerTest {
         CertificateAuthority proxyCa = CertificateAuthority.generate("Logger Proxy CA");
         HttpsServer https = TestSupport.httpsOrigin(originCa.serverContext("localhost", "127.0.0.1"), echo());
         try {
-            proxy = MicroProxy.bootstrap().withPort(0)
+            proxy = TestBootstrap.bootstrap().withPort(0)
                     .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
                     .plusFiltersSource(logger(Level.BODY).redactQueryParams("token").build())
                     .start();
@@ -613,7 +613,7 @@ class HttpLoggerTest {
 
     /** {@code built}, returned as it is from a lambda source for every request. */
     private HttpProxyServer startWithLambdaSource(HttpFilters built) {
-        proxy = MicroProxy.bootstrap().withPort(0).withFiltersSource((request, ctx) -> built).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withFiltersSource((request, ctx) -> built).start();
         return proxy;
     }
 
@@ -698,7 +698,7 @@ class HttpLoggerTest {
         HttpsServer https = TestSupport.httpsOrigin(originCa.serverContext("localhost", "127.0.0.1"), echo());
         try {
             HttpFilters built = HttpFilters.builder().log(logger(Level.BODY).build()).build();
-            proxy = MicroProxy.bootstrap().withPort(0)
+            proxy = TestBootstrap.bootstrap().withPort(0)
                     .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
                     .withFiltersSource((request, ctx) -> built)
                     .start();

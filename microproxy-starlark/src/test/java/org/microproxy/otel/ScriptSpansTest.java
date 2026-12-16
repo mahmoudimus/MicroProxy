@@ -22,6 +22,7 @@ import org.junit.jupiter.api.Timeout;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.HttpProxyServerBootstrap;
 import org.microproxy.MicroProxy;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 import org.microproxy.starlark.ScriptedProxy;
 import org.microproxy.starlark.StarlarkScript;
@@ -99,7 +100,7 @@ class ScriptSpansTest {
 
     @Test
     void eachHookCallIsAChildOfTheExchangesSpan() throws Exception {
-        start(MicroProxy.bootstrap().withFiltersSource(script(StarlarkScript.Limits.DEFAULT)));
+        start(TestBootstrap.bootstrap().withFiltersSource(script(StarlarkScript.Limits.DEFAULT)));
         assertEquals("yes", get("/ok", "01").headers().firstValue("x-hooked").orElseThrow());
         List<TestCollector.Span> spans = collector.awaitSpans("the exchange's and its hooks' spans",
                 s -> s.stream().anyMatch(x -> x.kind() == SERVER) && s.stream().filter(x -> x.kind() == INTERNAL).count() >= 2);
@@ -129,7 +130,7 @@ class ScriptSpansTest {
 
     @Test
     void aFailedCallHasAnErrorStatusAndItsExhaustedBudget() throws Exception {
-        start(MicroProxy.bootstrap().withFiltersSource(script(StarlarkScript.Limits.DEFAULT.withMaxAllocBytes(1 << 20))));
+        start(TestBootstrap.bootstrap().withFiltersSource(script(StarlarkScript.Limits.DEFAULT.withMaxAllocBytes(1 << 20))));
         assertEquals(500, get("/hog", "01").statusCode());
         TestCollector.Span hog = collector.awaitSpan("the hog's span", s -> s.name().equals("starlark on_request"));
         assertEquals(2, hog.statusCode(), "error");
@@ -145,7 +146,7 @@ class ScriptSpansTest {
 
     @Test
     void anExchangeThatIsNotSampledGetsNoHookSpans() throws Exception {
-        start(MicroProxy.bootstrap().withFiltersSource(script(StarlarkScript.Limits.DEFAULT)));
+        start(TestBootstrap.bootstrap().withFiltersSource(script(StarlarkScript.Limits.DEFAULT)));
         assertEquals(200, get("/unsampled", "00").statusCode());
         assertEquals(200, get("/sampled", "01").statusCode());
         collector.awaitSpans("the sampled exchange's spans",
@@ -170,7 +171,7 @@ class ScriptSpansTest {
                     def on_tcp_message(msg, ctx):
                         return None
                     """, "tunnel.star").build();
-            start(MicroProxy.bootstrap().withTcpInterceptor(script.tcpInterceptor()));
+            start(TestBootstrap.bootstrap().withTcpInterceptor(script.tcpInterceptor()));
             try (Socket s = new Socket(proxy.getListenAddress().getAddress(), proxy.getListenAddress().getPort())) {
                 s.setSoTimeout(20_000);
                 TestSupport.write(s.getOutputStream(), "CONNECT 127.0.0.1:" + server.port() + " HTTP/1.1\r\nHost: x\r\n"

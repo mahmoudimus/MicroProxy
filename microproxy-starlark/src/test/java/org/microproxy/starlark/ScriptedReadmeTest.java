@@ -35,6 +35,7 @@ import org.microproxy.HttpFilters;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.HttpProxyServerBootstrap;
 import org.microproxy.MicroProxy;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 
 /**
@@ -155,7 +156,7 @@ public class ScriptedReadmeTest {
                 }
                 echo().handle(exchange);
             });
-            proxy = MicroProxy.bootstrap().withPort(0)
+            proxy = TestBootstrap.bootstrap().withPort(0)
                     .withFiltersSource(ScriptedProxy.builder(inDocs(TIMINGS), "timings.star").build()).start();
             HttpResponse<String> fast = get(client(proxy), url(origin, "/fast"));
             assertTrue(fast.headers().firstValue("server-timing").orElseThrow().matches("upstream;dur=\\d+"),
@@ -179,14 +180,14 @@ public class ScriptedReadmeTest {
     @Test
     void failureExampleUnreachable() throws Exception {
         int port = closedPort();
-        startFailures(MicroProxy.bootstrap());
+        startFailures(TestBootstrap.bootstrap());
         HttpResponse<String> refused = get(client(proxy), "http://127.0.0.1:" + port + "/");
         assertEquals(502, refused.statusCode());
         assertTrue(refused.body().startsWith("127.0.0.1 is unreachable: "), refused.body());
         assertEquals("30", refused.headers().firstValue("retry-after").orElseThrow());
 
         proxy.abort();
-        startFailures(MicroProxy.bootstrap().withServerResolver((host, p) -> {
+        startFailures(TestBootstrap.bootstrap().withServerResolver((host, p) -> {
             throw new UnknownHostException(host + ": Name or service not known");
         }));
         HttpResponse<String> unresolved = get(client(proxy), "http://nowhere.test/");
@@ -203,7 +204,7 @@ public class ScriptedReadmeTest {
                 Thread.sleep(5_000);
             }
         })) {
-            startFailures(MicroProxy.bootstrap().withIdleConnectionTimeout(Duration.ofMillis(300)));
+            startFailures(TestBootstrap.bootstrap().withIdleConnectionTimeout(Duration.ofMillis(300)));
             HttpResponse<String> timeout = get(client(proxy), "http://127.0.0.1:" + server.port() + "/slow");
             assertEquals(504, timeout.statusCode());
             assertEquals("application/json", timeout.headers().firstValue("content-type").orElseThrow());
@@ -224,7 +225,7 @@ public class ScriptedReadmeTest {
                 .constants(Map.of("TOKENS", tokens, "MAX_BODY", 1 << 20, "ALLOWED", List.of("example.com", "example.org")))
                 .build();
         List<String> users = new CopyOnWriteArrayList<>();
-        HttpProxyServerBootstrap bootstrap = MicroProxy.bootstrap().withPort(0).withFiltersSource(script)
+        HttpProxyServerBootstrap bootstrap = TestBootstrap.bootstrap().withPort(0).withFiltersSource(script)
                 .withChainProxyManager(script);
         if (script.definesAuthenticate()) bootstrap.withProxyAuthenticator(script);
         proxy = bootstrap.plusFiltersSource((request, flow) -> {

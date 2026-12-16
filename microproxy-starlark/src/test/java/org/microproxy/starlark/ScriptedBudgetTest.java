@@ -28,6 +28,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.HttpProxyServerBootstrap;
 import org.microproxy.MicroProxy;
+import org.microproxy.TestBootstrap;
 import org.microproxy.extras.AccessLogFormat;
 import org.microproxy.extras.ActivityLogger;
 import org.microproxy.stats.Counter;
@@ -73,7 +74,7 @@ class ScriptedBudgetTest {
         origin = origin(echo());
         List<String> log = new CopyOnWriteArrayList<>();
         ScriptedProxy script = ScriptedProxy.builder(SOURCE, "totals.star").build();
-        proxy = MicroProxy.bootstrap().withPort(0).withFiltersSource(script)
+        proxy = TestBootstrap.bootstrap().withPort(0).withFiltersSource(script)
                 .plusActivityTracker(new ActivityLogger(AccessLogFormat.envoy(
                         "%MP_SCRIPT_CALLS% %MP_SCRIPT_STEPS% %MP_SCRIPT_ALLOC% %MP_SCRIPT_TIME%"), log::add))
                 .start();
@@ -99,7 +100,7 @@ class ScriptedBudgetTest {
         StatsRegistry registry = StatsRegistry.create();
         ScriptedProxy script = ScriptedProxy.builder(SOURCE, "hog.star").stats(registry)
                 .limits(StarlarkScript.Limits.DEFAULT.withMaxAllocBytes(1 << 20)).build();
-        proxy = MicroProxy.bootstrap().withPort(0).withStats(registry).withFiltersSource(script).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withStats(registry).withFiltersSource(script).start();
         HttpClient client = client(proxy);
         HttpResponse<String> hog = get(client, url(origin, "/hog"));
         assertEquals(500, hog.statusCode());
@@ -117,7 +118,7 @@ class ScriptedBudgetTest {
         Files.writeString(file, SOURCE, StandardCharsets.UTF_8);
         ScriptBudgetTest.Recorder recorder = new ScriptBudgetTest.Recorder();
         StatsRegistry registry = StatsRegistry.create();
-        HttpProxyServerBootstrap bootstrap = MicroProxy.bootstrap().withPort(0).withStats(registry)
+        HttpProxyServerBootstrap bootstrap = TestBootstrap.bootstrap().withPort(0).withStats(registry)
                 .withScriptCallObserver(recorder);
         StarlarkLauncherExtension extension = new StarlarkLauncherExtension();
         ArrayDeque<String> args = new ArrayDeque<>(List.of(file.toString(), "edge", "1m", "2s", "500000"));

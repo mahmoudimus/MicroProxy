@@ -109,6 +109,24 @@ public final class ProxyUtils {
         return at >= 0 ? authority.substring(at + 1) : authority;
     }
 
+    /**
+     * Whether the authority a request names carries user information ({@code user@host}): that of
+     * an absolute URI, or, when the URI is in origin-form, the {@code Host} header's.
+     *
+     * @param uri the request URI
+     * @param host the {@code Host} header, or null
+     * @return whether either authority has an {@code @}
+     */
+    static boolean hasUserInfo(String uri, String host) {
+        if (hasHttpScheme(uri)) {
+            String noScheme = uri.substring(uri.indexOf("://") + 3);
+            int end = indexOfPathStart(noScheme);
+            String authority = end < 0 ? noScheme : noScheme.substring(0, end);
+            return authority.indexOf('@') >= 0;
+        }
+        return host != null && host.indexOf('@') >= 0;
+    }
+
     /** The default port for the scheme of an absolute URI (443 for https/wss, else 80). */
     static int defaultPort(String uri) {
         String lower = uri.toLowerCase(Locale.ROOT);

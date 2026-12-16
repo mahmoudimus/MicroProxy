@@ -357,6 +357,7 @@ final class ClientFlowContext extends FlowContext {
             case ProxyFailure.UnknownBackend f -> addResponseFlag(ResponseFlag.NO_ROUTE_FOUND);
             case ProxyFailure.BadRequest f -> addResponseFlag(ResponseFlag.DOWNSTREAM_PROTOCOL_ERROR);
             case ProxyFailure.RequestTooLarge f -> addResponseFlag(ResponseFlag.DOWNSTREAM_PROTOCOL_ERROR);
+            case ProxyFailure.DestinationDenied f -> addResponseFlag(ResponseFlag.NO_ROUTE_FOUND);
         }
     }
 
@@ -375,6 +376,7 @@ final class ClientFlowContext extends FlowContext {
             case ProxyFailure.UnknownBackend f -> "unknown_backend";
             case ProxyFailure.BadRequest f -> "bad_request";
             case ProxyFailure.RequestTooLarge f -> "request_too_large";
+            case ProxyFailure.DestinationDenied f -> "destination_denied";
         };
     }
 

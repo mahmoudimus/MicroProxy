@@ -35,7 +35,7 @@ class VariableSpeedClientServerTest {
 
     @BeforeEach
     void setUp() {
-        proxy = MicroProxy.bootstrap().withPort(0).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).start();
     }
 
     @AfterEach

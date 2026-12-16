@@ -45,7 +45,7 @@ class WebSocketMessageTest {
     }
 
     private void start(HttpFilters filters) {
-        start(MicroProxy.bootstrap(), filters);
+        start(TestBootstrap.bootstrap(), filters);
     }
 
     private void start(HttpProxyServerBootstrap bootstrap, HttpFilters filters) {
@@ -239,7 +239,7 @@ class WebSocketMessageTest {
 
     @Test
     void aMessageOverTheLimitClosesBothSidesWith1009() throws Exception {
-        start(MicroProxy.bootstrap().withMaxWebSocketMessageSize(1000), new HttpFilters() {
+        start(TestBootstrap.bootstrap().withMaxWebSocketMessageSize(1000), new HttpFilters() {
             @Override
             public WebSocketMessage filterWebSocketMessage(WebSocketMessage message, boolean fromClient) {
                 return message;
@@ -265,7 +265,7 @@ class WebSocketMessageTest {
 
     @Test
     void aSingleFrameOverTheLimitIsNotEvenRead() throws Exception {
-        start(MicroProxy.bootstrap().withMaxWebSocketMessageSize(100), HttpFilters.builder()
+        start(TestBootstrap.bootstrap().withMaxWebSocketMessageSize(100), HttpFilters.builder()
                 .onWebSocketMessage((m, c) -> m).build());
         try (WebSocketPeer.Server server = new WebSocketPeer.Server(null);
                 WebSocketPeer client = WebSocketPeer.connect(proxy, server.port(), null)) {
@@ -326,7 +326,7 @@ class WebSocketMessageTest {
             }
         };
         HttpFiltersSource third = HttpFilters.builder().onWebSocketMessage((m, c) -> m.withText(m.text() + " 3")).build();
-        proxy = MicroProxy.bootstrap().withPort(0).withFiltersSource(HttpFiltersChain.of(first, second, third)).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withFiltersSource(HttpFiltersChain.of(first, second, third)).start();
         try (WebSocketPeer.Server server = new WebSocketPeer.Server(null);
                 WebSocketPeer client = WebSocketPeer.connect(proxy, server.port(), null)) {
             client.sendText("ping");
@@ -363,7 +363,7 @@ class WebSocketMessageTest {
         RecordedFlows flows = new RecordedFlows();
         try (WebSocketPeer.Server server = new WebSocketPeer.Server(null);
                 HttpClient http = HttpClient.newHttpClient()) {
-            start(MicroProxy.bootstrap().withReverseProxy("http://127.0.0.1:" + server.port()).plusActivityTracker(flows),
+            start(TestBootstrap.bootstrap().withReverseProxy("http://127.0.0.1:" + server.port()).plusActivityTracker(flows),
                     HttpFilters.builder().build());
             CompletableFuture<String> reply = new CompletableFuture<>();
             WebSocket ws = http.newWebSocketBuilder().buildAsync(
@@ -391,7 +391,7 @@ class WebSocketMessageTest {
         try (WebSocketPeer.Server server = new WebSocketPeer.Server(null);
                 HttpClient http = HttpClient.newHttpClient()) {
             // As a reverse proxy: the JDK client sends a WebSocket through a forward proxy in a CONNECT tunnel.
-            start(MicroProxy.bootstrap().withReverseProxy("http://127.0.0.1:" + server.port()),
+            start(TestBootstrap.bootstrap().withReverseProxy("http://127.0.0.1:" + server.port()),
                     HttpFilters.builder().onWebSocketMessage((m, fromClient) -> {
                         seen.add((fromClient ? "> " : "< ") + m.text());
                         return fromClient ? m.withText(m.text().replace("secret", "******")) : m;

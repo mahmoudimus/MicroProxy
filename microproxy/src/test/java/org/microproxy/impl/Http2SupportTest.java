@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import org.microproxy.Http2Options;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.MicroProxy;
+import org.microproxy.TestBootstrap;
 
 /** Enabling HTTP/2: on by default, the optional codec module, and the configuration keys. */
 class Http2SupportTest {
@@ -34,7 +35,7 @@ class Http2SupportTest {
     void enablingHttp2WithoutTheCodecFailsAtStartup() {
         Http2Support.presentForTesting = false;
         IllegalStateException e = assertThrows(IllegalStateException.class,
-                () -> MicroProxy.bootstrap().withPort(0).withHttp2(true).start());
+                () -> TestBootstrap.bootstrap().withPort(0).withHttp2(true).start());
         assertTrue(e.getMessage().contains("http2-codec"), e.getMessage());
         assertTrue(e.getMessage().contains("class path"), e.getMessage());
     }
@@ -43,10 +44,10 @@ class Http2SupportTest {
     void upstreamAndCleartextHttp2NeedTheCodecToo() {
         Http2Support.presentForTesting = false;
         IllegalStateException upstream = assertThrows(IllegalStateException.class,
-                () -> MicroProxy.bootstrap().withPort(0).withHttp2Upstream(true).start());
+                () -> TestBootstrap.bootstrap().withPort(0).withHttp2Upstream(true).start());
         assertTrue(upstream.getMessage().contains("http2-codec"), upstream.getMessage());
         IllegalStateException cleartext = assertThrows(IllegalStateException.class,
-                () -> MicroProxy.bootstrap().withPort(0).withHttp2Cleartext(true).start());
+                () -> TestBootstrap.bootstrap().withPort(0).withHttp2Cleartext(true).start());
         assertTrue(cleartext.getMessage().contains("withHttp2Cleartext"), cleartext.getMessage());
     }
 
@@ -69,7 +70,7 @@ class Http2SupportTest {
 
     @Test
     void http2IsOnByDefaultAndTurnedOffExplicitly() {
-        DefaultHttpProxyServerBootstrap defaults = (DefaultHttpProxyServerBootstrap) MicroProxy.bootstrap();
+        DefaultHttpProxyServerBootstrap defaults = (DefaultHttpProxyServerBootstrap) TestBootstrap.bootstrap();
         assertNull(defaults.http2);
         assertNull(defaults.http2Upstream);
         assertTrue(defaults.offersHttp2());
@@ -84,7 +85,7 @@ class Http2SupportTest {
         } finally {
             server.abort();
         }
-        DefaultHttpProxyServer off = (DefaultHttpProxyServer) MicroProxy.bootstrap().withPort(0).withHttp2(false)
+        DefaultHttpProxyServer off = (DefaultHttpProxyServer) TestBootstrap.bootstrap().withPort(0).withHttp2(false)
                 .withHttp2Upstream(false).start();
         try {
             assertFalse(off.http2);
@@ -94,7 +95,7 @@ class Http2SupportTest {
             off.abort();
         }
         // Each one on its own, and kept by copies (each start copies the bootstrap).
-        DefaultHttpProxyServerBootstrap clientsOnly = (DefaultHttpProxyServerBootstrap) MicroProxy.bootstrap()
+        DefaultHttpProxyServerBootstrap clientsOnly = (DefaultHttpProxyServerBootstrap) TestBootstrap.bootstrap()
                 .withHttp2Upstream(false);
         assertTrue(clientsOnly.copy().offersHttp2());
         assertFalse(clientsOnly.copy().offersHttp2Upstream());
@@ -125,7 +126,7 @@ class Http2SupportTest {
         assertFalse(DefaultHttpProxyServerBootstrap.fromProperties(new Properties()).http2CleartextOnly);
         Http2Support.presentForTesting = false;
         IllegalStateException e = assertThrows(IllegalStateException.class,
-                () -> MicroProxy.bootstrap().withPort(0).withHttp2CleartextOnly(true).start());
+                () -> TestBootstrap.bootstrap().withPort(0).withHttp2CleartextOnly(true).start());
         assertTrue(e.getMessage().contains("http2-codec"), e.getMessage());
     }
 
@@ -140,7 +141,7 @@ class Http2SupportTest {
         TlsDiagnosticsTest.Captured log = new TlsDiagnosticsTest.Captured(Http2Support.class.getName());
         try {
             for (int i = 0; i < 2; i++) {
-                DefaultHttpProxyServer server = (DefaultHttpProxyServer) MicroProxy.bootstrap().withPort(0).start();
+                DefaultHttpProxyServer server = (DefaultHttpProxyServer) TestBootstrap.bootstrap().withPort(0).start();
                 try {
                     assertFalse(server.http2);
                     assertFalse(server.http2Upstream);
@@ -154,10 +155,10 @@ class Http2SupportTest {
                     .toList();
             assertEquals(List.of(Level.INFO, Level.FINE), fallback.stream().map(LogRecord::getLevel).toList());
             log.records.clear();
-            MicroProxy.bootstrap().withPort(0).withHttp2(false).withHttp2Upstream(false).start().abort();
+            TestBootstrap.bootstrap().withPort(0).withHttp2(false).withHttp2Upstream(false).start().abort();
             assertEquals(List.of(), log.records, "turned off, there is nothing to fall back from");
             // One left at its default is enough to fall back (and say so).
-            DefaultHttpProxyServer one = (DefaultHttpProxyServer) MicroProxy.bootstrap().withPort(0).withHttp2(false).start();
+            DefaultHttpProxyServer one = (DefaultHttpProxyServer) TestBootstrap.bootstrap().withPort(0).withHttp2(false).start();
             one.abort();
             assertFalse(one.http2Upstream);
             assertEquals(1, log.records.size());
@@ -200,7 +201,7 @@ class Http2SupportTest {
     @Test
     void withoutHttp2TheCodecIsNotNeeded() {
         Http2Support.presentForTesting = false;
-        HttpProxyServer proxy = MicroProxy.bootstrap().withPort(0).withHttp2(false).start();
+        HttpProxyServer proxy = TestBootstrap.bootstrap().withPort(0).withHttp2(false).start();
         proxy.abort();
     }
 

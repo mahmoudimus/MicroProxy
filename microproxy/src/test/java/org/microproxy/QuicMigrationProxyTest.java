@@ -68,7 +68,7 @@ class QuicMigrationProxyTest {
     }
 
     private HttpProxyServerBootstrap transparent(int port) {
-        return MicroProxy.bootstrap()
+        return TestBootstrap.bootstrap()
                 .withPort(0)
                 .withTransparent(true)
                 .withTransparentTlsPort(port)

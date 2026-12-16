@@ -304,6 +304,11 @@ final class AdminConfigDump {
             boot.put("mirror", null);
         }
         boot.put("server_resolver", b.serverResolver.getClass().getName());
+        Map<String, Object> destinations = new LinkedHashMap<>();
+        destinations.put("permit_all", b.destinationPolicy.permitsAll());
+        destinations.put("allowed_cidrs", b.destinationPolicy.allowedCidrs());
+        destinations.put("allowed_hosts", b.destinationPolicy.allowedHosts());
+        boot.put("destination_policy", destinations);
         Map<String, Object> hooks = new LinkedHashMap<>();
         hooks.put("frame", className(b.frameInterceptor));
         hooks.put("tcp", className(b.tcpInterceptor));

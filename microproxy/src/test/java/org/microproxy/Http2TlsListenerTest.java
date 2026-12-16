@@ -24,7 +24,7 @@ class Http2TlsListenerTest {
     @Test
     void tlsListenerStillRequiresAndAcceptsClientCertificatesWithHttp2() throws Exception {
         org.microproxy.tls.SelfSignedSslContextSource source = new org.microproxy.tls.SelfSignedSslContextSource();
-        proxy = MicroProxy.bootstrap().withPort(0).withSslContextSource(source).withAuthenticateSslClients(true)
+        proxy = TestBootstrap.bootstrap().withPort(0).withSslContextSource(source).withAuthenticateSslClients(true)
                 .withHttp2(true).withFiltersSource((request, ctx) -> new HttpFiltersAdapter(request, ctx) {
                     @Override
                     public org.microproxy.http.HttpResponse clientToProxyRequest(org.microproxy.http.HttpObject o) {
@@ -46,7 +46,7 @@ class Http2TlsListenerTest {
     @Test
     void tlsListenerNegotiatesHttp2AndKeepsHttp1Fallback() throws Exception {
         CertificateAuthority ca = CertificateAuthority.generate("listener CA");
-        proxy = MicroProxy.bootstrap().withPort(0).withHttp2(true)
+        proxy = TestBootstrap.bootstrap().withPort(0).withHttp2(true)
                 .withSslContextSource(() -> ca.serverContext("localhost", "127.0.0.1"))
                 .withFiltersSource((request, ctx) -> new HttpFiltersAdapter(request, ctx) {
                     @Override

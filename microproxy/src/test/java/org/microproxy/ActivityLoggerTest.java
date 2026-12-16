@@ -30,7 +30,7 @@ class ActivityLoggerTest {
     @BeforeEach
     void setUp() {
         origin = TestSupport.origin(TestSupport.fixed(200, "hello"));
-        HttpProxyServerBootstrap bootstrap = MicroProxy.bootstrap().withPort(0);
+        HttpProxyServerBootstrap bootstrap = TestBootstrap.bootstrap().withPort(0);
         for (LogFormat format : LogFormat.values()) {
             List<String> sink = new CopyOnWriteArrayList<>();
             lines.put(format, sink);

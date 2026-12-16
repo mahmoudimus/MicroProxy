@@ -53,7 +53,7 @@ class Http2StatsTest {
     }
 
     private HttpProxyServerBootstrap bootstrap(Http2Options options) {
-        return MicroProxy.bootstrap().withPort(0).withName("h2stats").withMetrics(true)
+        return TestBootstrap.bootstrap().withPort(0).withName("h2stats").withMetrics(true)
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
                 .withHttp2(true)
                 .withHttp2Options(options);

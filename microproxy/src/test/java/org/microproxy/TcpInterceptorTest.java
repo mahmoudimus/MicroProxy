@@ -147,7 +147,7 @@ class TcpInterceptorTest {
     void messagesAreRewrittenDroppedAndAddedInBothDirections() throws Exception {
         Recorder recorder = new Recorder(TcpInterceptorTest::edit);
         try (TestSupport.RawServer origin = lineEcho()) {
-            HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withTcpInterceptor(recorder));
+            HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withTcpInterceptor(recorder));
             try (Socket s = tunnel(proxy, origin.port())) {
                 send(s, "hello secret");
                 assertEquals("ECHO: hello public", line(s));
@@ -192,7 +192,7 @@ class TcpInterceptorTest {
     void aTunnelThroughTheHooksIsOneTcpRecordWhenItCloses() throws Exception {
         RecordedFlows flows = new RecordedFlows();
         try (TestSupport.RawServer origin = lineEcho()) {
-            HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap()
+            HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap()
                     .withTcpInterceptor(new Recorder((m, ctx) -> m.data())).plusActivityTracker(flows));
             try (Socket s = tunnel(proxy, origin.port())) {
                 send(s, "hello");
@@ -227,7 +227,7 @@ class TcpInterceptorTest {
             s.getOutputStream().write(utf8("bye\n"));
             s.getOutputStream().flush();
         })) {
-            HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withTcpInterceptor(recorder));
+            HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withTcpInterceptor(recorder));
             try (Socket s = tunnel(proxy, origin.port())) {
                 send(s, "all I have");
                 s.shutdownOutput();
@@ -281,7 +281,7 @@ class TcpInterceptorTest {
         try (TestSupport.RawServer origin = TestSupport.rawServer(TcpInterceptorTest::smtp)) {
             for (boolean mitm : new boolean[] {false, true}) {
                 Recorder recorder = new Recorder(TcpInterceptorTest::banner);
-                HttpProxyServerBootstrap bootstrap = MicroProxy.bootstrap().withTcpInterceptor(recorder);
+                HttpProxyServerBootstrap bootstrap = TestBootstrap.bootstrap().withTcpInterceptor(recorder);
                 if (mitm) bootstrap.withManInTheMiddle(new CertificateAuthorityMitmManager(ca));
                 HttpProxyServer proxy = proxies.start(bootstrap);
                 try (Socket s = tunnel(proxy, origin.port())) {
@@ -313,7 +313,7 @@ class TcpInterceptorTest {
             String request = "GET /plain HTTP/1.1\r\nHost: 127.0.0.1:" + origin.port() + "\r\nConnection: close\r\n\r\n";
             for (boolean tcpHost : new boolean[] {false, true}) {
                 Recorder recorder = new Recorder((m, ctx) -> m.data());
-                HttpProxyServerBootstrap bootstrap = MicroProxy.bootstrap().withTcpInterceptor(recorder)
+                HttpProxyServerBootstrap bootstrap = TestBootstrap.bootstrap().withTcpInterceptor(recorder)
                         .withManInTheMiddle(new CertificateAuthorityMitmManager(ca));
                 if (tcpHost) bootstrap.withTcpHosts("^127\\.0\\.0\\.");
                 HttpProxyServer proxy = proxies.start(bootstrap);
@@ -341,7 +341,7 @@ class TcpInterceptorTest {
     void reverseTcpConnectionsAreTunnels() throws Exception {
         Recorder recorder = new Recorder(TcpInterceptorTest::edit);
         try (TestSupport.RawServer origin = lineEcho()) {
-            HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withTcpInterceptor(recorder)
+            HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withTcpInterceptor(recorder)
                     .withReverseProxy(ReverseProxyMode.parse("tcp://127.0.0.1:" + origin.port())));
             try (Socket s = ChainTestSupport.open(proxy.getListenAddress())) {
                 send(s, "no CONNECT, a secret");
@@ -368,7 +368,7 @@ class TcpInterceptorTest {
             // they would be intercepted if they were TLS. Either way these are tunnelled.
             for (boolean mitm : new boolean[] {false, true}) {
                 Recorder recorder = new Recorder(TcpInterceptorTest::edit);
-                HttpProxyServerBootstrap bootstrap = MicroProxy.bootstrap().withSocksServer(true).withTcpInterceptor(recorder);
+                HttpProxyServerBootstrap bootstrap = TestBootstrap.bootstrap().withSocksServer(true).withTcpInterceptor(recorder);
                 if (mitm) bootstrap.withManInTheMiddle(new CertificateAuthorityMitmManager(ca));
                 HttpProxyServer proxy = proxies.start(bootstrap);
                 try (SocksClient c = socksTunnel(proxy, origin.port())) {
@@ -402,7 +402,7 @@ class TcpInterceptorTest {
     void aServerThatSpeaksFirstToASocksClientIsRelayedThroughTheHooks() throws Exception {
         try (TestSupport.RawServer origin = TestSupport.rawServer(TcpInterceptorTest::smtp)) {
             Recorder recorder = new Recorder(TcpInterceptorTest::banner);
-            HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withSocksServer(true).withTcpInterceptor(recorder));
+            HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withSocksServer(true).withTcpInterceptor(recorder));
             try (SocksClient c = socksTunnel(proxy, origin.port())) {
                 speakSmtp(c.socket);
             }
@@ -416,7 +416,7 @@ class TcpInterceptorTest {
         try (TestSupport.RawServer origin = headEcho()) {
             String request = "GET /plain HTTP/1.1\r\nHost: 127.0.0.1:" + origin.port() + "\r\nConnection: close\r\n\r\n";
             Recorder recorder = new Recorder((m, ctx) -> m.data());
-            HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withSocksServer(true).withTcpInterceptor(recorder)
+            HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withSocksServer(true).withTcpInterceptor(recorder)
                     .withTcpHosts("^127\\.0\\.0\\."));
             String answer;
             try (SocksClient c = socksTunnel(proxy, origin.port())) {
@@ -438,7 +438,7 @@ class TcpInterceptorTest {
             s.setSoLinger(true, 0);
             s.close();
         })) {
-            HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withTcpInterceptor(recorder));
+            HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withTcpInterceptor(recorder));
             try (Socket s = tunnel(proxy, origin.port())) {
                 send(s, "x");
                 try {
@@ -457,7 +457,7 @@ class TcpInterceptorTest {
     @Test
     void aThrowingHookPassesTheBytesOn() throws Exception {
         try (TestSupport.RawServer origin = lineEcho()) {
-            HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withTcpInterceptor((m, ctx) -> {
+            HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withTcpInterceptor((m, ctx) -> {
                 throw new IllegalStateException("broken hook");
             }));
             try (Socket s = tunnel(proxy, origin.port())) {
@@ -494,7 +494,7 @@ class TcpInterceptorTest {
                     TestSupport.write(s.getOutputStream(), "echo: " + line(s) + "\n");
                 })) {
             // The proxy's own TLS listener, which the HTTP/2 client reaches with SNI localhost.
-            HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap()
+            HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap()
                     .withSslContextSource(() -> serverCa.serverContext("localhost"))
                     .withHttp2(true)
                     .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, serverCa.clientContext()))
@@ -528,7 +528,7 @@ class TcpInterceptorTest {
         int port;
         try (TestSupport.RawServer origin = lineEcho()) {
             port = origin.port();
-            HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withHttp2Cleartext(true).withTcpInterceptor(recorder));
+            HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withHttp2Cleartext(true).withTcpInterceptor(recorder));
             try (H2TestClient c = H2TestClient.cleartext(proxy.getListenAddress(), "127.0.0.1:" + origin.port()).handshake()) {
                 c.headers(1, List.of(new HeaderField(":method", "CONNECT"), new HeaderField(":authority", c.authority)), false);
                 c.data(1, utf8("a secret\n"), true);

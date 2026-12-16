@@ -71,7 +71,7 @@ class ExchangeEndedTest {
     }
 
     private HttpProxyServerBootstrap recording() {
-        return MicroProxy.bootstrap().withPort(0).withFiltersSource((request, flow) -> new Recording(request));
+        return TestBootstrap.bootstrap().withPort(0).withFiltersSource((request, flow) -> new Recording(request));
     }
 
     private List<String> ended() {
@@ -189,7 +189,7 @@ class ExchangeEndedTest {
                     throw new IllegalStateException("boom");
                 }
             };
-            proxy = MicroProxy.bootstrap().withPort(0)
+            proxy = TestBootstrap.bootstrap().withPort(0)
                     .withFiltersSource(throwing)
                     .plusFiltersSource((request, flow) -> new Recording(request))
                     .start();

@@ -245,6 +245,14 @@ public final class Launcher {
                                            proxy (default with --mitm or --transparent)
               --keep-alt-svc-h3            pass Alt-Svc h3 alternatives on even with --mitm or
                                            --transparent
+              --allow-internal <cidr|host> allow connections to an internal destination that is
+                                           denied by default (repeatable): an address or CIDR block
+                                           (10.0.0.0/8, fd00::/8) or a host name (api.internal,
+                                           *.corp.example). Loopback, link-local (instance
+                                           metadata), private, reserved and multicast addresses,
+                                           and IPv6 forms of them, are denied otherwise (403)
+              --allow-all-destinations     do not judge destinations at all (the proxy may reach
+                                           internal services, instance metadata and itself)
               --dnssec                     resolve server names with DNSSEC validation
               --dnssec-resolver <spec>     DoH URL or comma-separated resolver IPs for --dnssec
               --activity-log-format <fmt>  access log to the System.Logger: CLF, ELF, JSON,
@@ -644,6 +652,8 @@ public final class Launcher {
         HttpProxyServerBootstrap bootstrap = MicroProxy.bootstrap();
         boolean mitm = false;
         boolean dnssec = false;
+        List<String> allowInternal = new ArrayList<>();
+        boolean allowAllDestinations = false;
         String upstream = null;
         String upstreamHttps = null;
         String noProxy = null;
@@ -857,6 +867,8 @@ public final class Launcher {
                 case "--strip-request-headers" -> bootstrap.plusStrippedRequestHeaders(value(queue, arg).split(","));
                 case "--no-alt-svc-h3" -> bootstrap.withAltSvcH3Stripping(true);
                 case "--keep-alt-svc-h3" -> bootstrap.withAltSvcH3Stripping(false);
+                case "--allow-internal" -> allowInternal.add(value(queue, arg));
+                case "--allow-all-destinations" -> allowAllDestinations = true;
                 case "--dnssec" -> dnssec = true;
                 case "--dnssec-resolver" -> {
                     dnssec = true;
@@ -1093,6 +1105,17 @@ public final class Launcher {
             UpstreamProxyManager fromEnv = UpstreamProxyManager.fromEnvironment(System.getenv());
             if (fromEnv != null) bootstrap.withChainProxyManager(fromEnv);
         }
+        DestinationPolicy destinationPolicy = null;
+        if (allowAllDestinations || !allowInternal.isEmpty()) {
+            DestinationPolicy.Builder policy = DestinationPolicy.builder().permitAll(allowAllDestinations);
+            for (String entry : allowInternal) {
+                String e = entry.strip();
+                if (DestinationPolicy.isAddressOrCidr(e)) policy.allow(e);
+                else policy.allowHost(e);
+            }
+            destinationPolicy = policy.build();
+            bootstrap.withDestinationPolicy(destinationPolicy);
+        }
         if (dnssec) {
             bootstrap.withServerResolver(dnssecResolver == null ? new DnssecHostResolver()
                     : DnssecHostResolver.builder().resolver(dnssecResolver).build());
@@ -1163,6 +1186,8 @@ public final class Launcher {
             }
             ExternalAuthorization.Builder authz = fromConfig != null ? fromConfig.toBuilder() : ExternalAuthorization.builder();
             try {
+                // (The service is judged by the policy the proxy runs with.)
+                if (destinationPolicy != null) authz.destinationPolicy(destinationPolicy);
                 extAuthz.forEach(authz::set);
                 bootstrap.withFiltersSource(authz.build().placeIn(bootstrap.getFiltersSource()));
             } catch (IllegalArgumentException | IllegalStateException e) {

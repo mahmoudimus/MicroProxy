@@ -84,7 +84,7 @@ class ChainedRequestsTest {
 
     /** Downstream proxy chained to a fresh upstream; the upstream cannot resolve {@link #UNRESOLVABLE}. */
     private HttpProxyServer chain(boolean encryptedChain) {
-        HttpProxyServerBootstrap up = MicroProxy.bootstrap().plusActivityTracker(upstreamLog)
+        HttpProxyServerBootstrap up = TestBootstrap.bootstrap().plusActivityTracker(upstreamLog)
                 .withServerResolver((host, port) -> {
                     if (host.equals(UNRESOLVABLE)) throw new UnknownHostException(host);
                     return new DefaultHostResolver().resolve(host, port);
@@ -94,7 +94,7 @@ class ChainedRequestsTest {
         ChainedProxy chained = encryptedChain
                 ? encrypted(address, SslContexts.trusting(UPSTREAM_TLS.getCertificate())) : http(address);
         // Only the upstream resolves server names: the downstream hands them on.
-        return proxies.start(MicroProxy.bootstrap().withChainProxyManager(always(chained))
+        return proxies.start(TestBootstrap.bootstrap().withChainProxyManager(always(chained))
                 .withServerResolver((host, port) -> {
                     throw new UnknownHostException("the downstream must not resolve " + host);
                 }));

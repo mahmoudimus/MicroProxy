@@ -43,6 +43,7 @@ import org.microproxy.FlowContext;
 import org.microproxy.FullFlowContext;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.MicroProxy;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 import org.microproxy.tls.SelfSignedSslContextSource;
 import org.microproxy.tls.SslContexts;
@@ -147,10 +148,10 @@ class TlsDiagnosticsTest {
     @Test
     void untrustedChainedProxyIsAWarningWithTheCertificatesAndTheConnectionId() throws Exception {
         // The upstream is not tracked: only the downstream's failure is of interest.
-        HttpProxyServer upstreamProxy = MicroProxy.bootstrap().withPort(0).withSslContextSource(PROXY_TLS).start();
+        HttpProxyServer upstreamProxy = TestBootstrap.bootstrap().withPort(0).withSslContextSource(PROXY_TLS).start();
         proxies.add(upstreamProxy);
         InetSocketAddress upstream = upstreamProxy.getListenAddress();
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().withChainProxyManager((request, queue, details) ->
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withChainProxyManager((request, queue, details) ->
                 queue.add(new ChainedProxyAdapter() {
                     @Override
                     public InetSocketAddress getChainedProxyAddress() {
@@ -190,7 +191,7 @@ class TlsDiagnosticsTest {
 
     @Test
     void clientsThatRejectTheProxysCertificateAreLoggedAtDebug() throws Exception {
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().withSslContextSource(PROXY_TLS));
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withSslContextSource(PROXY_TLS));
         InetSocketAddress address = proxy.getListenAddress();
         try (Socket plain = new Socket(address.getAddress(), address.getPort())) {
             plain.setSoTimeout(10_000);
@@ -220,7 +221,7 @@ class TlsDiagnosticsTest {
 
     @Test
     void successfulHandshakesLogTheNegotiatedProtocolAtDebug() throws Exception {
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().withSslContextSource(PROXY_TLS));
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withSslContextSource(PROXY_TLS));
         InetSocketAddress address = proxy.getListenAddress();
         try (Socket plain = new Socket(address.getAddress(), address.getPort())) {
             plain.setSoTimeout(10_000);
@@ -240,7 +241,7 @@ class TlsDiagnosticsTest {
     @Test
     void parseErrorsCarryTheConnectionIdAndConnectionsTheirAcceptTime() throws Exception {
         Instant before = Instant.now();
-        HttpProxyServer proxy = start(MicroProxy.bootstrap());
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap());
         try (Socket s = new Socket(proxy.getListenAddress().getAddress(), proxy.getListenAddress().getPort())) {
             s.setSoTimeout(10_000);
             write(s.getOutputStream(), "NOT A REQUEST LINE AT ALL\r\n\r\n");
@@ -296,7 +297,7 @@ class TlsDiagnosticsTest {
         com.sun.net.httpserver.HttpsServer origin =
                 TestSupport.httpsOrigin(originCa.serverContext("127.0.0.1"), TestSupport.fixed(200, "ok"));
         try {
-            HttpProxyServer proxy = start(MicroProxy.bootstrap().withManInTheMiddle(
+            HttpProxyServer proxy = start(TestBootstrap.bootstrap().withManInTheMiddle(
                     new org.microproxy.tls.CertificateAuthorityMitmManager(proxyCa, originCa.clientContext())));
             HttpClient client = TestSupport.client(proxy, proxyCa.clientContext());
             HttpResponse<String> response = client.send(HttpRequest.newBuilder(URI.create(TestSupport.url(origin, "/")))

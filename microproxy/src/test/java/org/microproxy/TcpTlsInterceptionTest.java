@@ -126,7 +126,7 @@ class TcpTlsInterceptionTest {
     }
 
     private HttpProxyServerBootstrap mitm() {
-        return MicroProxy.bootstrap().withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()));
+        return TestBootstrap.bootstrap().withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()));
     }
 
     private static byte[] utf8(String s) {

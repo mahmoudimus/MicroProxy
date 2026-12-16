@@ -51,7 +51,7 @@ class SimpleProxyTest {
             exchange.close();
         });
         origin.createContext("/nocontent", TestSupport.fixed(204, ""));
-        proxy = MicroProxy.bootstrap()
+        proxy = TestBootstrap.bootstrap()
                 .withPort(0)
                 .withProxyAlias("test-proxy")
                 .plusActivityTracker(new ActivityTrackerAdapter() {

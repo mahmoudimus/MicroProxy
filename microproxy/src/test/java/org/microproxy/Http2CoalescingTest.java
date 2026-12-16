@@ -119,7 +119,7 @@ class Http2CoalescingTest {
 
     /** An intercepting proxy with coalescing on, its server connections shared between clients. */
     private HttpProxyServerBootstrap coalescing(MitmManager manager) {
-        return MicroProxy.bootstrap().withPort(0).withName("h2coalesce").withMetrics(true)
+        return TestBootstrap.bootstrap().withPort(0).withName("h2coalesce").withMetrics(true)
                 .withManInTheMiddle(manager)
                 .withHttp2Upstream(true)
                 .withHttp2Options(Http2Options.builder().coalesceConnections(true).build())
@@ -229,7 +229,7 @@ class Http2CoalescingTest {
     void neverAcrossRoutes() throws Exception {
         origin = origin(new H2TestOrigin.Options(), "a.test", "b.test");
         ChainTestSupport.RequestLog upstreamLog = new ChainTestSupport.RequestLog();
-        HttpProxyServer upstream = MicroProxy.bootstrap().withPort(0).withServerResolver(resolver)
+        HttpProxyServer upstream = TestBootstrap.bootstrap().withPort(0).withServerResolver(resolver)
                 .plusActivityTracker(upstreamLog).start();
         closeables.add(upstream::abort);
         ChainedProxy chained = ChainTestSupport.http(upstream.getListenAddress());

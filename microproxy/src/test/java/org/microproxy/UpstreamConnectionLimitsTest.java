@@ -69,7 +69,7 @@ class UpstreamConnectionLimitsTest {
     }
 
     private static HttpProxyServerBootstrap bootstrap() {
-        return MicroProxy.bootstrap().withPort(0).withMetrics(true);
+        return TestBootstrap.bootstrap().withPort(0).withMetrics(true);
     }
 
     private StatsRegistry stats() {
@@ -544,7 +544,7 @@ class UpstreamConnectionLimitsTest {
     @Test
     void aTunnelOverAnHttp2ChainedProxyIsNotCutAtTheDrainTimeout() throws Exception {
         Http2ChainedProxyTest.Received received = new Http2ChainedProxyTest.Received();
-        HttpProxyServer chained = MicroProxy.bootstrap().withPort(0).withProxyAlias("chained")
+        HttpProxyServer chained = TestBootstrap.bootstrap().withPort(0).withProxyAlias("chained")
                 .withHttp2Cleartext(true).plusActivityTracker(received).start();
         closeables.add(chained::abort);
         TestSupport.RawServer echo = TestSupport.rawServer(s -> s.getInputStream().transferTo(s.getOutputStream()));

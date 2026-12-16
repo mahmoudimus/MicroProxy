@@ -17,6 +17,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.MicroProxy;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 import org.microproxy.extras.AccessLogFormat;
 import org.microproxy.extras.ActivityLogger;
@@ -58,7 +59,7 @@ class FaultScriptTest {
             hits.incrementAndGet();
             TestSupport.fixed(200, "ok").handle(exchange);
         });
-        proxy = MicroProxy.bootstrap().withPort(0).withFiltersSource(script)
+        proxy = TestBootstrap.bootstrap().withPort(0).withFiltersSource(script)
                 .plusActivityTracker(new ActivityLogger(
                         AccessLogFormat.envoy("%REQ(:PATH)% %RESPONSE_CODE% %RESPONSE_FLAGS% %RESPONSE_CODE_DETAILS%"),
                         log::add))

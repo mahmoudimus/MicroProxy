@@ -93,7 +93,7 @@ class TransparentQuicTest {
      * decisions and the requests its filters see.
      */
     private HttpProxyServerBootstrap transparent(int port) {
-        return MicroProxy.bootstrap()
+        return TestBootstrap.bootstrap()
                 .withPort(0)
                 .withTransparent(true)
                 .withTransparentTlsPort(port)
@@ -202,7 +202,7 @@ class TransparentQuicTest {
         TestSupport.RawServer echo = TestSupport.rawServer(socket -> socket.getInputStream().transferTo(socket.getOutputStream()));
         closeables.add(echo);
         List<String> corpRequests = new CopyOnWriteArrayList<>();
-        HttpProxyServer corp = MicroProxy.bootstrap().withPort(0)
+        HttpProxyServer corp = TestBootstrap.bootstrap().withPort(0)
                 .withSslContextSource(() -> originCa.serverContext(HOST, "localhost"))
                 .withHttp2(corpHttp2)
                 .withFiltersSource((request, flow) -> {
@@ -372,7 +372,7 @@ class TransparentQuicTest {
     @Test
     void withoutAMitmManagerEveryFlowIsRelayed() throws Exception {
         H3TestOrigin origin = h3Origin();
-        proxy = MicroProxy.bootstrap()
+        proxy = TestBootstrap.bootstrap()
                 .withPort(0)
                 .withTransparent(true)
                 .withTransparentTlsPort(origin.port())
@@ -436,13 +436,13 @@ class TransparentQuicTest {
     @Test
     void transparentQuicNeedsTransparentMode() {
         IllegalStateException e = assertThrows(IllegalStateException.class,
-                () -> MicroProxy.bootstrap().withPort(0).withTransparentQuicPort(0).start());
+                () -> TestBootstrap.bootstrap().withPort(0).withTransparentQuicPort(0).start());
         assertTrue(e.getMessage().contains("transparent mode"), e.getMessage());
     }
 
     @Test
     void noListenerWithoutThePort() {
-        proxy = MicroProxy.bootstrap().withPort(0).withTransparent(true).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withTransparent(true).start();
         assertNull(proxy.getTransparentQuicAddress());
     }
 

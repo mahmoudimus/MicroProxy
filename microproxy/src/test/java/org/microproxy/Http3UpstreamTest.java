@@ -80,7 +80,7 @@ class Http3UpstreamTest {
     }
 
     private HttpProxyServerBootstrap mitmProxy() {
-        return MicroProxy.bootstrap()
+        return TestBootstrap.bootstrap()
                 .withPort(0)
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
                 .withHttp3Upstream(true);
@@ -158,7 +158,7 @@ class Http3UpstreamTest {
         HttpsServer tcp = origin.tcp();
         H3TestOrigin h3 = origin.udp();
         SelfSignedSslContextSource listener = new SelfSignedSslContextSource();
-        proxy = MicroProxy.bootstrap()
+        proxy = TestBootstrap.bootstrap()
                 .withPort(0)
                 .withReverseProxy("https://localhost:" + tcp.getAddress().getPort())
                 .withSslContextSource(listener)

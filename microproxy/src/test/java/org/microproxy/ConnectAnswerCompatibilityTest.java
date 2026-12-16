@@ -86,7 +86,7 @@ class ConnectAnswerCompatibilityTest {
     }
 
     private HttpProxyServerBootstrap bootstrap(boolean compatible, boolean refuseConnect) {
-        return MicroProxy.bootstrap().withPort(0).withLittleProxyCompatibility(compatible)
+        return TestBootstrap.bootstrap().withPort(0).withLittleProxyCompatibility(compatible)
                 .withFiltersSource(new HttpFiltersSourceAdapter() {
                     @Override
                     public HttpFilters filterRequest(HttpRequest request, FlowContext ctx) {

@@ -29,6 +29,7 @@ import org.microproxy.HttpProxyServer;
 import org.microproxy.HttpProxyServerBootstrap;
 import org.microproxy.MicroProxy;
 import org.microproxy.MitmServerHandshake;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 import org.microproxy.extras.AccessLogFormat;
 import org.microproxy.tls.BrowserProfile;
@@ -133,12 +134,12 @@ class FlowRecordServerHandshakeTest {
     }
 
     private static HttpProxyServerBootstrap littleProxy() {
-        return MicroProxy.bootstrap().withLittleProxyCompatibility(true);
+        return TestBootstrap.bootstrap().withLittleProxyCompatibility(true);
     }
 
     @Test
     void theDefaultsRecordDeferred() throws Exception {
-        start(MicroProxy.bootstrap(), originCa.clientContext(), originCa);
+        start(TestBootstrap.bootstrap(), originCa.clientContext(), originCa);
         assertEquals(200, connectAndGet());
         assertIntercepted(DEFERRED);
     }
@@ -169,7 +170,7 @@ class FlowRecordServerHandshakeTest {
         assertIntercepted(DEFERRED);
         proxy.abort();
         records.clear();
-        start(MicroProxy.bootstrap(), profile(), originCa, new HttpFilters() {
+        start(TestBootstrap.bootstrap(), profile(), originCa, new HttpFilters() {
             @Override
             public MitmServerHandshake proxyToServerMitmHandshake() {
                 return MitmServerHandshake.EAGER;
@@ -182,7 +183,7 @@ class FlowRecordServerHandshakeTest {
     @Test
     void aFailedHandshakeIsRecordedWithItsMode() throws Exception {
         // DEFERRED: TUNNEL 200 and the request inside answered 502; EAGER: TUNNEL 502.
-        start(MicroProxy.bootstrap(), originCa.clientContext(), strangerCa);
+        start(TestBootstrap.bootstrap(), originCa.clientContext(), strangerCa);
         assertEquals(200, connectAndGet());
         FlowRecord inner = awaitRecord(FlowRecord.Kind.HTTP1);
         assertEquals(502, inner.responseCode());
@@ -198,7 +199,7 @@ class FlowRecordServerHandshakeTest {
 
     @Test
     void aTunnelThatIsNotInterceptedRecordsNone() throws Exception {
-        start(MicroProxy.bootstrap(), null, originCa);
+        start(TestBootstrap.bootstrap(), null, originCa);
         assertEquals(200, connectAndGet(originCa.clientContext()));
         FlowRecord tunnel = awaitRecord(FlowRecord.Kind.TUNNEL);
         assertEquals(Optional.empty(), tunnel.serverHandshake());
@@ -219,7 +220,7 @@ class FlowRecordServerHandshakeTest {
 
     @Test
     void aDeferredSessionDeclinedAtItsClientHelloRecordsNone() throws Exception {
-        start(MicroProxy.bootstrap(), originCa.clientContext(), originCa, new HttpFilters() {
+        start(TestBootstrap.bootstrap(), originCa.clientContext(), originCa, new HttpFilters() {
             @Override
             public boolean proxyToServerAllowMitm(org.microproxy.ClientHello hello) {
                 return false;
@@ -288,7 +289,7 @@ class FlowRecordServerHandshakeTest {
         proxy.abort();
         records.clear();
         // DEFERRED: the client's plain HTTP is served as HTTP; no TLS with the server at all.
-        proxy = MicroProxy.bootstrap().withPort(0)
+        proxy = TestBootstrap.bootstrap().withPort(0)
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
                 .plusActivityTracker(new ActivityTrackerAdapter() {
                     @Override

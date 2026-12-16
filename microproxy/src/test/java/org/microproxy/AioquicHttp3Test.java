@@ -77,7 +77,7 @@ class AioquicHttp3Test {
      * filters recording what they see and marking responses.
      */
     private void startProxy(String upstream, java.util.function.Consumer<HttpProxyServerBootstrap> configure) {
-        HttpProxyServerBootstrap b = MicroProxy.bootstrap()
+        HttpProxyServerBootstrap b = TestBootstrap.bootstrap()
                 .withPort(0)
                 .withReverseProxy(upstream)
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))

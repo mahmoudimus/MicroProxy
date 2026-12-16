@@ -87,7 +87,7 @@ class DownstreamConnectionLimitTest {
 
     private HttpProxyServer forwardProxy(int global, int perClient) {
         origin = TestSupport.origin(counting());
-        HttpProxyServerBootstrap b = MicroProxy.bootstrap().withPort(0).withName("cxlimit").withMetrics(true);
+        HttpProxyServerBootstrap b = TestBootstrap.bootstrap().withPort(0).withName("cxlimit").withMetrics(true);
         if (global >= 0) b.withGlobalDownstreamMaxConnections(global);
         if (perClient >= 0) b.withMaxConnectionsPerClient(perClient);
         proxy = b.start();
@@ -203,7 +203,7 @@ class DownstreamConnectionLimitTest {
         CertificateAuthority originCa = CertificateAuthority.generate("Limit Test Origin CA");
         CertificateAuthority proxyCa = CertificateAuthority.generate("Limit Test Proxy CA");
         httpsOrigin = TestSupport.httpsOrigin(originCa.serverContext("localhost", "127.0.0.1"), counting());
-        proxy = MicroProxy.bootstrap().withPort(0).withMetrics(true)
+        proxy = TestBootstrap.bootstrap().withPort(0).withMetrics(true)
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
                 .withGlobalDownstreamMaxConnections(1)
                 .start();
@@ -310,7 +310,7 @@ class DownstreamConnectionLimitTest {
 
     @Test
     void theAdminConfigDumpShowsTheLimits() throws Exception {
-        proxy = MicroProxy.bootstrap().withPort(0)
+        proxy = TestBootstrap.bootstrap().withPort(0)
                 .withAdmin(new InetSocketAddress(TestSupport.LOOPBACK, 0))
                 .withGlobalDownstreamMaxConnections(300)
                 .withMaxConnectionsPerClient(7)
@@ -355,7 +355,7 @@ class DownstreamConnectionLimitTest {
     void anHttp3ConnectionOverTheLimitIsClosed() throws Exception {
         origin = TestSupport.origin(counting());
         SelfSignedSslContextSource tls = new SelfSignedSslContextSource();
-        proxy = MicroProxy.bootstrap()
+        proxy = TestBootstrap.bootstrap()
                 .withPort(0)
                 .withMetrics(true)
                 .withReverseProxy("http://127.0.0.1:" + origin.getAddress().getPort())

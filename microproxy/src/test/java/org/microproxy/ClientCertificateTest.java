@@ -43,7 +43,7 @@ class ClientCertificateTest {
     }
 
     private void start(SslContextSource source, boolean authenticateClients) {
-        proxy = MicroProxy.bootstrap().withPort(0).withSslContextSource(source)
+        proxy = TestBootstrap.bootstrap().withPort(0).withSslContextSource(source)
                 .withAuthenticateSslClients(authenticateClients)
                 .plusActivityTracker(new ActivityTrackerAdapter() {
                     @Override

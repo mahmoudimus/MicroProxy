@@ -24,6 +24,7 @@ import org.microproxy.HttpFilters;
 import org.microproxy.HttpFiltersSourceAdapter;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.MicroProxy;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 import org.microproxy.http.DefaultFullHttpResponse;
 import org.microproxy.http.HttpContent;
@@ -48,7 +49,7 @@ class WireLevelTest {
     @BeforeEach
     void setUp() {
         origin = origin(echo());
-        proxy = MicroProxy.bootstrap().withPort(0).withProxyAlias("wire").withMaxHeaderSize(2048).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withProxyAlias("wire").withMaxHeaderSize(2048).start();
     }
 
     @AfterEach
@@ -270,7 +271,7 @@ class WireLevelTest {
     @Test
     void transparentModeLeavesHeadersAlone() throws Exception {
         proxy.abort();
-        proxy = MicroProxy.bootstrap().withPort(0).withTransparent(true).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withTransparent(true).start();
         try (Socket s = connect()) {
             write(s.getOutputStream(), "GET http://" + originAuthority() + "/x HTTP/1.1\r\nHost: "
                     + originAuthority() + "\r\nX-Foo: bar\r\n\r\n");
@@ -328,7 +329,7 @@ class WireLevelTest {
     /** Restarts the proxy with {@code filters} for every request. */
     private void restartWith(HttpFilters filters) {
         proxy.abort();
-        proxy = MicroProxy.bootstrap().withPort(0).withFiltersSource(new HttpFiltersSourceAdapter() {
+        proxy = TestBootstrap.bootstrap().withPort(0).withFiltersSource(new HttpFiltersSourceAdapter() {
             @Override
             public HttpFilters filterRequest(HttpRequest originalRequest, FlowContext ctx) {
                 return filters;

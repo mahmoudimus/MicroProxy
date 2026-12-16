@@ -72,7 +72,7 @@ class Http3HardeningTest {
             TestSupport.echo().handle(exchange);
         });
         tls = new SelfSignedSslContextSource();
-        HttpProxyServerBootstrap b = MicroProxy.bootstrap()
+        HttpProxyServerBootstrap b = TestBootstrap.bootstrap()
                 .withPort(0)
                 .withReverseProxy("http://127.0.0.1:" + origin.getAddress().getPort())
                 .withSslContextSource(tls)

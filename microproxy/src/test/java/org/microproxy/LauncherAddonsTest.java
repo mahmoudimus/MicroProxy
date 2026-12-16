@@ -72,13 +72,13 @@ class LauncherAddonsTest {
     }
 
     private Launcher.Parsed parse(String... args) throws IOException {
-        Launcher.Parsed parsed = Launcher.parse(args, out());
+        Launcher.Parsed parsed = Launcher.parse(TestBootstrap.permissive(args), out());
         if (parsed != null) closeables.addAll(parsed.resources());
         return parsed;
     }
 
     private HttpProxyServer launch(String... args) throws IOException {
-        HttpProxyServer server = Launcher.start(args, out());
+        HttpProxyServer server = Launcher.start(TestBootstrap.permissive(args), out());
         servers.add(server);
         return server;
     }

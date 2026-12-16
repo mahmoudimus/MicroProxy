@@ -36,6 +36,7 @@ import org.microproxy.MicroProxy;
 import org.microproxy.RelayOptions;
 import org.microproxy.RetryBackoff;
 import org.microproxy.ReverseProxyMode;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 import org.microproxy.TunnelTokens;
 import org.microproxy.impl.TunnelProbe;
@@ -95,7 +96,7 @@ class OtelEndToEndTest {
 
     @Test
     void anHttp1ExchangeIsAServerSpanWithAClientSpanUnderTheClientsTrace() {
-        start(telemetry().build(), MicroProxy.bootstrap());
+        start(telemetry().build(), TestBootstrap.bootstrap());
         HttpResponse<String> response = get(TestSupport.client(proxy), TestSupport.url(origin, "/items?id=7"),
                 "traceparent", "00-" + TRACE + "-" + PARENT + "-01", "tracestate", "rojo=00f067aa0ba902b7",
                 "User-Agent", "otel-test/1.0");
@@ -163,7 +164,7 @@ class OtelEndToEndTest {
 
     @Test
     void aNewTraceStartsWithoutAContextAndTheProxysRequestIdIsKept() {
-        start(telemetry().build(), MicroProxy.bootstrap());
+        start(telemetry().build(), TestBootstrap.bootstrap());
         HttpResponse<String> response = get(TestSupport.client(proxy), TestSupport.url(origin, "/new"),
                 "X-Request-Id", "client-chosen-id");
         List<TestCollector.Span> spans = collector.awaitSpans("spans", s -> s.size() >= 2);
@@ -179,7 +180,7 @@ class OtelEndToEndTest {
 
     @Test
     void anUnsampledRequestOnlyPropagates() {
-        start(telemetry().build(), MicroProxy.bootstrap());
+        start(telemetry().build(), TestBootstrap.bootstrap());
         HttpResponse<String> response = get(TestSupport.client(proxy), TestSupport.url(origin, "/unsampled"),
                 "traceparent", "00-" + TRACE + "-" + PARENT + "-00");
         String traceparent = TestSupport.echoedHeader(response.body(), "traceparent").getFirst();
@@ -194,7 +195,7 @@ class OtelEndToEndTest {
 
     @Test
     void theForceTraceHeaderSamplesWhatTheSamplerWouldNot() {
-        start(telemetry().sampler(Sampler.alwaysOff()).forceTraceHeader("x-force-trace").build(), MicroProxy.bootstrap());
+        start(telemetry().sampler(Sampler.alwaysOff()).forceTraceHeader("x-force-trace").build(), TestBootstrap.bootstrap());
         get(TestSupport.client(proxy), TestSupport.url(origin, "/not-traced"));
         get(TestSupport.client(proxy), TestSupport.url(origin, "/forced"), "x-force-trace", "1");
         TestCollector.Span forced = collector.awaitSpan("the forced span", s -> s.kind() == 2);
@@ -206,7 +207,7 @@ class OtelEndToEndTest {
     @Test
     void aRefusedConnectionIsAnErrorWithItsResponseFlag() throws Exception {
         try (Socket refusing = TestSupport.refusingPort()) {
-            start(telemetry().build(), MicroProxy.bootstrap());
+            start(telemetry().build(), TestBootstrap.bootstrap());
             int port = refusing.getLocalPort();
             assertEquals(502, get(TestSupport.client(proxy), "http://127.0.0.1:" + port + "/").statusCode());
             List<TestCollector.Span> spans = collector.awaitSpans("spans", s -> s.size() >= 2);
@@ -228,7 +229,7 @@ class OtelEndToEndTest {
     void aServerErrorIsAnErrorOnBothSpans() throws Exception {
         HttpServer failing = TestSupport.origin(TestSupport.fixed(503, "busy"));
         try {
-            start(telemetry().build(), MicroProxy.bootstrap());
+            start(telemetry().build(), TestBootstrap.bootstrap());
             assertEquals(503, get(TestSupport.client(proxy), TestSupport.url(failing, "/")).statusCode());
             List<TestCollector.Span> spans = collector.awaitSpans("spans", s -> s.size() >= 2);
             assertEquals(2, kind(spans, 2).statusCode());
@@ -244,7 +245,7 @@ class OtelEndToEndTest {
     void aClientErrorIsAnErrorForTheClientSpanOnly() throws Exception {
         HttpServer missing = TestSupport.origin(TestSupport.fixed(404, "no"));
         try {
-            start(telemetry().build(), MicroProxy.bootstrap());
+            start(telemetry().build(), TestBootstrap.bootstrap());
             assertEquals(404, get(TestSupport.client(proxy), TestSupport.url(missing, "/")).statusCode());
             List<TestCollector.Span> spans = collector.awaitSpans("spans", s -> s.size() >= 2);
             assertEquals(0, kind(spans, 2).statusCode());
@@ -265,7 +266,7 @@ class OtelEndToEndTest {
                     return (InetSocketAddress) refusing.getLocalSocketAddress();
                 }
             };
-            start(telemetry().build(), MicroProxy.bootstrap().withChainProxyManager((request, chain, flow) -> {
+            start(telemetry().build(), TestBootstrap.bootstrap().withChainProxyManager((request, chain, flow) -> {
                 chain.add(dead);
                 chain.add(ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION);
             }));
@@ -292,7 +293,7 @@ class OtelEndToEndTest {
 
     @Test
     void strippedTracingHeadersCarryOnlyTheProxysContext() {
-        start(telemetry().build(), MicroProxy.bootstrap().withoutTracingHeadersUpstream());
+        start(telemetry().build(), TestBootstrap.bootstrap().withoutTracingHeadersUpstream());
         HttpResponse<String> response = get(TestSupport.client(proxy), TestSupport.url(origin, "/stripped"),
                 "traceparent", "00-" + TRACE + "-" + PARENT + "-01", "tracestate", "rojo=1", "baggage", "user=alice",
                 "b3", TRACE + "-" + PARENT + "-1");
@@ -307,7 +308,7 @@ class OtelEndToEndTest {
     @Test
     void strippedTracingHeadersCanCarryNothing() {
         start(telemetry().whenStripped(Telemetry.WhenStripped.NONE).build(),
-                MicroProxy.bootstrap().withoutTracingHeadersUpstream());
+                TestBootstrap.bootstrap().withoutTracingHeadersUpstream());
         HttpResponse<String> response = get(TestSupport.client(proxy), TestSupport.url(origin, "/nothing"),
                 "traceparent", "00-" + TRACE + "-" + PARENT + "-01");
         assertEquals(List.of(), TestSupport.echoedHeader(response.body(), "traceparent"));
@@ -317,7 +318,7 @@ class OtelEndToEndTest {
 
     @Test
     void ignoringIncomingContextStartsANewTrace() {
-        start(telemetry().trustIncoming(false).build(), MicroProxy.bootstrap());
+        start(telemetry().trustIncoming(false).build(), TestBootstrap.bootstrap());
         get(TestSupport.client(proxy), TestSupport.url(origin, "/boundary"), "traceparent", "00-" + TRACE + "-" + PARENT + "-01");
         TestCollector.Span server = collector.awaitSpan("the server span", s -> s.kind() == 2);
         assertNotEquals(TRACE, server.traceId());
@@ -326,7 +327,7 @@ class OtelEndToEndTest {
 
     @Test
     void b3AndJaegerAreReadAndWritten() {
-        start(telemetry().propagators(List.of(Propagators.B3_MULTI, Propagators.JAEGER)).build(), MicroProxy.bootstrap());
+        start(telemetry().propagators(List.of(Propagators.B3_MULTI, Propagators.JAEGER)).build(), TestBootstrap.bootstrap());
         HttpResponse<String> response = get(TestSupport.client(proxy), TestSupport.url(origin, "/b3"),
                 "X-B3-TraceId", TRACE, "X-B3-SpanId", PARENT, "X-B3-Sampled", "1");
         List<TestCollector.Span> spans = collector.awaitSpans("spans", s -> s.size() >= 2);
@@ -350,7 +351,7 @@ class OtelEndToEndTest {
 
     @Test
     void jsonExportCarriesTheSameSpans() {
-        start(telemetry().protocol(Telemetry.Protocol.HTTP_JSON).compression(true).build(), MicroProxy.bootstrap());
+        start(telemetry().protocol(Telemetry.Protocol.HTTP_JSON).compression(true).build(), TestBootstrap.bootstrap());
         get(TestSupport.client(proxy), TestSupport.url(origin, "/json"), "traceparent", "00-" + TRACE + "-" + PARENT + "-01");
         List<TestCollector.Span> spans = collector.awaitSpans("spans", s -> s.size() >= 2);
         assertEquals(TRACE, kind(spans, 2).traceId());
@@ -365,7 +366,7 @@ class OtelEndToEndTest {
 
     @Test
     void aTunnelIsAnInternalSpanWithItsConnection() throws Exception {
-        start(telemetry().build(), MicroProxy.bootstrap());
+        start(telemetry().build(), TestBootstrap.bootstrap());
         try (TestSupport.RawServer echo = TestSupport.rawServer(s -> {
             byte[] b = s.getInputStream().readNBytes(5);
             s.getOutputStream().write(b);
@@ -407,10 +408,10 @@ class OtelEndToEndTest {
             s.getOutputStream().flush();
         })) {
             int port = echo.port();
-            start(telemetry().serviceName("relay").build(), MicroProxy.bootstrap().withRelay(RelayOptions.builder()
+            start(telemetry().serviceName("relay").build(), TestBootstrap.bootstrap().withRelay(RelayOptions.builder()
                     .authenticator(TunnelTokens.parse("nb=nb-t0ken", "test")).tunnelPort(0).tls(() -> tunnelTls)
                     .route(RelayOptions.Route.hostSuffix(".relay.test")).build()));
-            HttpProxyServer agent = telemetry().serviceName("agent").build().install(MicroProxy.bootstrap().withPort(0)
+            HttpProxyServer agent = telemetry().serviceName("agent").build().install(TestBootstrap.bootstrap().withPort(0)
                     .withAgent(AgentOptions.builder().relay(URI.create("https://localhost:" + TunnelProbe.tunnelPort(proxy)))
                             .backend("nb").target(ReverseProxyMode.parse("http://127.0.0.1:9")).token(() -> "nb-t0ken")
                             .trust(ca.clientContext()).connections(1).backoff(RetryBackoff.fixed(Duration.ofMillis(50)))
@@ -453,7 +454,7 @@ class OtelEndToEndTest {
         try {
             int port = tls.getAddress().getPort();
             assertNotEquals(443, port);
-            start(telemetry().build(), MicroProxy.bootstrap().withReverseProxy("https://localhost:" + port)
+            start(telemetry().build(), TestBootstrap.bootstrap().withReverseProxy("https://localhost:" + port)
                     .withManInTheMiddle(new CertificateAuthorityMitmManager(
                             CertificateAuthority.generate("Otel Reverse Proxy CA"), originCa.clientContext())));
             HttpResponse<String> response = get(HttpClient.newHttpClient(),
@@ -480,7 +481,7 @@ class OtelEndToEndTest {
         HttpsServer tls = TestSupport.httpsOrigin(originCa.serverContext("localhost", "127.0.0.1"), TestSupport.echo());
         try {
             int port = tls.getAddress().getPort();
-            start(telemetry().build(), MicroProxy.bootstrap().withManInTheMiddle(new CertificateAuthorityMitmManager(
+            start(telemetry().build(), TestBootstrap.bootstrap().withManInTheMiddle(new CertificateAuthorityMitmManager(
                     CertificateAuthority.generate("Otel Origination Proxy CA"), originCa.clientContext())));
             // Absolute-form over plain HTTP, as curl --proxy-insecure or a plain-HTTP client sends it.
             String url = "https://127.0.0.1:" + port + "/originated?q=1";
@@ -505,7 +506,7 @@ class OtelEndToEndTest {
                 .serverContext("localhost", "127.0.0.1"), TestSupport.echo());
         try {
             int port = tls.getAddress().getPort();
-            start(telemetry().build(), MicroProxy.bootstrap());
+            start(telemetry().build(), TestBootstrap.bootstrap());
             String raw = TestSupport.rawExchange(proxy.getListenAddress(), "GET https://127.0.0.1:" + port
                     + "/x HTTP/1.1\r\nHost: 127.0.0.1:" + port + "\r\nConnection: close\r\n\r\n");
             assertTrue(raw.startsWith("HTTP/1.1 502"), raw);
@@ -524,7 +525,7 @@ class OtelEndToEndTest {
     void aPlainUpstreamOnPort443IsStillHttp() throws Exception {
         // Nothing listens there: the attempt fails, and its URL says what the proxy tried.
         try (Socket refusing = TestSupport.refusingPort()) {
-            start(telemetry().build(), MicroProxy.bootstrap().withServerResolver((host, port) ->
+            start(telemetry().build(), TestBootstrap.bootstrap().withServerResolver((host, port) ->
                     new InetSocketAddress(TestSupport.LOOPBACK, refusing.getLocalPort())));
             assertEquals(502, get(TestSupport.client(proxy), "http://plain.test:443/x").statusCode());
             TestCollector.Span client = collector.awaitSpan("the client span", s -> s.kind() == 3);
@@ -535,7 +536,7 @@ class OtelEndToEndTest {
 
     @Test
     void aSocksClientIsAnInternalSpan() throws Exception {
-        start(telemetry().build(), MicroProxy.bootstrap().withSocksServer(true));
+        start(telemetry().build(), TestBootstrap.bootstrap().withSocksServer(true));
         try (TestSupport.RawServer echo = TestSupport.rawServer(s -> {
             s.getOutputStream().write(s.getInputStream().readNBytes(4));
             s.getOutputStream().flush();
@@ -564,7 +565,7 @@ class OtelEndToEndTest {
         CertificateAuthority proxyCa = CertificateAuthority.generate("Otel H2 Proxy CA");
         HttpsServer tls = TestSupport.httpsOrigin(originCa.serverContext("localhost", "127.0.0.1"), TestSupport.echo());
         try {
-            start(telemetry().build(), MicroProxy.bootstrap().withHttp2(true)
+            start(telemetry().build(), TestBootstrap.bootstrap().withHttp2(true)
                     .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext())));
             HttpClient h2 = HttpClient.newBuilder().version(HttpClient.Version.HTTP_2)
                     .proxy(ProxySelector.of(proxy.getListenAddress())).sslContext(proxyCa.clientContext()).build();
@@ -594,7 +595,7 @@ class OtelEndToEndTest {
     @Test
     void anHttp3RequestIsAServerSpanOfItsOwn() throws Exception {
         CertificateAuthority ca = CertificateAuthority.generate("Otel H3 CA");
-        start(telemetry().build(), MicroProxy.bootstrap()
+        start(telemetry().build(), TestBootstrap.bootstrap()
                 .withReverseProxy("http://127.0.0.1:" + origin.getAddress().getPort())
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(ca))
                 .withHttp3(true));

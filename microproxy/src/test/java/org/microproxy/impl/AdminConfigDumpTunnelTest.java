@@ -15,6 +15,7 @@ import org.microproxy.HttpProxyServerBootstrap;
 import org.microproxy.MicroProxy;
 import org.microproxy.RelayOptions;
 import org.microproxy.ReverseProxyMode;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TunnelTokens;
 
 /** The admin's {@code /config_dump} of a reverse-tunnel relay or agent. */
@@ -51,11 +52,11 @@ class AdminConfigDumpTunnelTest {
 
     @Test
     void aRelayOrAnAgentIsShownAsOne() {
-        assertEquals("relay", mode(MicroProxy.bootstrap().withPort(0).withRelay(RelayOptions.builder()
+        assertEquals("relay", mode(TestBootstrap.bootstrap().withPort(0).withRelay(RelayOptions.builder()
                 .authenticator(TunnelTokens.parse("notebooks=t0ken", "test")).allowPlaintextForTests(true).build())));
-        assertEquals("agent", mode(MicroProxy.bootstrap().withPort(0).withAgent(AgentOptions.builder()
+        assertEquals("agent", mode(TestBootstrap.bootstrap().withPort(0).withAgent(AgentOptions.builder()
                 .relay(URI.create("https://relay.example.com")).backend("notebooks")
                 .target(ReverseProxyMode.parse("http://localhost:8080")).build())));
-        assertEquals("regular", mode(MicroProxy.bootstrap().withPort(0)));
+        assertEquals("regular", mode(TestBootstrap.bootstrap().withPort(0)));
     }
 }

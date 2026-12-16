@@ -76,7 +76,7 @@ class MasqueQuicTest {
 
     /** A forward proxy serving HTTP/3, deciding on the QUIC of CONNECT-UDP flows to any port. */
     private HttpProxyServerBootstrap forwardProxy() {
-        return MicroProxy.bootstrap()
+        return TestBootstrap.bootstrap()
                 .withPort(0)
                 .withSslContextSource(TLS)
                 .withHttp3(true)

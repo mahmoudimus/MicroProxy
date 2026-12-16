@@ -20,6 +20,7 @@ import org.microproxy.AioquicPeers;
 import org.microproxy.H3TestClient;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.MicroProxy;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 import org.microproxy.tls.CertificateAuthority;
 import org.microproxy.tls.CertificateAuthorityMitmManager;
@@ -68,7 +69,7 @@ class ScriptedHttp3Test {
     void setUp() throws Exception {
         origin = TestSupport.origin(TestSupport.echo());
         ScriptedProxy script = ScriptedProxy.builder(HOOKS + ScriptedReadmeTest.inDocs(ON_FRAME), "h3.star").build();
-        proxy = MicroProxy.bootstrap()
+        proxy = TestBootstrap.bootstrap()
                 .withPort(0)
                 .withReverseProxy("http://127.0.0.1:" + origin.getAddress().getPort())
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(CA))

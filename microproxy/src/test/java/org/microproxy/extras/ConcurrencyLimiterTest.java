@@ -38,6 +38,7 @@ import org.microproxy.HttpProxyServer;
 import org.microproxy.HttpProxyServerBootstrap;
 import org.microproxy.MicroProxy;
 import org.microproxy.ProxyAuthenticator;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 import org.microproxy.http.DefaultFullHttpResponse;
 import org.microproxy.http.DefaultHttpRequest;
@@ -103,7 +104,7 @@ class ConcurrencyLimiterTest {
     void requestsOverTheLimitGet429UntilAPermitIsFree() throws Exception {
         HttpServer origin = origin(blocking());
         ConcurrencyLimiter limiter = ConcurrencyLimiter.builder().permits(1).build();
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().withFiltersSource(limiter));
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withFiltersSource(limiter));
         HttpClient client = client(proxy);
 
         CompletableFuture<HttpResponse<String>> first = getAsync(client, TestSupport.url(origin, "/slow"));
@@ -135,7 +136,7 @@ class ConcurrencyLimiterTest {
     void queuedRequestsWaitForAPermitAndTheQueueIsBounded() throws Exception {
         HttpServer origin = origin(blocking());
         ConcurrencyLimiter limiter = ConcurrencyLimiter.builder().permits(1).queue(1, Duration.ofSeconds(15)).build();
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().withFiltersSource(limiter));
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withFiltersSource(limiter));
         HttpClient client = client(proxy);
 
         CompletableFuture<HttpResponse<String>> first = getAsync(client, TestSupport.url(origin, "/slow"));
@@ -157,7 +158,7 @@ class ConcurrencyLimiterTest {
         HttpServer origin = origin(blocking());
         ConcurrencyLimiter limiter = ConcurrencyLimiter.builder().permits(1).queue(5, Duration.ofMillis(300))
                 .retryAfter(Duration.ofMillis(2500)).build();
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().withFiltersSource(limiter));
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withFiltersSource(limiter));
         HttpClient client = client(proxy);
 
         CompletableFuture<HttpResponse<String>> first = getAsync(client, TestSupport.url(origin, "/slow"));
@@ -179,7 +180,7 @@ class ConcurrencyLimiterTest {
         List<String> reported = new CopyOnWriteArrayList<>();
         ConcurrencyLimiter limiter = ConcurrencyLimiter.builder().permits(1).shadow(true)
                 .onReject((key, request, flow) -> reported.add(key + " " + request.uri())).build();
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().withFiltersSource(limiter));
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withFiltersSource(limiter));
         HttpClient client = client(proxy);
 
         CompletableFuture<HttpResponse<String>> first = getAsync(client, TestSupport.url(origin, "/slow1"));
@@ -209,7 +210,7 @@ class ConcurrencyLimiterTest {
                 .onRequest(r -> r.uri().endsWith("/blocked")
                         ? new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.FORBIDDEN, "no") : null)
                 .build();
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().withFiltersSource(HttpFiltersChain.of(limiter,
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withFiltersSource(HttpFiltersChain.of(limiter,
                 (request, flow) -> blocker)));
         HttpClient client = client(proxy);
 
@@ -236,7 +237,7 @@ class ConcurrencyLimiterTest {
         HttpServer origin = origin(blocking());
         ConcurrencyLimiter limiter = ConcurrencyLimiter.builder().permits(1).permitTimeout(Duration.ofMillis(300))
                 .build();
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().withFiltersSource(limiter));
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withFiltersSource(limiter));
         HttpClient client = client(proxy);
 
         CompletableFuture<HttpResponse<String>> stuck = getAsync(client, TestSupport.url(origin, "/slow"));
@@ -276,7 +277,7 @@ class ConcurrencyLimiterTest {
         String target = "127.0.0.1:" + echo.port();
         ConcurrencyLimiter limiter = ConcurrencyLimiter.builder().permits(1).permitTimeout(Duration.ofMillis(100))
                 .build();
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().withFiltersSource(limiter));
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withFiltersSource(limiter));
         InetSocketAddress address = proxy.getListenAddress();
 
         try (Socket tunnel = open(address)) {
@@ -295,7 +296,7 @@ class ConcurrencyLimiterTest {
         assertEquals(0, limiter.snapshot().reclaimed());
 
         ConcurrencyLimiter uncounted = ConcurrencyLimiter.builder().permits(1).countTunnels(false).build();
-        HttpProxyServer other = start(MicroProxy.bootstrap().withFiltersSource(uncounted));
+        HttpProxyServer other = start(TestBootstrap.bootstrap().withFiltersSource(uncounted));
         try (Socket a = open(other.getListenAddress()); Socket b = open(other.getListenAddress())) {
             assertEquals(200, connect(a, target));
             assertEquals(200, connect(b, target));
@@ -311,7 +312,7 @@ class ConcurrencyLimiterTest {
         HttpsServer origin = TestSupport.httpsOrigin(originCa.serverContext("127.0.0.1"), blocking());
         closeables.add(() -> origin.stop(0));
         ConcurrencyLimiter limiter = ConcurrencyLimiter.builder().permits(1).countTunnels(countTunnels).build();
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().withFiltersSource(limiter)
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withFiltersSource(limiter)
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext())));
         HttpClient client = client(proxy, proxyCa.clientContext());
 
@@ -345,7 +346,7 @@ class ConcurrencyLimiterTest {
                 .response((key, request, flow) -> new DefaultFullHttpResponse(HttpVersion.HTTP_1_1,
                         HttpResponseStatus.SERVICE_UNAVAILABLE, "busy, " + key))
                 .build();
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().withFiltersSource(limiter)
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withFiltersSource(limiter)
                 .withProxyAuthenticator(new ProxyAuthenticator() {
                     @Override
                     public boolean authenticate(String userName, String password) {

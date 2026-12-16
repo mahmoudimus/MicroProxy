@@ -113,7 +113,13 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     final BufferPool ioBuffers = new BufferPool(16384, 512);
     /** Buffers for relaying bodies no filter inspects, lent per body. */
     final BufferPool relayBuffers = new BufferPool(65536, 64);
+    /**
+     * Resolves server names for every connection to a server: the configured resolver, behind
+     * the {@link #destinations} guard, so that what it answers is judged each time it is asked.
+     */
     final HostResolver serverResolver;
+    /** Enforces the destination policy ({@link org.microproxy.DestinationPolicy}) where connections are opened. */
+    final DestinationGuard destinations;
     final InetSocketAddress localAddress;
     /**
      * The limits servers' responses are read with: {@code withMaxHeaderSize} and HTTP/1 clients'
@@ -412,7 +418,32 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                 : HttpFiltersChain.of(b.filtersSource, b.requestMirror, b.httpCache);
         stats.checkStatsSources(filtersSource);
         this.failureResponder = b.failureResponder;
-        this.serverResolver = b.serverResolver;
+        this.destinations = new DestinationGuard(b.destinationPolicy, stats.destination);
+        this.serverResolver = destinations.around(b.serverResolver);
+        destinations.listensOn(this::ownTcpAddresses, this::ownUdpAddresses);
+        // The destinations the operator configured need no allowance (the exact host:port).
+        if (b.reverseProxy != null) destinations.operatorConfigured(b.reverseProxy.host(), b.reverseProxy.port());
+        if (b.agent != null && b.agent.target() != null) {
+            destinations.operatorConfigured(b.agent.target().host(), b.agent.target().port());
+        }
+        if (b.agent != null) {
+            // The TCP ports the relay may open through the agent, on its TCP host (else its target's).
+            ReverseProxyMode tcpTarget = b.agent.target() != null ? b.agent.target() : b.reverseProxy;
+            String tcpHost = b.agent.tcpHost() != null ? b.agent.tcpHost() : tcpTarget == null ? null : tcpTarget.host();
+            if (tcpHost != null) {
+                for (int port : b.agent.tcpPorts()) destinations.operatorConfigured(tcpHost, port);
+            }
+        }
+        if (b.requestMirror != null) {
+            // The mirror's own target is the operator's; one a filter or script chooses per request is judged.
+            try {
+                HostAndPort mirror = HostAndPort.parse(b.requestMirror.target(), 80);
+                destinations.operatorConfigured(mirror.host(), mirror.port());
+            } catch (IllegalArgumentException e) {
+                // not a host and port: nothing is implied
+            }
+            b.requestMirror.resolveTargetsWith(this::resolveMirrorTarget);
+        }
         this.localAddress = b.localAddress;
         this.limits = new HttpCodec.Limits(b.maxInitialLineLength, b.maxHeaderSize, b.maxChunkSize,
                 b.effectivePolicy(1).maxHeadersCount().orElse(0));
@@ -796,6 +827,14 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         // before the HTTP/3 listener, which accepts connections as soon as it is bound
         executor = Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name(name + "-conn-", 0).factory());
         lifetimes = new ConnectionLifetimes(name);
+        try {
+            destinations.refuseConfiguredSelf(java.util.Arrays.asList(requested, config.adminAddress, config.statsAddress));
+        } catch (IllegalStateException e) {
+            stopAdmin();
+            state.set(ServerState.STOPPED);
+            if (pool != null) pool.closeAll();
+            throw e;
+        }
         for (int attempt = 1; ; attempt++) {
             try {
                 serverSocket = new ServerSocket();
@@ -1444,6 +1483,59 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         AdminServer s = statsListener;
         statsListener = null;
         if (s != null) s.stop();
+    }
+
+    /**
+     * Resolves the target of a request mirror's copy as every connection to a server is, and
+     * judges the very address that is connected to: the mirror's own target is configured, any
+     * other (a filter's or script's choice) is judged by the whole policy.
+     */
+    private InetSocketAddress resolveMirrorTarget(String host, int port) throws IOException {
+        return destinations.verifyConnect(serverResolver.resolve(host, port), host);
+    }
+
+    /**
+     * Resolves a chained proxy's own address: through the proxy's resolver, and the address
+     * connected to is judged, so that the proxy itself is never one. The proxies of an {@link
+     * org.microproxy.UpstreamProxyManager} (the command line's, the environment's, the
+     * bootstrap's) are the operator's configuration and are allowed as configured; those any other
+     * {@link ChainedProxyManager} or script chooses are judged by the whole policy, which an
+     * operator opens for the proxy's address with an allowance.
+     */
+    InetSocketAddress resolveChainedProxy(InetSocketAddress configured) throws IOException {
+        String host = configured.getHostString();
+        int port = configured.getPort();
+        if (chainProxyManager instanceof org.microproxy.UpstreamProxyManager) destinations.operatorConfigured(host, port);
+        try {
+            InetSocketAddress remote = configured.isUnresolved() ? serverResolver.resolve(host, port)
+                    : destinations.checkConnect(configured, host);
+            return destinations.verifyConnect(remote, host);
+        } catch (DestinationDeniedException e) {
+            // (The proxy's address is the manager's or script's choice, not a name the client asked for.)
+            throw new DestinationDeniedException(e.verdict(), e.getMessage(), false);
+        }
+    }
+
+    /** Where this proxy listens on TCP: the listener, the admin and the stats listener. Judged by {@link DestinationGuard}. */
+    private List<InetSocketAddress> ownTcpAddresses() {
+        List<InetSocketAddress> mine = new java.util.ArrayList<>();
+        if (boundAddress != null) mine.add(boundAddress);
+        if (tunnel instanceof TunnelListener listener && listener.address() != null) mine.add(listener.address());
+        InetSocketAddress adminAddress = getAdminAddress();
+        if (adminAddress != null) mine.add(adminAddress);
+        InetSocketAddress stats = getStatsListenerAddress();
+        if (stats != null) mine.add(stats);
+        return mine;
+    }
+
+    /** Where this proxy listens on UDP: HTTP/3 and transparent QUIC. */
+    private List<InetSocketAddress> ownUdpAddresses() {
+        List<InetSocketAddress> mine = new java.util.ArrayList<>();
+        InetSocketAddress h3 = http3Address();
+        if (h3 != null) mine.add(h3);
+        InetSocketAddress quic = getTransparentQuicAddress();
+        if (quic != null) mine.add(quic);
+        return mine;
     }
 
     @Override

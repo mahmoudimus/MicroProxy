@@ -43,7 +43,7 @@ class DefaultHostResolverTest {
         HttpServer origin = TestSupport.origin(TestSupport.fixed(200, "resolved"));
         List<String> lookups = new CopyOnWriteArrayList<>();
         // Maps a made-up name to the origin, so the request only works through the resolver.
-        HttpProxyServer proxy = MicroProxy.bootstrap().withPort(0).withServerResolver((host, port) -> {
+        HttpProxyServer proxy = TestBootstrap.bootstrap().withPort(0).withServerResolver((host, port) -> {
             lookups.add(host + ":" + port);
             return host.equals("origin.test") ? new InetSocketAddress(TestSupport.LOOPBACK, port)
                     : resolver.resolve(host, port);

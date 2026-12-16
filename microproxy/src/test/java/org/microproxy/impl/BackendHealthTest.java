@@ -33,6 +33,7 @@ import org.microproxy.HostResolver;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.MicroProxy;
 import org.microproxy.ReverseProxyMode;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 import org.microproxy.http.HttpRequest;
 import org.microproxy.tls.CertificateAuthority;
@@ -219,7 +220,7 @@ class BackendHealthTest {
     // ---- the probe of a real target ----------------------------------------------------------------
 
     private DefaultHttpProxyServer server() {
-        HttpProxyServer server = MicroProxy.bootstrap().withPort(0).start();
+        HttpProxyServer server = TestBootstrap.bootstrap().withPort(0).start();
         closing.add(server::abort);
         return (DefaultHttpProxyServer) server;
     }
@@ -257,7 +258,7 @@ class BackendHealthTest {
         AtomicReference<String> asked = new AtomicReference<>();
         HttpServer origin = origin(status, asked);
         // An h2c-only target: a reverse proxy to the origin that speaks HTTP/2 with prior knowledge alone.
-        HttpProxyServer h2c = MicroProxy.bootstrap().withPort(0).withHttp2CleartextOnly(true)
+        HttpProxyServer h2c = TestBootstrap.bootstrap().withPort(0).withHttp2CleartextOnly(true)
                 .withReverseProxy("http://127.0.0.1:" + origin.getAddress().getPort()).start();
         closing.add(h2c::abort);
         ReverseProxyMode target = ReverseProxyMode.parse("h2c://127.0.0.1:" + h2c.getListenAddress().getPort());
@@ -358,7 +359,7 @@ class BackendHealthTest {
         AtomicReference<String> asked = new AtomicReference<>();
         HttpServer origin = origin(status, asked);
         DefaultHttpProxyServer server = (DefaultHttpProxyServer) start(
-                MicroProxy.bootstrap().withPort(0).withServerResolver(LOOPBACK_NAMES));
+                TestBootstrap.bootstrap().withPort(0).withServerResolver(LOOPBACK_NAMES));
         BackendHealth.Probe probe = BackendHealth.http(server, privateTarget("http", origin.getAddress().getPort()),
                 "/healthz");
         assertEquals(204, probe.probe(Duration.ofSeconds(5)), "resolved as the agent's requests are, not by the JVM");
@@ -372,9 +373,9 @@ class BackendHealthTest {
         AtomicReference<String> asked = new AtomicReference<>();
         HttpServer origin = origin(status, asked);
         // Only the chained proxy knows the name: the agent reaches the target through it alone.
-        HttpProxyServer upstream = start(MicroProxy.bootstrap().withPort(0).withServerResolver(LOOPBACK_NAMES));
+        HttpProxyServer upstream = start(TestBootstrap.bootstrap().withPort(0).withServerResolver(LOOPBACK_NAMES));
         List<HttpRequest> routed = new CopyOnWriteArrayList<>();
-        DefaultHttpProxyServer server = (DefaultHttpProxyServer) start(MicroProxy.bootstrap().withPort(0)
+        DefaultHttpProxyServer server = (DefaultHttpProxyServer) start(TestBootstrap.bootstrap().withPort(0)
                 .withChainProxyManager(manager(routed, chained(ChainedProxyType.HTTP, upstream.getListenAddress()))));
         ReverseProxyMode target = privateTarget("http", origin.getAddress().getPort());
         BackendHealth.Probe probe = BackendHealth.http(server, target, "/healthz");
@@ -398,8 +399,8 @@ class BackendHealthTest {
             exchange.close();
         });
         closing.add(() -> origin.stop(0));
-        HttpProxyServer upstream = start(MicroProxy.bootstrap().withPort(0).withServerResolver(LOOPBACK_NAMES));
-        DefaultHttpProxyServer server = (DefaultHttpProxyServer) start(MicroProxy.bootstrap().withPort(0)
+        HttpProxyServer upstream = start(TestBootstrap.bootstrap().withPort(0).withServerResolver(LOOPBACK_NAMES));
+        DefaultHttpProxyServer server = (DefaultHttpProxyServer) start(TestBootstrap.bootstrap().withPort(0)
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(CertificateAuthority.generate("proxy CA"),
                         originCa.clientContext()))
                 .withChainProxyManager(manager(new CopyOnWriteArrayList<>(),
@@ -415,9 +416,9 @@ class BackendHealthTest {
         AtomicInteger status = new AtomicInteger(200);
         AtomicReference<String> asked = new AtomicReference<>();
         HttpServer origin = origin(status, asked);
-        HttpProxyServer socks = start(MicroProxy.bootstrap().withPort(0).withSocksServer(true)
+        HttpProxyServer socks = start(TestBootstrap.bootstrap().withPort(0).withSocksServer(true)
                 .withServerResolver(LOOPBACK_NAMES));
-        DefaultHttpProxyServer server = (DefaultHttpProxyServer) start(MicroProxy.bootstrap().withPort(0)
+        DefaultHttpProxyServer server = (DefaultHttpProxyServer) start(TestBootstrap.bootstrap().withPort(0)
                 .withChainProxyManager(manager(new CopyOnWriteArrayList<>(),
                         chained(ChainedProxyType.SOCKS5, socks.getListenAddress()))));
         BackendHealth.Probe probe = BackendHealth.http(server, privateTarget("http", origin.getAddress().getPort()),
@@ -433,7 +434,7 @@ class BackendHealthTest {
         HttpServer origin = origin(status, asked);
         try (Socket refusing = TestSupport.refusingPort()) {
             InetSocketAddress dead = new InetSocketAddress(TestSupport.LOOPBACK, refusing.getLocalPort());
-            DefaultHttpProxyServer server = (DefaultHttpProxyServer) start(MicroProxy.bootstrap().withPort(0)
+            DefaultHttpProxyServer server = (DefaultHttpProxyServer) start(TestBootstrap.bootstrap().withPort(0)
                     .withChainProxyManager(manager(new CopyOnWriteArrayList<>(), chained(ChainedProxyType.HTTP, dead),
                             ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION)));
             BackendHealth.Probe probe = BackendHealth.http(server,
@@ -448,7 +449,7 @@ class BackendHealthTest {
         AtomicReference<String> asked = new AtomicReference<>();
         HttpServer origin = origin(status, asked);
         // A manager that offers nothing: the agent answers its requests 502, and the probe fails.
-        DefaultHttpProxyServer server = (DefaultHttpProxyServer) start(MicroProxy.bootstrap().withPort(0)
+        DefaultHttpProxyServer server = (DefaultHttpProxyServer) start(TestBootstrap.bootstrap().withPort(0)
                 .withChainProxyManager(manager(new CopyOnWriteArrayList<>())));
         BackendHealth.Probe probe = BackendHealth.http(server,
                 ReverseProxyMode.parse("http://127.0.0.1:" + origin.getAddress().getPort()), "/healthz");
@@ -472,7 +473,7 @@ class BackendHealthTest {
         });
         closing.add(target);
         DefaultHttpProxyServer server = (DefaultHttpProxyServer) start(
-                MicroProxy.bootstrap().withPort(0).withSendProxyProtocol(true));
+                TestBootstrap.bootstrap().withPort(0).withSendProxyProtocol(true));
         BackendHealth.Probe probe = BackendHealth.http(server,
                 ReverseProxyMode.parse("http://127.0.0.1:" + target.port()), "/healthz");
         assertEquals(200, probe.probe(Duration.ofSeconds(5)));

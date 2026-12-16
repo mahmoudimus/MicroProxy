@@ -32,6 +32,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.MicroProxy;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 import org.microproxy.cache.HttpCache;
 
@@ -86,7 +87,7 @@ class WarcRecorderTest {
 
     private void start(WarcRecorder.Builder builder, HttpCache cache) throws IOException {
         recorder = builder.build();
-        var b = MicroProxy.bootstrap().withPort(0).withFiltersSource(recorder);
+        var b = TestBootstrap.bootstrap().withPort(0).withFiltersSource(recorder);
         if (cache != null) b.withHttpCache(cache);
         proxy = b.start();
         proxy.closeOnStop(recorder);

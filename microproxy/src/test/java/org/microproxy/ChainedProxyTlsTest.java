@@ -72,13 +72,13 @@ class ChainedProxyTlsTest {
     }
 
     private InetSocketAddress tlsUpstream(boolean requireClientCertificates) {
-        return proxies.start(MicroProxy.bootstrap().withProxyAlias("upstream").withSslContextSource(UPSTREAM_TLS)
+        return proxies.start(TestBootstrap.bootstrap().withProxyAlias("upstream").withSslContextSource(UPSTREAM_TLS)
                 .withAuthenticateSslClients(requireClientCertificates).plusActivityTracker(upstreamLog))
                 .getListenAddress();
     }
 
     private HttpProxyServer downstream(ChainedProxy... chain) {
-        return proxies.start(MicroProxy.bootstrap().withProxyAlias("downstream").withChainProxyManager(always(chain)));
+        return proxies.start(TestBootstrap.bootstrap().withProxyAlias("downstream").withChainProxyManager(always(chain)));
     }
 
     private static String secureTarget() {

@@ -147,7 +147,7 @@ class AioquicQuicStreamsTest {
     @Test
     void aioquicPeersThroughTheTransparentListener() throws Exception {
         AioquicPeers.QuicEchoServer server = echoServer();
-        proxy = MicroProxy.bootstrap()
+        proxy = TestBootstrap.bootstrap()
                 .withPort(0)
                 .withTransparent(true)
                 .withTransparentTlsPort(server.port)
@@ -164,7 +164,7 @@ class AioquicQuicStreamsTest {
     @Test
     void aioquicPeersInsideAConnectUdpFlow() throws Exception {
         AioquicPeers.QuicEchoServer server = echoServer();
-        proxy = MicroProxy.bootstrap()
+        proxy = TestBootstrap.bootstrap()
                 .withPort(0)
                 .withSslContextSource(TLS)
                 .withHttp3(true)

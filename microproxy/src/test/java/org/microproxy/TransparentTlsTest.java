@@ -57,7 +57,7 @@ class TransparentTlsTest {
 
     /** A transparent proxy that sends SNI-routed TLS to the origin's port. */
     private HttpProxyServerBootstrap transparent() {
-        return MicroProxy.bootstrap().withTransparent(true).withTransparentTlsPort(origin.getAddress().getPort());
+        return TestBootstrap.bootstrap().withTransparent(true).withTransparentTlsPort(origin.getAddress().getPort());
     }
 
     private static Socket direct(HttpProxyServer proxy) throws IOException {

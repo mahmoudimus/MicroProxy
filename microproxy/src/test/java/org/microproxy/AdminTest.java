@@ -79,7 +79,7 @@ class AdminTest {
     }
 
     private HttpProxyServerBootstrap withAdmin() {
-        return MicroProxy.bootstrap().withPort(0).withAdmin(ANY_LOOPBACK_PORT);
+        return TestBootstrap.bootstrap().withPort(0).withAdmin(ANY_LOOPBACK_PORT);
     }
 
     private HttpResponse<String> admin(String method, String path, String... headers) throws Exception {
@@ -189,7 +189,7 @@ class AdminTest {
         proxy = withAdmin().withAdminToken("ops:pa:ss").start();
         assertEquals(200, admin("GET", "/stats", "Authorization", "Basic " + basic("ops:pa:ss")).statusCode());
         assertEquals(401, admin("GET", "/stats", "Authorization", "Basic " + basic("other:pa:ss")).statusCode());
-        assertThrows(IllegalArgumentException.class, () -> MicroProxy.bootstrap().withAdminToken(""));
+        assertThrows(IllegalArgumentException.class, () -> TestBootstrap.bootstrap().withAdminToken(""));
     }
 
     private static String basic(String credentials) {
@@ -667,13 +667,13 @@ class AdminTest {
     void theAdminListenerComesFromPropertiesAndCannotShareAPort(@TempDir Path dir) throws Exception {
         Path file = dir.resolve("proxy.properties");
         Files.writeString(file, "port = 0\nadmin_port = 0\nadmin_token = from-file\ndrain_time = 2\n");
-        proxy = MicroProxy.bootstrapFromFile(file).start();
+        proxy = TestBootstrap.bootstrapFromFile(file).start();
         assertEquals(TestSupport.LOOPBACK, proxy.getAdminAddress().getAddress());
         assertEquals(401, get("/stats").statusCode());
         assertEquals(200, admin("GET", "/stats", "Authorization", "Bearer from-file").statusCode());
         assertEquals(Duration.ofSeconds(2), proxy.getDrainTime());
         InetSocketAddress taken = proxy.getAdminAddress();
-        assertThrows(java.io.UncheckedIOException.class, () -> MicroProxy.bootstrap().withPort(0).withAdmin(taken).start());
+        assertThrows(java.io.UncheckedIOException.class, () -> TestBootstrap.bootstrap().withPort(0).withAdmin(taken).start());
 
         Properties p = new Properties();
         p.setProperty("admin_address", "127.0.0.1:0");
@@ -681,7 +681,7 @@ class AdminTest {
         try (var out = Files.newBufferedWriter(second)) {
             p.store(out, null);
         }
-        HttpProxyServer other = MicroProxy.bootstrapFromFile(second).withPort(0).start();
+        HttpProxyServer other = TestBootstrap.bootstrapFromFile(second).withPort(0).start();
         try {
             assertNotNull(other.getAdminAddress());
         } finally {
@@ -705,7 +705,7 @@ class AdminTest {
             fixed = s.getLocalPort();
         }
         proxy.stop();
-        proxy = MicroProxy.bootstrap().withPort(0).withAdmin(new InetSocketAddress(TestSupport.LOOPBACK, fixed)).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withAdmin(new InetSocketAddress(TestSupport.LOOPBACK, fixed)).start();
         assertEquals(fixed, proxy.getAdminAddress().getPort());
         HttpProxyServer second = proxy.clone().withPort(0).start();
         try {

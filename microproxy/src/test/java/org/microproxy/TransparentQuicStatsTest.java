@@ -65,7 +65,7 @@ class TransparentQuicStatsTest {
 
     @Test
     void anInterceptedFlowCountsBothQuicConnections() throws Exception {
-        start(MicroProxy.bootstrap().withHttp3Upstream(true));
+        start(TestBootstrap.bootstrap().withHttp3Upstream(true));
         StatsRegistry r = proxy.getStats();
         try (H3TestClient client = H3TestClient.connect(quicAddress(), TransparentQuicTest.HOST, proxyCa.getCertificate())) {
             assertEquals(200, client.get("/hello").status());
@@ -92,7 +92,7 @@ class TransparentQuicStatsTest {
 
     @Test
     void aRelayedFlowCountsItsBytesWhenItEnds() throws Exception {
-        start(MicroProxy.bootstrap().withIgnoreHosts("^origin\\.test:"));
+        start(TestBootstrap.bootstrap().withIgnoreHosts("^origin\\.test:"));
         StatsRegistry r = proxy.getStats();
         try (H3TestClient client = H3TestClient.connect(quicAddress(), TransparentQuicTest.HOST, originCa.getCertificate())) {
             assertEquals(200, client.get("/hello").status());
@@ -108,7 +108,7 @@ class TransparentQuicStatsTest {
 
     @Test
     void initialsTooSmallAreDroppedAsMalformed() throws Exception {
-        start(MicroProxy.bootstrap());
+        start(TestBootstrap.bootstrap());
         StatsRegistry r = proxy.getStats();
         // A long header Initial (version 1) in a datagram under the 1200 bytes a client's first must have
         byte[] initial = new byte[300];

@@ -32,6 +32,7 @@ import org.microproxy.HttpProxyServer;
 import org.microproxy.MicroProxy;
 import org.microproxy.ResponseFlag;
 import org.microproxy.ResponseSource;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 import org.microproxy.http.DefaultHttpRequest;
 import org.microproxy.http.FullHttpResponse;
@@ -473,7 +474,7 @@ class FaultInjectionTest {
     }
 
     private HttpProxyServer proxy(FaultInjection faults, StatsRegistry registry, List<String> log) {
-        HttpProxyServer proxy = MicroProxy.bootstrap().withPort(0).withStats(registry).plusFiltersSource(faults)
+        HttpProxyServer proxy = TestBootstrap.bootstrap().withPort(0).withStats(registry).plusFiltersSource(faults)
                 .plusActivityTracker(new ActivityLogger(
                         AccessLogFormat.envoy("%RESPONSE_CODE% %RESPONSE_FLAGS% %RESPONSE_CODE_DETAILS%\n"), log::add))
                 .start();

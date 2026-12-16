@@ -19,6 +19,7 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.MicroProxy;
+import org.microproxy.TestBootstrap;
 import org.microproxy.thirdparty.starlark.eval.EvalException;
 import org.microproxy.thirdparty.starlark.eval.Mutability;
 import org.microproxy.thirdparty.starlark.eval.StarlarkInt;
@@ -52,7 +53,7 @@ class ScriptConstantsTest {
                     def on_request(req, ctx):
                         return response(200, json.encode([HOST, LIMIT, BIG, LONG, ON, HOSTS, LIMITS, NESTED]))
                     """, "constants.star").constants(sample()).build();
-            proxy = MicroProxy.bootstrap().withPort(0).withFiltersSource(script).start();
+            proxy = TestBootstrap.bootstrap().withPort(0).withFiltersSource(script).start();
             assertEquals("[\"example.com\",3,1180591620717411303424,5000000000,true,[\"a.example\",\"b.example\"],"
                             + "{\"a.example\":1},{\"users\":[{\"admin\":true,\"name\":\"alice\"}]}]",
                     get(client(proxy), url(origin, "/")).body());

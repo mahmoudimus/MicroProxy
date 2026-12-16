@@ -69,7 +69,7 @@ class Http3ConnectionLifetimeTest {
             TestSupport.fixed(200, "done " + exchange.getRequestURI().getPath()).handle(exchange);
         });
         tls = new SelfSignedSslContextSource();
-        proxy = configure.apply(MicroProxy.bootstrap()
+        proxy = configure.apply(TestBootstrap.bootstrap()
                 .withPort(0)
                 .withReverseProxy("http://127.0.0.1:" + origin.getAddress().getPort())
                 .withSslContextSource(tls)

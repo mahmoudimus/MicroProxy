@@ -84,7 +84,7 @@ class AioquicTransparentQuicTest {
     }
 
     private void start(int port, java.util.function.Consumer<HttpProxyServerBootstrap> configure) {
-        HttpProxyServerBootstrap b = MicroProxy.bootstrap()
+        HttpProxyServerBootstrap b = TestBootstrap.bootstrap()
                 .withPort(0)
                 .withTransparent(true)
                 .withTransparentTlsPort(port)

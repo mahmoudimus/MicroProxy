@@ -52,7 +52,7 @@ class ReverseProxyH2cTest {
     }
 
     private HttpProxyServer reverseTo(int port) {
-        return proxies.start(MicroProxy.bootstrap().withReverseProxy("h2c://127.0.0.1:" + port));
+        return proxies.start(TestBootstrap.bootstrap().withReverseProxy("h2c://127.0.0.1:" + port));
     }
 
     @Test
@@ -133,7 +133,7 @@ class ReverseProxyH2cTest {
             s.respond(200, false);
             s.data(s.header(":path").getBytes(StandardCharsets.UTF_8), true);
         });
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap()
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap()
                 .withReverseProxy("h2c://127.0.0.1:" + origin.port()).withHttp2Cleartext(true));
         try (H2TestClient c = H2TestClient.cleartext(proxy.getListenAddress(), "proxy.test").handshake()) {
             c.get(1, "/one");
@@ -157,7 +157,7 @@ class ReverseProxyH2cTest {
             s.data("tunnelled".getBytes(StandardCharsets.UTF_8), true);
         });
         try (ChainTestSupport.RecordingConnectProxy chained = new ChainTestSupport.RecordingConnectProxy()) {
-            HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap()
+            HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap()
                     .withReverseProxy("h2c://127.0.0.1:" + origin.port())
                     .withChainProxyManager(ChainTestSupport.always(ChainTestSupport.http(chained.address()))));
             String response = TestSupport.rawExchange(proxy.getListenAddress(),
@@ -179,7 +179,7 @@ class ReverseProxyH2cTest {
             s.data(s.header(":path").getBytes(StandardCharsets.UTF_8), true);
         });
         try (ChainTestSupport.RecordingConnectProxy chained = new ChainTestSupport.RecordingConnectProxy()) {
-            HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap()
+            HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap()
                     .withReverseProxy("h2c://127.0.0.1:" + origin.port())
                     .withChainProxyManager(ChainTestSupport.always(ChainTestSupport.http(chained.address())))
                     .withSharedServerConnectionPool(true));
@@ -212,7 +212,7 @@ class ReverseProxyH2cTest {
             s.respond(200, false);
             s.data(s.header(":path").getBytes(StandardCharsets.UTF_8), true);
         });
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap()
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap()
                 .withReverseProxy("h2c://127.0.0.1:" + origin.port())
                 .withSharedServerConnectionPool(true).withMaxConnectionsPerHost(1).withMaxConnections(1)
                 .withConnectTimeout(1000));
@@ -244,7 +244,7 @@ class ReverseProxyH2cTest {
             s.data("traced".getBytes(StandardCharsets.UTF_8), true);
         });
         FlowTracerTest.Recording tracer = new FlowTracerTest.Recording();
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap()
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap()
                 .withReverseProxy("h2c://127.0.0.1:" + origin.port()).withTracer(tracer));
         String response = TestSupport.rawExchange(proxy.getListenAddress(),
                 "GET /traced HTTP/1.1\r\nHost: proxy.test\r\nConnection: close\r\n\r\n");
@@ -336,7 +336,7 @@ class ReverseProxyH2cTest {
 
     @Test
     void refusesToStartWithoutHttp2ToServers() {
-        IllegalStateException e = assertThrows(IllegalStateException.class, () -> proxies.start(MicroProxy.bootstrap()
+        IllegalStateException e = assertThrows(IllegalStateException.class, () -> proxies.start(TestBootstrap.bootstrap()
                 .withReverseProxy("h2c://127.0.0.1:50051").withHttp2Upstream(false)));
         assertTrue(e.getMessage().contains("h2c://"), e.getMessage());
     }
@@ -344,7 +344,7 @@ class ReverseProxyH2cTest {
     @Test
     void grpcioCallsReachACleartextServer() throws Exception {
         try (GrpcPeers.Server server = GrpcPeers.Server.insecure(dir)) {
-            HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withProxyAlias("h2c-reverse")
+            HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withProxyAlias("h2c-reverse")
                     .withReverseProxy("h2c://127.0.0.1:" + server.port).withHttp2CleartextOnly(true));
             Map<String, Map<String, Object>> results =
                     GrpcPeers.callPlaintext(dir, "127.0.0.1:" + proxy.getListenAddress().getPort());

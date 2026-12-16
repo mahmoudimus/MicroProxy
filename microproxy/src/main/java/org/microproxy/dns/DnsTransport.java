@@ -16,6 +16,12 @@ import java.util.List;
 /**
  * Sends a DNS query message to a recursive resolver and returns the raw response. The resolver
  * only needs to pass DNSSEC records through; all validation happens locally.
+ *
+ * <p>The resolver (a DNS server's address, a DNS-over-HTTPS endpoint) is the operator's own
+ * configuration, so the proxy's {@linkplain org.microproxy.DestinationPolicy destination policy}
+ * does not judge the connection to it. The addresses it answers <em>are</em> judged: the proxy
+ * wraps its server resolver, a {@link DnssecHostResolver} included, and judges every address the
+ * resolver returns before connecting to it.
  */
 @FunctionalInterface
 public interface DnsTransport {

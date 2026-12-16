@@ -37,6 +37,7 @@ import org.microproxy.ProxyFailure;
 import org.microproxy.ResponseFlag;
 import org.microproxy.ResponseSource;
 import org.microproxy.RetryBackoff;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 import org.microproxy.http.HttpResponse;
 import org.microproxy.http.HttpVersion;
@@ -85,7 +86,7 @@ class MitmServerHandshakeTest {
     /** A chained proxy that takes every CONNECT to {@code backend}. */
     private ChainedProxy routeTo(HttpsServer backend) {
         InetSocketAddress target = new InetSocketAddress(TestSupport.LOOPBACK, backend.getAddress().getPort());
-        HttpProxyServer chained = MicroProxy.bootstrap().withPort(0)
+        HttpProxyServer chained = TestBootstrap.bootstrap().withPort(0)
                 .withFiltersSource(HttpFilters.builder().resolveWith(h -> target).build()).start();
         closeables.add(chained::abort);
         InetSocketAddress address = new InetSocketAddress(TestSupport.LOOPBACK, chained.getListenAddress().getPort());
@@ -125,7 +126,7 @@ class MitmServerHandshakeTest {
     }
 
     private static HttpProxyServerBootstrap eager() {
-        return MicroProxy.bootstrap().onAllProtocols(p -> p.mitmServerHandshake(MitmServerHandshake.EAGER));
+        return TestBootstrap.bootstrap().onAllProtocols(p -> p.mitmServerHandshake(MitmServerHandshake.EAGER));
     }
 
     /** A client's CONNECT, and, if answered 200, a GET inside the intercepted session. */
@@ -164,7 +165,7 @@ class MitmServerHandshakeTest {
 
     @Test
     void deferredFailsOverToTheNextRouteAfterTheBackoff() throws Exception {
-        start(MicroProxy.bootstrap(), untrusted(), trusted());
+        start(TestBootstrap.bootstrap(), untrusted(), trusted());
         Outcome outcome = connectAndGet(null);
         assertEquals(200, outcome.connectStatus());
         assertTrue(outcome.inside().startsWith("HTTP/1.1 200"), outcome.inside());
@@ -175,7 +176,7 @@ class MitmServerHandshakeTest {
 
     @Test
     void deferredAnswersTheFirstRequestInTheSessionWhenEveryRouteFails() throws Exception {
-        start(MicroProxy.bootstrap(), untrusted(), untrusted());
+        start(TestBootstrap.bootstrap(), untrusted(), untrusted());
         Outcome outcome = connectAndGet(null);
         assertEquals(200, outcome.connectStatus(), "the CONNECT was answered before the server's handshake");
         assertTrue(outcome.inside().startsWith("HTTP/1.1 502"), outcome.inside());
@@ -258,14 +259,14 @@ class MitmServerHandshakeTest {
 
     @Test
     void littleProxysPresetIsEagerForHttp1Only() throws Exception {
-        start(MicroProxy.bootstrap().withLittleProxyCompatibility(), untrusted());
+        start(TestBootstrap.bootstrap().withLittleProxyCompatibility(), untrusted());
         assertEquals(502, connectAndGet(null).connectStatus());
         assertEquals(Optional.of(MitmServerHandshake.EAGER),
                 proxy.getProtocolPolicy(HttpVersion.HTTP_1_1).mitmServerHandshake());
         assertEquals(Optional.of(MitmServerHandshake.DEFERRED),
                 proxy.getProtocolPolicy(HttpVersion.HTTP_2_0).mitmServerHandshake());
         assertEquals(Optional.of(MitmServerHandshake.DEFERRED), BootstrapView.protocolPolicy(
-                MicroProxy.bootstrap().withLittleProxyCompatibility()
+                TestBootstrap.bootstrap().withLittleProxyCompatibility()
                         .onHttp1(p -> p.mitmServerHandshake(MitmServerHandshake.DEFERRED)), 1).mitmServerHandshake());
     }
 
@@ -307,7 +308,7 @@ class MitmServerHandshakeTest {
 
     @Test
     void deferredWithASingleRouteAnswersInsideWithoutWaiting() throws Exception {
-        start(MicroProxy.bootstrap(), untrusted());
+        start(TestBootstrap.bootstrap(), untrusted());
         Outcome outcome = connectAndGet(null);
         assertEquals(200, outcome.connectStatus());
         assertTrue(outcome.inside().startsWith("HTTP/1.1 502"), outcome.inside());
@@ -331,7 +332,7 @@ class MitmServerHandshakeTest {
         // A refused connection, then a handshake that fails, then one that works: 150 ms of
         // budget for two 100 ms waits, whichever mode runs the handshakes.
         RetryBackoff backoff = RetryBackoff.fixed(Duration.ofMillis(100)).withBudget(Duration.ofMillis(150));
-        for (HttpProxyServerBootstrap mode : List.of(MicroProxy.bootstrap(), eager())) {
+        for (HttpProxyServerBootstrap mode : List.of(TestBootstrap.bootstrap(), eager())) {
             if (proxy != null) proxy.abort();
             waits.clear();
             start(mode, backoff, refused(), untrusted(), trusted());
@@ -345,7 +346,7 @@ class MitmServerHandshakeTest {
     @Test
     void theRetryBackoffIsAskedOncePerExchange() throws Exception {
         java.util.concurrent.atomic.AtomicInteger asked = new java.util.concurrent.atomic.AtomicInteger();
-        start(MicroProxy.bootstrap().withFiltersSource((request, ctx) -> new HttpFilters() {
+        start(TestBootstrap.bootstrap().withFiltersSource((request, ctx) -> new HttpFilters() {
             @Override
             public RetryBackoff chainedProxyRetryBackoff() {
                 if ("CONNECT".equals(request.method().name())) asked.incrementAndGet();
@@ -380,7 +381,7 @@ class MitmServerHandshakeTest {
 
     @Test
     void aDeferredFailoverKeepsThePoolsLimits() throws Exception {
-        start(MicroProxy.bootstrap().withSharedServerConnectionPool(true).withPoolSharedMitmConnections(true)
+        start(TestBootstrap.bootstrap().withSharedServerConnectionPool(true).withPoolSharedMitmConnections(true)
                 .withMaxConnectionsPerHost(1).withMaxConnections(1).withConnectTimeout(1000), untrusted(), trusted());
         try (Socket session = openSession()) {
             // The failed attempt's place went to its replacement, which the session holds.
@@ -440,7 +441,7 @@ class MitmServerHandshakeTest {
         // by that same route again, neither the refused one nor another wait.
         int picky = pickyOrigin();
         InetSocketAddress target = new InetSocketAddress(TestSupport.LOOPBACK, picky);
-        HttpProxyServer chained = MicroProxy.bootstrap().withPort(0)
+        HttpProxyServer chained = TestBootstrap.bootstrap().withPort(0)
                 .withFiltersSource(HttpFilters.builder().resolveWith(h -> target).build()).start();
         closeables.add(chained::abort);
         InetSocketAddress toPicky = new InetSocketAddress(TestSupport.LOOPBACK, chained.getListenAddress().getPort());
@@ -457,7 +458,7 @@ class MitmServerHandshakeTest {
                 refusedTried.incrementAndGet();
             }
         };
-        start(MicroProxy.bootstrap().withTlsRetryWithoutSni(true), counting, () -> toPicky);
+        start(TestBootstrap.bootstrap().withTlsRetryWithoutSni(true), counting, () -> toPicky);
         Outcome outcome = connectAndGet(null);
         assertEquals(200, outcome.connectStatus());
         assertTrue(outcome.inside().endsWith("picky"), outcome.inside());

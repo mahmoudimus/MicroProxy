@@ -536,7 +536,7 @@ final class AdminServer {
         f.put("cache", server.config.httpCache != null);
         f.put("replay", hasFilter(server.filtersSource, "org.microproxy.extras.ServerReplay"));
         f.put("scripting", hasFilter(server.filtersSource, "org.microproxy.starlark."));
-        f.put("dnssec", server.serverResolver instanceof DnssecHostResolver);
+        f.put("dnssec", server.config.serverResolver instanceof DnssecHostResolver);
         f.put("metrics", registry().enabled());
         f.put("tracing", server.tracer != FlowTracer.NOOP);
         f.put("health_check_path", server.healthCheckPath != null);

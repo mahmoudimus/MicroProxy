@@ -124,13 +124,13 @@ class Http2ChainedProxyTest {
 
     /** The chained proxy: h2c with prior knowledge on its plain listener. */
     private HttpProxyServer h2cProxy(Received received) {
-        return proxies.start(MicroProxy.bootstrap().withProxyAlias("chained").withHttp2Cleartext(true)
+        return proxies.start(TestBootstrap.bootstrap().withProxyAlias("chained").withHttp2Cleartext(true)
                 .plusActivityTracker(received));
     }
 
     /** The chained proxy: TLS with {@code h2} (if {@code http2}) on its listener. */
     private HttpProxyServer tlsProxy(Received received, boolean http2) {
-        return proxies.start(MicroProxy.bootstrap().withProxyAlias("chained")
+        return proxies.start(TestBootstrap.bootstrap().withProxyAlias("chained")
                 .withSslContextSource(() -> proxyCa.serverContext("127.0.0.1", "localhost")).withHttp2(http2)
                 .plusActivityTracker(received));
     }
@@ -183,13 +183,13 @@ class Http2ChainedProxyTest {
 
     /** MicroProxy, chained to {@code chain}, with stats and flow records. */
     private HttpProxyServer microProxy(ChainedProxy... chain) {
-        return proxies.start(MicroProxy.bootstrap().withProxyAlias("micro").withChainProxyManager(always(chain))
+        return proxies.start(TestBootstrap.bootstrap().withProxyAlias("micro").withChainProxyManager(always(chain))
                 .withStats(stats).plusActivityTracker(flows));
     }
 
     /** MicroProxy, chained to {@code chain}, intercepting TLS with {@link #proxyCa}. */
     private HttpProxyServer intercepting(ChainedProxy... chain) {
-        return proxies.start(MicroProxy.bootstrap().withProxyAlias("micro").withChainProxyManager(always(chain))
+        return proxies.start(TestBootstrap.bootstrap().withProxyAlias("micro").withChainProxyManager(always(chain))
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
                 .withStats(stats).plusActivityTracker(flows));
     }
@@ -369,7 +369,7 @@ class Http2ChainedProxyTest {
     @Test
     void theStreamLimitOpensAnotherConnection() throws Exception {
         Received received = new Received();
-        HttpProxyServer chained = proxies.start(MicroProxy.bootstrap().withProxyAlias("chained").withHttp2Cleartext(true)
+        HttpProxyServer chained = proxies.start(TestBootstrap.bootstrap().withProxyAlias("chained").withHttp2Cleartext(true)
                 .withHttp2Options(Http2Options.builder().maxConcurrentStreams(2).build()).plusActivityTracker(received));
         HttpProxyServer proxy = microProxy(h2c(chained));
         TestSupport.RawServer echo = echoServer();
@@ -430,7 +430,7 @@ class Http2ChainedProxyTest {
         closeables.add(h2);
         Received received = new Received();
         HttpProxyServer chained = h2cProxy(received);
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withProxyAlias("micro")
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withProxyAlias("micro")
                 .withChainProxyManager(always(h2c(chained))).withHttp2Upstream(true)
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
                 .withStats(stats));
@@ -504,7 +504,7 @@ class Http2ChainedProxyTest {
     @Test
     void eachStreamCarriesTheProxysCredentials() throws Exception {
         Received received = new Received();
-        HttpProxyServer chained = proxies.start(MicroProxy.bootstrap().withProxyAlias("chained").withHttp2Cleartext(true)
+        HttpProxyServer chained = proxies.start(TestBootstrap.bootstrap().withProxyAlias("chained").withHttp2Cleartext(true)
                 .withProxyAuthenticator((u, p) -> u.equals("user") && p.equals("secret")).plusActivityTracker(received));
         HttpProxyServer proxy = microProxy(chained(chained.getListenAddress(), true, false, "user", "secret"));
         TestSupport.RawServer echo = echoServer();
@@ -519,7 +519,7 @@ class Http2ChainedProxyTest {
     @Test
     void wrongCredentialsAre407ForRequestsAndBadGatewayForTunnels() throws Exception {
         Received received = new Received();
-        HttpProxyServer chained = proxies.start(MicroProxy.bootstrap().withProxyAlias("chained").withHttp2Cleartext(true)
+        HttpProxyServer chained = proxies.start(TestBootstrap.bootstrap().withProxyAlias("chained").withHttp2Cleartext(true)
                 .withProxyAuthenticator((u, p) -> u.equals("user") && p.equals("secret")).plusActivityTracker(received));
         HttpProxyServer proxy = microProxy(chained(chained.getListenAddress(), true, false, "user", "wrong"));
         TestSupport.RawServer echo = echoServer();
@@ -619,7 +619,7 @@ class Http2ChainedProxyTest {
     void aProxyThatGoesAwayIsFailedOverWhileItsTunnelsGoOn() throws Exception {
         Received first = new Received();
         Received second = new Received();
-        HttpProxyServer going = proxies.start(MicroProxy.bootstrap().withProxyAlias("chained").withHttp2Cleartext(true)
+        HttpProxyServer going = proxies.start(TestBootstrap.bootstrap().withProxyAlias("chained").withHttp2Cleartext(true)
                 .withDrainTime(Duration.ofSeconds(30)).plusActivityTracker(first));
         HttpProxyServer staying = h2cProxy(second);
         HttpProxyServer proxy = microProxy(h2c(going), h2c(staying));
@@ -720,7 +720,7 @@ class Http2ChainedProxyTest {
         Received received = new Received();
         HttpProxyServer chained = h2cProxy(received);
         String url = "h2c://127.0.0.1:" + chained.getListenAddress().getPort();
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withChainProxyManager(
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withChainProxyManager(
                 new UpstreamProxyManager(url, null, NoProxyRules.none())));
         assertEquals(200, get(client(proxy), url(origin, "/url")).statusCode());
         assertEquals(Set.of("HTTP/2.0"), received.versions());

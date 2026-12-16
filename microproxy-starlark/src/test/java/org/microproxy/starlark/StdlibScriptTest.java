@@ -18,6 +18,7 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.MicroProxy;
+import org.microproxy.TestBootstrap;
 import org.microproxy.starlark.stdlib.Stdlib;
 import org.microproxy.thirdparty.starlark.eval.EvalException;
 import org.microproxy.thirdparty.starlark.eval.Mutability;
@@ -74,7 +75,7 @@ class StdlibScriptTest {
                         req.headers["X-Token-Sha256"] = hashlib.sha256(bytes(token)).hexdigest()
                         req.headers["X-Quoted"] = parse.quote(token, safe="")
                     """, "stdlib.star").build();
-            proxy = MicroProxy.bootstrap().withPort(0).withFiltersSource(script).start();
+            proxy = TestBootstrap.bootstrap().withPort(0).withFiltersSource(script).start();
             HttpResponse<String> ok = get(client(proxy), url(origin, "/api?token=a%2Fb%20c&x=1"));
             assertEquals(200, ok.statusCode());
             assertEquals(List.of(sha256("a/b c")), echoedHeader(ok.body(), "x-token-sha256"));
@@ -94,7 +95,7 @@ class StdlibScriptTest {
             ScriptedProxy script = ScriptedProxy.builder(ScriptedReadmeTest.inDocs(SIGNED_LINKS), "links.star")
                     .constants(java.util.Map.of("SECRET", "s3cret"))
                     .build();
-            proxy = MicroProxy.bootstrap().withPort(0).withFiltersSource(script).start();
+            proxy = TestBootstrap.bootstrap().withPort(0).withFiltersSource(script).start();
             long later = System.currentTimeMillis() / 1000 + 3600;
             long earlier = System.currentTimeMillis() / 1000 - 3600;
             assertEquals(200, get(client(proxy), url(origin, "/file?expires=" + later + "&signature="

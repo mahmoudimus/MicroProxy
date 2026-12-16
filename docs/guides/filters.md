@@ -196,6 +196,7 @@ When the proxy has to answer a request itself, it sends a short plain-text body 
 | `UnknownBackend` | a relay's route named a backend the relay does not know ([Routing](reverse-tunnels.md#routing)) | `404` |
 | `BadRequest` | an origin-form request (unless allowed), a client's `https://` request with TLS origination off, or an invalid `CONNECT` target | `400` |
 | `RequestTooLarge` | the body exceeds what the filters asked to buffer | `413` |
+| `DestinationDenied` | the [destination policy](../security.md#which-servers-clients-can-reach-ssrf) refuses the destination (an internal address, a reserved name, user information in the authority, the proxy itself); `verdict()` has the reason; nothing was connected to | `403` |
 
 Filters can answer first (`HttpFilters.proxyToServerFailure`, or `onFailure` in the builder; in a
 chain the first answer wins), then a `FailureResponder`; returning `null` keeps the default:

@@ -32,7 +32,7 @@ class WebSocketStatsTest {
     }
 
     private StatsRegistry start(HttpFilters filters) {
-        proxy = MicroProxy.bootstrap().withPort(0).withMetrics(true).withFiltersSource(new HttpFiltersSourceAdapter() {
+        proxy = TestBootstrap.bootstrap().withPort(0).withMetrics(true).withFiltersSource(new HttpFiltersSourceAdapter() {
             @Override
             public HttpFilters filterRequest(HttpRequest originalRequest, FlowContext ctx) {
                 return filters;

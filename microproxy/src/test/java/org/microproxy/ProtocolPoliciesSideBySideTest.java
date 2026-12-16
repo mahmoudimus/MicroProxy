@@ -55,7 +55,7 @@ class ProtocolPoliciesSideBySideTest {
     private HttpProxyServerBootstrap h2c(UnaryOperator<HttpProxyServerBootstrap> littleProxyForHttp1) {
         if (proxy != null) proxy.abort();
         events.clear();
-        return littleProxyForHttp1.apply(MicroProxy.bootstrap().withPort(0).withHttp2Cleartext(true)
+        return littleProxyForHttp1.apply(TestBootstrap.bootstrap().withPort(0).withHttp2Cleartext(true)
                 .withFiltersSource((request, ctx) -> new RecordingFilters(events.computeIfAbsent(
                         ctx.getHttpVersion().majorVersion() + " " + request.method() + " " + request.uri(),
                         k -> new CopyOnWriteArrayList<>()))));

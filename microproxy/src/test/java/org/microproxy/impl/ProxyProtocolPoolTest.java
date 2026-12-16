@@ -9,6 +9,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.MicroProxy;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 import org.microproxy.http.HttpMethod;
 
@@ -36,7 +37,7 @@ class ProxyProtocolPoolTest {
                                 + "\r\n\r\n" + sourcePort);
                     }
                 })) {
-            proxy = MicroProxy.bootstrap().withPort(0).withSendProxyProtocol(true)
+            proxy = TestBootstrap.bootstrap().withPort(0).withSendProxyProtocol(true)
                     .withSharedServerConnectionPool(true).start();
             for (int client = 0; client < 3; client++) {
                 try (Socket s = new Socket(proxy.getListenAddress().getAddress(), proxy.getListenAddress().getPort())) {

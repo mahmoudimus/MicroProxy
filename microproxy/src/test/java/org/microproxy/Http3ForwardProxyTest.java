@@ -39,7 +39,7 @@ class Http3ForwardProxyTest {
     }
 
     private HttpProxyServerBootstrap forwardProxy() {
-        return MicroProxy.bootstrap().withPort(0).withProxyAlias("fx").withSslContextSource(tls).withHttp3(true);
+        return TestBootstrap.bootstrap().withPort(0).withProxyAlias("fx").withSslContextSource(tls).withHttp3(true);
     }
 
     private H3TestClient client(String authority) throws Exception {
@@ -134,7 +134,7 @@ class Http3ForwardProxyTest {
     @Test
     void aForwardProxyServesHttp3OnlyNextToItsTlsListener() {
         IllegalStateException e = assertThrows(IllegalStateException.class,
-                () -> MicroProxy.bootstrap().withPort(0).withHttp3(true).start());
+                () -> TestBootstrap.bootstrap().withPort(0).withHttp3(true).start());
         assertTrue(e.getMessage().contains("TLS listener"), e.getMessage());
         assertFalse(e.getMessage().isEmpty());
     }

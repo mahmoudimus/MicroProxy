@@ -78,7 +78,7 @@ class SocksChainedProxyTest {
 
     private HttpProxyServer viaSocks(ChainedProxyType type, String user, String password) throws Exception {
         socksServer = new SocksServer(user, password);
-        return proxies.start(MicroProxy.bootstrap().withProxyAlias("downstream")
+        return proxies.start(TestBootstrap.bootstrap().withProxyAlias("downstream")
                 .withChainProxyManager(always(socks(socksServer.address(), type, user, password))));
     }
 
@@ -131,7 +131,7 @@ class SocksChainedProxyTest {
     @Test
     void socks5WrongPasswordIsBadGatewayForConnect() throws Exception {
         socksServer = new SocksServer("alice", "secret");
-        HttpProxyServer down = proxies.start(MicroProxy.bootstrap()
+        HttpProxyServer down = proxies.start(TestBootstrap.bootstrap()
                 .withChainProxyManager(always(socks(socksServer.address(), ChainedProxyType.SOCKS5, "alice", "wrong"))));
         assertEquals(502, ChainTestSupport.connectStatus(down.getListenAddress(), target(secureOrigin)));
         assertEquals(List.of(), socksServer.targets);
@@ -140,7 +140,7 @@ class SocksChainedProxyTest {
     @Test
     void socks4RejectedUserIsBadGateway() throws Exception {
         socksServer = new SocksServer("bob", null);
-        HttpProxyServer down = proxies.start(MicroProxy.bootstrap()
+        HttpProxyServer down = proxies.start(TestBootstrap.bootstrap()
                 .withChainProxyManager(always(socks(socksServer.address(), ChainedProxyType.SOCKS4, "mallory", null))));
         assertEquals(502, TestSupport.get(client(down), url(origin, "/")).statusCode());
         assertEquals(502, ChainTestSupport.connectStatus(down.getListenAddress(), target(secureOrigin)));
@@ -150,7 +150,7 @@ class SocksChainedProxyTest {
     @Test
     void unreachableSocksProxyIsBadGateway() throws Exception {
         int deadPort = closedPort();
-        HttpProxyServer down = proxies.start(MicroProxy.bootstrap().withChainProxyManager(always(
+        HttpProxyServer down = proxies.start(TestBootstrap.bootstrap().withChainProxyManager(always(
                 socks(new InetSocketAddress(TestSupport.LOOPBACK, deadPort), ChainedProxyType.SOCKS5, null, null))));
         assertEquals(502, TestSupport.get(client(down), url(origin, "/")).statusCode());
     }
@@ -160,7 +160,7 @@ class SocksChainedProxyTest {
     void mitmOverSocks(ChainedProxyType type) throws Exception {
         CertificateAuthority proxyCa = CertificateAuthority.generate("SOCKS MITM CA");
         socksServer = new SocksServer(null, null);
-        HttpProxyServer down = proxies.start(MicroProxy.bootstrap()
+        HttpProxyServer down = proxies.start(TestBootstrap.bootstrap()
                 .withChainProxyManager(always(socks(socksServer.address(), type, null, null)))
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext())));
         HttpResponse<String> response = send(client(down, proxyCa.clientContext()),

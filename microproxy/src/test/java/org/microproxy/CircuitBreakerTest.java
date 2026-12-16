@@ -114,7 +114,7 @@ class CircuitBreakerTest {
 
     @Test
     void maxRequestsAdmitsTheLimitAndRefusesTheNextAtOnce() throws Exception {
-        HttpProxyServer proxy = start(MicroProxy.bootstrap()
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap()
                 .withCircuitBreakers(CircuitBreakers.of(new Thresholds(1024, 1024, 2, 3))));
         String gauge = "cluster.direct.circuit_breakers.default.rq_open";
         assertEquals(0, value(stats, gauge));
@@ -142,7 +142,7 @@ class CircuitBreakerTest {
     void maxPendingRequestsRefusesAtOnceWhereThePoolWouldMakeItWait() throws Exception {
         // One pooled connection per host: the second request waits for it (up to the connect
         // timeout), and with max_pending_requests=1 the third is refused instead of waiting too.
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().withSharedServerConnectionPool(true)
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withSharedServerConnectionPool(true)
                 .withMaxConnectionsPerHost(1)
                 .withCircuitBreakers(CircuitBreakers.of(new Thresholds(1024, 1, 1024, 3))));
         String gauge = "cluster.direct.circuit_breakers.default.rq_pending_open";
@@ -164,7 +164,7 @@ class CircuitBreakerTest {
 
     @Test
     void connectTunnelsCountAgainstMaxConnections() throws Exception {
-        HttpProxyServer proxy = start(MicroProxy.bootstrap()
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap()
                 .withCircuitBreakers(CircuitBreakers.of(new Thresholds(1, 1024, 1024, 3))));
         String target = "127.0.0.1:" + origin.getAddress().getPort();
         String gauge = "cluster.direct.circuit_breakers.default.cx_open";
@@ -196,7 +196,7 @@ class CircuitBreakerTest {
 
     @Test
     void maxConnectionsRefusesANewConnectionButNotAKeptOne() throws Exception {
-        HttpProxyServer proxy = start(MicroProxy.bootstrap()
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap()
                 .withCircuitBreakers(CircuitBreakers.of(new Thresholds(1, 1024, 1024, 3))));
         String target = "127.0.0.1:" + origin.getAddress().getPort();
         try (Socket keeping = open(proxy)) {
@@ -218,10 +218,10 @@ class CircuitBreakerTest {
 
     @Test
     void chainedProxiesHaveThresholdsOfTheirOwnForEveryDestination() throws Exception {
-        HttpProxyServer chained = proxies.start(MicroProxy.bootstrap());
+        HttpProxyServer chained = proxies.start(TestBootstrap.bootstrap());
         int port = chained.getListenAddress().getPort();
         InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
-        HttpProxyServer proxy = start(MicroProxy.bootstrap()
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap()
                 .withChainProxyManager(ChainTestSupport.always(ChainTestSupport.http(address)))
                 .withCircuitBreakers(CircuitBreakers.unlimited()
                         .forChainedProxy("127.0.0.1:" + port, new Thresholds(1024, 1024, 1, 3))));
@@ -245,7 +245,7 @@ class CircuitBreakerTest {
         // A plain-HTTP request through an HTTP/2 chained proxy is a stream of the connection to it,
         // which holds a max_connections slot while the request is in progress, and no longer.
         AtomicInteger http2Requests = new AtomicInteger();
-        HttpProxyServer chained = proxies.start(MicroProxy.bootstrap().withHttp2Cleartext(true)
+        HttpProxyServer chained = proxies.start(TestBootstrap.bootstrap().withHttp2Cleartext(true)
                 .plusActivityTracker(new ActivityTrackerAdapter() {
                     @Override
                     public void requestReceivedFromClient(FlowContext context, org.microproxy.http.HttpRequest request) {
@@ -254,7 +254,7 @@ class CircuitBreakerTest {
                 }));
         int port = chained.getListenAddress().getPort();
         ChainedProxy h2c = Http2ChainedProxyTest.chained(new InetSocketAddress("127.0.0.1", port), true, false, null, null);
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().withChainProxyManager(ChainTestSupport.always(h2c))
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withChainProxyManager(ChainTestSupport.always(h2c))
                 .withCircuitBreakers(CircuitBreakers.unlimited()
                         .forChainedProxy("127.0.0.1:" + port, new Thresholds(2, 1024, 1024, 3))));
         for (int i = 0; i < 6; i++) {
@@ -269,9 +269,9 @@ class CircuitBreakerTest {
     @Test
     void aRequestCountsAgainstTheChainedProxyItFailsOverTo() throws Exception {
         try (Socket refusing = TestSupport.refusingPort()) {
-            HttpProxyServer live = proxies.start(MicroProxy.bootstrap());
+            HttpProxyServer live = proxies.start(TestBootstrap.bootstrap());
             int livePort = live.getListenAddress().getPort();
-            HttpProxyServer proxy = start(MicroProxy.bootstrap()
+            HttpProxyServer proxy = start(TestBootstrap.bootstrap()
                     .withChainProxyManager(ChainTestSupport.always(
                             ChainTestSupport.http(new InetSocketAddress("127.0.0.1", refusing.getLocalPort())),
                             ChainTestSupport.http(new InetSocketAddress("127.0.0.1", livePort))))
@@ -299,15 +299,15 @@ class CircuitBreakerTest {
     void aChainedProxyWhoseBreakerIsOpenIsPassedOverForTheNext() throws Exception {
         // Both proxies work; the first admits no request and no pending CONNECT.
         AtomicInteger throughFirst = new AtomicInteger();
-        HttpProxyServer firstProxy = proxies.start(MicroProxy.bootstrap().plusActivityTracker(new ActivityTrackerAdapter() {
+        HttpProxyServer firstProxy = proxies.start(TestBootstrap.bootstrap().plusActivityTracker(new ActivityTrackerAdapter() {
             @Override
             public void requestReceivedFromClient(FlowContext context, org.microproxy.http.HttpRequest request) {
                 throughFirst.incrementAndGet();
             }
         }));
-        HttpProxyServer secondProxy = proxies.start(MicroProxy.bootstrap());
+        HttpProxyServer secondProxy = proxies.start(TestBootstrap.bootstrap());
         int firstPort = firstProxy.getListenAddress().getPort();
-        HttpProxyServer proxy = start(MicroProxy.bootstrap()
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap()
                 .withChainProxyManager(ChainTestSupport.always(
                         ChainTestSupport.http(new InetSocketAddress("127.0.0.1", firstPort)),
                         ChainTestSupport.http(new InetSocketAddress("127.0.0.1", secondProxy.getListenAddress().getPort()))))
@@ -329,8 +329,8 @@ class CircuitBreakerTest {
 
     @Test
     void offByDefault() throws Exception {
-        assertTrue(MicroProxy.bootstrap().getCircuitBreakers().isUnlimited());
-        HttpProxyServer proxy = start(MicroProxy.bootstrap());
+        assertTrue(TestBootstrap.bootstrap().getCircuitBreakers().isUnlimited());
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap());
         CompletableFuture<HttpResponse<String>> first = sendAsync(proxy, url(origin, "/slow/1"));
         eventually("the request at the origin", () -> arrived.get() == 1);
         // Nothing is counted against any upstream, so nothing can be refused.
@@ -350,7 +350,7 @@ class CircuitBreakerTest {
                     silentArrivals.incrementAndGet();
                     socket.getInputStream().read();
                 })) {
-            HttpProxyServer proxy = start(MicroProxy.bootstrap().withIdleConnectionTimeout(Duration.ofMillis(300))
+            HttpProxyServer proxy = start(TestBootstrap.bootstrap().withIdleConnectionTimeout(Duration.ofMillis(300))
                     .withCircuitBreakers(CircuitBreakers.of(new Thresholds(2, 2, 2, 3))));
             String refusedUrl = "http://127.0.0.1:" + refusing.getLocalPort() + "/";
             for (int i = 0; i < 20; i++) {
@@ -388,7 +388,7 @@ class CircuitBreakerTest {
     @Test
     void theAdminListenerShowsThresholds() throws Exception {
         int port = other.getAddress().getPort();
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap()
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap()
                 .withStats(StatsRegistry.builder().perHostClusters(true).build())
                 .withAdmin(new InetSocketAddress(TestSupport.LOOPBACK, 0))
                 .withCircuitBreakers(CircuitBreakers.defaults()
@@ -465,12 +465,12 @@ class CircuitBreakerTest {
                 circuit_breakers.[::1]_8080 = max_requests=4
                 circuit_breakers_proxy.proxy.example_3128 = max_pending_requests=5
                 """.replace("[::1]", "[\\:\\:1]"));
-        CircuitBreakers fromProperties = MicroProxy.bootstrapFromFile(config).getCircuitBreakers();
+        CircuitBreakers fromProperties = TestBootstrap.bootstrapFromFile(config).getCircuitBreakers();
         assertEquals(Thresholds.unlimited(), fromProperties.thresholds());
         assertEquals(3, fromProperties.thresholdsForHost("api.example.com:443").maxConnections());
         assertEquals(4, fromProperties.thresholdsForHost("[::1]:8080").maxRequests());
         assertEquals(5, fromProperties.thresholdsForChainedProxy("proxy.example:3128").maxPendingRequests());
-        assertEquals(CircuitBreakers.unlimited(), MicroProxy.bootstrap().getCircuitBreakers(), "off by default");
+        assertEquals(CircuitBreakers.unlimited(), TestBootstrap.bootstrap().getCircuitBreakers(), "off by default");
         // Naming one upstream limits that one only.
         CircuitBreakers one = Launcher.parse(new String[] {"--circuit-breakers-for", "api.example:443=max_requests=2"},
                 quiet()).bootstrap().getCircuitBreakers();

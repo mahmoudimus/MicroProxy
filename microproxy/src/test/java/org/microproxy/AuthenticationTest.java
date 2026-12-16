@@ -40,7 +40,7 @@ class AuthenticationTest {
     @BeforeEach
     void setUp() {
         origin = origin(echo());
-        proxy = MicroProxy.bootstrap().withPort(0)
+        proxy = TestBootstrap.bootstrap().withPort(0)
                 .withProxyAuthenticator(new ProxyAuthenticator() {
                     @Override
                     public boolean authenticate(String userName, String password) {
@@ -101,7 +101,7 @@ class AuthenticationTest {
     }
 
     private static HttpProxyServer authenticating(ProxyAuthenticator authenticator) {
-        return MicroProxy.bootstrap().withPort(0).withProxyAuthenticator(authenticator).start();
+        return TestBootstrap.bootstrap().withPort(0).withProxyAuthenticator(authenticator).start();
     }
 
     @Test
@@ -214,7 +214,7 @@ class AuthenticationTest {
         HttpsServer secure = TestSupport.httpsOrigin(originCa.serverContext("127.0.0.1"), echo());
         AtomicInteger mitmAuthCalls = new AtomicInteger();
         List<String> users = new java.util.concurrent.CopyOnWriteArrayList<>();
-        HttpProxyServer mitm = MicroProxy.bootstrap().withPort(0)
+        HttpProxyServer mitm = TestBootstrap.bootstrap().withPort(0)
                 .withProxyAuthenticator((user, password) -> {
                     mitmAuthCalls.incrementAndGet();
                     return "user".equals(user) && "p:ss".equals(password);

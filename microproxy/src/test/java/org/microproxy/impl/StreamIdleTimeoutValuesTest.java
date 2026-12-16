@@ -7,6 +7,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.microproxy.HttpProxyServerBootstrap;
 import org.microproxy.MicroProxy;
+import org.microproxy.TestBootstrap;
 
 /**
  * The read timeouts that client streams start with: an HTTP/2 stream's and an HTTP/3 request
@@ -38,7 +39,7 @@ class StreamIdleTimeoutValuesTest {
 
     @Test
     void unsetLeavesAnHttp2StreamAtTheIdleConnectionTimeout() {
-        DefaultHttpProxyServer s = start(MicroProxy.bootstrap());
+        DefaultHttpProxyServer s = start(TestBootstrap.bootstrap());
         assertEquals(42_000, http2(s));
         // -1: the HTTP/3 endpoint's own idle timeout, as before.
         assertEquals(-1, http3Client(s));
@@ -46,14 +47,14 @@ class StreamIdleTimeoutValuesTest {
 
     @Test
     void theStreamIdleTimeoutSetsTheStreamsReadTimeout() {
-        DefaultHttpProxyServer s = start(MicroProxy.bootstrap().withStreamIdleTimeout(Duration.ofMillis(1500)));
+        DefaultHttpProxyServer s = start(TestBootstrap.bootstrap().withStreamIdleTimeout(Duration.ofMillis(1500)));
         assertEquals(1500, http2(s));
         assertEquals(1500, http3Client(s));
     }
 
     @Test
     void aProtocolPolicyChoosesForItsProtocolOnly() {
-        DefaultHttpProxyServer s = start(MicroProxy.bootstrap()
+        DefaultHttpProxyServer s = start(TestBootstrap.bootstrap()
                 .onHttp2(p -> p.streamIdleTimeout(Duration.ofMillis(700))));
         assertEquals(700, http2(s));
         assertEquals(-1, http3Client(s));
@@ -77,7 +78,7 @@ class StreamIdleTimeoutValuesTest {
 
     @Test
     void anHttp1OnlyPolicyDoesNotReachStreams() {
-        DefaultHttpProxyServer s = start(MicroProxy.bootstrap()
+        DefaultHttpProxyServer s = start(TestBootstrap.bootstrap()
                 .onHttp1(p -> p.streamIdleTimeout(Duration.ofMillis(700))));
         assertEquals(42_000, http2(s));
         assertEquals(-1, http3Client(s));

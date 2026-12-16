@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.MicroProxy;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 
 class WarcReaderTest {
@@ -36,7 +37,7 @@ class WarcReaderTest {
             Path warcs = dir.resolve("c" + compress);
             com.sun.net.httpserver.HttpServer origin = TestSupport.origin(TestSupport.fixed(200, "archived"));
             WarcRecorder recorder = WarcRecorder.builder(warcs).compress(compress).build();
-            HttpProxyServer proxy = MicroProxy.bootstrap().withPort(0).withFiltersSource(recorder).start();
+            HttpProxyServer proxy = TestBootstrap.bootstrap().withPort(0).withFiltersSource(recorder).start();
             try {
                 TestSupport.get(TestSupport.client(proxy), TestSupport.url(origin, "/page"));
             } finally {

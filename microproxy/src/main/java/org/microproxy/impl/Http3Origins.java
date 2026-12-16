@@ -336,6 +336,8 @@ final class Http3Origins {
         try {
             InetSocketAddress tcp = resolve.resolve();
             InetSocketAddress remote = new InetSocketAddress(tcp.getAddress(), port);
+            // The address the QUIC handshake goes to (on the Alt-Svc port, which may be another), judged here.
+            server.destinations.verifyDatagrams(remote, HostAndPort.parse(hostAndPort, 443).host());
             String host = HostAndPort.parse(hostAndPort, 443).host();
             org.microproxy.tls.BrowserProfile browser = options.upstreamProfile();
             // a browser's empty source connection IDs need a UDP socket per connection

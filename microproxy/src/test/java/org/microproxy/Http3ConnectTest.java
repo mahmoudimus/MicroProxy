@@ -69,7 +69,7 @@ class Http3ConnectTest {
     }
 
     private static HttpProxyServerBootstrap forwardProxy() {
-        return MicroProxy.bootstrap().withPort(0).withProxyAlias("hx").withSslContextSource(LISTENER_TLS).withHttp3(true);
+        return TestBootstrap.bootstrap().withPort(0).withProxyAlias("hx").withSslContextSource(LISTENER_TLS).withHttp3(true);
     }
 
     private static CertificateAuthorityMitmManager mitmManager() {

@@ -120,7 +120,7 @@ class BrowserHttp3FingerprintTest {
             exchange.close();
         });
         BrowserProfile chrome = BrowserProfile.chrome156();
-        proxy = MicroProxy.bootstrap()
+        proxy = TestBootstrap.bootstrap()
                 .withPort(0)
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
                 .withHttp3Upstream(true)
@@ -199,7 +199,7 @@ class BrowserHttp3FingerprintTest {
             exchange.close();
         });
         BrowserProfile firefox = BrowserProfile.firefox159();
-        proxy = MicroProxy.bootstrap()
+        proxy = TestBootstrap.bootstrap()
                 .withPort(0)
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
                 .withHttp3Upstream(true)

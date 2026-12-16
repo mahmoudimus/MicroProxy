@@ -68,7 +68,7 @@ class Http3FrameInterceptorTest {
         tcp = origin.tcp();
         h3 = origin.udp();
         listener = new SelfSignedSslContextSource();
-        proxy = MicroProxy.bootstrap()
+        proxy = TestBootstrap.bootstrap()
                 .withPort(0)
                 .withReverseProxy("https://localhost:" + tcp.getAddress().getPort())
                 .withSslContextSource(listener)

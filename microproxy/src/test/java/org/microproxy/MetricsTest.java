@@ -87,11 +87,11 @@ class MetricsTest {
 
     @Test
     void withoutMetricsTheRegistryIsTheNoopOne() {
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap());
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap());
         assertSame(StatsRegistry.NOOP, proxy.getStats());
-        assertSame(StatsRegistry.NOOP, MicroProxy.bootstrap().withMetrics(true).withMetrics(false).getStats());
+        assertSame(StatsRegistry.NOOP, TestBootstrap.bootstrap().withMetrics(true).withMetrics(false).getStats());
         StatsRegistry own = StatsRegistry.create();
-        assertSame(own, MicroProxy.bootstrap().withStats(own).withMetrics(true).getStats(), "withMetrics keeps a registry");
+        assertSame(own, TestBootstrap.bootstrap().withStats(own).withMetrics(true).getStats(), "withMetrics keeps a registry");
     }
 
     @Test
@@ -101,7 +101,7 @@ class MetricsTest {
             int status = path.equals("/missing") ? 404 : path.equals("/broken") ? 503 : 200;
             TestSupport.fixed(status, "body").handle(exchange);
         }));
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withName("edge").withMetrics(true));
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withName("edge").withMetrics(true));
         StatsRegistry r = proxy.getStats();
         assertTrue(r.enabled());
         HttpClient client = client(proxy);
@@ -168,7 +168,7 @@ class MetricsTest {
     @Test
     void aClientThatClosesItsConnectionIsARemoteDestroy() throws Exception {
         HttpServer origin = origin(TestSupport.origin(TestSupport.fixed(200, "ok")));
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withName("edge").withMetrics(true));
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withName("edge").withMetrics(true));
         StatsRegistry r = proxy.getStats();
         try (Socket s = new Socket(TestSupport.LOOPBACK, proxy.getListenAddress().getPort())) {
             write(s.getOutputStream(), "GET " + TestSupport.url(origin, "/") + " HTTP/1.1\r\nHost: x\r\n\r\n");
@@ -187,7 +187,7 @@ class MetricsTest {
     @Test
     void failuresCountByResponseFlagAndConnectFailures() throws Exception {
         try (Socket refusing = TestSupport.refusingPort()) {
-            HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withName("edge").withMetrics(true));
+            HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withName("edge").withMetrics(true));
             StatsRegistry r = proxy.getStats();
             assertEquals(502, get(client(proxy), "http://127.0.0.1:" + refusing.getLocalPort() + "/").statusCode());
             awaitValue(r, "http.edge.downstream_rq_response_flag.UF", 1);
@@ -200,7 +200,7 @@ class MetricsTest {
             assertTrue(scrape.contains("envoy_http_downstream_rq_response_flag{envoy_http_conn_manager_prefix=\"edge\","
                     + "microproxy_response_flag=\"UF\"} 1\n"), scrape);
         }
-        HttpProxyServer unresolving = proxies.start(MicroProxy.bootstrap().withName("dns").withMetrics(true)
+        HttpProxyServer unresolving = proxies.start(TestBootstrap.bootstrap().withName("dns").withMetrics(true)
                 .withServerResolver((host, port) -> {
                     throw new UnknownHostException(host);
                 }));
@@ -228,7 +228,7 @@ class MetricsTest {
                     }
                 }
                 assumeTrue(saturated, "connections to a full backlog do not hang on this OS");
-                HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withName("edge").withMetrics(true)
+                HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withName("edge").withMetrics(true)
                         .withConnectTimeout(300));
                 StatsRegistry r = proxy.getStats();
                 assertEquals(502, get(client(proxy), "http://127.0.0.1:" + full.getLocalPort() + "/").statusCode());
@@ -251,7 +251,7 @@ class MetricsTest {
             readUntil(s.getInputStream(), "\r\n\r\n");
             write(s.getOutputStream(), "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npartial");
         })) {
-            HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withName("edge").withMetrics(true)
+            HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withName("edge").withMetrics(true)
                     .withIdleConnectionTimeout(Duration.ofMillis(300)));
             StatsRegistry r = proxy.getStats();
             assertEquals(504, get(client(proxy), "http://127.0.0.1:" + silent.port() + "/").statusCode());
@@ -272,8 +272,8 @@ class MetricsTest {
     @Test
     void aChainedProxyIsAClusterOfItsOwn() throws Exception {
         HttpServer origin = origin(TestSupport.origin(TestSupport.fixed(200, "ok")));
-        InetSocketAddress upstream = proxies.start(MicroProxy.bootstrap()).getListenAddress();
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withName("edge").withMetrics(true)
+        InetSocketAddress upstream = proxies.start(TestBootstrap.bootstrap()).getListenAddress();
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withName("edge").withMetrics(true)
                 .withChainProxyManager(always(ChainTestSupport.http(upstream))));
         StatsRegistry r = proxy.getStats();
         assertEquals(200, get(client(proxy), TestSupport.url(origin, "/")).statusCode());
@@ -288,7 +288,7 @@ class MetricsTest {
     @Test
     void http2AndTlsCountTheirProtocolAndHandshakes() throws Exception {
         HttpServer origin = origin(TestSupport.origin(TestSupport.echo()));
-        HttpProxyServer h2c = proxies.start(MicroProxy.bootstrap().withName("h2c").withMetrics(true).withHttp2Cleartext(true));
+        HttpProxyServer h2c = proxies.start(TestBootstrap.bootstrap().withName("h2c").withMetrics(true).withHttp2Cleartext(true));
         StatsRegistry r = h2c.getStats();
         try (H2TestClient c = H2TestClient.cleartext(h2c.getListenAddress(), "127.0.0.1:" + origin.getAddress().getPort())
                 .handshake()) {
@@ -305,7 +305,7 @@ class MetricsTest {
         assertTrue(value(r, "http.h2c.downstream_cx_rx_bytes_total") > 24, "the preface and frames");
 
         SelfSignedSslContextSource tls = new SelfSignedSslContextSource();
-        HttpProxyServer reverse = proxies.start(MicroProxy.bootstrap().withName("tls").withMetrics(true)
+        HttpProxyServer reverse = proxies.start(TestBootstrap.bootstrap().withName("tls").withMetrics(true)
                 .withReverseProxy("http://127.0.0.1:" + origin.getAddress().getPort())
                 .withSslContextSource(tls).withHttp2(true));
         StatsRegistry t = reverse.getStats();
@@ -328,7 +328,7 @@ class MetricsTest {
     void http3CountsItsProtocol() throws Exception {
         HttpServer origin = origin(TestSupport.origin(TestSupport.echo()));
         SelfSignedSslContextSource tls = new SelfSignedSslContextSource();
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withName("h3").withMetrics(true)
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withName("h3").withMetrics(true)
                 .withReverseProxy("http://127.0.0.1:" + origin.getAddress().getPort())
                 .withSslContextSource(tls).withHttp3(true));
         StatsRegistry r = proxy.getStats();
@@ -349,7 +349,7 @@ class MetricsTest {
     void perHostClustersBeyondTheLimitShareOther() throws Exception {
         List<HttpServer> origins = new ArrayList<>();
         for (int i = 0; i < 3; i++) origins.add(origin(TestSupport.origin(TestSupport.fixed(200, "ok"))));
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withName("edge")
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withName("edge")
                 .withStats(StatsRegistry.builder().perHostClusters(true).maxClusters(2).build()));
         StatsRegistry r = proxy.getStats();
         HttpClient client = client(proxy);
@@ -372,7 +372,7 @@ class MetricsTest {
     void lruEvictsTheClusterUsedLeastRecently() throws Exception {
         List<HttpServer> origins = new ArrayList<>();
         for (int i = 0; i < 3; i++) origins.add(origin(TestSupport.origin(TestSupport.fixed(200, "ok"))));
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withName("edge").withStats(StatsRegistry.builder()
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withName("edge").withStats(StatsRegistry.builder()
                 .perHostClusters(true).maxClusters(2).clusterOverflow(StatsRegistry.Overflow.LRU).build()));
         StatsRegistry r = proxy.getStats();
         for (HttpServer o : origins) {
@@ -396,7 +396,7 @@ class MetricsTest {
             exchange.getResponseHeaders().set("Cache-Control", "max-age=60");
             TestSupport.fixed(200, "cached").handle(exchange);
         }));
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withName("edge").withMetrics(true)
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withName("edge").withMetrics(true)
                 .withHttpCache(HttpCache.builder().store(new MemoryCacheStore(1 << 20)).build())
                 .withSharedServerConnectionPool(true)
                 .withFiltersSource(ConcurrencyLimiter.builder().permits(10).build()));
@@ -439,7 +439,7 @@ class MetricsTest {
 
     @Test
     void everyStatsSourceAmongTheFiltersIsRegisteredUnderItsPrefix() throws Exception {
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withName("edge").withMetrics(true)
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withName("edge").withMetrics(true)
                 .withFiltersSource(ConcurrencyLimiter.builder().permits(10).build())
                 .plusFiltersSource(HttpFiltersChain.of(new CountingSource("my_filter", 1),
                         ConcurrencyLimiter.builder().permits(5).build()))
@@ -457,7 +457,7 @@ class MetricsTest {
 
     @Test
     void aStatsSourceNeverGetsAPrefixAnotherWasNumberedInto() throws Exception {
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withName("edge").withMetrics(true)
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withName("edge").withMetrics(true)
                 .withFiltersSource(new CountingSource("x", 1))
                 .plusFiltersSource(new CountingSource("x", 2))
                 .plusFiltersSource(new CountingSource("x_2", 3))
@@ -474,7 +474,7 @@ class MetricsTest {
         for (String prefix : java.util.Arrays.asList(null, "", "has space", "a..b", ".a", "a.", "server", "cache",
                 "cluster", "http", "http2", "listener", "server.mine")) {
             IllegalArgumentException e = org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
-                    () -> proxies.start(MicroProxy.bootstrap().withMetrics(true)
+                    () -> proxies.start(TestBootstrap.bootstrap().withMetrics(true)
                             .withFiltersSource(new CountingSource(prefix, 1))), String.valueOf(prefix));
             assertTrue(e.getMessage().contains("CountingSource"), e.getMessage());
         }
@@ -482,9 +482,9 @@ class MetricsTest {
 
     @Test
     void statsSourcePrefixesMatterOnlyWithMetrics() throws Exception {
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withFiltersSource(new CountingSource("server", 1)));
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withFiltersSource(new CountingSource("server", 1)));
         assertNull(proxy.getStats().get("server.registered"));
-        HttpProxyServer dotted = proxies.start(MicroProxy.bootstrap().withMetrics(true)
+        HttpProxyServer dotted = proxies.start(TestBootstrap.bootstrap().withMetrics(true)
                 .withFiltersSource(new CountingSource("my_team.limiter", 5))
                 .plusFiltersSource(new CountingSource("my_team.limiter", 6)));
         assertEquals(5, value(dotted.getStats(), "my_team.limiter.registered"));
@@ -493,7 +493,7 @@ class MetricsTest {
 
     @Test
     void theConnectionStreamAndHeaderLimitStatsAreRegistered() throws Exception {
-        HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withName("edge").withMetrics(true));
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withName("edge").withMetrics(true));
         StatsRegistry r = proxy.getStats();
         for (String name : List.of("downstream_cx_max_requests_reached", "downstream_cx_max_duration_reached",
                 "downstream_rq_timeout", "downstream_rq_idle_timeout", "downstream_rq_max_duration_reached",
@@ -511,7 +511,7 @@ class MetricsTest {
     @Test
     void tlsInspectorCountsTheClientHellosItReads() throws Exception {
         try (Socket refusing = TestSupport.refusingPort()) {
-            HttpProxyServer proxy = proxies.start(MicroProxy.bootstrap().withName("edge").withMetrics(true)
+            HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withName("edge").withMetrics(true)
                     .withTransparent(true).withTransparentTlsPort(refusing.getLocalPort()));
             StatsRegistry r = proxy.getStats();
             // TLS without a CONNECT: the proxy reads its ClientHello for the server name.

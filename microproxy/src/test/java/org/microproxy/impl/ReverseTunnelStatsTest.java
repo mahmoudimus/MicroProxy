@@ -36,6 +36,7 @@ import org.microproxy.RelayOptions;
 import org.microproxy.RetryBackoff;
 import org.microproxy.ReverseProxyMode;
 import org.microproxy.SslContextSource;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 import org.microproxy.TunnelTestAgent;
 import org.microproxy.TunnelTokens;
@@ -89,7 +90,7 @@ class ReverseTunnelStatsTest {
 
     /** A relay on any port, its agents on a tunnel port of its own, with {@code stats}, configured further by {@code more}. */
     private DefaultHttpProxyServer relay(StatsRegistry stats, Consumer<HttpProxyServerBootstrap> more) {
-        HttpProxyServerBootstrap b = MicroProxy.bootstrap().withPort(0).withRelay(options().build()).withStats(stats);
+        HttpProxyServerBootstrap b = TestBootstrap.bootstrap().withPort(0).withRelay(options().build()).withStats(stats);
         more.accept(b);
         DefaultHttpProxyServer server = (DefaultHttpProxyServer) b.start();
         servers.add(server);
@@ -251,7 +252,7 @@ class ReverseTunnelStatsTest {
 
     @Test
     void withoutMetricsNothingIsCounted() throws Exception {
-        DefaultHttpProxyServer relay = (DefaultHttpProxyServer) MicroProxy.bootstrap().withPort(0)
+        DefaultHttpProxyServer relay = (DefaultHttpProxyServer) TestBootstrap.bootstrap().withPort(0)
                 .withRelay(options().build()).start();
         servers.add(relay);
         agent(relay);
@@ -366,7 +367,7 @@ class ReverseTunnelStatsTest {
         HttpServer origin = TestSupport.origin(TestSupport.fixed(200, "from the backend"));
         closing.add(() -> origin.stop(0));
         StatsRegistry agentStats = StatsRegistry.create();
-        HttpProxyServer agent = MicroProxy.bootstrap().withStats(agentStats).withAgent(AgentOptions.builder()
+        HttpProxyServer agent = TestBootstrap.bootstrap().withStats(agentStats).withAgent(AgentOptions.builder()
                 .relay(URI.create("https://localhost:" + listener(relay).address().getPort()))
                 .backend("notebooks")
                 .target(ReverseProxyMode.parse("http://127.0.0.1:" + origin.getAddress().getPort()))
@@ -455,7 +456,7 @@ class ReverseTunnelStatsTest {
 
     @Test
     void tunnelsIsEmptyOnAProxyThatIsNoRelay() throws Exception {
-        HttpProxyServer proxy = MicroProxy.bootstrap().withPort(0)
+        HttpProxyServer proxy = TestBootstrap.bootstrap().withPort(0)
                 .withAdmin(new InetSocketAddress(TestSupport.LOOPBACK, 0)).start();
         servers.add(proxy);
         HttpResponse<String> json = admin(proxy, "/tunnels?format=json");
@@ -511,7 +512,7 @@ class ReverseTunnelStatsTest {
     @Test
     @SuppressWarnings("unchecked")
     void configDumpShowsTheAgentWithoutItsTokenOrProxyPassword() {
-        DefaultHttpProxyServerBootstrap b = (DefaultHttpProxyServerBootstrap) MicroProxy.bootstrap().withPort(0)
+        DefaultHttpProxyServerBootstrap b = (DefaultHttpProxyServerBootstrap) TestBootstrap.bootstrap().withPort(0)
                 .withAgent(AgentOptions.builder()
                         .relay(URI.create("https://relay.example.com"))
                         .backend("notebooks")
@@ -558,7 +559,7 @@ class ReverseTunnelStatsTest {
     @Test
     @SuppressWarnings("unchecked")
     void configDumpShowsTheAgentsHealthCheckUserForwardingAndTcpPorts() {
-        DefaultHttpProxyServerBootstrap b = (DefaultHttpProxyServerBootstrap) MicroProxy.bootstrap().withPort(0)
+        DefaultHttpProxyServerBootstrap b = (DefaultHttpProxyServerBootstrap) TestBootstrap.bootstrap().withPort(0)
                 .withAgent(AgentOptions.builder()
                         .relay(URI.create("https://relay.example.com"))
                         .backend("notebooks")

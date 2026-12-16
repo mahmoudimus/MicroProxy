@@ -33,6 +33,7 @@ import org.microproxy.ReverseProxyMode;
 import org.microproxy.ProxyProtocolMode;
 import org.microproxy.ServerState;
 import org.microproxy.SslContextSource;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 import org.microproxy.TunnelTokens;
 import org.microproxy.tls.SelfSignedSslContextSource;
@@ -94,7 +95,7 @@ class TunnelBootstrapTest {
 
     /** A plain proxy on any port, with a TLS listener so that a relay's agents have TLS. */
     private static HttpProxyServerBootstrap tlsProxy() {
-        return MicroProxy.bootstrap().withPort(0).withSslContextSource(TLS);
+        return TestBootstrap.bootstrap().withPort(0).withSslContextSource(TLS);
     }
 
     private static String refused(HttpProxyServerBootstrap b) {
@@ -122,7 +123,7 @@ class TunnelBootstrapTest {
         assertTrue(relay.contains("relay (withRelay)"), relay);
         assertTrue(relay.contains("--tunnel-port, tunnel_port"), "names the flag and the property too: " + relay);
         // An agent is (T05): it starts, and dials its relay meanwhile.
-        startsAsAgent(MicroProxy.bootstrap().withPort(0)
+        startsAsAgent(TestBootstrap.bootstrap().withPort(0)
                 .withAgent(agent().target(ReverseProxyMode.parse("http://localhost:8080")).build()));
     }
 
@@ -135,17 +136,17 @@ class TunnelBootstrapTest {
 
     @Test
     void aRelayServesNoSocksOrTransparentClients() {
-        assertTrue(refused(MicroProxy.bootstrap().withPort(0).withSocksServer(true)
+        assertTrue(refused(TestBootstrap.bootstrap().withPort(0).withSocksServer(true)
                 .withRelay(relay().allowPlaintextForTests(true).build())).contains("SOCKS"));
-        assertTrue(refused(MicroProxy.bootstrap().withPort(0).withSocksDetection(true)
+        assertTrue(refused(TestBootstrap.bootstrap().withPort(0).withSocksDetection(true)
                 .withRelay(relay().allowPlaintextForTests(true).build())).contains("SOCKS"));
-        assertTrue(refused(MicroProxy.bootstrap().withPort(0).withTransparent(true)
+        assertTrue(refused(TestBootstrap.bootstrap().withPort(0).withTransparent(true)
                 .withRelay(relay().allowPlaintextForTests(true).build())).contains("transparent"));
     }
 
     @Test
     void anAgentServesNoSocksClients() {
-        String e = refused(MicroProxy.bootstrap().withPort(0).withSocksServer(true)
+        String e = refused(TestBootstrap.bootstrap().withPort(0).withSocksServer(true)
                 .withAgent(agent().target(ReverseProxyMode.parse("http://localhost:8080")).build()));
         assertTrue(e.startsWith("an agent (withAgent)"), e);
     }
@@ -158,17 +159,17 @@ class TunnelBootstrapTest {
 
     @Test
     void aRelayTakesCredentialsOnlyInsideTlsUnlessATestAllowsPlaintext() {
-        String e = refused(MicroProxy.bootstrap().withPort(0).withRelay(relay().build()));
+        String e = refused(TestBootstrap.bootstrap().withPort(0).withRelay(relay().build()));
         assertTrue(e.contains("only inside TLS"), e);
         // A tunnel port of its own, with TLS of its own, is enough: such a relay starts, its user
         // requests going down the tunnels.
-        DefaultHttpProxyServer server = (DefaultHttpProxyServer) MicroProxy.bootstrap().withPort(0)
+        DefaultHttpProxyServer server = (DefaultHttpProxyServer) TestBootstrap.bootstrap().withPort(0)
                 .withRelay(relay().tunnelPort(0).tls(TLS).build()).start();
         started.add(server);
         assertTrue(server.tunnel instanceof TunnelListener, String.valueOf(server.tunnel));
         assertSame(((TunnelListener) server.tunnel).registry(), server.tunnels);
         // A relay with neither a tunnel port nor agents on the user listener (sameListener) does not start.
-        String listener = assertThrows(UnsupportedOperationException.class, () -> MicroProxy.bootstrap().withPort(0)
+        String listener = assertThrows(UnsupportedOperationException.class, () -> TestBootstrap.bootstrap().withPort(0)
                 .withRelay(relay().allowPlaintextForTests(true).build()).start()).getMessage();
         assertTrue(listener.contains("relay (withRelay)") && listener.contains("tunnelPort"), listener);
     }
@@ -181,7 +182,7 @@ class TunnelBootstrapTest {
 
     @Test
     void agentsUpgradeWithHttp1SoAnH2cOnlyListenerNeedsATunnelPort() {
-        String e = refused(MicroProxy.bootstrap().withPort(0).withHttp2CleartextOnly(true)
+        String e = refused(TestBootstrap.bootstrap().withPort(0).withHttp2CleartextOnly(true)
                 .withRelay(relay().allowPlaintextForTests(true).build()));
         assertTrue(e.contains("h2c-only"), e);
     }
@@ -227,12 +228,12 @@ class TunnelBootstrapTest {
 
     @Test
     void anAgentNeedsATarget() {
-        String e = refused(MicroProxy.bootstrap().withPort(0).withAgent(agent().build()));
+        String e = refused(TestBootstrap.bootstrap().withPort(0).withAgent(agent().build()));
         assertTrue(e.contains("needs a target"), e);
         // The reverse proxy's upstream will do, and so will the same one twice.
-        startsAsAgent(MicroProxy.bootstrap().withPort(0)
+        startsAsAgent(TestBootstrap.bootstrap().withPort(0)
                 .withReverseProxy("http://localhost:8080").withAgent(agent().build()));
-        startsAsAgent(MicroProxy.bootstrap().withPort(0)
+        startsAsAgent(TestBootstrap.bootstrap().withPort(0)
                 .withReverseProxy("http://localhost:8080")
                 .withAgent(agent().target(ReverseProxyMode.parse("http://localhost:8080")).build()));
     }
@@ -242,32 +243,32 @@ class TunnelBootstrapTest {
         // A backend name may have '_' (TunnelPrincipal), but MicroProxy-Backend takes none.
         AgentOptions options = agent().backend("note_books").target(ReverseProxyMode.parse("http://localhost:8080"))
                 .build();
-        String e = refused(MicroProxy.bootstrap().withPort(0).withAgent(options));
+        String e = refused(TestBootstrap.bootstrap().withPort(0).withAgent(options));
         assertTrue(e.contains("MicroProxy-Backend") && e.contains("'_' is not allowed") && e.contains("note_books"), e);
     }
 
     @Test
     void anAgentTakesNoProxyProtocol() {
         for (ProxyProtocolMode mode : List.of(ProxyProtocolMode.REQUIRED, ProxyProtocolMode.OPTIONAL)) {
-            String e = refused(MicroProxy.bootstrap().withPort(0).withAcceptProxyProtocol(mode)
+            String e = refused(TestBootstrap.bootstrap().withPort(0).withAcceptProxyProtocol(mode)
                     .withAgent(agent().target(ReverseProxyMode.parse("http://localhost:8080")).build()));
             assertTrue(e.contains("PROXY protocol"), mode + ": " + e);
         }
-        String e = refused(MicroProxy.bootstrap().withPort(0).withAcceptProxyProtocol(true)
+        String e = refused(TestBootstrap.bootstrap().withPort(0).withAcceptProxyProtocol(true)
                 .withAgent(agent().target(ReverseProxyMode.parse("http://localhost:8080")).build()));
         assertTrue(e.contains("PROXY protocol"), e);
     }
 
     @Test
     void anAgentsTargetAndTheReverseProxyMustAgree() {
-        String e = refused(MicroProxy.bootstrap().withPort(0).withReverseProxy("http://localhost:8081")
+        String e = refused(TestBootstrap.bootstrap().withPort(0).withReverseProxy("http://localhost:8081")
                 .withAgent(agent().target(ReverseProxyMode.parse("http://localhost:8080")).build()));
         assertTrue(e.contains("differs"), e);
     }
 
     @Test
     void anAgentsTargetIsNoTcpUpstream() {
-        String e = refused(MicroProxy.bootstrap().withPort(0).withReverseProxy("tcp://localhost:5432")
+        String e = refused(TestBootstrap.bootstrap().withPort(0).withReverseProxy("tcp://localhost:5432")
                 .withAgent(agent().build()));
         assertTrue(e.contains("not reverse:tcp://localhost:5432"), e);
     }
@@ -275,14 +276,14 @@ class TunnelBootstrapTest {
     @Test
     void anAgentTakesAnH2cTargetWithHttp2ToServersOn() {
         ReverseProxyMode h2c = ReverseProxyMode.parse("h2c://localhost:50051");
-        startsAsAgent(MicroProxy.bootstrap().withPort(0).withAgent(agent().target(h2c).build()));
+        startsAsAgent(TestBootstrap.bootstrap().withPort(0).withAgent(agent().target(h2c).build()));
         // HTTP/2 with prior knowledge or nothing: the error names the agent's target, not a reverse proxy.
-        String e = refused(MicroProxy.bootstrap().withPort(0).withHttp2Upstream(false)
+        String e = refused(TestBootstrap.bootstrap().withPort(0).withHttp2Upstream(false)
                 .withAgent(agent().target(h2c).build()));
         assertEquals("an agent's h2c:// target (AgentOptions.Builder.target, --tunnel-to, tunnel_to) is spoken to in"
                 + " HTTP/2 only, so HTTP/2 to servers (withHttp2Upstream, --http2-upstream, http2_upstream) cannot be"
                 + " off", e);
-        String reverse = refused(MicroProxy.bootstrap().withPort(0).withHttp2Upstream(false)
+        String reverse = refused(TestBootstrap.bootstrap().withPort(0).withHttp2Upstream(false)
                 .withReverseProxy("h2c://localhost:50051"));
         assertTrue(reverse.startsWith("an h2c:// reverse proxy upstream is spoken to in HTTP/2 only"), reverse);
     }
@@ -293,7 +294,7 @@ class TunnelBootstrapTest {
         String relay = refused(tlsProxy().withRelay(relay().build()));
         assertTrue(relay.startsWith("a relay (withRelay) carries its tunnels over HTTP/2"), relay);
         assertTrue(relay.contains("http2-codec"), relay);
-        String agent = refused(MicroProxy.bootstrap().withPort(0)
+        String agent = refused(TestBootstrap.bootstrap().withPort(0)
                 .withAgent(agent().target(ReverseProxyMode.parse("http://localhost:8080")).build()));
         assertTrue(agent.contains("http2-codec"), agent);
     }
@@ -302,7 +303,7 @@ class TunnelBootstrapTest {
     void theOptionsAreCopiedWithTheBootstrap() {
         RelayOptions relayOptions = relay().build();
         AgentOptions agentOptions = agent().build();
-        DefaultHttpProxyServerBootstrap b = (DefaultHttpProxyServerBootstrap) MicroProxy.bootstrap()
+        DefaultHttpProxyServerBootstrap b = (DefaultHttpProxyServerBootstrap) TestBootstrap.bootstrap()
                 .withRelay(relayOptions).withAgent(agentOptions);
         DefaultHttpProxyServerBootstrap copy = b.copy();
         assertSame(relayOptions, copy.relay);
@@ -370,7 +371,7 @@ class TunnelBootstrapTest {
     }
 
     private HttpProxyServer start(Recorder recorder, Duration drainTime) {
-        DefaultHttpProxyServerBootstrap b = (DefaultHttpProxyServerBootstrap) MicroProxy.bootstrap().withPort(0)
+        DefaultHttpProxyServerBootstrap b = (DefaultHttpProxyServerBootstrap) TestBootstrap.bootstrap().withPort(0)
                 .withDrainTime(drainTime);
         b.tunnelServiceForTests = server -> {
             recorder.server.set(server);
@@ -520,7 +521,7 @@ class TunnelBootstrapTest {
     void tunnelsThatFailToStartStopTheServer() {
         Recorder recorder = new Recorder();
         recorder.failStart = new IllegalStateException("cannot bind the tunnel port");
-        DefaultHttpProxyServerBootstrap b = (DefaultHttpProxyServerBootstrap) MicroProxy.bootstrap().withPort(0);
+        DefaultHttpProxyServerBootstrap b = (DefaultHttpProxyServerBootstrap) TestBootstrap.bootstrap().withPort(0);
         b.tunnelServiceForTests = server -> {
             recorder.server.set(server);
             return recorder;
@@ -548,7 +549,7 @@ class TunnelBootstrapTest {
 
     @Test
     void aProxyWithoutTunnelsHasNoTunnelService() {
-        DefaultHttpProxyServerBootstrap b = (DefaultHttpProxyServerBootstrap) MicroProxy.bootstrap().withPort(0);
+        DefaultHttpProxyServerBootstrap b = (DefaultHttpProxyServerBootstrap) TestBootstrap.bootstrap().withPort(0);
         DefaultHttpProxyServer server = (DefaultHttpProxyServer) b.start();
         started.add(server);
         assertEquals(null, server.tunnel);

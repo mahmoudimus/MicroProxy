@@ -21,6 +21,7 @@ import org.microproxy.HttpFiltersChain;
 import org.microproxy.HttpFiltersSource;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.MicroProxy;
+import org.microproxy.TestBootstrap;
 import org.microproxy.WebSocketTestSupport;
 import org.microproxy.cache.HttpCache;
 import org.microproxy.extras.HttpLogger;
@@ -63,7 +64,7 @@ class ScriptedObservabilityTest {
     @Test
     void serverResponses() throws Exception {
         origin = origin(echo());
-        proxy = MicroProxy.bootstrap().withPort(0).withFiltersSource(script(TAG_SOURCE)).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withFiltersSource(script(TAG_SOURCE)).start();
         HttpResponse<String> plain = get(client(proxy), url(origin, "/"));
         assertEquals("server", header(plain, "x-source"));
         assertEquals("200", header(plain, "x-upstream"));
@@ -85,7 +86,7 @@ class ScriptedObservabilityTest {
                     res.headers["X-Scripted"] = "yes"
                 """);
         HttpLogger logger = HttpLogger.builder().level(HttpLogger.Level.HEADERS).sink(log::add).build();
-        proxy = MicroProxy.bootstrap().withPort(0).withFiltersSource(HttpFiltersChain.of(logger, script)).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withFiltersSource(HttpFiltersChain.of(logger, script)).start();
         assertEquals("yes", header(get(client(proxy), url(origin, "/")), "x-scripted"));
         for (int i = 0; i < 200 && log.size() < 2; i++) Thread.sleep(10);
         assertEquals(2, log.size(), log.toString());
@@ -97,7 +98,7 @@ class ScriptedObservabilityTest {
     @Test
     void theClientsProtocolIsOnTheContext() throws Exception {
         origin = origin(echo());
-        proxy = MicroProxy.bootstrap().withPort(0).withHttp2Cleartext(true).withFiltersSource(script("""
+        proxy = TestBootstrap.bootstrap().withPort(0).withHttp2Cleartext(true).withFiltersSource(script("""
                 def on_response(req, res, ctx):
                     res.headers["X-Protocol"] = ctx.protocol
                 """)).start();
@@ -111,7 +112,7 @@ class ScriptedObservabilityTest {
     @Test
     void theConnectResponseIsTheProxys() throws Exception {
         origin = origin(echo());
-        proxy = MicroProxy.bootstrap().withPort(0).withFiltersSource(script(TAG_SOURCE)).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withFiltersSource(script(TAG_SOURCE)).start();
         try (RawHttp http = new RawHttp(proxy.getListenAddress())) {
             RawHttp.Response connect = http.send("CONNECT", "127.0.0.1:" + origin.getAddress().getPort());
             assertEquals(200, connect.status());
@@ -142,7 +143,7 @@ class ScriptedObservabilityTest {
         }).build();
         HttpFiltersSource teapotOnly = (request, flow) -> request.uri().endsWith("/teapot") ? teapot : null;
         // The cache first, so the script sees its answers.
-        proxy = MicroProxy.bootstrap().withPort(0)
+        proxy = TestBootstrap.bootstrap().withPort(0)
                 .withFiltersSource(HttpFiltersChain.of(teapotOnly, HttpCache.builder().build(), script(TAG_SOURCE)))
                 .start();
         HttpClient client = client(proxy);
@@ -176,7 +177,7 @@ class ScriptedObservabilityTest {
     @Test
     void timings() throws Exception {
         origin = origin(echo());
-        proxy = MicroProxy.bootstrap().withPort(0).withFiltersSource(script("""
+        proxy = TestBootstrap.bootstrap().withPort(0).withFiltersSource(script("""
                 def known(t):
                     return [f for f in ["dns_ms", "connect_ms", "tls_ms", "client_tls_ms", "ttfb_ms", "total_ms"]
                             if getattr(t, f) != None]
@@ -241,7 +242,7 @@ class ScriptedObservabilityTest {
 
     @Test
     void webSocketFramesSeeTheUpgradeTimings() throws Exception {
-        proxy = MicroProxy.bootstrap().withPort(0).withFiltersSource(script("""
+        proxy = TestBootstrap.bootstrap().withPort(0).withFiltersSource(script("""
                 def on_websocket_frame(req, frame, ctx):
                     if frame.type == "text" and frame.from_client:
                         t = ctx.timings

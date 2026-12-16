@@ -651,7 +651,9 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
             socket = s;
             if (settled.get()) return;
             int millis = (int) Math.min(Integer.MAX_VALUE, Math.max(1, timeout.toMillis()));
-            s.connect(new InetSocketAddress(to.host(), to.port()), millis);
+            TargetResolver resolver = targets;
+            s.connect(resolver != null ? resolver.resolve(to.host(), to.port()) : new InetSocketAddress(to.host(), to.port()),
+                    millis);
             s.setSoTimeout(millis);
             OutputStream out = new BufferedOutputStream(s.getOutputStream(), 16 * 1024);
             // The head goes at once, framed as the request's head says: it does not wait for the
@@ -749,6 +751,39 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
         if (c < 0) throw new IOException("the mirror closed the connection before a whole response head");
         String s = b.toString(ISO_8859_1);
         return s.endsWith("\r") ? s.substring(0, s.length() - 1) : s;
+    }
+
+    /**
+     * How the proxy running a mirror turns a copy's target into the address to connect to, and
+     * judges it ({@link org.microproxy.DestinationPolicy}): the proxy sets one when it starts
+     * ({@link #resolveTargetsWith}).
+     */
+    @FunctionalInterface
+    public interface TargetResolver {
+        /**
+         * Resolves {@code host} and checks the address that is connected to.
+         *
+         * @param host the target's host
+         * @param port the target's port
+         * @return the address to connect to
+         * @throws IOException if the target cannot be resolved, or its address is not allowed
+         */
+        java.net.InetSocketAddress resolve(String host, int port) throws IOException;
+    }
+
+    private volatile TargetResolver targets;
+
+    /**
+     * Has copies connect to what {@code resolver} says. The proxy that runs the mirror calls this:
+     * its resolver, and its destination policy with it, apply to the mirror's own target (which the
+     * operator configured, and so needs no allowance) and to every target a filter or script chose
+     * for one request ({@link Choice#copyTo}), which the whole policy judges. Without one, copies
+     * connect as the JDK resolves the target.
+     *
+     * @param resolver the resolver, or null for none
+     */
+    public void resolveTargetsWith(TargetResolver resolver) {
+        this.targets = resolver;
     }
 
     /** A mirror's address: a host name or IP address (an IPv6 one without brackets) and a port. */

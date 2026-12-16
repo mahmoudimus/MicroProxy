@@ -87,7 +87,7 @@ class StrippedRequestHeadersTest {
 
     @Test
     void tracingHeadersPassUnlessAsked() {
-        proxy = MicroProxy.bootstrap().withPort(0).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).start();
         String echoed = fetch(client(proxy), TestSupport.url(origin, "/"));
         assertEquals(List.of("00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"),
                 echoedHeader(echoed, "traceparent"));
@@ -96,7 +96,7 @@ class StrippedRequestHeadersTest {
 
     @Test
     void tracingHeadersAreRemovedButRequestIdsKept() {
-        proxy = MicroProxy.bootstrap().withPort(0).withoutTracingHeadersUpstream().start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withoutTracingHeadersUpstream().start();
         String echoed = fetch(client(proxy), TestSupport.url(origin, "/"));
         assertNoTracingHeaders(echoed);
         assertEquals(List.of("req-1"), echoedHeader(echoed, "X-Request-Id"), "X-Request-Id is not a tracing header");
@@ -104,7 +104,7 @@ class StrippedRequestHeadersTest {
 
     @Test
     void headersFiltersAddAreRemovedTooAndMoreNamesCanBeAdded() {
-        proxy = MicroProxy.bootstrap().withPort(0)
+        proxy = TestBootstrap.bootstrap().withPort(0)
                 .withFiltersSource(HttpFilters.builder()
                         .beforeSending(request -> {
                             request.headers().set("traceparent", "00-added-by-a-filter-01");
@@ -127,7 +127,7 @@ class StrippedRequestHeadersTest {
         CertificateAuthority proxyCa = CertificateAuthority.generate("Strip Proxy CA");
         HttpsServer secure = TestSupport.httpsOrigin(originCa.serverContext("127.0.0.1"), echo());
         try {
-            proxy = MicroProxy.bootstrap().withPort(0).withoutTracingHeadersUpstream()
+            proxy = TestBootstrap.bootstrap().withPort(0).withoutTracingHeadersUpstream()
                     .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext())).start();
             assertNoTracingHeaders(fetch(client(proxy, proxyCa.clientContext()), TestSupport.url(secure, "/")));
         } finally {
@@ -138,13 +138,13 @@ class StrippedRequestHeadersTest {
     @Test
     void connectRequestsToAChainedProxyAreStripped() throws Exception {
         List<String> connectHeaders = new CopyOnWriteArrayList<>();
-        HttpProxyServer upstream = proxies.start(MicroProxy.bootstrap().plusActivityTracker(new ActivityTrackerAdapter() {
+        HttpProxyServer upstream = proxies.start(TestBootstrap.bootstrap().plusActivityTracker(new ActivityTrackerAdapter() {
             @Override
             public void requestReceivedFromClient(FlowContext flowContext, org.microproxy.http.HttpRequest request) {
                 request.headers().forEach(e -> connectHeaders.add(e.getKey().toLowerCase(Locale.ROOT)));
             }
         }));
-        proxy = MicroProxy.bootstrap().withPort(0).withoutTracingHeadersUpstream()
+        proxy = TestBootstrap.bootstrap().withPort(0).withoutTracingHeadersUpstream()
                 .withChainProxyManager(ChainTestSupport.always(ChainTestSupport.http(upstream.getListenAddress())))
                 .start();
         String target = "127.0.0.1:" + origin.getAddress().getPort();
@@ -162,16 +162,16 @@ class StrippedRequestHeadersTest {
 
     @Test
     void configurationFromPropertiesAndTheCommandLine() throws Exception {
-        HttpProxyServerBootstrap b = MicroProxy.bootstrap().withStrippedRequestHeaders("A", "b", "a", " ");
+        HttpProxyServerBootstrap b = TestBootstrap.bootstrap().withStrippedRequestHeaders("A", "b", "a", " ");
         assertEquals(List.of("A", "b"), BootstrapView.strippedRequestHeaders(b), "no duplicates, case-insensitively");
         b.withStrippedRequestHeaders();
         assertEquals(List.of(), BootstrapView.strippedRequestHeaders(b));
-        assertThrows(IllegalArgumentException.class, () -> MicroProxy.bootstrap().withStrippedRequestHeaders("bad name"));
+        assertThrows(IllegalArgumentException.class, () -> TestBootstrap.bootstrap().withStrippedRequestHeaders("bad name"));
 
         java.nio.file.Path props = java.nio.file.Files.createTempFile("strip", ".properties");
         try {
             java.nio.file.Files.writeString(props, "strip_tracing_headers=true\nstrip_request_headers=X-Request-Id, X-Other\n");
-            List<String> fromFile = BootstrapView.strippedRequestHeaders(MicroProxy.bootstrapFromFile(props));
+            List<String> fromFile = BootstrapView.strippedRequestHeaders(TestBootstrap.bootstrapFromFile(props));
             assertTrue(fromFile.containsAll(HttpHeaderNames.TRACING_HEADERS));
             assertTrue(fromFile.containsAll(List.of("X-Request-Id", "X-Other")));
         } finally {

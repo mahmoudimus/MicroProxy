@@ -55,6 +55,7 @@ import org.microproxy.RelayOptions;
 import org.microproxy.RetryBackoff;
 import org.microproxy.ReverseProxyMode;
 import org.microproxy.SslContextSource;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 import org.microproxy.TunnelAuthenticator;
 import org.microproxy.TunnelTokens;
@@ -197,7 +198,7 @@ class TunnelClientCertTest {
     }
 
     private TunnelListener relay(RelayOptions.Builder options) {
-        return relay(options, MicroProxy.bootstrap().withPort(0));
+        return relay(options, TestBootstrap.bootstrap().withPort(0));
     }
 
     private TunnelListener relay(RelayOptions.Builder options, HttpProxyServerBootstrap bootstrap) {
@@ -336,7 +337,7 @@ class TunnelClientCertTest {
         closing.add(() -> origin.stop(0));
         // A real relay and a real agent whose listener's connections serve one request each, with
         // one tunnel and a backoff long enough that a retired tunnel would leave users with 503.
-        HttpProxyServer agent = MicroProxy.bootstrap().withMaxRequestsPerConnection(1).withAgent(AgentOptions.builder()
+        HttpProxyServer agent = TestBootstrap.bootstrap().withMaxRequestsPerConnection(1).withAgent(AgentOptions.builder()
                 .relay(URI.create("https://localhost:" + relay.address().getPort()))
                 .backend("notebooks")
                 .target(ReverseProxyMode.parse("http://127.0.0.1:" + origin.getAddress().getPort()))
@@ -361,7 +362,7 @@ class TunnelClientCertTest {
         closing.add(() -> origin.stop(0));
         KeyMaterial key = agentKey("notebooks");
         // A real agent: its dialer presents the certificate; it sends no token.
-        HttpProxyServer agent = MicroProxy.bootstrap().withAgent(AgentOptions.builder()
+        HttpProxyServer agent = TestBootstrap.bootstrap().withAgent(AgentOptions.builder()
                 .relay(URI.create("https://localhost:" + relay.address().getPort()))
                 .backend("notebooks")
                 .target(ReverseProxyMode.parse("http://127.0.0.1:" + origin.getAddress().getPort()))
@@ -453,7 +454,7 @@ class TunnelClientCertTest {
         // The tunnel port uses the listener's TLS (no RelayOptions.tls); only the tunnel port asks.
         TunnelListener relay = relay(RelayOptions.builder().authenticator(TunnelAuthenticator.anyOf(TOKENS, CERTS))
                 .tunnelPort(0).agentTrust(List.of(AGENT_CA.getCertificate())),
-                MicroProxy.bootstrap().withPort(0).withSslContextSource(RELAY_TLS));
+                TestBootstrap.bootstrap().withPort(0).withSslContextSource(RELAY_TLS));
         InetSocketAddress user = relayServer.getListenAddress();
 
         Recording userKeys = new Recording();
@@ -469,7 +470,7 @@ class TunnelClientCertTest {
 
     @Test
     void agentTrustNeedsTlsThatGivesItsKeyMaterial() {
-        HttpProxyServer plain = MicroProxy.bootstrap().withPort(0).start();
+        HttpProxyServer plain = TestBootstrap.bootstrap().withPort(0).start();
         closing.add(plain::abort);
         DefaultHttpProxyServer server = (DefaultHttpProxyServer) plain;
         SslContextSource contextOnly = RELAY_TLS::getSslContext;
@@ -660,7 +661,7 @@ class TunnelClientCertTest {
                 RELAY_KEY.chain().toArray(X509Certificate[]::new),
                 new TrustManager[] {SslContexts.trustManagerOf(SslContexts.trusting(USERS_CA.getCertificate()))});
         TunnelListener relay = relay(options(TunnelAuthenticator.anyOf(tokens, CERTS)).sameListener(true),
-                MicroProxy.bootstrap().withPort(0).withSslContextSource(() -> usersListener)
+                TestBootstrap.bootstrap().withPort(0).withSslContextSource(() -> usersListener)
                         .withAuthenticateSslClients(true));
         int userPort = relayServer.getListenAddress().getPort();
         // A user's certificate that names the backend, which the listener verifies and takes.

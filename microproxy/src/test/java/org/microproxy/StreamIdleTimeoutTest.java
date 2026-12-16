@@ -52,7 +52,7 @@ class StreamIdleTimeoutTest {
 
     /** A reverse proxy to the echo origin, serving h2c, with a long idle connection timeout. */
     private HttpProxyServerBootstrap h2c(String upstream) {
-        return MicroProxy.bootstrap().withPort(0).withMetrics(true).plusActivityTracker(flows)
+        return TestBootstrap.bootstrap().withPort(0).withMetrics(true).plusActivityTracker(flows)
                 .withIdleConnectionTimeout(Duration.ofSeconds(30)).withReverseProxy("http://" + upstream)
                 .withHttp2Cleartext(true);
     }
@@ -181,7 +181,7 @@ class StreamIdleTimeoutTest {
     void anHttp3StreamThatStallsGets408WithSiWhileAnotherKeepsSending() throws Exception {
         String upstream = upstream();
         SelfSignedSslContextSource tls = new SelfSignedSslContextSource();
-        proxy = MicroProxy.bootstrap().withPort(0).withMetrics(true).plusActivityTracker(flows)
+        proxy = TestBootstrap.bootstrap().withPort(0).withMetrics(true).plusActivityTracker(flows)
                 .withIdleConnectionTimeout(Duration.ofSeconds(30)).withReverseProxy("http://" + upstream)
                 .withSslContextSource(tls).withHttp3(true).withStreamIdleTimeout(IDLE).start();
         H3TestClient client = H3TestClient.connect(
@@ -221,7 +221,7 @@ class StreamIdleTimeoutTest {
         TestSupport.RawServer echo = TestSupport.rawServer(s -> s.getInputStream().transferTo(s.getOutputStream()));
         closing.add(echo);
         Duration streamIdle = Duration.ofMillis(200);
-        proxy = MicroProxy.bootstrap().withPort(0).withMetrics(true).plusActivityTracker(flows)
+        proxy = TestBootstrap.bootstrap().withPort(0).withMetrics(true).plusActivityTracker(flows)
                 .withIdleConnectionTimeout(Duration.ofSeconds(30)).withHttp2Cleartext(true)
                 .withStreamIdleTimeout(streamIdle).start();
         H2StreamClient client = h2Client("unused:1");

@@ -39,6 +39,7 @@ import org.microproxy.ResponseFlag;
 import org.microproxy.RetryBackoff;
 import org.microproxy.ReverseProxyMode;
 import org.microproxy.SslContextSource;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 import org.microproxy.TunnelTokens;
 import org.microproxy.frames.FrameDirection;
@@ -157,7 +158,7 @@ class ReverseTunnelDrainTest {
 
     private DefaultHttpProxyServer relay(FrameInterceptor interceptor) {
         SslContextSource tls = () -> TUNNEL_TLS;
-        HttpProxyServerBootstrap b = MicroProxy.bootstrap().withPort(0)
+        HttpProxyServerBootstrap b = TestBootstrap.bootstrap().withPort(0)
                 .withRelay(RelayOptions.builder().authenticator(TOKENS).tunnelPort(0).tls(tls)
                         .defaultBackend("notebooks").build())
                 .plusActivityTracker(flows);
@@ -179,7 +180,7 @@ class ReverseTunnelDrainTest {
                 .backend("notebooks").target(origin.target()).token(() -> TOKEN).trust(AGENT_TLS).connections(1)
                 .backoff(RetryBackoff.fixed(Duration.ofMillis(50)));
         if (healthCheck) options.healthCheck("/healthz", Duration.ofMillis(25), Duration.ofSeconds(2), 2, 2);
-        HttpProxyServer agent = MicroProxy.bootstrap().withDrainTime(Duration.ofSeconds(20)).withAgent(options.build())
+        HttpProxyServer agent = TestBootstrap.bootstrap().withDrainTime(Duration.ofSeconds(20)).withAgent(options.build())
                 .start();
         closing.add(agent::abort);
         TestSupport.eventually("the tunnel of agent " + origin.name,

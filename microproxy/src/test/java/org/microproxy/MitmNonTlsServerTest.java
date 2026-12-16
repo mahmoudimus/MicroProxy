@@ -72,7 +72,7 @@ class MitmNonTlsServerTest {
     }
 
     private HttpProxyServerBootstrap mitm() {
-        return MicroProxy.bootstrap().withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()));
+        return TestBootstrap.bootstrap().withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()));
     }
 
     /** CONNECTs to {@code target} through {@code proxy}, then sends a plaintext GET in the tunnel. */
@@ -135,7 +135,7 @@ class MitmNonTlsServerTest {
     void connectToPlainServerThroughChainedProxyFallsBackToATunnel() throws Exception {
         plainOrigin = plainHttpServer();
         ChainTestSupport.RequestLog upstreamLog = new ChainTestSupport.RequestLog();
-        HttpProxyServer upstream = proxies.start(MicroProxy.bootstrap().plusActivityTracker(upstreamLog));
+        HttpProxyServer upstream = proxies.start(TestBootstrap.bootstrap().plusActivityTracker(upstreamLog));
         HttpProxyServer proxy = proxies.start(mitm().withChainProxyManager(always(http(upstream.getListenAddress()))));
         String target = "127.0.0.1:" + plainOrigin.port();
         String response = plaintextThroughConnect(proxy, target);

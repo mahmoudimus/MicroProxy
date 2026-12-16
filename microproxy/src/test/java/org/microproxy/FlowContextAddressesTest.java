@@ -105,7 +105,7 @@ class FlowContextAddressesTest {
     @Test
     void anHttp1ConnectionHasTheProxysSocketAddress() throws Exception {
         startOrigin();
-        proxy = MicroProxy.bootstrap().withPort(0).withFiltersSource(recording()).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withFiltersSource(recording()).start();
         String uri = "http://" + originAuthority() + "/plain";
         try (Socket s = new Socket(TestSupport.LOOPBACK, proxy.getListenAddress().getPort())) {
             assertTrue(exchange(s, "GET " + uri, originAuthority()).startsWith("HTTP/1.1 200"));
@@ -121,7 +121,7 @@ class FlowContextAddressesTest {
     @Test
     void aProxyHeadersDestinationIsNotTheLocalAddress() throws Exception {
         startOrigin();
-        proxy = MicroProxy.bootstrap().withPort(0).withAcceptProxyProtocol(true).withFiltersSource(recording()).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withAcceptProxyProtocol(true).withFiltersSource(recording()).start();
         String uri = "http://" + originAuthority() + "/behind-lb";
         try (Socket s = new Socket(TestSupport.LOOPBACK, proxy.getListenAddress().getPort())) {
             write(s.getOutputStream(), "PROXY TCP4 203.0.113.7 198.51.100.9 40000 443\r\n");
@@ -137,7 +137,7 @@ class FlowContextAddressesTest {
     @Test
     void anH2cConnectionsStreamsHaveIt() throws Exception {
         startOrigin();
-        proxy = MicroProxy.bootstrap().withPort(0).withHttp2Cleartext(true).withFiltersSource(recording()).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withHttp2Cleartext(true).withFiltersSource(recording()).start();
         try (H2TestClient c = H2TestClient.cleartext(proxy.getListenAddress(), originAuthority()).handshake()) {
             c.get(1, "/h2c");
             assertEquals(200, c.response(1).status());
@@ -151,7 +151,7 @@ class FlowContextAddressesTest {
     @Test
     void theTlsListenerAndTheSessionsInsideItsConnectStreamsHaveIt() throws Exception {
         httpsOrigin = TestSupport.httpsOrigin(originCa.serverContext("localhost", "127.0.0.1"), TestSupport.echo());
-        proxy = MicroProxy.bootstrap().withPort(0).withSslContextSource(LISTENER_TLS).withHttp2(true)
+        proxy = TestBootstrap.bootstrap().withPort(0).withSslContextSource(LISTENER_TLS).withHttp2(true)
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
                 .withFiltersSource(recording()).start();
         String target = "localhost:" + httpsOrigin.getAddress().getPort();
@@ -175,7 +175,7 @@ class FlowContextAddressesTest {
     @Test
     void transparentTlsHasTheListenersAddress() throws Exception {
         httpsOrigin = TestSupport.httpsOrigin(originCa.serverContext("localhost", "127.0.0.1"), TestSupport.echo());
-        proxy = MicroProxy.bootstrap().withPort(0).withTransparent(true)
+        proxy = TestBootstrap.bootstrap().withPort(0).withTransparent(true)
                 .withTransparentTlsPort(httpsOrigin.getAddress().getPort())
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
                 .withFiltersSource(recording()).start();
@@ -189,7 +189,7 @@ class FlowContextAddressesTest {
     @Test
     void aSocksClientHasIt() throws Exception {
         startOrigin();
-        proxy = MicroProxy.bootstrap().withPort(0).withSocksServer(true).withFiltersSource(recording()).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withSocksServer(true).withFiltersSource(recording()).start();
         try (SocksClient c = new SocksClient(proxy)) {
             assertEquals(0, c.open("127.0.0.1", origin.getAddress().getPort()));
             assertTrue(exchange(c.socket, "GET /socks", originAuthority()).startsWith("HTTP/1.1 200"));
@@ -202,7 +202,7 @@ class FlowContextAddressesTest {
     @Test
     void aReverseProxyHasIt() throws Exception {
         startOrigin();
-        proxy = MicroProxy.bootstrap().withPort(0)
+        proxy = TestBootstrap.bootstrap().withPort(0)
                 .withReverseProxy(ReverseProxyMode.parse("http://" + originAuthority()))
                 .withFiltersSource(recording()).start();
         try (Socket s = new Socket(TestSupport.LOOPBACK, proxy.getListenAddress().getPort())) {
@@ -218,7 +218,7 @@ class FlowContextAddressesTest {
     void anHttp3ConnectionHasTheUdpAddress() throws Exception {
         startOrigin();
         org.microproxy.tls.SelfSignedSslContextSource tls = new org.microproxy.tls.SelfSignedSslContextSource();
-        proxy = MicroProxy.bootstrap().withPort(0)
+        proxy = TestBootstrap.bootstrap().withPort(0)
                 .withSslContextSource(tls).withHttp3(true).withFiltersSource(recording()).start();
         H3TestClient.Options options = new H3TestClient.Options();
         options.authority = originAuthority();

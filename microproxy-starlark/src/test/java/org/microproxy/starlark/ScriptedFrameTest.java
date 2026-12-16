@@ -47,6 +47,7 @@ import org.microproxy.FlowContext;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.HttpProxyServerBootstrap;
 import org.microproxy.MicroProxy;
+import org.microproxy.TestBootstrap;
 import org.microproxy.frames.Field;
 import org.microproxy.frames.FrameContext;
 import org.microproxy.frames.FrameDirection;
@@ -173,7 +174,7 @@ class ScriptedFrameTest {
         ScriptedProxy script = script(source);
         assertTrue(script.definesFrameHook());
         origin = origin(echo());
-        proxy = MicroProxy.bootstrap().withPort(0).withHttp2Cleartext(true).withFrameInterceptor(script.frameInterceptor()).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withHttp2Cleartext(true).withFrameInterceptor(script.frameInterceptor()).start();
         return new RawH2(proxy.getListenAddress(), "127.0.0.1:" + origin.getAddress().getPort());
     }
 
@@ -397,7 +398,7 @@ class ScriptedFrameTest {
         for (Path file : List.of(with, without)) {
             StarlarkLauncherExtension extension = new StarlarkLauncherExtension();
             assertTrue(extension.parseOption("--script", new ArrayDeque<>(List.of(file.toString()))));
-            HttpProxyServerBootstrap bootstrap = MicroProxy.bootstrap();
+            HttpProxyServerBootstrap bootstrap = TestBootstrap.bootstrap();
             ByteArrayOutputStream console = new ByteArrayOutputStream();
             extension.configure(bootstrap, new PrintStream(console, true, StandardCharsets.UTF_8));
             boolean hook = file == with;

@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.MicroProxy;
 import org.microproxy.SocksClient;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 
 /** Scripts see SOCKS clients ({@code ctx.socks_version}), and authenticate them with their SOCKS5 credentials. */
@@ -56,7 +57,7 @@ class ScriptedSocksTest {
     @Test
     void scriptsSeeTheSocksVersionAndAuthenticateSocksClients() throws Exception {
         ScriptedProxy script = ScriptedProxy.builder(SCRIPT, "socks.star").build();
-        proxy = MicroProxy.bootstrap().withPort(0).withSocksDetection(true)
+        proxy = TestBootstrap.bootstrap().withPort(0).withSocksDetection(true)
                 .withFiltersSource(script).withProxyAuthenticator(script).start();
         int port = origin.getAddress().getPort();
         try (SocksClient c = new SocksClient(proxy)) {

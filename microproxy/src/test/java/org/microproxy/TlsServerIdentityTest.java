@@ -80,7 +80,7 @@ class TlsServerIdentityTest {
 
     /** A forward proxy whose filters take each request's identity from its {@code X-Tls} field. */
     private HttpProxyServerBootstrap forward() {
-        return MicroProxy.bootstrap().withPort(0)
+        return TestBootstrap.bootstrap().withPort(0)
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
                 .withFiltersSource((request, flow) -> new HttpFilters() {
                     @Override
@@ -207,7 +207,7 @@ class TlsServerIdentityTest {
         // session's request goes on the connection it made.
         String server = "127.0.0.1:" + origin.getAddress().getPort();
         List<String> asked = new CopyOnWriteArrayList<>();
-        proxy = MicroProxy.bootstrap().withPort(0)
+        proxy = TestBootstrap.bootstrap().withPort(0)
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
                 .withFiltersSource(HttpFilters.builder().tlsIdentity(hostAndPort -> {
                     asked.add(hostAndPort);

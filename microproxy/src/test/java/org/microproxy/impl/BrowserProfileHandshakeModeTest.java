@@ -30,6 +30,7 @@ import org.microproxy.MicroProxy;
 import org.microproxy.MitmManager;
 import org.microproxy.MitmServerHandshake;
 import org.microproxy.ProtocolPolicy;
+import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
 import org.microproxy.tls.BrowserProfile;
 import org.microproxy.tls.CertificateAuthority;
@@ -123,7 +124,7 @@ class BrowserProfileHandshakeModeTest {
     }
 
     private static HttpProxyServerBootstrap littleProxy() {
-        return MicroProxy.bootstrap().withLittleProxyCompatibility(true);
+        return TestBootstrap.bootstrap().withLittleProxyCompatibility(true);
     }
 
     @Test
@@ -154,7 +155,7 @@ class BrowserProfileHandshakeModeTest {
 
     @Test
     void littleProxysPresetAppliedByHandWithABrowserProfileDefers() throws Exception {
-        start(MicroProxy.bootstrap().onHttp1(p -> p.preset(ProtocolPolicy.littleProxy())), profile(), strangerCa);
+        start(TestBootstrap.bootstrap().onHttp1(p -> p.preset(ProtocolPolicy.littleProxy())), profile(), strangerCa);
         assertDeferred();
     }
 
@@ -166,10 +167,10 @@ class BrowserProfileHandshakeModeTest {
 
     @Test
     void theDefaultsDeferWithEitherContext() throws Exception {
-        start(MicroProxy.bootstrap(), originCa.clientContext(), strangerCa);
+        start(TestBootstrap.bootstrap(), originCa.clientContext(), strangerCa);
         assertDeferred();
         proxy.abort();
-        start(MicroProxy.bootstrap(), profile(), strangerCa);
+        start(TestBootstrap.bootstrap(), profile(), strangerCa);
         assertDeferred();
     }
 
@@ -191,7 +192,7 @@ class BrowserProfileHandshakeModeTest {
 
     @Test
     void anExplicitEagerForAllProtocolsWinsOverABrowserProfile() throws Exception {
-        start(MicroProxy.bootstrap().onAllProtocols(p -> p.mitmServerHandshake(MitmServerHandshake.EAGER)), profile(),
+        start(TestBootstrap.bootstrap().onAllProtocols(p -> p.mitmServerHandshake(MitmServerHandshake.EAGER)), profile(),
                 strangerCa);
         assertEager();
     }
@@ -200,7 +201,7 @@ class BrowserProfileHandshakeModeTest {
     void anEagerPolicyWithAJdkContextLogsNoWarning() throws Exception {
         TlsDiagnosticsTest.Captured log = new TlsDiagnosticsTest.Captured(ClientConnection.class.getName());
         try {
-            start(MicroProxy.bootstrap().onHttp1(p -> p.mitmServerHandshake(MitmServerHandshake.EAGER)),
+            start(TestBootstrap.bootstrap().onHttp1(p -> p.mitmServerHandshake(MitmServerHandshake.EAGER)),
                     originCa.clientContext(), strangerCa);
             assertEager();
             assertTrue(log.records.stream().noneMatch(r -> r.getMessage().contains("browser profile")),

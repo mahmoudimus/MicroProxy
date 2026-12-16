@@ -837,6 +837,30 @@ public interface HttpProxyServerBootstrap {
     HttpProxyServerBootstrap withServerResolver(HostResolver serverResolver);
 
     /**
+     * Sets which destinations the proxy may connect to. <strong>The default denies internal
+     * destinations</strong>: loopback, link-local (instance metadata), private, shared, reserved,
+     * documentation and multicast addresses, IPv6 forms of them, and host names reserved for local
+     * use ({@link DestinationPolicy#denyInternal()} lists them). A denied request is answered
+     * {@code 403} (or the protocol's equivalent: a refused {@code CONNECT}, a SOCKS "connection not
+     * allowed" reply), with the reason in the log and in the {@code destination.denied.*} stats.
+     *
+     * <p>The policy judges the address of every connection the proxy opens to a server, whatever
+     * the client sent and however its host is spelled, on each new resolution; it does not apply to
+     * the proxies of an {@link UpstreamProxyManager}, which are the operator's configuration, but to
+     * the destination handed to one and to the address of a proxy any other {@link
+     * ChainedProxyManager} returns. See {@link DestinationPolicy}.
+     *
+     * <p>This is the operator's setting only: nothing in a request can allow a destination. To
+     * reach internal services, allow them: {@code DestinationPolicy.builder().allow("10.1.0.0/16")
+     * .allowHost("api.internal").build()}, or turn the checks off with {@link
+     * DestinationPolicy#permitAll()} for a proxy that is confined by other means.
+     *
+     * @param policy the policy; {@link DestinationPolicy#denyInternal()} by default
+     * @return this bootstrap
+     */
+    HttpProxyServerBootstrap withDestinationPolicy(DestinationPolicy policy);
+
+    /**
      * Removes these headers (case-insensitively) from every request right before it is written
      * upstream: after all filters, so headers that filters added are removed too. It applies to
      * plain requests, requests inside intercepted (MITM) sessions, upgrade requests, and the

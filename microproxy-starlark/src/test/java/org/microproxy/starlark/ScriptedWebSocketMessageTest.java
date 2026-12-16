@@ -20,6 +20,7 @@ import org.microproxy.H2StreamClient;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.HttpProxyServerBootstrap;
 import org.microproxy.MicroProxy;
+import org.microproxy.TestBootstrap;
 import org.microproxy.WebSocketPeer;
 import org.microproxy.http.WebSocketFrame;
 
@@ -67,7 +68,7 @@ class ScriptedWebSocketMessageTest {
     }
 
     private void start(String source) throws Exception {
-        start(MicroProxy.bootstrap(), source);
+        start(TestBootstrap.bootstrap(), source);
     }
 
     private void start(HttpProxyServerBootstrap bootstrap, String source) throws Exception {
@@ -247,7 +248,7 @@ class ScriptedWebSocketMessageTest {
 
     @Test
     void messagesOverHttp2AreJoinedForScripts() throws Exception {
-        start(MicroProxy.bootstrap().withHttp2Cleartext(true), """
+        start(TestBootstrap.bootstrap().withHttp2Cleartext(true), """
                 def on_websocket_message(msg, ctx):
                     if msg.from_client:
                         msg.text = msg.text.upper()

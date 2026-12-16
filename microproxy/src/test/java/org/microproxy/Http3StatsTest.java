@@ -53,7 +53,7 @@ class Http3StatsTest {
     private HttpProxyServer start(boolean metrics, Path qlog) {
         origin = TestSupport.origin(TestSupport.echo());
         tls = new SelfSignedSslContextSource();
-        proxy = MicroProxy.bootstrap()
+        proxy = TestBootstrap.bootstrap()
                 .withPort(0)
                 .withName("h3stats")
                 .withMetrics(metrics)
