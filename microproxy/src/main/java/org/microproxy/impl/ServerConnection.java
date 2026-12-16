@@ -139,7 +139,7 @@ class ServerConnection {
      */
     private final ReentrantLock idleLock = new ReentrantLock();
     /** Kept between exchanges ({@link #kept}) and not taken since. Guarded by {@link #idleLock}. */
-    private boolean idle;
+    private volatile boolean idle;
     /** Retires the connection, if it is idle then, at the upstream max_connection_duration; or null. */
     private volatile ScheduledFuture<?> expiry;
 
@@ -253,6 +253,15 @@ class ServerConnection {
      * @param trailersAccepted the client sent {@code TE: trailers}
      */
     void writeRequestHead(HttpRequest request, boolean bodyFollows, boolean trailersAccepted) throws IOException {
+        if (used && hasUnsolicitedInput()) {
+            // Last check before the request goes out: whatever the server sent while the connection
+            // was idle would be read as this request's answer. Nothing was written, so the request
+            // is sent again on another connection (a failure here is a stale connection's).
+            LOG.log(System.Logger.Level.WARNING, "the server " + hostAndPort
+                    + " sent bytes no request asked for on an idle connection; not sending the request on it");
+            close();
+            throw new IOException("unsolicited bytes from the server on an idle connection");
+        }
         writer.writeHead(request, true);
     }
 
@@ -378,6 +387,26 @@ class ServerConnection {
     }
 
     /**
+     * Whether an HTTP/1 connection that is between exchanges has input waiting: bytes the server
+     * sent after its response that no request asked for (a response from a server that disagrees
+     * with the proxy about where the last one ended, or one an attacker made it append). Reusing
+     * the connection would hand them to the next client as the answer to its request, so such a
+     * connection is closed instead. False for a stream of a multiplexed connection.
+     */
+    boolean hasUnsolicitedInput() {
+        if (multiplexed() || http2 || in == null || socket == null) return false;
+        if (in.buffered() > 0) return true;
+        try {
+            // Under TLS this is the application data the TLS layer has already taken in: what is still
+            // an undecrypted record on the socket cannot be told from a TLS 1.3 session ticket
+            // without reading it, so it is not seen until a read takes it in.
+            return socket.getInputStream().available() > 0;
+        } catch (IOException e) {
+            return true;
+        }
+    }
+
+    /**
      * The exchange on this connection is over and the connection would be kept: counts the
      * request, then answers whether the upstream limits retire the connection instead ({@link
      * #retireIfDue}). Only for a connection of its own, not a stream of a multiplexed one.
@@ -400,6 +429,7 @@ class ServerConnection {
         } finally {
             idleLock.unlock();
         }
+        if (!multiplexed() && !http2 && in != null) IdleSweeper.watch(this);
         if (expiry != null || limits.maxDurationNanos() == 0 || multiplexed() || http2) return;
         expiry = UpstreamConnectionLimits.schedule(() -> expire(limits),
                 limits.untilExpiry(openedAt, System.nanoTime()));
@@ -412,14 +442,98 @@ class ServerConnection {
      * leaves it to the exchange.
      */
     boolean take(UpstreamConnectionLimits limits) {
+        IdleSweeper.forget(this);
         idleLock.lock();
         try {
             if (retireIfDue(limits)) return false;
+            if (hasUnsolicitedInput()) {
+                // Something the server sent that no request asked for: it would be read as the answer to the next one.
+                LOG.log(System.Logger.Level.WARNING, "the server " + hostAndPort
+                        + " sent bytes no request asked for on an idle connection; closing it instead of reusing it");
+                return false;
+            }
             idle = false;
             return true;
         } finally {
             idleLock.unlock();
         }
+    }
+
+    /**
+     * Closes the connection if it is idle and the server has sent something: no request is
+     * outstanding, so it can only be an answer to a request that was never made.
+     *
+     * @return whether it did
+     */
+    private boolean closeIfPoisoned() {
+        boolean poisoned;
+        if (!idleLock.tryLock()) return false;
+        try {
+            poisoned = idle && isOpen() && hasUnsolicitedInput();
+            if (poisoned) idle = false;
+        } finally {
+            idleLock.unlock();
+        }
+        if (poisoned) {
+            LOG.log(System.Logger.Level.WARNING, "the server " + hostAndPort
+                    + " sent bytes no request asked for on an idle connection; closing it");
+            close();
+        }
+        return poisoned;
+    }
+
+    /**
+     * Watches the HTTP/1 connections that are idle, in a pool or kept by a client connection: every
+     * {@link #INTERVAL_MILLIS} it looks at their input, and closes the one that has any, since
+     * nothing is waiting for an answer on it. A connection's input is not read while it is idle, so
+     * this is a poll rather than a read; {@link #writeRequestHead} looks once more right before the
+     * next request. What is left is a byte that arrives after that look and before the request is
+     * written, which HTTP/1.1 cannot rule out.
+     */
+    static final class IdleSweeper {
+        /** How often idle connections are looked at. */
+        static final long INTERVAL_MILLIS = 25;
+        /** Turned off by tests that need the look before a request alone. */
+        static volatile boolean enabled = true;
+
+        private static final java.util.Set<ServerConnection> IDLE = java.util.concurrent.ConcurrentHashMap.newKeySet();
+        private static final java.util.concurrent.ScheduledThreadPoolExecutor TIMER = timer();
+
+        private static java.util.concurrent.ScheduledThreadPoolExecutor timer() {
+            java.util.concurrent.ScheduledThreadPoolExecutor t = new java.util.concurrent.ScheduledThreadPoolExecutor(1, r -> {
+                Thread thread = new Thread(r, "microproxy-idle-upstream-sweeper");
+                thread.setDaemon(true);
+                return thread;
+            });
+            t.scheduleWithFixedDelay(IdleSweeper::sweep, INTERVAL_MILLIS, INTERVAL_MILLIS, java.util.concurrent.TimeUnit.MILLISECONDS);
+            return t;
+        }
+
+        static void watch(ServerConnection c) {
+            if (TIMER != null) IDLE.add(c);
+        }
+
+        static void forget(ServerConnection c) {
+            IDLE.remove(c);
+        }
+
+        private static void sweep() {
+            if (!enabled || IDLE.isEmpty()) return;
+            for (ServerConnection c : IDLE) {
+                if (!c.isOpen()) {
+                    IDLE.remove(c);
+                } else if (c.hasUnsolicitedInputWhileIdle()) {
+                    IDLE.remove(c);
+                    // Closing takes locks and may write: not on the timer's thread.
+                    Thread.ofVirtual().name("microproxy-idle-upstream-close").start(c::closeIfPoisoned);
+                }
+            }
+        }
+    }
+
+    /** Whether an idle connection has input, without taking its lock: the sweeper's look. */
+    private boolean hasUnsolicitedInputWhileIdle() {
+        return idle && hasUnsolicitedInput();
     }
 
     /** The connection's age is reached: it is retired and closed if it is idle. */
@@ -489,6 +603,7 @@ class ServerConnection {
     }
 
     void close() {
+        IdleSweeper.forget(this);
         if (closed.compareAndSet(false, true)) {
             releaseCircuitBreakerSlot();
             ScheduledFuture<?> timer = expiry;

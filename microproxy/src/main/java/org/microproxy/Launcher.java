@@ -219,7 +219,12 @@ public final class Launcher {
                                            take allow_chunked_length
               --http2-policy <field=value,...>  the same for HTTP/2 clients only
               --http3-policy <field=value,...>  the same for HTTP/3 clients only
-              --proxy-alias <alias>        name used in Via headers
+              --proxy-alias <alias>        name used in Via headers (default: random per run); a
+                                           request whose Via already has it is refused with 508
+              --protected-headers <list>   also keep these comma-separated headers when a Connection
+                                           token names them (X-Forwarded-For, Via, Authorization
+                                           and others always are)
+              --allow-trace                forward TRACE requests (refused with 405 by default)
               --throttle <read> <write>    global server bandwidth limits in bytes/s
               --chained-proxy-backoff <initial>[:<max>]  millis to wait between failed chained
                                            proxy attempts, doubling up to max (default 8 x initial;
@@ -883,6 +888,8 @@ public final class Launcher {
                 case "--max-connections-per-client" -> bootstrap.withMaxConnectionsPerClient(connectionLimit(queue, arg));
                 case "--tls-handshake-timeout" -> bootstrap.withTlsHandshakeTimeout(Duration.ofMillis(longValue(queue, arg)));
                 case "--proxy-alias" -> bootstrap.withProxyAlias(value(queue, arg));
+                case "--protected-headers" -> bootstrap.plusProtectedHeaders(value(queue, arg).split(","));
+                case "--allow-trace" -> bootstrap.withAllowTrace(true);
                 case "--throttle" -> bootstrap.withThrottling(longValue(queue, arg), longValue(queue, arg));
                 case "--chained-proxy-backoff" -> chainedProxyBackoff(bootstrap, value(queue, arg), arg, true);
                 case "--chained-proxy-backoff-deterministic" -> chainedProxyBackoff(bootstrap, value(queue, arg), arg, false);

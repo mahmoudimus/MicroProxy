@@ -91,7 +91,9 @@ replay](../guides/addons.md)), and so are `--mitm` and its CA options.
 | `tls_retry_without_sni` | retry TLS with a server once, without SNI, when it rejects the name with an `unrecognized_name` alert (see [Server TLS failures](../guides/mitm.md#server-tls-failures)); for every client protocol, as `policy.tls_retry_without_sni`; default `true` for HTTP/1 clients with `littleproxy_compatibility` | `false` |
 | `max_initial_line_length` / `max_header_size` / `max_chunk_size` | parser limits in bytes | `8192` / `16384` / `16384` |
 | `nic` | local address for outbound connections | any |
-| `proxy_alias` | name in `Via` | host name |
+| `proxy_alias` | name in `Via`, the proxy's pseudonym: a request whose `Via` already names it is refused with `508` ([Security](../security.md#loops-trace-and-max-forwards)) | `microproxy-` and eight random hex digits, per run |
+| `protected_headers` | comma-separated header fields that a `Connection` token cannot remove, besides the defaults ([Security](../security.md#connection-tokens-and-protected-headers)) | none |
+| `allow_trace` | forward `TRACE` requests instead of answering them `405` | `false` |
 | `allow_requests_to_origin_server` | accept origin-form requests | `false` |
 | `originate_tls` | fetch `https://` URIs that clients ask a forward proxy for without `CONNECT` over TLS the proxy opens itself; `false` refuses them with `400` (see [TLS origination](../guides/forward-proxy.md#tls-origination-https-uris-without-connect)) | `true` |
 | `allow_proxy_protocol` / `send_proxy_protocol` | PROXY protocol in / out | `false` |

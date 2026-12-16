@@ -681,6 +681,9 @@ final class Http2Connection extends Http2Endpoint {
             return;
         }
         RequestHeaders head = Http2Headers.toRequest(id, fields);
+        // A head that ends the stream has no content: a content-length above zero is malformed (RFC
+        // 9113 section 8.1.1), as it is when DATA or trailers end a stream short.
+        if (endStream && !head.isConnect()) Http2Headers.checkContentLength(id, head.contentLength(), 0, true);
         if ("websocket".equals(head.protocol()) && (!("http".equals(head.scheme()) || "https".equals(head.scheme()))
                 || !head.path().startsWith("/"))) {
             throw Http2Exception.streamError(id, ErrorCode.PROTOCOL_ERROR, "invalid WebSocket scheme or path");
@@ -945,11 +948,21 @@ final class Http2Connection extends Http2Endpoint {
             throw Http2Exception.streamError(id, ErrorCode.PROTOCOL_ERROR, "invalid :method " + head.method());
         }
         HttpHeaders headers = new HttpHeaders();
-        if (head.authority() != null && head.get("host") == null) {
-            headers.add(HttpHeaderNames.HOST, head.authority());
+        try {
+            if (head.authority() != null && head.get("host") == null) {
+                headers.add(HttpHeaderNames.HOST, head.authority());
+            }
+            for (HeaderField f : head.fields()) {
+                headers.add(f.name(), f.value());
+            }
+        } catch (IllegalArgumentException e) {
+            // Something the codec let through that HTTP/1 cannot carry: this stream's fault, not the connection's.
+            throw Http2Exception.streamError(id, ErrorCode.PROTOCOL_ERROR, "malformed message: " + e.getMessage());
         }
-        for (HeaderField f : head.fields()) {
-            headers.add(f.name(), f.value());
+        if (head.contentLength() >= 0 && !head.isConnect()) {
+            // One value, as the codec read it (a repeated or list value was checked to agree): what the
+            // HTTP/1.1 server reads must be what the proxy counted.
+            headers.set(HttpHeaderNames.CONTENT_LENGTH, head.contentLength());
         }
         boolean webSocket = "websocket".equals(head.protocol());
         boolean connectUdp = ClientConnection.CONNECT_UDP.equals(head.protocol());
@@ -971,7 +984,11 @@ final class Http2Connection extends Http2Endpoint {
             headers.set(HttpHeaderNames.UPGRADE, head.protocol());
             if (webSocket) headers.set("Sec-WebSocket-Key", WebSocketHandshake.key());
         }
-        return new DefaultHttpRequest(HttpVersion.HTTP_2_0, method, uri, headers);
+        try {
+            return new DefaultHttpRequest(HttpVersion.HTTP_2_0, method, uri, headers);
+        } catch (IllegalArgumentException e) {
+            throw Http2Exception.streamError(id, ErrorCode.PROTOCOL_ERROR, "malformed message: " + e.getMessage());
+        }
     }
 
     /**

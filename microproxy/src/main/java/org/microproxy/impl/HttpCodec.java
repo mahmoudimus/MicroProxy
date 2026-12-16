@@ -205,7 +205,7 @@ final class HttpCodec {
                 if (!lenient || pendingName == null) {
                     throw new HttpParseException(malformed, "obsolete line folding");
                 }
-                pendingValue = pendingValue + ' ' + line.strip();
+                pendingValue = pendingValue + ' ' + HttpHeaders.trimOws(line);
                 continue;
             }
             if (pendingName != null) {
@@ -236,7 +236,7 @@ final class HttpCodec {
     }
 
     private static boolean isOws(char c) {
-        return Character.isWhitespace(c);
+        return HttpHeaders.isOws(c);
     }
 
     private static void addHeader(

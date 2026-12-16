@@ -347,6 +347,11 @@ final class ProxyStats {
         final Counter rqTooManyHeaders;
         final Counter rqFailedPathNormalization;
         final Counter rqRedirectedWithNormalizedPath;
+        final Counter rqLoopDetected;
+        final Counter rqTraceRefused;
+        final Counter rqMaxForwardsAnswered;
+        final Counter rqProtectedHeaderKept;
+        final Counter rsProtectedHeaderKept;
         /** {@code downstream_rq_response_flag.<flag>}, by flag ordinal, made on first use. */
         private final AtomicReferenceArray<Counter> rqFlags = new AtomicReferenceArray<>(FLAGS.length);
         final Counter cxTotal;
@@ -407,6 +412,16 @@ final class ProxyStats {
                     "Requests answered 400 by path normalization");
             rqRedirectedWithNormalizedPath = registry.counter(prefix + "downstream_rq_redirected_with_normalized_path",
                     "Requests answered 307 with their path's escaped slashes unescaped");
+            rqLoopDetected = registry.counter(prefix + "downstream_rq_loop_detected",
+                    "Requests answered 508 because their Via already named this proxy");
+            rqTraceRefused = registry.counter(prefix + "downstream_rq_trace_refused",
+                    "TRACE requests answered 405 because allow_trace is off");
+            rqMaxForwardsAnswered = registry.counter(prefix + "downstream_rq_max_forwards_answered",
+                    "TRACE and OPTIONS requests with Max-Forwards 0 that the proxy answered itself");
+            rqProtectedHeaderKept = registry.counter(prefix + "downstream_rq_protected_header_kept",
+                    "Connection tokens in requests that named a protected header, which was kept");
+            rsProtectedHeaderKept = registry.counter(prefix + "downstream_rs_protected_header_kept",
+                    "Connection tokens in responses that named a protected header, which was kept");
             cxTotal = registry.counter(prefix + "downstream_cx_total", "Client connections");
             cxActive = registry.gauge(prefix + "downstream_cx_active", "Client connections open");
             cxHttp1 = registry.counter(prefix + "downstream_cx_http1_total", "Client connections that carried HTTP/1");

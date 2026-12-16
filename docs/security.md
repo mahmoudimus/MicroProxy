@@ -76,7 +76,7 @@ is closed after the response, so whatever followed the body is never read as a r
 requests are flagged (`FlowContext.isChunkedWithContentLength()`, `%MP_CHUNKED_LENGTH%`, the
 `downstream_rq_chunked_length` counter) so they can be watched. A server's response with both
 headers is always framed by its transfer coding, its `Content-Length` dropped, as RFC 9112
-section 6.3 requires of an intermediary.
+section 6.3 requires of an intermediary, and its connection is not reused.
 
 When an HTTP/1 connection closes after a response while the client may still be sending (a `408`
 for a head still arriving, a `400`, a refused or short-circuited request whose body was never
@@ -118,6 +118,110 @@ on with its other streams. Set it with `--headers-with-underscores
 `withHeadersWithUnderscoresAction` on the bootstrap, or per protocol through a
 [protocol policy](guides/protocol-policies.md#connection-stream-and-header-limits)
 (`--http1-policy headers_with_underscores_action=reject_request`).
+
+### Connection tokens and protected headers
+
+A `Connection` field lists header fields for the next hop to remove (RFC 9110 section 7.6.1), and
+`Proxy-Connection` is read the same way. A client that could name any field there would remove
+what a hop in front of the proxy added, so that the origin saw the proxy as the client:
+`Connection: X-Forwarded-For, Forwarded, X-Real-IP, Via, Authorization`. MicroProxy keeps a list of
+protected fields that no token removes, from a request or from a response:
+
+`Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Forwarded-Port`,
+`X-Real-IP`, `Via`, `Date`, `X-Request-Id`, `traceparent`, `tracestate` (what the proxy or its tracer
+adds), `Authorization`, `Proxy-Authorization`, `Cookie`, `Host`, `Content-Length` and
+`Transfer-Encoding`. Add to it with `--protected-headers <list>`, `protected_headers` in a
+properties file or `plusProtectedHeaders(names...)`; the defaults cannot be removed. The list
+protects a field the message carries when it arrives; a field a filter adds after that is not told
+apart from one the client sent, so list the fields your filters set.
+
+A token that names a protected field is **ignored, and the message goes on**: RFC 9110 lets an
+intermediary remove the listed fields, it does not oblige it to, and a client or an origin that
+names such a field may be honest, so a refusal would break it for no gain. The field is forwarded,
+the `Connection` field itself is removed as always, and each ignored token is counted
+(`http.<name>.downstream_rq_protected_header_kept` for requests, `downstream_rs_protected_header_kept`
+for responses). Fields not on the list are removed as before.
+
+With `--transparent` the proxy leaves headers alone, but it still removes from `Connection` and
+`Proxy-Connection` the tokens that name a protected field, in requests and responses, so that the
+next hop cannot be told to remove them either; nothing else changes and no `Via` is added.
+HTTP/2 and HTTP/3 clients cannot send `Connection` at all (see below). A message that goes on to
+an HTTP/2 or HTTP/3 peer has been through one of the two treatments above before it is converted,
+so the HTTP/2 codec's own removal of the fields a `Connection` field names never finds a protected one.
+
+### Loops, `TRACE` and `Max-Forwards`
+
+The proxy writes its pseudonym into every `Via` field it adds (`--proxy-alias`, `proxy_alias`,
+`withProxyAlias`). A request whose `Via` already names it, as the received-by of any element
+(compared without regard to case; a comment or a longer name does not count), has been through this
+proxy and is answered `508 Loop Detected` once it is authenticated, before routing, filters or any
+connection to a server; it is counted in `http.<name>.downstream_rq_loop_detected` and logged. The
+default pseudonym is `microproxy-` and eight random hex digits, chosen when the proxy is made, so
+that two MicroProxy hops, one behind the other, never refuse each other and no host name is
+revealed. If you set one (a stable name helps logs), give every hop of a chain its own: two hops
+with the same name refuse each other's requests.
+
+`Max-Forwards` (RFC 9110 section 7.6.2) is honoured for `TRACE` and `OPTIONS`: at `0` the proxy
+answers itself (`OPTIONS`: `200` with `Allow`; `TRACE`: `200`, `message/http`, the request as
+received without `Authorization`, `Proxy-Authorization` and `Cookie`), otherwise the request goes on
+with the value decremented (counted as `downstream_rq_max_forwards_answered` when answered). A value
+that is not a single run of digits is answered `400`. Other methods ignore the field.
+
+`TRACE` is **refused with `405` by default**, Max-Forwards or not (`downstream_rq_trace_refused`):
+a server that implements it reflects the request, cookies and credentials included, which is what
+cross-site tracing reads, and MicroProxy forwarded it like any method before. `--allow-trace`
+(`allow_trace`, `withAllowTrace(true)`) forwards it again.
+
+### Request smuggling
+
+Two hops that frame a message differently disagree on where the next one starts. MicroProxy
+re-serializes every message it forwards, so what reaches a server is what the proxy parsed; the
+review below is of where the proxy and a peer could still disagree. Each case is in
+`SmugglingCorpusTest`, which sends it over raw HTTP/1.1, over HTTP/2 and over HTTP/3 to a strict
+origin and checks that it is refused or normalized, and that the next request on the pooled
+connection to the origin gets its own answer:
+
+- **HTTP/1.1 requests.** Refused with `400`: `Transfer-Encoding` with `Content-Length`;
+  differing or malformed `Content-Length` values (lists, signs, hex, overflow); a transfer coding
+  that does not end with `chunked`, or `chunked` more than once; `Transfer-Encoding` in an
+  HTTP/1.0 request; whitespace before the colon, obs-fold, a bare LF or CR in the head or in a
+  chunk-size line, NUL; a chunk size that is not 1 to 15 hex digits; chunk data longer than its
+  size. A `Content-Length` that is a list, has an empty element (`5,`, `,5`) or is on several lines is
+  sent on as the one number it names, and `Content-Length: ,` alone is refused; `Transfer-Encoding`
+  is sent on as its non-empty codings in one field (`chunked,` becomes `chunked`). Servers that read
+  only the first element of such a list would otherwise frame the body differently. Identical
+  repeated `Content-Length` values are collapsed to one. Optional whitespace is a
+  space or a tab and nothing else: a vertical tab or form feed is part of the value, so
+  `Transfer-Encoding: <VT>chunked` is not `chunked`. Chunk extensions are accepted and dropped.
+  A `GET` with a body is framed by its `Content-Length` and forwarded with it; `Expect:
+  100-continue` is answered by the proxy or the server, and the body is framed the same way.
+- **HTTP/2 and HTTP/3 requests**, which become HTTP/1.1 requests to the server: connection-specific
+  fields (`connection`, `keep-alive`, `proxy-connection`, `transfer-encoding`, `upgrade`, and `te`
+  other than `trailers`), NUL, CR or LF in names or values, upper-case names, names that are not
+  tokens (a colon, a space, `(`), duplicate pseudo-headers, a pseudo-header after a regular field,
+  an unknown pseudo-header, a `:method` that is not a token, a `:scheme` that is not a scheme, a
+  `:path` that is empty or has a space or control character, `CONNECT` with `:path` or `:scheme`,
+  and DATA that does not match `content-length` (a head that ends the stream with a `content-length` above zero included) are malformed: the stream is reset
+  (`PROTOCOL_ERROR`, `H3_MESSAGE_ERROR`) and nothing is sent to the server. A repeated or list
+  `content-length` that agrees is sent on as one value.
+- **Responses from servers.** A response with both `Transfer-Encoding` and `Content-Length` is framed
+  by its transfer coding, as RFC 9112 section 6.1 requires, and the proxy does not reuse that
+  connection. Nor does it reuse any connection that has bytes waiting after a response, or when it
+  is leased again: a server that sends more than it was asked for cannot have its extra bytes read
+  as the answer to a later request. This is best effort: an idle HTTP/1 upstream connection is looked at,
+  not read. The proxy checks a connection's input when it takes it from the pool, once more right
+  before the next request is written (a request that finds late bytes is sent on a new connection),
+  and an idle connection is polled every 25 ms and closed if the server wrote to it. A byte that
+  arrives between the last look and the write cannot be told from the answer to that request;
+  HTTP/1.1 has no way to rule it out. Over TLS the looks see only data the TLS layer has already
+  taken in, since a pending record cannot be told from a post-handshake session ticket without
+  reading it; late bytes on a TLS connection are found when a read takes them in, which is too late
+  for the request that reads them. With the shared server connection pool
+  (`withSharedServerConnectionPool`) a server's extra response in that window can therefore reach
+  another client than the one whose request provoked it; without it, only the same client's next
+  request. Use HTTP/2 to the server, where every response belongs to a stream, if a server cannot
+  be trusted to frame its responses. `chunked` more than once, differing or malformed `Content-Length`
+  values and whitespace before a field's colon are answered `502`.
 
 ## Denial of service
 

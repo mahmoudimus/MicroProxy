@@ -89,7 +89,7 @@ public final class HttpUtil {
         String value = message.headers().get(HttpHeaderNames.CONTENT_LENGTH);
         if (value == null) return defaultValue;
         try {
-            return Long.parseLong(value.strip());
+            return Long.parseLong(HttpHeaders.trimOws(value));
         } catch (NumberFormatException e) {
             return defaultValue;
         }

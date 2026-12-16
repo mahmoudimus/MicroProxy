@@ -272,8 +272,8 @@ public final class HttpHeaders implements Iterable<Map.Entry<String, String>> {
             int end = comma < 0 ? n : comma;
             int s = i;
             int e = end;
-            while (s < e && Character.isWhitespace(list.charAt(s))) s++;
-            while (e > s && Character.isWhitespace(list.charAt(e - 1))) e--;
+            while (s < e && isOws(list.charAt(s))) s++;
+            while (e > s && isOws(list.charAt(e - 1))) e--;
             if (e - s == element.length() && list.regionMatches(ignoreCase, s, element, 0, element.length())) {
                 return true;
             }
@@ -348,12 +348,39 @@ public final class HttpHeaders implements Iterable<Map.Entry<String, String>> {
     public static List<String> splitList(String value) {
         List<String> out = new ArrayList<>(2);
         for (String part : value.split(",")) {
-            String trimmed = part.strip();
+            String trimmed = trimOws(part);
             if (!trimmed.isEmpty()) {
                 out.add(trimmed);
             }
         }
         return out;
+    }
+
+    /**
+     * Whether {@code c} is optional whitespace (RFC 9110 section 5.6.3): a space or a horizontal tab,
+     * and nothing else. A vertical tab, a form feed or a Unicode space is part of a field value:
+     * parsers that treat them as whitespace read a vertical tab before {@code chunked} as {@code chunked}, and a
+     * parser that does not disagrees with them about where a message ends.
+     *
+     * @param c the character to test
+     * @return whether it is a space or a horizontal tab
+     */
+    public static boolean isOws(char c) {
+        return c == ' ' || c == '\t';
+    }
+
+    /**
+     * Removes leading and trailing optional whitespace ({@link #isOws}) from {@code s}.
+     *
+     * @param s the text to trim
+     * @return {@code s} without leading or trailing spaces and tabs
+     */
+    public static String trimOws(String s) {
+        int from = 0;
+        int to = s.length();
+        while (from < to && isOws(s.charAt(from))) from++;
+        while (to > from && isOws(s.charAt(to - 1))) to--;
+        return from == 0 && to == s.length() ? s : s.substring(from, to);
     }
 
     /**

@@ -135,6 +135,10 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     /** Whether clients' own {@code https://} requests are fetched over TLS, or refused. */
     final boolean tlsOrigination;
     final String proxyAlias;
+    /** The fields a {@code Connection} token cannot remove from a message. */
+    final ProtectedHeaders protectedHeaders;
+    /** Whether {@code TRACE} requests are forwarded rather than refused. */
+    final boolean allowTrace;
     /** Whether client connections start with a PROXY header: always, maybe, or never. */
     final ProxyProtocolMode proxyProtocolMode;
     /** Whether {@link #proxyProtocolMode} is not {@link ProxyProtocolMode#OFF}. */
@@ -453,7 +457,9 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                 b.effectivePolicy(1).maxHeadersCount().orElse(0));
         this.allowRequestsToOriginServer = b.allowRequestToOriginServer;
         this.tlsOrigination = b.tlsOrigination;
-        this.proxyAlias = Objects.requireNonNullElseGet(b.proxyAlias, ProxyUtils::getHostName);
+        this.proxyAlias = Objects.requireNonNullElseGet(b.proxyAlias, ProxyUtils::newPseudonym);
+        this.protectedHeaders = new ProtectedHeaders(b.protectedHeaders.values());
+        this.allowTrace = b.allowTrace;
         this.proxyProtocolMode = b.proxyProtocolMode;
         this.acceptProxyProtocol = b.proxyProtocolMode != ProxyProtocolMode.OFF;
         this.proxyProtocolTrustedSources = b.proxyProtocolTrustedSources;

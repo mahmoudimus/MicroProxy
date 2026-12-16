@@ -1439,12 +1439,53 @@ public interface HttpProxyServerBootstrap {
     }
 
     /**
-     * Name used in the {@code Via} header; defaults to the host name.
+     * Name used in the {@code Via} header (RFC 9110 section 7.6.3), the proxy's pseudonym: a request
+     * whose {@code Via} already carries it has been through this proxy and is refused with {@code 508}
+     * as a loop. Defaults to a name that is unique to this proxy instance ({@code microproxy-} and
+     * eight random hex digits), so that two MicroProxy hops, one behind the other, never take each
+     * other for a loop. Set one to get a stable name in logs; then give every hop of a chain its own.
+     * It must be a token or a {@code host[:port]}: no spaces, commas or parentheses.
      *
      * @param alias the name used in Via headers
      * @return this bootstrap
+     * @throws IllegalArgumentException if the name is empty or has a character that cannot be in one
      */
     HttpProxyServerBootstrap withProxyAlias(String alias);
+
+    /**
+     * Adds to the header fields that a {@code Connection} token cannot remove (RFC 9110 section
+     * 7.6.1) from requests and responses the proxy forwards: {@code Forwarded}, {@code
+     * X-Forwarded-For}, {@code -Host}, {@code -Proto}, {@code -Port}, {@code X-Real-IP}, {@code Via},
+     * {@code Date}, {@code X-Request-Id}, {@code traceparent}, {@code tracestate}, {@code
+     * Authorization}, {@code Proxy-Authorization}, {@code Cookie}, {@code Host}, {@code
+     * Content-Length} and {@code Transfer-Encoding} are always protected. A token that names a
+     * protected field is ignored and the field is forwarded; the default is not to refuse such a
+     * message, because the token may be honest (RFC 9110 lets a proxy remove the field, it does not
+     * ask it to). Add the names of fields that a hop in front of the proxy, or a filter, sets.
+     * Names are case-insensitive; they cannot be removed from the defaults.
+     *
+     * @param names the additional field names
+     * @return this bootstrap
+     */
+    default HttpProxyServerBootstrap plusProtectedHeaders(String... names) {
+        throw new UnsupportedOperationException(getClass().getName() + " does not protect headers");
+    }
+
+    /**
+     * Whether {@code TRACE} requests are forwarded. They are refused with {@code 405} by default: a
+     * server that answers {@code TRACE} reflects the request, cookies and credentials included,
+     * which is what cross-site tracing reads. With this on, {@code TRACE} is forwarded, and
+     * answered by the proxy itself when its {@code Max-Forwards} is zero (RFC 9110 section 9.3.8);
+     * what the proxy reflects leaves out {@code Authorization}, {@code Proxy-Authorization} and
+     * {@code Cookie}. Off by default.
+     *
+     * @param allow whether to forward {@code TRACE} requests
+     * @return this bootstrap
+     */
+    default HttpProxyServerBootstrap withAllowTrace(boolean allow) {
+        if (!allow) return this;
+        throw new UnsupportedOperationException(getClass().getName() + " cannot allow TRACE");
+    }
 
     /**
      * Require a PROXY protocol (v1 or v2) header on every inbound connection: the same as {@link
