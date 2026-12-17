@@ -346,8 +346,10 @@ destination. A proxy that any other `ChainedProxyManager` or a script's `upstrea
 depend on the request, and no code can tell otherwise, so it is judged by the whole policy: allow
 its address with `--allow-internal` if it is on an internal network.
 
-**Allowing destinations.** Allowances come from operator configuration only, never from a
-request, header or script:
+**Allowing destinations.** Allowances come from the operator's configuration, or from the code of
+an application that embeds the proxy (per exchange, below), never from a request, header or
+script. They belong to one proxy: listeners that need different ones are proxies of their own, each
+with its policy.
 
 ```bash
 java -jar microproxy.jar --allow-internal 10.20.0.0/16 --allow-internal api.internal
@@ -364,8 +366,10 @@ MicroProxy.bootstrap()
 ```
 
 Each connection an allowance lets through is counted (`destination.allowed_by_operator`) and
-logged at debug level (`reason=allowed_by_cidr`, `allowed_by_host` or `allowed_by_exchange`). An
-IPv4 block allows the IPv6 forms of its addresses; an IPv6 block never allows one that embeds an
+logged: at debug level for the operator's (`reason=allowed_by_cidr` or `allowed_by_host`), at INFO
+for an exchange's (`allowed_by_exchange`).
+
+An IPv4 block allows the IPv6 forms of its addresses; an IPv6 block never allows one that embeds an
 IPv4 address.
 
 **Per-exchange allowances (Java library).** An application that embeds the proxy can grant
@@ -384,14 +388,21 @@ from the request, its headers or a script.
   under "A host name never opens instance metadata"), loopback (`127.0.0.0/8`, `::1` and their IPv6 forms) or unspecified
   addresses (`0.0.0.0/8`, `::`), the proxy's own listener, admin, stats and relay ports
   (`self_destination`), or anything on the denylist (`deny`, `denyHost`, `own_platform`).
+- Nothing else limits how wide it is. `0.0.0.0/0` opens every other internal IPv4 range, and lets
+  a `CONNECT` name any other IPv4 address. If others can edit the list it comes from, check the
+  entries first, and put what must never be reached on the denylist, which an allowance does not
+  override.
 - Upstream connections opened under an exchange's allowance are isolated by that allowance across
   keep-alive connections, the shared connection pool, HTTP/2 upstream and chained-proxy sessions
   and HTTP/3 origins, and a `CONNECT`'s allowance does not carry into inner intercepted requests:
   an exchange that lacks the allowance never reuses a connection opened under it.
 - The [HTTP cache](guides/caching.md) stores nothing fetched under an allowance. A filter of your own
   that keeps responses must do the same, or keep them apart: `FlowContext.getDestinationAllowance()`.
-- Each connection it opens produces verdict reason `allowed_by_exchange`, counts in
-  `destination.allowed_by_operator`, and logs a DEBUG decision line.
+- Each connection it opens is an INFO [decision line](#what-is-logged) with
+  `reason=allowed_by_exchange`, the client and the user, and counts in
+  `destination.allowed_by_exchange` and `destination.allowed_by_operator`. A request on a
+  connection already open adds no line. The counters are for the whole proxy: use the lines to
+  count by user.
 
 **A host name never opens instance metadata.** `--allow-internal <host>` lets the name resolve to
 any internal address *except* the addresses of metadata services: link-local `169.254.0.0/16` and
@@ -681,7 +692,7 @@ policy decision=allowed kind=destination reason=allowed_by_cidr client=10.1.2.3:
 
 | Key | Value |
 |---|---|
-| `decision` | `denied` (INFO), `allowed` (DEBUG), or `suppressed` (the line after a burst, with `count=`) |
+| `decision` | `denied` (INFO), `allowed` (DEBUG; INFO for `reason=allowed_by_exchange`), or `suppressed` (the line after a burst, with `count=`) |
 | `kind` | `destination` (the destination policy, and the `CONNECT` port and IP-literal rules), `credential` (a binding), `auth`, `host` (Host and SNI consistency), `loop` (a request that would loop through the proxy: `reason=via`, its `Via` names this proxy, `508`; `origin_form`; `invalid_max_forwards`, `400`), `trace` (`reason=not_allowed`, a `TRACE`, `405`) |
 | `reason` | the code the counter uses: `destination.denied.<reason>`, `auth.failures.<reason>` (`missing`, `rejected`), `host.mismatch.<where>`, `origin_form` for the loop guard |
 | `client` | the client address, [as above](#who-the-client-is); `direct` is added when the TCP peer is another |
@@ -694,7 +705,9 @@ Denials are rate-limited for each kind, ten lines a second, as the destination p
 were: the counters count every one, and a line says how many were left out
 (`policy decision=suppressed kind=destination count=15 window=1s`), when the second ends, whether
 or not anything else is denied after it. A connection the policy let
-through is one DEBUG line, which is not rate-limited because it is off by default; at INFO the
+through is one DEBUG line, which is not rate-limited because it is off by default; one that only a
+[per-exchange allowance](#which-servers-clients-can-reach-ssrf) let through is an INFO line, not rate-limited
+either, so that one caller's connections do not hide another's. For the rest, at INFO the
 [access log](observability/access-logs.md) is its record. It has the resolved upstream address
 (`%UPSTREAM_REMOTE_ADDRESS%`, which is in Envoy's default format as `%UPSTREAM_HOST%`; `-` for a
 request refused before a connection was made), the client the proxy acted on

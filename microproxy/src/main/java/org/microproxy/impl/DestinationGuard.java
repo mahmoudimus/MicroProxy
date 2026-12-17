@@ -379,9 +379,9 @@ final class DestinationGuard {
             }
         }
         if (logAllowance) {
-            if (verdict.byAllowance()) stats.allowedByOperator();
+            if (verdict.byAllowance()) stats.allowed(verdict.reason());
             log.allowed(DecisionLog.Kind.DESTINATION, verdict.reason().code(), printable(host),
-                    upstream(address, remote.getPort()));
+                    upstream(address, remote.getPort()), verdict.reason() == Reason.ALLOWED_BY_EXCHANGE);
         }
         return remote;
     }
@@ -575,7 +575,7 @@ final class DestinationGuard {
         Verdict verdict = admitted.literal()
                 ? policy.check(null, admitted.addresses().getFirst(), currentAllowance())
                 : policy.checkName(admitted.host());
-        if (verdict.byAllowance()) allowedByOperator(verdict, target.host(), target.port());
+        if (verdict.byAllowance()) allowedByAllowance(verdict, target.host(), target.port());
     }
 
     /**
@@ -677,10 +677,11 @@ final class DestinationGuard {
                 "port", shown == null && port > 0 ? Integer.toString(port) : null);
     }
 
-    private void allowedByOperator(Verdict verdict, String host, int port) {
-        stats.allowedByOperator();
+    private void allowedByAllowance(Verdict verdict, String host, int port) {
+        stats.allowed(verdict.reason());
         log.allowed(DecisionLog.Kind.DESTINATION, verdict.reason().code(), printable(host),
-                verdict.address() == null ? null : upstream(verdict.address(), port));
+                verdict.address() == null ? null : upstream(verdict.address(), port),
+                verdict.reason() == Reason.ALLOWED_BY_EXCHANGE);
     }
 
     /** {@code address:port} ({@code [address]:port} for IPv6), or just the address when the port is not known. */

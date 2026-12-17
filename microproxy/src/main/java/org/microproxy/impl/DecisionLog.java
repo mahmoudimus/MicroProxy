@@ -17,7 +17,8 @@ import org.microproxy.CredentialBinding;
  * policy decision=denied kind=destination reason=loopback client=203.0.113.9:51234 user=alice host=localhost upstream=127.0.0.1:80
  * </pre>
  *
- * <p>{@code decision} is {@code denied} (INFO) or {@code allowed} (DEBUG); {@code kind} is {@code
+ * <p>{@code decision} is {@code denied} (INFO) or {@code allowed} (DEBUG, or INFO when a per-exchange
+ * allowance is what let the connection through); {@code kind} is {@code
  * destination}, {@code host}, {@code loop}, {@code trace}, {@code auth} or {@code credential};
  * {@code reason} is the code the counters use ({@code destination.denied.<reason>}, {@code
  * host.mismatch.<where>}, {@code auth.failures.<reason>}); {@code client} is {@link
@@ -298,10 +299,14 @@ final class DecisionLog {
         }
     }
 
-    /** Logs, at DEBUG, a connection the policy let through. */
-    void allowed(Kind kind, String reason, String host, String upstream) {
-        if (!LOG.isLoggable(System.Logger.Level.DEBUG)) return;
-        LOG.log(System.Logger.Level.DEBUG, line("allowed", kind, reason, host, upstream, NO_EXTRA));
+    /**
+     * Logs a connection the policy let through: at INFO when {@code audited}, else at DEBUG. Not
+     * rate-limited: one caller's connections must not hide another's.
+     */
+    void allowed(Kind kind, String reason, String host, String upstream, boolean audited) {
+        System.Logger.Level level = audited ? System.Logger.Level.INFO : System.Logger.Level.DEBUG;
+        if (!LOG.isLoggable(level)) return;
+        LOG.log(level, line("allowed", kind, reason, host, upstream, NO_EXTRA));
     }
 
     private String line(String decision, Kind kind, String reason, String host, String upstream, String[] extra) {

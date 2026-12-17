@@ -214,6 +214,7 @@ final class ProtocolStats {
         private final java.util.Map<org.microproxy.DestinationPolicy.Reason, Counter> deniedBy =
                 new java.util.EnumMap<>(org.microproxy.DestinationPolicy.Reason.class);
         final Counter allowedByOperator;
+        final Counter allowedByExchange;
 
         DestinationStats(StatsRegistry registry) {
             denied = registry.counter("destination.denied", "Destinations the policy refused, by any reason");
@@ -224,7 +225,9 @@ final class ProtocolStats {
                 }
             }
             allowedByOperator = registry.counter("destination.allowed_by_operator",
-                    "Connections to an internal destination that an operator allowance let through");
+                    "Connections to an internal destination that an allowance let through, the operator's or an exchange's");
+            allowedByExchange = registry.counter("destination.allowed_by_exchange",
+                    "Connections to an internal destination that a per-exchange allowance let through");
         }
 
         /** Counts a refusal. */
@@ -234,9 +237,10 @@ final class ProtocolStats {
             if (byReason != null) byReason.inc();
         }
 
-        /** Counts a use of an operator allowance. */
-        void allowedByOperator() {
+        /** Counts a use of an allowance, which {@code reason} names. */
+        void allowed(org.microproxy.DestinationPolicy.Reason reason) {
             allowedByOperator.inc();
+            if (reason == org.microproxy.DestinationPolicy.Reason.ALLOWED_BY_EXCHANGE) allowedByExchange.inc();
         }
     }
 
