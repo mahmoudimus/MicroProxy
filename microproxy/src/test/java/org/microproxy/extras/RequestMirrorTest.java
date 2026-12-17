@@ -475,6 +475,38 @@ class RequestMirrorTest {
         }
     }
 
+    /** The exchange can be over before the copy has even connected: the head still goes. */
+    @Test
+    void theHeadOfACopyWhoseBodyWasNotReadGoesEvenWhenTheExchangeEndsFirst() throws Exception {
+        BlockingQueue<String> heads = new LinkedBlockingQueue<>();
+        ServerSocket mirrorServer = mirror(0, s -> {
+            InputStream in = s.getInputStream();
+            heads.add(line(in));
+            in.readAllBytes();
+        });
+        CountDownLatch ended = new CountDownLatch(1);
+        RequestMirror mirror = RequestMirror.builder().target(target(mirrorServer)).build();
+        mirror.resolveTargetsWith((host, port) -> {
+            try {
+                assertTrue(ended.await(20, TimeUnit.SECONDS));
+            } catch (InterruptedException e) {
+                throw new IOException(e);
+            }
+            return new InetSocketAddress(host, port);
+        });
+        DefaultHttpRequest request = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.POST, "/early");
+        request.headers().set("Host", "api.example.com");
+        request.headers().set("Content-Length", "5");
+        HttpFilters filters = mirror.filterRequest(request, null);
+        filters.proxyToServerRequest(request);
+        filters.exchangeEnded(true);
+        ended.countDown();
+        assertEquals("POST /early HTTP/1.1", heads.poll(20, TimeUnit.SECONDS));
+        eventually("the copy's thread to end", () -> mirror.active() == 0);
+        assertEquals(1, mirror.dropped());
+        assertEquals(0, mirror.failed());
+    }
+
     /** As in Envoy, whose cache filter runs before the router: a cache hit is not copied, and opens no connection to the mirror. */
     @Test
     void aCacheHitIsNotCopied() throws Exception {

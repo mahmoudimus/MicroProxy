@@ -401,7 +401,7 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
             Copy c = copy;
             // The proxy never read the whole body (the client left, or the request was answered
             // before it): neither can its copy have it.
-            if (c != null && !c.ended) c.abandon("the proxy did not read the whole request body");
+            if (c != null && !c.ended) c.bodyNotRead();
         }
     }
 
@@ -546,6 +546,10 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
         final AtomicBoolean settled = new AtomicBoolean();
         private volatile Socket socket;
         private volatile ScheduledFuture<?> deadline;
+        /** The head is on its way to the mirror. */
+        private volatile boolean headSent;
+        /** The body will never be whole: the copy is dropped, but its head still goes. */
+        private volatile boolean headOnly;
         /** The request's last piece has been seen (the connection's thread only). */
         volatile boolean ended;
 
@@ -587,6 +591,27 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
 
         void abandon(String why) {
             if (settle(Outcome.DROPPED, why)) close();
+        }
+
+        /**
+         * The exchange ended before the proxy read the whole request body, so the copy is dropped. Its
+         * head goes to the mirror all the same, which the copy's thread may not have got to yet (a
+         * server that refuses a connection does so at once): it has the copy's timeout to send it.
+         */
+        void bodyNotRead() {
+            headOnly = true;
+            if (!settle(Outcome.DROPPED, "the proxy did not read the whole request body")) return;
+            if (!headSent) {
+                try {
+                    deadline = TIMER.schedule(this::close, timeout.toNanos(), TimeUnit.NANOSECONDS);
+                    // (The thread may have sent the head, and finished, meanwhile.)
+                    if (headSent) close();
+                    return;
+                } catch (RuntimeException e) {
+                    // No timer to bound it: close it now.
+                }
+            }
+            close();
         }
 
         void fail(String why) {
@@ -649,7 +674,7 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
         private void send() throws IOException, InterruptedException {
             Socket s = new Socket();
             socket = s;
-            if (settled.get()) return;
+            if (settled.get() && !headOnly) return;
             int millis = (int) Math.min(Integer.MAX_VALUE, Math.max(1, timeout.toMillis()));
             TargetResolver resolver = targets;
             s.connect(resolver != null ? resolver.resolve(to.host(), to.port()) : new InetSocketAddress(to.host(), to.port()),
@@ -668,6 +693,8 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
             }
             framing.append("Connection: close\r\n\r\n");
             out.write(framing.toString().getBytes(ISO_8859_1));
+            out.flush();
+            headSent = true;
             long written = 0;
             for (Object piece = next(out); ; piece = next(out)) {
                 if (piece == ABORT) return;
