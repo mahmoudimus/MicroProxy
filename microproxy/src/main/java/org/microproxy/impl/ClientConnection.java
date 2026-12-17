@@ -590,6 +590,11 @@ final class ClientConnection implements Runnable {
         /** The request-target as the client sent it, before any rewriting. */
         final String originalUri;
         /**
+         * The authority of the reverse proxy's upstream, when the request goes there: what its target
+         * names to an HTTP chained proxy, whatever the {@code Host} says. Null for other requests.
+         */
+        String upstreamAuthority;
+        /**
          * The request body, as the client sends it (after the pieces read ahead for the retry
          * policy, if it turned out too large to send again: {@link Retries#readAhead}; a relay's
          * kept to go again: {@link ReplayableBody}).
@@ -2959,6 +2964,7 @@ final class ClientConnection implements Runnable {
             // of its own (as in an intercepted session, below); its TLS is set up as an
             // intercepted server's.
             try (DestinationGuard.Scope own = server.destinations.operator(server.reverseProxy.host(), server.reverseProxy.port())) {
+                ex.upstreamAuthority = server.reverseProxy.hostHeader();
                 return proxyRequest(ex, server.reverseProxy.hostAndPort(), server.reverseProxy.tls(),
                         server.reverseProxy.h2c());
             }
@@ -3293,6 +3299,8 @@ final class ClientConnection implements Runnable {
         List<String> credentials = ex.proxyForm ? ex.request.headers().getAll(HttpHeaderNames.PROXY_AUTHORIZATION)
                 : List.of();
         modifyRequestHeadersToReflectProxying(ex.request, nextHopOrigin, webSocket);
+        // (Only once the headers are done: an absolute-form target's authority would replace the Host to keep.)
+        if (ex.upstreamAuthority != null) adjustUriForNextHop(ex, hostAndPort, nextHopOrigin);
         for (String credential : credentials) ex.request.headers().add(HttpHeaderNames.PROXY_AUTHORIZATION, credential);
         if (ex.request.protocolVersion().majorVersion() >= 2) {
             // An HTTP/2 stream's request reaches the server as HTTP/1.1 (its Via says 2).
@@ -3397,7 +3405,7 @@ final class ClientConnection implements Runnable {
                     route = admitted;
                     if (!ex.proxyForm && isNextHopOrigin(route.getFirst(), mode) != nextHopOrigin) {
                         nextHopOrigin = !nextHopOrigin;
-                        adjustUriForNextHop(ex.request, hostAndPort, nextHopOrigin);
+                        adjustUriForNextHop(ex, hostAndPort, nextHopOrigin);
                     }
                 }
                 if (http3 && route.getFirst() == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION) {
@@ -3491,7 +3499,7 @@ final class ClientConnection implements Runnable {
                 }
                 if (!ex.proxyForm && conn.nextHopIsOrigin() != nextHopOrigin) {
                     nextHopOrigin = conn.nextHopIsOrigin();
-                    adjustUriForNextHop(ex.request, hostAndPort, nextHopOrigin);
+                    adjustUriForNextHop(ex, hostAndPort, nextHopOrigin);
                 }
             }
             releasePending(ex);
@@ -8919,10 +8927,22 @@ final class ClientConnection implements Runnable {
         }
     }
 
-    /** Converts between origin-form and absolute-form after falling back to another route. */
-    private static void adjustUriForNextHop(HttpRequest request, String hostAndPort, boolean nextHopOrigin) {
+    /**
+     * Converts between origin-form and absolute-form, as the next hop needs: at first for a reverse
+     * proxy's upstream, whose requests start in origin-form, and after falling back to another route.
+     */
+    private static void adjustUriForNextHop(Exchange ex, String hostAndPort, boolean nextHopOrigin) {
+        HttpRequest request = ex.request;
         String uri = request.uri();
-        if (nextHopOrigin) {
+        if (ex.upstreamAuthority != null) {
+            // OPTIONS * is a target without a path to a proxy, and the asterisk again to the server (RFC 9112 3.2.4).
+            String upstream = "http://" + ex.upstreamAuthority;
+            if (nextHopOrigin) {
+                request.setUri(uri.equals(upstream) ? "*" : ProxyUtils.stripHost(uri));
+            } else if (!ProxyUtils.isAbsoluteUri(uri)) {
+                request.setUri(uri.equals("*") ? upstream : upstream + uri);
+            }
+        } else if (nextHopOrigin) {
             request.setUri(ProxyUtils.stripHost(uri));
         } else if (!ProxyUtils.isAbsoluteUri(uri)) {
             String host = request.headers().get(HttpHeaderNames.HOST, hostAndPort);
