@@ -5,6 +5,9 @@ MicroProxy as if it were that server. Use this page to put MicroProxy in front o
 to clients is described in [Serving HTTP/3 in reverse
 mode](http3.md#serving-http3-in-reverse-mode).
 
+Requests can also be spread over several upstreams, by host, path and header: see [Several
+upstreams](#several-upstreams-routes-and-clusters).
+
 A backend that accepts no inbound connections can be served through a relay instead, by an agent
 that dials out to it: see [Reverse tunnels](reverse-tunnels.md).
 
@@ -61,13 +64,93 @@ scheme `https` by default, the port 443 for `https` and 80 for `http` and `h2c`.
   that offers it.
 - Filters, scripts, the cache, logging and failure answers work as for any request.
 
+## Several upstreams: routes and clusters
+
+`withReverseRoutes` serves several upstreams instead of one. Each request takes the first route
+that matches it, which names one or more clusters; the cluster picks one of its endpoints. Routes
+are set from Java; there is no flag or property for them yet.
+
+```java
+UpstreamCluster api = UpstreamCluster.builder("api", "http")
+        .endpoint("10.0.0.1", 8080)
+        .endpoint("10.0.0.2", 8080)
+        .loadBalancing(UpstreamCluster.LoadBalancing.LEAST_REQUEST)
+        .build();
+UpstreamCluster canary = UpstreamCluster.builder("api-canary", "http").endpoint("10.0.1.1", 8080).build();
+UpstreamCluster site = UpstreamCluster.builder("site", "https").endpoint("site.internal", 443).build();
+
+MicroProxy.bootstrap().withPort(8080)
+        .withReverseRoutes(ReverseRoutes.of(
+                ReverseRoutes.route().header("X-Env", "canary").pathPrefix("/api").to(canary),
+                ReverseRoutes.route().pathPrefix("/api").to(api, 95).to(canary, 5),
+                ReverseRoutes.route().to(site)))
+        .start();
+```
+
+What [reverse proxy mode](#reverse-proxy-mode) says of one upstream holds for each endpoint:
+how `http`, `https` and `h2c` are spoken, that the client never names the server, that a filter's
+absolute URI goes to that URI's server. The differences:
+
+**Routes** match on any combination of these; every condition given must hold:
+
+| condition | matches |
+|---|---|
+| `host("api.example.com")` | the `Host` (`:authority`), without its port or a final dot, in any case |
+| `pathPrefix("/api")` | `/api` and everything below it, by whole segments: not `/apis` |
+| `path("/status")` | that whole path |
+| `pathRegex("/users/[0-9]++")` | a whole path, by a Java regular expression |
+| `header("X-Env", "canary")` | exactly one `X-Env` field, with that value; `header("X-Env")`, any |
+
+- Routes run after `clientToProxyRequest` filters and scripts, so one can steer a request by
+  setting a header. A client can send that header too: the filter should remove or overwrite it.
+- Filters see the client's `Host`. It is replaced by the endpoint's once one is picked, unless
+  `withKeepHostHeader(true)` keeps it.
+- A request no route matches gets `502` with the `NR` flag; a last route without conditions catches
+  the rest. A request that names two different hosts gets `400`.
+- A request draws one of its route's clusters at random by weight; a weight of 0 sends none.
+
+**Paths** are matched without the query and normalized: `/x/../admin` and `/%61dmin` are `/admin`.
+When any route looks at the path, the normalized one is what the endpoint gets. A path that would
+take another route if its `%2F`, `%5C` or backslashes were slashes gets `400`, since the server may
+read it so. Runs of slashes and `..;x` segments are not resolved:
+turn on [path normalization](#path-normalization) when access depends on paths.
+
+**Regular expressions** run on paths that clients choose, and Java's engine backtracks. A match
+that looks at more than a million characters, or runs out of stack, is given up and the request
+gets `400`, so one request costs a bounded time; still, prefer prefixes, and possessive quantifiers
+(`++`) over nested repetition.
+
+**Load balancing** considers the endpoints in service:
+
+| policy | picks |
+|---|---|
+| `ROUND_ROBIN` (default) | each in turn, as often as its weight says, spread evenly |
+| `LEAST_REQUEST` | of two drawn at random by weight, the one with fewer requests in progress for its weight |
+| `RANDOM` | one at random by weight |
+
+Requests in progress are this proxy's own, WebSockets included until they close.
+
+- **Retries.** A request the [retry policy](upstream-resilience.md) sends again goes to an endpoint it has not
+  tried, if one is in service, in the same cluster. Without a retry policy, a failed
+  connection is the request's failure (`502`): it does not move on by itself.
+- **Outlier detection.** An ejected endpoint is passed over; with all of them ejected the request
+  gets `503` with the `UH` flag. `max_ejection_percent` is of the cluster's endpoints: at
+  the default 10, a cluster of fewer than ten ejects none.
+- Circuit breakers, outlier detection and stats know an endpoint by its `host:port`, so two clusters
+  that list the same one share its state. There are no stats by cluster name yet.
+
+The proxy does not start with routes and `withReverseProxy`, `withRelay`, `withAgent`, SOCKS,
+CONNECT-UDP or transparent QUIC; with an `h2c` cluster and HTTP/2 to servers off; or with a route by
+header and the HTTP cache, whose entries are keyed on the URL alone. With other routes and a cache,
+a response from one of a route's clusters answers for all of them.
+
 ## The upstream is allowed, anything else is judged
 
 The upstream you configure is your own choice, so it needs no `--allow-internal`: a reverse proxy
 to `http://127.0.0.1:8080` or `http://backend.internal:8080` works under the proxy's default
 [destination policy](../security.md#which-servers-clients-can-reach-ssrf), which denies internal
 destinations. Exactly the configured `host:port` is allowed (a name, at any address it resolves
-to, except those of instance metadata). A request a filter or script sends to another destination,
+to, except those of instance metadata), and so is each endpoint of a route's clusters. A request a filter or script sends to another destination,
 such as another port on loopback or `169.254.169.254`, is judged by the whole policy and gets
 `403`. An upstream that is the proxy's own listener or admin address is refused: it fails at
 startup when the listen port is given, else every request gets `403`.

@@ -80,7 +80,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     final TcpHosts quicHosts;
     /**
      * The fixed upstream in reverse proxy mode; null for a forward proxy. A relay's is {@link
-     * #RELAY_ORIGIN}: it serves its users as a reverse proxy does.
+     * #RELAY_ORIGIN}: it serves its users as a reverse proxy does. One with {@link #routes} has
+     * {@link #ROUTES_ORIGIN}.
      */
     final ReverseProxyMode reverseProxy;
     final boolean keepHostHeader;
@@ -93,6 +94,14 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
      * The {@code .invalid} name (RFC 6761) resolves nowhere.
      */
     static final ReverseProxyMode RELAY_ORIGIN = new ReverseProxyMode("http", "relay.invalid", 80);
+    /**
+     * The {@link #reverseProxy} of a proxy with {@link #routes}, which no connection is ever made
+     * to: its requests go to the endpoints of the routes' clusters, but every check of reverse mode
+     * applies to them, as to a relay's.
+     */
+    static final ReverseProxyMode ROUTES_ORIGIN = new ReverseProxyMode("http", "routes.invalid", 80);
+    /** Picks the cluster of a reverse proxy's requests ({@code withReverseRoutes}); null without routes. */
+    final RouteTable routes;
     /** The relay's options ({@code withRelay}); null when the proxy is no relay. */
     final RelayOptions relay;
     /** The agent's options ({@code withAgent}); null when the proxy is no agent. */
@@ -365,7 +374,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                     + " http2_cleartext_only) serves HTTP/2 with prior knowledge alone, so not with a TLS listener, SOCKS,"
                     + " transparent mode or a tcp:// reverse proxy");
         }
-        if (b.connectUdp && b.reverseProxy != null) {
+        checkRoutes(b);
+        if (b.connectUdp && (b.reverseProxy != null || b.reverseRoutes != null)) {
             throw new IllegalStateException("CONNECT-UDP (withConnectUdp, --masque, masque) is served by a forward proxy,"
                     + " not a reverse proxy");
         }
@@ -375,7 +385,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                     + " on the class path; add their jars to the class path or use the microproxy-starlark -all jar,"
                     + " which bundles them");
         }
-        if (b.transparentQuicPort >= 0 && (!b.transparent || b.reverseProxy != null)) {
+        if (b.transparentQuicPort >= 0 && (!b.transparent || b.reverseProxy != null || b.reverseRoutes != null)) {
             throw new IllegalStateException("transparent QUIC (withTransparentQuicPort, --transparent-quic-port,"
                     + " transparent_quic_port) needs transparent mode (withTransparent, --transparent), and no reverse proxy");
         }
@@ -383,7 +393,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             throw new IllegalStateException("HTTP/3 (withHttp3, --http3, http3) is served by a reverse proxy only for an"
                     + " http:// or https:// upstream (--mode reverse:https://host), not a tcp:// one");
         }
-        if (b.http3 && b.reverseProxy == null && b.relay == null && (b.sslContextSource == null || b.transparent)) {
+        if (b.http3 && b.reverseProxy == null && b.reverseRoutes == null && b.relay == null && (b.sslContextSource == null || b.transparent)) {
             // A forward proxy serves HTTP/3 next to its own TLS listener, to clients that know the
             // proxy speaks it (MASQUE clients): browsers never send HTTP/3 to a proxy otherwise.
             throw new IllegalStateException("HTTP/3 (withHttp3, --http3, http3) is served by a forward proxy only next"
@@ -410,10 +420,13 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         this.tunnelRouter = b.relay != null ? new TunnelRouter(b.relay) : null;
         // A relay serves its users as an origin: as a reverse proxy, which keeps their Host for
         // the agent (the tunnel's server is no host of its own to name).
-        this.reverseProxy = b.relay != null ? RELAY_ORIGIN : b.reverseProxy;
+        this.reverseProxy = b.relay != null ? RELAY_ORIGIN : b.reverseRoutes != null ? ROUTES_ORIGIN : b.reverseProxy;
+        this.routes = b.reverseRoutes == null ? null
+                : new RouteTable(b.reverseRoutes, n -> java.util.concurrent.ThreadLocalRandom.current().nextInt(n));
         this.keepHostHeader = b.keepHostHeader || b.relay != null;
         this.pathNormalizer = PathNormalizer.of(b.normalizePath, b.mergeSlashes, b.pathWithEscapedSlashesAction);
-        if ((b.socksServer || b.socksDetection) && (b.reverseProxy != null || b.sslContextSource != null)) {
+        if ((b.socksServer || b.socksDetection)
+                && (b.reverseProxy != null || b.reverseRoutes != null || b.sslContextSource != null)) {
             throw new IllegalStateException("SOCKS clients are served neither by a reverse proxy nor on a TLS listener");
         }
         this.socksServer = b.socksServer;
@@ -447,6 +460,13 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         destinations.listensOn(this::ownTcpAddresses, this::ownUdpAddresses);
         // The destinations the operator configured need no allowance (the exact host:port).
         if (b.reverseProxy != null) destinations.operatorConfigured(b.reverseProxy.host(), b.reverseProxy.port());
+        if (b.reverseRoutes != null) {
+            for (org.microproxy.UpstreamCluster cluster : b.reverseRoutes.clusters()) {
+                for (org.microproxy.UpstreamCluster.Endpoint e : cluster.endpoints()) {
+                    destinations.operatorConfigured(e.host(), e.port());
+                }
+            }
+        }
         if (b.agent != null && b.agent.target() != null) {
             destinations.operatorConfigured(b.agent.target().host(), b.agent.target().port());
         }
@@ -570,6 +590,36 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         if (b.httpCache != null || b.filtersSource instanceof org.microproxy.cache.HttpCache) return true;
         return b.filtersSource instanceof HttpFiltersChain chain
                 && chain.sources().stream().anyMatch(org.microproxy.cache.HttpCache.class::isInstance);
+    }
+
+    /** The host a client that names none is taken to want: the first a route names, else the first endpoint's. */
+    private static String firstHost(org.microproxy.ReverseRoutes routes) {
+        return routes.routes().stream().flatMap(r -> r.host().stream()).findFirst()
+                .orElseGet(() -> routes.clusters().getFirst().endpoints().getFirst().host());
+    }
+
+    /** Refuses a bootstrap whose routes ({@code withReverseRoutes}) cannot be served. */
+    private static void checkRoutes(DefaultHttpProxyServerBootstrap b) {
+        if (b.reverseRoutes == null) return;
+        String other = b.relay != null ? "a relay (withRelay), whose requests go down its agents' tunnels"
+                : b.agent != null ? "an agent (withAgent), whose requests go to its one target"
+                : b.reverseProxy != null ? "a single upstream (withReverseProxy " + b.reverseProxy + ")" : null;
+        if (other != null) {
+            throw new IllegalStateException("reverse proxy routes (withReverseRoutes) cannot be combined with " + other);
+        }
+        if (caches(b) && b.reverseRoutes.routes().stream().anyMatch(r -> !r.headers().isEmpty())) {
+            throw new IllegalStateException("a route by header (ReverseRoutes.RouteBuilder.header) cannot be combined"
+                    + " with the HTTP cache (withHttpCache), which answers before routing and from entries keyed on"
+                    + " the URL: one cluster's response could answer a request for another");
+        }
+        for (org.microproxy.UpstreamCluster cluster : b.reverseRoutes.clusters()) {
+            if (!cluster.scheme().equals("h2c") || b.offersHttp2Upstream()) continue;
+            throw new IllegalStateException("the h2c cluster " + cluster.name() + " " + (Http2Support.available()
+                    ? "is spoken to in HTTP/2 only, so HTTP/2 to servers (withHttp2Upstream, --http2-upstream,"
+                            + " http2_upstream) cannot be off"
+                    : "needs the http2-codec module (io.github.mahmoudimus:http2-codec) on the class path; add its"
+                            + " jar to the class path or use the microproxy-starlark -all jar, which bundles it"));
+        }
     }
 
     private static void checkTunnels(DefaultHttpProxyServerBootstrap b) {
@@ -733,7 +783,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
      * the name the client asks for (the upstream's host when it asks for none).
      */
     private static Function<String, KeyMaterial> http3Keys(DefaultHttpProxyServerBootstrap b) {
-        String upstreamHost = b.reverseProxy != null ? b.reverseProxy.host() : null;
+        String upstreamHost = b.reverseProxy != null ? b.reverseProxy.host()
+                : b.reverseRoutes != null ? firstHost(b.reverseRoutes) : null;
         if (b.sslContextSource != null) {
             SslContextSource source = b.sslContextSource;
             if (source.getKeyMaterial(upstreamHost) == null && source.getKeyMaterial(null) == null) {

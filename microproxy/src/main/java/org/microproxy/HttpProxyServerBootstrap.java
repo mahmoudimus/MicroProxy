@@ -318,6 +318,21 @@ public interface HttpProxyServerBootstrap {
     }
 
     /**
+     * Runs as a reverse proxy for several upstreams: each request goes to the cluster its host,
+     * path and headers are routed to, and to one of the cluster's endpoints (see {@link
+     * ReverseRoutes}). Instead of {@link #withReverseProxy(ReverseProxyMode)}, and not with {@link
+     * #withRelay} or {@link #withAgent}: the proxy does not start with both. {@code null} (the
+     * default) is none.
+     *
+     * @param routes the routes, or {@code null}
+     * @return this bootstrap
+     */
+    default HttpProxyServerBootstrap withReverseRoutes(ReverseRoutes routes) {
+        if (routes == null) return this;
+        throw new UnsupportedOperationException(getClass().getName() + " does not support reverse proxy routes");
+    }
+
+    /**
      * Runs as a relay for reverse tunnels (see {@link RelayOptions}): agents dial in and serve the
      * backends they name, and user requests are sent down their tunnels. {@code null} (the default)
      * is no relay. Starting fails as {@link RelayOptions} describes, and with {@link #withAgent}.

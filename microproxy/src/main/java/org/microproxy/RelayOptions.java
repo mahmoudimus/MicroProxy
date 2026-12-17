@@ -823,7 +823,7 @@ public final class RelayOptions {
     /** A host name for a route: letters, digits, {@code -}, {@code _} and dots, in lower case, without a final dot. */
     private static final Pattern HOST = Pattern.compile("[a-z0-9_-]+(?:\\.[a-z0-9_-]+)*");
 
-    private static String checkHost(String host, String what) {
+    static String checkHost(String host, String what) {
         String h = host.toLowerCase(Locale.ROOT);
         if (h.endsWith(".")) h = h.substring(0, h.length() - 1);
         if (!HOST.matcher(h).matches()) {

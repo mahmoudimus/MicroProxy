@@ -83,6 +83,8 @@ final class H3TestOrigin implements AutoCloseable {
     final java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
     /** Whether connections made from now on send SETTINGS_ENABLE_CONNECT_PROTOCOL. */
     volatile boolean extendedConnect = true;
+    /** Whether requests are answered {@code 503}, whatever they are for. */
+    volatile boolean failing;
     /** An optional reserved control frame after SETTINGS, for tests that order peer SETTINGS against a request. */
     volatile boolean settingsMarker;
     static final long SETTINGS_MARKER = 0x21;
@@ -345,6 +347,10 @@ final class H3TestOrigin implements AutoCloseable {
                 if (early) earlyRequestLines.add(request.method() + " " + request.path());
             } finally {
                 lock.unlock();
+            }
+            if (failing) {
+                respond(s, "503", new byte[0], List.of());
+                return;
             }
             String path = request.path();
             byte[] out;

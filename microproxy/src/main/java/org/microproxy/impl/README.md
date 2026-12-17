@@ -180,7 +180,9 @@ and for `tcp://` reverse proxying. Nothing is written to such a client in HTTP: 
 closes the connection instead. Other reverse proxy requests are pointed at the upstream in
 `handleRequest` (`reverseProxyTarget`, before the filters) and sent there by
 `handleFilteredRequest`, over TLS for `https://` upstreams (`proxyRequest`'s `tls`), unless a
-filter gave one an absolute URI of its own (`redirected`), which goes to that URI's server.
+filter gave one an absolute URI of its own (`redirected`), which goes to that URI's server. With
+routes, `proxyToCluster` picks the upstream instead ([Reverse proxy
+routes](#reverse-proxy-routes-routetable-and-clusterbalancer)).
 
 SOCKS clients take the same way (`serveSocks`, on a SOCKS listener or when `startsLikeSocks` sees
 their first byte). `SocksHandshake` (ported from mitmproxy's `Socks5Proxy`, in `modes.py`) runs the
@@ -376,7 +378,8 @@ only where the client is entitled to, and a filter's absolute URI always may.
   tunnel, `connectThroughTunnel`, never to the host they name), or the connection is an agent's
   tunnel (`agentTcp`: the relay's `CONNECT <backend>:<port>` becomes the agent's own host, and
   `TunnelTcp.allows` answers `403` to any other host or unlisted port). Only filters and scripts
-  send requests elsewhere.
+  send requests elsewhere. With routes, the client's host, path and headers pick among the
+  configured clusters, and nothing else.
 
 ### The concurrency audit
 
@@ -1194,6 +1197,37 @@ order.
 - On the relay, `Http2UpstreamConnection.refusesStreams()` is true for a tunnel whose agent sent
   0, and `TunnelRegistry.hasAgents` leaves such tunnels out: a backend whose agents have all
   paused gets 503 `UH` at once instead of waiting for room and getting `UO`.
+
+## Reverse proxy routes: `RouteTable` and `ClusterBalancer`
+
+With `withReverseRoutes`, `DefaultHttpProxyServer.reverseProxy` is `ROUTES_ORIGIN`
+(`http://routes.invalid`, never connected to), so every check of reverse mode applies, as for a
+relay. `reverseProxyTarget` leaves the client's `Host`. After the `clientToProxyRequest` filters,
+`proxyToCluster` asks `RouteTable` for the cluster: the first route that matches, and one of its
+clusters drawn by weight. `RoutePath` (shared with `TunnelRouter`) is the path both routers see,
+and how both find a path whose route depends on escaped slashes.
+
+`ClusterTarget` is where the exchange goes now: its `ClusterBalancer.Lease` on an endpoint (the
+count `LEAST_REQUEST` reads) and the `DestinationGuard.operator` scope for exactly that
+`host:port`. `proxyToCluster` closes it however the exchange ends, so a WebSocket holds its lease
+until it closes. `Exchange.clusterTarget` is null for every other request.
+
+A retry (`RetryAttempt`, or a failed connection the policy retries) calls `moveToNextEndpoint` after
+its backoff, at the top of `proxyRequestHoldingSlots`'s loop. Whatever comes from `hostAndPort`
+is made again there: the connection key (with the TLS identity asked for the new endpoint), whether
+HTTP/3 may be used, the destination check, `Host` (unless kept, or set by a filter) and an
+absolute-form target. The HTTP/2 key, pool key, breaker slots (moved by `chargeUpstream`), stats and
+resolution follow `hostAndPort` in the loop by themselves. The cluster has one scheme, so the mode
+stays. A stale connection's resend (`StaleConnection`) stays on its endpoint: that is no failure
+of it. The client's own HTTP/1.1 connection to the new endpoint, if any, is closed, since a retry
+always makes or leases one and the two would share a key.
+
+For an `http://` endpoint through an HTTP chained proxy, the target is in absolute-form and names the
+endpoint (`toEndpointForm`), never the `Host`: with `keepHostHeader` that is the client's, and the
+chained proxy would go there.
+
+`OutlierDetector.result` takes the cluster's endpoints as the group `max_ejection_percent` is of,
+for results of direct connections; through a chained proxy it is the request's routes, as always.
 
 ## A relay's user requests
 

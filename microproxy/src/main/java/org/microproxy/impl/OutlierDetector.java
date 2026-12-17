@@ -166,6 +166,16 @@ final class OutlierDetector {
      * for only when the upstream is to be ejected ({@code max_ejection_percent}).
      */
     void result(ChainedProxy proxy, String hostAndPort, int status, Supplier<List<ChainedProxy>> route) {
+        result(proxy, hostAndPort, status, route, List.of());
+    }
+
+    /**
+     * Counts a result as {@link #result(ChainedProxy, String, int, Supplier)} does, for a request
+     * that could have gone to any of {@code endpoints} ({@code host:port}), its cluster's: they,
+     * not its routes, are what {@code max_ejection_percent} is of when it went straight to one.
+     */
+    void result(ChainedProxy proxy, String hostAndPort, int status, Supplier<List<ChainedProxy>> route,
+            List<String> endpoints) {
         ChainedProxy via = direct(proxy) ? null : proxy;
         String key = key(via, hostAndPort);
         long now = clock.getAsLong();
@@ -203,24 +213,27 @@ final class OutlierDetector {
             }
             return u;
         });
-        if (detected[0]) detected(key, via, hostAndPort, Type.CONSECUTIVE_GATEWAY_FAILURE, route);
-        if (detected[1]) detected(key, via, hostAndPort, Type.CONSECUTIVE_5XX, route);
+        List<String> peers = via == null ? endpoints : List.of();
+        if (detected[0]) detected(key, via, hostAndPort, Type.CONSECUTIVE_GATEWAY_FAILURE, route, peers);
+        if (detected[1]) detected(key, via, hostAndPort, Type.CONSECUTIVE_5XX, route, peers);
         if (upstreams.size() >= sweepAt) sweep(now);
     }
 
     /**
      * A detection of {@code type} for the upstream under {@code key}: counted, then an ejection,
      * unless the upstream is ejected already, the ejection would go over {@code
-     * max_ejection_percent} of the request's routes, or the detection is not enforced.
+     * max_ejection_percent} of the request's routes ({@code endpoints} instead, when not empty), or
+     * the detection is not enforced.
      */
     private void detected(String key, ChainedProxy via, String hostAndPort, Type type,
-            Supplier<List<ChainedProxy>> route) {
+            Supplier<List<ChainedProxy>> route, List<String> endpoints) {
         Counters stats = counters.apply(via, hostAndPort);
         // The request's routes, as the upstreams that may not all be ejected: Envoy's cluster.
         // (Asked for before the lock: it may call the chained proxy manager.)
         Set<String> group = new HashSet<>();
         group.add(key);
-        List<ChainedProxy> routes = route == null ? null : route.get();
+        for (String endpoint : endpoints) group.add(key(null, endpoint));
+        List<ChainedProxy> routes = route == null || !endpoints.isEmpty() ? null : route.get();
         if (routes != null) {
             for (ChainedProxy candidate : routes) group.add(key(candidate, hostAndPort));
         }
