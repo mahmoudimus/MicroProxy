@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.11.1](https://github.com/mahmoudimus/MicroProxy/compare/v0.11.0...v0.11.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* a leaving HTTP/2 client no longer closes connections it gave back ([#292](https://github.com/mahmoudimus/MicroProxy/issues/292)) ([293458a](https://github.com/mahmoudimus/MicroProxy/commit/293458a8677ee764c8269a06332fe69557944287))
+* a mirror copy whose body is never read still sends its head ([#301](https://github.com/mahmoudimus/MicroProxy/issues/301)) ([270cf09](https://github.com/mahmoudimus/MicroProxy/commit/270cf0931642034d82fc76084322a1cc9623bed7))
+* an idle connection no longer blocks other requests to its host ([#298](https://github.com/mahmoudimus/MicroProxy/issues/298)) ([64ba28e](https://github.com/mahmoudimus/MicroProxy/commit/64ba28e02c89bf68844cb1772025d7d5f98b939a))
+* keep responses fetched under a destination allowance out of the cache ([#297](https://github.com/mahmoudimus/MicroProxy/issues/297)) ([1953b12](https://github.com/mahmoudimus/MicroProxy/commit/1953b1208ed52dddc7d5f4eeff2d645241e75d62))
+* log each connection a per-exchange allowance opens ([#300](https://github.com/mahmoudimus/MicroProxy/issues/300)) ([5a54ac3](https://github.com/mahmoudimus/MicroProxy/commit/5a54ac39c3abcc2c05565cd5ed533116a3d003b9))
+
+
+### Documentation
+
+* how to deploy a proxy others can use ([#290](https://github.com/mahmoudimus/MicroProxy/issues/290)) ([76187f1](https://github.com/mahmoudimus/MicroProxy/commit/76187f18db51f605cb4a68ae845fc3933e24c10f))
+
 ## [0.11.0](https://github.com/mahmoudimus/MicroProxy/compare/v0.10.0...v0.11.0) (2026-12-16)
 
 
