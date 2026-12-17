@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.2](https://github.com/mahmoudimus/MicroProxy/compare/v0.11.1...v0.11.2) (2026-12-17)
+
+
+### Bug Fixes
+
+* name the reverse proxy's upstream to a chained HTTP proxy ([#306](https://github.com/mahmoudimus/MicroProxy/issues/306)) ([241ab29](https://github.com/mahmoudimus/MicroProxy/commit/241ab29868a4f50b639683bca9a2c9bed164289e))
+
 ## [0.11.1](https://github.com/mahmoudimus/MicroProxy/compare/v0.11.0...v0.11.1) (2026-12-17)
 
 
