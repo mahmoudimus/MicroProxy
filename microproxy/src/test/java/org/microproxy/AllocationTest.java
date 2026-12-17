@@ -81,7 +81,8 @@ class AllocationTest {
         org.microproxy.stats.StatsRegistry stats = proxy.getStats();
         long requests = ((org.microproxy.stats.Counter) stats.get("http.alloc.downstream_rq_total")).value();
         assertTrue(requests >= (long) CLIENTS * 10_000, requests + " requests counted");
-        assertEquals(requests, ((org.microproxy.stats.Counter) stats.get("http.alloc.downstream_rq_2xx")).value());
+        // Counted when an exchange ends, which may be just after its client has the response.
+        MetricsAssertions.awaitValue(stats, "http.alloc.downstream_rq_2xx", requests);
         assertEquals(requests, ((org.microproxy.stats.Counter) stats.get("cluster.direct.upstream_rq_total")).value());
     }
 

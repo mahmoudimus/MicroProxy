@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.microproxy.MetricsAssertions.awaitValue;
 import static org.microproxy.MetricsAssertions.value;
 
 import io.github.mahmoudimus.http2.ErrorCode;
@@ -377,7 +378,8 @@ class RetryPolicyTest {
         assertEquals(1, stat("upstream_rq_retry"));
         assertEquals(1, stat("upstream_rq_retry_success"));
         assertEquals(1, stat("upstream_rq_5xx"), "the retried attempt's 500 counts as its status");
-        assertEquals(1, stat("upstream_rq_2xx"));
+        // Counted when the exchange ends, which may be just after the client has the response.
+        awaitValue(stats, "cluster.direct.upstream_rq_2xx", 1);
     }
 
     @Test
