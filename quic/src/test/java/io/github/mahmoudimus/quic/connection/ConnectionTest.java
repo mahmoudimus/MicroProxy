@@ -1555,17 +1555,73 @@ class ConnectionTest {
         Connection server = c[1];
 
         // Case 1: Send state (client sent STREAM data, did not finish or reset)
+        stopSendingInSendState(pair, client, server, null);
+
+        // Case 2: Ready state (client sends STOP_SENDING on a fresh bidi stream before server sends)
+        StreamId sReady = client.openStream(Dir.BI);
+        client.stopSending(sReady, 77);
+        pair.drive();
+        assertNull(client.recvState(sReady), "server transmitted RESET_STREAM from Ready and client freed recv state");
+        assertNull(server.sendState(sReady), "server RESET_STREAM acknowledged and send state released");
+        assertEquals(sReady, server.acceptStream(Dir.BI));
+        assertEquals(77, server.stopped(sReady));
+        StreamException readyWrite = assertThrows(StreamException.class,
+                () -> server.write(sReady, ByteBuffer.wrap(MSG)));
+        assertEquals(StreamException.Kind.STOPPED, readyWrite.kind());
+        assertEquals(77, readyWrite.errorCode());
+        assertEquals(0, server.sendStreams(), "sendStreams stayed balanced after pre-accept STOP_SENDING reset");
+    }
+
+    @Test
+    void stopSendingInSendStateTransmitsResetStreamAcrossKeyUpdate() throws Exception {
+        // Either side may start a key update (RFC 9001 section 6) while the RESET_STREAM is in
+        // flight; a routine one comes after a random number of packets. Here the client starts
+        // one just before it sends the frame, or the server just as the frame reaches it.
+        for (boolean byServer : new boolean[] {false, true}) {
+            String who = byServer ? "server-initiated" : "client-initiated";
+            Pair pair = new Pair();
+            Connection[] c = connected(pair);
+            Connection client = c[0];
+            Connection server = c[1];
+            stopSendingInSendState(pair, client, server, byServer ? server : client);
+            assertEquals(1, client.keyUpdates(), who);
+            assertEquals(1, server.keyUpdates(), who);
+            assertEquals(client.keyPhase(), server.keyPhase(), who);
+        }
+    }
+
+    /**
+     * The client's stream is in Send when the server's STOP_SENDING arrives: the client must
+     * answer with RESET_STREAM carrying the server's error code, checked in both endpoints' state
+     * and on the wire.
+     *
+     * @param updater the side that starts a key update around the client's answer (the client
+     *     just before it sends it, the server as it arrives), or null for none
+     */
+    private static void stopSendingInSendState(Pair pair, Connection client, Connection server, Connection updater)
+            throws Exception {
         StreamId sSend = client.openStream(Dir.UNI);
         client.write(sSend, ByteBuffer.wrap(MSG));
         pair.drive();
         assertEquals(SendState.SEND, client.sendState(sSend));
         assertEquals(sSend, server.acceptStream(Dir.UNI));
         Pair.drainEvents(client);
+        if (updater == client) {
+            assertTrue(client.forceKeyUpdate());
+        }
 
-        // Capture the client's 1-RTT response packet before the server consumes it
+        // Capture the client's datagrams before the server consumes them, with the server's
+        // receive keys at that moment. A key update during drive() (a routine one, or the one
+        // forced here) means the keys read after it no longer open a packet sent before it, and
+        // the keys read before it do not open a packet sent after it.
         List<ByteBuffer> captured = new ArrayList<>();
+        List<DirectionalKeys> rxOnArrival = new ArrayList<>();
         pair.dropFromClient = d -> {
             captured.add(ByteBuffer.allocate(d.remaining()).put(d.duplicate()).flip());
+            rxOnArrival.add(server.recovery().space(SpaceId.DATA).keys().remote());
+            if (updater == server) {
+                server.forceKeyUpdate();
+            }
             return false;
         };
         server.stopSending(sSend, 42);
@@ -1586,12 +1642,13 @@ class ConnectionTest {
 
         // Verify the wire frame sent by client carried RESET_STREAM(sSend, 42, MSG.length)
         boolean sawResetStream = false;
-        DirectionalKeys serverRx = server.recovery().space(SpaceId.DATA).keys().remote();
-        for (ByteBuffer d : captured) {
-            ByteBuffer copy = ByteBuffer.allocate(d.remaining()).put(d.duplicate()).flip();
-            ProtectedPacket pp = ProtectedPacket.parse(copy, EndpointConfig.defaults().cidLength());
-            if (pp.type() == PacketType.ONE_RTT) {
-                Packet dec = pp.unprotect(serverRx, -1);
+        DirectionalKeys rxAfter = server.recovery().space(SpaceId.DATA).keys().remote();
+        for (int i = 0; i < captured.size(); i++) {
+            ByteBuffer d = captured.get(i);
+            for (DirectionalKeys rx : List.of(rxOnArrival.get(i), rxAfter)) {
+                ByteBuffer copy = ByteBuffer.allocate(d.remaining()).put(d.duplicate()).flip();
+                ProtectedPacket pp = ProtectedPacket.parse(copy, EndpointConfig.defaults().cidLength());
+                Packet dec = pp.type() == PacketType.ONE_RTT ? pp.unprotect(rx, -1) : null;
                 if (dec != null) {
                     for (Frame f : FrameDecoder.decodeAll(dec.payload(), PacketType.ONE_RTT)) {
                         if (f instanceof Frame.ResetStream r && r.streamId() == sSend.value()
@@ -1599,24 +1656,11 @@ class ConnectionTest {
                             sawResetStream = true;
                         }
                     }
+                    break;
                 }
             }
         }
         assertTrue(sawResetStream, "client must transmit RESET_STREAM with peer's STOP_SENDING error code");
-
-        // Case 2: Ready state (client sends STOP_SENDING on a fresh bidi stream before server sends)
-        StreamId sReady = client.openStream(Dir.BI);
-        client.stopSending(sReady, 77);
-        pair.drive();
-        assertNull(client.recvState(sReady), "server transmitted RESET_STREAM from Ready and client freed recv state");
-        assertNull(server.sendState(sReady), "server RESET_STREAM acknowledged and send state released");
-        assertEquals(sReady, server.acceptStream(Dir.BI));
-        assertEquals(77, server.stopped(sReady));
-        StreamException readyWrite = assertThrows(StreamException.class,
-                () -> server.write(sReady, ByteBuffer.wrap(MSG)));
-        assertEquals(StreamException.Kind.STOPPED, readyWrite.kind());
-        assertEquals(77, readyWrite.errorCode());
-        assertEquals(0, server.sendStreams(), "sendStreams stayed balanced after pre-accept STOP_SENDING reset");
     }
 
     @Test

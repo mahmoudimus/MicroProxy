@@ -99,7 +99,7 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `quic/.../quic/token/TokenPayload.java` | `412a218b…` | `295a5fba…` | tickets and tokens per QUIC version (#116 F2 review) |
 | `quic/.../quic/token/TokenValidator.java` | `440018cb…` | `27ecfa70…` | tickets and tokens per QUIC version (#116 F2 review) |
 | `quic/src/test/.../TokenTest.java` | `24385c79…` | `e7c6f3cb…` | tickets and tokens per QUIC version (#116 F2 review) |
-| `quic/src/test/.../ConnectionTest.java` | `cc6f4632…` | `9676051e…` | close #116 MUST gaps and Handshake-PTO rebind deadlock; review fixes for #116 MUST gaps; QUIC v2 key update label; client Handshake PTO: the Finished in both datagrams |
+| `quic/src/test/.../ConnectionTest.java` | `cc6f4632…` | `d806905d…` | close #116 MUST gaps and Handshake-PTO rebind deadlock; review fixes for #116 MUST gaps; QUIC v2 key update label; client Handshake PTO: the Finished in both datagrams; RESET_STREAM decoded across a key update in the STOP_SENDING test |
 | `quic/src/test/.../StreamLifecycleTest.java` | `2d422efc…` | `108f1271…` | close #116 MUST gaps and Handshake-PTO rebind deadlock; review fixes for #116 MUST gaps |
 | `quic/.../quic/ConnectionDriver.java` | `28e9633d…` | `fa3952a2…` | FFM UDP ECN socket and QUIC ECN recovery (#257); RFC 9369 version_information defaults and 0-RTT connectEarly coalescing (#258) |
 | `quic/.../quic/EcnDatagramSocket.java` | absent | `135c5da6…` | FFM UDP ECN socket and QUIC ECN recovery (#257) |
