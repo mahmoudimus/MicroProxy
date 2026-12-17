@@ -56,7 +56,7 @@ class DestinationGuardAllowanceTest {
                 () -> guard.checkConnectTarget("10.20.30.40:443", false)).verdict().reason());
 
         Allowance extra = Allowance.of("10.20.0.0/16");
-        try (PolicyLines lines = new PolicyLines(true);
+        try (PolicyLines lines = new PolicyLines(false);
                 DestinationGuard.Scope scope = guard.allowance(extra)) {
             // Resolver's answer
             InetSocketAddress resolved = guarded.resolve("svc.example", 80);
@@ -78,7 +78,8 @@ class DestinationGuardAllowanceTest {
             assertEquals(Reason.CONNECT_PORT, assertThrows(DestinationDeniedException.class,
                     () -> guard.checkConnectTarget("10.20.30.40:8080", false)).verdict().reason());
 
-            // Counted and logged with reason=allowed_by_exchange
+            // Counted, and logged at INFO, with reason=allowed_by_exchange
+            assertEquals(4, MetricsAssertions.value(registry, "destination.allowed_by_exchange"));
             assertEquals(4, MetricsAssertions.value(registry, "destination.allowed_by_operator"));
             List<String> allowed = lines.with("decision=allowed", "kind=destination", "reason=allowed_by_exchange");
             assertEquals(4, allowed.size(), lines.all().toString());

@@ -437,6 +437,11 @@ public interface HttpFilters {
      * under an allowance are never reused by an exchange without the same allowance, and the {@linkplain
      * org.microproxy.cache.HttpCache HTTP cache} stores no response fetched under one.
      *
+     * <p>Nothing else limits how wide an allowance is: {@code 0.0.0.0/0} opens every other internal
+     * IPv4 range, and lets a {@code CONNECT} name any other IPv4 address. Check entries that others
+     * can edit before returning them, and list what must never be reached with {@link
+     * DestinationPolicy.Builder#deny(String...)}, which an allowance does not override.
+     *
      * <p>Asked once per exchange, after {@link #clientToProxyRequest}. In an {@link
      * HttpFiltersChain} the members' allowances are combined (their union).
      *

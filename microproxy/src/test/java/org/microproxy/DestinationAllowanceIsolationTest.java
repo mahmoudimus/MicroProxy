@@ -209,6 +209,28 @@ class DestinationAllowanceIsolationTest {
         }
     }
 
+    /** A session's server is the client's proxy too: a CONNECT inside the session opens a tunnel through it. */
+    @Test
+    void aTunnelThroughASessionsServerServesOnlyItsAllowance() throws Exception {
+        Origin origin = new Origin(tlsSocket(), "");
+        HttpProxyServer next = bootstrap().withAddress(new InetSocketAddress(internal, 0))
+                .withDestinationPolicy(DestinationPolicy.builder().allow(internal.getHostAddress()).connectAnyPort(true).build())
+                .start();
+        closeables.add(next::abort);
+        start(bootstrap().withDestinationPolicy(ANY_CONNECT_PORT).withManInTheMiddle(mitm())
+                .withFiltersSource(connectGranted()));
+        String target = "origin.test:" + origin.port();
+        try (Socket raw = RawProxyClient.open(proxy.getListenAddress())) {
+            assertEquals(200, RawProxyClient.connect(raw, "next.test:" + next.getListenAddress().getPort()).status());
+            assertEquals(200, RawProxyClient.connect(raw, target).status());
+            SSLSocket tls = RawProxyClient.tls(raw, PROXY_CA.clientContext(), "origin.test", origin.port());
+            assertEquals(502, exchange(tls, target));
+            assertEquals(0, origin.requests.get());
+            allowance = granted;
+            assertEquals(200, exchange(tls, target));
+        }
+    }
+
     @Test
     void aTransparentQuicFlowHasItsOwnAllowance() throws Exception {
         H3TestOrigin h3 = new H3TestOrigin(ORIGIN_CA, new InetSocketAddress(internal, 0));
