@@ -329,7 +329,8 @@ failed handshake is its own, and counts as a `503`.
 A count that reaches its threshold is a detection: the count starts again, and the upstream is
 ejected unless
 
-- that would eject more than `max_ejection_percent` of the request's routes (the chained proxies,
+- that would eject more than `max_ejection_percent` of the request's routes (for a reverse proxy's
+  [cluster](reverse-proxy.md#several-upstreams-routes-and-clusters), its endpoints; else the chained proxies,
   and the direct connection, that the `ChainedProxyManager` offered for it; a request that goes
   straight to a server has that server as its only route). `outlier_detection.ejections_overflow`
   counts the ejection not made. With `always_eject_one_host`, one route may always be ejected while

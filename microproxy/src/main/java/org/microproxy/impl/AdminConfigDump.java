@@ -101,6 +101,30 @@ final class AdminConfigDump {
         return s == null ? null : USER_INFO.matcher(s).replaceAll("//" + REDACTED + "@");
     }
 
+    /** The routes, as {@code withReverseRoutes} gave them, and their clusters. */
+    private static Map<String, Object> routes(org.microproxy.ReverseRoutes routes) {
+        List<Object> clusters = new java.util.ArrayList<>();
+        for (org.microproxy.UpstreamCluster c : routes.clusters()) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("name", c.name());
+            m.put("scheme", c.scheme());
+            m.put("load_balancing", c.loadBalancing().name().toLowerCase(java.util.Locale.ROOT));
+            List<Object> endpoints = new java.util.ArrayList<>();
+            for (org.microproxy.UpstreamCluster.Endpoint e : c.endpoints()) {
+                Map<String, Object> endpoint = new LinkedHashMap<>();
+                endpoint.put("address", e.hostAndPort());
+                endpoint.put("weight", e.weight());
+                endpoints.add(endpoint);
+            }
+            m.put("endpoints", endpoints);
+            clusters.add(m);
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("routes", routes.routes().stream().map(Object::toString).toList());
+        out.put("clusters", clusters);
+        return out;
+    }
+
     /** {@return {@code server}'s configuration, as Envoy's {@code /config_dump} gives its own: a list of typed parts} */
     static Map<String, Object> dump(DefaultHttpProxyServer server, InetSocketAddress adminAddress) {
         DefaultHttpProxyServerBootstrap b = server.config;
@@ -108,8 +132,9 @@ final class AdminConfigDump {
         boot.put("name", b.name);
         boot.put("address", AdminServer.hostPort(server.getListenAddress()));
         boot.put("mode", b.relay != null ? "relay" : b.agent != null ? "agent"
-                : b.reverseProxy != null ? "reverse" : b.socksServer ? "socks5" : b.transparent ? "transparent" : "regular");
+                : b.reverseProxy != null || b.reverseRoutes != null ? "reverse" : b.socksServer ? "socks5" : b.transparent ? "transparent" : "regular");
         boot.put("reverse_proxy", b.reverseProxy == null ? null : b.reverseProxy.toString());
+        if (b.reverseRoutes != null) boot.put("reverse_routes", routes(b.reverseRoutes));
         boot.put("keep_host_header", b.keepHostHeader);
         Map<String, Object> pathNormalization = new LinkedHashMap<>();
         pathNormalization.put("normalize_path", b.normalizePath);

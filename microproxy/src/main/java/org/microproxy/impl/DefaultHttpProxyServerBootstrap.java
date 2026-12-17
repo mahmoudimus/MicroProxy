@@ -106,6 +106,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     List<String> allowHosts = List.of();
     /** The fixed upstream in reverse proxy mode; null for a forward proxy. */
     ReverseProxyMode reverseProxy;
+    org.microproxy.ReverseRoutes reverseRoutes;
     boolean keepHostHeader;
     /** Path normalization: Envoy's normalize_path, merge_slashes and path_with_escaped_slashes_action. */
     boolean normalizePath;
@@ -278,6 +279,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         c.quicHosts = quicHosts;
         c.allowHosts = allowHosts;
         c.reverseProxy = reverseProxy;
+        c.reverseRoutes = reverseRoutes;
         c.keepHostHeader = keepHostHeader;
         c.normalizePath = normalizePath;
         c.mergeSlashes = mergeSlashes;
@@ -1164,6 +1166,12 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     @Override
     public HttpProxyServerBootstrap withReverseProxy(ReverseProxyMode mode) {
         this.reverseProxy = mode;
+        return this;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withReverseRoutes(org.microproxy.ReverseRoutes routes) {
+        this.reverseRoutes = routes;
         return this;
     }
 

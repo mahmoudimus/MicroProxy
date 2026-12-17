@@ -628,6 +628,8 @@ final class ClientConnection implements Runnable {
         int connectTimeoutMillis = -1;
         /** The backend a relay's user request goes to, down one of its agents' tunnels; null otherwise. */
         String tunnelBackend;
+        /** Where a request that reverse proxy routes sent to a cluster goes ({@link #proxyToCluster}); null otherwise. */
+        ClusterTarget clusterTarget;
         /** Whether the authenticator decided this HTTP/2 or HTTP/3 stream's request itself ({@link #authenticateStream}). */
         boolean streamAuthenticated;
         /** The user the authenticator accepted the stream's request as, when {@link #streamAuthenticated}; may be null. */
@@ -2960,6 +2962,7 @@ final class ClientConnection implements Runnable {
         if (server.reverseProxy != null && mitmHostAndPort == null && !redirected(ex)) {
             // A relay's go down the tunnels of their backend.
             if (server.relay != null) return proxyToTunnel(ex);
+            if (server.routes != null) return proxyToCluster(ex);
             // Every request goes to the one upstream, unless a filter pointed it at an absolute URI
             // of its own (as in an intercepted session, below); its TLS is set up as an
             // intercepted server's.
@@ -3122,20 +3125,121 @@ final class ClientConnection implements Runnable {
 
     /**
      * Points a request at the reverse proxy's upstream: origin-form, with the upstream's {@code
-     * Host} unless {@code keepHostHeader} (as mitmproxy's reverse mode does, before any hook).
+     * Host} unless {@code keepHostHeader} (as mitmproxy's reverse mode does, before any hook), or,
+     * with routes, the client's, which an absolute-form target's authority replaces.
      */
     private void reverseProxyTarget(HttpRequest request) {
         String uri = request.uri();
         if (ProxyUtils.isAbsoluteUri(uri)) {
             String authority = ProxyUtils.parseHostAndPort(uri);
             request.setUri(ProxyUtils.stripHost(uri));
-            if (server.keepHostHeader && authority != null && !authority.isEmpty()) {
+            if ((server.keepHostHeader || server.routes != null) && authority != null && !authority.isEmpty()) {
                 request.headers().set(HttpHeaderNames.HOST, authority);
             }
         }
-        if (!server.keepHostHeader) {
+        // (With routes, the filters and the routes see the client's: the endpoint's replaces it once one is picked.)
+        if (!server.keepHostHeader && server.routes == null) {
             request.headers().set(HttpHeaderNames.HOST, server.reverseProxy.hostHeader());
         }
+    }
+
+    /**
+     * Sends a request of a reverse proxy with routes to an endpoint of the cluster they pick
+     * ({@link RouteTable}), as {@link #proxyRequest} sends one to a single upstream. No route
+     * answers {@code 502}; a path whose route is ambiguous, {@code 400}; a cluster whose endpoints
+     * are all ejected, {@code 503}. A retry goes to another endpoint when it can ({@link
+     * #moveToNextEndpoint}).
+     */
+    private boolean proxyToCluster(Exchange ex) throws IOException {
+        ClusterBalancer cluster;
+        switch (server.routes.route(ex.request)) {
+            case RouteTable.Matched m -> cluster = m.cluster();
+            case RouteTable.NoRoute n -> {
+                return respondFailure(ex, new ProxyFailure.NoRoute(null), false);
+            }
+            case RouteTable.Refused r -> {
+                return respondFailure(ex, new ProxyFailure.BadRequest(r.reason()), true);
+            }
+        }
+        // Closed however the exchange ends: the endpoint's count of requests in progress is right on every path.
+        try (ClusterTarget target = new ClusterTarget(cluster, server.destinations)) {
+            if (!target.next(hostAndPort -> endpointInService(ex, hostAndPort))) {
+                return respondFailure(ex, new ProxyFailure.NoHealthyUpstream(clusterName(cluster)), false);
+            }
+            ex.clusterTarget = target;
+            org.microproxy.ReverseProxyMode endpoint = target.endpoint();
+            if (LOG.isLoggable(Level.DEBUG)) {
+                LOG.log(Level.DEBUG, ex.log + "routed to " + endpoint.hostAndPort() + " of the cluster " + cluster.name());
+            }
+            if (!server.keepHostHeader || !ex.request.headers().contains(HttpHeaderNames.HOST)) {
+                ex.request.headers().set(HttpHeaderNames.HOST, endpoint.hostHeader());
+            }
+            return proxyRequest(ex, endpoint.hostAndPort(), endpoint.tls(), endpoint.h2c());
+        } finally {
+            ex.clusterTarget = null;
+        }
+    }
+
+    /** What failures call a cluster none of whose endpoints can be named. */
+    private static String clusterName(ClusterBalancer cluster) {
+        return "cluster:" + cluster.name();
+    }
+
+    /**
+     * Whether a cluster's endpoint may be picked: unless outlier detection has ejected every way to
+     * it. (Its routes are asked for only when the endpoint itself is ejected: a chained proxy may
+     * still reach it.)
+     */
+    private boolean endpointInService(Exchange ex, String hostAndPort) {
+        if (!outlierEjected(null, hostAndPort)) return true;
+        if (server.chainProxyManager == null) return false;
+        List<ChainedProxy> route = routeFor(ex, hostAndPort);
+        return route == null || healthyRoute(route, hostAndPort) != null;
+    }
+
+    /**
+     * Moves a request the retry policy sends again to another endpoint of its cluster, one not
+     * tried yet if any is in service. Its {@code Host} follows, unless it is the client's
+     * ({@code keepHostHeader}) or a filter's, as does an absolute-form target (for an HTTP chained
+     * proxy).
+     *
+     * @return whether an endpoint is in service
+     */
+    private boolean moveToNextEndpoint(Exchange ex) {
+        ClusterTarget target = ex.clusterTarget;
+        org.microproxy.ReverseProxyMode before = target.endpoint();
+        if (!target.next(hostAndPort -> endpointInService(ex, hostAndPort))) return false;
+        org.microproxy.ReverseProxyMode endpoint = target.endpoint();
+        if (endpoint.equals(before)) return true;
+        if (!server.keepHostHeader && before.hostHeader().equals(ex.request.headers().get(HttpHeaderNames.HOST))) {
+            ex.request.headers().set(HttpHeaderNames.HOST, endpoint.hostHeader());
+        }
+        if (ProxyUtils.isAbsoluteUri(ex.request.uri())) toEndpointForm(ex, false);
+        if (LOG.isLoggable(Level.DEBUG)) {
+            LOG.log(Level.DEBUG, ex.log + "retrying on " + endpoint.hostAndPort() + " of the cluster "
+                    + target.cluster().name());
+        }
+        return true;
+    }
+
+    /**
+     * Writes the target of a request to a cluster's endpoint as its next hop needs it: in
+     * origin-form for the endpoint, in absolute-form, naming the endpoint whatever the {@code Host}
+     * is, for an HTTP chained proxy, which goes where the target says.
+     */
+    private static void toEndpointForm(Exchange ex, boolean nextHopOrigin) {
+        String uri = ex.request.uri();
+        // OPTIONS * is a target without a path to a proxy, and the asterisk again to the server (RFC 9112 3.2.4).
+        boolean asterisk = uri.equals("*") || ProxyUtils.isAbsoluteUri(uri) && uri.indexOf('/', "http://".length()) < 0;
+        String path = asterisk ? "*" : ProxyUtils.stripHost(uri);
+        ex.request.setUri(nextHopOrigin ? path
+                : "http://" + ex.clusterTarget.endpoint().hostHeader() + (asterisk ? "" : path));
+    }
+
+    /** Writes {@code ex}'s target in origin-form or absolute-form, after its next hop changed. */
+    private static void adjustUri(Exchange ex, String hostAndPort, boolean nextHopOrigin) {
+        if (ex.clusterTarget != null) toEndpointForm(ex, nextHopOrigin);
+        else adjustUriForNextHop(ex, hostAndPort, nextHopOrigin);
     }
 
     /**
@@ -3221,7 +3325,7 @@ final class ClientConnection implements Runnable {
             // session: the manager's server trust applies, as it does to intercepted requests.
             mitmManager();
         }
-        String key = mode + "|" + hostAndPort + tlsIdentityKey(ex, mode, hostAndPort) + ex.destinationAllowanceKey;
+        String key = connectionKey(ex, mode, hostAndPort);
         if (ex.proxyForm && (usesPool(mode) || mode == Mode.PLAIN && server.chainProxyManager != null && via == null)) {
             // A proxy request carries the client's credentials for the session's server: it goes on
             // connections of the client's own, never pooled, nor ones that hand an HTTP chained
@@ -3247,8 +3351,7 @@ final class ClientConnection implements Runnable {
         // HTTP/3 to a server known to speak it: only on direct connections, which carry nothing
         // particular to one client (no tunnel through a hop, no PROXY header), and not for a
         // proxy request. A WebSocket needs the server's extended CONNECT (RFC 9220).
-        boolean http3 = server.http3Origins != null && mode == Mode.TLS && via == null && !ex.proxyForm
-                && !server.sendProxyProtocol && tlsIdentity(ex, hostAndPort) == null;
+        boolean http3 = mayUseHttp3(ex, mode, hostAndPort);
         // A server known to speak HTTP/3 gets the exchange over it, even when a TCP connection to
         // it is at hand (the one an intercepted CONNECT made, say), which stays for later.
         ServerConnection conn = http3 && server.http3Origins.http3Port(hostAndPort) >= 0 && directRoute(ex, hostAndPort)
@@ -3302,6 +3405,7 @@ final class ClientConnection implements Runnable {
         // (Only once the headers are done: an absolute-form target's authority would replace the Host to keep.)
         if (ex.upstreamAuthority != null) adjustUriForNextHop(ex, hostAndPort, nextHopOrigin);
         for (String credential : credentials) ex.request.headers().add(HttpHeaderNames.PROXY_AUTHORIZATION, credential);
+        if (ex.clusterTarget != null && !nextHopOrigin) toEndpointForm(ex, false);
         if (ex.request.protocolVersion().majorVersion() >= 2) {
             // An HTTP/2 stream's request reaches the server as HTTP/1.1 (its Via says 2).
             ex.request.setProtocolVersion(HttpVersion.HTTP_1_1);
@@ -3372,6 +3476,29 @@ final class ClientConnection implements Runnable {
                     ex.channel.close();
                     return false;
                 }
+                if (ex.clusterTarget != null) {
+                    if (!moveToNextEndpoint(ex)) {
+                        return respondFailure(ex, new ProxyFailure.NoHealthyUpstream(
+                                clusterName(ex.clusterTarget.cluster())), false);
+                    }
+                    String next = ex.clusterTarget.endpoint().hostAndPort();
+                    if (!next.equals(hostAndPort)) {
+                        // Everything that depends on the server's address is of the new endpoint from here
+                        // on. (Its cluster has one scheme: the mode, and what it allows, stay.)
+                        hostAndPort = next;
+                        try {
+                            server.destinations.checkDestination(hostAndPort, false);
+                        } catch (DestinationDeniedException e) {
+                            return respondFailure(ex, unresolved(hostAndPort, e), false);
+                        }
+                        key = connectionKey(ex, mode, hostAndPort) + (priorKnowledge ? "|h2c" : "");
+                        http3 = mayUseHttp3(ex, mode, hostAndPort);
+                        coalesce = true;
+                        // A retry makes or leases its connection: one the client already had there gives way to it.
+                        ServerConnection idle = serverConnections.remove(key);
+                        if (idle != null) idle.close();
+                    }
+                }
             }
             Http2Origins.Key http2Key = null;
             if (conn == null && ex.tunnelBackend != null) {
@@ -3405,7 +3532,7 @@ final class ClientConnection implements Runnable {
                     route = admitted;
                     if (!ex.proxyForm && isNextHopOrigin(route.getFirst(), mode) != nextHopOrigin) {
                         nextHopOrigin = !nextHopOrigin;
-                        adjustUriForNextHop(ex, hostAndPort, nextHopOrigin);
+                        adjustUri(ex, hostAndPort, nextHopOrigin);
                     }
                 }
                 if (http3 && route.getFirst() == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION) {
@@ -3499,7 +3626,7 @@ final class ClientConnection implements Runnable {
                 }
                 if (!ex.proxyForm && conn.nextHopIsOrigin() != nextHopOrigin) {
                     nextHopOrigin = conn.nextHopIsOrigin();
-                    adjustUriForNextHop(ex, hostAndPort, nextHopOrigin);
+                    adjustUri(ex, hostAndPort, nextHopOrigin);
                 }
             }
             releasePending(ex);
@@ -3563,6 +3690,17 @@ final class ClientConnection implements Runnable {
                 route = null;
             }
         }
+    }
+
+    /** The key {@code ex}'s connections to {@code hostAndPort} are kept under for this client. */
+    private String connectionKey(Exchange ex, Mode mode, String hostAndPort) {
+        return mode + "|" + hostAndPort + tlsIdentityKey(ex, mode, hostAndPort) + ex.destinationAllowanceKey;
+    }
+
+    /** Whether {@code ex}'s request may go to {@code hostAndPort} over HTTP/3, if the server is known to speak it. */
+    private boolean mayUseHttp3(Exchange ex, Mode mode, String hostAndPort) {
+        return server.http3Origins != null && mode == Mode.TLS && via == null && !ex.proxyForm
+                && !server.sendProxyProtocol && tlsIdentity(ex, hostAndPort) == null;
     }
 
     // ---------------------------------------------------------------------------------------
@@ -7924,7 +8062,9 @@ final class ClientConnection implements Runnable {
         // (A relay's backend is no upstream outlier detection could eject: its agents' tunnels are
         // the only way to it, so the request's results are not counted.)
         if (outliers == null || via != null || hostAndPort == null || ex.tunnelBackend != null) return;
-        outliers.result(proxy, hostAndPort, status, () -> routeFor(ex, hostAndPort));
+        // (A cluster's endpoints are each other's alternatives: max_ejection_percent is of them.)
+        outliers.result(proxy, hostAndPort, status, () -> routeFor(ex, hostAndPort),
+                ex.clusterTarget == null ? List.of() : ex.clusterTarget.cluster().hostsAndPorts());
     }
 
     /**

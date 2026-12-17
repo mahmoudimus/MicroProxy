@@ -199,14 +199,8 @@ final class TunnelRouter {
         // (A CONNECT names its target in its request-target, which is no path.)
         String host = host(ProxyUtils.isCONNECT(request) ? request.uri() : request.headers().get(HttpHeaderNames.HOST));
         String uri = request.uri();
-        int queryAt = uri.indexOf('?');
-        String rawPath = queryAt < 0 ? uri : uri.substring(0, queryAt);
-        String path = null;
-        String lenient = null;
-        if (pathRoutes && rawPath.startsWith("/")) {
-            path = FlowFilter.normalizedPath(rawPath);
-            if (hasHiddenSeparator(path)) lenient = FlowFilter.normalizedPath(revealSeparators(path));
-        }
+        RoutePath routed = pathRoutes ? RoutePath.of(uri) : null;
+        String path = routed == null ? null : routed.path();
         List<List<String>> headerValues = new ArrayList<>(routes.size());
         for (Route route : routes) {
             headerValues.add(route instanceof Route.Header h ? List.copyOf(request.headers().getAll(h.name())) : null);
@@ -216,8 +210,8 @@ final class TunnelRouter {
         Match match;
         try {
             match = match(host, path, headerValues);
-            if (lenient != null && !lenient.equals(path)) {
-                Match other = match(host, lenient, headerValues);
+            if (routed != null && routed.lenient() != null) {
+                Match other = match(host, routed.lenient(), headerValues);
                 if (!java.util.Objects.equals(match, other)) {
                     return new Refused("an escaped slash or backslash in the path makes its route ambiguous");
                 }
@@ -230,8 +224,7 @@ final class TunnelRouter {
         if (route instanceof Route.PathPrefix prefix) {
             String rest = prefix.strip() ? path.substring(prefix.prefix().length()) : path;
             if (rest.isEmpty()) rest = "/";
-            String query = queryAt < 0 ? "" : uri.substring(queryAt);
-            String target = rest + query;
+            String target = rest + routed.query();
             if (!target.equals(uri)) request.setUri(target);
         }
         String backend = match.backend();
@@ -253,7 +246,7 @@ final class TunnelRouter {
             String backend = switch (routes.get(i)) {
                 case Route.HostSuffix r -> label(host, r.suffix());
                 case Route.Host r -> r.host().equals(host) ? r.backend() : null;
-                case Route.PathPrefix r -> path != null && under(path, r.prefix()) ? r.backend() : null;
+                case Route.PathPrefix r -> path != null && RoutePath.under(path, r.prefix()) ? r.backend() : null;
                 case Route.Header r -> headerBackend(r.name(), headerValues.get(i));
             };
             if (backend != null) return new Match(i, backend);
@@ -278,11 +271,6 @@ final class TunnelRouter {
         return TunnelPrincipal.isValidBackend(label) ? label : null;
     }
 
-    /** Whether {@code path} is {@code prefix} or below it, by whole segments. */
-    private static boolean under(String path, String prefix) {
-        return path.startsWith(prefix) && (path.length() == prefix.length() || path.charAt(prefix.length()) == '/');
-    }
-
     /**
      * A {@code Host} value as routes compare it: without its port or a final dot, and in lower
      * case; null for none.
@@ -300,15 +288,5 @@ final class TunnelRouter {
         }
         if (h.endsWith(".")) h = h.substring(0, h.length() - 1);
         return h.toLowerCase(Locale.ROOT);
-    }
-
-    /** Whether a normalized path has an escaped slash or backslash, or a raw backslash. */
-    private static boolean hasHiddenSeparator(String path) {
-        return path.indexOf('\\') >= 0 || path.contains("%2F") || path.contains("%5C");
-    }
-
-    /** {@code path} with its escaped slashes and backslashes, and raw backslashes, as slashes. */
-    private static String revealSeparators(String path) {
-        return path.replace("%2F", "/").replace("%5C", "/").replace('\\', '/');
     }
 }

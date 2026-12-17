@@ -46,7 +46,9 @@ listener on the TCP listener's port number and serves HTTP/3 there (ALPN `h3`).
   `KeyStoreSslContextSource` (`--listener-keystore`, `listener_keystore`) and
   `SelfSignedSslContextSource` do; QUIC runs its own TLS 1.3 handshake and needs the key itself,
   not an `SSLContext`. Without a TLS listener, a `CertificateAuthorityMitmManager` (`--mitm`)
-  issues one for the name the client asks for. With neither, the proxy fails at startup.
+  issues one for the name the client asks for; for a client that asks for none, it is the
+  upstream's host, or with [routes](reverse-proxy.md) the first host a route names (the first
+  endpoint's when none does). With neither, the proxy fails at startup.
 - **Exchanges.** Each request stream is an exchange like any HTTP/1 or HTTP/2 request, on a
   virtual thread of its own: filters, the cache, authentication (per stream, as on `h2c`),
   logging, WARC and HAR recording, timings and trackers all apply. The request is an
