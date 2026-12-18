@@ -35,6 +35,8 @@ import javax.net.ssl.SSLSession;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.microproxy.http.DefaultFullHttpResponse;
 import org.microproxy.http.HttpObject;
 import org.microproxy.http.HttpRequest;
@@ -652,6 +654,42 @@ class Http2MasqueTest {
             throw new AssertionError("not accepted: " + head);
         }
         return s;
+    }
+
+    /** A flow accepted after its request's time was up would be under no limit: the answer is the 408. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aFlowAcceptedAfterTheDurationIsRefused(boolean http2) throws Exception {
+        Http3MasqueTest.UdpEcho udp = echo();
+        proxy = h2c().withMetrics(true).withMaxStreamDuration(Duration.ofMillis(300))
+                .withFiltersSource(new HttpFiltersSourceAdapter() {
+            @Override
+            public HttpFilters filterRequest(HttpRequest r, FlowContext c) {
+                return new HttpFiltersAdapter(r) {
+                    @Override
+                    public HttpObject proxyToClientResponse(HttpObject o) {
+                        if (o instanceof HttpResponse response && response.status().code() != 408) {
+                            try {
+                                Thread.sleep(1000);
+                            } catch (InterruptedException e) {
+                                throw new AssertionError(e);
+                            }
+                        }
+                        return o;
+                    }
+                };
+            }
+        }).start();
+        if (http2) {
+            H2StreamClient c = client();
+            assertEquals(408, c.open(c.connectUdp(wellKnown("127.0.0.1", udp.port())), false).status());
+        } else {
+            AssertionError refused = org.junit.jupiter.api.Assertions.assertThrows(AssertionError.class, () -> http11Flow(udp).close());
+            assertTrue(refused.getMessage().startsWith("not accepted: HTTP/1.1 408 "), refused.getMessage());
+        }
+        TestSupport.eventually("the flow ended", () -> value(proxy.getStats(), "masque.flows_active") == 0);
+        assertEquals(0, value(proxy.getStats(), "masque.flows_total"));
+        assertEquals(1, value(proxy.getStats(), "http.MicroProxy.downstream_rq_max_duration_reached"));
     }
 
     /** Waits for {@code latch}, for as long as a test may take. */

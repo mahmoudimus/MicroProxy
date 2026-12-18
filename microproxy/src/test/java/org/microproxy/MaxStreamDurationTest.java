@@ -23,10 +23,21 @@ import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.microproxy.http.DefaultFullHttpResponse;
 import org.microproxy.http.HttpObject;
 import org.microproxy.http.HttpRequest;
+import org.microproxy.http.HttpResponse;
+import org.microproxy.http.HttpResponseStatus;
+import org.microproxy.http.HttpVersion;
 import org.microproxy.impl.ExchangeDeadlinesView;
 import org.microproxy.stats.Counter;
 import org.microproxy.tls.SelfSignedSslContextSource;
@@ -70,7 +81,15 @@ class MaxStreamDurationTest {
         /** The connections the proxy made to the origin. */
         final AtomicInteger connections = new AtomicInteger();
         final CountDownLatch closed = new CountDownLatch(1);
-        final TestSupport.RawServer server = TestSupport.rawServer(this::serve);
+        /** Connections the proxy made that have ended. */
+        final AtomicInteger ended = new AtomicInteger();
+        final TestSupport.RawServer server = TestSupport.rawServer(s -> {
+            try {
+                serve(s);
+            } finally {
+                ended.incrementAndGet();
+            }
+        });
 
         int port() {
             return server.port();
@@ -278,6 +297,172 @@ class MaxStreamDurationTest {
         assertEquals(FlowRecord.Kind.HTTP3, assertDurationRecord(408).kind());
         assertEquals(1, counter("downstream_rq_max_duration_reached"));
         assertEquals(200, client.get("/after").status());
+    }
+
+    /**
+     * The timer finds no response to cut and no read to end while a filter takes its time: what the
+     * filter answers, or lets through, comes too late all the same. Sent, it would not be under the
+     * duration at all.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"clientToProxyRequest", "proxyToServerRequest", "serverToProxyResponse", "proxyToClientResponse"})
+    void whatAFilterAnswersAfterTheDurationIsThe408(String hook) throws Exception {
+        Origin origin = origin();
+        AtomicInteger filtered = new AtomicInteger();
+        proxy = bootstrap().withMaxStreamDuration(DURATION).withFiltersSource(new HttpFiltersSourceAdapter() {
+            @Override
+            public int getMaximumResponseBufferSizeInBytes() {
+                return 64 * 1024;
+            }
+
+            @Override
+            public HttpFilters filterRequest(HttpRequest request, FlowContext flow) {
+                return new HttpFiltersAdapter(request, flow) {
+                    private boolean late(String name) {
+                        if (!name.equals(hook) || filtered.getAndIncrement() > 0) return false;
+                        try {
+                            Thread.sleep(3 * DURATION.toMillis());
+                        } catch (InterruptedException e) {
+                            throw new AssertionError(e);
+                        }
+                        return true;
+                    }
+
+                    private HttpResponse answer(String name) {
+                        return late(name) ? new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK,
+                                "late".getBytes(StandardCharsets.US_ASCII)) : null;
+                    }
+
+                    @Override
+                    public HttpResponse clientToProxyRequest(HttpObject object) {
+                        return answer("clientToProxyRequest");
+                    }
+
+                    @Override
+                    public HttpResponse proxyToServerRequest(HttpObject object) {
+                        return answer("proxyToServerRequest");
+                    }
+
+                    @Override
+                    public HttpObject serverToProxyResponse(HttpObject object) {
+                        late("serverToProxyResponse");
+                        return object;
+                    }
+
+                    @Override
+                    public HttpObject proxyToClientResponse(HttpObject object) {
+                        late("proxyToClientResponse");
+                        return object;
+                    }
+                };
+            }
+        }).start();
+        Socket client = connect();
+        TestSupport.write(client.getOutputStream(), get(origin, "/large"));
+        String response = new String(client.getInputStream().readAllBytes(), StandardCharsets.ISO_8859_1);
+        assertTrue(response.startsWith("HTTP/1.1 408 Request Timeout\r\n"), response);
+        assertTrue(response.endsWith("downstream duration timeout"), response);
+        assertDurationRecord(408);
+        assertEquals(1, counter("downstream_rq_max_duration_reached"));
+    }
+
+    /** The timer has yet to run when the time is up and a response starts: it is the 408 all the same. */
+    @Test
+    void aResponseThatStartsAfterTheDurationIsThe408BeforeTheTimerRuns() throws Exception {
+        Origin origin = origin();
+        CountDownLatch release = new CountDownLatch(1);
+        proxy = bootstrap().withMaxStreamDuration(DURATION).withFiltersSource(new HttpFiltersSourceAdapter() {
+            @Override
+            public HttpFilters filterRequest(HttpRequest request, FlowContext flow) {
+                return new HttpFiltersAdapter(request, flow) {
+                    @Override
+                    public HttpResponse clientToProxyRequest(HttpObject object) {
+                        // Past the duration, which the held timer cannot tell.
+                        long end = System.nanoTime() + 2 * DURATION.toNanos();
+                        while (System.nanoTime() < end) java.util.concurrent.locks.LockSupport.parkNanos(end - System.nanoTime());
+                        return new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK,
+                                "late".getBytes(StandardCharsets.US_ASCII));
+                    }
+                };
+            }
+        }).start();
+        ExchangeDeadlinesView.hold(proxy, release);
+        try {
+            Socket client = connect();
+            TestSupport.write(client.getOutputStream(), get(origin, "/large"));
+            String response = new String(client.getInputStream().readAllBytes(), StandardCharsets.ISO_8859_1);
+            assertTrue(response.startsWith("HTTP/1.1 408 Request Timeout\r\n"), response);
+            assertDurationRecord(408);
+            assertEquals(1, counter("downstream_rq_max_duration_reached"));
+        } finally {
+            release.countDown();
+        }
+    }
+
+    /** So too when the server's response comes after the time is up: the server's connection is closed. */
+    @Test
+    void aServersResponseAfterTheDurationIsThe408BeforeTheTimerRuns() throws Exception {
+        Origin origin = origin();
+        CountDownLatch release = new CountDownLatch(1);
+        proxy = bootstrap().withMaxStreamDuration(DURATION).start();
+        ExchangeDeadlinesView.hold(proxy, release);
+        try {
+            Socket client = connect();
+            TestSupport.write(client.getOutputStream(), get(origin, "/delay/" + 2 * DURATION.toMillis()));
+            String response = new String(client.getInputStream().readAllBytes(), StandardCharsets.ISO_8859_1);
+            assertTrue(response.startsWith("HTTP/1.1 408 Request Timeout\r\n"), response);
+            assertEquals(1, counter("downstream_rq_max_duration_reached"));
+            long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (origin.ended.get() == 0 && System.nanoTime() < end) Thread.onSpinWait();
+            assertEquals(1, origin.ended.get(), "the proxy closed the server connection");
+        } finally {
+            release.countDown();
+        }
+    }
+
+    /**
+     * A filter took the request past its request_timeout and its max_stream_duration, and the timer has
+     * yet to run: the body's read ends at the request_timeout, which the duration's elapsing precedes. It
+     * is counted once, as the duration.
+     */
+    @Test
+    void aRequestTimeoutPastTheDurationBeforeTheTimerRunsIsTheDurations() throws Exception {
+        Origin origin = origin();
+        CountDownLatch release = new CountDownLatch(1);
+        proxy = bootstrap().withReverseProxy("http://" + origin.authority()).withHttp2Cleartext(true)
+                .withMaxStreamDuration(DURATION).withRequestTimeout(DURATION.multipliedBy(2))
+                .withFiltersSource(new HttpFiltersSourceAdapter() {
+                    @Override
+                    public HttpFilters filterRequest(HttpRequest request, FlowContext flow) {
+                        return new HttpFiltersAdapter(request, flow) {
+                            @Override
+                            public HttpResponse clientToProxyRequest(HttpObject object) {
+                                if (object instanceof HttpRequest) {
+                                    // Past both, which the held timer cannot tell.
+                                    long end = System.nanoTime() + 3 * DURATION.toNanos();
+                                    while (System.nanoTime() < end) {
+                                        java.util.concurrent.locks.LockSupport.parkNanos(end - System.nanoTime());
+                                    }
+                                }
+                                return null;
+                            }
+                        };
+                    }
+                }).start();
+        ExchangeDeadlinesView.hold(proxy, release);
+        try {
+            H2StreamClient client = H2StreamClient.cleartext(proxy.getListenAddress(), origin.authority());
+            closing.add(client);
+            H2StreamClient.Stream upload = client.open(client.request("POST", "/upload", "content-length", "100"), false);
+            upload.out().write("0123456789".getBytes(StandardCharsets.US_ASCII));
+            upload.out().flush();
+            assertEquals(408, upload.status());
+            assertDurationRecord(408);
+            assertEquals(1, counter("downstream_rq_max_duration_reached"));
+            assertEquals(0, counter("downstream_rq_timeout"));
+        } finally {
+            release.countDown();
+        }
     }
 
     @Test
@@ -539,6 +724,86 @@ class MaxStreamDurationTest {
         assertEquals(1, counter("downstream_rq_max_duration_reached"));
         assertTrue(origin.closed.await(5, TimeUnit.SECONDS), "the proxy closed the server connection");
         assertEquals(200, client.open(client.request("GET", "/after"), true).status());
+    }
+
+    /**
+     * The read of the body ends at the same deadline as the timer. The timer is held where it has
+     * marked the exchange and not yet looked whether its response has started: the 408 must wait
+     * for it, or the timer takes the 408 for the response and resets it.
+     */
+    @Test
+    void the408WaitsForATimerStillDecidingWhatToAbort() throws Exception {
+        Origin origin = origin();
+        CountDownLatch expiring = new CountDownLatch(1);
+        AtomicReference<Thread> exchange = new AtomicReference<>();
+        AtomicReference<String> waitsIn = new AtomicReference<>();
+        Logger logger = Logger.getLogger("org.microproxy.impl.ClientConnection");
+        Level level = logger.getLevel();
+        Handler timer = new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                if (!record.getMessage().contains("max_stream_duration reached")) return;
+                expiring.countDown();
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                while (waitsIn.get() == null && System.nanoTime() < deadline) {
+                    Thread thread = exchange.get();
+                    boolean waiting = thread.getState() == Thread.State.WAITING;
+                    for (StackTraceElement e : thread.getStackTrace()) {
+                        // Before its 408 (asking whether the duration is up), or once it is written, as it
+                        // ends, the exchange waits for the timer.
+                        if (waiting && (e.getMethodName().equals("durationUp") || e.getMethodName().equals("durationReached")
+                                || e.getMethodName().equals("disarmDuration"))) {
+                            waitsIn.set(e.getMethodName());
+                            break;
+                        }
+                    }
+                    Thread.onSpinWait();
+                }
+            }
+
+            @Override
+            public void flush() {}
+
+            @Override
+            public void close() {}
+        };
+        timer.setLevel(Level.ALL);
+        logger.addHandler(timer);
+        logger.setLevel(Level.FINE);
+        try {
+            proxy = bootstrap().withReverseProxy("http://" + origin.authority()).withHttp2Cleartext(true)
+                    .withMaxStreamDuration(DURATION).withFiltersSource(new HttpFiltersSourceAdapter() {
+                        @Override
+                        public HttpFilters filterRequest(HttpRequest request, FlowContext flow) {
+                            return new HttpFiltersAdapter(request, flow) {
+                                @Override
+                                public HttpResponse clientToProxyRequest(HttpObject object) {
+                                    if (object instanceof HttpRequest) {
+                                        exchange.set(Thread.currentThread());
+                                    } else {
+                                        // The body is read on only once the timer runs.
+                                        try {
+                                            expiring.await(10, TimeUnit.SECONDS);
+                                        } catch (InterruptedException e) {
+                                            Thread.currentThread().interrupt();
+                                        }
+                                    }
+                                    return null;
+                                }
+                            };
+                        }
+                    }).start();
+            H2StreamClient client = H2StreamClient.cleartext(proxy.getListenAddress(), origin.authority());
+            closing.add(client);
+            H2StreamClient.Stream slow = client.open(client.request("POST", "/upload", "content-length", "100"), false);
+            slow.out().write("0123456789".getBytes(StandardCharsets.US_ASCII));
+            assertEquals(408, slow.status());
+            assertEquals("downstream duration timeout", slow.text());
+            assertEquals("durationUp", waitsIn.get());
+        } finally {
+            logger.removeHandler(timer);
+            logger.setLevel(level);
+        }
     }
 
     @Test
