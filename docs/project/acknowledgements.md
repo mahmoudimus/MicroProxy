@@ -4,8 +4,8 @@ The code MicroProxy vendors or ports, the projects that contributed ideas, and i
 
 ## Acknowledgements
 
-The Zstandard decoder in `zstd-decoder` was written from RFC 8878 and is tested against the
-reference `zstd` tool. Vendored code, with licenses and changes listed in [NOTICE](https://github.com/mahmoudimus/MicroProxy/blob/main/NOTICE) and
+The Zstandard decoder in `zstd-decoder` and the encoder in `zstd-encoder` were written from RFC 8878
+and are tested against the reference `zstd` tool. Vendored code, with licenses and changes listed in [NOTICE](https://github.com/mahmoudimus/MicroProxy/blob/main/NOTICE) and
 the `README.md` next to each copy:
 
 - [jaybrotli](https://github.com/mahmoudimus/jaybrotli), a Brotli encoder and decoder

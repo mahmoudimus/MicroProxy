@@ -2,7 +2,7 @@
 
 MicroProxy publishes under the verified `io.github.mahmoudimus` namespace. The
 parent POM and the modules are published together at the release version:
-`microproxy-parent`, `zstd-decoder`, `http2-codec`, `http3-codec`, `quic`,
+`microproxy-parent`, `zstd-decoder`, `zstd-encoder`, `http2-codec`, `http3-codec`, `quic`,
 `microproxy`, `microproxy-otel` and `microproxy-starlark`. Sources and Javadoc accompany each module. The core test
 JAR and the executable Starlark `all` JAR are attached artifacts.
 

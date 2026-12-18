@@ -227,6 +227,7 @@ artifacts). Each standalone module documents its own design:
 | Module | Design notes |
 |---|---|
 | `zstd-decoder` | [zstd-decoder/README.md](https://github.com/mahmoudimus/MicroProxy/blob/main/zstd-decoder/README.md): a Zstandard decoder written from RFC 8878 |
+| `zstd-encoder` | [zstd-encoder/README.md](https://github.com/mahmoudimus/MicroProxy/blob/main/zstd-encoder/README.md): a Zstandard encoder written from RFC 8878 |
 | `http2-codec` | [http2-codec/README.md](https://github.com/mahmoudimus/MicroProxy/blob/main/http2-codec/README.md): HTTP/2 frames and HPACK |
 | `http3-codec` | [http3-codec/README.md](https://github.com/mahmoudimus/MicroProxy/blob/main/http3-codec/README.md): HTTP/3 frames and QPACK |
 | `quic` | [quic/README.md](https://github.com/mahmoudimus/MicroProxy/blob/main/quic/README.md): the QUIC transport, its TLS 1.3 handshake, recovery, congestion control (CUBIC, NewReno, BBR), connection migration and qlog |

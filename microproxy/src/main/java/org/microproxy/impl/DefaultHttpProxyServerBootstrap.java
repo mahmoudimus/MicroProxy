@@ -848,10 +848,15 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
             if (p.containsKey("compress_responses_min_length")) {
                 compressor.minContentLength(Integer.parseInt(p.getProperty("compress_responses_min_length").strip()));
             }
+            if (p.containsKey("compress_responses_codings")) {
+                compressor.codings(p.getProperty("compress_responses_codings").split(","));
+            }
             // After the other filters from this file, so it compresses bodies they have finished with.
             plusFiltersSource(compressor.build());
         } else if (p.containsKey("compress_responses_min_length")) {
             throw new IllegalArgumentException("compress_responses_min_length needs compress_responses=true");
+        } else if (p.containsKey("compress_responses_codings")) {
+            throw new IllegalArgumentException("compress_responses_codings needs compress_responses=true");
         }
         if (p.containsKey("cache_dir") || p.containsKey("cache_memory_mb") || bool(p, "offline")) {
             HttpCache.Builder cache = HttpCache.builder().offline(bool(p, "offline"));

@@ -30,7 +30,8 @@ ZstdDecompressor withDictionary = ZstdDecompressor.builder()
 - Streaming: `ZstdInputStream` decodes one block (at most 128 KiB) at a time, so a consumer that
   stops reading stops the work.
 
-Not supported: compression, and the legacy pre-1.0 formats.
+Not supported: the legacy pre-1.0 formats, and compression, which is in
+[`zstd-encoder`](../zstd-encoder/README.md).
 
 ## Limits and safety
 

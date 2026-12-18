@@ -39,6 +39,8 @@
     <modules>
         <!-- A standalone pure-Java Zstandard decoder; the proxy uses it when present. -->
         <module>zstd-decoder</module>
+        <!-- A standalone pure-Java Zstandard encoder; the proxy uses it when present. -->
+        <module>zstd-encoder</module>
         <!-- A standalone HTTP/2 frame codec and HPACK implementation. -->
         <module>http2-codec</module>
         <!-- A standalone HTTP/3 frame codec and QPACK implementation. -->
@@ -85,6 +87,11 @@
             <dependency>
                 <groupId>io.github.mahmoudimus</groupId>
                 <artifactId>zstd-decoder</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.mahmoudimus</groupId>
+                <artifactId>zstd-encoder</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
@@ -183,7 +190,7 @@
                                     <packages>org.microproxy.starlark:org.microproxy.starlark.*</packages>
                                 </group>
                                 <group>
-                                    <title>Codecs and QUIC (zstd-decoder, http2-codec, http3-codec, quic)</title>
+                                    <title>Codecs and QUIC (zstd-decoder, zstd-encoder, http2-codec, http3-codec, quic)</title>
                                     <packages>io.github.mahmoudimus.*</packages>
                                 </group>
                             </groups>

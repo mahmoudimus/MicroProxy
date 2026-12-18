@@ -31,7 +31,7 @@ bundle digests passed scoped identity and loaded-origin checks. See the
   package; that runtime remains a trusted component. Logging goes through
   `System.Logger`, which can be routed to
   SLF4J/Log4j with the usual bridges. Put the `zstd-decoder` jar on the class path as well to
-  decode `zstd` bodies, the `http2-codec` jar for [HTTP/2](guides/http2.md) to clients and servers, and
+  decode `zstd` bodies, `zstd-encoder` to compress responses with it, the `http2-codec` jar for [HTTP/2](guides/http2.md) to clients and servers, and
   the `quic` and `http3-codec` jars for [HTTP/3](guides/http3.md) to clients of a reverse proxy
   and to servers (`http3-codec` alone runs [frame interceptors over HTTP/3 streams](guides/frame-interception.md#http3-frames)).
 - **Size:** about 10k lines of main code (including Javadoc and a DNSSEC resolver) plus a vendored
@@ -108,7 +108,7 @@ Each feature links to the guide that describes it.
 | [Rate limiting](guides/rate-limiting.md) | `LocalRateLimiter`: Envoy's local rate limit, a token bucket per client, host, user, header or computed key, with `429` answers, `x-ratelimit-*` headers, a shadow mode and Envoy's stats |
 | [Overload manager](guides/overload-manager.md) | Envoy's: monitors the heap (sampled after each garbage collection), client connections against their limit and requests in progress, and works out each overload action's scale from its threshold or scaled trigger; Envoy's `overload.*` gauges, the admin's `/overload`, and an optional `/ready` that fails while requests are stopped |
 | [Fault injection](guides/fault-injection.md) | `FaultInjection` delays or aborts a percentage of requests, as Envoy's fault filter does, with the `DI` and `FI` flags, optional `x-envoy-fault-*` header control and Envoy's stats; scripts mark their own faults with `ctx.add_response_flag` |
-| [Response compression](guides/compression.md) | `ResponseCompressor` compresses uncompressed text responses with `br`, `gzip` or `deflate`, the best the client's `Accept-Encoding` allows, as they stream, with Envoy's rules (minimum length, content types, `no-transform`, `Vary`, weak `ETag`s) and stats |
+| [Response compression](guides/compression.md) | `ResponseCompressor` compresses uncompressed text responses with `br`, `gzip`, `deflate` or (with `zstd-encoder`) `zstd`, the best the client's `Accept-Encoding` allows, as they stream, with Envoy's rules (minimum length, content types, `no-transform`, `Vary`, weak `ETag`s) and stats |
 | [Request decompression](guides/request-decompression.md) | `RequestDecompression` gives filters and servers the plain bytes of request bodies sent with `gzip`, `deflate`, `br` or `zstd`, as they stream, with limits on size and ratio: `413` for a bomb, `400` for malformed data |
 | [External authorization](guides/external-authorization.md) | `ExternalAuthorization` asks an HTTP or gRPC service about each request, as Envoy's `ext_authz`: a `200` or `OK` lets it through with headers added, any other answer is the client's; timeout, fail open or closed, a cache of answers, `UAEX` and `ext_authz.*` stats |
 | [Activity tracking](observability/activity-tracking.md) | `ActivityTracker` for connections, requests, responses (with their source), bytes, per-exchange timings and server failures |

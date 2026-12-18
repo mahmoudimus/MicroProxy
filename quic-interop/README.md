@@ -223,7 +223,7 @@ manifest is an object with exactly these keys (`description` is optional):
 |---|---|
 | `schema` | `microproxy.quic-release/1` |
 | `source_commit` | 40-hex commit the image was built from and the results were run on |
-| `source_paths` | Repository-relative files or directories that make up the image; they must cover `quic-interop/Dockerfile`, `quic-interop/Dockerfile.dockerignore` and everything the Dockerfile copies: `pom.xml`, the `pom.xml` of `zstd-decoder`, `http2-codec`, `http3-codec`, `quic`, `microproxy`, `microproxy-otel`, `microproxy-starlark` and `quic-interop`, `quic/src/main`, `http3-codec/src/main`, `quic-interop/src/main` and `quic-interop/run_endpoint.sh` |
+| `source_paths` | Repository-relative files or directories that make up the image; they must cover `quic-interop/Dockerfile`, `quic-interop/Dockerfile.dockerignore` and everything the Dockerfile copies: `pom.xml`, the `pom.xml` of `zstd-decoder`, `zstd-encoder`, `http2-codec`, `http3-codec`, `quic`, `microproxy`, `microproxy-otel`, `microproxy-starlark` and `quic-interop`, `quic/src/main`, `http3-codec/src/main`, `quic-interop/src/main` and `quic-interop/run_endpoint.sh` |
 | `source_sha256` | sha256 over `path NUL sha256(content) LF` for every file under `source_paths` at `source_commit`, sorted by path |
 | `image` | `{"reference": ..., "digest": "sha256:..."}` |
 | `standards` | Exactly the baseline revisions of the coverage ledger |

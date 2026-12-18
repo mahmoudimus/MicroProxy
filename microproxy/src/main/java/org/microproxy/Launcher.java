@@ -428,6 +428,9 @@ public final class Launcher {
                                            uncompressed, as br, gzip or deflate (the best the
                                            client accepts), as they stream; bodies of at least
                                            min-length bytes (default 30)
+              --compress-responses-codings <list>  with --compress-responses, the codings in order
+                                           of preference where the client has none (default
+                                           br,gzip,deflate, then zstd with its module)
               --ext-authz <url>            ask an authorization service about each request: 200 (or
                                            OK) lets it through, any other answer is the client's;
                                            http, https, or grpc://host:port or grpcs://host:port
@@ -751,6 +754,7 @@ public final class Launcher {
         String faultAbort = null;
         boolean faultHeaderControl = false;
         int compressMinLength = -1;
+        String compressCodings = null;
         Map<String, String> extAuthz = new LinkedHashMap<>();
         boolean decompressRequests = false;
         Map<String, String> decompress = new LinkedHashMap<>();
@@ -1050,6 +1054,7 @@ public final class Launcher {
                     compressMinLength = next != null && next.strip().matches("\\d{1,9}")
                             ? Integer.parseInt(queue.pollFirst().strip()) : ResponseCompressor.DEFAULT_MIN_CONTENT_LENGTH;
                 }
+                case "--compress-responses-codings" -> compressCodings = value(queue, arg);
                 case "--ext-authz" -> extAuthz.put("service", value(queue, arg));
                 case "--ext-authz-timeout", "--ext-authz-allowed-headers", "--ext-authz-allowed-upstream-headers",
                         "--ext-authz-cache-key-headers", "--ext-authz-cache-ttl", "--ext-authz-cache-max-entries" ->
@@ -1437,8 +1442,15 @@ public final class Launcher {
             throw new IllegalArgumentException("--keepserving and --client-replay-concurrency need --client-replay");
         }
         // Last among the filters, after scripts and addons too, so it compresses finished bodies.
-        bootstrap.withFiltersSource(withCompressorLast(bootstrap.getFiltersSource(), compressMinLength < 0 ? null
-                : ResponseCompressor.builder().minContentLength(compressMinLength).build()));
+        ResponseCompressor compressor = null;
+        if (compressMinLength >= 0) {
+            ResponseCompressor.Builder b = ResponseCompressor.builder().minContentLength(compressMinLength);
+            if (compressCodings != null) b.codings(compressCodings.split(","));
+            compressor = b.build();
+        } else if (compressCodings != null) {
+            throw new IllegalArgumentException("--compress-responses-codings needs --compress-responses");
+        }
+        bootstrap.withFiltersSource(withCompressorLast(bootstrap.getFiltersSource(), compressor));
         // For the admin's /server_info, which redacts the secrets among them.
         bootstrap.withCommandLineOptions(List.of(args));
         return new Parsed(bootstrap, List.copyOf(resources), plan);

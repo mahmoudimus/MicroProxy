@@ -11,13 +11,18 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import io.github.mahmoudimus.http3.HeaderField;
+import io.github.mahmoudimus.zstd.ZstdInputStream;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.reflect.InvocationTargetException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.URI;
+import java.net.URL;
+import java.net.URLClassLoader;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -26,8 +31,10 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -76,6 +83,8 @@ class ResponseCompressorTest {
     private final CountDownLatch release = new CountDownLatch(1);
     /** The If-None-Match of each request for /revalidate ("null" when absent). */
     private final List<String> ifNoneMatch = new CopyOnWriteArrayList<>();
+    /** The Content-Encoding of each request /echo got. */
+    private final List<String> echoed = new CopyOnWriteArrayList<>();
 
     @AfterEach
     void tearDown() throws Exception {
@@ -102,11 +111,19 @@ class ResponseCompressorTest {
     }
 
     private void serve(HttpExchange exchange) throws IOException {
-        exchange.getRequestBody().readAllBytes();
+        byte[] requestBody = exchange.getRequestBody().readAllBytes();
         String path = exchange.getRequestURI().getPath();
         var h = exchange.getResponseHeaders();
         h.set("Content-Type", "text/plain; charset=utf-8");
         switch (path) {
+            case "/echo" -> {
+                // What the server got: its Content-Encoding, then the body as it is.
+                echoed.add(String.valueOf(exchange.getRequestHeaders().getFirst("Content-Encoding")));
+                exchange.sendResponseHeaders(200, requestBody.length);
+                try (OutputStream out = exchange.getResponseBody()) {
+                    out.write(requestBody);
+                }
+            }
             case "/big" -> {
                 // Chunked, in 16 KiB writes each flushed.
                 exchange.sendResponseHeaders(200, 0);
@@ -165,6 +182,10 @@ class ResponseCompressorTest {
                     case "/encoded" -> {
                         body = HttpBodies.encode("gzip", body);
                         h.set("Content-Encoding", "gzip");
+                    }
+                    case "/encoded-zstd" -> {
+                        body = io.github.mahmoudimus.zstd.encoder.ZstdCompressor.withWindowBits(12).compress(body);
+                        h.set("Content-Encoding", "zstd");
                     }
                     case "/partial" -> {
                         status = 206;
@@ -231,7 +252,7 @@ class ResponseCompressorTest {
     // Through the proxy
 
     @ParameterizedTest
-    @ValueSource(strings = {"br", "gzip", "deflate"})
+    @ValueSource(strings = {"br", "gzip", "deflate", "zstd"})
     void aChunkedMegabyteArrivesInTheCodingTheClientPrefersAndDecodesToTheOriginal(String coding) throws Exception {
         HttpServer origin = origin();
         ResponseCompressor compressor = ResponseCompressor.create();
@@ -240,6 +261,7 @@ class ResponseCompressorTest {
         String accept = switch (coding) {
             case "br" -> "gzip;q=0.8, deflate;q=0.5, br";
             case "gzip" -> "br;q=0.4, deflate;q=0.5, gzip;q=0.9";
+            case "zstd" -> "br;q=0.9, gzip;q=0.9, zstd";
             default -> "deflate, gzip;q=0.1";
         };
         HttpResponse<byte[]> r = get(TestSupport.client(proxy), TestSupport.url(origin, "/big"), accept);
@@ -262,7 +284,7 @@ class ResponseCompressorTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"br", "gzip", "deflate"})
+    @ValueSource(strings = {"br", "gzip", "deflate", "zstd"})
     void compressedBytesReachTheClientBeforeTheOriginSendsItsLastChunk(String coding) throws Exception {
         HttpServer origin = origin();
         HttpProxyServer proxy = proxy(ResponseCompressor.create());
@@ -303,6 +325,7 @@ class ResponseCompressorTest {
         private final String coding;
         private final Inflater inflater;
         private final Decoder brotli;
+        private final ByteArrayOutputStream zstd = new ByteArrayOutputStream();
         private int headerLeft;
 
         Prefix(String coding) {
@@ -326,12 +349,108 @@ class ResponseCompressorTest {
                 brotli.receive(ByteBuffer.wrap(buf, 0, n));
                 return;
             }
+            if (coding.equals("zstd")) {
+                // All of it again, as far as it goes.
+                zstd.write(buf, 0, n);
+                decoded.reset();
+                try (InputStream in = new ZstdInputStream(new ByteArrayInputStream(zstd.toByteArray()))) {
+                    in.transferTo(decoded);
+                } catch (IOException e) {
+                    // the rest has not arrived
+                }
+                return;
+            }
             int skip = Math.min(headerLeft, n);
             headerLeft -= skip;
             inflater.setInput(buf, skip, n - skip);
             byte[] out = new byte[65536];
             int k;
             while ((k = inflater.inflate(out)) > 0) decoded.write(out, 0, k);
+        }
+    }
+
+    /** By default {@code zstd} is for those who ask for it, so that others get what they got without it. */
+    @Test
+    void zstdIsChosenLastUnlessItIsPutFirst() throws Exception {
+        assertEquals(List.of("br", "gzip", "deflate", "zstd"), ResponseCompressor.CODINGS);
+        assertEquals(ResponseCompressor.CODINGS, ResponseCompressor.create().codings());
+        HttpServer origin = origin();
+        HttpClient client = TestSupport.client(proxy(ResponseCompressor.create()));
+        assertEquals("br", header(get(client, TestSupport.url(origin, "/plain"), "gzip, deflate, br, zstd"), "Content-Encoding"));
+        assertEquals("br", header(get(client, TestSupport.url(origin, "/plain"), "*"), "Content-Encoding"));
+        assertEquals("zstd", header(get(client, TestSupport.url(origin, "/plain"), "zstd"), "Content-Encoding"));
+
+        HttpClient first = TestSupport.client(proxy(ResponseCompressor.builder().codings("ZSTD", "br").build()));
+        HttpResponse<byte[]> r = get(first, TestSupport.url(origin, "/plain"), "gzip, deflate, br, zstd");
+        assertEquals("zstd", header(r, "Content-Encoding"));
+        assertArrayEquals(originBody("/plain"), HttpBodies.decode("zstd", r.body(), 1 << 20));
+    }
+
+    /** A response the server sent in zstd goes on as it is, whatever the client prefers. */
+    @Test
+    void aZstdResponseIsNotEncodedAgain() throws Exception {
+        HttpServer origin = origin();
+        HttpProxyServer proxy = proxy(ResponseCompressor.builder().codings("zstd", "br", "gzip").build());
+        byte[] sent = io.github.mahmoudimus.zstd.encoder.ZstdCompressor.withWindowBits(12)
+                .compress(originBody("/encoded-zstd"));
+        for (String accept : new String[] {"zstd", "br, gzip", "gzip;q=1, zstd;q=0.5"}) {
+            HttpResponse<byte[]> r = get(TestSupport.client(proxy), TestSupport.url(origin, "/encoded-zstd"), accept);
+            assertEquals("zstd", header(r, "Content-Encoding"), accept);
+            assertArrayEquals(sent, r.body(), accept);
+            assertArrayEquals(originBody("/encoded-zstd"), HttpBodies.decode("zstd", r.body(), 1 << 20), accept);
+        }
+    }
+
+    /**
+     * With request decompression (#311) too: a body the client sent in zstd reaches the server plain, and the
+     * response is compressed in the coding the client accepts, each filter on its own direction.
+     */
+    @Test
+    void aZstdRequestIsDecompressedAndItsResponseCompressed() throws Exception {
+        HttpServer origin = origin();
+        HttpProxyServer proxy = TestBootstrap.bootstrap().withPort(0).withMetrics(true)
+                .withRequestDecompression(org.microproxy.RequestDecompression.create())
+                .plusFiltersSource(ResponseCompressor.builder().codings("zstd", "gzip").build()).start();
+        closeables.add(proxy::abort);
+        byte[] plain = Arrays.copyOf(BIG, 100_000);
+        byte[] body = io.github.mahmoudimus.zstd.encoder.ZstdCompressor.withWindowBits(17).compress(plain);
+        HttpRequest request = HttpRequest.newBuilder(URI.create(TestSupport.url(origin, "/echo")))
+                .timeout(Duration.ofSeconds(20)).header("Content-Encoding", "zstd").header("Accept-Encoding", "zstd")
+                .header("Content-Type", "text/plain").POST(HttpRequest.BodyPublishers.ofByteArray(body)).build();
+        HttpResponse<byte[]> r = TestSupport.client(proxy).send(request, HttpResponse.BodyHandlers.ofByteArray());
+        assertEquals(200, r.statusCode());
+        assertEquals(List.of("null"), echoed, "the server got the body plain, without Content-Encoding");
+        assertEquals("zstd", header(r, "Content-Encoding"));
+        assertArrayEquals(plain, HttpBodies.decode("zstd", r.body(), 1 << 20));
+    }
+
+    @Test
+    void theZstdWindowIsLimitedAndNoLargerThanTheBodyNeeds() throws Exception {
+        assertThrows(IllegalArgumentException.class, () -> ResponseCompressor.builder().zstdWindowBits(9));
+        assertThrows(IllegalArgumentException.class, () -> ResponseCompressor.builder().zstdWindowBits(24));
+        HttpServer origin = origin();
+        HttpClient byDefault = TestSupport.client(proxy(ResponseCompressor.create()));
+        HttpClient largest = TestSupport.client(proxy(ResponseCompressor.builder().zstdWindowBits(23).build()));
+        // The byte after the magic number and the flags: the window's bits, less 10, times 8.
+        assertEquals(18 - 10 << 3, get(byDefault, TestSupport.url(origin, "/big"), "zstd").body()[5]);
+        assertEquals(23 - 10 << 3, get(largest, TestSupport.url(origin, "/big"), "zstd").body()[5]);
+        assertEquals(13 - 10 << 3, get(largest, TestSupport.url(origin, "/plain"), "zstd").body()[5], "4096 bytes");
+    }
+
+    /** The proxy's own classes without the optional modules. */
+    @Test
+    void withoutItsModuleZstdIsNotOffered() throws Exception {
+        URL classes = ResponseCompressor.class.getProtectionDomain().getCodeSource().getLocation();
+        try (URLClassLoader isolated = new URLClassLoader(new URL[] {classes}, ClassLoader.getPlatformClassLoader())) {
+            Class<?> type = isolated.loadClass(ResponseCompressor.class.getName());
+            assertEquals(List.of("br", "gzip", "deflate"), type.getField("CODINGS").get(null));
+            Object created = type.getMethod("create").invoke(null);
+            assertEquals(List.of("br", "gzip", "deflate"), type.getMethod("codings").invoke(created));
+            Object builder = type.getMethod("builder").invoke(null);
+            InvocationTargetException refused = assertThrows(InvocationTargetException.class,
+                    () -> builder.getClass().getMethod("codings", String[].class).invoke(builder, (Object) new String[] {"zstd"}));
+            assertEquals("unsupported coding: zstd (it needs the zstd-encoder module on the class path)",
+                    refused.getCause().getMessage());
         }
     }
 
@@ -806,7 +925,9 @@ class ResponseCompressorTest {
         assertNull(ResponseCompressor.choose(List.of("gzip;q=0"), all));
         assertNull(ResponseCompressor.choose(List.of("gzip;q=0.000", "identity"), all));
         assertNull(ResponseCompressor.choose(List.of(), all));
-        assertNull(ResponseCompressor.choose(List.of("identity", "zstd"), all));
+        assertNull(ResponseCompressor.choose(List.of("identity", "compress"), all));
+        assertEquals("gzip", ResponseCompressor.choose(List.of("zstd", "gzip"), all), "zstd is the last by default");
+        assertEquals("zstd", ResponseCompressor.choose(List.of("gzip;q=0.9", "zstd"), all));
         assertEquals("gzip", ResponseCompressor.choose(List.of("br;q=0", "*"), all), "the wildcard for the rest");
         assertEquals("deflate", ResponseCompressor.choose(List.of("*;q=0", "deflate"), all));
         assertEquals("br", ResponseCompressor.choose(List.of("*"), all));
@@ -819,10 +940,74 @@ class ResponseCompressorTest {
         assertNull(ResponseCompressor.choose(List.of("br"), List.of("gzip")));
     }
 
+    /**
+     * For random {@code Accept-Encoding} fields and coding lists, the coding chosen is the one with the
+     * highest quality value, ties going to the earlier coding, and none when every quality value is 0: the
+     * quality value of a coding being its last element, gzip's that of {@code x-gzip} when it has none of its
+     * own, and the wildcard's for the others.
+     */
+    @Test
+    void theChosenCodingHasTheHighestQualityValue() {
+        java.util.Random random = new java.util.Random(Long.getLong("compressor.seed", 2551));
+        String[] names = {"br", "gzip", "deflate", "zstd", "x-gzip", "*", "identity", "compress", "BR", "Gzip"};
+        String[] qs = {null, "1", "0", "0.5", "0.500", "0.001", "0.999", "1.000", "0.12", "2", "abc", "0.1234"};
+        for (int round = 0; round < 5000; round++) {
+            List<String> codings = new ArrayList<>(ResponseCompressor.CODINGS);
+            java.util.Collections.shuffle(codings, random);
+            codings = codings.subList(0, 1 + random.nextInt(codings.size()));
+            List<String> accept = new ArrayList<>();
+            int n = random.nextInt(7);
+            for (int i = 0; i < n; i++) {
+                String q = qs[random.nextInt(qs.length)];
+                String param = q == null ? "" : (random.nextBoolean() ? ";q=" : " ; Q=") + q;
+                accept.add(names[random.nextInt(names.length)] + param);
+            }
+            // The quality values, as the rules say, independently of the code under test.
+            Map<String, Integer> last = new HashMap<>();
+            Integer firstXGzip = null;
+            for (String element : accept) {
+                String[] parts = element.split(";", 2);
+                String name = parts[0].strip().toLowerCase(Locale.ROOT);
+                Integer q = parts.length == 1 ? Integer.valueOf(1000) : thousandths(parts[1]);
+                if (q == null) continue;
+                if (name.equals("x-gzip")) {
+                    if (firstXGzip == null) firstXGzip = q;
+                } else {
+                    last.put(name, q);
+                }
+            }
+            String expected = null;
+            int best = 0;
+            for (String coding : codings) {
+                Integer q = last.containsKey(coding) ? last.get(coding)
+                        : coding.equals("gzip") && firstXGzip != null ? firstXGzip : last.get("*");
+                if (q != null && q > best) {
+                    best = q;
+                    expected = coding;
+                }
+            }
+            assertEquals(expected, ResponseCompressor.choose(accept, codings), accept + " " + codings);
+        }
+    }
+
+    /** {@code q=<value>}'s thousandths, or null when it is not a quality value. */
+    private static Integer thousandths(String param) {
+        String[] kv = param.split("=", 2);
+        if (kv.length != 2 || !kv[0].strip().equalsIgnoreCase("q")) return null;
+        java.math.BigDecimal v;
+        try {
+            v = new java.math.BigDecimal(kv[1].strip());
+        } catch (NumberFormatException e) {
+            return null;
+        }
+        if (v.scale() > 3 || v.signum() < 0 || v.compareTo(java.math.BigDecimal.ONE) > 0) return null;
+        return v.movePointRight(3).intValueExact();
+    }
+
     @Test
     void theBuilderRejectsBadSettings() {
         assertThrows(IllegalArgumentException.class, () -> ResponseCompressor.builder().codings());
-        assertThrows(IllegalArgumentException.class, () -> ResponseCompressor.builder().codings("zstd"));
+        assertThrows(IllegalArgumentException.class, () -> ResponseCompressor.builder().codings("compress"));
         assertThrows(IllegalArgumentException.class, () -> ResponseCompressor.builder().codings("gzip", "GZIP"));
         assertThrows(IllegalArgumentException.class, () -> ResponseCompressor.builder().minContentLength(-1));
         assertThrows(IllegalArgumentException.class, () -> ResponseCompressor.builder().contentTypes(List.of()));

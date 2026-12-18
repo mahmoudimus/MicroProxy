@@ -1479,6 +1479,16 @@ class LauncherTest {
         assertEquals(10, compressors.getFirst().minContentLength());
         assertSame(compressors.getFirst(), chain.sources().getLast());
 
+        assertEquals(List.of("zstd", "gzip"), assertInstanceOf(ResponseCompressor.class,
+                view("--compress-responses", "--compress-responses-codings", "zstd, gzip").filtersSource()).codings());
+        assertThrows(IllegalArgumentException.class, () -> parse("--compress-responses-codings", "gzip"));
+        assertThrows(IllegalArgumentException.class, () -> parse("--compress-responses", "--compress-responses-codings", "lzw"));
+        Files.writeString(props, "compress_responses=true\ncompress_responses_codings=gzip,zstd\n");
+        assertEquals(List.of("gzip", "zstd"), assertInstanceOf(ResponseCompressor.class,
+                view("--config", props.toString()).filtersSource()).codings());
+        Files.writeString(props, "compress_responses_codings=gzip\n");
+        assertThrows(IllegalArgumentException.class, () -> parse("--config", props.toString()));
+
         Files.writeString(props, "compress_responses=false\ncompress_responses_min_length=64\n");
         assertThrows(IllegalArgumentException.class, () -> parse("--config", props.toString()));
         Files.writeString(props, "compress_responses=true\ncompress_responses_min_length=-5\n");

@@ -1,9 +1,9 @@
 {
   "schema": "microproxy.quic-release/1",
   "description": "Release gate fixture: every rule satisfied against the throwaway repository built from repo.json.",
-  "source_commit": "9a8808867f2207eecbfbe165e3f7c47c84d22345",
-  "source_paths": ["pom.xml", "http2-codec/pom.xml", "http3-codec/pom.xml", "http3-codec/src/main", "microproxy/pom.xml", "microproxy-otel/pom.xml", "microproxy-starlark/pom.xml", "quic/pom.xml", "quic/src/main", "quic-interop/Dockerfile", "quic-interop/Dockerfile.dockerignore", "quic-interop/pom.xml", "quic-interop/run_endpoint.sh", "quic-interop/src/main", "zstd-decoder/pom.xml"],
-  "source_sha256": "4b74252251a9c667d39280b95ee42a02c3e172fab47987d73cab32e1bc2bbd19",
+  "source_commit": "b5dc6eefe6763260b441890ccc7b3c8cc76d6cb6",
+  "source_paths": ["pom.xml", "http2-codec/pom.xml", "http3-codec/pom.xml", "http3-codec/src/main", "microproxy/pom.xml", "microproxy-otel/pom.xml", "microproxy-starlark/pom.xml", "quic/pom.xml", "quic/src/main", "quic-interop/Dockerfile", "quic-interop/Dockerfile.dockerignore", "quic-interop/pom.xml", "quic-interop/run_endpoint.sh", "quic-interop/src/main", "zstd-decoder/pom.xml", "zstd-encoder/pom.xml"],
+  "source_sha256": "c7e16976ee4a56c7f3b9615554240b0f1498bc213482b45d87b6e306f78faea5",
   "image": {
     "reference": "mahmoudimus/microproxy-quic-interop:fixture",
     "digest": "sha256:f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6"
@@ -22,7 +22,7 @@
     "sha256": "129fa2f1af91d807e81dfcd0eb1dc8528063fb81a3a3aa2f9c55856940263f2a"
   },
   "results": [
-    {"path": "quic-interop/results/valid.json", "sha256": "bd0bcd894228d6bc5ddec884f5378f4aa555ffd927ed19a4ee48c48a4393f571"}
+    {"path": "quic-interop/results/valid.json", "sha256": "535d7127306f4f7c7224f065054ff88b2ff148f91cbe0cb5ea228f25e56aec39"}
   ],
   "matrix": [
     {"case": "handshake", "role": "client", "peer": "aioquic", "expect": "succeeded"},
