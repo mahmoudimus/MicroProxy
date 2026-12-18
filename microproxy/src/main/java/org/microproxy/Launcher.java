@@ -126,10 +126,11 @@ public final class Launcher {
               --tunnel-routes <routes>     with --mode relay, the routes that pick a request's
                                            backend, in order: host-suffix:<.suffix>,
                                            host:<host>=<backend>, path:<prefix>=<backend>,
-                                           path-strip:<prefix>=<backend>, header[:<name>] (repeatable)
+                                           path-strip:<prefix>=<backend>, header[:<name>], flow
+                                           (repeatable)
               --tunnel-backends <names>    with --mode relay, known backend names (comma-separated,
-                                           repeatable) so host-suffix or header routes answer 503
-                                           rather than 404 without a token file
+                                           repeatable) so host-suffix, header or flow routes answer
+                                           503 rather than 404 without a token file
               --tunnel-user-auth <file>    with --mode relay, HTTP Basic user:password entries for
                                            per-backend user authentication (401 WWW-Authenticate)
               --tunnel-backend-access <rules>  with --mode relay, per-backend user access rules

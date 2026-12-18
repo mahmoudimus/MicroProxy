@@ -137,6 +137,7 @@ public final class RelayOptions {
                 case Route.PathPrefix r -> known.add(r.backend());
                 case Route.HostSuffix r -> { }
                 case Route.Header r -> { }
+                case Route.Flow r -> { }
             }
         }
         if (defaultBackend != null) known.add(defaultBackend);
@@ -270,8 +271,8 @@ public final class RelayOptions {
 
     /**
      * The backends declared with {@link Builder#backends}, which users may reach by a {@linkplain
-     * Route.HostSuffix host suffix} or a {@linkplain Route.Header header} even while they have no
-     * agent connected.
+     * Route.HostSuffix host suffix}, a {@linkplain Route.Header header} or the {@linkplain Route.Flow
+     * flow} even while they have no agent connected.
      *
      * @return the declared backends, unmodifiable; empty by default
      */
@@ -284,7 +285,8 @@ public final class RelayOptions {
      * Builder#backends} or {@link Builder#backend} declares, those a {@link Route.Host} or {@link
      * Route.PathPrefix} names, the {@linkplain #defaultBackend() default backend}, and those the
      * {@linkplain #authenticator() authenticator} has tokens for ({@link TunnelTokens#backends()},
-     * also inside {@link TunnelAuthenticator#anyOf}). A {@link Route.HostSuffix} or {@link Route.Header} that names a
+     * also inside {@link TunnelAuthenticator#anyOf}). A {@link Route.HostSuffix}, {@link Route.Header} or {@link
+     * Route.Flow} that names a
      * backend outside this set, which has no agent connected either, is answered {@code 404}
      * ({@link ProxyFailure.UnknownBackend}); one in it without an agent, {@code 503} ({@link
      * ProxyFailure.NoTunnelAgent}).
@@ -536,8 +538,8 @@ public final class RelayOptions {
 
     /**
      * A rule that picks the backend of a user request ({@link Builder#route}). Make one with
-     * {@link #hostSuffix}, {@link #host}, {@link #pathPrefix} or {@link #header}, or from its
-     * text with {@link #parse}.
+     * {@link #hostSuffix}, {@link #host}, {@link #pathPrefix}, {@link #header} or {@link #flow},
+     * or from its text with {@link #parse}.
      */
     public sealed interface Route {
 
@@ -627,6 +629,15 @@ public final class RelayOptions {
         }
 
         /**
+         * Routes a request to the backend a filter or script asked for. See {@link Flow}.
+         *
+         * @return the route
+         */
+        static Route flow() {
+            return new Flow();
+        }
+
+        /**
          * A route from its text, as {@code --tunnel-routes} and the {@code tunnel_routes}
          * property give it:
          *
@@ -636,7 +647,8 @@ public final class RelayOptions {
          *   <li>{@code path:/nb/=notebooks} for {@link #pathPrefix(String, String)}, and {@code
          *       path-strip:/nb/=notebooks} to remove the prefix;
          *   <li>{@code header} for {@link #header()}, and {@code header:X-Backend} for {@link
-         *       #header(String)}.
+         *       #header(String)};
+         *   <li>{@code flow} for {@link #flow()}.
          * </ul>
          *
          * @param text the route's text
@@ -647,6 +659,7 @@ public final class RelayOptions {
             Objects.requireNonNull(text, "text");
             String t = text.strip();
             if (t.equals("header")) return header();
+            if (t.equals("flow")) return flow();
             int colon = t.indexOf(':');
             String kind = colon < 0 ? t : t.substring(0, colon);
             String rest = colon < 0 ? "" : t.substring(colon + 1);
@@ -669,7 +682,7 @@ public final class RelayOptions {
                 default:
                     throw new IllegalArgumentException("not a route: \"" + t + "\" (expected host-suffix:<.suffix>,"
                             + " host:<host>=<backend>, path:<prefix>=<backend>, path-strip:<prefix>=<backend>,"
-                            + " header or header:<name>)");
+                            + " header, header:<name> or flow)");
             }
         }
 
@@ -816,6 +829,20 @@ public final class RelayOptions {
             @Override
             public String toString() {
                 return "header:" + name;
+            }
+        }
+
+        /**
+         * {@link Route#flow}: a request goes to the backend a {@code clientToProxyRequest} filter
+         * ({@link FlowContext#requestTunnelBackend}) or a script's {@code on_request} ({@code
+         * ctx.tunnel_backend = "grafana"}) asked for, which run before routing. Unlike a {@link
+         * Header}, the user cannot ask: only the proxy's own filters and scripts can. A request
+         * none of them asked a backend for is left to the next route.
+         */
+        record Flow() implements Route {
+            @Override
+            public String toString() {
+                return "flow";
             }
         }
     }
@@ -1027,7 +1054,9 @@ public final class RelayOptions {
          *   <li>{@link Route#host}: one host name for one backend;
          *   <li>{@link Route#pathPrefix}: a path prefix, matched on the normalized path;
          *   <li>{@link Route#header}: the backend a header names ({@code MicroProxy-Backend}), set
-         *       by the user or by a filter or script, the relay's routing hook.
+         *       by the user or by a filter or script, the relay's routing hook;
+         *   <li>{@link Route#flow}: the backend a filter or script asked for ({@link
+         *       FlowContext#requestTunnelBackend}, a script's {@code ctx.tunnel_backend}).
          * </ul>
          *
          * <p>A route that names a backend the relay does not know ({@link #knownBackends()}) and
@@ -1058,8 +1087,8 @@ public final class RelayOptions {
         }
 
         /**
-         * Declares backends users may reach by a {@link Route.HostSuffix} or a {@link
-         * Route.Header}, in addition to those the relay knows otherwise ({@link
+         * Declares backends users may reach by a {@link Route.HostSuffix}, a {@link Route.Header}
+         * or a {@link Route.Flow}, in addition to those the relay knows otherwise ({@link
          * RelayOptions#knownBackends()}), so that a request for one without a connected agent is
          * answered {@code 503} rather than {@code 404}: backends whose agents present client
          * certificates, say, which no token file lists. Replaces the backends declared before.

@@ -668,13 +668,15 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                         + " routing and would serve cached responses without checking access; drop the cache or"
                         + " authenticate every request before routing with withProxyAuthenticator");
             }
-            if (relay.routes().stream().anyMatch(RelayOptions.Route.Header.class::isInstance) && caches(b)) {
+            if (relay.routes().stream().anyMatch(r -> r instanceof RelayOptions.Route.Header
+                    || r instanceof RelayOptions.Route.Flow) && caches(b)) {
                 // The cache keys its entries on the request's URL (Host and path), which host and path
-                // routes route by; a header route picks a backend the key does not name.
-                throw new IllegalStateException("a relay's header route (RelayOptions.Route.header, --tunnel-routes"
-                        + " header) picks a backend that the HTTP cache (withHttpCache, --cache-dir, --cache-memory)"
-                        + " does not key its entries on, so it would answer requests routed to one backend with"
-                        + " another's responses; drop the cache or the header route");
+                // routes route by; a header or flow route picks a backend the key does not name.
+                throw new IllegalStateException("a relay's header route or flow route (RelayOptions.Route.header"
+                        + " or flow, --tunnel-routes header or flow) picks a backend that the HTTP cache"
+                        + " (withHttpCache, --cache-dir, --cache-memory) does not key its entries on, so it would"
+                        + " answer requests routed to one backend with another's responses; drop the cache or the"
+                        + " route");
             }
             if (relay.tunnelPort() < 0 && relay.tls() != null) {
                 throw new IllegalStateException("RelayOptions.tls is the TLS of a separate tunnel port"

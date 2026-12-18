@@ -27,7 +27,8 @@ import org.microproxy.http.HttpRequest;
  * Picks the backend of a relay's user request ({@link RelayOptions#routes()}): the first route
  * that matches, else the {@linkplain RelayOptions#defaultBackend() default backend}. It runs
  * after the request's {@code clientToProxyRequest} filters and scripts, so a header one of them
- * sets ({@link Route.Header}) is the relay's routing hook.
+ * sets ({@link Route.Header}), or the backend one of them asks for ({@link Route.Flow}, {@link
+ * FlowContext#requestTunnelBackend}), is the relay's routing hook.
  *
  * <p>Path prefixes are matched against the path as URL rules see it ({@link
  * FlowFilter#normalizedPath}), and a request one decides goes on with that path, so a backend
@@ -196,6 +197,21 @@ final class TunnelRouter {
      * @return the decision
      */
     Decision route(HttpRequest request, Predicate<String> connected) {
+        return route(request, null, connected);
+    }
+
+    /**
+     * Routes {@code request} as {@link #route(HttpRequest, Predicate)} does, with the backend a
+     * filter or script asked for ({@link FlowContext#requestedTunnelBackend}) for a {@link
+     * Route.Flow}.
+     *
+     * @param request the user's request, in origin-form, after its {@code clientToProxyRequest}
+     *     filters
+     * @param requested the backend a filter or script asked for, or null
+     * @param connected whether a backend has an agent connected now
+     * @return the decision
+     */
+    Decision route(HttpRequest request, String requested, Predicate<String> connected) {
         // (A CONNECT names its target in its request-target, which is no path.)
         String host = host(ProxyUtils.isCONNECT(request) ? request.uri() : request.headers().get(HttpHeaderNames.HOST));
         String uri = request.uri();
@@ -214,9 +230,9 @@ final class TunnelRouter {
 
         Match match;
         try {
-            match = match(host, path, headerValues);
+            match = match(host, path, headerValues, requested);
             if (routed != null && routed.lenient() != null) {
-                Match other = match(host, routed.lenient(), headerValues);
+                Match other = match(host, routed.lenient(), headerValues, requested);
                 if (!java.util.Objects.equals(match, other)) {
                     return new Refused("an escaped slash or backslash in the path makes its route ambiguous");
                 }
@@ -233,7 +249,7 @@ final class TunnelRouter {
             if (!target.equals(uri)) request.setUri(target);
         }
         String backend = match.backend();
-        if (route instanceof Route.HostSuffix || route instanceof Route.Header) {
+        if (route instanceof Route.HostSuffix || route instanceof Route.Header || route instanceof Route.Flow) {
             if (!TunnelPrincipal.isValidBackend(backend) || !known.contains(backend) && !connected.test(backend)) {
                 return new Unknown(backend);
             }
@@ -246,13 +262,14 @@ final class TunnelRouter {
      *
      * @throws IllegalArgumentException if a routing header has more than one value
      */
-    private Match match(String host, String path, List<List<String>> headerValues) {
+    private Match match(String host, String path, List<List<String>> headerValues, String requested) {
         for (int i = 0; i < routes.size(); i++) {
             String backend = switch (routes.get(i)) {
                 case Route.HostSuffix r -> label(host, r.suffix());
                 case Route.Host r -> r.host().equals(host) ? r.backend() : null;
                 case Route.PathPrefix r -> path != null && RoutePath.under(path, r.prefix()) ? r.backend() : null;
                 case Route.Header r -> headerBackend(r.name(), headerValues.get(i));
+                case Route.Flow r -> requested;
             };
             if (backend != null) return new Match(i, backend);
         }

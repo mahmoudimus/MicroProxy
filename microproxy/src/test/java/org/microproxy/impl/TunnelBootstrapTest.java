@@ -227,6 +227,16 @@ class TunnelBootstrapTest {
     }
 
     @Test
+    void aRelayWithAFlowRouteTakesNoHttpCache() {
+        // As a header's, the backend a filter or script asks for is not in the cache's key.
+        String e = refused(tlsProxy().withHttpCache(org.microproxy.cache.HttpCache.builder().build())
+                .withRelay(relay().route(RelayOptions.Route.flow()).defaultBackend("notebooks").build()));
+        assertTrue(e.contains("flow route") && e.contains("withHttpCache") && e.contains("--tunnel-routes"), e);
+        assertThrows(UnsupportedOperationException.class, () -> tlsProxy().withFiltersSource(
+                new HttpFiltersSourceAdapter() {}).withRelay(relay().route(RelayOptions.Route.flow()).build()).start());
+    }
+
+    @Test
     void anAgentNeedsATarget() {
         String e = refused(TestBootstrap.bootstrap().withPort(0).withAgent(agent().build()));
         assertTrue(e.contains("needs a target"), e);

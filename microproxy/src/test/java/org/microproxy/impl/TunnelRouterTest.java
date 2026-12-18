@@ -10,11 +10,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.Base64;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
 import org.junit.jupiter.api.Test;
 import org.microproxy.AuthResult;
+import org.microproxy.ClientDetails;
 import org.microproxy.FlowContext;
 import org.microproxy.ProxyAuthenticator;
 import org.microproxy.RelayOptions;
@@ -406,5 +408,95 @@ class TunnelRouterTest {
         apiReq.headers().set("X-Api-Key", "secret");
         assertEquals(AuthResult.accept("api-user"), customRouter.authenticateUser(apiReq, null));
         assertEquals(1, customCalls.get());
+    }
+
+    // ---- the flow route ----------------------------------------------------------------------------
+
+    private static String asked(TunnelRouter router, HttpRequest request, String requested, Predicate<String> connected) {
+        TunnelRouter.Decision d = router.route(request, requested, connected);
+        return d instanceof TunnelRouter.Backend b ? b.backend() : d.toString();
+    }
+
+    @Test
+    void theFlowRouteTakesTheBackendAFilterAskedForInItsPlace() {
+        TunnelRouter first = router(Route.flow(), Route.hostSuffix(".relay.test"));
+        assertEquals("grafana", asked(first, request("/", "nb.relay.test"), "grafana", NONE_CONNECTED));
+        assertEquals("nb", asked(first, request("/", "nb.relay.test"), null, NONE_CONNECTED),
+                "nothing asked for: the next route");
+        TunnelRouter after = router(Route.hostSuffix(".relay.test"), Route.flow());
+        assertEquals("nb", asked(after, request("/", "nb.relay.test"), "grafana", NONE_CONNECTED),
+                "an earlier route decides first");
+        assertEquals("grafana", asked(after, request("/", "example.com"), "grafana", NONE_CONNECTED));
+        assertEquals("NoRoute[]", asked(after, request("/", "example.com"), null, NONE_CONNECTED));
+        // A CONNECT too: its host does not matter to the flow route.
+        HttpRequest connect = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.CONNECT, "db.example.com:5432");
+        assertEquals("admin", asked(first, connect, "admin", NONE_CONNECTED));
+    }
+
+    @Test
+    void withoutAFlowRouteWhatAFilterAskedForChangesNothing() {
+        TunnelRouter r = router(RelayOptions.builder().authenticator(TOKENS)
+                .route(Route.hostSuffix(".relay.test")).defaultBackend("admin"));
+        assertEquals("admin", asked(r, request("/", "example.com"), "grafana", NONE_CONNECTED));
+        assertEquals("nb", asked(r, request("/", "nb.relay.test"), "grafana", NONE_CONNECTED));
+    }
+
+    @Test
+    void theFlowRouteTakesOnlyKnownOrConnectedBackendsAndNoHeader() {
+        TunnelRouter r = router(Route.flow());
+        assertEquals("Unknown[backend=ghost]", asked(r, request("/", "example.com"), "ghost", NONE_CONNECTED));
+        assertEquals("ghost", asked(r, request("/", "example.com"), "ghost", "ghost"::equals),
+                "a backend with an agent connected is known");
+        // The user's MicroProxy-Backend asks for nothing, and is removed all the same.
+        HttpRequest byHeader = request("/", "example.com", Route.BACKEND_HEADER, "grafana");
+        assertEquals("NoRoute[]", asked(r, byHeader, null, NONE_CONNECTED));
+        assertNull(byHeader.headers().get(Route.BACKEND_HEADER));
+    }
+
+    @Test
+    void aFlowHoldsTheBackendAskedForUntilItsNextExchange() {
+        ClientFlowContext flow = new ClientFlowContext(1, () -> null, () -> null, new ClientDetails());
+        flow.startExchange();
+        flow.requestTunnelBackend("grafana");
+        assertEquals(Optional.of("grafana"), flow.requestedTunnelBackend());
+        assertEquals(Optional.of("grafana"), flow.snapshot().requestedTunnelBackend(), "a snapshot keeps it");
+        assertThrows(IllegalArgumentException.class, () -> flow.requestTunnelBackend("Grafana"));
+        assertEquals(Optional.of("grafana"), flow.requestedTunnelBackend(), "a refused name changes nothing");
+        flow.startExchange();
+        assertEquals(Optional.empty(), flow.requestedTunnelBackend(), "the next exchange starts without");
+        flow.requestTunnelBackend("nb");
+        flow.requestTunnelBackend(null);
+        assertEquals(Optional.empty(), flow.requestedTunnelBackend(), "null withdraws it");
+
+        // A filter's own context passes it on; one made outside the proxy checks it and keeps nothing.
+        FlowContext wrapped = new FlowContext(flow) {};
+        wrapped.requestTunnelBackend("admin");
+        assertEquals(Optional.of("admin"), flow.requestedTunnelBackend());
+        assertEquals(Optional.of("admin"), wrapped.requestedTunnelBackend());
+        FlowContext outside = new FlowContext(1, () -> null, () -> null, new ClientDetails());
+        outside.requestTunnelBackend("admin");
+        assertEquals(Optional.empty(), outside.requestedTunnelBackend());
+        assertThrows(IllegalArgumentException.class, () -> outside.requestTunnelBackend("not a backend"));
+
+        // The refusal does not repeat what was asked for, which may come from the request.
+        for (FlowContext f : List.of(flow, wrapped, outside)) {
+            String message = assertThrows(IllegalArgumentException.class,
+                    () -> f.requestTunnelBackend("evil\r\nX-Injected: 1")).getMessage();
+            assertFalse(message.contains("evil") || message.contains("\r") || message.contains("X-Injected"), message);
+            assertTrue(message.contains("not a valid backend name"), message);
+        }
+    }
+
+    @Test
+    void theFlowRouteHasText() {
+        assertEquals(Route.flow(), Route.parse("flow"));
+        assertEquals(Route.flow(), Route.parse(" flow "));
+        assertEquals("flow", Route.flow().toString());
+        assertEquals(List.of(Route.flow(), Route.header()), Route.parseAll("flow, header"));
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> Route.parse("flows")).getMessage()
+                .contains("or flow"));
+        RelayOptions o = RelayOptions.builder().authenticator(TOKENS).route(Route.flow()).build();
+        assertFalse(o.knownBackends().contains("flow"));
+        assertEquals(List.of(Route.flow()), o.toBuilder().build().routes());
     }
 }
