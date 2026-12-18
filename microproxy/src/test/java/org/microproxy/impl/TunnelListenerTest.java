@@ -645,7 +645,7 @@ class TunnelListenerTest {
         Thread other = Thread.ofVirtual().start(() -> {
             long t0 = System.nanoTime();
             try {
-                assertNull(registry.origins().stream(TunnelRegistry.key("notebooks"), null, flow(),
+                assertNull(registry.origins().stream(TunnelRegistry.key("notebooks"), null, null, flow(),
                         TunnelRegistry.hostAndPort("notebooks"), "[test] ", false, 10_000));
             } catch (IOException e) {
                 throw new AssertionError(e);

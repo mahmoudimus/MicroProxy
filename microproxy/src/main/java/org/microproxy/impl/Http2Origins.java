@@ -18,6 +18,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import javax.net.ssl.SSLSession;
 import javax.net.ssl.SSLSocket;
+import org.microproxy.ChainedProxy;
 import org.microproxy.FullFlowContext;
 
 /**
@@ -195,13 +196,16 @@ final class Http2Origins {
      *
      * @param coalescing what lets the exchange take a connection made for another authority, or
      *     null to take only one made for its own
+     * @param proxy the chained proxy picked for the exchange, whose {@link ChainedProxy#filterRequest}
+     *     it gets: not always the one the connection was made with, which may be another object for
+     *     the same proxy; null for the connection's
      * @return the stream, or null: the caller connects itself, then reports with {@link #adopt},
      *     {@link #negotiatedHttp1} or {@link #connectFailed}
      */
-    ServerConnection stream(Key key, Http2Coalescing.Request coalescing, ClientFlowContext flow, String hostAndPort,
-            String log, boolean headRequest, long waitMillis) throws IOException {
+    ServerConnection stream(Key key, Http2Coalescing.Request coalescing, ChainedProxy proxy, ClientFlowContext flow,
+            String hostAndPort, String log, boolean headRequest, long waitMillis) throws IOException {
         Function<List<Http2UpstreamConnection>, ServerConnection> take =
-                list -> reserve(list, key, flow, hostAndPort, log, headRequest);
+                list -> reserve(list, key, proxy, flow, hostAndPort, log, headRequest);
         if (coalescing != null) {
             ServerConnection coalesced = coalesce(key, coalescing, take);
             if (coalesced != null) return coalesced;
@@ -327,12 +331,12 @@ final class Http2Origins {
      * the list with room, but with {@link #tunnels}, the one with the fewest streams (the first of
      * those). Holds lock.
      */
-    private ServerConnection reserve(List<Http2UpstreamConnection> list, Key key, ClientFlowContext flow,
-            String hostAndPort, String log, boolean headRequest) {
+    private ServerConnection reserve(List<Http2UpstreamConnection> list, Key key, ChainedProxy proxy,
+            ClientFlowContext flow, String hostAndPort, String log, boolean headRequest) {
         if (tunnels) list = leastLoadedFirst(list);
         for (Http2UpstreamConnection c : list) {
             boolean coalesced = !c.key.authority().equals(key.authority());
-            ServerConnection stream = streamOn(c, coalesced, flow, hostAndPort, log, headRequest);
+            ServerConnection stream = streamOn(c, coalesced, proxy, flow, hostAndPort, log, headRequest);
             if (stream != null) return stream;
         }
         return null;
@@ -360,14 +364,15 @@ final class Http2Origins {
      * A stream on {@code c} for an exchange with {@code hostAndPort}, if it has room; {@code
      * coalesced} when {@code c} was made for another authority. Holds lock.
      */
-    private ServerConnection streamOn(Http2UpstreamConnection c, boolean coalesced, ClientFlowContext flow,
-            String hostAndPort, String log, boolean headRequest) {
-        FullFlowContext context = new FullFlowContext(flow, hostAndPort, c.carrier.chainedProxy, c.carrier.remoteAddress,
+    private ServerConnection streamOn(Http2UpstreamConnection c, boolean coalesced, ChainedProxy proxy,
+            ClientFlowContext flow, String hostAndPort, String log, boolean headRequest) {
+        if (proxy == null) proxy = c.carrier.chainedProxy;
+        FullFlowContext context = new FullFlowContext(flow, hostAndPort, proxy, c.carrier.remoteAddress,
                 () -> c.toProxy ? null : c.carrier.serverSslSession());
         Http2UpstreamConnection.StreamState state = c.reserve(headRequest, log, context);
         if (state == null) return null;
         if (coalesced) server.stats.http2Upstream.coalescedStreams.inc();
-        return new Http2UpstreamStream(c, state, context, server.trackers, hostAndPort, coalesced);
+        return new Http2UpstreamStream(c, state, context, server.trackers, hostAndPort, coalesced, proxy);
     }
 
     /**
@@ -397,7 +402,7 @@ final class Http2Origins {
         boolean late;
         lock.lock();
         try {
-            if (flow != null) first = streamOn(c, false, flow, hostAndPort, log, headRequest);
+            if (flow != null) first = streamOn(c, false, null, flow, hostAndPort, log, headRequest);
             late = closed;
             if (!late) {
                 index(c, key.authority());
@@ -473,8 +478,8 @@ final class Http2Origins {
                 list = new ArrayList<>(list);
                 list.removeIf(c -> c.carrier == avoid && avoided.add(c));
             }
-            ServerConnection stream = reserve(list, key, flow, hostAndPort, log, headRequest);
-            return stream != null ? stream : reserve(avoided, key, flow, hostAndPort, log, headRequest);
+            ServerConnection stream = reserve(list, key, null, flow, hostAndPort, log, headRequest);
+            return stream != null ? stream : reserve(avoided, key, null, flow, hostAndPort, log, headRequest);
         } finally {
             lock.unlock();
         }

@@ -451,6 +451,22 @@ final class HttpCodec {
         }
     }
 
+    /**
+     * Gives {@code request} one framing, right for its body: none but {@code Transfer-Encoding} when it
+     * is chunked, else, when the body is its own, that body's {@code Content-Length}. With {@code
+     * http1}, one is added where it is missing (not for no body); HTTP/2 and HTTP/3 need none, so only
+     * one that is there is corrected.
+     */
+    static void frame(HttpRequest request, boolean http1) {
+        HttpHeaders headers = request.headers();
+        if (HttpUtil.isTransferEncodingChunked(request)) {
+            headers.remove(HttpHeaderNames.CONTENT_LENGTH);
+        } else if (request instanceof FullHttpRequest full
+                && (http1 && full.content().length > 0 || headers.contains(HttpHeaderNames.CONTENT_LENGTH))) {
+            HttpUtil.setContentLength(request, full.content().length);
+        }
+    }
+
     /** Serializes messages, applying chunked framing when the message head asks for it. */
     static final class HttpWriter {
 
