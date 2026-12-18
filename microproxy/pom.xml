@@ -24,6 +24,12 @@
             <artifactId>zstd-decoder</artifactId>
             <optional>true</optional>
         </dependency>
+        <!-- Optional: when on the class path, ResponseCompressor can produce zstd. -->
+        <dependency>
+            <groupId>io.github.mahmoudimus</groupId>
+            <artifactId>zstd-encoder</artifactId>
+            <optional>true</optional>
+        </dependency>
         <!-- Optional: when on the class path, HTTP/2 can be enabled (withHttp2, or the http2 launcher flag). -->
         <dependency>
             <groupId>io.github.mahmoudimus</groupId>

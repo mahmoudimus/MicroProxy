@@ -19,7 +19,7 @@ message at a time from a filter, and rewrite headers and text bodies declarative
   `RewriteRules` and scripts that define `on_response` do this automatically.
 - **Charset:** taken from the *response's* `Content-Type`, defaulting to UTF-8.
 - **Rewriting:** the original coding is re-applied, Brotli included, except that zstd is
-  re-encoded as gzip because there is no pure-Java encoder for it. Brotli is written at quality 5
+  re-encoded as gzip, which every client takes. Brotli is written at quality 5
   (`HttpBodies.BROTLI_QUALITY`) with jaybrotli's default strategies, in the smallest window that
   spans the body (see [Brotli speed and size](#brotli-speed-and-size)). `ETag`/`Content-MD5` are
   dropped because they no longer match. `Content-Length` is fixed when the message is written.

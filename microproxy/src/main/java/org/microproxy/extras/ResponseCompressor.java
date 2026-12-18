@@ -1,6 +1,10 @@
 package org.microproxy.extras;
 
+import io.github.mahmoudimus.zstd.encoder.ZstdCompressor;
+import io.github.mahmoudimus.zstd.encoder.ZstdOutputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.lang.System.Logger.Level;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
@@ -45,7 +49,7 @@ import org.microproxy.thirdparty.jaybrotli.config.EncoderOptions;
  * <pre>{@code
  * ResponseCompressor compressor = ResponseCompressor.builder()
  *         .minContentLength(256)                      // default 30 bytes, as Envoy
- *         .codings("br", "gzip")                      // default br, gzip, deflate
+ *         .codings("br", "gzip")                      // default br, gzip, deflate, then zstd
  *         .build();
  * MicroProxy.bootstrap().plusFiltersSource(compressor).start();   // last among the filters
  * }</pre>
@@ -55,7 +59,8 @@ import org.microproxy.thirdparty.jaybrotli.config.EncoderOptions;
  * <ul>
  *   <li>the request's {@code Accept-Encoding} allows one of the {@linkplain Builder#codings
  *       codings}: the one with the highest quality value wins, ties going to the earlier coding in
- *       the list ({@code br}, then {@code gzip}, then {@code deflate} by default); {@code q=0}
+ *       the list ({@code br}, {@code gzip}, {@code deflate} and then {@code zstd}, if its module is
+ *       there, by default); {@code q=0}
  *       refuses a coding, {@code *} stands for codings not named, {@code x-gzip} for {@code gzip},
  *       and a request without the header gets nothing compressed;
  *   <li>the request is not {@code HEAD} or {@code CONNECT}, and the response is not {@code 206},
@@ -89,9 +94,10 @@ import org.microproxy.thirdparty.jaybrotli.config.EncoderOptions;
  * Builder#compressionLevel zlib's default level}, with a sync flush after each piece of the body;
  * {@code br} uses the bundled jaybrotli encoder at {@linkplain Builder#brotliQuality quality 3}
  * with an {@linkplain Builder#brotliWindowBits 18-bit window} (Envoy's defaults), flushed after
- * each piece too. So every piece the server sends goes on to the client at once, decodable up to
- * there. A response that a filter buffered ({@link org.microproxy.http.FullHttpResponse}) is
- * compressed whole.
+ * each piece too; {@code zstd} uses the {@code zstd-encoder} module, with a {@linkplain
+ * Builder#zstdWindowBits window of 18 bits}, and ends a block after each piece. So every piece
+ * the server sends goes on to the client at once, decodable up to there. A response that a filter
+ * buffered ({@link org.microproxy.http.FullHttpResponse}) is compressed whole.
  *
  * <p>Put the compressor last among the filters: filters after it see compressed bodies. Its
  * filters implement {@link SelectiveFilters}, so only the responses it compresses lose the
@@ -120,14 +126,22 @@ public final class ResponseCompressor implements HttpFiltersSource, StatsSource 
             "application/x-javascript", "application/ecmascript", "application/json", "application/x-json",
             "application/xml", "application/xhtml+xml", "image/svg+xml");
 
-    /** The codings this compressor can produce, in its default order of preference. */
-    public static final List<String> CODINGS = List.of("br", "gzip", "deflate");
+    /**
+     * The codings this compressor can produce, in its default order of preference: {@code br}, {@code gzip},
+     * {@code deflate} and, when the {@code zstd-encoder} module is on the class path, {@code zstd}. It comes
+     * last, so that by default it is used only for clients that prefer it or accept no other.
+     */
+    public static final List<String> CODINGS = ZstdEncoder.present() ? List.of("br", "gzip", "deflate", "zstd")
+            : List.of("br", "gzip", "deflate");
 
     /** Envoy's default Brotli quality. */
     public static final int DEFAULT_BROTLI_QUALITY = 3;
 
     /** Envoy's default Brotli window, in bits. */
     public static final int DEFAULT_BROTLI_WINDOW_BITS = 18;
+
+    /** The default zstd window, in bits: as large as Brotli's. */
+    public static final int DEFAULT_ZSTD_WINDOW_BITS = 18;
 
     /**
      * One coding's counts.
@@ -158,6 +172,7 @@ public final class ResponseCompressor implements HttpFiltersSource, StatsSource 
     private final int compressionLevel;
     private final int brotliQuality;
     private final int brotliWindowBits;
+    private final int zstdWindowBits;
     private final Map<String, Counters> counters = new LinkedHashMap<>();
     private final LongAdder noAcceptHeader = new LongAdder();
     private final LongAdder contentLengthTooSmall = new LongAdder();
@@ -179,6 +194,7 @@ public final class ResponseCompressor implements HttpFiltersSource, StatsSource 
         compressionLevel = b.compressionLevel;
         brotliQuality = b.brotliQuality;
         brotliWindowBits = b.brotliWindowBits;
+        zstdWindowBits = b.zstdWindowBits;
         for (String coding : codings) counters.put(coding, new Counters());
     }
 
@@ -192,8 +208,8 @@ public final class ResponseCompressor implements HttpFiltersSource, StatsSource 
     }
 
     /**
-     * A compressor with the defaults: {@code br}, {@code gzip} and {@code deflate}, bodies of at
-     * least 30 bytes, {@link #DEFAULT_CONTENT_TYPES}.
+     * A compressor with the defaults: {@link #CODINGS}, bodies of at least 30 bytes, {@link
+     * #DEFAULT_CONTENT_TYPES}.
      *
      * @return the compressor
      */
@@ -403,6 +419,7 @@ public final class ResponseCompressor implements HttpFiltersSource, StatsSource 
             case "gzip" -> new ZlibEncoder(compressionLevel, true);
             case "deflate" -> new ZlibEncoder(compressionLevel, false);
             case "br" -> new BrotliEncoder(brotliQuality, windowBits(brotliWindowBits, length));
+            case "zstd" -> new ZstdEncoder(windowBits(zstdWindowBits, length));
             default -> throw new IllegalStateException(coding);
         };
     }
@@ -670,6 +687,45 @@ public final class ResponseCompressor implements HttpFiltersSource, StatsSource 
         }
     }
 
+    /** {@code zstd} with the {@code zstd-encoder} module, a block or more for each piece. Only created when it is there. */
+    private static final class ZstdEncoder implements BodyEncoder {
+        private final ByteArrayOutputStream out = new ByteArrayOutputStream();
+        private final ZstdOutputStream encoder;
+
+        ZstdEncoder(int windowBits) {
+            encoder = ZstdCompressor.withWindowBits(windowBits).outputStream(out);
+        }
+
+        static boolean present() {
+            try {
+                Class.forName("io.github.mahmoudimus.zstd.encoder.ZstdOutputStream", false,
+                        ResponseCompressor.class.getClassLoader());
+                return true;
+            } catch (ClassNotFoundException | LinkageError e) {
+                return false;
+            }
+        }
+
+        @Override
+        public byte[] encode(byte[] plain, boolean last) {
+            if (plain.length == 0 && !last) return plain;
+            out.reset();
+            try {
+                encoder.write(plain);
+                if (last) encoder.finish();
+                else encoder.flush();
+            } catch (IOException e) {
+                throw new UncheckedIOException(e); // not into memory
+            }
+            return out.toByteArray();
+        }
+
+        @Override
+        public void end() {
+            // Heap only: nothing to release.
+        }
+    }
+
     /** Configures a {@link ResponseCompressor}. */
     public static final class Builder {
         private List<String> codings = CODINGS;
@@ -678,12 +734,14 @@ public final class ResponseCompressor implements HttpFiltersSource, StatsSource 
         private int compressionLevel = Deflater.DEFAULT_COMPRESSION;
         private int brotliQuality = DEFAULT_BROTLI_QUALITY;
         private int brotliWindowBits = DEFAULT_BROTLI_WINDOW_BITS;
+        private int zstdWindowBits = DEFAULT_ZSTD_WINDOW_BITS;
 
         private Builder() {}
 
         /**
          * The codings to produce, in order of preference for equal quality values: some of {@code
-         * br}, {@code gzip} and {@code deflate} (default all three, in that order).
+         * br}, {@code gzip}, {@code deflate} and {@code zstd}, which needs the {@code zstd-encoder}
+         * module (default {@link #CODINGS}).
          *
          * @param codings the codings, at least one, each once
          * @return this builder
@@ -694,7 +752,10 @@ public final class ResponseCompressor implements HttpFiltersSource, StatsSource 
             Set<String> seen = new LinkedHashSet<>();
             for (String coding : codings) {
                 String c = Objects.requireNonNull(coding, "coding").strip().toLowerCase(Locale.ROOT);
-                if (!CODINGS.contains(c)) throw new IllegalArgumentException("unsupported coding: " + coding);
+                if (!CODINGS.contains(c)) {
+                    throw new IllegalArgumentException("unsupported coding: " + coding
+                            + (c.equals("zstd") ? " (it needs the zstd-encoder module on the class path)" : ""));
+                }
                 if (!seen.add(c)) throw new IllegalArgumentException("coding listed twice: " + coding);
             }
             this.codings = List.copyOf(seen);
@@ -776,6 +837,21 @@ public final class ResponseCompressor implements HttpFiltersSource, StatsSource 
         public Builder brotliWindowBits(int bits) {
             if (bits < 10 || bits > 24) throw new IllegalArgumentException("brotli window bits must be 10 to 24: " + bits);
             this.brotliWindowBits = bits;
+            return this;
+        }
+
+        /**
+         * The zstd window, 10 to 23 bits (8 MiB, the most a client has to take: RFC 9659); default 18. A
+         * body whose {@code Content-Length} a smaller window spans gets the smaller one. A larger window
+         * finds more to repeat in long bodies, and each response being compressed may take twice the window
+         * and up to 1 MiB of tables.
+         *
+         * @param bits the window size in bits
+         * @return this builder
+         */
+        public Builder zstdWindowBits(int bits) {
+            if (bits < 10 || bits > 23) throw new IllegalArgumentException("zstd window bits must be 10 to 23: " + bits);
+            this.zstdWindowBits = bits;
             return this;
         }
 

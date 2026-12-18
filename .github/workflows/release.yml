@@ -45,6 +45,7 @@ jobs:
         run: |
           mkdir dist
           cp zstd-decoder/target/zstd-decoder-*.jar \
+             zstd-encoder/target/zstd-encoder-*.jar \
              http2-codec/target/http2-codec-*.jar \
              http3-codec/target/http3-codec-*.jar \
              quic/target/quic-*.jar \

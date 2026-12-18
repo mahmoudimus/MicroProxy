@@ -140,6 +140,7 @@ implementation("io.github.mahmoudimus:microproxy:0.12.1-SNAPSHOT")
 | Module | Artifact | Contents |
 |---|---|---|
 | `zstd-decoder/` | `io.github.mahmoudimus:zstd-decoder` | a standalone pure-Java Zstandard decoder ([README](zstd-decoder/README.md)) |
+| `zstd-encoder/` | `io.github.mahmoudimus:zstd-encoder` | a standalone pure-Java Zstandard encoder ([README](zstd-encoder/README.md)) |
 | `http2-codec/` | `io.github.mahmoudimus:http2-codec` | a standalone HTTP/2 frame codec and HPACK ([README](http2-codec/README.md)) |
 | `http3-codec/` | `io.github.mahmoudimus:http3-codec` | a standalone HTTP/3 frame codec and QPACK ([README](http3-codec/README.md)) |
 | `quic/` | `io.github.mahmoudimus:quic` | a standalone QUIC transport with its own TLS 1.3 handshake, ported from quinn and rustls; no dependencies, the Dafny runtime bundled and relocated ([README](quic/README.md)) |

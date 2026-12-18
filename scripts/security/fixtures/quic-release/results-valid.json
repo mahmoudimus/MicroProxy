@@ -2,7 +2,7 @@
   "schema": 1,
   "date": "2026-01-01",
   "scope": "Release gate fixture: not a runner result.",
-  "source_commit": "9a8808867f2207eecbfbe165e3f7c47c84d22345",
+  "source_commit": "b5dc6eefe6763260b441890ccc7b3c8cc76d6cb6",
   "image": "mahmoudimus/microproxy-quic-interop:fixture",
   "image_digest": "sha256:d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4",
   "runner_commit": "a1004d4b60a6894ea33736a555f294c663e54b22",

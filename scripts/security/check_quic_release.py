@@ -86,7 +86,8 @@ IMAGE_INPUTS = ('pom.xml', 'http2-codec/pom.xml', 'http3-codec/pom.xml', 'http3-
                 'microproxy/pom.xml', 'microproxy-otel/pom.xml', 'microproxy-starlark/pom.xml',
                 'quic/pom.xml', 'quic/src/main', 'quic-interop/Dockerfile',
                 'quic-interop/Dockerfile.dockerignore', 'quic-interop/pom.xml',
-                'quic-interop/run_endpoint.sh', 'quic-interop/src/main', 'zstd-decoder/pom.xml')
+                'quic-interop/run_endpoint.sh', 'quic-interop/src/main', 'zstd-decoder/pom.xml',
+                'zstd-encoder/pom.xml')
 # The quic-interop-runner commit whose functional test cases (TESTCASES_QUIC in testcases_quic.py;
 # not the goodput and crosstraffic measurements) a release matrix must cover. Pinning another
 # runner needs this list checked against it, so the gate rejects any other runner_commit.

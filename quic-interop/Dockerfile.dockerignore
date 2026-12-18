@@ -2,6 +2,8 @@
 !pom.xml
 !zstd-decoder/
 !zstd-decoder/pom.xml
+!zstd-encoder/
+!zstd-encoder/pom.xml
 !http2-codec/
 !http2-codec/pom.xml
 !http3-codec/

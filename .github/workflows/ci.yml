@@ -61,9 +61,14 @@ jobs:
       - name: Install the interop peers
         # Into the runner's Python, outside the repository; pip keeps its cache in the home directory
         run: python -m pip install -r scripts/ci/interop-requirements.txt
+      - name: Install the reference zstd
+        # ReferenceDecoderTest decodes the encoder's frames with it; the runner image has it, so this is
+        # usually a no-op, and the test fails rather than skips without it (zstd.reference.required)
+        run: python -I -B scripts/ci/workflow.py apt-install zstd
       - name: Build and run every test
         run: >-
           mvn --batch-mode verify
+          -Dzstd.reference.required=true
           -Dquic.interop.python=python -Dquic.interop.required=true
           -Dotel.interop.python=python -Dotel.interop.required=true
           -Dgrpc.interop.python=python -Dgrpc.interop.required=true

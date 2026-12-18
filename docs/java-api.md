@@ -14,7 +14,7 @@ The aggregated Javadoc of every published module, built from `main` with the sit
 | `microproxy` | `org.microproxy` (the bootstrap, `HttpFilters`, `ActivityTracker`, `MitmManager`, `FlowContext`, ...), `org.microproxy.http`, `.extras`, `.cache`, `.contentviews`, `.dns`, `.frames`, `.quic`, `.simd`, `.stats`, `.tcp`, `.tls`, `.udp`, `.warc` |
 | `microproxy-otel` | `org.microproxy.otel` |
 | `microproxy-starlark` | `org.microproxy.starlark`, `org.microproxy.starlark.stdlib` |
-| `zstd-decoder`, `http2-codec`, `http3-codec`, `quic` | `io.github.mahmoudimus.zstd`, `.http2`, `.http3`, `.quic` and its subpackages |
+| `zstd-decoder`, `zstd-encoder`, `http2-codec`, `http3-codec`, `quic` | `io.github.mahmoudimus.zstd`, `.zstd.encoder`, `.http2`, `.http3`, `.quic` and its subpackages |
 
 The internals (`org.microproxy.impl`, described in [Architecture](architecture.md)) and the
 vendored code (`org.microproxy.thirdparty`) are not part of the public API and are left out.
@@ -37,8 +37,9 @@ browsable on javadoc.io:
 - [io.github.mahmoudimus:microproxy-starlark](https://javadoc.io/doc/io.github.mahmoudimus/microproxy-starlark)
 - [io.github.mahmoudimus:http2-codec](https://javadoc.io/doc/io.github.mahmoudimus/http2-codec),
   [http3-codec](https://javadoc.io/doc/io.github.mahmoudimus/http3-codec),
-  [quic](https://javadoc.io/doc/io.github.mahmoudimus/quic) and
-  [zstd-decoder](https://javadoc.io/doc/io.github.mahmoudimus/zstd-decoder)
+  [quic](https://javadoc.io/doc/io.github.mahmoudimus/quic),
+  [zstd-decoder](https://javadoc.io/doc/io.github.mahmoudimus/zstd-decoder) and
+  [zstd-encoder](https://javadoc.io/doc/io.github.mahmoudimus/zstd-encoder)
 
 Your IDE shows the same Javadoc when it downloads the sources and Javadoc jars.
 

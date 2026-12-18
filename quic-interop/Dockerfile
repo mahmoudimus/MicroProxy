@@ -7,6 +7,7 @@ FROM maven:3.10.2-eclipse-temurin-21@sha256:cb4a3b073836d89b4d9d5589abac7d3d4bf1
 WORKDIR /src
 COPY pom.xml ./
 COPY zstd-decoder/pom.xml zstd-decoder/pom.xml
+COPY zstd-encoder/pom.xml zstd-encoder/pom.xml
 COPY http2-codec/pom.xml http2-codec/pom.xml
 COPY http3-codec/pom.xml http3-codec/pom.xml
 COPY quic/pom.xml quic/pom.xml

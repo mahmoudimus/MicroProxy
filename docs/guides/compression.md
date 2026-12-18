@@ -1,6 +1,6 @@
 # Response compression
 
-Compress text responses that servers send uncompressed, with Brotli, gzip or deflate, as the
+Compress text responses that servers send uncompressed, with Brotli, gzip, deflate or Zstandard, as the
 body streams through the proxy. Use this page to save bandwidth to clients, for example in front
 of an origin that does not compress, with Envoy's compressor filter rules.
 
@@ -8,7 +8,7 @@ of an origin that does not compress, with Envoy's compressor filter rules.
 
 ```java
 ResponseCompressor compressor = ResponseCompressor.builder()
-        .codings("br", "gzip", "deflate")          // the default, in order of preference
+        .codings("br", "gzip", "deflate", "zstd")  // the default, in order of preference
         .minContentLength(30)                      // the default, as Envoy
         .contentTypes(ResponseCompressor.DEFAULT_CONTENT_TYPES)
         .build();
@@ -18,12 +18,13 @@ MicroProxy.bootstrap().plusFiltersSource(compressor).start();
 On the command line, `--compress-responses` turns it on with the defaults, and
 `--compress-responses 256` sets the minimum length. In a properties file, use
 `compress_responses=true` and optionally `compress_responses_min_length=256`.
+`--compress-responses-codings zstd,br,gzip` (`compress_responses_codings`) sets the codings and their order.
 
 ## Which responses are compressed
 
 The coding is the one the request's `Accept-Encoding` gives the highest quality value, of `br`,
-`gzip` and `deflate`. When two have the same quality, the earlier one in `codings(...)` wins:
-`br`, then `gzip`, then `deflate` by default. In the header:
+`gzip`, `deflate` and `zstd`. When two have the same quality, the earlier one in `codings(...)` wins:
+`br`, then `gzip`, then `deflate`, then `zstd` by default. In the header:
 
 - `q=0` refuses a coding;
 - `*` stands for every coding the header does not name;
@@ -31,6 +32,12 @@ The coding is the one the request's `Accept-Encoding` gives the highest quality 
 - a malformed quality value makes the proxy ignore that element.
 
 A request without `Accept-Encoding` gets nothing compressed.
+
+`zstd` needs the [`zstd-encoder`](https://github.com/mahmoudimus/MicroProxy/blob/main/zstd-encoder/README.md) jar on the
+class path (the `-all` jar has it). Without it, the default is the other three, and naming `zstd` fails at startup. It is
+last by default, and browsers give all codings the same quality, so they get `br` (`gzip` over plain HTTP) as before; only a
+client that prefers `zstd`, or takes nothing else, gets it. Put it first to use it for every client that takes it: see
+[Speed and size](#speed-and-size).
 
 A response is compressed only when all of these hold:
 
@@ -52,6 +59,19 @@ A response without `Content-Length` is held until its first body bytes arrive, a
 without a coding, with `Vary: Accept-Encoding` added. The head of a server-sent events stream
 therefore reaches the client with the first event. When the server sends a single byte first,
 the head waits for the next piece or the end of the body.
+
+## Speed and size
+
+Bytes after compression and MB/s on one core with the default settings, in pieces of 16 KiB (JDK 21, x86-64;
+other machines and data differ):
+
+| body | bytes | `br` | `gzip` | `zstd` |
+|---|---|---|---|---|
+| a Java source file | 499,554 | 126,689, 36 MB/s | 115,580, 45 MB/s | 121,064, 170 MB/s |
+| Markdown documents | 1,237,340 | 439,534, 25 MB/s | 416,400, 31 MB/s | 418,431, 128 MB/s |
+| a JSON document | 24,409 | 5,517, 45 MB/s | 5,562, 88 MB/s | 5,705, 143 MB/s |
+
+`zstd` takes the least time for about the same size.
 
 ## What changes in a compressed response
 
@@ -86,6 +106,8 @@ The body is compressed piece by piece as the server sends it, and it is never bu
   (RFC 1950).
 - **br:** the bundled jaybrotli encoder flushes after each piece and closes the stream after the
   last one.
+- **zstd:** `zstd-encoder` ends a block after each piece, and the frame after the last one. The frame has no
+  checksum, as libzstd writes by default.
 
 So every piece goes on to the client as soon as it arrives, and the client can decode
 everything it has received so far. A server that sends a long response slowly is not held back.
@@ -99,12 +121,13 @@ is compressed whole, and its `Content-Length` is set to the compressed size.
 
 | builder method | meaning | default |
 |---|---|---|
-| `codings(String...)` | the codings produced, in order of preference for equal quality values | `br`, `gzip`, `deflate` |
+| `codings(String...)` | the codings produced, in order of preference for equal quality values | `br`, `gzip`, `deflate`, and `zstd` if its module is there |
 | `minContentLength(int)` | the smallest `Content-Length` compressed | `30` |
 | `contentTypes(Collection<String>)` | the media types compressed | `DEFAULT_CONTENT_TYPES` |
 | `compressionLevel(int)` | zlib level for gzip and deflate, 1 to 9, or -1 for zlib's default (6) | `-1`, as Envoy's `DEFAULT_COMPRESSION` |
 | `brotliQuality(int)` | Brotli quality, 0 to 11 | `3`, as Envoy |
 | `brotliWindowBits(int)` | Brotli window, 10 to 24 bits; a body whose `Content-Length` fits a smaller window gets the smaller one | `18`, as Envoy |
+| `zstdWindowBits(int)` | zstd window, 10 to 23 bits (8 MiB, the most RFC 9659 allows); a body whose `Content-Length` fits a smaller window gets the smaller one. A response being compressed takes up to twice the window, its tables (1 MiB at most) and the buffers of a block | `18` |
 
 `Deflater` has no window setting, so gzip and deflate always use zlib's 32 KiB window. Envoy's
 gzip compressor defaults to a 4 KiB window (`window_bits` 12).
@@ -153,4 +176,5 @@ the client's coding, as in Envoy.
 ## Not included
 
 - Request decompression (Envoy's decompressor filter).
-- zstd output: there is no pure-Java zstd encoder. The proxy can decode zstd but cannot produce it.
+- zstd for bodies that filters rewrite: those that came as zstd are sent as gzip (see
+  [Rewriting bodies](rewriting-bodies.md)).
