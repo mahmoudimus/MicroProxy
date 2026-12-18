@@ -61,7 +61,7 @@ public class LargeBodyBenchmark {
             Arrays.fill(uploadChunk, (byte) 'u');
             // The origin reports how many bytes it read: all of them, or the upload failed.
             receivedHeader = HttpConnection.headerLine("X-Received", Integer.toString(bodyBytes));
-            connection = HttpConnection.open(servers.proxyAddress());
+            connection = HttpConnection.open(servers.proxyAddress(), servers.proxy);
         }
 
         /**

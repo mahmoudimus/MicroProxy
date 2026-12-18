@@ -49,7 +49,7 @@ public class SmallGetBenchmark {
         @Setup(Level.Trial)
         public void open(Plain servers) throws IOException {
             request = HttpConnection.get(servers.origin.plainAddress(), responseBytes, true, false, "");
-            connection = HttpConnection.open(servers.proxyAddress());
+            connection = HttpConnection.open(servers.proxyAddress(), servers.proxy);
             connection.send(request);
             connection.readResponse(200, responseBytes);
         }

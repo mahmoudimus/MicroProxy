@@ -20,8 +20,8 @@ import org.microproxy.tls.CertificateAuthorityMitmManager;
 final class MicroProxyUnderTest implements ProxyUnderTest {
 
     /**
-     * MicroProxy logs through {@code java.util.logging}: warnings only, as LittleProxy (through
-     * SLF4J's no-op provider) logs nothing. Held here so the setting is not collected.
+     * MicroProxy logs through {@code java.util.logging}: warnings only (LittleProxy and Netty log
+     * through SLF4J, errors and Netty's warnings only). Held here so the setting is not collected.
      */
     private static final Logger LOGGER = Logger.getLogger("org.microproxy");
 

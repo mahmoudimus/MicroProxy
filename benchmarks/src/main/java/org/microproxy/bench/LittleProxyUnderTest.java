@@ -5,8 +5,6 @@ import io.netty.handler.codec.http.HttpObject;
 import io.netty.handler.codec.http.HttpRequest;
 import io.netty.handler.codec.http.HttpResponse;
 import java.net.InetSocketAddress;
-import java.util.logging.Level;
-import java.util.logging.Logger;
 import org.littleshoot.proxy.HttpFilters;
 import org.littleshoot.proxy.HttpFiltersAdapter;
 import org.littleshoot.proxy.HttpFiltersSourceAdapter;
@@ -24,17 +22,6 @@ final class LittleProxyUnderTest implements ProxyUnderTest {
 
     /** Sets both of LittleProxy's worker pools to this many event loops, when positive. */
     static final String WORKERS_PROPERTY = "bench.littleproxy.workers";
-
-    /**
-     * Netty does not log through SLF4J's no-op provider, which it skips, but through {@code
-     * java.util.logging}: warnings only, as for MicroProxy. Held here so the setting is not
-     * collected.
-     */
-    private static final Logger NETTY_LOGGER = Logger.getLogger("io.netty");
-
-    static {
-        NETTY_LOGGER.setLevel(Level.WARNING);
-    }
 
     private final HttpProxyServer server;
 
