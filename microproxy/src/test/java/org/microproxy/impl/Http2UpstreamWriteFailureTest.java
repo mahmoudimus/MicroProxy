@@ -159,6 +159,66 @@ class Http2UpstreamWriteFailureTest {
         assertTrue(connection.isClosed());
     }
 
+    /**
+     * A write waiting for send window that ends (interrupted, here) as the proxy shuts the
+     * connection down fails for the shutdown's reason, the wait's own failure kept beside it.
+     */
+    @Test
+    void aWindowWaitEndedAsTheProxyShutsTheConnectionDownFailsForTheShutdown() throws Exception {
+        FakeSocket socket = start();
+        Http2UpstreamConnection.StreamState stream = connection.reserve(false, "[test] ", null);
+        assertNotNull(stream);
+        connection.open(stream, List.of(new HeaderField(":method", "POST"), new HeaderField(":scheme", "http"),
+                new HeaderField(":authority", "origin.test"), new HeaderField(":path", "/")), false);
+        AtomicReference<Throwable> thrown = new AtomicReference<>();
+        AtomicReference<Boolean> interruptKept = new AtomicReference<>();
+        CountDownLatch over = new CountDownLatch(1);
+        // More than the default windows: the write waits for window the proxy never opens.
+        Thread writer = Thread.ofPlatform().daemon().start(() -> {
+            try {
+                connection.writeData(stream, new byte[70_000], 0, 70_000, true, true);
+            } catch (Throwable t) {
+                thrown.set(t);
+                interruptKept.set(Thread.currentThread().isInterrupted());
+            } finally {
+                over.countDown();
+            }
+        });
+        org.microproxy.TestSupport.eventually("the write waiting for window", () -> waitingForWindow()
+                || over.getCount() == 0);
+        assertEquals(1, over.getCount(), () -> "the write ended: " + thrown.get());
+        // The shutdown's GOAWAY is written once its cause is set, before the connection closes:
+        // the wait ends then.
+        AtomicReference<Boolean> done = new AtomicReference<>(false);
+        socket.beforeWrite = () -> {
+            if (done.getAndSet(true)) return;
+            writer.interrupt();
+            try {
+                assertTrue(over.await(30, TimeUnit.SECONDS), "the write's wait ended");
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        };
+        connection.shutdown("drain test");
+        assertTrue(over.await(30, TimeUnit.SECONDS));
+        IOException failure = assertInstanceOf(IOException.class, thrown.get());
+        assertNotNull(failure.getCause(), "the shutdown's cause");
+        assertEquals("HTTP/2 connection to the server closed: drain test", failure.getCause().getMessage());
+        assertEquals(1, failure.getSuppressed().length);
+        assertEquals(java.io.InterruptedIOException.class, failure.getSuppressed()[0].getClass());
+        assertEquals(true, interruptKept.get(), "the writer's interrupt restored");
+    }
+
+    /** Whether a write waits for send window to open: on the condition itself, not for a lock. */
+    private boolean waitingForWindow() {
+        connection.stateLock.lock();
+        try {
+            return connection.stateLock.hasWaiters(connection.windowOpened);
+        } finally {
+            connection.stateLock.unlock();
+        }
+    }
+
     @Test
     void aWriteThatFailsOnceTheProxyIsClosingStaysOther() throws Exception {
         FakeSocket socket = start();

@@ -277,7 +277,18 @@ final class H2TestOrigin implements AutoCloseable {
             writer = new FrameWriter(new BufferedOutputStream(plain.getOutputStream()));
         }
 
+        /** Counted down once the connection's serving ended: the peer ended it, or it failed. */
+        final java.util.concurrent.CountDownLatch over = new java.util.concurrent.CountDownLatch(1);
+
         void serve() throws IOException {
+            try {
+                serveFrames();
+            } finally {
+                over.countDown();
+            }
+        }
+
+        private void serveFrames() throws IOException {
             reader.readClientPreface();
             prefaces.incrementAndGet();
             lock.lock();

@@ -31,9 +31,13 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.microproxy.frames.FrameDirection;
+import org.microproxy.frames.Http2Frame;
+import org.microproxy.frames.HttpFrame;
 import org.microproxy.http.WebSocketFrame;
 import org.microproxy.stats.StatsRegistry;
 import org.microproxy.stats.TagExtractor;
@@ -459,6 +463,162 @@ class UpstreamConnectionLimitsTest {
         assertTrue(hung.get(20, TimeUnit.SECONDS).statusCode() >= 500, "cut at the drain timeout");
         HttpResponse<String> next = TestSupport.send(client(), request(origin, "/next"));
         assertEquals(200, next.statusCode(), "the server was not ejected");
+    }
+
+    /**
+     * The server ends the connection as the drain timeout's GOAWAY goes, and the proxy reads its
+     * end first: the stream is still the drain timeout's to cut, not the server's failure.
+     */
+    @Test
+    void aServerThatEndsTheConnectionAsTheDrainTimeoutsGoAwayGoesIsNotCountedAgainst() throws Exception {
+        CountDownLatch held = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        closeables.add(release::countDown);
+        H2TestOrigin origin = h2Origin(holding(held, release));
+        AtomicReference<CompletableFuture<HttpResponse<String>>> hung = new AtomicReference<>();
+        proxy = drainEjecting().withFrameInterceptor((frame, direction, context) -> {
+            if (drainGoAway(frame, direction)) {
+                closeQuietly(origin.connections.get(0).socket);
+                eventually("the cut stream answered", () -> hung.get().isDone());
+            }
+            return frame;
+        }).start();
+        hung.set(client().sendAsync(request(origin, "/hold"), HttpResponse.BodyHandlers.ofString()));
+        assertTrue(held.await(20, TimeUnit.SECONDS), "the stream reached the origin");
+        assertTrue(hung.get().get(20, TimeUnit.SECONDS).statusCode() >= 500, "cut at the drain timeout");
+        assertEquals(200, TestSupport.send(client(), request(origin, "/next")).statusCode(), "the server was not ejected");
+    }
+
+    /**
+     * An upload still being sent when the drain timeout cuts its stream (its client's body pumped
+     * while the response is awaited): the stream is the drain timeout's, not the server's failure.
+     * (A write that fails as the connection is shut down is classified in Http2UpstreamPeerEndedTest.)
+     */
+    @Test
+    void anUploadStillBeingSentWhenTheDrainTimeoutCutsItIsNotCountedAgainstTheServer() throws Exception {
+        CountDownLatch held = new CountDownLatch(1);
+        H2TestOrigin origin = h2Origin(s -> {
+            if ("/upload".equals(s.header(":path"))) held.countDown();
+            s.readBody();
+            s.respond(200, false, "content-length", "0");
+            s.data(new byte[0], true);
+        });
+        CountDownLatch cut = new CountDownLatch(1);
+        proxy = drainEjecting().withFrameInterceptor((frame, direction, context) -> {
+            if (drainGoAway(frame, direction)) cut.countDown();
+            return frame;
+        }).start();
+        // The body's first bytes, then the rest once the drain timeout closed the connection.
+        java.util.concurrent.Flow.Publisher<java.nio.ByteBuffer> body = subscriber -> subscriber.onSubscribe(
+                new java.util.concurrent.Flow.Subscription() {
+                    private int sent;
+
+                    @Override
+                    public synchronized void request(long n) {
+                        if (sent++ == 0) {
+                            subscriber.onNext(java.nio.ByteBuffer.wrap(new byte[1024]));
+                            return;
+                        }
+                        if (sent == 2) {
+                            Thread.ofVirtual().start(() -> {
+                                awaitNamed(held, "the upload reached the origin");
+                                awaitNamed(cut, "the drain timeout cut");
+                                awaitNamed(origin.connections.get(0).over, "the connection closed");
+                                subscriber.onNext(java.nio.ByteBuffer.wrap(new byte[1024]));
+                                subscriber.onComplete();
+                            });
+                        }
+                    }
+
+                    @Override
+                    public void cancel() {}
+                });
+        HttpRequest upload = HttpRequest.newBuilder(URI.create(origin.url("/upload")))
+                .POST(HttpRequest.BodyPublishers.fromPublisher(body)).build();
+        HttpResponse<String> response = client().send(upload, HttpResponse.BodyHandlers.ofString());
+        assertTrue(response.statusCode() >= 500, "cut at the drain timeout: " + response.statusCode());
+        assertEquals(200, TestSupport.send(client(), request(origin, "/next")).statusCode(), "the server was not ejected");
+    }
+
+    /**
+     * The drain timeout's GOAWAY cannot be written (the server reset the connection, which the
+     * proxy has not read yet): the stream is still the drain timeout's to cut.
+     */
+    @Test
+    void aDrainTimeoutWhoseGoAwayCannotBeWrittenIsNotCountedAgainstTheServer() throws Exception {
+        CountDownLatch held = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        closeables.add(release::countDown);
+        CountDownLatch readerHeld = new CountDownLatch(1);
+        CountDownLatch readerGo = new CountDownLatch(1);
+        closeables.add(readerGo::countDown);
+        java.util.concurrent.atomic.AtomicBoolean draining = new java.util.concurrent.atomic.AtomicBoolean();
+        H2TestOrigin origin = h2Origin(holding(held, release));
+        AtomicReference<CompletableFuture<HttpResponse<String>>> hung = new AtomicReference<>();
+        proxy = drainEjecting().withFrameInterceptor((frame, direction, context) -> {
+            if (drainGoAway(frame, direction)) {
+                // The proxy's reader held on the server's answer, so it reads nothing more ...
+                draining.set(true);
+                release.countDown();
+                await(readerHeld);
+                // ... while the server resets the connection.
+                Socket server = origin.connections.get(0).socket;
+                try {
+                    server.setSoLinger(true, 0);
+                } catch (IOException e) {
+                    throw new java.io.UncheckedIOException(e);
+                }
+                closeQuietly(server);
+            } else if (draining.get() && direction == FrameDirection.FROM_SERVER && frame instanceof Http2Frame.Headers) {
+                readerHeld.countDown();
+                await(readerGo);
+            }
+            return frame;
+        }).start();
+        hung.set(client().sendAsync(request(origin, "/hold"), HttpResponse.BodyHandlers.ofString()));
+        assertTrue(held.await(20, TimeUnit.SECONDS), "the stream reached the origin");
+        assertTrue(hung.get().get(20, TimeUnit.SECONDS).statusCode() >= 500, "cut at the drain timeout");
+        readerGo.countDown();
+        assertEquals(200, TestSupport.send(client(), request(origin, "/next")).statusCode(), "the server was not ejected");
+    }
+
+    /** Retiring HTTP/2 connections at 300 ms, cut 300 ms later, and ejecting a server at its first failure. */
+    private HttpProxyServerBootstrap drainEjecting() {
+        return http2Mitm().withUpstreamMaxConnectionDuration(Duration.ofMillis(300))
+                .withUpstreamDrainTimeout(Duration.ofMillis(300))
+                .withOutlierDetection(OutlierDetection.builder().consecutive5xx(1).maxEjectionPercent(100).build());
+    }
+
+    /** The GOAWAY of a drain timeout, on its way to the server. */
+    private static boolean drainGoAway(HttpFrame frame, FrameDirection direction) {
+        return direction == FrameDirection.TO_SERVER && frame instanceof Http2Frame.GoAway g
+                && new String(g.debugData(), StandardCharsets.US_ASCII).startsWith("drain timeout");
+    }
+
+    private static void closeQuietly(Socket socket) {
+        try {
+            socket.close();
+        } catch (IOException e) {
+            // closed already
+        }
+    }
+
+    private static void awaitNamed(CountDownLatch latch, String what) {
+        try {
+            if (!latch.await(20, TimeUnit.SECONDS)) throw new IllegalStateException(what + ": not in time");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            if (!latch.await(20, TimeUnit.SECONDS)) throw new IllegalStateException("not counted down in time");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
     }
 
     @Test

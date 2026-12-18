@@ -29,6 +29,29 @@ class Http2UpstreamPeerEndedTest {
         assertSame(broken, peer.getCause());
     }
 
+    /**
+     * The server closing on the GOAWAY of a shutdown (a retired connection's drain timeout, say)
+     * may be read before the shutdown closes the connection: its streams end for the shutdown's
+     * reason all the same, so that the drain timeout's cut is not counted against the server.
+     */
+    @Test
+    void anEndAfterTheProxyBeganToShutTheConnectionDownIsTheProxys() {
+        IOException drain = new UpstreamConnectionLimits.DrainTimedOut("drain timeout after it was retired");
+        assertSame(drain, Http2UpstreamConnection.peerEnded(new EOFException(), false, drain, null, "server"));
+        assertSame(drain, Http2UpstreamConnection.peerEnded(new SocketException("Connection reset"), false, drain,
+                null, "server"));
+    }
+
+    /** A failure the reader finds on its own (a protocol error, a timeout) stays as it was, shutdown or not. */
+    @Test
+    void aFailureOtherThanTheConnectionsEndStaysAsItWasThoughTheProxyShutsItDown() {
+        IOException drain = new UpstreamConnectionLimits.DrainTimedOut("drain timeout after it was retired");
+        IOException protocol = new IOException("invalid frame from the server");
+        assertSame(protocol, Http2UpstreamConnection.peerEnded(protocol, false, drain, null, "server"));
+        IOException timeout = new SocketTimeoutException("the server stopped reading");
+        assertSame(timeout, Http2UpstreamConnection.peerEnded(timeout, false, drain, null, "server"));
+    }
+
     @Test
     void aWriteThatFailedWhileTheConnectionWasClosingStaysAsItWas() {
         SocketException closed = new SocketException("Socket closed");
@@ -50,5 +73,29 @@ class Http2UpstreamPeerEndedTest {
                 Http2UpstreamConnection.peerEnded(new EOFException(), false, ErrorCode.INTERNAL_ERROR, "chained proxy"));
         assertEquals(Http2UpstreamConnection.PeerEnded.Kind.RESET, reset.kind);
         assertEquals(ErrorCode.INTERNAL_ERROR, reset.code);
+    }
+
+    /**
+     * A request's write that fails once the proxy began to shut the connection down (its drain
+     * timeout, say) fails for the shutdown's reason, which the exchange then sees, the write's own
+     * failure kept beside it.
+     */
+    @Test
+    void aWriteThatFailsAsTheProxyShutsTheConnectionDownFailsForTheShutdown() {
+        IOException drain = new UpstreamConnectionLimits.DrainTimedOut("HTTP/2 connection to the server closed: drain");
+        for (IOException failure : new IOException[] {new SocketException("Connection reset"),
+                new IOException("HTTP/2 connection closed")}) {
+            IOException thrown = Http2UpstreamConnection.writeFailure(failure, drain);
+            assertSame(drain, thrown.getCause());
+            assertSame(failure, thrown.getSuppressed()[0]);
+            assertEquals(true, UpstreamConnectionLimits.drainCut(new IOException("write to server failed", thrown)));
+        }
+    }
+
+    /** Without a shutdown, a failed write fails as it was. */
+    @Test
+    void aWriteThatFailsWithoutAShutdownFailsAsItWas() {
+        IOException failure = new SocketException("Connection reset");
+        assertSame(failure, Http2UpstreamConnection.writeFailure(failure, null));
     }
 }
