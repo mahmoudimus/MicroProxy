@@ -717,6 +717,27 @@ final class AdminServer {
             m.put("stats", stats);
             list.add(m);
         }
+        ClusterDns dns = server.clusterDns;
+        if (dns != null) {
+            for (ClusterDns.Target t : dns.targets()) {
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("name", t.cluster.name());
+                m.put("type", "strict_dns");
+                m.put("health_flags", "healthy");
+                List<Object> hosts = new ArrayList<>();
+                for (ClusterBalancer.Member member : t.balancer.members()) {
+                    Map<String, Object> h = new LinkedHashMap<>();
+                    h.put("address", member.key());
+                    h.put("hostname", member.name() != null ? member.name() : member.mode().host());
+                    h.put("weight", member.weight());
+                    hosts.add(h);
+                }
+                m.put("host_statuses", hosts);
+                if (t.lastError() != null) m.put("last_error", t.lastError());
+                m.put("stats", statsByCluster.getOrDefault(TagExtractor.sanitize(t.cluster.name()), Map.of()));
+                list.add(m);
+            }
+        }
         return list;
     }
 
@@ -776,6 +797,16 @@ final class AdminServer {
                     });
                 }
             }
+            if (c.get("host_statuses") instanceof List<?> hosts) {
+                for (Object h : hosts) {
+                    Map<?, ?> host = (Map<?, ?>) h;
+                    sb.append(name).append("::").append(host.get("address")).append("::hostname::")
+                            .append(host.get("hostname")).append('\n');
+                    sb.append(name).append("::").append(host.get("address")).append("::weight::")
+                            .append(host.get("weight")).append('\n');
+                }
+            }
+            if (c.get("last_error") != null) sb.append(name).append("::last_error::").append(c.get("last_error")).append('\n');
             if (c.get("connection_pool") instanceof Map<?, ?> pool) {
                 pool.forEach((k, v) -> sb.append(name).append("::connection_pool::").append(k).append("::").append(v)
                         .append('\n'));

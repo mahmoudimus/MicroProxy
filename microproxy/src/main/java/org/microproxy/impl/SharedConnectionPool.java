@@ -224,6 +224,28 @@ final class SharedConnectionPool {
         }
     }
 
+    /**
+     * {@code hostsAndPorts} left their clusters: their idle connections are closed now. Those in
+     * use are not kept when they are given back ({@link ServerConnection#stillMember}).
+     */
+    void retire(java.util.Collection<String> hostsAndPorts) {
+        if (hostsAndPorts.isEmpty()) return;
+        List<ServerConnection> toClose = new ArrayList<>();
+        lock.lock();
+        try {
+            for (ServerConnection c : List.copyOf(idleSince.keySet())) {
+                if (hostsAndPorts.contains(c.hostAndPort)) {
+                    removeIdle(c);
+                    forget(c);
+                    toClose.add(c);
+                }
+            }
+        } finally {
+            lock.unlock();
+        }
+        ServerConnection.forEachOnItsOwn(toClose, ServerConnection::close);
+    }
+
     PoolMetrics metrics() {
         lock.lock();
         try {

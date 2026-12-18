@@ -102,6 +102,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     static final ReverseProxyMode ROUTES_ORIGIN = new ReverseProxyMode("http", "routes.invalid", 80);
     /** Picks the cluster of a reverse proxy's requests ({@code withReverseRoutes}); null without routes. */
     final RouteTable routes;
+    /** The lookups of the strict DNS clusters among {@link #routes}; null for none. */
+    final ClusterDns clusterDns;
     /** The relay's options ({@code withRelay}); null when the proxy is no relay. */
     final RelayOptions relay;
     /** The agent's options ({@code withAgent}); null when the proxy is no agent. */
@@ -473,6 +475,9 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                 }
             }
         }
+        this.clusterDns = routes == null ? null : ClusterDns.of(routes.balancers(),
+                b.clusterLookup != null ? b.clusterLookup : ClusterDns.lookupOf(b.serverResolver),
+                this::admitsMember, this::leftClusters);
         if (b.agent != null && b.agent.target() != null) {
             destinations.operatorConfigured(b.agent.target().host(), b.agent.target().port());
         }
@@ -592,6 +597,52 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
      * What a relay or an agent needs (withRelay, withAgent), checked before anything starts: one
      * role, the http2-codec module that carries the tunnels, and no listener mode that conflicts.
      */
+    /**
+     * Whether a connection to {@code address}, which the strict DNS cluster endpoint {@code name}
+     * answered, would be allowed.
+     */
+    /**
+     * {@code hostsAndPorts} are no cluster's members now: the connections to them that no exchange
+     * has close, and the others as their exchanges end. A failure closing one is logged and the
+     * others still close.
+     */
+    private void leftClusters(java.util.Set<String> hostsAndPorts) {
+        try {
+            if (pool != null) pool.retire(hostsAndPorts);
+        } catch (RuntimeException e) {
+            LOG.log(Level.WARNING, "closing the pooled connections to " + hostsAndPorts + " failed", e);
+        }
+        try {
+            if (http2Origins != null) http2Origins.retire(hostsAndPorts);
+        } catch (RuntimeException e) {
+            LOG.log(Level.WARNING, "closing the HTTP/2 connections to " + hostsAndPorts + " failed", e);
+        }
+        for (ClientConnection c : connections) {
+            try {
+                c.leftClusters(hostsAndPorts);
+            } catch (RuntimeException e) {
+                LOG.log(Level.WARNING, "closing a client's connections to " + hostsAndPorts + " failed", e);
+            }
+        }
+    }
+
+    /** Whether {@code hostAndPort} is a member of any of the routes' clusters now. */
+    boolean clusterMember(String hostAndPort) {
+        for (ClusterBalancer b : routes.balancers()) {
+            if (b.has(hostAndPort)) return true;
+        }
+        return false;
+    }
+
+    private boolean admitsMember(String name, InetSocketAddress address) {
+        try {
+            destinations.admitMember(name, address);
+            return true;
+        } catch (DestinationDeniedException e) {
+            return false;
+        }
+    }
+
     /** Whether {@code b} caches responses: {@code withHttpCache}, or an HTTP cache among its filters. */
     private static boolean caches(DefaultHttpProxyServerBootstrap b) {
         if (b.httpCache != null || b.filtersSource instanceof org.microproxy.cache.HttpCache) return true;
@@ -916,6 +967,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             abort();
             throw e;
         }
+        // Before the proxy accepts (and after it binds, so that an answer that is the proxy itself is no member).
+        if (clusterDns != null) clusterDns.start();
         goLive();
         return started;
     }
@@ -972,6 +1025,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         stats.bound(boundAddress);
         stats.registerServer(this, config.httpCache, filtersSource);
         overload.registerStats(stats.registry);
+        if (clusterDns != null && stats.enabled) clusterDns.register(stats.registry);
         if (http3) {
             if (http3Options.altSvc() && reverseProxy != null) {
                 // (A forward proxy's responses are its servers': their Alt-Svc is theirs to give.)
@@ -1531,6 +1585,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         // Both a shutdown hook and the application may stop the server; only the first one runs.
         if (!stopping.compareAndSet(false, true)) return;
         closeListeners();
+        if (clusterDns != null) clusterDns.close();
         toDraining();
         // A drain in progress ends here: this takes over.
         stopBegun.countDown();

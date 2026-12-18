@@ -1747,6 +1747,26 @@ final class ClientConnection implements Runnable {
         }
     }
 
+    /**
+     * {@code hostsAndPorts} left their clusters: this client's connections to them that no exchange
+     * has close now, and the others as their exchanges end.
+     */
+    void leftClusters(java.util.Set<String> hostsAndPorts) {
+        for (ServerConnection c : List.copyOf(serverConnections.values())) {
+            if (!hostsAndPorts.contains(c.hostAndPort)) continue;
+            try {
+                if (!c.leaveCluster()) continue;
+                serverConnections.remove(c.key, c);
+                c.close();
+            } catch (RuntimeException e) {
+                LOG.log(Level.WARNING, "closing " + c + ", whose member left its cluster, failed", e);
+            }
+        }
+        // (An HTTP/2 or HTTP/3 client's streams keep theirs apart.)
+        StreamServerConnections streams = streamConnections;
+        if (streams != null) streams.leftClusters(hostsAndPorts);
+    }
+
     /** Gives up the server connections of the session served now (not its streams'). */
     private void releaseSessionConnections() {
         ServerConnection.forEachOnItsOwn(List.copyOf(serverConnections.values()), c -> {
@@ -3620,12 +3640,26 @@ final class ClientConnection implements Runnable {
                 LOG.log(Level.DEBUG, ex.log + "routed to " + endpoint.hostAndPort() + " of the cluster " + cluster.name());
             }
             if (!server.keepHostHeader || !ex.request.headers().contains(HttpHeaderNames.HOST)) {
-                ex.request.headers().set(HttpHeaderNames.HOST, endpoint.hostHeader());
+                // (A member a name was looked up to is asked for by that name.)
+                ex.request.headers().set(HttpHeaderNames.HOST, target.member().named().hostHeader());
                 ex.clusterHostSupplied = true;
             }
             return proxyRequest(ex, endpoint.hostAndPort(), endpoint.tls(), endpoint.h2c());
         } finally {
             ex.clusterTarget = null;
+        }
+    }
+
+    /**
+     * Marks {@code conn}, made for the exchange's member of a strict DNS cluster, so that it is not
+     * kept or pooled once that {@code host:port} is no cluster's member ({@link
+     * ServerConnection#stillMember}): one made as the member left, after the connections to it
+     * were closed ({@link #leftClusters}), is closed as its exchange ends.
+     */
+    private void member(Exchange ex, ServerConnection conn) {
+        ClusterTarget target = ex.clusterTarget;
+        if (target != null && target.cluster().cluster().discovery() == org.microproxy.UpstreamCluster.Discovery.STRICT_DNS) {
+            conn.stillMember = server::clusterMember;
         }
     }
 
@@ -3659,13 +3693,15 @@ final class ClientConnection implements Runnable {
     private boolean moveToNextEndpoint(Exchange ex) {
         ClusterTarget target = ex.clusterTarget;
         org.microproxy.ReverseProxyMode before = target.endpoint();
+        // (A member a name was looked up to is asked for by that name: its Host is the name's.)
+        String beforeHost = target.member().named().hostHeader();
         if (!target.next(hostAndPort -> endpointInService(ex, hostAndPort))) return false;
         org.microproxy.ReverseProxyMode endpoint = target.endpoint();
         if (endpoint.equals(before)) return true;
         // (The proxy's own Host for the endpoint, unless a filter changed it; never the client's kept one.)
         if ((!server.keepHostHeader || ex.clusterHostSupplied)
-                && before.hostHeader().equals(ex.request.headers().get(HttpHeaderNames.HOST))) {
-            ex.request.headers().set(HttpHeaderNames.HOST, endpoint.hostHeader());
+                && beforeHost.equals(ex.request.headers().get(HttpHeaderNames.HOST))) {
+            ex.request.headers().set(HttpHeaderNames.HOST, target.member().named().hostHeader());
         }
         if (ProxyUtils.isAbsoluteUri(ex.request.uri())) toEndpointForm(ex, false);
         if (LOG.isLoggable(Level.DEBUG)) {
@@ -7803,6 +7839,7 @@ final class ClientConnection implements Runnable {
                 hostAndPort, hop.chained, identity, true, carrier,
                 in, out, tunnel.remoteAddress, serverContext, server.trackers);
         holder[0] = conn;
+        member(ex, conn);
         conn.transport = tunnel instanceof Http2UpstreamStream ? carrier : tunnel.transport;
         conn.through = tunnel;
         conn.cluster = tunnel.cluster;
@@ -9924,6 +9961,7 @@ final class ClientConnection implements Runnable {
             holder[0] = new ServerConnection(mode + "|" + hostAndPort, hostAndPort, proxy, identity, mode != Mode.PLAIN,
                     active, reader, output, remote, serverContext, server.trackers);
             ServerConnection created = holder[0];
+            member(ex, created);
             created.outlierKey = OutlierDetector.key(seen, hostAndPort);
             created.transport = plain;
             created.tlsPending = deferTls;
@@ -10285,6 +10323,7 @@ final class ClientConnection implements Runnable {
                     output,
                     stream.remoteAddress, new FullFlowContext(ex.flow, hostAndPort, proxy, stream.remoteAddress,
                             serverSession(holder)), server.trackers);
+            member(ex, conn);
             holder[0] = conn;
             conn.outlierKey = stream.outlierKey;
             ServerConnection created = conn;
@@ -10429,10 +10468,27 @@ final class ClientConnection implements Runnable {
             } catch (RuntimeException e) {
                 LOG.log(Level.WARNING, ex.log + "proxyToServerTlsIdentity threw; using the default identity", e);
             }
+            if (identity == null) identity = memberIdentity(ex, hostAndPort);
             ex.tlsIdentity = identity;
             ex.tlsIdentityFor = hostAndPort;
         }
         return ex.tlsIdentity;
+    }
+
+    /**
+     * The identity of a strict DNS cluster's member, an address its endpoint's name was looked up
+     * to, when {@code hostAndPort} is the member {@code ex} is routed to: the name, as SNI and for
+     * the certificate (only for the certificate when SNI cannot carry it); null for any other.
+     */
+    private static TlsServerIdentity memberIdentity(Exchange ex, String hostAndPort) {
+        ClusterTarget target = ex.clusterTarget;
+        ClusterBalancer.Member member = target == null ? null : target.member();
+        if (member == null || member.name() == null || !member.key().equals(hostAndPort)) return null;
+        try {
+            return new TlsServerIdentity(member.name(), null);
+        } catch (IllegalArgumentException e) {
+            return new TlsServerIdentity(null, member.name());
+        }
     }
 
     /**

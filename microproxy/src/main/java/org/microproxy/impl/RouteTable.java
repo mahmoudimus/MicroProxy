@@ -59,6 +59,8 @@ final class RouteTable {
     /** Each route's clusters, in its order. */
     private final List<List<ClusterBalancer>> clusters = new ArrayList<>();
     private final boolean pathRoutes;
+    /** The routes' clusters, each once. */
+    private final List<ClusterBalancer> balancers;
     private final ClusterBalancer.Random random;
 
     RouteTable(ReverseRoutes options, ClusterBalancer.Random random) {
@@ -75,6 +77,12 @@ final class RouteTable {
             paths |= route.path().isPresent() || route.pathPrefix().isPresent() || route.pathRegex().isPresent();
         }
         this.pathRoutes = paths;
+        this.balancers = clusters.stream().flatMap(List::stream).distinct().toList();
+    }
+
+    /** {@return the routes' clusters, each once} */
+    List<ClusterBalancer> balancers() {
+        return balancers;
     }
 
     /** The cluster named {@code name}; null for none. */
