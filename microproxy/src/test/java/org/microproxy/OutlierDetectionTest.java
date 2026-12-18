@@ -122,6 +122,34 @@ class OutlierDetectionTest {
     }
 
     @Test
+    void aChainedProxyFarBelowItsRoutesSuccessRateIsEjected() {
+        HttpServer origin = server(new AtomicInteger(200), new AtomicInteger(), "origin");
+        List<ChainedProxy> five = new ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            HttpServer server = server(new AtomicInteger(i == 0 ? 502 : 200), new AtomicInteger(), "P" + i);
+            five.add(ChainTestSupport.http(address(server)));
+        }
+        // The five in turns: each request's first route is the next one.
+        AtomicInteger turn = new AtomicInteger();
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap()
+                .withChainProxyManager((request, queue, details) -> {
+                    int first = turn.getAndIncrement();
+                    for (int i = 0; i < 5; i++) queue.add(five.get((first + i) % 5));
+                })
+                .withOutlierDetection(OutlierDetection.builder().consecutive5xx(0).consecutiveGatewayFailure(0)
+                        .maxEjectionPercent(100).successRateRequestVolume(2).build()));
+        String target = url(origin, "/");
+        String hostAndPort = "127.0.0.1:" + origin.getAddress().getPort();
+        for (int i = 0; i < 10; i++) fresh(proxy, target);
+        assertFalse(OutlierDetectionProbe.ejected(proxy, five.get(0), hostAndPort));
+        now.addAndGet(TimeUnit.SECONDS.toNanos(10));
+        // (This request's result ends the interval.)
+        fresh(proxy, target);
+        assertTrue(OutlierDetectionProbe.ejected(proxy, five.get(0), hostAndPort));
+        for (int i = 1; i < 5; i++) assertFalse(OutlierDetectionProbe.ejected(proxy, five.get(i), hostAndPort));
+    }
+
+    @Test
     void aChainedProxyFailingFiveTimesInARowIsEjectedPassedOverAndBackedOff() {
         AtomicInteger aStatus = new AtomicInteger(502);
         AtomicInteger aHits = new AtomicInteger();
