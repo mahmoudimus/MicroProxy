@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.12.0](https://github.com/mahmoudimus/MicroProxy/compare/v0.11.2...v0.12.0) (2026-12-18)
+
+
+### Features
+
+* reverse proxy routes to weighted clusters, with load balancing ([#307](https://github.com/mahmoudimus/MicroProxy/issues/307)) ([2c3552e](https://github.com/mahmoudimus/MicroProxy/commit/2c3552eb753d4b5aa9106a618d69557499784a7e))
+
+
+### Bug Fixes
+
+* keep a chained proxy's credentials and changes to its own hop ([#316](https://github.com/mahmoudimus/MicroProxy/issues/316)) ([3ba75d6](https://github.com/mahmoudimus/MicroProxy/commit/3ba75d63af1c895ae7de9d62ac802398c2c09d8f))
+* refuse request targets in no valid form, and keep a reverse proxy's path rewrites with the upstream ([#319](https://github.com/mahmoudimus/MicroProxy/issues/319)) ([ef8b10d](https://github.com/mahmoudimus/MicroProxy/commit/ef8b10d08978952815b4ab7fb7944e357fe5bc32))
+
 ## [0.11.2](https://github.com/mahmoudimus/MicroProxy/compare/v0.11.1...v0.11.2) (2026-12-17)
 
 
