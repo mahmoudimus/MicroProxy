@@ -686,6 +686,32 @@ final class ProtocolStats {
             webSocketMessage = new HookStats(registry, "websocket_message");
         }
     }
+
+    // ---------------------------------------------------------------------------------------
+    // request_decompressor.*
+    // ---------------------------------------------------------------------------------------
+
+    /** Request bodies with a {@code Content-Encoding}, for a proxy that decompresses them. */
+    static final class RequestDecompressorStats {
+        final Counter decompressed;
+        final Counter notDecompressed;
+        final Counter malformed;
+        final Counter tooLarge;
+        final Counter compressedBytes;
+        final Counter uncompressedBytes;
+
+        RequestDecompressorStats(StatsRegistry registry) {
+            String prefix = "request_decompressor.";
+            decompressed = registry.counter(prefix + "decompressed", "Request bodies decompressed, whole or in part");
+            notDecompressed = registry.counter(prefix + "not_decompressed",
+                    "Compressed request bodies left as they were (a coding not decompressed, no-transform, Content-Range)");
+            malformed = registry.counter(prefix + "malformed", "Request bodies not valid for their Content-Encoding (400)");
+            tooLarge = registry.counter(prefix + "too_large", "Request bodies over the size or ratio limit when decompressed (413)");
+            compressedBytes = registry.counter(prefix + "total_compressed_bytes", "Bytes of request bodies before decompression");
+            uncompressedBytes = registry.counter(prefix + "total_uncompressed_bytes", "Bytes of request bodies after decompression");
+        }
+    }
+
     // ---------------------------------------------------------------------------------------
     // auth.* and credential.<name>.*
     // ---------------------------------------------------------------------------------------

@@ -67,6 +67,7 @@ final class ProxyStats {
     final ProtocolStats.Http3Stats http3Upstream;
     final ProtocolStats.QuicFlowStats transparentQuic;
     final ProtocolStats.SocksStats socks;
+    final ProtocolStats.RequestDecompressorStats requestDecompressor;
     final ProtocolStats.MasqueStats masque;
     /** {@code destination.*}: refusals by the destination policy, and the operator allowances used. */
     final ProtocolStats.DestinationStats destination;
@@ -113,6 +114,7 @@ final class ProxyStats {
         this.http3Upstream = new ProtocolStats.Http3Stats(registry, "upstream");
         this.transparentQuic = new ProtocolStats.QuicFlowStats(registry, "quic_transparent");
         this.socks = new ProtocolStats.SocksStats(registry);
+        this.requestDecompressor = new ProtocolStats.RequestDecompressorStats(registry);
         this.masque = new ProtocolStats.MasqueStats(registry);
         this.destination = new ProtocolStats.DestinationStats(registry);
         this.host = new ProtocolStats.HostStats(registry);
@@ -257,7 +259,8 @@ final class ProxyStats {
     static final java.util.Set<String> RESERVED_PREFIXES = java.util.Set.of("cache", "cluster", "connection_pool",
             "auth", "credential",
             "destination", "hooks", "host", "http", "http2", "http3", "listener", "listener_manager", "masque", "proxy_proto", "quic",
-            "quic_transparent", "reverse_tunnel", "script", "server", "socks", "tls_inspector", "tunnel", "websocket",
+            "quic_transparent", "request_decompressor", "reverse_tunnel", "script", "server", "socks", "tls_inspector", "tunnel",
+            "websocket",
             "overload");
 
     private static final java.util.regex.Pattern STATS_PREFIX =

@@ -70,6 +70,7 @@ final class HeaderNameRules {
 
     /** Whether {@code body} ({@link #checkTrailers}) failed because its trailers were refused. */
     static boolean refused(MessageBody body) {
+        if (body instanceof DecompressedBody d) return refused(d.compressed());
         return body instanceof CheckedTrailers checked && checked.refused;
     }
 

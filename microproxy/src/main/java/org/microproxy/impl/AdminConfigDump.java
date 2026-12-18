@@ -216,6 +216,13 @@ final class AdminConfigDump {
         boot.put("proxy_alias", server.proxyAlias);
         boot.put("protected_headers", server.protectedHeaders.names());
         boot.put("allow_trace", server.allowTrace);
+        org.microproxy.RequestDecompression decompression = server.requestDecompression;
+        boot.put("decompress_requests", decompression != null);
+        if (decompression != null) {
+            boot.put("decompress_requests_max_bytes", decompression.maxDecompressedBytes());
+            boot.put("decompress_requests_max_ratio", decompression.maxRatio());
+            boot.put("decompress_requests_ignore_no_transform", decompression.ignoreNoTransform());
+        }
         boot.put("allow_requests_to_origin_server", b.allowRequestToOriginServer);
         boot.put("allow_chunked_length", b.allowChunkedLength);
         boot.put("originate_tls", b.tlsOrigination);

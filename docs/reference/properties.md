@@ -94,6 +94,10 @@ replay](../guides/addons.md)), and so are `--mitm` and its CA options.
 | `proxy_alias` | name in `Via`, the proxy's pseudonym: a request whose `Via` already names it is refused with `508` ([Security](../security.md#loops-trace-and-max-forwards)) | `microproxy-` and eight random hex digits, per run |
 | `protected_headers` | comma-separated header fields that a `Connection` token cannot remove, besides the defaults ([Security](../security.md#connection-tokens-and-protected-headers)) | none |
 | `allow_trace` | forward `TRACE` requests instead of answering them `405` | `false` |
+| `decompress_requests` | decompress request bodies sent with `gzip`, `deflate`, `br` or (with its module) `zstd` before the filters and the server get them ([Request decompression](../guides/request-decompression.md)) | `false` |
+| `decompress_requests_max_bytes` | the largest body when decompressed; a larger one gets `413` | `67108864` |
+| `decompress_requests_max_ratio` | how many times its compressed size a body may become, past its first 64 KiB (`0` for any); one beyond it gets `413` | `100` |
+| `decompress_requests_ignore_no_transform` | decompress also when the request's `Cache-Control` says `no-transform` | `false` |
 | `allow_requests_to_origin_server` | accept origin-form requests | `false` |
 | `originate_tls` | fetch `https://` URIs that clients ask a forward proxy for without `CONNECT` over TLS the proxy opens itself; `false` refuses them with `400` (see [TLS origination](../guides/forward-proxy.md#tls-origination-https-uris-without-connect)) | `true` |
 | `allow_proxy_protocol` / `send_proxy_protocol` | PROXY protocol in / out | `false` |

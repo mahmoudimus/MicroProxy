@@ -833,6 +833,9 @@ final class ClientConnection implements Runnable {
             this.clientKeepAlive = clientKeepAlive;
         }
 
+        /** Its body if it is decompressed, to release the decoders at the end; else null. */
+        DecompressedBody decompressed;
+
         boolean bodyUnread() {
             return !(request instanceof FullHttpRequest) && body.hasBody() && !body.isDone();
         }
@@ -2333,6 +2336,13 @@ final class ClientConnection implements Runnable {
 
         if ((server.relay != null || server.agent != null) && mitmHostAndPort == null) tunnelRequestArrived(ex);
 
+        if (server.requestDecompression != null && !ProxyUtils.isCONNECT(request)) {
+            // Before the filters, which then see a plain body and its head. (Read only when it is asked for. The
+            // request for a WebSocket has none.)
+            ex.body = DecompressedBody.of(ex.body, request, server.requestDecompression, server.stats.requestDecompressor);
+            if (ex.body instanceof DecompressedBody d) ex.decompressed = d;
+        }
+
         // With no filters configured, skip the request copy the filters API hands them.
         HttpFilters filters = NOOP;
         if (server.filtersSource.getClass() != HttpFiltersSourceAdapter.class) {
@@ -2355,11 +2365,15 @@ final class ClientConnection implements Runnable {
             if (ex.durationUp() && !ex.durationHandled) return durationReached(ex, null);
             RequestTimeoutException timeout = RequestTimeoutException.in(e);
             if (timeout != null) return requestTimedOut(ex, timeout);
+            RequestDecodeException bad = RequestDecodeException.in(e);
+            if (bad != null) return bodyNotDecoded(ex, bad);
             clientFailed(ex, e);
             throw e;
         } catch (RequestTimeoutException e) {
             // A body buffered for the filters (aggregateRequest) came too slowly.
             return requestTimedOut(ex, e);
+        } catch (RequestDecodeException e) {
+            return bodyNotDecoded(ex, e);
         } catch (SocketTimeoutException e) {
             if (ex.durationUp() && !ex.durationHandled) return durationReached(ex, null);
             ex.flow.addResponseFlag(ResponseFlag.STREAM_IDLE_TIMEOUT);
@@ -2699,6 +2713,29 @@ final class ClientConnection implements Runnable {
     }
 
     /**
+     * {@code ex}'s compressed body is malformed or over a limit: {@code 400} or {@code 413} if its response has not
+     * started, else reset (an HTTP/1 connection closed). The server connection it was being sent on is closed
+     * already, before the body's end. The client's does not stay open, as the rest of the body is unread.
+     */
+    private boolean bodyNotDecoded(Exchange ex, RequestDecodeException e) {
+        LOG.log(Level.DEBUG, ex.log + "not relaying a compressed request body", e);
+        ProxyFailure failure = e.tooLarge() ? new ProxyFailure.RequestTooLarge((int) Math.min(e.limit(), Integer.MAX_VALUE))
+                : new ProxyFailure.BadRequest(e.getMessage());
+        if (ex.responseStarted || ex.completed) {
+            ex.flow.failure(failure);
+            abortClient(ex);
+            return false;
+        }
+        try {
+            respondFailure(ex, failure, false);
+        } catch (IOException left) {
+            LOG.log(Level.DEBUG, ex.log + "client left before the answer to its body: " + left);
+            abortClient(ex);
+        }
+        return false;
+    }
+
+    /**
      * The overload manager's {@code stop_accepting_requests} refuses {@code ex}: {@code 503} with the
      * {@code OM} response flag and the details {@code overload}, counted in {@code
      * downstream_rq_overload_close}. Its filters are never made.
@@ -2721,6 +2758,7 @@ final class ClientConnection implements Runnable {
         if (ex.ended) return;
         ex.ended = true;
         ex.disarmDuration();
+        if (ex.decompressed != null) ex.decompressed.close();
         try {
             ex.filters.exchangeEnded(ex.completed);
         } catch (RuntimeException e) {
@@ -3573,9 +3611,16 @@ final class ClientConnection implements Runnable {
         if (ex.upstreamAuthority != null) adjustUriForNextHop(ex, hostAndPort, nextHopOrigin);
         for (String credential : credentials) ex.request.headers().add(HttpHeaderNames.PROXY_AUTHORIZATION, credential);
         if (ex.clusterTarget != null && !nextHopOrigin) toEndpointForm(ex, false);
-        if (ex.request.protocolVersion().majorVersion() >= 2) {
-            // An HTTP/2 stream's request reaches the server as HTTP/1.1 (its Via says 2).
+        if (ex.request.protocolVersion().majorVersion() >= 2 || HttpUtil.isTransferEncodingChunked(ex.request)) {
+            // An HTTP/2 stream's request reaches the server as HTTP/1.1 (its Via says 2). So does an HTTP/1.0 one
+            // whose body is chunked since it was decompressed: HTTP/1.0 has no chunks. HTTP/1.1 needs a Host.
             ex.request.setProtocolVersion(HttpVersion.HTTP_1_1);
+            if (!ex.request.headers().contains(HttpHeaderNames.HOST)) {
+                // Without the default port, as a server sent no Host would name it (an HTTP/2 or HTTP/3 server's
+                // :authority included).
+                ex.request.headers().set(HttpHeaderNames.HOST, server.reverseProxy != null
+                        ? server.reverseProxy.hostHeader() : withoutDefaultPort(hostAndPort, plainSession ? 80 : 443));
+            }
         }
         if (webSocket && (rewritesFrames(ex.filters) || rewritesMessages(ex.filters))) {
             // Filters read payloads through permessage-deflate, but not through other extensions.
@@ -3821,6 +3866,14 @@ final class ClientConnection implements Runnable {
                 http3 = false;
                 ex.offerHttp2 = false;
                 continue;
+            }
+            if (conn.multiplexed() && DecompressedBody.inAnotherTransferCoding(ex.request.headers())) {
+                // HTTP/2 and HTTP/3 have no transfer codings: the server would take the coded bytes for the
+                // body. (Not tried over HTTP/1.1 instead: an h2c:// or HTTP/3 upstream may have no other.)
+                conn.close();
+                return respondDirect(ex, errorResponse(ex, HttpResponseStatus.valueOf(501),
+                        "Not Implemented: a transfer coding other than chunked to an HTTP/2 or HTTP/3 server"), true,
+                        ResponseSource.PROXY);
             }
             try {
                 // Reused connections may have been closed by the server while idle: retry those
@@ -4281,7 +4334,9 @@ final class ClientConnection implements Runnable {
                 // A deadline (request_timeout, stream_idle_timeout, max_stream_duration) is not the
                 // client leaving: handleRequest answers it 408 and counts it, as it does when the
                 // filters buffer the body.
-                if (ex.durationUp() || RequestTimeoutException.in(e) != null) throw new ClientFailure(e);
+                if (ex.durationUp() || RequestTimeoutException.in(e) != null || RequestDecodeException.in(e) != null) {
+                    throw new ClientFailure(e);
+                }
                 return clientBodyFailed(ex, new ClientFailure(e));
             }
             if (content == null) break;
@@ -4300,16 +4355,23 @@ final class ClientConnection implements Runnable {
         for (HttpContent piece : read) buffer.write(piece.content(), 0, piece.contentLength());
         DefaultFullHttpRequest full = new DefaultFullHttpRequest(request.protocolVersion(), request.method(),
                 request.uri(), request.headers(), buffer.toByteArray());
-        if (trailers != null && !trailers.isEmpty()) {
-            // Content-Length framing has no place for trailers: an HTTP/1.1 server gets the body chunked.
-            full.trailingHeaders().set(trailers);
-            HttpUtil.setTransferEncodingChunked(full, true);
-        } else {
-            HttpUtil.setTransferEncodingChunked(full, false);
-            HttpUtil.setContentLength(full, full.content().length);
-        }
+        frame(full, trailers);
         ex.request = full;
         return true;
+    }
+
+    /**
+     * Sets the trailers of a request whose body was read in full, and its framing: its length, unless it has
+     * trailers or another transfer coding, which an HTTP/1.1 server gets only with chunks.
+     */
+    private static void frame(FullHttpRequest full, HttpHeaders trailers) {
+        if (trailers != null) full.trailingHeaders().set(trailers);
+        HttpUtil.setTransferEncodingChunked(full, false);
+        if (trailers != null && !trailers.isEmpty() || full.headers().contains(HttpHeaderNames.TRANSFER_ENCODING)) {
+            HttpUtil.setTransferEncodingChunked(full, true);
+        } else {
+            HttpUtil.setContentLength(full, full.content().length);
+        }
     }
 
     /**
@@ -4622,6 +4684,11 @@ final class ClientConnection implements Runnable {
                 if (ex.releasedServer != conn) conn.close();
                 return requestTimedOut(ex, timeout);
             }
+            RequestDecodeException malformed = RequestDecodeException.in(e);
+            if (malformed != null) {
+                if (ex.releasedServer != conn) conn.close();
+                return bodyNotDecoded(ex, malformed);
+            }
             clientFailed(ex, e);
             if (ex.releasedServer != conn) conn.close();
             if (HeaderNameRules.refused(ex.body)) return refuseTrailers(ex);
@@ -4664,6 +4731,11 @@ final class ClientConnection implements Runnable {
         if (timeout != null) {
             conn.close();
             return requestTimedOut(ex, timeout);
+        }
+        RequestDecodeException malformed = RequestDecodeException.in(pump.failure);
+        if (malformed != null) {
+            conn.close();
+            return bodyNotDecoded(ex, malformed);
         }
         clientFailed(ex, pump.failure);
         conn.close();
@@ -9321,6 +9393,12 @@ final class ClientConnection implements Runnable {
         }
     }
 
+    /** {@code hostAndPort} without its port if that is {@code defaultPort}. */
+    private static String withoutDefaultPort(String hostAndPort, int defaultPort) {
+        String suffix = ":" + defaultPort;
+        return hostAndPort.endsWith(suffix) ? hostAndPort.substring(0, hostAndPort.length() - suffix.length()) : hostAndPort;
+    }
+
     private static String identifyHostAndPort(HttpRequest request) {
         String uri = request.uri();
         String authority = ProxyUtils.parseHostAndPort(uri);
@@ -9383,13 +9461,7 @@ final class ClientConnection implements Runnable {
         }
         DefaultFullHttpRequest full = new DefaultFullHttpRequest(request.protocolVersion(), request.method(),
                 request.uri(), request.headers(), buffer.toByteArray());
-        if (trailers != null) {
-            full.trailingHeaders().set(trailers);
-        }
-        if (ex.body.hasBody()) {
-            HttpUtil.setTransferEncodingChunked(full, false);
-            HttpUtil.setContentLength(full, full.content().length);
-        }
+        if (ex.body.hasBody() || trailers != null && !trailers.isEmpty()) frame(full, trailers);
         return full;
     }
 

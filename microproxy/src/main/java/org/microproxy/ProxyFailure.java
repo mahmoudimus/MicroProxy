@@ -423,8 +423,9 @@ public sealed interface ProxyFailure {
     /**
      * The proxy refuses the request: an origin-form request without {@link
      * HttpProxyServerBootstrap#withAllowRequestToOriginServer}, an {@code https://} request without
-     * {@link HttpProxyServerBootstrap#withTlsOrigination}, or a {@code CONNECT} target that is not
-     * {@code host:port}. Default {@code 400} with the body {@code "Bad Request: " + reason}.
+     * {@link HttpProxyServerBootstrap#withTlsOrigination}, a {@code CONNECT} target that is not
+     * {@code host:port}, or a body that is not valid for its {@code Content-Encoding} ({@link
+     * RequestDecompression}). Default {@code 400} with the body {@code "Bad Request: " + reason}.
      *
      * @param reason the reason the request was rejected
      */
@@ -436,7 +437,8 @@ public sealed interface ProxyFailure {
     }
 
     /**
-     * The request body is larger than the filters asked to buffer ({@code maxBytes}). The client
+     * The request body is larger ({@code maxBytes}) than the filters asked to buffer, or than a compressed
+     * one may become ({@link RequestDecompression}). The client
      * connection is always closed afterwards, since the rest of the body is never read. Default
      * {@code 413}.
      *

@@ -225,6 +225,13 @@ public final class Launcher {
                                            token names them (X-Forwarded-For, Via, Authorization
                                            and others always are)
               --allow-trace                forward TRACE requests (refused with 405 by default)
+              --decompress-requests        decompress request bodies (gzip, deflate, br; zstd with its
+                                           module) before the filters and the server get them
+              --decompress-requests-max-bytes <n>  largest body when decompressed (default 67108864);
+                                           a larger one gets 413
+              --decompress-requests-max-ratio <n>  how many times its compressed size it may be, past
+                                           64 KiB (default 100; 0 = any)
+              --decompress-requests-ignore-no-transform  also when Cache-Control says no-transform
               --throttle <read> <write>    global server bandwidth limits in bytes/s
               --chained-proxy-backoff <initial>[:<max>]  millis to wait between failed chained
                                            proxy attempts, doubling up to max (default 8 x initial;
@@ -734,6 +741,8 @@ public final class Launcher {
         boolean faultHeaderControl = false;
         int compressMinLength = -1;
         Map<String, String> extAuthz = new LinkedHashMap<>();
+        boolean decompressRequests = false;
+        Map<String, String> decompress = new LinkedHashMap<>();
         int http2MaxStreams = 0;
         boolean http2Coalesce = false;
         int http3MaxStreams = 0;
@@ -899,6 +908,10 @@ public final class Launcher {
                 case "--proxy-alias" -> bootstrap.withProxyAlias(value(queue, arg));
                 case "--protected-headers" -> bootstrap.plusProtectedHeaders(value(queue, arg).split(","));
                 case "--allow-trace" -> bootstrap.withAllowTrace(true);
+                case "--decompress-requests" -> decompressRequests = true;
+                case "--decompress-requests-max-bytes", "--decompress-requests-max-ratio" ->
+                        decompress.put(arg.substring("--decompress-requests-".length()).replace('-', '_'), value(queue, arg));
+                case "--decompress-requests-ignore-no-transform" -> decompress.put("ignore_no_transform", "true");
                 case "--throttle" -> bootstrap.withThrottling(longValue(queue, arg), longValue(queue, arg));
                 case "--chained-proxy-backoff" -> chainedProxyBackoff(bootstrap, value(queue, arg), arg, true);
                 case "--chained-proxy-backoff-deterministic" -> chainedProxyBackoff(bootstrap, value(queue, arg), arg, false);
@@ -1250,6 +1263,15 @@ public final class Launcher {
             // limiters and an ext_authz filter from the properties file.
             bootstrap.withFiltersSource(withFaults(bootstrap.getFiltersSource(), faultDelay, faultAbort,
                     faultHeaderControl));
+        }
+        if (decompressRequests || !decompress.isEmpty()) {
+            RequestDecompression fromConfig = bootstrap.getRequestDecompression();
+            if (!decompressRequests && fromConfig == null) {
+                throw new IllegalArgumentException("--decompress-requests-* options need --decompress-requests");
+            }
+            RequestDecompression.Builder b = fromConfig != null ? fromConfig.toBuilder() : RequestDecompression.builder();
+            decompress.forEach(b::set);
+            bootstrap.withRequestDecompression(b.build());
         }
         if (!extAuthz.isEmpty()) {
             // Changes the filter from the properties file, if any, keeping its place; else after a

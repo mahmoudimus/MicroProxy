@@ -10,15 +10,20 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.net.InetSocketAddress;
+import java.net.URI;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.util.List;
+import java.util.Set;
 import javax.net.ssl.SSLContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.microproxy.TestSupport;
+import org.microproxy.http.HttpBodies;
 import org.microproxy.tls.CertificateAuthority;
 
 /**
@@ -123,6 +128,37 @@ class Http2CodecAbsentTest {
         Object grpc = service.invoke(type.getMethod("builder").invoke(null), java.net.URI.create("grpc://a"));
         Throwable missing = assertThrows(java.lang.reflect.InvocationTargetException.class, () -> build.invoke(grpc)).getCause();
         assertTrue(missing.getMessage().contains("http2-codec"), missing.toString());
+    }
+
+    /** Without {@code zstd-decoder}, which is not there either, the other codings are still decompressed. */
+    @Test
+    void requestsAreDecompressedWithoutTheZstdModule() throws Exception {
+        Class<?> settings = load("org.microproxy.RequestDecompression");
+        Object create = settings.getMethod("create").invoke(null);
+        assertEquals(Set.of("gzip", "x-gzip", "deflate", "br"), settings.getMethod("codings").invoke(create));
+        Object b = bootstrap(load("org.microproxy.tls.CertificateAuthority").getMethod("generate", String.class).invoke(null, "Proxy CA"));
+        load("org.microproxy.HttpProxyServerBootstrap").getMethod("withRequestDecompression", settings).invoke(b, create);
+        Object server = start(b);
+        Class<?> serverType = load("org.microproxy.HttpProxyServer");
+        HttpServer echo = TestSupport.origin(TestSupport.echo());
+        try {
+            InetSocketAddress address = (InetSocketAddress) serverType.getMethod("getListenAddress").invoke(server);
+            HttpClient client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
+                    .proxy(java.net.ProxySelector.of(address)).build();
+            for (String coding : List.of("gzip", "br")) {
+                HttpResponse<String> r = TestSupport.send(client, HttpRequest.newBuilder(URI.create(TestSupport.url(echo, "/")))
+                        .header("Content-Encoding", coding)
+                        .POST(HttpRequest.BodyPublishers.ofByteArray(HttpBodies.encode(coding, "plain".getBytes()))).build());
+                assertEquals("plain", TestSupport.echoedBody(r.body()), coding);
+            }
+            HttpResponse<String> zstd = TestSupport.send(client, HttpRequest.newBuilder(URI.create(TestSupport.url(echo, "/")))
+                    .header("Content-Encoding", "zstd").POST(HttpRequest.BodyPublishers.ofString("as it came")).build());
+            assertEquals("as it came", TestSupport.echoedBody(zstd.body()));
+            assertEquals(List.of("zstd"), TestSupport.echoedHeader(zstd.body(), "content-encoding"));
+        } finally {
+            echo.stop(0);
+            serverType.getMethod("abort").invoke(server);
+        }
     }
 
     /** A pass-through FrameInterceptor from the isolated classes. */
