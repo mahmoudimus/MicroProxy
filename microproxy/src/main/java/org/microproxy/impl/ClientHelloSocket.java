@@ -34,6 +34,11 @@ final class ClientHelloSocket extends Socket {
         this.socket = socket;
     }
 
+    /** The socket this one writes through. */
+    Socket underlying() {
+        return socket;
+    }
+
     @Override
     public InputStream getInputStream() throws IOException {
         return socket.getInputStream();

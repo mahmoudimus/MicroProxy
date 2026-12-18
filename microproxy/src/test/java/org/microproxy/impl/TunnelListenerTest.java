@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.ByteArrayOutputStream;
@@ -351,6 +352,7 @@ class TunnelListenerTest {
 
     @Test
     void anAgentThatSendsItsHeadSlowlyIsClosedAtTheTimeoutNotJustWhenItPauses() throws Exception {
+        warmTls();
         TunnelListener relay = relay(options(), TestBootstrap.bootstrap().withPort(0)
                 .withRequestHeadTimeout(Duration.ofMillis(500)));
         Socket slow = dial(relay, false);
@@ -374,6 +376,136 @@ class TunnelListenerTest {
         long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
         assertTrue(elapsed < 5_000, "closed after " + elapsed + " ms");
         assertFalse(relay.registry().hasAgents("notebooks"));
+    }
+
+    @Test
+    void anAgentPastTheHeadTimeoutIsCutOffThoughNoneOfTheRelaysThreadsCanRun() throws Exception {
+        assumePinningHoldsCarriers();
+        assumeTestHooks();
+        warmTls();
+        TunnelListener relay = relay(options(), TestBootstrap.bootstrap().withPort(0)
+                .withRequestHeadTimeout(Duration.ofMillis(500)));
+        java.util.Set<Integer> armed = java.util.concurrent.ConcurrentHashMap.newKeySet();
+        relay.headDeadlineArmed = socket -> armed.add(socket.getPort());
+        Socket agent = dial(relay, false);
+        OutputStream out = agent.getOutputStream();
+        out.write("GET ".getBytes(StandardCharsets.US_ASCII));
+        out.flush();
+        // Its deadline armed before the carriers are held, or the upgrade would never arm it.
+        TestSupport.eventually("the head's deadline", () -> armed.contains(agent.getLocalPort()));
+        // The upgrade's thread, blocked reading the head, cannot run again.
+        CountDownLatch release = holdCarriers();
+        try {
+            assertCutOff(agent);
+        } finally {
+            release.countDown();
+        }
+    }
+
+    @Test
+    void anAgentPastTheTlsHandshakeTimeoutIsCutOffThoughNoneOfTheRelaysThreadsCanRun() throws Exception {
+        assumePinningHoldsCarriers();
+        assumeTestHooks();
+        java.util.Set<Integer> armed = java.util.concurrent.ConcurrentHashMap.newKeySet();
+        java.util.function.Consumer<Socket> before = Tls.deadlineArmed;
+        Tls.deadlineArmed = socket -> armed.add(socket.getPort());
+        Socket agent;
+        try {
+            TunnelListener relay = relay(options(), TestBootstrap.bootstrap().withPort(0)
+                    .withRequestHeadTimeout(Duration.ZERO).withTlsHandshakeTimeout(Duration.ofMillis(500)));
+            agent = dial(relay, true);
+            // The start of a TLS record: the relay's handshake waits for the rest.
+            agent.getOutputStream().write(new byte[] {0x16, 0x03, 0x01});
+            agent.getOutputStream().flush();
+            // Its deadline armed before the carriers are held, or the handshake would never start.
+            TestSupport.eventually("the handshake's deadline", () -> armed.contains(agent.getLocalPort()));
+        } finally {
+            Tls.deadlineArmed = before;
+        }
+        // The handshake's thread, blocked reading the record, cannot run again.
+        CountDownLatch release = holdCarriers();
+        try {
+            assertCutOff(agent);
+        } finally {
+            release.countDown();
+        }
+    }
+
+    /**
+     * Holding carriers takes a virtual thread pinned while it waits, as one in a {@code synchronized}
+     * block is before JDK 24 (JEP 491): on later JDKs it is not, and the tests that need it are skipped.
+     */
+    /** The deadline hooks are called only with {@code -Dmicroproxy.testHooks=true}, as the build's tests run. */
+    private static void assumeTestHooks() {
+        org.junit.jupiter.api.Assumptions.assumeTrue(Tls.TEST_HOOKS, "run without -Dmicroproxy.testHooks=true");
+    }
+
+    private static void assumePinningHoldsCarriers() {
+        org.junit.jupiter.api.Assumptions.assumeTrue(Runtime.version().feature() < 24,
+                "a virtual thread waiting in synchronized keeps its carrier only before JDK 24");
+    }
+
+    /**
+     * Holds every carrier of virtual threads, as when other work takes them all: no virtual
+     * thread runs again until the latch returned is counted down.
+     */
+    private static CountDownLatch holdCarriers() throws InterruptedException {
+        int carriers = Integer.getInteger("jdk.virtualThreadScheduler.parallelism",
+                Runtime.getRuntime().availableProcessors());
+        CountDownLatch held = new CountDownLatch(carriers);
+        CountDownLatch release = new CountDownLatch(1);
+        for (int i = 0; i < carriers; i++) {
+            Object lock = new Object();
+            Thread.ofVirtual().start(() -> {
+                synchronized (lock) { // pinned: waiting here keeps the carrier
+                    held.countDown();
+                    try {
+                        release.await();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+            });
+        }
+        if (!held.await(20, TimeUnit.SECONDS)) {
+            release.countDown();
+            fail("the carriers were not all held");
+        }
+        return release;
+    }
+
+    /** The relay ends the agent's connection, and takes no more of its bytes. */
+    private static void assertCutOff(Socket agent) throws Exception {
+        OutputStream out = agent.getOutputStream();
+        CountDownLatch ended = new CountDownLatch(1);
+        Thread.ofPlatform().daemon().start(() -> {
+            try {
+                InputStream in = agent.getInputStream();
+                while (in.read() >= 0) {
+                    // the relay says nothing
+                }
+            } catch (IOException e) {
+                // reset: ended all the same
+            }
+            ended.countDown();
+        });
+        assertTrue(ended.await(20, TimeUnit.SECONDS), "the relay did not end the connection");
+        // The relay takes no more of the agent's bytes: it does not wait for its thread to
+        // run again to let the connection go.
+        assertTimeoutPreemptively(Duration.ofSeconds(20), () -> assertThrows(IOException.class, () -> {
+            while (true) {
+                out.write('a');
+                out.flush();
+            }
+        }));
+    }
+
+    /**
+     * A TLS handshake with a relay, so that this JVM's first one is not one a short request head
+     * timeout bounds: the deadline counts from the connection, handshake included.
+     */
+    private void warmTls() throws IOException {
+        dial(relay(options(), TestBootstrap.bootstrap().withPort(0)), false).close();
     }
 
     private static void fail(String message) {

@@ -354,6 +354,9 @@ final class TunnelListener implements TunnelService {
      */
     private record Listened(HttpRequest request, boolean pipelined, SSLSession session) {}
 
+    /** Told of each agent's socket whose head deadline was armed, with {@link Tls#TEST_HOOKS}. */
+    volatile java.util.function.Consumer<Socket> headDeadlineArmed = socket -> {};
+
     /** Takes one agent's connection through the upgrade; closes it unless the registry took it. */
     private void upgrade(Socket plain, long id, InetSocketAddress remote, Attempts.Attempt attempt) {
         upgrade(plain, id, remote, attempt, null);
@@ -377,8 +380,9 @@ final class TunnelListener implements TunnelService {
         // The read timeout alone does not bound the head: a byte now and then would keep it going.
         ScheduledFuture<?> deadline = headMillis == 0 ? null : Http2Endpoint.TIMERS.schedule(() -> {
             timedOut.set(true);
-            Tls.closeQuietly(plain);
+            Tls.cut(plain);
         }, headMillis, TimeUnit.MILLISECONDS);
+        if (Tls.TEST_HOOKS && deadline != null) headDeadlineArmed.accept(plain);
         Socket socket = plain;
         boolean adopted = false;
         // Whether the upgrade was answered: a refusal is counted (or not) as it is sent, and a 101

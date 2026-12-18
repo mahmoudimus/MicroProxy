@@ -524,6 +524,55 @@ class Http2ConnectTest {
         return tls;
     }
 
+    /**
+     * The proxy's TLS handshake on a CONNECT stream whose client gives it no window: its
+     * ServerHello waits for flow control. Its handshake deadline still ends it, and the deadline
+     * of another connection's handshake after it still fires.
+     */
+    @Test
+    void handshakeDeadlinesFireThoughAHandshakeWaitsForAStreamsWindow() throws Exception {
+        HttpsServer origin = httpsOrigin();
+        proxy = h2c().withManInTheMiddle(mitmManager()).withTlsHandshakeTimeout(java.time.Duration.ofMillis(500))
+                .start();
+        String target = "127.0.0.1:" + origin.getAddress().getPort();
+        try (H2StreamClient c = H2StreamClient.cleartext(proxy.getListenAddress(), "unused:1", 0);
+                Socket other = new Socket(proxy.getListenAddress().getAddress(), proxy.getListenAddress().getPort())) {
+            H2StreamClient.Stream tunnel = c.open(H2StreamClient.connect(target), false);
+            assertEquals(200, tunnel.status());
+            tunnel.out().write(clientHello());
+            tunnel.out().flush();
+            // Another session's handshake after it, that the client leaves unfinished.
+            other.setSoTimeout(20_000);
+            write(other.getOutputStream(), "CONNECT " + target + " HTTP/1.1\r\nHost: " + target + "\r\n\r\n");
+            String head = TestSupport.readUntil(other.getInputStream(), "\r\n\r\n");
+            assertTrue(head.startsWith("HTTP/1.1 200"), head);
+            other.getOutputStream().write(clientHello());
+            other.getOutputStream().flush();
+            try {
+                other.getInputStream().readAllBytes();
+            } catch (java.net.SocketTimeoutException e) {
+                throw new AssertionError("the other handshake's deadline did not fire", e);
+            } catch (IOException e) {
+                // reset: ended all the same
+            }
+            // (Throws if the stream has not ended within 20 s.)
+            tunnel.awaitEnd();
+        }
+    }
+
+    /** A TLS ClientHello for {@code localhost}, as the first bytes a client sends. */
+    private static byte[] clientHello() throws IOException {
+        javax.net.ssl.SSLEngine engine = proxyCa.clientContext().createSSLEngine("localhost", 443);
+        engine.setUseClientMode(true);
+        java.nio.ByteBuffer out = java.nio.ByteBuffer.allocate(engine.getSession().getPacketBufferSize());
+        engine.beginHandshake();
+        engine.wrap(java.nio.ByteBuffer.allocate(0), out);
+        out.flip();
+        byte[] hello = new byte[out.remaining()];
+        out.get(hello);
+        return hello;
+    }
+
     @Test
     void anInterceptedConnectStreamIsDecidedByItsClientHello() throws Exception {
         HttpsServer origin = httpsOrigin();
