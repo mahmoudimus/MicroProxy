@@ -808,7 +808,12 @@ class UpstreamConnectionLimitsTest {
         String url = TestSupport.localhostUrl(origin.tcp(), "/hello");
 
         assertEquals("hello over h3", TestSupport.get(client(), url).body());
-        MetricsAssertions.awaitValue(stats(), MAX_DURATION, 1);
+        // The HTTP/3 connection itself retired: the counter alone would also count the TCP
+        // connection the CONNECT made, which reaches the same age first.
+        TestSupport.eventually("the HTTP/3 connection retired",
+                () -> org.microproxy.impl.Http3Probe.usableConnections(proxy) == 0);
+        // Retirement marks it unusable before it counts itself.
+        MetricsAssertions.awaitAtLeast(stats(), MAX_DURATION, 1);
         assertEquals("hello over h3", TestSupport.get(client(), url).body());
         assertEquals(2, origin.udp().connections.get());
         assertEquals(0, stat(MAX_REQUESTS));
