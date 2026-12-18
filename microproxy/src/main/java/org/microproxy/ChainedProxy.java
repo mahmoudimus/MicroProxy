@@ -4,7 +4,14 @@ import java.net.InetSocketAddress;
 import javax.net.ssl.SSLContext;
 import org.microproxy.http.HttpObject;
 
-/** An upstream proxy that requests are forwarded through. */
+/**
+ * An upstream proxy that requests are forwarded through.
+ *
+ * <p>One object's getters must return the same values every time they are called, and must not
+ * throw: the proxy may read each of them more than once, and at different times, for one
+ * connection. To route a request another way or with other credentials, a {@link
+ * ChainedProxyManager} returns another object.
+ */
 public interface ChainedProxy extends SslContextSource {
 
     /** {@return the upstream proxy address} */

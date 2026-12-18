@@ -489,8 +489,8 @@ class HopRetryTest {
     }
 
     /**
-     * A chained proxy's accessor that throws as a forwarded CONNECT compares the session's idle
-     * tunnel with its route: the tunnel, taken for the comparison, is closed.
+     * A chained proxy's accessor that throws as a forwarded CONNECT's route is compared with the
+     * session's idle tunnel (before the tunnel is taken): the tunnel, matching nothing, is closed.
      */
     @Test
     void aForwardedConnectWhoseProxyThrowsClosesTheSessionsIdleTunnel() throws Exception {
@@ -508,7 +508,7 @@ class HopRetryTest {
             ChainedProxy wayA = new ChainedProxyAdapter() {
                 @Override
                 public InetSocketAddress getChainedProxyAddress() {
-                    if (armed.get() && calledFrom("proxyConnection") && calledFrom("routeMatch")
+                    if (armed.get() && calledFrom("proxyConnection") && calledFrom("identities")
                             && thrown.compareAndSet(false, true)) {
                         throw new IllegalStateException("the address is gone");
                     }

@@ -19,6 +19,15 @@ public final class OutlierDetectionProbe {
         return ((DefaultHttpProxyServer) proxy).outlierDetector.ejected(via, hostAndPort);
     }
 
+    /**
+     * Counts {@code status} as an exchange's result with the upstream through {@code via} (null for
+     * none) to {@code hostAndPort}, the request's routes being {@code route}.
+     */
+    public static void result(HttpProxyServer proxy, ChainedProxy via, String hostAndPort, int status,
+            java.util.List<ChainedProxy> route) {
+        ((DefaultHttpProxyServer) proxy).outlierDetector.result(via, hostAndPort, status, () -> route);
+    }
+
     /** Whether the proxy has outlier detection at all. */
     public static boolean enabled(HttpProxyServer proxy) {
         return ((DefaultHttpProxyServer) proxy).outlierDetector != null;

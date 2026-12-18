@@ -72,6 +72,23 @@ class ServerConnection {
     volatile boolean perRequestLease;
     /** Mid request/response: the connection's state is unknown if the exchange is abandoned. */
     volatile boolean inExchange;
+    /**
+     * What the chained proxy it goes through was when it was made, or leased with another object
+     * for it (ClientConnection#proxyIdentity; "direct" for none): what a route is compared with,
+     * not what that object's getters say later. A stream's is its connection's.
+     */
+    volatile String routeIdentity;
+    /**
+     * The chained proxy as its getters answered when the connection was made (an HTTP/2 proxy's
+     * connection, whose streams' {@code CONNECT}s authenticate with it); null if not recorded.
+     */
+    ChainedProxy connectedAs;
+    /**
+     * The upstream it went through as it was made, as outlier detection keys it ({@link
+     * OutlierDetector#key}): what its ejection is judged by, with no getter run while it is held;
+     * null if not recorded. A stream's is its connection's, or its own server's if direct.
+     */
+    volatile String outlierKey;
     /** Whether this connection has carried a request before (so it may have gone stale). */
     volatile boolean used;
     /**
@@ -182,10 +199,32 @@ class ServerConnection {
             InetSocketAddress remoteAddress,
             FullFlowContext flowContext,
             Trackers trackers) {
+        this(key, hostAndPort, chainedProxy, ClientConnection.proxyIdentity(chainedProxy), reachesOrigin, socket, in,
+                out, remoteAddress, flowContext, trackers);
+    }
+
+    /**
+     * A connection through {@code chainedProxy}, which was {@code routeIdentity} when it was made
+     * (ClientConnection#proxyIdentity, taken before the socket was opened: none of the proxy's
+     * code runs once it is).
+     */
+    ServerConnection(
+            String key,
+            String hostAndPort,
+            ChainedProxy chainedProxy,
+            String routeIdentity,
+            boolean reachesOrigin,
+            Socket socket,
+            ByteReader in,
+            OutputStream out,
+            InetSocketAddress remoteAddress,
+            FullFlowContext flowContext,
+            Trackers trackers) {
         this.key = key;
         this.hostAndPort = hostAndPort;
         this.chainedProxy = chainedProxy;
         this.connectedWith = chainedProxy;
+        this.routeIdentity = routeIdentity;
         this.reachesOrigin = reachesOrigin;
         this.socket = socket;
         this.transport = socket;
@@ -198,12 +237,13 @@ class ServerConnection {
     }
 
     /** For a stream of a multiplexed connection, which has no reader and writer of its own. */
-    ServerConnection(String hostAndPort, ChainedProxy chainedProxy, Socket socket, InetSocketAddress remoteAddress,
-            FullFlowContext flowContext, Trackers trackers) {
+    ServerConnection(String hostAndPort, ChainedProxy chainedProxy, String routeIdentity, Socket socket,
+            InetSocketAddress remoteAddress, FullFlowContext flowContext, Trackers trackers) {
         this.key = null;
         this.hostAndPort = hostAndPort;
         this.chainedProxy = chainedProxy;
         this.connectedWith = chainedProxy;
+        this.routeIdentity = routeIdentity;
         this.reachesOrigin = true;
         this.socket = socket;
         this.transport = socket;
@@ -841,37 +881,63 @@ class ServerConnection {
         if (slot != null) slot.release();
     }
 
+    /**
+     * Closes the connection, once: each step on its own, so that one that throws (closing a TLS
+     * tunnel over an HTTP/2 stream may close its carrier, whose chained proxy's {@code
+     * disconnected()} may throw) leaves none of the others undone, its place in the pool above all.
+     * The first failure is thrown once all have run.
+     */
     void close() {
         IdleSweeper.forget(this);
-        if (closed.compareAndSet(false, true)) {
-            releaseCircuitBreakerSlot();
+        if (!closed.compareAndSet(false, true)) return;
+        Throwable failed = step(null, this::releaseCircuitBreakerSlot);
+        failed = step(failed, () -> {
             ScheduledFuture<?> timer = expiry;
             if (timer != null) timer.cancel(false);
+        });
+        failed = step(failed, () -> {
             if (countedAt != 0) cluster.closed(ClientFlowContext.now() - countedAt, closedByServer);
+        });
+        failed = step(failed, () -> {
             Socket raw = transport;
             if (inExchange && socket instanceof SSLSocket && raw != null && raw != socket) {
                 // Unblock any writer holding SSLSocketOutputRecord.recordLock before SSLSocket.close().
                 Tls.closeQuietly(raw);
             }
-            Tls.closeQuietly(socket);
+        });
+        failed = step(failed, () -> Tls.closeQuietly(socket));
+        failed = step(failed, () -> {
             Runnable detach = onDetach;
-            if (detach != null) {
-                detach.run();
-            }
+            if (detach != null) detach.run();
+        });
+        failed = step(failed, () -> {
             SharedConnectionPool p = pool;
-            if (p != null) {
-                p.discarded(this);
-            }
-            if (connectedWith != null) {
-                connectedWith.disconnected();
-            }
+            if (p != null) p.discarded(this);
+        });
+        failed = step(failed, () -> {
+            if (connectedWith != null) connectedWith.disconnected();
+        });
+        failed = step(failed, () -> {
             FullFlowContext ctx = flowContext;
             trackers.fire(t -> t.serverDisconnected(ctx, remoteAddress));
+        });
+        failed = step(failed, () -> {
             ServerConnection tunnel = through;
-            if (tunnel != null) {
-                tunnel.close();
-            }
+            if (tunnel != null) tunnel.close();
+        });
+        if (failed instanceof RuntimeException e) throw e;
+        if (failed instanceof Error e) throw e;
+    }
+
+    /** Runs {@code action}, keeping {@code failed} (the first failure), or its own if it is the first. */
+    private static Throwable step(Throwable failed, Runnable action) {
+        try {
+            action.run();
+        } catch (RuntimeException | Error e) {
+            if (failed == null) return e;
+            failed.addSuppressed(e);
         }
+        return failed;
     }
 
     @Override

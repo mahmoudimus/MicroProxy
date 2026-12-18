@@ -204,8 +204,41 @@ final class Http2Origins {
      */
     ServerConnection stream(Key key, Http2Coalescing.Request coalescing, ChainedProxy proxy, ClientFlowContext flow,
             String hostAndPort, String log, boolean headRequest, long waitMillis) throws IOException {
-        Function<List<Http2UpstreamConnection>, ServerConnection> take =
-                list -> reserve(list, key, proxy, flow, hostAndPort, log, headRequest);
+        return stream(key, coalescing, proxy, flow, hostAndPort, log, headRequest, waitMillis, null, false);
+    }
+
+    /**
+     * As {@link #stream(Key, Http2Coalescing.Request, ChainedProxy, ClientFlowContext, String, String,
+     * boolean, long)}, on a connection {@code eligible} accepts (null: any), checked as the stream is
+     * reserved, after any wait and among coalesced connections too. One it refuses is passed over as
+     * if it were not there: the caller may make a connection of its own. With {@code retireRefused},
+     * one refused with no streams is retired, if it has none then, checked and marked under its
+     * reservation lock: no request would take it again, and it would only wait to time out.
+     */
+    ServerConnection stream(Key key, Http2Coalescing.Request coalescing, ChainedProxy proxy, ClientFlowContext flow,
+            String hostAndPort, String log, boolean headRequest, long waitMillis,
+            java.util.function.Predicate<Http2UpstreamConnection> eligible, boolean retireRefused) throws IOException {
+        List<Http2UpstreamConnection> refused = new ArrayList<>();
+        java.util.function.Predicate<Http2UpstreamConnection> check = eligible == null ? null : c -> {
+            if (eligible.test(c)) return true;
+            if (retireRefused && c.streamCount() == 0 && !refused.contains(c)) refused.add(c);
+            return false;
+        };
+        Function<List<Http2UpstreamConnection>, ServerConnection> take = list -> reserve(
+                check == null ? list : list.stream().filter(check).toList(), key, proxy, flow, hostAndPort, log,
+                headRequest);
+        try {
+            return stream(key, coalescing, take, waitMillis);
+        } finally {
+            // (Each on its own: a chained proxy's disconnected() that throws as one closes leaves the
+            // others, and the stream reserved is returned.)
+            ServerConnection.forEachOnItsOwn(refused,
+                    c -> c.retireUnused("not on the route the chained proxy manager gives"));
+        }
+    }
+
+    private ServerConnection stream(Key key, Http2Coalescing.Request coalescing,
+            Function<List<Http2UpstreamConnection>, ServerConnection> take, long waitMillis) throws IOException {
         if (coalescing != null) {
             ServerConnection coalesced = coalesce(key, coalescing, take);
             if (coalesced != null) return coalesced;

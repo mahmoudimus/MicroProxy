@@ -1,6 +1,7 @@
 package org.microproxy;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 import io.github.mahmoudimus.http2.HeaderField;
 import java.net.InetSocketAddress;
@@ -136,7 +137,11 @@ class UpstreamLeaksTest {
 
             @Override
             public String getUsername() {
-                if (hook.equals("getUsername") && broken.getAndSet(false)) throw new IllegalStateException(hook);
+                // (As the request's credentials are added: what the proxy is was read before.)
+                if (hook.equals("getUsername") && calledFrom("addUpstreamProxyAuthorization")
+                        && broken.getAndSet(false)) {
+                    throw new IllegalStateException(hook);
+                }
                 return "user";
             }
 
@@ -818,16 +823,17 @@ class UpstreamLeaksTest {
                 }
 
                 @Override
-                public boolean requiresEncryption() {
-                    // (Once: the next request's connection is kept.)
+                public void filterRequest(HttpObject httpObject) {
+                    // (Once: the next request's connection is kept. What the proxy is was read before
+                    // it was connected to: its hooks are what runs once it is.)
                     if (connected.get() && broken.getAndSet(false)) {
-                        throw new IllegalStateException("requiresEncryption");
+                        throw new IllegalStateException("filterRequest");
                     }
-                    return false;
                 }
             };
-            HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withSharedServerConnectionPool(true)
-                    .withMaxConnectionsPerHost(1).withChainProxyManager(ChainTestSupport.always(throwing))
+            HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withHttp2Cleartext(true)
+                    .withSharedServerConnectionPool(true).withMaxConnectionsPerHost(1)
+                    .withChainProxyManager(ChainTestSupport.always(throwing))
                     .withFiltersSource(new HttpFiltersSourceAdapter() {
                         @Override
                         public HttpFilters filterRequest(HttpRequest original, FlowContext flow) {
@@ -839,13 +845,61 @@ class UpstreamLeaksTest {
                             };
                         }
                     }));
+            // (Over a client connection that stays: its teardown would close the connection too.)
+            try (H2TestClient c = H2TestClient.cleartext(proxy.getListenAddress(), authority).handshake()) {
+                get(c, 1);
+                try {
+                    c.response(1);
+                } catch (Exception failed) {
+                    // (The exchange failed with the chained proxy.)
+                }
+                TestSupport.eventually("the connection to the chained proxy closed", () -> open.get() == 0);
+                get(c, 3);
+                assertEquals(200, c.response(3).status());
+            }
+        }
+    }
+
+    /**
+     * A chained proxy's type that throws as the connection at hand is judged for the next stream's
+     * request (whether it hands the request to the origin): the connection goes, its slot with it,
+     * while the client connection stays.
+     */
+    @Test
+    void aChainedProxysTypeThatThrowsOnTheConnectionAtHandLeavesNoConnection() throws Exception {
+        AtomicBoolean armed = new AtomicBoolean();
+        ChainedProxy throwing = new ChainedProxyAdapter() {
+            @Override
+            public InetSocketAddress getChainedProxyAddress() {
+                return origin.address();
+            }
+
+            @Override
+            public org.microproxy.ChainedProxyType getChainedProxyType() {
+                if (armed.get() && java.util.Arrays.stream(Thread.currentThread().getStackTrace()).anyMatch(
+                        f -> f.getClassName().endsWith("ServerConnection") && f.getMethodName().equals("nextHopIsOrigin"))
+                        && armed.getAndSet(false)) {
+                    throw new IllegalStateException("getChainedProxyType");
+                }
+                return org.microproxy.ChainedProxyType.HTTP;
+            }
+        };
+        HttpProxyServer proxy = proxies.start(oneConnection().withChainProxyManager(ChainTestSupport.always(throwing)));
+        try (H2TestClient c = H2TestClient.cleartext(proxy.getListenAddress(), authority).handshake()) {
+            get(c, 1);
+            assertEquals(200, c.response(1).status());
+            armed.set(true);
+            get(c, 3);
             try {
-                get(proxy);
-            } catch (AssertionError | java.io.IOException failed) {
+                c.response(3);
+            } catch (Exception failed) {
                 // (The exchange failed with the chained proxy.)
             }
-            TestSupport.eventually("the connection to the chained proxy closed", () -> open.get() == 0);
-            assertEquals(200, get(proxy));
+            assertFalse(armed.get(), "thrown");
+            TestSupport.eventually("the slot released", () -> CircuitBreakerProbe.upstreamsInUse(proxy) == 0);
+            get(c, 5);
+            assertEquals(200, c.response(5).status());
+            assertEquals(2, connections.get());
         }
     }
 

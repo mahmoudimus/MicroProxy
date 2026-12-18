@@ -92,6 +92,45 @@ class SharedConnectionPoolUnitTest {
         assertFalse(c.isOpen());
     }
 
+    /**
+     * A leased connection whose socket throws as it closes (a TLS tunnel over an HTTP/2 stream,
+     * whose carrier closes with it and whose chained proxy's disconnected() throws): its place in
+     * the pool comes back, and its own chained proxy and detach are still told, before the failure
+     * is thrown.
+     */
+    @Test
+    void aConnectionWhoseSocketThrowsAsItClosesStillLeavesThePool() throws IOException {
+        pool = new SharedConnectionPool(1, 1, null);
+        assertNull(pool.acquire(DIRECT_A, HOST_A, 0, OWNER));
+        java.util.concurrent.atomic.AtomicBoolean throwing = new java.util.concurrent.atomic.AtomicBoolean(true);
+        Socket client = new Socket(listener.getInetAddress(), listener.getLocalPort()) {
+            @Override
+            public synchronized void close() throws IOException {
+                super.close();
+                // (Once: the test's own teardown closes it again.)
+                if (throwing.getAndSet(false)) throw new IllegalStateException("the carrier's disconnected()");
+            }
+        };
+        sockets.add(client);
+        sockets.add(listener.accept());
+        java.util.concurrent.atomic.AtomicInteger disconnected = new java.util.concurrent.atomic.AtomicInteger();
+        org.microproxy.ChainedProxy proxy = new org.microproxy.ChainedProxyAdapter() {
+            @Override
+            public void disconnected() {
+                disconnected.incrementAndGet();
+            }
+        };
+        ServerConnection c = new ServerConnection("k", "a.test:80", proxy, false, client,
+                new ByteReader(client.getInputStream(), 1024), client.getOutputStream(),
+                (InetSocketAddress) client.getRemoteSocketAddress(), null, new Trackers());
+        java.util.concurrent.atomic.AtomicInteger detached = new java.util.concurrent.atomic.AtomicInteger();
+        c.onDetach = detached::incrementAndGet;
+        pool.register(c, DIRECT_A, HOST_A);
+        assertEquals("the carrier's disconnected()", assertThrows(IllegalStateException.class, c::close).getMessage());
+        assertEquals(List.of(1, 1), List.of(disconnected.get(), detached.get()));
+        assertNull(pool.acquire(DIRECT_A, HOST_A, 0, OWNER), "the host's one place is free again");
+    }
+
     @Test
     void returnedConnectionIsReusedForTheSameKey() throws IOException {
         pool = new SharedConnectionPool(10, 200, null);

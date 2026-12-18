@@ -75,7 +75,7 @@ final class Http3UpstreamStream extends ServerConnection {
 
     Http3UpstreamStream(Http3UpstreamConnection connection, QuicStream stream, FullFlowContext flowContext, String logPrefix,
             boolean headRequest) {
-        super(connection.hostAndPort, null, null, connection.remote, flowContext, connection.server.trackers);
+        super(connection.hostAndPort, null, "direct", null, connection.remote, flowContext, connection.server.trackers);
         this.connection = connection;
         this.cluster = connection.cluster;
         this.stream = stream;

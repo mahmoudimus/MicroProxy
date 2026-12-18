@@ -138,7 +138,8 @@ class AuthenticationSchemesTest {
         }
         assertEquals(3, calls.get());
         assertEquals(List.of("GET alice", "GET alice"), filtered);
-        assertEquals(List.of("alice"), routed, "the second request reuses the server connection");
+        // (The manager is asked for every request, one on a connection at hand too.)
+        assertEquals(List.of("alice", "alice"), routed);
     }
 
     @Test
