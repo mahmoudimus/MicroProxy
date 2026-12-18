@@ -185,6 +185,13 @@ class HttpCodecTest {
         assertEquals("/path?q=1", ProxyUtils.stripHost("http://host:8080/path?q=1"));
         assertEquals("/", ProxyUtils.stripHost("https://host"));
         assertEquals("/?q", ProxyUtils.stripHost("http://host?q"));
+        assertEquals("/#/admin", ProxyUtils.stripHost("http://host#/admin"));
+        assertEquals("host", ProxyUtils.parseHostAndPort("http://u@host#@x/admin"));
+        assertEquals("*", ProxyUtils.serverTarget(HttpMethod.OPTIONS, "https://host:1"));
+        assertEquals("/", ProxyUtils.serverTarget(HttpMethod.OPTIONS, "http://host/"));
+        assertEquals("/?q", ProxyUtils.serverTarget(HttpMethod.OPTIONS, "http://host?q"));
+        assertEquals("/", ProxyUtils.serverTarget(HttpMethod.GET, "http://host"));
+        assertEquals("/x", ProxyUtils.serverTarget(HttpMethod.OPTIONS, "/x"));
         assertEquals("/already", ProxyUtils.stripHost("/already"));
         assertEquals("host:8080", ProxyUtils.parseHostAndPort("http://user:pw@host:8080/x"));
         assertNull(ProxyUtils.parseHostAndPort("/relative"));

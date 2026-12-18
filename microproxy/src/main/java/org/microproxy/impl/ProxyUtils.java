@@ -32,7 +32,7 @@ public final class ProxyUtils {
         "proxy-authorization", "proxy-connection", "te", "trailer", "upgrade"};
 
     /** Whether {@code uri} starts with {@code http://}, {@code https://}, {@code ws://} or {@code wss://}. */
-    private static boolean hasHttpScheme(String uri) {
+    static boolean hasHttpScheme(String uri) {
         return uri.regionMatches(true, 0, "http://", 0, 7) || uri.regionMatches(true, 0, "https://", 0, 8)
                 || uri.regionMatches(true, 0, "ws://", 0, 5) || uri.regionMatches(true, 0, "wss://", 0, 6);
     }
@@ -43,7 +43,8 @@ public final class ProxyUtils {
     private ProxyUtils() {}
 
     /**
-     * Turns {@code http://host/path?q} into {@code /path?q}; other URIs are returned as is.
+     * Turns {@code http://host/path?q} into {@code /path?q}; other URIs are returned as is. (No
+     * request target has a {@code #}; here it ends the authority, as in any URI.)
      *
      * @param uri the request URI
      * @return the path and query, or the unchanged URI if it is not absolute
@@ -58,13 +59,68 @@ public final class ProxyUtils {
             return "/";
         }
         String rest = noScheme.substring(slash);
-        return rest.startsWith("?") ? "/" + rest : rest;
+        return rest.startsWith("/") ? rest : "/" + rest;
+    }
+
+    /**
+     * Whether {@code uri} begins with {@code scheme://host} as given, scheme and host in any case,
+     * followed by a path, a query or nothing.
+     */
+    static boolean startsWithOrigin(String uri, String scheme, String host) {
+        String origin = scheme + "://" + host;
+        if (!uri.regionMatches(true, 0, origin, 0, origin.length())) return false;
+        return uri.length() == origin.length() || "/?".indexOf(uri.charAt(origin.length())) >= 0;
+    }
+
+    /**
+     * Whether {@code uri} has the scheme {@code scheme} and the host and port that {@code host} (a
+     * {@code Host} value) names, a missing port being the scheme's default; false when either names
+     * no server.
+     */
+    static boolean sameOrigin(String uri, String scheme, String host) {
+        int sep = uri.indexOf("://");
+        if (sep < 0 || !uri.substring(0, sep).equalsIgnoreCase(scheme)) return false;
+        int port = defaultPort(uri);
+        String target = parseHostAndPort(uri);
+        String given = parseHostAndPort(scheme + "://" + host + "/");
+        if (target == null || given == null) return false;
+        try {
+            HostAndPort a = HostAndPort.parse(target, port);
+            HostAndPort b = HostAndPort.parse(given, port);
+            return a.host().equalsIgnoreCase(b.host()) && a.port() == b.port();
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    /**
+     * {@code uri} with a path of {@code /*} only, as the filters' URL of {@code OPTIONS *} is
+     * ({@code http://host/*}), made the absolute URI of that request: without a path (RFC 9112
+     * section 3.2.4). Any other is as it was.
+     */
+    static String dropAsterisk(String uri) {
+        if (!hasHttpScheme(uri)) return uri;
+        int start = uri.indexOf("://") + 3;
+        int path = indexOfPathStart(uri.substring(start));
+        if (path < 0) return uri;
+        return uri.substring(start + path).equals("/*") ? uri.substring(0, start + path) : uri;
+    }
+
+    /**
+     * The target of a request for {@code uri} as the server itself gets it: its path and query ({@link
+     * #stripHost}), but {@code *} for an {@code OPTIONS} of an absolute URI with neither, which asks
+     * about the server (RFC 9112 section 3.2.4).
+     */
+    static String serverTarget(HttpMethod method, String uri) {
+        boolean server = HttpMethod.OPTIONS.equals(method) && hasHttpScheme(uri)
+                && indexOfPathStart(uri.substring(uri.indexOf("://") + 3)) < 0;
+        return server ? "*" : stripHost(uri);
     }
 
     private static int indexOfPathStart(String afterScheme) {
         for (int i = 0; i < afterScheme.length(); i++) {
             char c = afterScheme.charAt(i);
-            if (c == '/' || c == '?') return i;
+            if (c == '/' || c == '?' || c == '#') return i;
         }
         return -1;
     }
@@ -103,8 +159,6 @@ public final class ProxyUtils {
         String noScheme = uri.substring(uri.indexOf("://") + 3);
         int end = indexOfPathStart(noScheme);
         String authority = end < 0 ? noScheme : noScheme.substring(0, end);
-        int hash = authority.indexOf('#');
-        if (hash >= 0) authority = authority.substring(0, hash);
         int at = authority.lastIndexOf('@');
         return at >= 0 ? authority.substring(at + 1) : authority;
     }
@@ -119,12 +173,85 @@ public final class ProxyUtils {
      */
     static boolean hasUserInfo(String uri, String host) {
         if (hasHttpScheme(uri)) {
-            String noScheme = uri.substring(uri.indexOf("://") + 3);
-            int end = indexOfPathStart(noScheme);
-            String authority = end < 0 ? noScheme : noScheme.substring(0, end);
-            return authority.indexOf('@') >= 0;
+            // (Up to the path or query, through any "#": who knows none there reads on.)
+            for (int i = uri.indexOf("://") + 3; i < uri.length() && "/?".indexOf(uri.charAt(i)) < 0; i++) {
+                if (uri.charAt(i) == '@') return true;
+            }
+            return false;
         }
         return host != null && host.indexOf('@') >= 0;
+    }
+
+    /**
+     * Why the proxy does not take a client's {@code request} for its target, or null when it does:
+     * a {@code CONNECT}'s (checked elsewhere), a path, an {@code http}, {@code https}, {@code ws} or
+     * {@code wss} URI that names a host, or the {@code *} of {@code OPTIONS}, without a {@code #},
+     * which no request target has (RFC 9112 section 3.2). What judges requests by their URL (rules,
+     * routes, an authorization service, cache keys) finds no path in {@code ftp://host/admin}, {@code
+     * admin} or {@code /admin#x}, or another one than the server that gets it as it is.
+     */
+    static String targetRefusal(HttpRequest request) {
+        if (isCONNECT(request)) return null;
+        String uri = request.uri();
+        if (uri.indexOf('#') >= 0) return "the request target has a fragment";
+        if (uri.startsWith("/") || uri.equals("*") && HttpMethod.OPTIONS.equals(request.method())) return null;
+        if (hasHttpScheme(uri)) {
+            String authority = parseHostAndPort(uri);
+            if (namesNoHost(authority)) return "the request target names no host";
+            return unbracketedIpv6(authority) ? "the request target's host is not valid" : null;
+        }
+        return isAbsoluteUri(uri) ? "the request target's scheme is not supported" : "the request target is not a path";
+    }
+
+    /**
+     * Whether {@code authority} holds an IPv6 address without its brackets: readers split its port
+     * differently ({@code ::1:80}).
+     */
+    static boolean unbracketedIpv6(String authority) {
+        return !authority.startsWith("[") && authority.indexOf(':') != authority.lastIndexOf(':');
+    }
+
+    /** Whether {@code authority} (of an absolute URI, without user information) has no host: empty, or a port alone. */
+    static boolean namesNoHost(String authority) {
+        if (authority == null || authority.isEmpty() || authority.startsWith("[]")) return true;
+        // A port alone (":80"); an unbracketed IPv6 address ("::1") is a host, if not a valid one.
+        return authority.startsWith(":") && authority.indexOf(':', 1) < 0;
+    }
+
+    /**
+     * Why a reverse proxy refuses {@code request}'s {@code Host} before its filters, or null: two
+     * different ones, of which a filter might keep one and the routes judge the other, or one that is no
+     * host and port ({@code evil.test/x}), of which the filters' URL would make another.
+     */
+    static String reverseHostRefusal(HttpRequest request) {
+        if (request.headers().getAll(HttpHeaderNames.HOST).stream().map(h -> h.strip().toLowerCase(Locale.ROOT))
+                .distinct().count() > 1) {
+            return "two different Host fields";
+        }
+        String host = request.headers().get(HttpHeaderNames.HOST);
+        if (host == null || host.isBlank()) return null;
+        try {
+            HostAndPort.parse(host.strip(), 80);
+            return null;
+        } catch (IllegalArgumentException e) {
+            return "the Host is not a host and port";
+        }
+    }
+
+    /** {@code uri} with {@code ws://} as {@code http://} and {@code wss://} as {@code https://}; any other as it is. */
+    static String httpScheme(String uri) {
+        if (uri.regionMatches(true, 0, "ws://", 0, 5)) return "http://" + uri.substring(5);
+        if (uri.regionMatches(true, 0, "wss://", 0, 6)) return "https://" + uri.substring(6);
+        return uri;
+    }
+
+    /**
+     * Why a {@code request}'s target, made origin-form and then left to the filters, cannot be judged
+     * by routes, or null when it can: it is neither a path nor the {@code *} of {@code OPTIONS}, or has
+     * a {@code #}.
+     */
+    static String pathRefusal(HttpRequest request) {
+        return isAbsoluteUri(request.uri()) ? "the request target is not a path" : targetRefusal(request);
     }
 
     /** The default port for the scheme of an absolute URI (443 for https/wss, else 80). */

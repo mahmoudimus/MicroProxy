@@ -220,7 +220,8 @@ public final class ScriptRequest extends ScriptMessage {
         String scheme = absoluteScheme != null ? absoluteScheme : secure ? "https" : "http";
         String host = request.headers().get(HttpHeaderNames.HOST);
         Target t = Target.authority(scheme, host == null ? "" : host, scheme.equals("https") ? 443 : 80);
-        t.pathAndQuery(uri);
+        // (OPTIONS * is http://host/* to the rules too: RewriteRules.absoluteUrl.)
+        t.pathAndQuery(uri.equals("*") ? "/*" : uri);
         return t;
     }
 

@@ -562,7 +562,7 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
             this.s = s;
             this.original = original;
             this.flow = flow;
-            this.secure = flow.getClientSslSession() != null;
+            this.secure = org.microproxy.extras.RewriteRules.scheme(flow).equals("https");
             this.ctx = new ScriptContext(flow, mu);
         }
 

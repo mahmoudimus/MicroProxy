@@ -149,12 +149,16 @@ public final class MapRemote implements HttpFiltersSource {
     /** Points {@code request} at {@code url}, with a {@code Host} header to match. */
     static void setUrl(HttpRequest request, String url) {
         request.setUri(url);
-        int start = url.indexOf("://") + 3;
-        int end = start;
-        while (end < url.length() && "/?#".indexOf(url.charAt(end)) < 0) end++;
-        String authority = url.substring(start, end);
+        int end = authorityEnd(url);
+        String authority = url.substring(url.indexOf("://") + 3, end);
         int at = authority.lastIndexOf('@');
         request.headers().set(HttpHeaderNames.HOST, at >= 0 ? authority.substring(at + 1) : authority);
+    }
+
+    private static int authorityEnd(String url) {
+        int end = url.indexOf("://") + 3;
+        while (end < url.length() && "/?#".indexOf(url.charAt(end)) < 0) end++;
+        return end;
     }
 
     /** Builds {@link MapRemote}. */

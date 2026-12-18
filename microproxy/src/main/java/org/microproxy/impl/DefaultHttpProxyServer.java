@@ -422,7 +422,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         // the agent (the tunnel's server is no host of its own to name).
         this.reverseProxy = b.relay != null ? RELAY_ORIGIN : b.reverseRoutes != null ? ROUTES_ORIGIN : b.reverseProxy;
         this.routes = b.reverseRoutes == null ? null
-                : new RouteTable(b.reverseRoutes, n -> java.util.concurrent.ThreadLocalRandom.current().nextInt(n));
+                : new RouteTable(b.reverseRoutes, n -> java.util.concurrent.ThreadLocalRandom.current().nextLong(n));
         this.keepHostHeader = b.keepHostHeader || b.relay != null;
         this.pathNormalizer = PathNormalizer.of(b.normalizePath, b.mergeSlashes, b.pathWithEscapedSlashesAction);
         if ((b.socksServer || b.socksDetection)

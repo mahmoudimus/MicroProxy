@@ -199,6 +199,11 @@ final class TunnelRouter {
         // (A CONNECT names its target in its request-target, which is no path.)
         String host = host(ProxyUtils.isCONNECT(request) ? request.uri() : request.headers().get(HttpHeaderNames.HOST));
         String uri = request.uri();
+        if (!ProxyUtils.isCONNECT(request)) {
+            String refusal = ProxyUtils.pathRefusal(request);
+            if (refusal != null) return new Refused(refusal);
+            if (ambiguousHost(request)) return new Refused("the request names more than one host");
+        }
         RoutePath routed = pathRoutes ? RoutePath.of(uri) : null;
         String path = routed == null ? null : routed.path();
         List<List<String>> headerValues = new ArrayList<>(routes.size());
@@ -269,6 +274,12 @@ final class TunnelRouter {
         if (host == null || host.length() <= suffix.length() || !host.endsWith(suffix)) return null;
         String label = host.substring(0, host.length() - suffix.length());
         return TunnelPrincipal.isValidBackend(label) ? label : null;
+    }
+
+    /** Whether {@code request} names two hosts: a route would judge one, and the server may read the other. */
+    static boolean ambiguousHost(HttpRequest request) {
+        return request.headers().getAll(HttpHeaderNames.HOST).stream().map(TunnelRouter::host)
+                .distinct().count() > 1;
     }
 
     /**

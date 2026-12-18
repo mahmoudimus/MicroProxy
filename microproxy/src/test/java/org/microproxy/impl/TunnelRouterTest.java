@@ -174,7 +174,15 @@ class TunnelRouterTest {
         assertEquals("nb", backend(r, request("/nb?y=1", "relay.test")));
         assertInstanceOf(TunnelRouter.NoRoute.class, route(r, request("/nbx", "relay.test")));
         assertInstanceOf(TunnelRouter.NoRoute.class, route(r, request("/NB/tree", "relay.test")), "paths are case-sensitive");
-        assertInstanceOf(TunnelRouter.NoRoute.class, route(r, request("*", "relay.test")));
+        HttpRequest asterisk = request("*", "relay.test");
+        assertInstanceOf(TunnelRouter.Refused.class, route(r, asterisk), "only OPTIONS may ask for *");
+        asterisk.setMethod(HttpMethod.OPTIONS);
+        assertInstanceOf(TunnelRouter.NoRoute.class, route(r, asterisk));
+        // A CONNECT goes by its target, whatever hosts its fields name.
+        HttpRequest connect = request("db.test:5432", "a.test");
+        connect.setMethod(HttpMethod.CONNECT);
+        connect.headers().add(HttpHeaderNames.HOST, "b.test");
+        assertEquals("db", backend(router(Route.host("db.test", "db")), connect));
     }
 
     @Test

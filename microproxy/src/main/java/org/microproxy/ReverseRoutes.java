@@ -34,6 +34,15 @@ import java.util.regex.PatternSyntaxException;
  * a server gets the path the routes saw; one that would take another route if its escaped slashes or
  * backslashes ({@code %2F}, {@code %5C}) or raw backslashes were slashes is refused with {@code 400}.
  *
+ * <p>So is, whatever the routes look at, a target with another scheme, or that is not a path, or
+ * that has a {@code #} ({@code ftp://host/admin}, {@code admin}, {@code /admin#x}). The proxy makes
+ * an {@code http://}, {@code https://}, {@code ws://} or {@code wss://} URI a path first ({@code /}
+ * when it has none). {@code OPTIONS *}, also written as {@code OPTIONS http://host}, is taken by the
+ * routes that look at no path.
+ *
+ * <p>The target and the headers are judged as they are then: what {@code proxyToServerRequest} and
+ * later hooks change is not routed again.
+ *
  * <p>Immutable and thread-safe.
  */
 public final class ReverseRoutes {
