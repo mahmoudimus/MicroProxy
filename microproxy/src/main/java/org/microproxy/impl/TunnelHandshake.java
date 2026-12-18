@@ -191,8 +191,8 @@ final class TunnelHandshake {
 
     /**
      * Validates an upgrade request whose head was already read, for a listener that has the bytes
-     * up to and including the empty line. Checks, in order: the request line ({@code GET}, exactly
-     * {@code path}, {@code HTTP/1.1}), the line format, a single {@code Host}, no body, the upgrade
+     * up to and including the empty line. Checks, in order: the line format, a single {@code Host},
+     * the request line (exactly {@code path}, {@code GET}, {@code HTTP/1.1}), no body, the upgrade
      * to {@link #UPGRADE_TOKEN} with {@code Connection: upgrade}, and a single valid {@link
      * #BACKEND_HEADER}.
      *
@@ -208,13 +208,16 @@ final class TunnelHandshake {
         List<String> lines = lines(head, malformed);
         String[] requestLine = lines.get(0).split(" ", -1);
         if (requestLine.length != 3) throw new HttpParseException(malformed, "malformed request line");
+        HttpHeaders headers = headers(lines, malformed);
+        // The Host first: a request two parsers may read as for different hosts is a 400, whatever it asks.
+        checkHost(headers);
         if (!requestLine[1].equals(path)) {
             throw new HttpParseException(HttpResponseStatus.NOT_FOUND, "not the tunnel path");
         }
         if (!requestLine[0].equals("GET")) {
             throw new HttpParseException(HttpResponseStatus.METHOD_NOT_ALLOWED, "tunnel upgrade must be GET");
         }
-        return check(requestLine[2], headers(lines, malformed));
+        return check(requestLine[2], headers);
     }
 
     /**
@@ -234,7 +237,8 @@ final class TunnelHandshake {
 
     /**
      * Validates an upgrade the user listener's parser read, in {@link #parse(byte[], String)}'s
-     * order: exactly {@code path}, then {@code GET}, then as {@link #check(String, HttpHeaders)}.
+     * order: a single {@code Host}, exactly {@code path}, then {@code GET}, then as {@link
+     * #check(String, HttpHeaders)}.
      *
      * @param method the request's method
      * @param target the request-target as the request line has it
@@ -247,11 +251,20 @@ final class TunnelHandshake {
      */
     static Head check(String method, String target, String version, HttpHeaders headers, String path)
             throws HttpParseException {
+        checkHost(headers);
         if (!target.equals(path)) throw new HttpParseException(HttpResponseStatus.NOT_FOUND, "not the tunnel path");
         if (!method.equals("GET")) {
             throw new HttpParseException(HttpResponseStatus.METHOD_NOT_ALLOWED, "tunnel upgrade must be GET");
         }
         return check(version, headers);
+    }
+
+    /** Refuses ({@code 400}) an upgrade without exactly one {@code Host} field holding one value. */
+    private static void checkHost(HttpHeaders headers) throws HttpParseException {
+        if (headers.count(HttpHeaderNames.HOST) != 1 || headers.get(HttpHeaderNames.HOST).isEmpty()
+                || !ProxyUtils.oneHost(headers)) {
+            throw new HttpParseException(HttpResponseStatus.BAD_REQUEST, "tunnel upgrade needs one Host");
+        }
     }
 
     /**
@@ -271,9 +284,7 @@ final class TunnelHandshake {
         if (!version.equals("HTTP/1.1")) {
             throw new HttpParseException(malformed, "tunnel upgrade must be HTTP/1.1");
         }
-        if (headers.count(HttpHeaderNames.HOST) != 1 || headers.get(HttpHeaderNames.HOST).isEmpty()) {
-            throw new HttpParseException(malformed, "tunnel upgrade needs one Host");
-        }
+        checkHost(headers);
         if (headers.contains(HttpHeaderNames.TRANSFER_ENCODING)
                 || headers.count(HttpHeaderNames.CONTENT_LENGTH) > 1
                 || (headers.contains(HttpHeaderNames.CONTENT_LENGTH)

@@ -140,6 +140,10 @@ class PathNormalizationTest {
         assertEquals(400, status(get(proxy, "/a/../b#/../admin")));
         assertEquals(400, status(get(proxy, "/xyz/.%00../admin")));
         assertEquals(1L, counter(proxy, "downstream_rq_failed_path_normalization"));
+        // A path it would refuse, with two Host fields, is refused for them first (RFC 9112 section 3.2).
+        assertEquals(400, status(TestSupport.rawExchange(proxy.getListenAddress(),
+                "GET /xyz/.%00../admin HTTP/1.1\r\nHost: a.test\r\nHost: a.test\r\nConnection: close\r\n\r\n")));
+        assertEquals(1L, counter(proxy, "downstream_rq_failed_path_normalization"));
         assertEquals(List.of("GET /public/x/ HTTP/1.1"), originSaw);
 
         HttpProxyServer unescape = proxies.start(reverse().withNormalizePath(true).withFiltersSource(adminRule())

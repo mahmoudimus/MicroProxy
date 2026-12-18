@@ -43,6 +43,17 @@ public final class ProxyUtils {
     private ProxyUtils() {}
 
     /**
+     * Whether {@code request} has at most one {@code Host} field, holding one value, not a list
+     * ({@code h, h}): RFC 9112 section 3.2 makes any other a {@code 400}, equal values included. Any
+     * comma is refused, though a reg-name may hold one: no host a client reaches through a proxy
+     * does. (An HTTP/1.1 request without one is left as before.)
+     */
+    static boolean oneHost(HttpHeaders headers) {
+        List<String> hosts = headers.getAll(HttpHeaderNames.HOST);
+        return hosts.size() < 2 && (hosts.isEmpty() || hosts.getFirst().indexOf(',') < 0);
+    }
+
+    /**
      * Turns {@code http://host/path?q} into {@code /path?q}; other URIs are returned as is. (No
      * request target has a {@code #}; here it ends the authority, as in any URI.)
      *
