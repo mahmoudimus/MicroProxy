@@ -68,6 +68,8 @@ class HttpsProxyForwardingTest {
     /** The requests the corporate proxy received: {@code method uri version proxy-authorization}. */
     private final List<String> corpSaw = new CopyOnWriteArrayList<>();
     private final AtomicInteger corpConnections = new AtomicInteger();
+    /** The client port of each request the corporate proxy received, as {@link #corpSaw}. */
+    private final List<Integer> corpPorts = new CopyOnWriteArrayList<>();
 
     @AfterEach
     void tearDown() throws Exception {
@@ -99,6 +101,7 @@ class HttpsProxyForwardingTest {
                     public void requestReceivedFromClient(FlowContext ctx, HttpRequest r) {
                         corpSaw.add(r.method() + " " + r.uri() + " " + r.protocolVersion() + " "
                                 + r.headers().get("Proxy-Authorization"));
+                        corpPorts.add(ctx.getClientAddress().getPort());
                     }
                 });
         // HTTP/2 is on by default: an HTTP/1.1 corporate proxy turns it off.
@@ -349,6 +352,71 @@ class HttpsProxyForwardingTest {
         assertTrue(head.startsWith("HTTP/1.1 200"), head);
         assertEquals("mirrored http/1.1", echoBack(session, "mirrored http/1.1"));
         assertEquals(List.of("CONNECT " + target(echo) + " HTTP/1.1 null"), corpSaw);
+    }
+
+    /**
+     * A proxy request in an intercepted session carries the client's credentials for the
+     * corporate proxy: its connection is never the shared pool's, so another client's proxy
+     * request never goes on it, though MITM connections are shared.
+     */
+    @Test
+    void aProxyRequestsConnectionIsNeverAnotherClients() throws Exception {
+        TestSupport.RawServer origin = closing(TestSupport.rawServer(s -> {
+            while (!readUntil(s.getInputStream(), "\r\n\r\n").isEmpty()) {
+                write(s.getOutputStream(), "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+            }
+        }));
+        startCorp(false, null);
+        proxy = microProxy().withSharedServerConnectionPool(true).withPoolSharedMitmConnections(true).start();
+        String at = target(origin);
+        try (SSLSocket a = h1Session()) {
+            write(a.getOutputStream(), "GET http://" + at + "/a HTTP/1.1\r\nHost: " + at
+                    + "\r\nProxy-Authorization: Basic YTph\r\n\r\n");
+            String head = readUntil(a.getInputStream(), "\r\n\r\n");
+            assertTrue(head.startsWith("HTTP/1.1 200"), head);
+            // The session's connection is leased from the pool; the proxy request's is not.
+            assertEquals(1, proxy.getServerConnectionPoolMetrics().borrowCount(),
+                    String.valueOf(proxy.getServerConnectionPoolMetrics()));
+        }
+        eventually("the first client's connections given up",
+                () -> proxy.getServerConnectionPoolMetrics().activeConnections() == 0);
+        try (SSLSocket b = h1Session()) {
+            write(b.getOutputStream(), "GET http://" + at + "/b HTTP/1.1\r\nHost: " + at + "\r\n\r\n");
+            String head = readUntil(b.getInputStream(), "\r\n\r\n");
+            assertTrue(head.startsWith("HTTP/1.1 200"), head);
+        }
+        assertEquals(List.of("GET http://" + at + "/a HTTP/1.1 Basic YTph", "GET http://" + at + "/b HTTP/1.1 null"),
+                corpSaw);
+        assertTrue(!corpPorts.get(0).equals(corpPorts.get(1)), "one connection carried both: " + corpPorts);
+    }
+
+    /**
+     * Proxy requests of two clients' sessions with an HTTP/2 corporate proxy, at once: each goes
+     * on a connection of its client's own, though MITM connections are shared.
+     */
+    @Test
+    void aProxyRequestOverHttp2IsNeverOnAnotherClientsConnection() throws Exception {
+        TestSupport.RawServer origin = closing(TestSupport.rawServer(s -> {
+            while (!readUntil(s.getInputStream(), "\r\n\r\n").isEmpty()) {
+                write(s.getOutputStream(), "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+            }
+        }));
+        startCorp(true, null);
+        proxy = microProxy().withSharedServerConnectionPool(true).withPoolSharedMitmConnections(true).start();
+        String at = target(origin);
+        // (No ALPN from the clients: HTTP/2 to the corporate proxy.)
+        try (SSLSocket a = h1SessionOffering(null); SSLSocket b = h1SessionOffering(null)) {
+            write(a.getOutputStream(), "GET http://" + at + "/a HTTP/1.1\r\nHost: " + at
+                    + "\r\nProxy-Authorization: Basic YTph\r\n\r\n");
+            String head = readUntil(a.getInputStream(), "\r\n\r\n");
+            assertTrue(head.startsWith("HTTP/1.1 200"), head);
+            write(b.getOutputStream(), "GET http://" + at + "/b HTTP/1.1\r\nHost: " + at + "\r\n\r\n");
+            head = readUntil(b.getInputStream(), "\r\n\r\n");
+            assertTrue(head.startsWith("HTTP/1.1 200"), head);
+        }
+        assertEquals(2, corpSaw.size(), corpSaw.toString());
+        assertTrue(corpSaw.stream().allMatch(l -> l.contains("HTTP/2")), "over HTTP/2: " + corpSaw);
+        assertTrue(!corpPorts.get(0).equals(corpPorts.get(1)), "one connection carried both: " + corpPorts);
     }
 
     @Test

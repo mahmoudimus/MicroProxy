@@ -410,6 +410,41 @@ class ChainedProxyBackoffTest {
         assertEquals(0, reached.get(), "the next candidate was not tried for a client that left");
     }
 
+    /**
+     * A client that leaves while the exchange waits before its next candidate gives back the
+     * connection slot taken for that candidate.
+     */
+    @Test
+    void aClientThatLeavesDuringTheBackoffGivesBackTheNextCandidatesSlot() throws Exception {
+        TestSupport.RawServer second = TestSupport.rawServer(s -> {});
+        closeables.add(second);
+        CountDownLatch firstFailed = new CountDownLatch(1);
+        CountDownLatch ended = new CountDownLatch(1);
+        start(TestBootstrap.bootstrap()
+                        .withCircuitBreakers(org.microproxy.CircuitBreakers.of(
+                                new org.microproxy.CircuitBreakers.Thresholds(1024, 1024, 1024, 3)))
+                        .withChainedProxyRetryBackoff(RetryBackoff.fixed(Duration.ofMinutes(10)).unbudgeted())
+                        .withFiltersSource((request, flow) -> new HttpFilters() {
+                            @Override
+                            public void exchangeEnded(boolean completed) {
+                                ended.countDown();
+                            }
+                        })
+                        .plusActivityTracker(new ActivityTrackerAdapter() {
+                            @Override
+                            public void serverConnectionExceptionCaught(FullFlowContext serverContext, Throwable cause) {
+                                firstFailed.countDown();
+                            }
+                        }),
+                refused(), second::address);
+        try (Socket client = new Socket(TestSupport.LOOPBACK, proxy.getListenAddress().getPort())) {
+            TestSupport.write(client.getOutputStream(), "GET " + origin() + " HTTP/1.1\r\nHost: x\r\n\r\n");
+            assertTrue(firstFailed.await(10, TimeUnit.SECONDS));
+        }
+        assertTrue(ended.await(30, TimeUnit.SECONDS), "the client leaving ended the wait");
+        TestSupport.eventually("every circuit breaker slot back", () -> proxy.circuitBreakers.upstreams() == 0);
+    }
+
     @Test
     void propertiesConfigureTheBackoff() {
         Properties p = new Properties();

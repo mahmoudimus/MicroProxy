@@ -55,6 +55,11 @@ class ServerConnection {
 
     /** The flow this connection currently serves; replaced when another client borrows it. */
     volatile FullFlowContext flowContext;
+
+    /** Gives the connection {@code context}, the flow it serves from now on (a {@link Http2UpstreamStream}'s frames too). */
+    void refreshFlow(FullFlowContext context) {
+        flowContext = context;
+    }
     /** Removes the connection from its current owner when it closes. */
     volatile Runnable onDetach;
     /** The pool counting this connection, if any. */
@@ -289,6 +294,15 @@ class ServerConnection {
         writer.writeEnd(trailers);
     }
 
+    /** The connection's own read timeout in milliseconds, which bounds any wait on it; 0 for none. */
+    int readTimeoutMillis() {
+        try {
+            return socket.getSoTimeout();
+        } catch (java.io.IOException e) {
+            return 0;
+        }
+    }
+
     /** Waits up to {@code millis} for the server to send something; false on timeout. */
     boolean awaitResponse(int millis) throws IOException {
         int original = socket.getSoTimeout();
@@ -322,6 +336,27 @@ class ServerConnection {
         if (in.buffered() > 0) return true;
         closedByServer = true;
         return false;
+    }
+
+    /**
+     * Reads the next response head as {@link #readResponse} does, by {@code deadlineNanos} ({@link
+     * System#nanoTime()}): a per-try timeout's, whose first byte {@link #awaitResponse} waited for.
+     *
+     * @throws ByteReader.ResponseDeadlineException if the deadline passes first; a timeout of the
+     *     connection's own, shorter, is an ordinary {@link java.net.SocketTimeoutException}
+     */
+    HttpResponse readResponseBy(HttpCodec.Limits limits, long deadlineNanos) throws IOException {
+        if (deadlineNanos - System.nanoTime() <= 0) throw new ByteReader.ResponseDeadlineException(null);
+        // An absolute deadline, recomputed before each read: a head sent a byte at a time does not outlast it.
+        in.beginResponseDeadline(socket, deadlineNanos);
+        // (A throttled read's wait counts against the deadline too.)
+        try (RateLimiter.Bound bound = RateLimiter.bound(deadlineNanos)) {
+            HttpResponse response = readResponse(limits);
+            in.checkRequestHeadDeadline();
+            return response;
+        } finally {
+            in.endDeadline();
+        }
     }
 
     /** Reads the next response head (interim or final); null if the server closed the connection. */

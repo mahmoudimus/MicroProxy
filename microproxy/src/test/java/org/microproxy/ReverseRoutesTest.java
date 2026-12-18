@@ -310,6 +310,23 @@ class ReverseRoutesTest {
         assertEquals("client.test /k", b.seen.get(1));
     }
 
+    /**
+     * With {@code keepHostHeader}, a request without a {@code Host} gets its endpoint's from the
+     * proxy, and a retry on another endpoint gets that one's: the proxy's, not the client's.
+     */
+    @Test
+    void aRetryOfARequestWithoutAHostGetsTheNextEndpointsHost() throws Exception {
+        Origin a = new Origin("a");
+        Origin b = new Origin("b");
+        a.status.set(500);
+        HttpProxyServer kept = start(MicroProxy.bootstrap().withRetryPolicy(retries(1, RetryOn.FIVE_XX))
+                .withKeepHostHeader(true), route().to(cluster("ab", a, b)));
+        String response = TestSupport.rawExchange(kept.getListenAddress(), "GET /n HTTP/1.0\r\n\r\n");
+        assertEquals("b", body(response), response);
+        assertEquals(List.of(a.address() + " /n"), a.seen);
+        assertEquals(List.of(b.address() + " /n"), b.seen);
+    }
+
     @Test
     void aRetryOnAClientsConnectionTakesOverItsConnectionToTheOtherEndpoint() throws Exception {
         Origin a = new Origin("a");

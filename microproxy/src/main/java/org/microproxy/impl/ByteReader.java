@@ -49,8 +49,19 @@ final class ByteReader {
     private boolean deadlineWholeRequest;
     /** The deadline is the exchange's {@code max_stream_duration} ({@link RequestTimeoutException#maxDuration}). */
     private boolean deadlineMaxDuration;
+    /** The deadline is a response head's ({@link #beginResponseDeadline}). */
+    private boolean deadlineResponse;
     /** A read under the deadline changed the socket's timeout, which {@link #endDeadline} restores. */
     private boolean deadlineTimeoutChanged;
+    /**
+     * The last read under the deadline was bounded by the int cap of a socket timeout alone (the
+     * deadline further off, the socket without a timeout of its own): its timeout is no timeout.
+     */
+    private boolean deadlineCapped;
+    /** When the read the int cap bounded began ({@link #clock}). */
+    private long cappedReadStarted;
+    /** The clock reads are timed by (a test's own, in tests). */
+    java.util.function.LongSupplier clock = System::nanoTime;
     /** Optional predicate checked on timeout: false means the request_timeout ended (response started). */
     private BooleanSupplier deadlineActive;
 
@@ -134,6 +145,25 @@ final class ByteReader {
         deadlineMaxDuration = true;
     }
 
+    /**
+     * Starts an absolute deadline, {@code deadlineNanos} ({@link System#nanoTime()}), for the reads
+     * of a response head until {@link #endDeadline}: one that expires fails with a {@link
+     * ResponseDeadlineException}; the socket's own (shorter) timeout fails as it would without it.
+     */
+    void beginResponseDeadline(Socket socket, long deadlineNanos) throws IOException {
+        long now = System.nanoTime();
+        beginDeadline(socket, now, deadlineNanos - now, false);
+        deadlineResponse = true;
+    }
+
+    /** A response head's read ran past its absolute deadline ({@link #beginResponseDeadline}). */
+    static final class ResponseDeadlineException extends SocketTimeoutException {
+        ResponseDeadlineException(Throwable cause) {
+            super("no response head from the server in time");
+            if (cause != null) initCause(cause);
+        }
+    }
+
     private void beginDeadline(Socket socket, long startedNanos, long timeoutNanos, boolean wholeRequest)
             throws IOException {
         deadlineOriginalTimeout = socket.getSoTimeout();
@@ -142,6 +172,7 @@ final class ByteReader {
         deadlineTimeoutNanos = timeoutNanos;
         deadlineWholeRequest = wholeRequest;
         deadlineMaxDuration = false;
+        deadlineResponse = false;
         deadlineTimeoutChanged = false;
         deadlineActive = null;
         deadlineEnabled = true;
@@ -157,7 +188,7 @@ final class ByteReader {
         }
     }
 
-    /** Fails if parsing finished only after the absolute request-head deadline. */
+    /** Fails if parsing finished only after the absolute deadline (a request head's, or a response head's). */
     void checkRequestHeadDeadline() throws SocketTimeoutException {
         if (deadlineEnabled && deadlineTimeoutNanos - (System.nanoTime() - deadlineStartedNanos) <= 0) {
             throw deadlineExpired(null);
@@ -219,6 +250,7 @@ final class ByteReader {
                 prepareDeadlineRead();
                 return in.read();
             } catch (SocketTimeoutException e) {
+                if (cappedOut()) continue;
                 if (deadlineCancelled() && (deadlineBound || e instanceof RequestTimeoutException)) {
                     endDeadline();
                     return in.read();
@@ -237,14 +269,18 @@ final class ByteReader {
         if (pos < limit) return;
         release();
         int first;
-        try {
-            prepareDeadlineRead();
-            // Not an idle wait under a request deadline: one that expires shuts the socket's
-            // input down, and the 408 that answers this one closes lingering, reading what the
-            // client still sends (Http1ClientChannel#closeAfterResponse).
-            first = idleSocket != null && !deadlineEnabled ? IdleWaits.readFirst(idleSocket, in) : in.read();
-        } catch (SocketTimeoutException e) {
-            throw deadlineExpiredIfBound(e);
+        while (true) {
+            try {
+                prepareDeadlineRead();
+                // Not an idle wait under a request deadline: one that expires shuts the socket's
+                // input down, and the 408 that answers this one closes lingering, reading what the
+                // client still sends (Http1ClientChannel#closeAfterResponse).
+                first = idleSocket != null && !deadlineEnabled ? IdleWaits.readFirst(idleSocket, in) : in.read();
+                break;
+            } catch (SocketTimeoutException e) {
+                if (deadlineEnabled && cappedOut()) continue;
+                throw deadlineExpiredIfBound(e);
+            }
         }
         if (first < 0) return;
         buf = pool.take();
@@ -565,6 +601,7 @@ final class ByteReader {
                 prepareDeadlineRead();
                 return in.read(b, off, len);
             } catch (SocketTimeoutException e) {
+                if (cappedOut()) continue;
                 if (deadlineCancelled() && (deadlineBound || e instanceof RequestTimeoutException)) {
                     endDeadline();
                     return in.read(b, off, len);
@@ -574,12 +611,25 @@ final class ByteReader {
         }
     }
 
+    /**
+     * Whether the read that timed out was ended by the int cap of a socket timeout alone: capped,
+     * and it waited about that long (a timeout of anything else comes sooner).
+     */
+    private boolean cappedOut() {
+        return deadlineCapped
+                && clock.getAsLong() - cappedReadStarted >= TimeUnit.MILLISECONDS.toNanos(Integer.MAX_VALUE) - CAP_SLACK;
+    }
+
+    /** How much sooner than the cap a read that the cap ended may seem to end (timer granularity). */
+    private static final long CAP_SLACK = TimeUnit.SECONDS.toNanos(1);
+
     private boolean deadlineCancelled() {
         return !deadlineMaxDuration && deadlineActive != null && !deadlineActive.getAsBoolean();
     }
 
     /** Lowers SO_TIMEOUT to what is left of the deadline, preserving the idle timeout. */
     private void prepareDeadlineRead() throws IOException {
+        deadlineCapped = false;
         if (!deadlineEnabled) return;
         if (deadlineCancelled()) {
             endDeadline();
@@ -593,6 +643,10 @@ final class ByteReader {
                 && (deadlineOriginalTimeout == 0
                         || remaining <= TimeUnit.MILLISECONDS.toNanos(deadlineOriginalTimeout));
         int deadlineMillis = (int) Math.min(Integer.MAX_VALUE, remainingMillis);
+        // (Not a stream's socket, whose reads time out for reasons of their own: its request_timeout.)
+        deadlineCapped = remainingMillis > Integer.MAX_VALUE && deadlineOriginalTimeout == 0
+                && !(deadlineSocket instanceof StreamSocket);
+        if (deadlineCapped) cappedReadStarted = clock.getAsLong();
         int effective = deadlineOriginalTimeout > 0
                 ? Math.min(deadlineOriginalTimeout, deadlineMillis)
                 : deadlineMillis;
@@ -600,16 +654,17 @@ final class ByteReader {
         deadlineTimeoutChanged = true;
     }
 
-    /** A read that timed out: the deadline's expiry if the deadline bounded it, else as it was. */
+    /**
+     * A read that timed out: the deadline's expiry if the deadline bounded it, else as it was (the
+     * socket's own timeout, however long the read took: one of a head dripped in parts may end past
+     * the deadline).
+     */
     private IOException deadlineExpiredIfBound(SocketTimeoutException cause) {
-        long elapsed = System.nanoTime() - deadlineStartedNanos;
-        if (deadlineEnabled && (deadlineBound || deadlineTimeoutNanos - elapsed <= 0)) {
-            return deadlineExpired(cause);
-        }
-        return cause;
+        return deadlineEnabled && deadlineBound ? deadlineExpired(cause) : cause;
     }
 
     private SocketTimeoutException deadlineExpired(Throwable cause) {
+        if (deadlineResponse) return new ResponseDeadlineException(cause);
         if (deadlineMaxDuration) return RequestTimeoutException.maxDuration(cause);
         if (deadlineWholeRequest) {
             return cause == null ? RequestTimeoutException.wholeRequest() : RequestTimeoutException.wholeRequest(cause);

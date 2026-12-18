@@ -198,8 +198,15 @@ final class Http2UpstreamStream extends ServerConnection implements StreamSocket
     }
 
     @Override
+    int readTimeoutMillis() {
+        return Math.max(0, connection.server.idleTimeoutMillis());
+    }
+
+    @Override
     boolean awaitResponse(int millis) throws IOException {
-        return connection.awaitHead(state, TimeUnit.MILLISECONDS.toNanos(millis));
+        // (No longer than the idle timeout, as an HTTP/1.1 connection's read.)
+        int idle = connection.server.idleTimeoutMillis();
+        return connection.awaitHead(state, TimeUnit.MILLISECONDS.toNanos(idle > 0 ? Math.min(idle, millis) : millis));
     }
 
     @Override
@@ -215,6 +222,12 @@ final class Http2UpstreamStream extends ServerConnection implements StreamSocket
             throw new SocketTimeoutException("no response from the server for " + idle + " ms");
         }
         return true;
+    }
+
+    @Override
+    HttpResponse readResponseBy(HttpCodec.Limits limits, long deadlineNanos) throws IOException {
+        // (The head arrives whole: awaitResponse waited for it.)
+        return readResponse(limits);
     }
 
     @Override
@@ -358,6 +371,13 @@ final class Http2UpstreamStream extends ServerConnection implements StreamSocket
     }
 
     @Override
+    void refreshFlow(FullFlowContext context) {
+        super.refreshFlow(context);
+        // (Its frames' bytes are told of under the stream's own flow.)
+        state.flowContext = context;
+    }
+
+    @Override
     boolean retryable(IOException e) {
         return e instanceof Http2UpstreamConnection.Unprocessed;
     }
@@ -404,10 +424,11 @@ final class Http2UpstreamStream extends ServerConnection implements StreamSocket
     // ---------------------------------------------------------------------------------------
 
     /**
-     * The header list for {@code request}: pseudo-headers ({@code :authority} from {@code Host},
-     * else the target; {@code :scheme https}, or an absolute-form URI's, as a proxy request to a
-     * proxy has it; a {@code CONNECT}'s is its target, without {@code :scheme} and {@code
-     * :path}), then the fields with lower-case names, without connection-specific ones or {@code
+     * The header list for {@code request}: pseudo-headers ({@code :authority} and {@code :path} from
+     * an absolute-form URI, as a proxy request to a proxy has it, with {@code :path *} for an {@code
+     * OPTIONS} of no path; else {@code :authority} from {@code Host}, else the target; {@code
+     * :scheme https}, or an absolute-form URI's; a {@code CONNECT}'s is its target, without {@code
+     * :scheme} and {@code :path}), then the fields with lower-case names, without connection-specific ones or {@code
      * host}, with {@code cookie} split into crumbs and {@code te} only as {@code trailers} (added
      * when the client accepts trailers: the proxy relays them). Fields HTTP/2 cannot carry are
      * dropped.
@@ -424,9 +445,9 @@ final class Http2UpstreamStream extends ServerConnection implements StreamSocket
     static List<HeaderField> requestFields(HttpRequest request, String hostAndPort, boolean trailersAccepted,
             boolean cleartext) {
         String uri = request.uri();
-        String path = ProxyUtils.isAbsoluteUri(uri) ? ProxyUtils.stripHost(uri) : uri;
+        String path = ProxyUtils.isAbsoluteUri(uri) ? ProxyUtils.serverTarget(request.method(), uri) : uri;
         if (path.isEmpty()) path = "/";
-        String authority = ProxyUtils.isCONNECT(request) ? uri : request.headers().get(HttpHeaderNames.HOST);
+        String authority = ProxyUtils.isCONNECT(request) ? uri : ProxyUtils.authority(request);
         if (authority == null || authority.isBlank()) authority = defaultPortless(hostAndPort, cleartext);
         authority = authority.strip();
         String method = request.method().name();

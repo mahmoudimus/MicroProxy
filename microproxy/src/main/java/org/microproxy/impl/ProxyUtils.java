@@ -117,6 +117,28 @@ public final class ProxyUtils {
         return server ? "*" : stripHost(uri);
     }
 
+    /**
+     * Whether a request's {@code path} (an HTTP/2 or HTTP/3 {@code :path}) is one a forward proxy
+     * makes an absolute URI of: a path, or {@code *} for {@code OPTIONS}, which asks about the
+     * server ({@code OPTIONS http://host}).
+     */
+    static boolean asksAServer(HttpMethod method, String path) {
+        return path.startsWith("/") || path.equals("*") && HttpMethod.OPTIONS.equals(method);
+    }
+
+    /**
+     * The authority {@code request} is for: an absolute-form URI's (without user information), which
+     * a server takes over {@code Host} (RFC 9112 section 3.2.2); else its {@code Host}; null for none.
+     */
+    static String authority(HttpRequest request) {
+        String uri = request.uri();
+        if (hasHttpScheme(uri)) {
+            String authority = parseHostAndPort(uri);
+            if (authority != null && !authority.isEmpty()) return authority;
+        }
+        return request.headers().get(HttpHeaderNames.HOST);
+    }
+
     private static int indexOfPathStart(String afterScheme) {
         for (int i = 0; i < afterScheme.length(); i++) {
             char c = afterScheme.charAt(i);
@@ -230,6 +252,8 @@ public final class ProxyUtils {
         }
         String host = request.headers().get(HttpHeaderNames.HOST);
         if (host == null || host.isBlank()) return null;
+        // (Its last group could be read as a port: refused, as such a target is.)
+        if (unbracketedIpv6(host.strip())) return "the Host's IPv6 address needs brackets";
         try {
             HostAndPort.parse(host.strip(), 80);
             return null;

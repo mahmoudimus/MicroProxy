@@ -34,6 +34,26 @@ final class RateLimiter {
         return bytesPerSecond;
     }
 
+    /**
+     * The absolute deadline ({@link System#nanoTime}) of the read the current thread makes, 0 for
+     * none: a throttled read waits no longer than it ({@link #bound}).
+     */
+    private static final ThreadLocal<long[]> DEADLINE = ThreadLocal.withInitial(() -> new long[1]);
+
+    /** Bounds this thread's throttling waits by {@code deadlineNanos} until the returned scope closes. */
+    static Bound bound(long deadlineNanos) {
+        long[] d = DEADLINE.get();
+        long previous = d[0];
+        d[0] = deadlineNanos;
+        return () -> d[0] = previous;
+    }
+
+    /** The scope of a {@link #bound}. */
+    interface Bound extends AutoCloseable {
+        @Override
+        void close();
+    }
+
     /** Accounts for {@code bytes}, sleeping as needed to keep the average under the rate. */
     void acquire(int bytes) throws InterruptedIOException {
         long rate = bytesPerSecond;
@@ -49,6 +69,9 @@ final class RateLimiter {
         } finally {
             lock.unlock();
         }
+        long deadline = DEADLINE.get()[0];
+        // (Past a read's deadline the wait ends: the read that follows fails at it.)
+        if (deadline != 0) wait = Math.min(wait, deadline - System.nanoTime());
         if (wait > 0) {
             try {
                 TimeUnit.NANOSECONDS.sleep(wait);

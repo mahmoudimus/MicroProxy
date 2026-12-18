@@ -219,9 +219,17 @@ final class Http3UpstreamStream extends ServerConnection {
     // ---------------------------------------------------------------------------------------
 
     @Override
+    int readTimeoutMillis() {
+        long nanos = connection.readTimeoutNanos();
+        return nanos == Long.MAX_VALUE ? 0 : (int) Math.min(Integer.MAX_VALUE, TimeUnit.NANOSECONDS.toMillis(nanos));
+    }
+
+    @Override
     boolean awaitResponse(int millis) throws IOException {
         try {
-            return reader.awaitHead(TimeUnit.MILLISECONDS.toNanos(millis));
+            // (No longer than the idle timeout, as an HTTP/1.1 connection's read: other streams may
+            // keep the connection itself from idling.)
+            return reader.awaitHead(Math.min(connection.readTimeoutNanos(), TimeUnit.MILLISECONDS.toNanos(millis)));
         } catch (IOException e) {
             throw translate(e);
         }
@@ -242,6 +250,12 @@ final class Http3UpstreamStream extends ServerConnection {
         } catch (IOException e) {
             throw translate(e);
         }
+    }
+
+    @Override
+    HttpResponse readResponseBy(HttpCodec.Limits limits, long deadlineNanos) throws IOException {
+        // (The head arrives whole: awaitResponse waited for it.)
+        return readResponse(limits);
     }
 
     @Override
