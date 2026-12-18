@@ -621,7 +621,33 @@ final class ClientConnection implements Runnable {
          * The exchange's streams that each chained HTTP/2 proxy left unprocessed (GOAWAY, {@code
          * REFUSED_STREAM}); null until one did.
          */
-        Map<ChainedProxy, Integer> unprocessedStreams;
+        Map<String, Integer> unprocessedStreams;
+        /**
+         * How many times a chained HTTP/2 proxy's stream that it left unprocessed was sent again:
+         * these are failovers between proxies, apart from the few retries a stale connection gets.
+         */
+        int unprocessedFailovers;
+        /** How many chained proxies the exchange's first route offered: what bounds its {@link #unprocessedFailovers}. */
+        int candidatesOffered;
+        /**
+         * What each chained proxy object offered to the exchange is counted under ({@link
+         * #unprocessedKey}), given when it was first offered; null before.
+         */
+        java.util.IdentityHashMap<ChainedProxy, String> proxyKeys;
+        /** The routes offered whose candidates have no keys yet, in the order offered: given them when one is needed. */
+        List<List<ChainedProxy>> unkeyedRoutes;
+        /** Filters were told the current attempt's connection failed ({@link #connectionFailed}): told once. */
+        boolean connectionFailedTold;
+        /** The failure of the last chained proxy {@link #withoutExhausted} found exhausted. */
+        ConnectException lastExhausted;
+        /**
+         * The last chained proxy reported failed for the streams it left unprocessed, not yet handed
+         * over from: the connection that takes over is a failover from it, and if none does, the
+         * exchange's connection failed ({@link #handOver}).
+         */
+        ChainedProxy exhaustedFrom;
+        /** The proxies (by {@link #unprocessedKey}) whose unprocessed streams ran out, reported failed once each; null before one. */
+        java.util.Set<String> exhaustedReported;
         /** The response was written in full ({@link HttpFilters#proxyToClientResponseSent} called). */
         boolean completed;
         /**
@@ -968,15 +994,19 @@ final class ClientConnection implements Runnable {
                     || body instanceof ReplayableBody kept && kept.replayable();
         }
 
-        /** How many of the exchange's streams {@code proxy}, a chained HTTP/2 proxy, left unprocessed. */
-        int unprocessedStreams(ChainedProxy proxy) {
-            return unprocessedStreams == null ? 0 : unprocessedStreams.getOrDefault(proxy, 0);
+        /**
+         * How many of the exchange's streams the chained HTTP/2 proxy {@code key} ({@link
+         * #unprocessedKey}) left unprocessed: counted by what the proxy is, not by its object, so that
+         * a manager that gives a new object for it at each call still moves on to the next proxy.
+         */
+        int unprocessedStreams(String key) {
+            return unprocessedStreams == null ? 0 : unprocessedStreams.getOrDefault(key, 0);
         }
 
-        /** {@code proxy} left one of the exchange's streams unprocessed: it may be sent again. */
-        void unprocessedStream(ChainedProxy proxy) {
-            if (unprocessedStreams == null) unprocessedStreams = new java.util.IdentityHashMap<>();
-            unprocessedStreams.merge(proxy, 1, Integer::sum);
+        /** The chained proxy {@code key} left one of the exchange's streams unprocessed: it may be sent again. */
+        void unprocessedStream(String key) {
+            if (unprocessedStreams == null) unprocessedStreams = new java.util.HashMap<>();
+            unprocessedStreams.merge(key, 1, Integer::sum);
         }
 
         /**
@@ -3691,6 +3721,9 @@ final class ClientConnection implements Runnable {
             if (route == null) {
                 return respondFailure(ex, new ProxyFailure.NoRoute(hostAndPort), false);
             }
+            offered(ex, route);
+            route = withoutExhausted(ex, route, hostAndPort);
+            if (route == null) return exhaustedEverywhere(ex, hostAndPort);
             nextHopOrigin = isNextHopOrigin(route.getFirst(), mode);
         }
         // A proxy request stays in absolute-form: the session's server is the client's proxy.
@@ -3827,6 +3860,9 @@ final class ClientConnection implements Runnable {
                     if (route == null) {
                         return respondFailure(ex, new ProxyFailure.NoRoute(hostAndPort), false);
                     }
+                    offered(ex, route);
+                    route = withoutExhausted(ex, route, hostAndPort);
+                    if (route == null) return exhaustedEverywhere(ex, hostAndPort);
                 }
                 // (Outlier detection's ejected upstreams are passed over: all of them ejected, 503 UH.)
                 List<ChainedProxy> healthy = healthyRoute(route, hostAndPort);
@@ -3943,6 +3979,8 @@ final class ClientConnection implements Runnable {
                 nextHopOrigin = conn.nextHopIsOrigin();
                 adjustUri(ex, hostAndPort, nextHopOrigin);
             }
+            // (A connection that {@link #connect} did not make, a pooled one or a stream, took over.)
+            handOver(ex, hostAndPort, true);
             releasePending(ex);
             if (webSocket && ex.tunnelBackend != null && !conn.supportsWebSockets()) {
                 // The tunnel is the only way to the backend.
@@ -3981,35 +4019,48 @@ final class ClientConnection implements Runnable {
                 // (a few times, since a pool can hold several stale ones; a relay's, once; the retry
                 // policy's retries are not among them, nor do these count against it).
                 int policyRetries = ex.retries == null ? 0 : ex.retries.retried();
-                return exchange(ex, conn, attempt - policyRetries < (ex.tunnelBackend != null ? 1 : 3)
-                        && conn.used && replayable);
+                // (A chained HTTP/2 proxy's stream left unprocessed fails over to the next proxy:
+                // as many times as its route's proxies may leave streams unprocessed.)
+                boolean again = conn instanceof Http2UpstreamStream stream && stream.toProxy()
+                        ? ex.unprocessedFailovers < MAX_UNPROCESSED_STREAMS * Math.max(1, ex.candidatesOffered)
+                        : attempt - policyRetries - ex.unprocessedFailovers < (ex.tunnelBackend != null ? 1 : 3);
+                return exchange(ex, conn, again && conn.used && replayable);
             } catch (RetryAttempt e) {
                 ex.undoHopChanges();
                 conn = null;
                 route = null;
                 retrying = true;
             } catch (StaleConnection e) {
-                ex.undoHopChanges();
-                conn.cluster.rqRetry.inc();
                 unprocessed = conn;
-                if (e.getCause() instanceof Misdirected) {
-                    LOG.log(Level.DEBUG, ex.log + "retrying on a connection of its own after 421 on " + conn);
-                    server.stats.http2Upstream.misdirectedRetry.inc();
-                    coalesce = false;
-                } else {
-                    LOG.log(Level.DEBUG, ex.log + "retrying on a new connection after stale " + conn);
-                    conn.closedByServer = true;
-                    if (ex.body instanceof ReplayableBody kept) {
-                        // The body goes again from its start; a user already sending it needs no 100 (Continue).
-                        if (kept.started()) ex.request.headers().remove(HttpHeaderNames.EXPECT);
-                        kept.rewind();
+                try {
+                    ex.undoHopChanges();
+                    conn.cluster.rqRetry.inc();
+                    if (e.getCause() instanceof Misdirected) {
+                        LOG.log(Level.DEBUG, ex.log + "retrying on a connection of its own after 421 on " + conn);
+                        server.stats.http2Upstream.misdirectedRetry.inc();
+                        coalesce = false;
+                    } else {
+                        LOG.log(Level.DEBUG, ex.log + "retrying on a new connection after stale " + conn);
+                        conn.closedByServer = true;
+                        if (ex.body instanceof ReplayableBody kept) {
+                            // The body goes again from its start; a user already sending it needs no 100 (Continue).
+                            if (kept.started()) ex.request.headers().remove(HttpHeaderNames.EXPECT);
+                            kept.rewind();
+                        }
+                        if (conn instanceof Http2UpstreamStream stream && stream.toProxy()) {
+                            // The chained proxy did not process it: after too many, the next route. (Under
+                            // the key its proxy had when chosen: no accessor of it is called again here.)
+                            if (stream.unprocessedKey != null) {
+                                ex.unprocessedStream(stream.unprocessedKey);
+                                exhaustedNow(ex, stream, hostAndPort);
+                            }
+                            ex.unprocessedFailovers++;
+                        }
                     }
-                    if (conn instanceof Http2UpstreamStream stream && stream.toProxy()) {
-                        // The chained proxy did not process it: after too many, the next route.
-                        ex.unprocessedStream(conn.chainedProxy);
-                    }
+                } finally {
+                    // (Closed whatever the above threw: its breaker slot is never left.)
+                    conn.close();
                 }
-                conn.close();
                 conn = null;
                 route = null;
             }
@@ -5825,6 +5876,9 @@ final class ClientConnection implements Runnable {
             return respondFailure(ex, new ProxyFailure.NoRoute(hostAndPort), false);
         }
         ex.routeGiven = route;
+        offered(ex, route);
+        route = withoutExhausted(ex, route, hostAndPort);
+        if (route == null) return exhaustedEverywhere(ex, hostAndPort);
         modifyRequestHeadersToReflectProxying(request, false, false);
         HttpResponse shortCircuit = ex.filters.proxyToServerRequest(request);
         if (shortCircuit != null) {
@@ -6753,7 +6807,7 @@ final class ClientConnection implements Runnable {
         if (rest.isEmpty()) {
             serverConnections.remove(failed.key, failed);
             failed.close();
-            ex.filters.proxyToServerConnectionFailed();
+            connectionFailed(ex);
             if (failures > 1) ex.flow.addResponseFlag(ResponseFlag.UPSTREAM_RETRY_LIMIT_EXCEEDED);
             return sessionFailed(ex, hostAndPort, e, failures > 1);
         }
@@ -7257,6 +7311,9 @@ final class ClientConnection implements Runnable {
             }
             if (idle != null) idle.close();
         }
+        offered(ex, route);
+        route = withoutExhausted(ex, route, hop.proxy);
+        if (route == null) throw ex.lastExhausted;
         if (!hop.tls) {
             ServerConnection conn = connect(hop.proxy, ex, route, Mode.TUNNEL, hop.parent);
             conn.key = key;
@@ -8282,6 +8339,153 @@ final class ClientConnection implements Runnable {
      * The routes for {@code ex}'s request to {@code hostAndPort}: a proxy request's are those to the
      * session's server, as for a {@code CONNECT} to it ({@link #proxyConnection} asks the same).
      */
+    /**
+     * The exchange's first candidate list sets what bounds its unprocessed-stream failovers
+     * ({@link Exchange#candidatesOffered}), fixed from then on: a manager that offers more later
+     * does not raise it.
+     */
+    private static void offered(Exchange ex, List<ChainedProxy> route) {
+        // (An intercepted proxy's request goes directly to its hop, whose route is the one offered.)
+        if (route == DIRECT) return;
+        if (ex.candidatesOffered == 0) ex.candidatesOffered = route.size();
+        // (Keys are given only when one is needed, a proxy's stream left unprocessed: what tells
+        // proxies apart costs nothing to exchanges that never need it.)
+        if (ex.unkeyedRoutes == null) ex.unkeyedRoutes = new ArrayList<>();
+        ex.unkeyedRoutes.add(route);
+    }
+
+    /** Gives the candidates of the routes offered so far their keys ({@link #keyRoute}), in the order offered. */
+    private static void keyOffered(Exchange ex) {
+        List<List<ChainedProxy>> routes = ex.unkeyedRoutes;
+        if (routes == null) return;
+        ex.unkeyedRoutes = null;
+        for (List<ChainedProxy> route : routes) keyRoute(ex, route);
+    }
+
+    /**
+     * Gives the candidates of {@code route} their keys ({@link #unprocessedKey}). An object keeps the
+     * key it was first given, whatever the order it is offered in later, unless an object before it
+     * in this route holds the same key (one given it while the other was away): then it is given
+     * another. One not seen before takes the first of its kind ("#n|identity") that no other object
+     * of this route holds: a manager that gives new objects at each call gives them in order.
+     */
+    private static void keyRoute(Exchange ex, List<ChainedProxy> route) {
+        if (ex.proxyKeys == null) ex.proxyKeys = new java.util.IdentityHashMap<>();
+        java.util.Set<String> held = new java.util.HashSet<>();
+        // (An object offered twice in the route is one proxy: its own key is no collision.)
+        java.util.Set<ChainedProxy> seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        for (ChainedProxy candidate : route) {
+            if (!seen.add(candidate)) continue;
+            String key = ex.proxyKeys.get(candidate);
+            if (key != null && !held.add(key)) ex.proxyKeys.remove(candidate);
+        }
+        for (ChainedProxy candidate : route) {
+            if (candidate == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION || ex.proxyKeys.containsKey(candidate)) {
+                continue;
+            }
+            String identity = proxyIdentity(candidate);
+            int n = 0;
+            while (held.contains("#" + n + "|" + identity)) n++;
+            String key = "#" + n + "|" + identity;
+            held.add(key);
+            ex.proxyKeys.put(candidate, key);
+        }
+    }
+
+    /**
+     * Ends the hand-over from {@link Exchange#exhaustedFrom}, once: with {@code tookOver}, a
+     * connection took over from it (a failover); without, none did and the exchange's connection
+     * failed.
+     */
+    private void handOver(Exchange ex, String hostAndPort, boolean tookOver) {
+        ChainedProxy from = ex.exhaustedFrom;
+        if (from == null) return;
+        ex.exhaustedFrom = null;
+        if (tookOver) {
+            if (server.stats.enabled) server.stats.cluster(from, hostAndPort).failover.inc();
+        } else if (!ex.redialing) {
+            connectionFailed(ex);
+        }
+    }
+
+    /**
+     * {@code route} without the chained proxies that left as many of {@code ex}'s streams
+     * unprocessed as they may, each reported failed once, before the rest is judged (outlier
+     * detection, circuit breakers, pools); {@code route} itself if none did, or if all did ({@link
+     * #connect} fails then, if nothing else ends the exchange first).
+     */
+    private List<ChainedProxy> withoutExhausted(Exchange ex, List<ChainedProxy> route, String hostAndPort) {
+        if (ex.unprocessedStreams == null) return route;
+        List<ChainedProxy> left = new ArrayList<>(route.size());
+        for (ChainedProxy candidate : route) {
+            ConnectException exhausted = exhaustion(ex, candidate);
+            if (exhausted == null) {
+                left.add(candidate);
+                continue;
+            }
+            ex.lastExhausted = exhausted;
+            if (reportExhausted(ex, candidate, unprocessedKey(ex, candidate), hostAndPort, exhausted)) {
+                ex.exhaustedFrom = candidate;
+            }
+        }
+        return left.isEmpty() ? null : left;
+    }
+
+    /**
+     * Ends {@code ex}, every chained proxy of whose route left as many of its streams unprocessed
+     * as it may ({@link #withoutExhausted} gave none): its connection failed, told once.
+     */
+    private boolean exhaustedEverywhere(Exchange ex, String hostAndPort) throws IOException {
+        if (ex.exhaustedFrom != null) {
+            handOver(ex, hostAndPort, false);
+        } else if (!ex.redialing) {
+            connectionFailed(ex);
+        }
+        return respondFailure(ex, connectFailure(hostAndPort, ex.lastExhausted), false);
+    }
+
+    /**
+     * Reports the proxy of {@code stream}, which it left unprocessed, failed once it has left as
+     * many of {@code ex}'s streams unprocessed as it may: though no later route offers it.
+     */
+    private void exhaustedNow(Exchange ex, Http2UpstreamStream stream, String hostAndPort) {
+        ChainedProxy proxy = stream.unprocessedProxy;
+        int unprocessed = ex.unprocessedStreams(stream.unprocessedKey);
+        if (proxy == null || unprocessed < MAX_UNPROCESSED_STREAMS) return;
+        // (Reported once: no accessor of the proxy is called again for it.)
+        if (ex.exhaustedReported != null && ex.exhaustedReported.contains(stream.unprocessedKey)) return;
+        ConnectException exhausted = new ConnectException("chained proxy " + proxy.getChainedProxyAddress() + " left "
+                + unprocessed + " HTTP/2 streams unprocessed");
+        if (reportExhausted(ex, proxy, stream.unprocessedKey, hostAndPort, exhausted)) ex.exhaustedFrom = proxy;
+    }
+
+    /** The failure of {@code candidate} if it left as many of {@code ex}'s streams unprocessed as it may; else null. */
+    private static ConnectException exhaustion(Exchange ex, ChainedProxy candidate) {
+        if (candidate == null || candidate == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION
+                || ex.unprocessedStreams == null) {
+            return null;
+        }
+        int unprocessed = ex.unprocessedStreams(unprocessedKey(ex, candidate));
+        return unprocessed < MAX_UNPROCESSED_STREAMS ? null : new ConnectException("chained proxy "
+                + candidate.getChainedProxyAddress() + " left " + unprocessed + " HTTP/2 streams unprocessed");
+    }
+
+    /**
+     * Reports {@code proxy} failed with {@code exhausted} ({@link #exhaustion}), the first time
+     * only for the exchange.
+     *
+     * @return whether it was reported now
+     */
+    private boolean reportExhausted(Exchange ex, ChainedProxy proxy, String key, String hostAndPort,
+            ConnectException exhausted) {
+        if (ex.exhaustedReported == null) ex.exhaustedReported = new java.util.HashSet<>();
+        if (!ex.exhaustedReported.add(key)) return false;
+        proxy.connectionFailed(exhausted);
+        outlierResult(ex, proxy, hostAndPort, connectFailureStatus(exhausted));
+        reportServerFailure(new FullFlowContext(ex.flow, hostAndPort, proxy, proxy.getChainedProxyAddress()), exhausted);
+        return true;
+    }
+
     private List<ChainedProxy> routeFor(Exchange ex, String hostAndPort) {
         List<ChainedProxy> route = lookupFor(ex, hostAndPort);
         if (route != null) ex.routeGiven = route;
@@ -8355,8 +8559,29 @@ final class ClientConnection implements Runnable {
         // Which backoff applies is asked only once an attempt has failed (null before), once per
         // exchange: its budget is the exchange's, whatever passes of this loop draw on it.
         ProxyStats.ClusterStats failedCluster = null;
+        ChainedProxy handedOver = ex.exhaustedFrom;
+        ex.exhaustedFrom = null;
+        if (handedOver != null) {
+            // One taken out of the route ({@link #withoutExhausted}): the first tried takes over from it.
+            connecting = true;
+            if (server.stats.enabled) failedCluster = server.stats.cluster(handedOver, hostAndPort);
+        }
         for (ChainedProxy candidate : route) {
             ChainedProxy proxy = candidate == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION ? null : candidate;
+            ConnectException exhausted = exhaustion(ex, proxy);
+            if (exhausted != null) {
+                // A chained proxy that left as many of the exchange's streams unprocessed as it
+                // may: passed over, before its slots or a backoff; reported failed once. (Its
+                // streams were connection attempts: the exchange's connection failed, told once,
+                // when it was reported.)
+                if (reportExhausted(ex, proxy, unprocessedKey(ex, proxy), hostAndPort, exhausted)) {
+                    connecting = true;
+                    // (The next candidate takes over from it: a failover.)
+                    if (server.stats.enabled) failedCluster = server.stats.cluster(proxy, hostAndPort);
+                }
+                last = exhausted;
+                continue;
+            }
             if (outlierEjected(proxy, hostAndPort)) {
                 // Ejected by outlier detection: passed over, as no failure of its own.
                 if (last == null) last = new OutlierDetector.Ejected(upstreamName(proxy, hostAndPort));
@@ -8450,7 +8675,7 @@ final class ClientConnection implements Runnable {
             }
         }
         if (connecting && !ex.redialing) {
-            ex.filters.proxyToServerConnectionFailed();
+            connectionFailed(ex);
         }
         if (failures > 1) {
             // Every candidate was tried, with backoff between them: the retries are exhausted.
@@ -8888,6 +9113,8 @@ final class ClientConnection implements Runnable {
         ex.attempt = serverContext;
         ProxyStats.ClusterStats cluster = server.stats.cluster(proxy, hostAndPort);
 
+        // A real attempt starts: its failure is told to filters as its own.
+        ex.connectionFailedTold = false;
         filters.proxyToServerConnectionStarted();
         Socket plain = new Socket(Proxy.NO_PROXY);
         try {
@@ -9089,6 +9316,26 @@ final class ClientConnection implements Runnable {
                 new HostAndPort(address.getHostString(), address.getPort()).toString());
     }
 
+    /**
+     * What tells chained HTTP/2 proxies apart when their unprocessed streams are counted: what the
+     * candidate is ({@link #proxyIdentity}), and its order among the candidates alike when its
+     * object was first offered ({@link #offered}, {@link Exchange#proxyKeys}). Two candidates alike
+     * but for their TLS contexts are two; one name that resolves to another address at each call
+     * is one. A candidate never offered is told by what it is alone.
+     */
+    /** Tells the exchange's filters its attempt's connection failed: once for each attempt that dials. */
+    private static void connectionFailed(Exchange ex) {
+        if (ex.connectionFailedTold) return;
+        ex.connectionFailedTold = true;
+        ex.filters.proxyToServerConnectionFailed();
+    }
+
+    private static String unprocessedKey(Exchange ex, ChainedProxy proxy) {
+        keyOffered(ex);
+        String key = ex.proxyKeys == null ? null : ex.proxyKeys.get(proxy);
+        return key != null ? key : proxyIdentity(proxy);
+    }
+
     /** Tells {@code proxy}'s credentials apart without naming them (SHA-256, shortened). */
     private static String credentialsId(ChainedProxy proxy) {
         try {
@@ -9120,9 +9367,14 @@ final class ClientConnection implements Runnable {
     private ServerConnection connectViaHttp2(String hostAndPort, Exchange ex, ChainedProxy proxy, Mode mode,
             Http2Origins.Key proxyKey) throws IOException {
         boolean headRequest = mode == Mode.PLAIN && ProxyUtils.isHEAD(ex.request);
+        // (Once for the candidate: a manager may give a new TLS context at each call.)
+        String key = unprocessedKey(ex, proxy);
         while (true) {
-            int unprocessed = ex.unprocessedStreams(proxy);
+            int unprocessed = ex.unprocessedStreams(key);
             if (unprocessed >= MAX_UNPROCESSED_STREAMS) {
+                // (Reported failed by the caller, this once: later passes pass it over.)
+                if (ex.exhaustedReported == null) ex.exhaustedReported = new java.util.HashSet<>();
+                ex.exhaustedReported.add(key);
                 throw new ConnectException("chained proxy " + proxyKey.authority() + " left " + unprocessed
                         + " HTTP/2 streams unprocessed");
             }
@@ -9130,6 +9382,7 @@ final class ClientConnection implements Runnable {
                     ex.log, headRequest, Math.max(1000, connectTimeoutMillis(ex)));
             if (stream != null) {
                 // A new stream on a connection made before: as a new connection to the proxy would be.
+                ex.connectionFailedTold = false;
                 ex.filters.proxyToServerConnectionStarted();
             } else {
                 // (Making a connection for the key is reported back, so others stop waiting for it.)
@@ -9153,11 +9406,15 @@ final class ClientConnection implements Runnable {
                 LOG.log(Level.DEBUG, ex.log + (mode == Mode.PLAIN ? "request" : "tunnel") + " to " + hostAndPort
                         + " on " + stream);
             }
-            if (mode == Mode.PLAIN) return stream;
+            if (mode == Mode.PLAIN) {
+                ((Http2UpstreamStream) stream).unprocessedKey = key;
+                ((Http2UpstreamStream) stream).unprocessedProxy = proxy;
+                return stream;
+            }
             try {
                 return tunnelOverHttp2((Http2UpstreamStream) stream, hostAndPort, ex, proxy, mode);
             } catch (Http2UpstreamConnection.Unprocessed e) {
-                ex.unprocessedStream(proxy);
+                ex.unprocessedStream(key);
                 LOG.log(Level.DEBUG, ex.log + "CONNECT " + hostAndPort + " not processed by chained proxy "
                         + proxyKey.authority() + ": " + e.getMessage());
             }
@@ -9841,6 +10098,8 @@ final class ClientConnection implements Runnable {
      */
     private boolean respondFailure(Exchange ex, ProxyFailure failure, boolean rewriteHeaders) throws IOException {
         // The failure is the timer's doing (it closed the server connection), or came after it expired.
+        // (A proxy reported failed that nothing took over from: the exchange's connection failed.)
+        handOver(ex, null, false);
         if (ex.durationUp() && !ex.durationHandled) return durationReached(ex, null);
         ex.flow.failure(failure);
         HttpResponse response = ex.filters.proxyToServerFailure(failure);

@@ -555,8 +555,24 @@ class Http2ChainedProxyTest {
         private final TestSupport.RawServer server;
 
         GoingAwayProxy() {
-            server = TestSupport.rawServer(s -> {
+            this(null);
+        }
+
+        /** With {@code tls}, it speaks TLS (ALPN {@code h2}) with that server context. */
+        GoingAwayProxy(SSLContext tls) {
+            server = TestSupport.rawServer(raw -> {
                 connections.incrementAndGet();
+                java.net.Socket s = raw;
+                if (tls != null) {
+                    javax.net.ssl.SSLSocket secure = (javax.net.ssl.SSLSocket) tls.getSocketFactory()
+                            .createSocket(raw, null, raw.getPort(), true);
+                    secure.setUseClientMode(false);
+                    javax.net.ssl.SSLParameters params = secure.getSSLParameters();
+                    params.setApplicationProtocols(new String[] {"h2"});
+                    secure.setSSLParameters(params);
+                    secure.startHandshake();
+                    s = secure;
+                }
                 DataInputStream in = new DataInputStream(s.getInputStream());
                 OutputStream out = s.getOutputStream();
                 in.readNBytes(24); // the client preface
@@ -613,6 +629,719 @@ class Http2ChainedProxyTest {
         assertEquals(4, goingAway.connections.get());
         assertEquals(List.of("GET " + url(origin, "/retried"), "CONNECT 127.0.0.1:" + echo.port()), received.lines());
         assertEquals(2, value(stats, cluster(goingAway.address()) + ".failover"));
+    }
+
+    /** So it is for a manager that gives new objects for the same proxies at each call. */
+    @Test
+    void streamsLeftUnprocessedFailOverWithFreshProxyObjects() throws Exception {
+        GoingAwayProxy goingAway = new GoingAwayProxy();
+        closeables.add(goingAway);
+        Received received = new Received();
+        HttpProxyServer next = h2cProxy(received);
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withProxyAlias("micro")
+                .withChainProxyManager((request, queue, details) -> {
+                    queue.add(chained(goingAway.address(), true, false, null, null));
+                    queue.add(h2c(next));
+                }).withStats(stats).plusActivityTracker(flows));
+        assertEquals(200, get(client(proxy), url(origin, "/retried")).statusCode());
+        assertEquals(2, goingAway.streams.get());
+        assertEquals(List.of("GET " + url(origin, "/retried")), received.lines());
+    }
+
+    /**
+     * Two proxies by different names at one address are two routes: each may leave its own streams
+     * unprocessed before the next is tried.
+     */
+    @Test
+    void unprocessedStreamsAreCountedByTheNameAProxyWasGiven() throws Exception {
+        GoingAwayProxy goingAway = new GoingAwayProxy();
+        closeables.add(goingAway);
+        Received received = new Received();
+        HttpProxyServer next = h2cProxy(received);
+        int port = goingAway.address().getPort();
+        java.net.InetAddress loopback = java.net.InetAddress.getByAddress("localhost", new byte[] {127, 0, 0, 1});
+        HttpProxyServer proxy = microProxy(chained(new InetSocketAddress(loopback, port), true, false, null, null),
+                chained(new InetSocketAddress(java.net.InetAddress.getByAddress(new byte[] {127, 0, 0, 1}), port),
+                        true, false, null, null),
+                h2c(next));
+        TestSupport.RawServer echo = echoServer();
+        assertEquals("retried", roundTrip(tunnel(proxy, "127.0.0.1:" + echo.port()), "retried"));
+        assertEquals(4, goingAway.streams.get(), "two by each name");
+        assertEquals(List.of("CONNECT 127.0.0.1:" + echo.port()), received.lines());
+    }
+
+    /**
+     * A proxy whose manager gives a new TLS context at each call is one route while a tunnel is
+     * tried on it: after it left its streams unprocessed, the next is tried.
+     */
+    @Test
+    void aProxyWithANewTlsContextAtEachCallIsFailedOverAfterItsUnprocessedStreams() throws Exception {
+        GoingAwayProxy goingAway = new GoingAwayProxy(proxyCa.serverContext("127.0.0.1", "localhost"));
+        closeables.add(goingAway);
+        Received received = new Received();
+        HttpProxyServer next = h2cProxy(received);
+        ChainedProxy once = chained(goingAway.address(), true, true, null, null);
+        ChainedProxy fresh = new ChainedProxyAdapter() {
+            @Override
+            public InetSocketAddress getChainedProxyAddress() {
+                return once.getChainedProxyAddress();
+            }
+
+            @Override
+            public boolean http2() {
+                return true;
+            }
+
+            @Override
+            public boolean requiresEncryption() {
+                return true;
+            }
+
+            @Override
+            public SSLContext getSslContext() {
+                return proxyCa.clientContext();
+            }
+        };
+        HttpProxyServer proxy = microProxy(fresh, h2c(next));
+        TestSupport.RawServer echo = echoServer();
+        assertEquals("retried", roundTrip(tunnel(proxy, "127.0.0.1:" + echo.port()), "retried"));
+        assertEquals(2, goingAway.streams.get());
+        assertEquals(List.of("CONNECT 127.0.0.1:" + echo.port()), received.lines());
+    }
+
+    /** So is it for a plain request, which connects to the proxy anew at each resend. */
+    @Test
+    void aPlainRequestThroughAProxyWithANewTlsContextAtEachCallIsFailedOver() throws Exception {
+        GoingAwayProxy goingAway = new GoingAwayProxy(proxyCa.serverContext("127.0.0.1", "localhost"));
+        closeables.add(goingAway);
+        Received received = new Received();
+        HttpProxyServer next = h2cProxy(received);
+        ChainedProxy once = chained(goingAway.address(), true, true, null, null);
+        ChainedProxy fresh = new ChainedProxyAdapter() {
+            @Override
+            public InetSocketAddress getChainedProxyAddress() {
+                return once.getChainedProxyAddress();
+            }
+
+            @Override
+            public boolean http2() {
+                return true;
+            }
+
+            @Override
+            public boolean requiresEncryption() {
+                return true;
+            }
+
+            @Override
+            public SSLContext getSslContext() {
+                return proxyCa.clientContext();
+            }
+        };
+        HttpProxyServer proxy = microProxy(fresh, h2c(next));
+        assertEquals(200, get(client(proxy), url(origin, "/fresh")).statusCode());
+        assertEquals(2, goingAway.streams.get());
+        assertEquals(List.of("GET " + url(origin, "/fresh")), received.lines());
+    }
+
+    /**
+     * Two proxies by one name and port, resolved to two addresses, are two: the one at the second
+     * address is tried after the first left its streams unprocessed.
+     */
+    @Test
+    void oneNameResolvedToTwoAddressesIsTwoProxies() throws Exception {
+        GoingAwayProxy goingAway = new GoingAwayProxy();
+        closeables.add(goingAway);
+        Received received = new Received();
+        HttpProxyServer next = h2cProxy(received);
+        int port = goingAway.address().getPort();
+        java.net.InetAddress second = java.net.InetAddress.getByAddress("proxy.test", new byte[] {127, 0, 0, 2});
+        assumeLoopback(second);
+        // The second address relays to a working proxy.
+        java.net.ServerSocket relay = new java.net.ServerSocket(port, 50, second);
+        closeables.add(relay);
+        Thread.ofVirtual().start(() -> {
+            try {
+                while (true) {
+                    Socket in = relay.accept();
+                    Socket out = new Socket(next.getListenAddress().getAddress(), next.getListenAddress().getPort());
+                    closeables.add(in);
+                    closeables.add(out);
+                    Thread.ofVirtual().start(() -> pump(in, out));
+                    Thread.ofVirtual().start(() -> pump(out, in));
+                }
+            } catch (IOException closed) {
+                // the test ended
+            }
+        });
+        java.net.InetAddress first = java.net.InetAddress.getByAddress("proxy.test", new byte[] {127, 0, 0, 1});
+        HttpProxyServer proxy = microProxy(chained(new InetSocketAddress(first, port), true, false, null, null),
+                chained(new InetSocketAddress(second, port), true, false, null, null));
+        assertEquals(200, get(client(proxy), url(origin, "/second")).statusCode());
+        assertEquals(2, goingAway.streams.get());
+        assertEquals(List.of("GET " + url(origin, "/second")), received.lines());
+    }
+
+    /**
+     * Skips the test where the loopback interface lacks {@code address}: Linux's has all of 127/8,
+     * macOS's lo0 has 127.0.0.1 alone unless aliased ({@code sudo ifconfig lo0 alias 127.0.0.2 up}).
+     */
+    private static void assumeLoopback(java.net.InetAddress address) throws IOException {
+        try (java.net.DatagramSocket s = new java.net.DatagramSocket(0, address)) {
+            // it can be bound
+        } catch (java.net.BindException e) {
+            org.junit.jupiter.api.Assumptions.abort("the loopback interface has no " + address.getHostAddress());
+        }
+    }
+
+    /** Relays what connects to {@code address}:{@code port} to {@code to}. */
+    private void relay(java.net.InetAddress address, int port, InetSocketAddress to) throws IOException {
+        java.net.ServerSocket relay = new java.net.ServerSocket(port, 50, address);
+        closeables.add(relay);
+        Thread.ofVirtual().start(() -> {
+            try {
+                while (true) {
+                    Socket in = relay.accept();
+                    Socket out = new Socket(to.getAddress(), to.getPort());
+                    closeables.add(in);
+                    closeables.add(out);
+                    Thread.ofVirtual().start(() -> pump(in, out));
+                    Thread.ofVirtual().start(() -> pump(out, in));
+                }
+            } catch (IOException closed) {
+                // the test ended
+            }
+        });
+    }
+
+    /**
+     * Two candidates alike but for their TLS contexts are two proxies: the second is tried after
+     * the first left its streams unprocessed.
+     */
+    @Test
+    void twoProxiesAlikeButForTheirTlsContextsAreTwo() throws Exception {
+        GoingAwayProxy goingAway = new GoingAwayProxy(proxyCa.serverContext("127.0.0.1", "localhost"));
+        closeables.add(goingAway);
+        Received received = new Received();
+        HttpProxyServer next = h2cProxy(received);
+        // (A context each.)
+        HttpProxyServer proxy = microProxy(chained(goingAway.address(), true, true, null, null),
+                chained(goingAway.address(), true, true, null, null), h2c(next));
+        assertEquals(200, get(client(proxy), url(origin, "/second")).statusCode());
+        assertEquals(4, goingAway.streams.get());
+        assertEquals(List.of("GET " + url(origin, "/second")), received.lines());
+    }
+
+    /** So it is for a tunnel (a {@code CONNECT}), which asks for its route once. */
+    @Test
+    void aTunnelThroughTwoProxiesAlikeButForTheirTlsContextsTriesEach() throws Exception {
+        GoingAwayProxy goingAway = new GoingAwayProxy(proxyCa.serverContext("127.0.0.1", "localhost"));
+        closeables.add(goingAway);
+        Received received = new Received();
+        HttpProxyServer next = h2cProxy(received);
+        // (A context each.)
+        HttpProxyServer proxy = microProxy(chained(goingAway.address(), true, true, null, null),
+                chained(goingAway.address(), true, true, null, null), h2c(next));
+        TestSupport.RawServer echo = echoServer();
+        assertEquals("third", roundTrip(tunnel(proxy, "127.0.0.1:" + echo.port()), "third"));
+        assertEquals(4, goingAway.streams.get(), "two by each");
+        assertEquals(List.of("CONNECT 127.0.0.1:" + echo.port()), received.lines());
+    }
+
+    /**
+     * So it is for a manager that gives new objects at each call: two candidates alike but for
+     * their TLS contexts are told apart by their order among those alike.
+     */
+    @Test
+    void twoProxiesAlikeButForTheirTlsContextsAreTwoWithFreshObjectsAtEachCall() throws Exception {
+        GoingAwayProxy goingAway = new GoingAwayProxy(proxyCa.serverContext("127.0.0.1", "localhost"));
+        closeables.add(goingAway);
+        Received received = new Received();
+        HttpProxyServer next = h2cProxy(received);
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withProxyAlias("micro")
+                .withChainProxyManager((request, queue, details) -> {
+                    queue.add(chained(goingAway.address(), true, true, null, null));
+                    queue.add(chained(goingAway.address(), true, true, null, null));
+                    queue.add(h2c(next));
+                }).withStats(stats).plusActivityTracker(flows));
+        assertEquals(200, get(client(proxy), url(origin, "/third")).statusCode());
+        assertEquals(4, goingAway.streams.get(), "two by each");
+        assertEquals(List.of("GET " + url(origin, "/third")), received.lines());
+    }
+
+    /**
+     * A proxy that left as many streams unprocessed as it may is taken out of the route before the
+     * rest is judged: what remains, ejected by outlier detection, is no healthy upstream (503), not
+     * the exhausted proxy's failure.
+     */
+    @Test
+    void anExhaustedProxyIsTakenOutOfTheRouteBeforeItsHealthIsJudged() throws Exception {
+        GoingAwayProxy goingAway = new GoingAwayProxy();
+        closeables.add(goingAway);
+        HttpServer failing = TestSupport.origin(exchange -> {
+            exchange.sendResponseHeaders(502, -1);
+            exchange.close();
+        });
+        closeables.add(() -> failing.stop(0));
+        ChainedProxy viaA = chained(goingAway.address(), true, false, null, null);
+        ChainedProxy viaB = ChainTestSupport.http(failing.getAddress());
+        java.util.concurrent.atomic.AtomicBoolean both = new java.util.concurrent.atomic.AtomicBoolean();
+        RecordingFilters filters = new RecordingFilters();
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withProxyAlias("micro")
+                .withChainProxyManager((request, queue, details) -> {
+                    if (both.get()) queue.add(viaA);
+                    queue.add(viaB);
+                })
+                .withOutlierDetection(OutlierDetection.builder().maxEjectionPercent(100).build())
+                .withFiltersSource(RecordingFilters.sourceOf(filters))
+                .withStats(stats).plusActivityTracker(flows));
+        String target = url(origin, "/x");
+        var client = client(proxy);
+        for (int i = 0; i < 5; i++) assertEquals(502, get(client, target).statusCode());
+        assertTrue(org.microproxy.impl.OutlierDetectionProbe.ejected(proxy, viaB,
+                "127.0.0.1:" + origin.getAddress().getPort()), "B ejected");
+        both.set(true);
+        assertEquals(503, get(client(proxy), target).statusCode());
+        assertEquals(2, goingAway.streams.get());
+        // (The exhausted proxy's failure is the exchange's connection failure: no candidate took over.)
+        assertEquals(1, filters.events.stream().filter("proxyToServerConnectionFailed"::equals).count(),
+                filters.events.toString());
+    }
+
+    /** An h2c chained proxy at {@code address} that records its name in {@code failed} when reported failed. */
+    private static ChainedProxy recordingFailures(InetSocketAddress address, String name, List<String> failed) {
+        return new ChainedProxyAdapter() {
+            @Override
+            public InetSocketAddress getChainedProxyAddress() {
+                return address;
+            }
+
+            @Override
+            public boolean http2() {
+                return true;
+            }
+
+            @Override
+            public void connectionFailed(Throwable cause) {
+                failed.add(name);
+            }
+
+            @Override
+            public String toString() {
+                return name;
+            }
+        };
+    }
+
+    /**
+     * A proxy the manager offers twice in one route is one proxy: its streams left unprocessed
+     * are counted once, it is reported failed once, and the next proxy takes over.
+     */
+    @Test
+    void aProxyOfferedTwiceInARouteIsCountedOnce() throws Exception {
+        GoingAwayProxy goingAway = new GoingAwayProxy();
+        closeables.add(goingAway);
+        Received received = new Received();
+        HttpProxyServer next = h2cProxy(received);
+        List<String> failed = new CopyOnWriteArrayList<>();
+        ChainedProxy p = recordingFailures(goingAway.address(), "P", failed);
+        ChainedProxy q = recordingFailures(next.getListenAddress(), "Q", failed);
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withProxyAlias("micro")
+                .withChainProxyManager((request, queue, details) -> {
+                    queue.add(p);
+                    queue.add(p);
+                    queue.add(q);
+                }).withStats(stats).plusActivityTracker(flows));
+        assertEquals(200, get(client(proxy), url(origin, "/twice")).statusCode());
+        assertEquals(2, goingAway.streams.get());
+        assertEquals(List.of("P"), failed);
+    }
+
+    /**
+     * A route of an exhausted proxy, one whose name does not resolve, then the exhausted one again:
+     * the name that does not resolve starts no connection, so the exchange's connection failed once.
+     */
+    @Test
+    void aProxyThatDoesNotResolveStartsNoAttemptOfItsOwn() throws Exception {
+        GoingAwayProxy goingAway = new GoingAwayProxy();
+        closeables.add(goingAway);
+        ChainedProxy a = chained(goingAway.address(), true, false, null, null);
+        ChainedProxy b = chained(InetSocketAddress.createUnresolved("b.test", 3128), true, false, null, null);
+        RecordingFilters filters = new RecordingFilters();
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withProxyAlias("micro")
+                .withServerResolver((host, port) -> {
+                    if (host.equals("b.test")) throw new java.net.UnknownHostException(host);
+                    return new InetSocketAddress(java.net.InetAddress.getByName(host), port);
+                })
+                .withChainProxyManager((request, queue, details) -> {
+                    queue.add(a);
+                    queue.add(b);
+                    queue.add(a);
+                })
+                .withRetryPolicy(RetryPolicy.builder().retryOn(RetryPolicy.RetryOn.CONNECT_FAILURE).numRetries(2)
+                        .backoff(RetryBackoff.none()).build())
+                .withFiltersSource(RecordingFilters.sourceOf(filters))
+                .withStats(stats).plusActivityTracker(flows));
+        // (An absolute-form https request: its CONNECT streams go through the candidates in turn.)
+        String target = "127.0.0.1:" + origin.getAddress().getPort();
+        try (java.net.Socket s = new java.net.Socket(proxy.getListenAddress().getAddress(),
+                proxy.getListenAddress().getPort())) {
+            int status = RawProxyClient.exchange(s, "GET https://" + target + "/ HTTP/1.1\r\nHost: " + target
+                    + "\r\n\r\n").status();
+            assertTrue(status >= 500, "status " + status);
+        }
+        assertEquals(2, filters.events.stream().filter("proxyToServerConnectionStarted"::equals).count(),
+                filters.events.toString());
+        assertEquals(1, filters.events.stream().filter("proxyToServerConnectionFailed"::equals).count(),
+                filters.events.toString());
+    }
+
+    /**
+     * A request to a closed port, retried on connect failures: each attempt that dials is told to
+     * filters as started and as failed.
+     */
+    @Test
+    void eachDialOfARetriedRequestFailsToConnectOnItsOwn() throws Exception {
+        int closed;
+        try (java.net.ServerSocket s = new java.net.ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress())) {
+            closed = s.getLocalPort();
+        }
+        RecordingFilters filters = new RecordingFilters();
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap()
+                .withRetryPolicy(RetryPolicy.builder().retryOn(RetryPolicy.RetryOn.CONNECT_FAILURE).numRetries(3)
+                        .backoff(RetryBackoff.none()).build())
+                .withFiltersSource(RecordingFilters.sourceOf(filters))
+                .withStats(stats).plusActivityTracker(flows));
+        assertTrue(get(client(proxy), "http://127.0.0.1:" + closed + "/").statusCode() >= 500);
+        assertEquals(4, filters.events.stream().filter("proxyToServerConnectionStarted"::equals).count(),
+                filters.events.toString());
+        assertEquals(4, filters.events.stream().filter("proxyToServerConnectionFailed"::equals).count(),
+                filters.events.toString());
+    }
+
+    /**
+     * An absolute-form https request whose HTTP/2 proxy refuses its CONNECT streams until none is
+     * left, retried on connect failures: its connection failed once, though a retry found no proxy.
+     */
+    @Test
+    void anHttpsRequestWhoseProxyIsExhaustedFailsToConnectOnce() throws Exception {
+        GoingAwayProxy goingAway = new GoingAwayProxy();
+        closeables.add(goingAway);
+        RecordingFilters filters = new RecordingFilters();
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withProxyAlias("micro")
+                .withChainProxyManager(always(chained(goingAway.address(), true, false, null, null)))
+                .withRetryPolicy(RetryPolicy.builder().retryOn(RetryPolicy.RetryOn.CONNECT_FAILURE).numRetries(3)
+                        .backoff(RetryBackoff.none()).build())
+                .withFiltersSource(RecordingFilters.sourceOf(filters))
+                .withStats(stats).plusActivityTracker(flows));
+        String target = "127.0.0.1:" + origin.getAddress().getPort();
+        try (java.net.Socket s = new java.net.Socket(proxy.getListenAddress().getAddress(),
+                proxy.getListenAddress().getPort())) {
+            int status = RawProxyClient.exchange(s, "GET https://" + target + "/ HTTP/1.1\r\nHost: " + target
+                    + "\r\n\r\n").status();
+            assertTrue(status >= 500, "status " + status);
+        }
+        assertEquals(1, filters.events.stream().filter("proxyToServerConnectionFailed"::equals).count(),
+                filters.events.toString());
+    }
+
+    /**
+     * Proxies that left their streams unprocessed, retried by the retry policy once none is left:
+     * the exchange's connection failed once, not at each retry.
+     */
+    @Test
+    void anExchangeWhoseProxiesAreAllExhaustedFailsToConnectOnce() throws Exception {
+        GoingAwayProxy a = new GoingAwayProxy();
+        GoingAwayProxy b = new GoingAwayProxy();
+        closeables.add(a);
+        closeables.add(b);
+        RecordingFilters filters = new RecordingFilters();
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withProxyAlias("micro")
+                .withChainProxyManager(always(chained(a.address(), true, false, null, null),
+                        chained(b.address(), true, false, null, null)))
+                .withRetryPolicy(RetryPolicy.builder().retryOn(RetryPolicy.RetryOn.RESET).numRetries(3)
+                        .backoff(RetryBackoff.none()).build())
+                .withFiltersSource(RecordingFilters.sourceOf(filters))
+                .withStats(stats).plusActivityTracker(flows));
+        assertTrue(get(client(proxy), url(origin, "/none")).statusCode() >= 500);
+        assertEquals(1, filters.events.stream().filter("proxyToServerConnectionFailed"::equals).count(),
+                filters.events.toString());
+    }
+
+    /**
+     * Proxies alike that the manager drops, replaces and offers again keep keys of their own: C,
+     * given A's key while A was away, is told apart from A when both are offered.
+     */
+    @Test
+    void proxiesAlikeDroppedReplacedAndOfferedAgainKeepKeysOfTheirOwn() throws Exception {
+        GoingAwayProxy goingAwayA = new GoingAwayProxy();
+        GoingAwayProxy goingAwayB = new GoingAwayProxy();
+        closeables.add(goingAwayA);
+        closeables.add(goingAwayB);
+        Received received = new Received();
+        HttpProxyServer next = h2cProxy(received);
+        int port = goingAwayA.address().getPort();
+        java.net.InetAddress second = java.net.InetAddress.getByAddress("proxy.test", new byte[] {127, 0, 0, 2});
+        java.net.InetAddress third = java.net.InetAddress.getByAddress("proxy.test", new byte[] {127, 0, 0, 3});
+        assumeLoopback(second);
+        assumeLoopback(third);
+        relay(second, port, goingAwayB.address());
+        relay(third, port, next.getListenAddress());
+        List<String> failed = new CopyOnWriteArrayList<>();
+        ChainedProxy a = recordingFailures(new InetSocketAddress(
+                java.net.InetAddress.getByAddress("proxy.test", new byte[] {127, 0, 0, 1}), port), "A", failed);
+        ChainedProxy b = recordingFailures(new InetSocketAddress(second, port), "B", failed);
+        ChainedProxy c = recordingFailures(new InetSocketAddress(third, port), "C", failed);
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withProxyAlias("micro")
+                .withChainProxyManager((request, queue, details) -> {
+                    // [A, B] first; then B and C in A's place; then A again, with C.
+                    if (goingAwayA.streams.get() == 0) {
+                        queue.add(a);
+                        queue.add(b);
+                    } else if (goingAwayB.streams.get() == 0) {
+                        queue.add(b);
+                        queue.add(c);
+                    } else {
+                        queue.add(a);
+                        queue.add(c);
+                    }
+                }).withStats(stats).plusActivityTracker(flows));
+        assertEquals(200, get(client(proxy), url(origin, "/again")).statusCode());
+        assertEquals(2, goingAwayA.streams.get());
+        assertEquals(1, goingAwayB.streams.get());
+        assertEquals(List.of("GET " + url(origin, "/again")), received.lines());
+        assertEquals(List.of("A"), failed);
+    }
+
+    /**
+     * Two proxies alike (one name at two addresses) keep what tells them apart when the manager
+     * reorders them: B, offered first once A left its streams unprocessed, is not taken for A.
+     */
+    @Test
+    void proxiesAlikeKeepTheirCountsWhenTheManagerReordersThem() throws Exception {
+        GoingAwayProxy goingAway = new GoingAwayProxy();
+        closeables.add(goingAway);
+        Received received = new Received();
+        HttpProxyServer next = h2cProxy(received);
+        int port = goingAway.address().getPort();
+        java.net.InetAddress second = java.net.InetAddress.getByAddress("proxy.test", new byte[] {127, 0, 0, 2});
+        assumeLoopback(second);
+        relay(second, port, next.getListenAddress());
+        List<String> failed = new CopyOnWriteArrayList<>();
+        ChainedProxy a = recordingFailures(new InetSocketAddress(
+                java.net.InetAddress.getByAddress("proxy.test", new byte[] {127, 0, 0, 1}), port), "A", failed);
+        ChainedProxy b = recordingFailures(new InetSocketAddress(second, port), "B", failed);
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withProxyAlias("micro")
+                .withChainProxyManager((request, queue, details) -> {
+                    boolean reordered = goingAway.streams.get() >= 2;
+                    queue.add(reordered ? b : a);
+                    queue.add(reordered ? a : b);
+                }).withStats(stats).plusActivityTracker(flows));
+        assertEquals(200, get(client(proxy), url(origin, "/reordered")).statusCode());
+        assertEquals(2, goingAway.streams.get());
+        assertEquals(List.of("GET " + url(origin, "/reordered")), received.lines());
+        assertEquals(List.of("A"), failed);
+    }
+
+    /** A proxy the manager drops once it is reported failed leaves its count to itself: the one alike after it is tried. */
+    @Test
+    void aProxyAlikeIsNotTakenForOneTheManagerDropped() throws Exception {
+        GoingAwayProxy goingAway = new GoingAwayProxy();
+        closeables.add(goingAway);
+        Received received = new Received();
+        HttpProxyServer next = h2cProxy(received);
+        int port = goingAway.address().getPort();
+        java.net.InetAddress second = java.net.InetAddress.getByAddress("proxy.test", new byte[] {127, 0, 0, 2});
+        assumeLoopback(second);
+        relay(second, port, next.getListenAddress());
+        List<String> failed = new CopyOnWriteArrayList<>();
+        ChainedProxy a1 = recordingFailures(new InetSocketAddress(
+                java.net.InetAddress.getByAddress("proxy.test", new byte[] {127, 0, 0, 1}), port), "A1", failed);
+        ChainedProxy a2 = recordingFailures(new InetSocketAddress(second, port), "A2", failed);
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withProxyAlias("micro")
+                .withChainProxyManager((request, queue, details) -> {
+                    if (failed.isEmpty()) queue.add(a1);
+                    queue.add(a2);
+                }).withStats(stats).plusActivityTracker(flows));
+        assertEquals(200, get(client(proxy), url(origin, "/dropped")).statusCode());
+        assertEquals(2, goingAway.streams.get());
+        assertEquals(List.of("GET " + url(origin, "/dropped")), received.lines());
+        assertEquals(List.of("A1"), failed);
+    }
+
+    /** A proxy that left as many streams unprocessed as it may is reported failed, though no longer offered. */
+    @Test
+    void anExhaustedProxyTheManagerNoLongerOffersIsReportedFailed() throws Exception {
+        GoingAwayProxy goingAway = new GoingAwayProxy();
+        closeables.add(goingAway);
+        Received received = new Received();
+        HttpProxyServer next = h2cProxy(received);
+        List<String> failed = new CopyOnWriteArrayList<>();
+        ChainedProxy a = recordingFailures(goingAway.address(), "A", failed);
+        ChainedProxy b = recordingFailures(next.getListenAddress(), "B", failed);
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withProxyAlias("micro")
+                .withChainProxyManager((request, queue, details) -> {
+                    if (goingAway.streams.get() < 2) queue.add(a);
+                    queue.add(b);
+                }).withStats(stats).plusActivityTracker(flows));
+        assertEquals(200, get(client(proxy), url(origin, "/gone")).statusCode());
+        assertEquals(2, goingAway.streams.get());
+        assertEquals(List.of("A"), failed);
+        assertEquals(1, value(stats, cluster(goingAway.address()) + ".failover"));
+    }
+
+    /**
+     * A pooled connection that takes over from a proxy that left its streams unprocessed is a
+     * failover, as a new connection would be.
+     */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void aPooledConnectionTakingOverFromAnExhaustedProxyIsAFailover(boolean sharedPool) throws Exception {
+        GoingAwayProxy goingAway = new GoingAwayProxy();
+        closeables.add(goingAway);
+        HttpProxyServer b = proxies.start(TestBootstrap.bootstrap().withProxyAlias("chained"));
+        ChainedProxy viaA = chained(goingAway.address(), true, false, null, null);
+        ChainedProxy viaB = ChainTestSupport.http(b.getListenAddress());
+        java.util.concurrent.atomic.AtomicBoolean both = new java.util.concurrent.atomic.AtomicBoolean();
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withProxyAlias("micro")
+                .withSharedServerConnectionPool(sharedPool)
+                .withChainProxyManager((request, queue, details) -> {
+                    if (both.get()) queue.add(viaA);
+                    queue.add(viaB);
+                }).withStats(stats).plusActivityTracker(flows));
+        assertEquals(200, get(client(proxy), url(origin, "/pooled")).statusCode());
+        if (sharedPool) {
+            TestSupport.eventually("B's connection pooled",
+                    () -> proxy.getServerConnectionPoolMetrics().idleConnections() == 1);
+        }
+        both.set(true);
+        assertEquals(200, get(client(proxy), url(origin, "/taken")).statusCode());
+        assertEquals(2, goingAway.streams.get());
+        assertEquals(1, value(stats, cluster(goingAway.address()) + ".failover"));
+    }
+
+    /**
+     * One candidate whose name resolves to another address at each call is one proxy: once it left
+     * its streams unprocessed, the next candidate is tried.
+     */
+    @Test
+    void aNameResolvedAnewAtEachCallIsOneProxy() throws Exception {
+        GoingAwayProxy goingAway = new GoingAwayProxy();
+        closeables.add(goingAway);
+        Received received = new Received();
+        HttpProxyServer next = h2cProxy(received);
+        int port = goingAway.address().getPort();
+        List<java.net.InetAddress> addresses = new ArrayList<>();
+        for (int last = 1; last <= 3; last++) {
+            java.net.InetAddress a = java.net.InetAddress.getByAddress("proxy.test", new byte[] {127, 0, 0, (byte) last});
+            if (last > 1) {
+                assumeLoopback(a);
+                relay(a, port, goingAway.address());
+            }
+            addresses.add(a);
+        }
+        AtomicInteger calls = new AtomicInteger();
+        ChainedProxy rotating = new ChainedProxyAdapter() {
+            @Override
+            public InetSocketAddress getChainedProxyAddress() {
+                return new InetSocketAddress(addresses.get(calls.getAndIncrement() % addresses.size()), port);
+            }
+
+            @Override
+            public boolean http2() {
+                return true;
+            }
+        };
+        HttpProxyServer proxy = microProxy(rotating, h2c(next));
+        assertEquals(200, get(client(proxy), url(origin, "/next")).statusCode());
+        assertEquals(2, goingAway.streams.get());
+        assertEquals(List.of("GET " + url(origin, "/next")), received.lines());
+    }
+
+    /**
+     * A chained proxy that left its streams unprocessed is reported failed once for the exchange,
+     * however many times its route is asked again.
+     */
+    @Test
+    void aProxyOutOfUnprocessedStreamsIsReportedFailedOnce() throws Exception {
+        GoingAwayProxy first = new GoingAwayProxy();
+        GoingAwayProxy second = new GoingAwayProxy();
+        closeables.add(first);
+        closeables.add(second);
+        Received received = new Received();
+        HttpProxyServer next = h2cProxy(received);
+        List<String> failed = new java.util.concurrent.CopyOnWriteArrayList<>();
+        ChainedProxy a = reporting("a", first.address(), failed);
+        ChainedProxy b = reporting("b", second.address(), failed);
+        HttpProxyServer proxy = microProxy(a, b, h2c(next));
+        assertEquals(200, get(client(proxy), url(origin, "/third")).statusCode());
+        assertEquals(List.of("a", "b"), failed);
+    }
+
+    /** An h2c chained proxy at {@code address} that adds {@code name} to {@code failed} when its connection fails. */
+    private static ChainedProxy reporting(String name, InetSocketAddress address, List<String> failed) {
+        return new ChainedProxyAdapter() {
+            @Override
+            public InetSocketAddress getChainedProxyAddress() {
+                return address;
+            }
+
+            @Override
+            public boolean http2() {
+                return true;
+            }
+
+            @Override
+            public void connectionFailed(Throwable cause) {
+                failed.add(name);
+            }
+        };
+    }
+
+    private static void pump(Socket from, Socket to) {
+        try {
+            from.getInputStream().transferTo(to.getOutputStream());
+            to.shutdownOutput();
+        } catch (IOException closed) {
+            // either side closed
+        }
+    }
+
+    /**
+     * Requests left unprocessed by two proxies still reach the third: the failovers between chained
+     * proxies are not the few retries a stale connection gets.
+     */
+    @Test
+    void aRequestLeftUnprocessedByTwoProxiesReachesTheThird() throws Exception {
+        GoingAwayProxy first = new GoingAwayProxy();
+        GoingAwayProxy second = new GoingAwayProxy();
+        closeables.add(first);
+        closeables.add(second);
+        Received received = new Received();
+        HttpProxyServer next = h2cProxy(received);
+        HttpProxyServer proxy = microProxy(chained(first.address(), true, false, null, null),
+                chained(second.address(), true, false, null, null), h2c(next));
+        assertEquals(200, get(client(proxy), url(origin, "/third")).statusCode());
+        assertEquals(2, first.streams.get());
+        assertEquals(2, second.streams.get());
+        assertEquals(List.of("GET " + url(origin, "/third")), received.lines());
+    }
+
+    /**
+     * A request that fails over from a proxy with credentials, which left its stream unprocessed, to
+     * one without, carries none to it.
+     */
+    @Test
+    void aRequestFailedOverFromAProxyWithCredentialsCarriesNoneToTheNext() throws Exception {
+        GoingAwayProxy goingAway = new GoingAwayProxy();
+        closeables.add(goingAway);
+        Received received = new Received();
+        HttpProxyServer next = h2cProxy(received);
+        HttpProxyServer proxy = microProxy(chained(goingAway.address(), true, false, "user", "secret"), h2c(next));
+        assertEquals(200, get(client(proxy), url(origin, "/retried")).statusCode());
+        assertEquals(2, goingAway.streams.get());
+        assertEquals(1, received.requests.size());
+        assertEquals(null, received.requests.getFirst().proxyAuthorization());
     }
 
     @Test
