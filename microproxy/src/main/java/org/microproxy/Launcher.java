@@ -95,14 +95,18 @@ public final class Launcher {
               --reverse <spec>             reverse proxy to one upstream: [scheme://]host[:port]
               --reverse-cluster <cluster>  reverse proxy to several upstreams: a named group of servers,
                                            <name>=<scheme>://<host>:<port>[*<weight>][,...]
-                                           [balance:round_robin|least_request|random] (scheme http,
-                                           https or h2c; repeatable)
+                                           [balance:round_robin|least_request|random]
+                                           [connect_timeout_ms:<ms>] (scheme http, https or h2c;
+                                           repeatable)
               --reverse-route <route>      which requests go to which clusters: conditions, all of
                                            which must hold, then the clusters and their weights, as in
                                            'host:a.example prefix:/api -> api*95, canary*5'; host:,
                                            path:, prefix:, regex: and header:<name>[=<value>], or any
-                                           alone; a value with spaces goes in double quotes
-                                           (repeatable; the first that matches decides)
+                                           alone; a value with spaces goes in double quotes; after
+                                           the clusters, the route's own retry_on:, num_retries:,
+                                           per_try_timeout_ms:, retriable_status_codes: and
+                                           max_stream_duration_ms: (repeatable; the first that
+                                           matches decides)
               --keep-host-header           in reverse mode, keep the client's Host
               --normalize-path             remove dot segments from request paths (/a/../b is /b)
                                            before routing, filters and scripts see them

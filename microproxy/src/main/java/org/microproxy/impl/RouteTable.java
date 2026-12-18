@@ -32,8 +32,9 @@ final class RouteTable {
      * The request goes to {@code cluster}.
      *
      * @param cluster the cluster drawn from the route's
+     * @param route the route that matched, for its own settings
      */
-    record Matched(ClusterBalancer cluster) implements Decision {}
+    record Matched(ClusterBalancer cluster, Route route) implements Decision {}
 
     /** No route matched: {@code 502}. */
     record NoRoute() implements Decision {}
@@ -60,10 +61,13 @@ final class RouteTable {
     private final List<List<ClusterBalancer>> clusters = new ArrayList<>();
     private final boolean pathRoutes;
     private final ClusterBalancer.Random random;
+    /** Whether a route has settings of its own: a retry policy or a duration limit. */
+    private final boolean ownSettings;
 
     RouteTable(ReverseRoutes options, ClusterBalancer.Random random) {
         this.routes = options.routes();
         this.random = random;
+        this.ownSettings = routes.stream().anyMatch(r -> r.retryPolicy().isPresent() || r.maxStreamDuration().isPresent());
         Map<UpstreamCluster, ClusterBalancer> balancers = new HashMap<>();
         boolean paths = false;
         for (Route route : routes) {
@@ -75,6 +79,27 @@ final class RouteTable {
             paths |= route.path().isPresent() || route.pathPrefix().isPresent() || route.pathRegex().isPresent();
         }
         this.pathRoutes = paths;
+    }
+
+    /**
+     * The route {@code request} takes as it is now, without routing it: its target stays and no
+     * cluster is drawn; for its settings ({@link Route#retryPolicy()}, {@link
+     * Route#maxStreamDuration()}). Null when no route has settings, none matches, or the request
+     * would be refused. Its body is read for replay or by the filters ahead of the {@code
+     * clientToProxyRequest} filters, which see it in full, and so ahead of {@link #route}, which
+     * sees the request as they leave it.
+     */
+    Route early(HttpRequest request) {
+        if (!ownSettings || ProxyUtils.pathRefusal(request) != null || TunnelRouter.ambiguousHost(request)) return null;
+        String host = TunnelRouter.host(request.headers().get(HttpHeaderNames.HOST));
+        RoutePath path = pathRoutes ? RoutePath.of(request.uri()) : null;
+        int match;
+        try {
+            match = match(request, host, path == null ? null : path.path());
+        } catch (TooCostly | StackOverflowError e) {
+            return null;
+        }
+        return match < 0 ? null : routes.get(match);
     }
 
     /** The cluster named {@code name}; null for none. */
@@ -111,7 +136,7 @@ final class RouteTable {
             String target = path.path() + path.query();
             if (!target.equals(uri)) request.setUri(target);
         }
-        return new Matched(draw(routes.get(match).clusters(), clusters.get(match)));
+        return new Matched(draw(routes.get(match).clusters(), clusters.get(match)), routes.get(match));
     }
 
     /** The index of the first route that matches, or -1. */
