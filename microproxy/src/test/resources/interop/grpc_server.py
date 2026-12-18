@@ -14,6 +14,10 @@ The service interop.Interop, with generic handlers on raw bytes, so no generated
 * Hold (server streaming): sends "started", then blocks until the call ends, as the client's
   cancellation does.
 
+Also envoy.service.auth.v3.Authorization/Check (unary), hand-encoded too: a request whose "authorization"
+is "Bearer good" is allowed, with the header x-user set and authorization removed; with another, denied
+with 401; without one, the call fails with UNAVAILABLE.
+
 Stdout gets "LISTENING <port>" once bound, then one line per event: "CALL <method> ...",
 "WAIT remaining=<seconds|none>", "WAIT_ENDED active=<bool>", "HOLD remaining=<seconds|none>" and
 "HOLD_ENDED active=<bool>". It runs until stdin closes.
@@ -171,6 +175,24 @@ def hold(request, context):
         report(True)
 
 
+def header_option(name, value):
+    """envoy.config.core.v3.HeaderValueOption{header: {key, value}}."""
+    return field(1, field(1, name) + field(2, value))
+
+
+def check(request, context):
+    def entry(value):
+        """An entry of the header map."""
+        return field(3, field(1, "authorization") + field(2, value))
+
+    if entry("Bearer good") in request:
+        return field(1, b"") + field(3, field(2, header_option("x-user", "alice")) + field(5, "authorization"))
+    if b"authorization" in request:
+        denied = field(1, field(1, 401)) + field(2, header_option("www-authenticate", "Bearer")) + field(3, "who?")
+        return field(1, field(1, 16)) + field(2, denied)
+    context.abort(grpc.StatusCode.UNAVAILABLE, "no authorization")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--certificate")
@@ -192,7 +214,9 @@ def main():
     server = grpc.server(futures.ThreadPoolExecutor(max_workers=16), options=[
         ("grpc.max_send_message_length", MAX_MESSAGE),
         ("grpc.max_receive_message_length", MAX_MESSAGE)])
-    server.add_generic_rpc_handlers((grpc.method_handlers_generic_handler("interop.Interop", handlers),))
+    server.add_generic_rpc_handlers((grpc.method_handlers_generic_handler("interop.Interop", handlers),
+        grpc.method_handlers_generic_handler("envoy.service.auth.v3.Authorization",
+            {"Check": grpc.unary_unary_rpc_method_handler(check)})))
     if args.insecure:
         port = server.add_insecure_port("127.0.0.1:0")
     else:

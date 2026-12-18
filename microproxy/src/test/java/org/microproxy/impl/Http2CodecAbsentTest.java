@@ -113,6 +113,18 @@ class Http2CodecAbsentTest {
         }
     }
 
+    @Test
+    void aGrpcAuthorizationServiceNeedsTheCodecAndAnHttpOneDoesNot() throws Exception {
+        Class<?> type = load("org.microproxy.extras.ExternalAuthorization");
+        Method build = load("org.microproxy.extras.ExternalAuthorization$Builder").getMethod("build");
+        Method service = build.getDeclaringClass().getMethod("service", java.net.URI.class);
+        Object http = service.invoke(type.getMethod("builder").invoke(null), java.net.URI.create("http://a"));
+        ((AutoCloseable) build.invoke(http)).close();
+        Object grpc = service.invoke(type.getMethod("builder").invoke(null), java.net.URI.create("grpc://a"));
+        Throwable missing = assertThrows(java.lang.reflect.InvocationTargetException.class, () -> build.invoke(grpc)).getCause();
+        assertTrue(missing.getMessage().contains("http2-codec"), missing.toString());
+    }
+
     /** A pass-through FrameInterceptor from the isolated classes. */
     private Object passThrough(Class<?> interceptorType) {
         return Proxy.newProxyInstance(isolated, new Class<?>[] {interceptorType}, (proxy, method, args) -> switch (method.getName()) {

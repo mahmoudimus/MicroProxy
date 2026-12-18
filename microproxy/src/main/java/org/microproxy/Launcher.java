@@ -410,8 +410,10 @@ public final class Launcher {
                                            uncompressed, as br, gzip or deflate (the best the
                                            client accepts), as they stream; bodies of at least
                                            min-length bytes (default 30)
-              --ext-authz <url>            ask an HTTP authorization service about each request:
-                                           200 lets it through, any other answer is the client's
+              --ext-authz <url>            ask an authorization service about each request: 200 (or
+                                           OK) lets it through, any other answer is the client's;
+                                           http, https, or grpc://host:port or grpcs://host:port
+                                           for Envoy's gRPC protocol
               --ext-authz-timeout <millis>  longest wait for its answer (default 200); then 403
               --ext-authz-failure-mode-allow  let requests through when the service fails
               --ext-authz-allowed-headers <names>  client headers sent to the service
