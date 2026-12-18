@@ -197,7 +197,7 @@ See [Chained proxies](../guides/chained-proxies.md), [DNSSEC](../guides/dnssec.m
 | `--fault-abort <percent>:<status>` | answer that percentage of requests with that status (200 to 599) instead of forwarding them, with the `FI` flag (never a `CONNECT` with a 2xx) | `fault_abort` |
 | `--fault-header-control` | let the `x-envoy-fault-*` request headers add faults to a request, never remove the configured ones (off by default: any client could then delay or fail its requests) | `fault_header_control` |
 | `--compress-responses [min-length]` | compress text responses the server sent uncompressed with br, gzip or deflate (the best the client accepts), as they stream; only bodies of at least min-length bytes (default 30). See [Response compression](../guides/compression.md) | `compress_responses`, `compress_responses_min_length` |
-| `--ext-authz <url>` | ask an HTTP authorization service about each request: a 200 lets it through, any other answer is the client's ([External authorization](../guides/external-authorization.md)) | `ext_authz` |
+| `--ext-authz <url>` | ask an authorization service about each request, over HTTP or (`grpc://host:port`, `grpcs://host:port`) Envoy's gRPC protocol: a 200 or `OK` lets it through, any other answer is the client's ([External authorization](../guides/external-authorization.md)) | `ext_authz` |
 | `--ext-authz-timeout <millis>` | longest wait for the service's answer before a 403 (default 200) | `ext_authz_timeout` |
 | `--ext-authz-failure-mode-allow` | let requests through when the service times out or fails | `ext_authz_failure_mode_allow` |
 | `--ext-authz-allowed-headers <names>` | client request headers sent to the service, comma-separated (default none) | `ext_authz_allowed_headers` |

@@ -129,7 +129,7 @@ replay](../guides/addons.md)), and so are `--mitm` and its CA options.
 | `fault_header_control` | let the `x-envoy-fault-*` request headers add faults to a request, never remove the configured ones | `false` |
 | `compress_responses` | compress text responses the server sent uncompressed with `br`, `gzip` or `deflate`, as they stream (see [Response compression](../guides/compression.md)) | `false` |
 | `compress_responses_min_length` | the smallest `Content-Length` compressed; needs `compress_responses=true` | `30` |
-| `ext_authz` | URL of an HTTP authorization service asked about each request: a `200` lets it through, any other answer is the client's (see [External authorization](../guides/external-authorization.md)) | off |
+| `ext_authz` | URL of an authorization service asked about each request, over HTTP or (`grpc://host:port`, `grpcs://host:port`) Envoy's gRPC protocol: a `200` or `OK` lets it through, any other answer is the client's (see [External authorization](../guides/external-authorization.md)) | off |
 | `ext_authz_timeout` | milliseconds to wait for the service's answer before a `403` | `200` |
 | `ext_authz_failure_mode_allow` | let requests through when the service times out or fails | `false` |
 | `ext_authz_allowed_headers` | client request headers sent to the service, comma-separated | none |

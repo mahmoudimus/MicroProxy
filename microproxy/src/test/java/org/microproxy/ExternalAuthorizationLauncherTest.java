@@ -79,6 +79,12 @@ class ExternalAuthorizationLauncherTest {
     }
 
     @Test
+    void aGrpcServiceIsGivenByItsScheme() throws IOException {
+        assertEquals(URI.create("grpcs://authz:9191"), authz(parse("--port", "0", "--ext-authz", "grpcs://authz:9191")).service());
+        assertThrows(IllegalArgumentException.class, () -> parse("--ext-authz", "grpc://authz/check"));
+    }
+
+    @Test
     void badFlagsAreRefused() {
         IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
                 () -> parse("--ext-authz-timeout", "500"));

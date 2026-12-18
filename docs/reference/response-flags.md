@@ -46,7 +46,7 @@ as it did; trackers, filters, scripts (`ctx.failure`, `ctx.response_flags`,
 | the whole request did not arrive within `request_timeout` (`408` before the response) | none (`LR` if the response had started) | `request_overall_timeout` |
 | the exchange took longer than `max_stream_duration` (`408` before the response; the stream reset or the HTTP/1 connection closed after) | `DT` | `max_duration_timeout` |
 | the proxy authenticator refused the client (`407`) | `UAEX` | `auth_rejected` |
-| an [external authorization](../guides/external-authorization.md) service refused the request (its answer) / did not answer in time, failed or answered `5xx` (`403`) | `UAEX` (none with failure mode allow) | `ext_authz_denied` / `ext_authz_error` |
+| an [external authorization](../guides/external-authorization.md) service refused the request (its answer) / did not answer in time, failed or answered `5xx` or a `grpc-status` other than 0 (`403`) | `UAEX` (none with failure mode allow) | `ext_authz_denied` / `ext_authz_error` |
 | the [external authorization](../guides/external-authorization.md) check cannot carry the client's request (a control character in a header sent to the service) (`400`) | `DPE` | `ext_authz_invalid_request` |
 | the [overload manager](../guides/overload-manager.md)'s `stop_accepting_requests` refused it (`503`) | `OM` | `overload` |
 | a filter aborted the exchange (returned `null`) | `LR` | `filter_aborted` |

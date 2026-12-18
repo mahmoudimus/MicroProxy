@@ -2,6 +2,7 @@ package org.microproxy.extras;
 
 import java.io.IOException;
 import java.lang.System.Logger.Level;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -11,6 +12,7 @@ import java.net.http.HttpResponse.BodySubscribers;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -20,12 +22,14 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.function.BiPredicate;
 import java.util.function.LongSupplier;
@@ -40,6 +44,7 @@ import org.microproxy.SelectiveFilters;
 import org.microproxy.http.DefaultFullHttpResponse;
 import org.microproxy.http.FullHttpResponse;
 import org.microproxy.http.HttpHeaderNames;
+import org.microproxy.http.HttpHeaders;
 import org.microproxy.http.HttpMethod;
 import org.microproxy.http.HttpObject;
 import org.microproxy.http.HttpRequest;
@@ -50,10 +55,11 @@ import org.microproxy.stats.StatsRegistry;
 import org.microproxy.stats.StatsSource;
 
 /**
- * Asks an HTTP authorization service whether each request may proceed, as Envoy's {@code
- * ext_authz} filter does with an {@code http_service}. The service gets the request's method and
- * path and the headers {@linkplain Builder#allowedRequestHeaders chosen to be sent}, without the
- * body:
+ * Asks an authorization service whether each request may proceed, as Envoy's {@code ext_authz}
+ * filter does: an HTTP one (its {@code http_service}), or, at a {@code grpc} or {@code grpcs} URI, one
+ * that speaks Envoy's gRPC protocol (its {@code grpc_service}; see below). The service gets the
+ * request's method and path and the headers {@linkplain Builder#allowedRequestHeaders chosen to be
+ * sent}, without the body. An HTTP service answers:
  *
  * <ul>
  *   <li>{@code 200}: the request proceeds, with the {@linkplain Builder#allowedUpstreamHeaders
@@ -95,6 +101,26 @@ import org.microproxy.stats.StatsSource;
  * then the allowed headers of the client's request. Envoy also sends {@code Authorization} by
  * default; here only the headers named are sent.
  *
+ * <p><b>A gRPC service</b> is called by {@code envoy.service.auth.v3.Authorization/Check}, over HTTP/2 (with
+ * prior knowledge for {@code grpc}, over TLS for {@code grpcs}), which needs the {@code http2-codec} module.
+ * The settings mean the same; what differs:
+ *
+ * <ul>
+ *   <li>The {@code CheckRequest} has the request's id, method, path and query as the server will get
+ *       them, host, scheme, protocol, {@code Content-Length} and allowed headers, the time, the client's
+ *       address and the address it connected to.
+ *   <li>{@code status} {@code OK} allows the request. Of {@code ok_response}, the {@code headers} that are
+ *       {@linkplain Builder#allowedUpstreamHeaders allowed} are set on it, those with {@code append} added
+ *       to what the answer itself set before them, and {@code headers_to_remove} are then removed, whether
+ *       allowed or not, but for {@code Host} and the headers of one hop and of framing.
+ *       Response headers, query parameters and metadata are not applied.
+ *   <li>Any other {@code status}, or a {@code denied_response}, is a denial: the client gets its status
+ *       ({@code 403} unless it is from 200 to 599), headers and body.
+ *   <li>A failure is also an answer whose {@code grpc-status} is not 0 or is missing, one that is malformed
+ *       or over 1 MiB, one that says neither {@code status} nor {@code ok_response}, and an {@code
+ *       error_response}.
+ * </ul>
+ *
  * <p>The check runs in {@link HttpFilters#clientToProxyRequest} for the request head, after proxy
  * authentication, on the exchange's virtual thread, which waits for the answer (no longer than
  * the timeout). A {@code CONNECT} is checked like any request, and so are the requests inside an
@@ -119,6 +145,8 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
             "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade");
 
     private final URI service;
+    /** Whether the service is a gRPC one. */
+    private final boolean grpc;
     private final Duration timeout;
     private final boolean failureModeAllow;
     private final List<String> allowedRequestHeaders;
@@ -139,9 +167,15 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
     private final LongAdder failureModeAllowed = new LongAdder();
     private final LongAdder cacheHits = new LongAdder();
     private volatile HttpClient client;
+    private volatile GrpcUnaryClient grpcClient;
+    /** Guarded by this: no client is made any more. */
+    private boolean closed;
+    /** Whether it was logged that the service asks for changes the filter does not make. */
+    private final AtomicBoolean toldOfIgnored = new AtomicBoolean();
 
     private ExternalAuthorization(Builder b) {
         service = b.service;
+        grpc = isGrpc(service);
         destinationPolicy = b.destinationPolicy;
         timeout = b.timeout;
         failureModeAllow = b.failureModeAllow;
@@ -161,6 +195,11 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
                 return size() > max;
             }
         };
+    }
+
+    private static boolean isGrpc(URI service) {
+        String scheme = service.getScheme().toLowerCase(Locale.ROOT);
+        return scheme.equals("grpc") || scheme.equals("grpcs");
     }
 
     /**
@@ -329,10 +368,17 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
         return new Exchange(flowContext);
     }
 
-    /** Stops the HTTP client this filter made, aborting the checks in progress. */
+    /** Stops the client this filter made, aborting the checks in progress. */
     @Override
     public void close() {
-        HttpClient c = client;
+        GrpcUnaryClient g;
+        HttpClient c;
+        synchronized (this) {
+            closed = true;
+            g = grpcClient;
+            c = client;
+        }
+        if (g != null) g.close();
         if (c != null && closesClient) c.shutdownNow();
     }
 
@@ -340,12 +386,16 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
     // Checks
     // ---------------------------------------------------------------------------------------
 
-    /** The service's answer: a {@code 200}'s headers, or a denial to send to the client. */
-    record Answer(int status, List<Map.Entry<String, String>> headers, byte[] body) {
-        boolean allows() {
-            return status == 200;
-        }
-    }
+    /**
+     * The service's answer.
+     *
+     * @param allows whether the request may proceed
+     * @param status a denial's
+     * @param headers those to set on the request if they are allowed upstream, or a denial's
+     * @param remove the headers to remove from a request that may proceed
+     * @param body a denial's
+     */
+    record Answer(boolean allows, int status, List<Map.Entry<String, String>> headers, List<String> remove, byte[] body) {}
 
     private record Cached(Answer answer, long expiresAt) {}
 
@@ -356,20 +406,27 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
      * its address otherwise, internal or not (an IP literal is allowed as it is). The JDK's HTTP
      * client connects by itself, so this is checked just before, from the same lookup it makes: a
      * name that answers differently in the moment between is not caught here. The client never
-     * follows a redirect ({@code Redirect.NEVER}), so nothing else is connected to.
+     * follows a redirect ({@code Redirect.NEVER}), so nothing else is connected to. (The gRPC client
+     * connects to the very addresses judged here.)
      */
     private void checkServiceAddress() throws IOException {
-        if (destinationPolicy.permitsAll()) return;
+        if (!destinationPolicy.permitsAll()) serviceAddresses();
+    }
+
+    /** The service's addresses, all of which may be connected to. */
+    private List<InetAddress> serviceAddresses() throws IOException {
         String host = service.getHost();
         if (host.startsWith("[") && host.endsWith("]")) host = host.substring(1, host.length() - 1);
-        java.net.InetAddress literal = DestinationPolicy.parseLiteral(host);
+        InetAddress literal = DestinationPolicy.parseLiteral(host);
         // (A literal is the configured address, as written; the one that is a metadata endpoint needs a CIDR too.)
-        java.net.InetAddress[] addresses = literal != null ? new java.net.InetAddress[] {literal}
-                : java.net.InetAddress.getAllByName(host);
-        for (java.net.InetAddress address : addresses) {
-            DestinationPolicy.Verdict verdict = destinationPolicy.checkConfigured(address);
-            if (verdict.denied()) throw refused(verdict);
+        InetAddress[] addresses = literal != null ? new InetAddress[] {literal} : InetAddress.getAllByName(host);
+        if (!destinationPolicy.permitsAll()) {
+            for (InetAddress address : addresses) {
+                DestinationPolicy.Verdict verdict = destinationPolicy.checkConfigured(address);
+                if (verdict.denied()) throw refused(verdict);
+            }
         }
+        return List.of(addresses);
     }
 
     private static IOException refused(DestinationPolicy.Verdict verdict) {
@@ -377,11 +434,12 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
                 + verdict.reason().code() + "); allow its block with the destination policy");
     }
 
-    private HttpClient client() {
+    private HttpClient client() throws IOException {
         HttpClient c = client;
         if (c != null) return c;
         synchronized (this) {
             if (client == null) {
+                if (closed && ownClient == null) throw new IOException("the filter is closed");
                 client = ownClient != null ? ownClient : HttpClient.newBuilder()
                         .connectTimeout(timeout)
                         .followRedirects(HttpClient.Redirect.NEVER)
@@ -389,6 +447,20 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
                         .build();
             }
             return client;
+        }
+    }
+
+    private GrpcUnaryClient grpcClient() throws IOException {
+        GrpcUnaryClient g = grpcClient;
+        if (g != null) return g;
+        synchronized (this) {
+            if (grpcClient == null) {
+                if (closed) throw new IOException("the filter is closed");
+                grpcClient = new GrpcUnaryClient(service, this::serviceAddresses,
+                        ownClient == null ? null : ownClient.sslContext(),
+                        ownClient == null ? null : ownClient.sslParameters(), clock);
+            }
+            return grpcClient;
         }
     }
 
@@ -446,7 +518,95 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
             if (name.startsWith(":")) return;
             for (String v : values) headers.add(Map.entry(name, v));
         });
-        return new Answer(status, List.copyOf(headers), response.body());
+        return new Answer(status == 200, status, List.copyOf(headers), List.of(), response.body());
+    }
+
+    /** Asks the gRPC service about {@code request}; throws on any failure. */
+    Answer askGrpc(HttpRequest request, FlowContext flow) throws IOException, InterruptedException, TimeoutException {
+        byte[] check = CheckMessages.request(checkAttributes(request, flow));
+        return answer(CheckMessages.response(grpcClient().call(CheckMessages.PATH, check, MAX_BODY, timeout)));
+    }
+
+    /** What a gRPC service is told of {@code request}. */
+    private CheckMessages.Request checkAttributes(HttpRequest request, FlowContext flow) {
+        String target = request.uri();
+        boolean connect = HttpMethod.CONNECT.equals(request.method());
+        String path = connect ? "" : pathAndQuery(target);
+        Map<String, String> headers = new LinkedHashMap<>();
+        for (String name : allowedRequestHeaders) {
+            List<String> values = request.headers().getAll(name);
+            if (!values.isEmpty()) headers.put(name, String.join(name.equals("cookie") ? "; " : ",", values));
+        }
+        String id = flow.trace().requestId();
+        return new CheckMessages.Request(id != null ? id : UUID.randomUUID().toString(), request.method().name(),
+                path != null ? path : target, connect ? target : authority(target, request),
+                connect ? "" : Specs.scheme(Specs.url(request, flow)), flow.getHttpVersion().text(), bodySize(request, flow),
+                headers, Instant.now(), flow.getClientAddress(), flow.getLocalAddress());
+    }
+
+    /** The length of the request's body as its head has it; -1 when it does not say. */
+    private static long bodySize(HttpRequest request, FlowContext flow) {
+        String length = request.headers().get(HttpHeaderNames.CONTENT_LENGTH);
+        if (length == null) {
+            return request.headers().contains(HttpHeaderNames.TRANSFER_ENCODING)
+                    || flow.getHttpVersion().majorVersion() > 1 ? -1 : 0;
+        }
+        try {
+            return Long.parseLong(length.strip());
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
+    /**
+     * What {@code r} says, as an answer. Whatever can be read as a denial is one, so that what is wrong with
+     * the rest of it does not make it a failure, which {@linkplain Builder#failureModeAllow failure mode
+     * allow} would let through.
+     */
+    private Answer answer(CheckMessages.Response r) throws IOException {
+        if (r.kind == 5) throw new IOException("the authorization service answered with an error_response");
+        if (r.code != 0 || r.kind == 2) {
+            boolean denied = r.kind == 2;
+            int status = denied && r.httpStatus >= 200 && r.httpStatus <= 599 ? (int) r.httpStatus : 403;
+            List<Map.Entry<String, String>> headers = new ArrayList<>();
+            for (CheckMessages.Header h : r.headers) {
+                if (denied && isHeader(h.name(), h.value())) headers.add(Map.entry(h.name(), h.value().strip()));
+            }
+            // (A 204 or 304 is sent without its body anyway.)
+            return new Answer(false, status, List.copyOf(headers), List.of(), status == 205 ? new byte[0] : r.body);
+        }
+        if (!r.hasStatus && r.kind == 0) throw new IOException("an authorization answer without a status");
+        List<Map.Entry<String, String>> headers = new ArrayList<>();
+        boolean ignored = r.unsupported;
+        for (CheckMessages.Header h : r.headers) {
+            String name = h.name().toLowerCase(Locale.ROOT);
+            if (!allowedUpstreamHeaders.contains(name)) {
+                ignored = true;
+                continue;
+            }
+            if (!isHeader(name, h.value())) throw new IOException("an invalid value for the header " + name);
+            if (!h.append()) headers.removeIf(e -> e.getKey().equals(name));
+            headers.add(Map.entry(name, h.value().strip()));
+        }
+        if (ignored && toldOfIgnored.compareAndSet(false, true)) {
+            LOG.log(Level.WARNING, "the authorization service asks for changes ext_authz does not make: request headers"
+                    + " that are not among the allowed upstream headers, response headers or query parameters");
+        }
+        return new Answer(true, 200, List.copyOf(headers), List.copyOf(r.remove), new byte[0]);
+    }
+
+    /** Whether {@code name} is a token and {@code value} has no control characters. */
+    private static boolean isHeader(String name, String value) {
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c < ' ' && c != '\t' || c == 0x7f) return false;
+        }
+        try {
+            new HttpHeaders().add(name, value);
+            return true;
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
     }
 
     /**
@@ -686,6 +846,10 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
                 }
                 if (!values.isEmpty()) request.headers().set(name, values);
             }
+            for (String name : answer.remove()) {
+                // (Without its Host or its framing it would be another request, or none.)
+                if (!NOT_SENT.contains(name.toLowerCase(Locale.ROOT))) request.headers().remove(name);
+            }
             return null;
         }
         denied.increment();
@@ -726,14 +890,16 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
                 cacheHits.increment();
                 return apply(answer, request, flow);
             }
-            java.net.http.HttpRequest check;
-            try {
-                check = checkRequest(request, flow);
-            } catch (IllegalArgumentException e) {
-                return invalid(request, e);
+            java.net.http.HttpRequest check = null;
+            if (!grpc) {
+                try {
+                    check = checkRequest(request, flow);
+                } catch (IllegalArgumentException e) {
+                    return invalid(request, e);
+                }
             }
             try {
-                answer = ask(check);
+                answer = grpc ? askGrpc(request, flow) : ask(check);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 return failed(request, e);
@@ -805,7 +971,9 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
 
         /**
          * The authorization service: an {@code http} or {@code https} URI with a host, whose path
-         * (if any) prefixes the client's path, and without a query or fragment. Required.
+         * (if any) prefixes the client's path, and without a query or fragment; or, for a service
+         * of Envoy's gRPC protocol, a {@code grpc} (cleartext, port 80 unless given) or {@code grpcs} (TLS,
+         * port 443) URI of a host alone, such as {@code grpc://authz.internal:9191}. Required.
          *
          * @param service the service's URI
          * @return this builder
@@ -814,14 +982,17 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
         public Builder service(URI service) {
             Objects.requireNonNull(service, "service");
             String scheme = service.getScheme();
-            if (scheme == null || !(scheme.equalsIgnoreCase("http") || scheme.equalsIgnoreCase("https"))
+            if (scheme == null || !List.of("http", "https", "grpc", "grpcs").contains(scheme.toLowerCase(Locale.ROOT))
                     || service.getHost() == null) {
-                throw new IllegalArgumentException("ext_authz service must be an http or https URI with a host: "
+                throw new IllegalArgumentException("ext_authz service must be an http, https, grpc or grpcs URI with a host: "
                         + service);
             }
             if (service.getRawQuery() != null || service.getRawFragment() != null) {
                 throw new IllegalArgumentException("ext_authz service URI may not have a query or fragment: "
                         + service);
+            }
+            if (isGrpc(service) && (service.getRawUserInfo() != null || !List.of("", "/").contains(service.getRawPath()))) {
+                throw new IllegalArgumentException("a gRPC ext_authz service URI has a host and a port only: " + service);
             }
             this.service = service;
             return this;
@@ -877,7 +1048,7 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
          * default. {@code Host}, {@code Content-Length}, {@code Proxy-Authorization} and
          * hop-by-hop headers cannot be sent ({@code X-Forwarded-Host} carries the host). A
          * request whose value for one of them cannot be sent (a control character, say) gets
-         * {@code 400}.
+         * {@code 400}; a gRPC service can be sent any value.
          *
          * @param names header names
          * @return this builder
@@ -890,7 +1061,7 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
         }
 
         /**
-         * The headers of a {@code 200} answer set on the request before it goes on, by name
+         * The headers of a {@code 200} (or gRPC {@code OK}) answer set on the request before it goes on, by name
          * (case-insensitive). None by default. Only the service sets them: the filter removes the
          * client's copies from every request it lets through, a {@code 200} without the header,
          * failure mode allow and requests {@link #when} skips included. (Envoy keeps the client's
@@ -967,7 +1138,8 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
         /**
          * The HTTP client to call the service with, such as one with a TLS context for a private
          * CA. It is not closed by {@link ExternalAuthorization#close()}, and its own timeouts and
-         * proxy apply. It must not follow redirects ({@link HttpClient.Redirect#NEVER}): a service
+         * proxy apply. (For a {@code grpcs} service, only its TLS context, protocols and cipher suites are
+         * used: the JDK's client cannot make the calls.) It must not follow redirects ({@link HttpClient.Redirect#NEVER}): a service
          * that redirects would send the proxy to a server nobody judged. By default the filter
          * makes one: no proxy, no redirects, the check timeout as connect timeout.
          *
@@ -1054,12 +1226,16 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
          *
          * @return the configured filter
          * @throws IllegalStateException if no service was set, or only one of the cache key
-         *     headers and the cache TTL was
+         *     headers and the cache TTL was, or a gRPC service without the {@code http2-codec} module
          */
         public ExternalAuthorization build() {
             if (service == null) throw new IllegalStateException("ext_authz needs a service URI");
             if (cacheKeyHeaders.isEmpty() != cacheTtl.isZero()) {
                 throw new IllegalStateException("ext_authz caching needs both cache key headers and a cache TTL");
+            }
+            if (isGrpc(service) && !GrpcUnaryClient.available()) {
+                throw new IllegalStateException("a gRPC ext_authz service needs the http2-codec module"
+                        + " (io.github.mahmoudimus:http2-codec) on the class path");
             }
             return new ExternalAuthorization(this);
         }

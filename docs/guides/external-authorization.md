@@ -1,8 +1,8 @@
 # External authorization
 
-Ask an HTTP authorization service whether each request may proceed, as Envoy's `ext_authz`
-filter does with an HTTP service: a `200` lets the request through and can add headers to it, and
-any other answer is what the client gets. Use this page to keep access decisions in one service
+Ask an authorization service, over HTTP or Envoy's gRPC protocol, whether each request may proceed,
+as Envoy's `ext_authz` filter does: a `200` (or an `OK`) lets the request through and can add headers to
+it, and any other answer is what the client gets. Use this page to keep access decisions in one service
 for several proxies, with a timeout, fail open or fail closed, and a cache of answers.
 
 `org.microproxy.extras.ExternalAuthorization` is a filters source. It calls the service with the
@@ -21,6 +21,9 @@ ExternalAuthorization authz = ExternalAuthorization.builder()
         .build();
 MicroProxy.bootstrap().plusFiltersSource(authz).start();
 ```
+
+A service that implements `envoy.service.auth.v3.Authorization` is given as a `grpc` or `grpcs` URI
+instead; [below](#a-grpc-service) is what then differs. The rest of this page holds for both.
 
 ## What the service is sent
 
@@ -65,6 +68,55 @@ A request with a header value the check cannot carry is bad input, not a failure
 it never reaches the service, gets `400`, and does not count in `ext_authz.error`, so failure
 mode allow does not let it through.
 
+## A gRPC service
+
+With `service(URI.create("grpc://authz.internal:9191"))` (or `--ext-authz grpc://authz.internal:9191`)
+the filter calls `envoy.service.auth.v3.Authorization/Check` instead, as Envoy does with a
+`grpc_service`. `grpc` is HTTP/2 over cleartext (with prior knowledge, port 80 unless given); `grpcs`
+is HTTP/2 over TLS (port 443), and the certificate must be valid for the URI's host. The URI has a host and a port only. It
+needs the `http2-codec` module: without it, `build()` throws `IllegalStateException`. The settings, the
+failure mode, the cache, the stats and the flags are the same.
+
+**The `CheckRequest`** has, under `attributes`:
+
+- `source` and `destination`: the client's address and the proxy's address it connected to;
+- `request.time`, and in `request.http`: `id` (the tracer's request id, else a random UUID), `method`, `path`,
+  `host`, `scheme`, `protocol`, `size` (the `Content-Length`, `-1` when the length is not known) and `headers`.
+
+`path` is the path and query exactly as the server will get them: dot segments are **not** removed, so a
+service that decides by path has to normalize it itself. A `CONNECT` has no `path` and no `scheme`; its `host` is the
+target. `headers` has the client's headers named in `allowedRequestHeaders` and no others, with
+lower-case names and several values joined with `,` (`cookie` with `; `). Bytes that are not UTF-8 are replaced
+with `!`, as Envoy does, so that any request can be checked (none gets `400`). The body, the TLS session, the
+certificate's principal and context extensions are not sent.
+
+**The `CheckResponse`**:
+
+| the service answers | the request |
+|---|---|
+| `status` `OK` (0), or no `status` and an `ok_response` | proceeds, changed as below |
+| another `status`, or any `denied_response` | the client gets `denied_response`'s `status` (`403` if there is none or it is not from 200 to 599), `headers` and `body`. A header that is not valid, or is one of framing or of one hop (`Content-Length`, `Connection`, ...), is left out |
+| a `grpc-status` other than 0 or none at all, a malformed message, one over 1 MiB, a compressed one, one with neither `status` nor `ok_response`, an `error_response`, a reset or closed connection, or no whole answer within the timeout | is a failure: `403`, or with `failureModeAllow(true)` proceeds |
+
+Of an `ok_response`:
+
+- `headers` named in `allowedUpstreamHeaders` are set on the request, with the client's copies removed as for an HTTP
+  service. One with `append` is added to those this answer has set before it, never to the client's.
+  (`append_action` is ignored here, as in Envoy.) A value that is not valid, such as one with a line break, is a failure.
+- `headers_to_remove` are then removed from the request, allowed or not, but for `Host`, `Content-Length`,
+  `Transfer-Encoding`, `Connection` and the other headers of framing and of one hop, which the service cannot
+  change in any way.
+- Other `headers`, `response_headers_to_add` and the query parameter fields are not applied; a warning is logged the first
+  time. `dynamic_metadata` is ignored.
+
+Envoy applies every header of an `ok_response`, appends to the client's values, and lets an answer
+without any `status` through. Here the list is the limit, as for an HTTP service.
+
+Connections are kept for a minute for the next check, with one check at a time on each. A check that fails on a
+kept connection before any of its answer arrived is made once more on a new connection, within the same timeout.
+To trust a private CA, pass an `HttpClient` with its `sslContext`: the filter uses its TLS context,
+protocols and cipher suites, and nothing else of it.
+
 ## Where the service may be
 
 The service is the operator's own configuration, so it needs no `--allow-internal`: a service on
@@ -75,7 +127,8 @@ address, `fd00:ec2::/32`, `168.63.129.16` or another provider's metadata address
 CIDR. Pass the proxy's policy with `ExternalAuthorization.builder().destinationPolicy(policy)` (the
 command line and the properties file use the proxy's own). The JDK's HTTP client connects by
 itself, so this is checked from a lookup just before each call; the client never follows a
-redirect, so no other destination is connected to.
+redirect, so no other destination is connected to. A gRPC service is connected to at the very
+addresses that were checked.
 
 ## Timeout and failure mode
 
@@ -108,7 +161,7 @@ it so, in any mix of the two: after the limiter of `max_concurrent_per_client`, 
 
 | flag | property | meaning |
 |---|---|---|
-| `--ext-authz <url>` | `ext_authz` | the service; turns the filter on |
+| `--ext-authz <url>` | `ext_authz` | the service (`http`, `https`, `grpc` or `grpcs`); turns the filter on |
 | `--ext-authz-timeout <millis>` | `ext_authz_timeout` | default `200` |
 | `--ext-authz-failure-mode-allow` | `ext_authz_failure_mode_allow` | let requests through when the service fails (default `false`) |
 | `--ext-authz-allowed-headers <names>` | `ext_authz_allowed_headers` | client headers sent to the service, comma-separated |
@@ -120,6 +173,7 @@ it so, in any mix of the two: after the limiter of `max_concurrent_per_client`, 
 ```sh
 microproxy --ext-authz http://127.0.0.1:9000/check \
     --ext-authz-allowed-headers authorization --ext-authz-allowed-upstream-headers x-user
+microproxy --ext-authz grpc://127.0.0.1:9191 --ext-authz-allowed-headers authorization
 ```
 
 Flags change a filter from the `--config` file, keeping the rest of its settings.
@@ -133,5 +187,5 @@ under `ext_authz_2`. `authz.stats()` returns the same counts. Refused requests c
 `ext_authz_error` (`DPE` and `ext_authz_invalid_request` for a request the check cannot carry),
 so `%RESPONSE_FLAGS%` and `%RESPONSE_CODE_DETAILS%` in access logs show them.
 
-Not done yet: Envoy's gRPC `Authorization` service, and changing the check per request from a
+Not done yet: sending the request's body to the service, and changing the check per request from a
 Starlark script.
