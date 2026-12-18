@@ -1,0 +1,15 @@
+package org.microproxy.impl;
+
+import org.microproxy.HttpProxyServer;
+
+/** What a running proxy's HTTP/2 connections to servers are, for the tests of {@code org.microproxy}. */
+public final class Http2Probe {
+
+    private Http2Probe() {}
+
+    /** How many streams the proxy's HTTP/2 connections to servers have reserved or open now. */
+    public static int streams(HttpProxyServer proxy) {
+        Http2Origins origins = ((DefaultHttpProxyServer) proxy).http2Origins;
+        return origins == null ? 0 : origins.connections().stream().mapToInt(Http2UpstreamConnection::streamCount).sum();
+    }
+}

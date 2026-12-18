@@ -181,7 +181,23 @@ final class OutlierDetector {
     void result(ChainedProxy proxy, String hostAndPort, int status, Supplier<List<ChainedProxy>> route,
             List<String> endpoints) {
         ChainedProxy via = direct(proxy) ? null : proxy;
-        String key = key(via, hostAndPort);
+        count(key(via, hostAndPort), via == null, hostAndPort, () -> clusterName.apply(via, hostAndPort),
+                () -> counters.apply(via, hostAndPort), status, route, endpoints);
+    }
+
+    /**
+     * Counts a result as {@link #result(ChainedProxy, String, int, Supplier, List)} does, for the
+     * upstream a connection went through as it was made: by its {@code key} ({@link #key}) and its
+     * cluster's {@code name} and {@code stats}, recorded then, so that no chained proxy's code runs
+     * while the connection is held.
+     */
+    void result(String key, String hostAndPort, String name, Counters stats, int status,
+            Supplier<List<ChainedProxy>> route, List<String> endpoints) {
+        count(key, key.startsWith(DIRECT_KEY), hostAndPort, () -> name, () -> stats, status, route, endpoints);
+    }
+
+    private void count(String key, boolean direct, String hostAndPort, Supplier<String> name,
+            Supplier<Counters> stats, int status, Supplier<List<ChainedProxy>> route, List<String> endpoints) {
         long now = clock.getAsLong();
         if (status < 500 || status > 599) {
             upstreams.computeIfPresent(key, (k, u) -> {
@@ -198,7 +214,7 @@ final class OutlierDetector {
         boolean gateway = status == 502 || status == 503 || status == 504;
         boolean[] detected = new boolean[2];
         upstreams.compute(key, (k, u) -> {
-            if (u == null) u = new Upstream(clusterName.apply(via, hostAndPort));
+            if (u == null) u = new Upstream(name.get());
             refresh(k, u, now);
             u.lastSeen = now;
             if (u.ejectedUntil != 0) return u;
@@ -217,9 +233,9 @@ final class OutlierDetector {
             }
             return u;
         });
-        List<String> peers = via == null ? endpoints : List.of();
-        if (detected[0]) detected(key, via, hostAndPort, Type.CONSECUTIVE_GATEWAY_FAILURE, route, peers);
-        if (detected[1]) detected(key, via, hostAndPort, Type.CONSECUTIVE_5XX, route, peers);
+        List<String> peers = direct ? endpoints : List.of();
+        if (detected[0]) detected(key, hostAndPort, name, stats, Type.CONSECUTIVE_GATEWAY_FAILURE, route, peers);
+        if (detected[1]) detected(key, hostAndPort, name, stats, Type.CONSECUTIVE_5XX, route, peers);
         if (upstreams.size() >= sweepAt) sweep(now);
     }
 
@@ -229,9 +245,9 @@ final class OutlierDetector {
      * max_ejection_percent} of the request's routes ({@code endpoints} instead, when not empty), or
      * the detection is not enforced.
      */
-    private void detected(String key, ChainedProxy via, String hostAndPort, Type type,
+    private void detected(String key, String hostAndPort, Supplier<String> name, Supplier<Counters> counted, Type type,
             Supplier<List<ChainedProxy>> route, List<String> endpoints) {
-        Counters stats = counters.apply(via, hostAndPort);
+        Counters stats = counted.get();
         // The request's routes, as the upstreams that may not all be ejected: Envoy's cluster.
         // (Asked for before the lock: it may call the chained proxy manager.)
         Set<String> group = new HashSet<>();
@@ -261,7 +277,7 @@ final class OutlierDetector {
             if (enforcing < 100 && (enforcing <= 0 || ThreadLocalRandom.current().nextInt(100) >= enforcing)) return;
             long[] until = new long[1];
             upstreams.compute(key, (k, u) -> {
-                if (u == null) u = new Upstream(clusterName.apply(via, hostAndPort));
+                if (u == null) u = new Upstream(name.get());
                 refresh(k, u, now);
                 // Envoy's backoff: one more ejection, as long as the time it multiplies is under the cap.
                 if (u.ejections * baseNanos < maxNanos + baseNanos) u.ejections++;
@@ -278,7 +294,7 @@ final class OutlierDetector {
             stats.enforced(type);
             if (LOG.isLoggable(System.Logger.Level.DEBUG)) {
                 LOG.log(System.Logger.Level.DEBUG, "outlier detection: ejecting "
-                        + (via == null ? hostAndPort : "chained proxy " + UpstreamCircuitBreakers.proxyAddress(via))
+                        + (key.startsWith(DIRECT_KEY) ? hostAndPort : "chained proxy " + key.substring(PROXY_KEY.length()))
                         + " for " + until[0] / 1_000_000 + " ms (" + type.statName + ")");
             }
         } finally {
@@ -388,10 +404,14 @@ final class OutlierDetector {
 
     /** The upstream's key, as {@link UpstreamCircuitBreakers} keys it. */
     static String key(ChainedProxy proxy, String hostAndPort) {
-        if (direct(proxy)) return "host|" + hostAndPort.toLowerCase(java.util.Locale.ROOT);
+        if (direct(proxy)) return DIRECT_KEY + hostAndPort.toLowerCase(java.util.Locale.ROOT);
         String address = UpstreamCircuitBreakers.proxyAddress(proxy);
-        return "proxy|" + (address == null ? "?" : address);
+        return PROXY_KEY + (address == null ? "?" : address);
     }
+
+    /** What begins the key of an upstream reached directly, and of one through a chained proxy. */
+    private static final String DIRECT_KEY = "host|";
+    private static final String PROXY_KEY = "proxy|";
 
     /** What is known of one upstream; guarded by its map entry ({@link ConcurrentHashMap#compute}). */
     private static final class Upstream {

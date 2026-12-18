@@ -73,9 +73,10 @@ final class Http2UpstreamStream extends ServerConnection implements StreamSocket
         this.connection = connection;
         this.coalesced = coalesced;
         this.outlierKey = chainedProxy == null ? OutlierDetector.key(null, hostAndPort) : connection.carrier.outlierKey;
-        // A coalesced stream's requests count in its own server's cluster, its connection in the other's.
-        this.cluster = coalesced ? connection.server.stats.cluster(connection.carrier.chainedProxy, hostAndPort)
-                : connection.carrier.cluster;
+        // A coalesced stream's requests count in its own server's cluster, its connection in the other's;
+        // through a chained proxy, the proxy's, which is its connection's: no getter runs under the lock.
+        this.cluster = coalesced && direct(connection.carrier.chainedProxy)
+                ? connection.server.stats.cluster(null, hostAndPort) : connection.carrier.cluster;
         this.state = state;
         this.logPrefix = state.logPrefix;
         // A stream is a reused connection as far as retries go: one the server never processed
@@ -86,6 +87,10 @@ final class Http2UpstreamStream extends ServerConnection implements StreamSocket
     @Override
     boolean multiplexed() {
         return true;
+    }
+
+    private static boolean direct(ChainedProxy proxy) {
+        return proxy == null || proxy == org.microproxy.ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION;
     }
 
     /** The connection the stream's HTTP/2 connection runs over. */
