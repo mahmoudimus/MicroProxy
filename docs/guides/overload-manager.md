@@ -125,7 +125,7 @@ turned off (`0`), stays as it is.
 
 | timer | what it is | Envoy's timer |
 |---|---|---|
-| `idle_connection` | the idle connection timeout of client connections: a new connection's wait for its first bytes, an HTTP/1 connection's wait for its next request (and the reads of that request, which share the socket's read timeout), an HTTP/2 connection's time with no stream open | `HTTP_DOWNSTREAM_CONNECTION_IDLE` |
+| `idle_connection` | the idle connection timeout of client connections: a new connection's wait for its first bytes, an HTTP/1 connection's wait for its next request (and the reads of that request, which share the socket's read timeout), an HTTP/2 connection's time with no stream open, an HTTP/3 connection's time without a packet from the client and with no request stream open | `HTTP_DOWNSTREAM_CONNECTION_IDLE` |
 | `request_head` | HTTP/1's `request_head_timeout`, the deadline for a whole request head: the slowloris deadline, 30 seconds by default | none |
 | `stream_idle` | an HTTP/2 or HTTP/3 stream's `stream_idle_timeout` (the idle connection timeout when it is unset, and a filter's choice when it makes one) while the request body is read | `HTTP_DOWNSTREAM_STREAM_IDLE` |
 
@@ -149,11 +149,25 @@ or `--overload-timer-minimum request_head=1000 --overload-timer-minimum stream_i
 A timeout is read when a wait starts, so a scale that rises shortens the waits that start after
 it; one in progress keeps the timeout it started with. An HTTP/1 connection reads the idle timeout
 before each wait for a request, an HTTP/2 connection at each check of its idle timer (at least
-once a second), and a stream at each wait for body data. Not scaled: an HTTP/3 connection's idle
-timeout, which QUIC fixes when the listener starts (`max_idle_timeout`); the idle timeout of
+once a second), and a stream at each wait for body data. Not scaled: the idle timeout of
 waits for servers; and tunnels (`CONNECT`, WebSockets), which keep the idle connection timeout.
 The session inside an intercepted `CONNECT` on an HTTP/2 or HTTP/3 stream keeps its idle timeout
 as well; its request heads' `request_head_timeout` is scaled.
+
+An HTTP/3 connection's idle timer is QUIC's, and it follows the scale at once, for connections that are
+idle already too: one idle for longer than the new timeout is closed when the scale rises, and the full
+timeout counts again when it falls. Client and proxy agree on the full timeout in the handshake
+(`max_idle_timeout`, the smaller of both sides') and the proxy can only shorten it on its side, so:
+
+- The client is not told of the shorter timeout. Where the agreed one ends the connection without a word on
+  both sides, the proxy closes it with `CONNECTION_CLOSE`, `H3_NO_ERROR` and the reason `idle`, as RFC 9000
+  section 10.1 asks of an endpoint that gives up early. No `GOAWAY` comes first. A request that crosses the
+  close on its way fails, as one does on an HTTP/1 connection that closes while idle.
+- A connection with a request stream open, a tunnel or a WebSocket included, keeps the agreed timeout.
+- Any packet from the client starts the time again, a QUIC PING included.
+- However short the minimum, the timeout is at least three times QUIC's probe timeout, which grows with the
+  round-trip time (RFC 9000 section 10.1).
+- Trackers hear of it (`connectionTimedOut`), and the stats count it, as a timeout.
 
 ## Readiness
 

@@ -7621,6 +7621,18 @@ final class ClientConnection implements Runnable {
         }
     }
 
+    /** The scale of {@code reduce_timeouts} has changed: QUIC's idle timer follows it. (The others are read as waits start.) */
+    void idleTimeoutScaled() {
+        Http3Connection h3 = http3;
+        if (h3 != null) h3.limitIdleTimeout();
+    }
+
+    /** An HTTP/3 connection's {@link Http3Connection#idleLimitMillis()}; null for others. */
+    Integer http3IdleLimit() {
+        Http3Connection h3 = http3;
+        return h3 == null ? null : h3.idleLimitMillis();
+    }
+
     /** How long a closed HTTP/2 or HTTP/3 connection waits for its streams' threads to end. */
     private static final long STREAMS_END_WAIT_NANOS = TimeUnit.SECONDS.toNanos(5);
 

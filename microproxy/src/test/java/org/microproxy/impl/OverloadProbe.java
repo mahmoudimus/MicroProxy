@@ -176,6 +176,10 @@ public final class OverloadProbe {
             overload.refresh();
         }
 
+        public void onTimeoutsScaled(Runnable changed) {
+            overload.onTimeoutsScaled(changed);
+        }
+
         public double scale(OverloadAction action) {
             return overload.scale(action);
         }
@@ -264,8 +268,21 @@ public final class OverloadProbe {
             overload.stop();
         }
 
+        /** Whether {@code thread} waits in stop() for a callback to end. */
+        public boolean waitsForCallbacks(Thread thread) {
+            java.lang.management.ThreadInfo info = java.lang.management.ManagementFactory.getThreadMXBean()
+                    .getThreadInfo(thread.threadId());
+            return info != null && info.getThreadState() == Thread.State.WAITING && info.getLockInfo() != null
+                    && info.getLockInfo().getIdentityHashCode() == System.identityHashCode(overload.callbacksMonitor());
+        }
+
         public int gcListeners() {
             return overload.gcListeners();
         }
+    }
+
+    /** The limits that QUIC's idle timeout has on the proxy's HTTP/3 connections, in ms, 0 for none. */
+    public static java.util.List<Integer> idleLimits(HttpProxyServer proxy) {
+        return ((DefaultHttpProxyServer) proxy).http3IdleLimits();
     }
 }

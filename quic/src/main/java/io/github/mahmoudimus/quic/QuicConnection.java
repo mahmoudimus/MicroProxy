@@ -345,6 +345,32 @@ public final class QuicConnection implements AutoCloseable {
         driver.wake();
     }
 
+    /**
+     * Closes the connection once it has been idle for {@code limit}, when that is shorter than the
+     * negotiated idle timeout and the peer has no bidirectional stream open. The idle time counts
+     * from the last packet received (or the first one sent after it), so a limit also ends a
+     * connection that has been idle for longer already. Three times the probe timeout is the least,
+     * as for the negotiated timeout (RFC 9000 section 10.1).
+     *
+     * <p>The limit is this side's alone. The peer is not told of it, and the connection ends with
+     * the application error code and reason given, as {@link #close(long, String)} would end it;
+     * the negotiated timeout ends it without a word. On this side both are {@link
+     * ConnectionError.Kind#TIMED_OUT}.
+     *
+     * @param limit the longest idle time, or zero to have only the negotiated timeout again
+     * @param code the application error code to close with
+     * @param reason the reason phrase
+     */
+    public void limitIdleTimeout(Duration limit, long code, String reason) {
+        driver.lock.lock();
+        try {
+            conn.limitIdleTimeout(Connection.nanos(limit), code, Objects.requireNonNullElse(reason, ""));
+        } finally {
+            driver.lock.unlock();
+        }
+        driver.wake();
+    }
+
     /** Closes the connection with code 0 and no reason. */
     @Override
     public void close() {

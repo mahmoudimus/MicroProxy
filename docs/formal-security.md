@@ -524,7 +524,8 @@ items (16)-(17)], plus the issue #257 optional FFM UDP ECN socket and QUIC ECN r
 [item (18)] and the issue #258 RFC 9369 default `version_information` and 0-RTT `connectEarly`
 coalescing changes [item (19)], and the bundled, relocated Dafny runtime in the quic JAR, whose
 current-release identity tools and bundle harnesses now take the pre-shade and shipped JARs
-[item (20)], with no change to the verified cryptographic primitives).
+[item (20)], and the local limit of the idle timeout [item (27)], with no change to the verified
+cryptographic primitives).
 The `keccak-current-epoch` job restores exactly those paths to their pinned 0.10.0
 bytes in a detached worktree and runs the unchanged keccak-006 gate on it, so any
 undeclared change still fails. The new bytes are established separately by the

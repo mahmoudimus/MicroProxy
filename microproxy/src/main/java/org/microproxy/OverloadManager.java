@@ -212,14 +212,17 @@ public final class OverloadManager {
      * and one turned off (zero), stays as it is.
      *
      * <p>Each is read when a wait starts, so a scale that rises shortens the waits that start after
-     * it, not one in progress.
+     * it, not one in progress. An HTTP/3 connection's idle timer, which is QUIC's, follows the scale
+     * at once, both ways.
      */
     public enum Timer {
         /**
          * The idle connection timeout of client connections ({@code withIdleConnectionTimeout}): an
          * HTTP/1 connection's wait for its next request (and its reads), an HTTP/2 connection's time
-         * with no stream open. Envoy's {@code HTTP_DOWNSTREAM_CONNECTION_IDLE}. Not an HTTP/3
-         * connection's: QUIC's idle timeout is fixed when the listener starts.
+         * with no stream open, an HTTP/3 connection's time without a packet and with no request
+         * stream open. Envoy's {@code HTTP_DOWNSTREAM_CONNECTION_IDLE}. QUIC negotiates its idle
+         * timeout in the handshake, so an HTTP/3 client learns of the shorter one only when its
+         * connection is closed, with {@code H3_NO_ERROR}; the least is three probe timeouts.
          */
         IDLE_CONNECTION("idle_connection", "HTTP_DOWNSTREAM_CONNECTION_IDLE"),
         /** {@code request_head_timeout}, HTTP/1's deadline for a whole request head. Envoy has no such timer. */

@@ -14,6 +14,7 @@ import io.github.mahmoudimus.quic.connection.ConnectionError;
 import java.io.IOException;
 import java.lang.System.Logger.Level;
 import java.net.SocketTimeoutException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -107,6 +108,10 @@ final class Http3Connection extends Http3Endpoint {
     private final Map<Long, UdpFlow> udpFlows = new ConcurrentHashMap<>();
     /** The thread that receives QUIC DATAGRAM frames has started. */
     private final AtomicBoolean receivingDatagrams = new AtomicBoolean();
+    /** Held while {@link #idleLimitMillis} is worked out and set, so that the latest scale is set last. */
+    private final java.util.concurrent.locks.ReentrantLock idleLimitLock = new java.util.concurrent.locks.ReentrantLock();
+    /** The limit QUIC's idle timeout has ({@link #limitIdleTimeout}), or 0. */
+    private int idleLimitMillis;
 
     /**
      * @param target the intercepted server, for {@link Role#INTERCEPTED}; else null
@@ -289,9 +294,39 @@ final class Http3Connection extends Http3Endpoint {
         }
     }
 
+    /**
+     * Limits QUIC's idle timeout to what {@code reduce_timeouts} makes of the idle connection timeout
+     * now, and takes the limit away when that is the full one. The timeout was negotiated in the
+     * handshake, so the client is not told: a connection without a request stream that stays idle
+     * for longer than the limit is closed with {@code H3_NO_ERROR}.
+     */
+    void limitIdleTimeout() {
+        idleLimitLock.lock();
+        try {
+            int idle = server.clientIdleTimeoutMillis();
+            int limit = idle < server.idleTimeoutMillis() ? idle : 0;
+            if (limit == idleLimitMillis) return;
+            idleLimitMillis = limit;
+            quic.limitIdleTimeout(Duration.ofMillis(limit), Http3ErrorCode.H3_NO_ERROR.code(), "idle");
+        } finally {
+            idleLimitLock.unlock();
+        }
+    }
+
+    /** {@return the limit set last, in ms, or 0} */
+    int idleLimitMillis() {
+        idleLimitLock.lock();
+        try {
+            return idleLimitMillis;
+        } finally {
+            idleLimitLock.unlock();
+        }
+    }
+
     /** Serves the connection on the calling thread until it ends. */
     void serve() {
         LOG.log(Level.DEBUG, logPrefix + "serving HTTP/3 to " + quic.remoteAddress());
+        limitIdleTimeout();
         try {
             start();
             acceptStreams();
