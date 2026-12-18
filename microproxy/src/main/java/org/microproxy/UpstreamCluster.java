@@ -26,6 +26,8 @@ import java.util.regex.Pattern;
  * endpoints are fixed. Each is an upstream of its own for circuit breakers, outlier detection and
  * stats, by its {@code host:port}: two clusters that list the same one share what is known of it.
  *
+ * <p>A cluster has a text form too ({@link #parse}), which {@link #toString} writes.
+ *
  * <p>Immutable and thread-safe.
  */
 public final class UpstreamCluster {
@@ -46,6 +48,8 @@ public final class UpstreamCluster {
     /** The largest weight of an endpoint, and of a cluster in a route. */
     public static final int MAX_WEIGHT = 1_000_000;
 
+    /** What host names and IP addresses are made of. */
+    private static final Pattern HOST = Pattern.compile("[A-Za-z0-9._:~-]+");
     private static final Pattern NAME = Pattern.compile("[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}");
 
     /**
@@ -66,10 +70,18 @@ public final class UpstreamCluster {
          */
         public Endpoint {
             Objects.requireNonNull(host, "host");
-            if (host.isBlank() || host.chars().anyMatch(c -> c <= ' ' || c >= 0x7f || "/@[]?#\\".indexOf(c) >= 0)
+            if (host.indexOf('%') >= 0) {
+                // (Its connections would go nowhere: the destination policy drops or refuses a zone.)
+                throw new IllegalArgumentException("an endpoint cannot carry an IPv6 zone: \"" + host + "\"");
+            }
+            if (!HOST.matcher(host).matches()
                     || host.indexOf(':') >= 0 && host.indexOf(':') == host.lastIndexOf(':')) {
                 throw new IllegalArgumentException("an endpoint's host is a host name or an IP address, without a"
                         + " scheme, port or brackets: \"" + host + "\"");
+            }
+            if (host.indexOf(':') >= 0 && DestinationPolicy.parseLiteral(host) == null) {
+                // An IPv6 address, and nothing that only looks like one.
+                throw new IllegalArgumentException("not an IPv6 address: \"" + host + "\"");
             }
             if (port < 1 || port > 65535) throw new IllegalArgumentException("invalid endpoint port: " + port);
             if (weight < 1 || weight > MAX_WEIGHT) {
@@ -109,6 +121,92 @@ public final class UpstreamCluster {
         return new Builder(name, scheme);
     }
 
+    /**
+     * A cluster from its text, as {@code --reverse-cluster} gives it, and the {@code
+     * reverse_cluster.<name>} property without its name:
+     *
+     * <pre>{@code
+     * <name>=<scheme>://<host>:<port>[*<weight>][,<host>:<port>[*<weight>]...] [balance:<policy>]
+     * }</pre>
+     *
+     * <p>An IPv6 address is in brackets. The weight is 1 unless given. The policy is {@code
+     * round_robin} (the default), {@code least_request} or {@code random}. White space may
+     * surround the {@code =} and the commas. For example:
+     *
+     * <pre>{@code
+     * api=http://10.0.0.1:8080*3,[fd00::2]:8080 balance:least_request
+     * }</pre>
+     *
+     * @param text the cluster's text
+     * @return the cluster
+     * @throws IllegalArgumentException if the text is not a cluster's
+     */
+    public static UpstreamCluster parse(String text) {
+        String t = text.strip();
+        try {
+            return parseStripped(t);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("the cluster \"" + t + "\": " + e.getMessage(), e);
+        }
+    }
+
+    private static UpstreamCluster parseStripped(String text) {
+        int eq = text.indexOf('=');
+        int scheme = text.indexOf("://", eq + 1);
+        if (eq < 0 || scheme < 0) {
+            throw new IllegalArgumentException("expected <name>=<scheme>://<host>:<port>[*<weight>][,...]"
+                    + " [balance:<policy>]");
+        }
+        Builder b = builder(text.substring(0, eq).strip(), text.substring(eq + 1, scheme).strip());
+        String[] parts = text.substring(scheme + 3).replaceAll("\\s*,\\s*", ",").split("\\s+");
+        for (String endpoint : parts[0].split(",", -1)) parseEndpoint(b, endpoint);
+        boolean balanced = false;
+        for (int i = 1; i < parts.length; i++) {
+            if (!parts[i].startsWith("balance:")) {
+                throw new IllegalArgumentException("\"" + parts[i] + "\" is not an option (expected balance:<policy>;"
+                        + " commas separate endpoints)");
+            }
+            if (balanced) throw new IllegalArgumentException("balance is given twice");
+            balanced = true;
+            b.loadBalancing(parsePolicy(parts[i].substring("balance:".length())));
+        }
+        return b.build();
+    }
+
+    private static LoadBalancing parsePolicy(String name) {
+        for (LoadBalancing policy : LoadBalancing.values()) {
+            if (policy.name().equalsIgnoreCase(name)) return policy;
+        }
+        throw new IllegalArgumentException("unknown balance: \"" + name
+                + "\" (expected round_robin, least_request or random)");
+    }
+
+    private static void parseEndpoint(Builder b, String text) {
+        if (text.contains("://")) {
+            throw new IllegalArgumentException("the scheme is given once, before the first endpoint: \"" + text + "\"");
+        }
+        int star = text.indexOf('*');
+        String address = star < 0 ? text : text.substring(0, star);
+        int colon = address.lastIndexOf(':');
+        boolean brackets = address.startsWith("[");
+        if (colon < 0 || brackets && address.indexOf(']') != colon - 1) {
+            throw new IllegalArgumentException("an endpoint is <host>:<port>, with an IPv6 address in brackets: \""
+                    + text + "\"");
+        }
+        String host = brackets ? address.substring(1, colon - 1) : address.substring(0, colon);
+        if (brackets != host.contains(":")) {
+            throw new IllegalArgumentException("an IPv6 address, and nothing else, is in brackets: \"" + text + "\"");
+        }
+        b.endpoint(host, number(address.substring(colon + 1), "port"),
+                star < 0 ? 1 : number(text.substring(star + 1), "weight"));
+    }
+
+    /** A port or a weight in a text: digits only, where {@link Integer#parseInt} takes signs too. */
+    static int number(String text, String what) {
+        if (!text.matches("[0-9]{1,9}")) throw new IllegalArgumentException("invalid " + what + ": \"" + text + "\"");
+        return Integer.parseInt(text);
+    }
+
     /** {@return the cluster's name} */
     public String name() {
         return name;
@@ -140,9 +238,19 @@ public final class UpstreamCluster {
         return Objects.hash(name, scheme, endpoints, loadBalancing);
     }
 
+    /** {@return the cluster's text, which {@link #parse} reads back} */
     @Override
     public String toString() {
-        return "UpstreamCluster[" + name + ", " + scheme + ", " + loadBalancing + ", " + endpoints + "]";
+        StringBuilder sb = new StringBuilder(name).append('=').append(scheme).append("://");
+        for (int i = 0; i < endpoints.size(); i++) {
+            Endpoint e = endpoints.get(i);
+            sb.append(i == 0 ? "" : ",").append(e.hostAndPort());
+            if (e.weight() != 1) sb.append('*').append(e.weight());
+        }
+        if (loadBalancing != LoadBalancing.ROUND_ROBIN) {
+            sb.append(" balance:").append(loadBalancing.name().toLowerCase(Locale.ROOT));
+        }
+        return sb.toString();
     }
 
     /** Builds an {@link UpstreamCluster}. */

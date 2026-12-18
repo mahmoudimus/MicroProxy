@@ -50,6 +50,11 @@ public record BootstrapView(
         int maxChunkSize,
         InetSocketAddress networkInterface,
         boolean allowRequestToOriginServer) {
+    /** The routes of {@code bootstrap} ({@code withReverseRoutes}); null for none. */
+    public static org.microproxy.ReverseRoutes reverseRoutes(HttpProxyServerBootstrap bootstrap) {
+        return ((DefaultHttpProxyServerBootstrap) bootstrap).reverseRoutes;
+    }
+
 
     public static BootstrapView of(HttpProxyServerBootstrap bootstrap) {
         DefaultHttpProxyServerBootstrap b = (DefaultHttpProxyServerBootstrap) bootstrap;

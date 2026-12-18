@@ -377,22 +377,23 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
 
     /** Reads the keys documented in docs/reference/properties.md from a properties file. */
     static DefaultHttpProxyServerBootstrap fromProperties(Path path) throws IOException {
-        return fromProperties(path, null);
+        return fromProperties(path, null, null);
     }
 
     /**
      * Reads a properties file, handing its tunnel mode and {@code tunnel_*} settings, if it has any,
      * to {@code tunnel} instead of applying them when {@code tunnel} is not null: the launcher
-     * applies them together with its flags (see {@link TunnelSettings.Sources}).
+     * applies them together with its flags (see {@link TunnelSettings.Sources}). Its clusters and
+     * routes go to {@code routes} in the same way.
      */
-    static DefaultHttpProxyServerBootstrap fromProperties(Path path, BiConsumer<String, Map<String, String>> tunnel)
-            throws IOException {
-        Properties props = new Properties();
+    static DefaultHttpProxyServerBootstrap fromProperties(Path path, BiConsumer<String, Map<String, String>> tunnel,
+            RouteSettings routes) throws IOException {
+        Properties props = new RouteSettings.FileProperties();
         try (Reader r = Files.newBufferedReader(path)) {
             props.load(r);
         }
         DefaultHttpProxyServerBootstrap b = new DefaultHttpProxyServerBootstrap();
-        b.applyProperties(props, tunnel);
+        b.applyProperties(props, tunnel, routes);
         return b;
     }
 
@@ -403,10 +404,11 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     }
 
     void applyProperties(Properties p) {
-        applyProperties(p, null);
+        applyProperties(p, null, null);
     }
 
-    private void applyProperties(Properties p, BiConsumer<String, Map<String, String>> deferredTunnel) {
+    private void applyProperties(Properties p, BiConsumer<String, Map<String, String>> deferredTunnel,
+            RouteSettings deferredRoutes) {
         if (p.containsKey("name")) withName(p.getProperty("name"));
         if (p.containsKey("port")) withPort(Integer.parseInt(p.getProperty("port").strip()));
         if (p.containsKey("address")) withAddress(parseAddress(p.getProperty("address")));
@@ -456,6 +458,12 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
             } else {
                 TunnelSettings.apply(this, tunnelMode, tunnel, false, null);
             }
+        }
+        if (deferredRoutes != null) {
+            deferredRoutes.read(p);
+        } else {
+            new RouteSettings().read(p).apply(this, warning -> System.getLogger(RouteSettings.class.getName())
+                    .log(System.Logger.Level.WARNING, warning));
         }
         if (p.containsKey("socks")) withSocksDetection(bool(p, "socks"));
         if (p.containsKey("keep_host_header")) withKeepHostHeader(bool(p, "keep_host_header"));

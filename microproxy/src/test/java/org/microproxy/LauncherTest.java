@@ -154,7 +154,7 @@ class LauncherTest {
                 "--masque-intercept-quic", "--masque-quic-ports", "--quic-hosts", "--quic-framing", "--quic-max-message-size",
                 "--quic-message-error-code", "--listener-keystore", "--listener-keystore-password", "--ignore-hosts", "--allow-hosts", "--tcp-hosts", "--transparent-tls-port",
                 "--transparent-quic-port", "--transparent-quic-relay-idle-timeout", "--mode", "--socks",
-                "--reverse",
+                "--reverse", "--reverse-cluster", "--reverse-route",
                 "--keep-host-header", "--allow-requests-to-origin-server", "--no-originate-tls", "--originate-tls",
                 "--admin-port", "--admin-address",
                 "--admin-token", "--admin-token-file", "--drain-time", "--drain-strategy", "--health-check-path",

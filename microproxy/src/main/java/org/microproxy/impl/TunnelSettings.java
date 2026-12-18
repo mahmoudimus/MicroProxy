@@ -228,14 +228,15 @@ public final class TunnelSettings {
          * Reads a {@code --config} file, keeping its tunnel mode and settings for {@link #apply}.
          *
          * @param config the properties file
+         * @param routes takes the file's clusters and routes, to apply with those of the flags
          * @return a bootstrap with the file's other settings
          * @throws IOException if the file cannot be read
          */
-        public HttpProxyServerBootstrap load(Path config) throws IOException {
+        public HttpProxyServerBootstrap load(Path config, RouteSettings routes) throws IOException {
             return DefaultHttpProxyServerBootstrap.fromProperties(config, (m, s) -> {
                 fileMode = m;
                 file.putAll(s);
-            });
+            }, routes);
         }
 
         /**

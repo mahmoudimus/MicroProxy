@@ -1,12 +1,15 @@
 package org.microproxy;
 
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 
@@ -131,6 +134,45 @@ public final class ReverseRoutes {
             }
         }
 
+        /**
+         * A route from its text, as {@code --reverse-route} and the {@code reverse_route.<n>}
+         * properties give it: its conditions, an arrow and its clusters, with white space between
+         * the conditions and around the arrow.
+         *
+         * <pre>{@code
+         * host:api.example.com prefix:/v2 header:X-Env=canary -> api*95, api-canary*5
+         * }</pre>
+         *
+         * <ul>
+         *   <li>{@code host:<host>} for {@link RouteBuilder#host};
+         *   <li>{@code path:<path>} for {@link RouteBuilder#path};
+         *   <li>{@code prefix:<prefix>} for {@link RouteBuilder#pathPrefix};
+         *   <li>{@code regex:<regex>} for {@link RouteBuilder#pathRegex};
+         *   <li>{@code header:<name>} and {@code header:<name>=<value>}, as many as needed, for
+         *       {@link RouteBuilder#header(String)} and {@link RouteBuilder#header(String, String)};
+         *   <li>{@code any}, alone, for a route without conditions.
+         * </ul>
+         *
+         * <p>A value ends at white space. One that has white space in it, or starts with a double
+         * quote, is written in double quotes, with each double quote in it doubled: {@code
+         * regex:"/a b/.*"}. Nothing else is special in a value, quoted or not; a backslash is a
+         * backslash. A cluster's weight is 1 unless given.
+         *
+         * @param text the route's text
+         * @param clusters the clusters it may name, in any case
+         * @return the route
+         * @throws IllegalArgumentException if the text is not a route's, or names another cluster
+         */
+        public static Route parse(String text, Collection<UpstreamCluster> clusters) {
+            Objects.requireNonNull(clusters, "clusters");
+            String t = text.strip();
+            try {
+                return new RouteText(t).parse(clusters);
+            } catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException("the route \"" + t + "\": " + e.getMessage(), e);
+            }
+        }
+
         /** {@return the host it matches, in lower case and without a port; empty for any} */
         public Optional<String> host() {
             return Optional.ofNullable(host);
@@ -161,20 +203,148 @@ public final class ReverseRoutes {
             return clusters;
         }
 
-
+        /** {@return the route's text, which {@link #parse} reads back} */
         @Override
         public String toString() {
             List<String> parts = new ArrayList<>();
             if (host != null) parts.add("host:" + host);
             if (path != null) parts.add("path:" + path);
             if (pathPrefix != null) parts.add("prefix:" + pathPrefix);
-            if (pathRegex != null) parts.add("regex:" + pathRegex.pattern());
-            for (HeaderMatch header : headers) parts.add("header:" + header);
+            if (pathRegex != null) parts.add("regex:" + RouteText.quoted(pathRegex.pattern()));
+            for (HeaderMatch h : headers) {
+                parts.add("header:" + h.name() + (h.value() == null ? "" : "=" + RouteText.quoted(h.value())));
+            }
             List<String> to = new ArrayList<>();
             for (WeightedCluster c : clusters) {
-                to.add(clusters.size() == 1 ? c.cluster().name() : c.cluster().name() + ":" + c.weight());
+                to.add(c.cluster().name() + (clusters.size() == 1 && c.weight() == 1 ? "" : "*" + c.weight()));
             }
             return (parts.isEmpty() ? "any" : String.join(" ", parts)) + " -> " + String.join(", ", to);
+        }
+    }
+
+    /** Reads a route's text ({@link Route#parse}). */
+    private static final class RouteText {
+        private final String text;
+        private int at;
+
+        RouteText(String text) {
+            this.text = text;
+        }
+
+        private static boolean white(char c) {
+            return c <= ' ' || Character.isWhitespace(c);
+        }
+
+        /** A value as a route's text has it: in quotes where it would not be read back without them. */
+        static String quoted(String value) {
+            boolean bare = !value.isEmpty() && value.charAt(0) != '"' && value.chars().noneMatch(c -> white((char) c));
+            return bare ? value : '"' + value.replace("\"", "\"\"") + '"';
+        }
+
+        Route parse(Collection<UpstreamCluster> clusters) {
+            RouteBuilder route = route();
+            Set<String> given = new HashSet<>();
+            while (!arrow()) {
+                String kind = until(':');
+                boolean value = at < text.length() && text.charAt(at) == ':';
+                if (value) at++;
+                if (value ? !Set.of("host", "path", "prefix", "regex", "header").contains(kind) : !kind.equals("any")) {
+                    throw new IllegalArgumentException("\"" + kind + (value ? ":" : "") + "\" is not a condition"
+                            + " (expected host:<host>, path:<path>, prefix:<prefix>, regex:<regex>,"
+                            + " header:<name>[=<value>] or any)");
+                }
+                if (!given.add(kind) && !kind.equals("header")) {
+                    throw new IllegalArgumentException(kind + " is given twice");
+                }
+                switch (kind) {
+                    case "host" -> route.host(value(kind));
+                    case "path" -> route.path(value(kind));
+                    case "prefix" -> route.pathPrefix(value(kind));
+                    case "regex" -> route.pathRegex(value(kind));
+                    case "header" -> header(route);
+                    default -> { }
+                }
+            }
+            if (given.isEmpty()) {
+                throw new IllegalArgumentException("no condition before the arrow; a route for every request is"
+                        + " \"any -> <cluster>\"");
+            }
+            if (given.contains("any") && given.size() > 1) {
+                throw new IllegalArgumentException("any stands alone, without other conditions");
+            }
+            for (String to : text.substring(at).split(",", -1)) cluster(route, to.strip(), clusters);
+            return route.build();
+        }
+
+        /** Whether the arrow is next, which is then passed; else the next condition is. */
+        private boolean arrow() {
+            while (at < text.length() && white(text.charAt(at))) at++;
+            if (at == text.length()) {
+                throw new IllegalArgumentException("no \"->\" with white space around it, between the conditions and"
+                        + " the clusters");
+            }
+            if (!text.startsWith("->", at) || at + 2 < text.length() && !white(text.charAt(at + 2))) return false;
+            at += 2;
+            return true;
+        }
+
+        /** The text up to {@code end}, white space or the end, which is next. */
+        private String until(char end) {
+            int start = at;
+            while (at < text.length() && text.charAt(at) != end && !white(text.charAt(at))) at++;
+            return text.substring(start, at);
+        }
+
+        private void header(RouteBuilder route) {
+            String name = until('=');
+            if (at == text.length() || text.charAt(at) != '=') {
+                route.header(name);
+                return;
+            }
+            at++;
+            // (A header may be there and empty.)
+            route.header(name, at == text.length() || white(text.charAt(at)) ? "" : value("header:" + name));
+        }
+
+        private String value(String of) {
+            if (at == text.length() || text.charAt(at) != '"') {
+                int start = at;
+                while (at < text.length() && !white(text.charAt(at))) at++;
+                if (at == start) throw new IllegalArgumentException(of + " has no value");
+                return text.substring(start, at);
+            }
+            StringBuilder value = new StringBuilder();
+            for (at++; at < text.length(); at++) {
+                char c = text.charAt(at);
+                if (c == '"') {
+                    at++;
+                    if (at == text.length() || white(text.charAt(at))) return value.toString();
+                    if (text.charAt(at) != '"') {
+                        throw new IllegalArgumentException("the quoted value of " + of + " goes on after its closing"
+                                + " quote; a quote in it is doubled");
+                    }
+                }
+                value.append(c);
+            }
+            throw new IllegalArgumentException("the quoted value of " + of + " has no closing quote");
+        }
+
+        private static void cluster(RouteBuilder route, String text, Collection<UpstreamCluster> clusters) {
+            int star = text.indexOf('*');
+            String name = (star < 0 ? text : text.substring(0, star)).strip();
+            if (name.isEmpty()) throw new IllegalArgumentException("a cluster's name is missing after the arrow");
+            List<UpstreamCluster> named = clusters.stream().filter(c -> c.name().equalsIgnoreCase(name)).distinct()
+                    .toList();
+            if (named.size() > 1) {
+                // (Names are one whatever their case: which is meant is not for the first to say.)
+                throw new IllegalArgumentException("the name \"" + name + "\" is several clusters': "
+                        + String.join(", ", named.stream().map(UpstreamCluster::name).toList()));
+            }
+            UpstreamCluster cluster = named.stream().findFirst()
+                    .orElseThrow(() -> new IllegalArgumentException("no cluster is named \"" + name + "\" ("
+                            + (clusters.isEmpty() ? "there are none" : "there are: "
+                                    + String.join(", ", clusters.stream().map(UpstreamCluster::name).toList())) + ")"));
+            route.to(cluster, star < 0 ? 1 : UpstreamCluster.number(text.substring(star + 1).strip(), "weight"));
         }
     }
 
