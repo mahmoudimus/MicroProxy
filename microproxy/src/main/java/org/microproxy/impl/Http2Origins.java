@@ -607,7 +607,8 @@ final class Http2Origins {
         } finally {
             lock.unlock();
         }
-        owned.forEach(c -> c.shutdown("client connection closed"));
+        // (Each on its own: one whose chained proxy's disconnected() throws leaves none of the others open.)
+        ServerConnection.forEachOnItsOwn(owned, c -> c.shutdown("client connection closed"));
     }
 
     /** The proxy is stopping: every connection is sent GOAWAY and closed. */
@@ -622,7 +623,7 @@ final class Http2Origins {
         } finally {
             lock.unlock();
         }
-        all.forEach(c -> c.shutdown("the proxy is stopping"));
+        ServerConnection.forEachOnItsOwn(all, c -> c.shutdown("the proxy is stopping"));
     }
 
     /** The open connections for every key (for tests). */

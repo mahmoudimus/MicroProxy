@@ -351,6 +351,18 @@ final class ClientConnection implements Runnable {
     }
 
     /**
+     * Holds {@code conn}, a connection the session keeps, for the tunnel about to be relayed over
+     * it: in use from now on, so the client's teardown closes it rather than pooling it. False if
+     * the teardown gave it up first (perhaps another client's now): the client connection is closed,
+     * and the connection left alone.
+     */
+    private boolean holdForTunnel(Exchange ex, ServerConnection conn) {
+        if (conn == null || conn.multiplexed() || conn.hold(this)) return true;
+        ex.channel.close();
+        return false;
+    }
+
+    /**
      * Relays {@code ex}'s tunnel through {@code channel} ({@link ClientChannel#relay}), counted in
      * {@code tunnel.*} under {@code kind}, or, for a WebSocket ({@code kind} null), in {@code
      * websocket.*}: opened, open, and, for tunnels, the bytes it carried and how long it was open.
@@ -737,6 +749,12 @@ final class ClientConnection implements Runnable {
          * failed, which the attempt's caller does once.
          */
         boolean redialing;
+        /**
+         * The session keeps the connection whose deferred TLS handshake is redone ({@code
+         * replace}): taken once, before the first replacement, and carried across the redial and
+         * the failover, which take the connection out of the session's map as they go.
+         */
+        boolean deferredKept;
         /**
          * The backoff between the exchange's connection attempts, once an attempt has failed
          * ({@link #retryBackoff}, asked once); null before.
@@ -1658,18 +1676,72 @@ final class ClientConnection implements Runnable {
         releaseSessionConnections();
     }
 
+    /**
+     * Keeps {@code conn} for this client's session under {@code key}: its exchanges may claim it
+     * ({@link ServerConnection#claim}), and the client's teardown gives it up.
+     */
+    private void keep(String key, ServerConnection conn) {
+        conn.own(this);
+        put(key, conn);
+    }
+
+    /**
+     * Keeps {@code conn}, the connection a {@code CONNECT} exchange made or leased, for this client
+     * under {@code key}, the exchange still having it: the client's teardown closes it rather than
+     * pool it until the session takes it over ({@link #sessionTakesOver}) or gives it up ({@link
+     * #giveUpKept}).
+     */
+    private void keepForExchange(String key, ServerConnection conn) {
+        conn.ownForExchange(this);
+        put(key, conn);
+    }
+
+    /** Puts {@code conn} in the session's map; one it displaces there is given up, not leaked. */
+    private void put(String key, ServerConnection conn) {
+        ServerConnection displaced = serverConnections.put(key, conn);
+        if (displaced != null && displaced != conn) StreamServerConnections.giveUp(displaced, this);
+    }
+
+    /**
+     * The session takes over {@code conn}, which its {@code CONNECT} exchange had: its own
+     * exchanges claim it from now on. Closed instead if it is due to be (its age, or the client's
+     * teardown gave it up meanwhile).
+     */
+    private void sessionTakesOver(ServerConnection conn) {
+        if (conn == null) return;
+        if (conn.finish(this, server.upstreamLimits, false) == ServerConnection.Finish.CLOSE) {
+            serverConnections.remove(conn.key, conn);
+            conn.close();
+        }
+    }
+
+    /**
+     * Gives up {@code conn}, a connection the session kept, at once: back to its pool, or closed;
+     * nothing if the client's teardown gave it up first (it may be another client's by now).
+     */
+    private void giveUpKept(ServerConnection conn) {
+        if (!serverConnections.remove(conn.key, conn)) return;
+        giveUpTaken(conn);
+    }
+
+    /** Gives up {@code conn}, taken from the session's map, as the exchange that had it ends. */
+    private void giveUpTaken(ServerConnection conn) {
+        switch (conn.finish(this, server.upstreamLimits, false)) {
+            case CLOSE -> conn.close();
+            case NOT_OWNER -> { }
+            case KEPT -> StreamServerConnections.giveUp(conn, this);
+        }
+    }
+
     /** Gives up the server connections of the session served now (not its streams'). */
     private void releaseSessionConnections() {
-        for (ServerConnection c : List.copyOf(serverConnections.values())) {
+        ServerConnection.forEachOnItsOwn(List.copyOf(serverConnections.values()), c -> {
             // Given back to the pool since the copy was made: perhaps another client's by now.
-            if (!serverConnections.remove(c.key, c)) continue;
-            if (c.pool != null && !c.inExchange && c.isOpen()) {
-                // An intercepted session's idle server connection outlives the client.
-                c.pool.release(c);
-            } else {
-                c.close();
-            }
-        }
+            if (!serverConnections.remove(c.key, c)) return;
+            // An intercepted session's idle server connection outlives the client, in the pool;
+            // one an exchange has is closed (the exchange fails), never pooled.
+            StreamServerConnections.giveUp(c, this);
+        });
     }
 
     // ---------------------------------------------------------------------------------------
@@ -3662,6 +3734,14 @@ final class ClientConnection implements Runnable {
             conn = pooled && leasesPerRequest(mode) ? null
                     : multiplexed ? takeStreamConnection(key, ex, hostAndPort) : serverConnections.get(key);
         }
+        if (conn != null && !multiplexed && !conn.multiplexed()) {
+            // Claimed before anything else is done with it: the client's teardown may have given it
+            // up meanwhile (to the pool: perhaps another client's now), when it is left alone.
+            ServerConnection.Claim claim = conn.claim(this);
+            assert claim != ServerConnection.Claim.BUSY : conn + " is in another exchange of " + this;
+            if (claim == ServerConnection.Claim.CLOSED) serverConnections.remove(key, conn);
+            if (claim != ServerConnection.Claim.CLAIMED) conn = null;
+        }
         if (conn != null && throughTunnel && !conn.multiplexed() && !conn.nextHopIsOrigin()) {
             // (Never so, its key being a tunnel's: a connection that hands a chained proxy its
             // requests would take this one's, Host and all, for the proxy's own.)
@@ -3797,8 +3877,15 @@ final class ClientConnection implements Runnable {
             }
         }
 
-        HttpResponse shortCircuit = requestHook(ex.filters, ex.request, true);
+        HttpResponse shortCircuit;
+        try {
+            shortCircuit = requestHook(ex.filters, ex.request, true);
+        } catch (RuntimeException | Error e) {
+            giveBack(conn);
+            throw e;
+        }
         if (shortCircuit != null) {
+            giveBack(conn);
             return respondDirect(ex, shortCircuit, true, ResponseSource.FILTER);
         }
         // A relay's MicroProxy-User is its own, whatever proxyToServerRequest filters set.
@@ -3813,12 +3900,7 @@ final class ClientConnection implements Runnable {
 
         // A connection at hand decides the upstream; otherwise the route does, as it is tried (admitRoute).
         if (conn != null && chargeUpstream(ex, conn.chainedProxy, hostAndPort, false, true) != null) {
-            // (Not the connection at hand: a stream ends, a client's idle one goes back to it.)
-            if (conn.multiplexed()) {
-                conn.close();
-            } else if (multiplexed) {
-                streamConnections.release(conn);
-            }
+            giveBack(conn);
             return respondFailure(ex, new ProxyFailure.NoConnectionAvailable(hostAndPort), false);
         }
         boolean replayable = ex.bodyReplayable();
@@ -3982,10 +4064,15 @@ final class ClientConnection implements Runnable {
                         // (A stream to a chained HTTP/2 proxy carries this exchange only: no one keeps it.)
                         if (!conn.multiplexed()) {
                             conn.key = key;
+                            // This exchange's from before it is published: the client's teardown
+                            // never pools it while the exchange has it.
+                            conn.ownForExchange(this);
                             if (multiplexed) {
-                                streamConnections.add(conn);
+                                if (!streamConnections.add(conn)) {
+                                    throw new ClientFailure(new java.net.SocketException("the client connection closed"));
+                                }
                             } else {
-                                serverConnections.put(key, conn);
+                                put(key, conn);
                             }
                         }
                     }
@@ -3995,9 +4082,16 @@ final class ClientConnection implements Runnable {
             }
             // A connection made now, or a stream on one made before, may reach the server otherwise
             // than the route said: through a tunnel a chained HTTP proxy opened, say.
-            if (!ex.proxyForm && ex.tunnelBackend == null && conn.nextHopIsOrigin() != nextHopOrigin) {
-                nextHopOrigin = conn.nextHopIsOrigin();
-                adjustUri(ex, hostAndPort, nextHopOrigin);
+            try {
+                if (!ex.proxyForm && ex.tunnelBackend == null && conn.nextHopIsOrigin() != nextHopOrigin) {
+                    nextHopOrigin = conn.nextHopIsOrigin();
+                    adjustUri(ex, hostAndPort, nextHopOrigin);
+                }
+            } catch (RuntimeException | Error e) {
+                // (A chained proxy's accessor threw before the exchange began: the connection
+                // goes, its places in the upstream's limits with it; a stream goes back.)
+                conn.close();
+                throw e;
             }
             // (A connection that {@link #connect} did not make, a pooled one or a stream, took over.)
             handOver(ex, hostAndPort, true);
@@ -4332,6 +4426,7 @@ final class ClientConnection implements Runnable {
     private ServerConnection http3Stream(Exchange ex, String hostAndPort) {
         javax.net.ssl.X509TrustManager trust = null;
         MitmManager manager = connectionMitm;
+        Http3UpstreamStream stream = null;
         try {
             if (manager != null) {
                 HostAndPort target = HostAndPort.parse(hostAndPort, 443);
@@ -4341,17 +4436,22 @@ final class ClientConnection implements Runnable {
             }
             boolean noBody = !(ex.request instanceof FullHttpRequest full && full.content().length > 0)
                     && (ex.body == null || !ex.body.hasBody());
-            Http3UpstreamStream stream = server.http3Origins.stream(
+            stream = server.http3Origins.stream(
                     hostAndPort + mitmPoolKey(Mode.TLS) + ex.destinationAllowanceKey, hostAndPort, trust,
                     ex.flow, ex.log, ProxyUtils.isHEAD(ex.request), Http3Connection.replaySafe(ex.request, noBody),
                     () -> resolveServer(hostAndPort, ex));
             if (stream == null) return null;
             if (stream.newConnection) connected(ex, stream);
             if (LOG.isLoggable(Level.DEBUG)) LOG.log(Level.DEBUG, ex.log + "new stream on the HTTP/3 connection to " + hostAndPort);
-            return stream;
+            Http3UpstreamStream made = stream;
+            stream = null;
+            return made;
         } catch (IOException | RuntimeException e) {
             LOG.log(Level.DEBUG, ex.log + "no HTTP/3 stream to " + hostAndPort + ": " + e);
             return null;
+        } finally {
+            // (A hook told of its connection threw, an Error too.)
+            if (stream != null) stream.close();
         }
     }
 
@@ -4436,7 +4536,7 @@ final class ClientConnection implements Runnable {
             ex.flow.upstreamStatus(code);
             // (Its body is not read: the connection goes, a stream is reset.)
             ex.channel.serverConnectionDone(conn);
-            conn.inExchange = false;
+            // (Still in the exchange as it closes: the client's teardown never pools it meanwhile.)
             conn.close();
             throw new RetryAttempt("status_" + code);
         }
@@ -4610,10 +4710,19 @@ final class ClientConnection implements Runnable {
         FlowTrace trace = ex.trace;
         if (trace == FlowTrace.NONE) return send(ex, conn, retryAllowed);
         if (!ex.attemptTraced) {
-            if (ex.tunnelBackend != null) {
-                trace.tunnelAttemptStarted(ex.tunnelBackend, ex.flow.tunnelAgent().orElse(null), upstreamTls(ex, conn));
-            } else {
-                trace.attemptStarted(conn.hostAndPort, conn.chainedProxy, upstreamTls(ex, conn));
+            try {
+                if (ex.tunnelBackend != null) {
+                    trace.tunnelAttemptStarted(ex.tunnelBackend, ex.flow.tunnelAgent().orElse(null), upstreamTls(ex, conn));
+                } else {
+                    trace.attemptStarted(conn.hostAndPort, conn.chainedProxy, upstreamTls(ex, conn));
+                }
+            } catch (RuntimeException | Error e) {
+                // The tracer threw before the request went: the connection, or stream, goes back
+                // (a pool's lease is closed, which gives back its place).
+                // (A forwarded CONNECT's connection is kept by no one: it is closed.)
+                if (conn.perRequestLease || ex.forwarding != null) conn.close();
+                else giveBack(conn);
+                throw e;
             }
         }
         ex.attemptTraced = false;
@@ -4633,7 +4742,17 @@ final class ClientConnection implements Runnable {
             error = e.getClass().getSimpleName();
             throw e;
         } finally {
-            trace.attemptEnded(ex.flow.upstreamStatusCode(), error != null ? error : attemptError(ex.flow));
+            try {
+                trace.attemptEnded(ex.flow.upstreamStatusCode(), error != null ? error : attemptError(ex.flow));
+            } catch (RuntimeException | Error t) {
+                // (The tracer threw after the attempt failed: the connection the failure left open,
+                // a stale one say, which its caller would have closed, closes here.)
+                if (error != null) {
+                    if ("stale_connection".equals(error)) conn.closedByServer = true;
+                    conn.close();
+                }
+                throw t;
+            }
         }
     }
 
@@ -4680,15 +4799,13 @@ final class ClientConnection implements Runnable {
         HttpRequest request = ex.request;
         HttpFilters filters = ex.filters;
         ChainedProxy chainedProxy = conn.chainedProxy;
-        if (chainedProxy != null) {
-            ex.hopChanges = new HopChanges();
-            ex.hopChanges.make(request, () -> changeForChainedProxy(request, conn));
-        }
         // (A CONNECT forwarded to a proxy has no body: its stream's DATA are the tunnel's, later.)
         boolean connect = ProxyUtils.isCONNECT(request);
         boolean streamingBody = !(request instanceof FullHttpRequest) && ex.body.hasBody() && !connect;
-        conn.inExchange = true;
-        recordUpstream(ex, conn);
+        // (Already so for a connection a client keeps: its exchange claimed it, under its lock. A
+        // stream, a forwarded CONNECT's connection or one made for this exchange is no client's,
+        // and only this exchange has it: no teardown reads the flag before the exchange ends.)
+        conn.exchangeHasIt(true);
         ProxyStats.ClusterStats cluster = conn.cluster;
         cluster.requestStarted();
         long sentAt = cluster.enabled ? ClientFlowContext.now() : 0;
@@ -4696,6 +4813,13 @@ final class ClientConnection implements Runnable {
         // The final response head has been read: from here on, nothing is retried.
         boolean headRead = false;
         try {
+            // (Recording it, like the chained proxy's hooks, may throw: in here, the connection,
+            // or stream, is closed then.)
+            recordUpstream(ex, conn);
+            if (chainedProxy != null) {
+                ex.hopChanges = new HopChanges();
+                ex.hopChanges.make(request, () -> changeForChainedProxy(request, conn));
+            }
             // The transport may close it if the client cancels the exchange (an HTTP/2 reset).
             ex.channel.serverConnectionInUse(conn);
             if (!ex.durationUpstream(conn)) {
@@ -4828,8 +4952,9 @@ final class ClientConnection implements Runnable {
                 }
             }
             cluster.rqTimeout.inc();
-            filters.serverToProxyResponseTimedOut();
+            // (Closed before the hook: one that throws leaves no connection, or stream, open.)
             conn.close();
+            filters.serverToProxyResponseTimedOut();
             IOException cause = (IOException) e.getCause();
             reportServerFailure(conn.flowContext, cause);
             if (ex.responseStarted) {
@@ -4872,7 +4997,7 @@ final class ClientConnection implements Runnable {
                 return false;
             }
             return respondFailure(ex, new ProxyFailure.BadServerResponse(conn.hostAndPort, reason), false);
-        } catch (RuntimeException e) {
+        } catch (RuntimeException | Error e) {
             // A bug, in a filter or the proxy: the server connection's state is unknown (unless
             // its response had been read and it was released). The client connection is closed
             // (and the error logged) by run().
@@ -5529,7 +5654,8 @@ final class ClientConnection implements Runnable {
             // A stream carries one exchange: it ends here (reset if the request is still being
             // sent), and its connection goes on serving others.
             ex.channel.serverConnectionDone(conn);
-            conn.inExchange = false;
+            // (A stream is this exchange's alone: no client keeps it, so no claim is undone here.)
+            conn.exchangeHasIt(false);
             conn.close();
         } else if (!serverKeepAlive || ex.forwarding != null || !serverConnectionDone(ex, conn)) {
             // (Or the client cancelled the exchange, and its transport closed the connection. A
@@ -5589,20 +5715,24 @@ final class ClientConnection implements Runnable {
             return;
         }
         conn.exchangeDone();
-        conn.inExchange = false;
-        if (conn.exchangeEnded(server.upstreamLimits)) {
-            // (Closing it takes it from whoever keeps it, and from the pool's count.)
-            conn.close();
-            return;
+        // Counted, then retired or idle again, in one step with the client's teardown.
+        switch (conn.finish(this, server.upstreamLimits, true)) {
+            case CLOSE -> {
+                // (Closing it takes it from whoever keeps it, and from the pool's count.)
+                conn.close();
+                return;
+            }
+            case NOT_OWNER -> {
+                return;
+            }
+            case KEPT -> { }
         }
-        conn.kept(server.upstreamLimits);
         if (conn.perRequestLease) {
-            // Forgotten before it is released: from then on another client may be using it, and this
-            // one must not close it when it leaves. If it is leaving now, it has closed it already.
+            // Forgotten before it is released: from then on another client may be using it. If the
+            // client's teardown forgot it first, the teardown gave it back.
             boolean owned = ex.channel.multiplexed() ? streamConnections.remove(conn)
                     : serverConnections.remove(conn.key, conn);
-            if (owned) conn.pool.release(conn);
-            else conn.close();
+            if (owned) StreamServerConnections.giveUp(conn, this);
         } else if (ex.channel.multiplexed()) {
             streamConnections.release(conn);
         }
@@ -6309,19 +6439,23 @@ final class ClientConnection implements Runnable {
             SSLSession serverSession, String serverAlpn, HostAndPort target, String hostAndPort,
             List<ChainedProxy> route, Http2Origins.Key http2Key) throws IOException {
         if (conn != null) {
-            conn.key = mode + "|" + hostAndPort + tlsIdentityKey(ex, mode, hostAndPort) + ex.destinationAllowanceKey;
-            recordUpstream(ex, conn);
+            boolean registered = false;
             try {
+                conn.key = mode + "|" + hostAndPort + tlsIdentityKey(ex, mode, hostAndPort) + ex.destinationAllowanceKey;
+                recordUpstream(ex, conn);
                 ex.channel.serverConnectionInUse(conn);
-            } catch (IOException e) {
-                conn.close();
-                throw e;
+                registered = true;
+            } finally {
+                // (Whatever threw before anyone owns it, a chained proxy's accessor say: closed, not left open.)
+                if (!registered) conn.close();
             }
             if (ex.channel.multiplexed()) {
                 // An intercepted stream's session takes the connection over (serveTunnel).
-                if (!mitm) streamConnections.add(conn);
+                if (!mitm && !streamConnections.add(conn)) {
+                    throw new ClientFailure(new java.net.SocketException("the client connection closed"));
+                }
             } else {
-                serverConnections.put(conn.key, conn);
+                keepForExchange(conn.key, conn);
             }
         }
 
@@ -6414,7 +6548,7 @@ final class ClientConnection implements Runnable {
             via = hop;
             plainSession = false;
             flowContext.clientHello(null);
-            if (conn != null) serverConnections.put(conn.key, conn);
+            if (conn != null) keepForExchange(conn.key, conn);
         }
         if (!inspect) {
             // In reverse:tcp:// mode behind a TLS listener, the bytes are the decrypted ones. (A
@@ -6423,6 +6557,7 @@ final class ClientConnection implements Runnable {
             boolean decrypted = rawTcp && sslSession != null;
             TcpSession tcp = tcpSession(ex.flow, target, decrypted);
             if (tcp != null) ex.kind = FlowRecord.Kind.TCP;
+            if (!holdForTunnel(ex, conn)) return false;
             relayCounted(ex.channel, ex, conn, null, tcp, server.name + "-tunnel-" + id,
                     rawTcp ? server.stats.tunnel.raw : tunnelKind(ex, conn));
             conn.close();
@@ -6679,6 +6814,7 @@ final class ClientConnection implements Runnable {
         }
         if (conn != null && conn.tlsPending) {
             if (serverSpoke(conn)) return tunnelAfterPeek(ex, conn, hostAndPort, route, "the server spoke first");
+            ex.deferredKept = serverConnections.get(conn.key) == conn;
             try {
                 List<String> offered;
                 try {
@@ -6910,11 +7046,19 @@ final class ClientConnection implements Runnable {
      */
     private ServerConnection replace(Exchange ex, ServerConnection failed, String hostAndPort,
             List<ChainedProxy> routes, int priorFailures, IOException prior, boolean deferTls) throws IOException {
-        // (Kept by this connection unless an intercepted stream's session holds it.)
-        boolean kept = serverConnections.remove(failed.key, failed);
+        // (Kept by this connection unless an intercepted stream's session holds it: as it was when the
+        // first replacement began, whatever the replacements since took out of the map.)
+        boolean kept = ex.deferredKept;
+        serverConnections.remove(failed.key, failed);
         SharedConnectionPool pool = failed.pool;
         boolean reserved = pool != null && pool.handOver(failed);
-        failed.close();
+        try {
+            failed.close();
+        } catch (RuntimeException | Error e) {
+            // (Its chained proxy's disconnected() threw: the reservation handed over is not left.)
+            if (reserved) pool.cancel(failed.hostKey);
+            throw e;
+        }
         boolean defer = ex.deferServerTls;
         ex.deferServerTls = deferTls;
         ServerConnection fresh;
@@ -6925,13 +7069,34 @@ final class ClientConnection implements Runnable {
             ex.deferServerTls = defer;
         }
         fresh.key = failed.key;
-        try {
-            ex.channel.serverConnectionInUse(fresh);
-        } catch (IOException e) {
+        if (kept) {
+            // In the failed one's place: in its exchange, or idle (a session's, before its first
+            // request). The session's alone, as the failed one was: never the stream's that
+            // carries the session, whose end would close it after the session pooled it.
+            keepForExchange(fresh.key, fresh);
+            // (A teardown that began before it was put there never saw it: it is given up here.)
+            if (closed && serverConnections.remove(fresh.key, fresh)) {
+                StreamServerConnections.giveUp(fresh, this);
+                throw new ClientFailure(new java.net.SocketException("the client connection closed"));
+            }
+            if (!failed.inExchange) sessionTakesOver(fresh);
+        } else if (closed) {
+            // The client's teardown gave the failed one up meanwhile: no one would keep this one.
             fresh.close();
-            throw e;
+            throw new ClientFailure(new java.net.SocketException("the client connection closed"));
+        } else if (!ex.channel.multiplexed()) {
+            // (Never so: a connection neither the session nor a stream keeps is never handed on.)
+            fresh.close();
+            throw new IOException("no one keeps the connection that replaced " + failed);
+        } else {
+            // The exchange's stream has it, as it had the failed one.
+            try {
+                ex.channel.serverConnectionInUse(fresh);
+            } catch (IOException e) {
+                fresh.close();
+                throw e;
+            }
         }
-        if (kept) serverConnections.put(fresh.key, fresh);
         return fresh;
     }
 
@@ -7029,12 +7194,7 @@ final class ClientConnection implements Runnable {
         } else {
             if (conn != null) {
                 // An established TLS connection is of no use to a tunnel.
-                serverConnections.remove(conn.key, conn);
-                if (conn.pool != null && conn.isOpen()) {
-                    conn.pool.release(conn);
-                } else {
-                    conn.close();
-                }
+                giveUpKept(conn);
             }
             try {
                 ex.deferServerTls = false;
@@ -7045,12 +7205,13 @@ final class ClientConnection implements Runnable {
                 return false;
             }
             conn.key = Mode.TUNNEL + "|" + hostAndPort + ex.destinationAllowanceKey;
-            serverConnections.put(conn.key, conn);
+            keepForExchange(conn.key, conn);
         }
         // The bytes read so far are this connection's (an HTTP/1 client's, or those inside an
         // intercepted CONNECT stream), not the CONNECT exchange's channel's.
         TcpSession tcp = tcpSession(ex.flow, HostAndPort.parse(hostAndPort, 443), false);
         if (tcp != null) ex.kind = FlowRecord.Kind.TCP;
+        if (!holdForTunnel(ex, conn)) return false;
         relayCounted(http1, ex, conn, null, tcp, server.name + "-tunnel-" + id, tunnelKind(ex, conn));
         conn.close();
         return false;
@@ -7102,8 +7263,8 @@ final class ClientConnection implements Runnable {
         completeConnect(ex);
         mitmHostAndPort = hostAndPort;
         plainSession = true;
-        if (conn != null) {
-            serverConnections.remove(conn.key, conn);
+        // (Only while the session keeps it: the client's teardown may have given it up already.)
+        if (conn != null && serverConnections.remove(conn.key, conn)) {
             if (conn.tlsPending) {
                 // A connection (or tunnel) straight to the target: requests are origin-form there.
                 // The session's own, as the tunnels its requests make are: never the shared pool's.
@@ -7113,10 +7274,11 @@ final class ClientConnection implements Runnable {
                     conn.pool.discarded(conn);
                 }
                 conn.key = connectionKey(ex, Mode.PLAIN, hostAndPort) + PINNED;
-                serverConnections.put(conn.key, conn);
-            } else if (conn.pool != null && !conn.tlsPending && conn.isOpen()) {
-                conn.pool.release(conn);
-            } else {
+                keepForExchange(conn.key, conn);
+                sessionTakesOver(conn);
+            } else if (conn.pool != null && !conn.tlsPending) {
+                giveUpTaken(conn);
+            } else if (conn.giveUp(this) != ServerConnection.GiveUp.NOT_OWNER) {
                 conn.close();
             }
         }
@@ -7197,6 +7359,10 @@ final class ClientConnection implements Runnable {
                 conn.closedByServer = true;
                 conn.close();
                 continue;
+            } catch (RuntimeException | Error e) {
+                // (A tracer that threw as the attempt ended, the tunnel open or not: kept by no one.)
+                conn.close();
+                throw e;
             }
             HttpResponse established = ex.tunnelOpened;
             if (established != null) hop.opened(request, ex.hopChanges);
@@ -7229,11 +7395,11 @@ final class ClientConnection implements Runnable {
             ex.channel.close();
             return false;
         }
-        if (mitm) {
-            conn.tlsPending = true;
-            connected(ex, conn);
-        }
         try {
+            if (mitm) {
+                conn.tlsPending = true;
+                connected(ex, conn);
+            }
             if (!server.transparent) {
                 modifyResponseHeadersToReflectProxying(established, true);
             }
@@ -7269,7 +7435,7 @@ final class ClientConnection implements Runnable {
                 }
                 return true;
             }
-        } catch (IOException | RuntimeException e) {
+        } catch (IOException | RuntimeException | Error e) {
             conn.close();
             throw e;
         }
@@ -7309,25 +7475,40 @@ final class ClientConnection implements Runnable {
             if (sessionIdle) {
                 ServerConnection idle = ex.channel.multiplexed() ? takeStreamConnection(key, ex, hop.proxy)
                         : serverConnections.remove(key);
-                if (idle != null) idle.close();
+                // (Not one given up meanwhile, perhaps another client's now, or another exchange's.)
+                if (idle != null && (ex.channel.multiplexed() || idle.claim(this) == ServerConnection.Claim.CLAIMED)) {
+                    idle.close();
+                }
             }
             throw new ConnectException("no route to " + hop.proxy);
         }
         if (sessionIdle) {
+            // (A stream's is claimed as it is taken.)
             ServerConnection idle = ex.channel.multiplexed() ? takeStreamConnection(key, ex, hop.proxy)
                     : serverConnections.remove(key);
-            // (A hop through another hop is reached by that hop: its route is the parent's.)
-            ChainedProxy match = idle == null ? null
-                    : hop.parent != null ? idle.chainedProxy : routeMatch(route, idle.chainedProxy);
-            // (Not one that hands an HTTP chained proxy its requests: the CONNECT is the proxy's.)
-            if (idle != null && (hop.parent != null || match != null) && idle.isOpen() && !idle.inExchange
-                    && idle.nextHopIsOrigin() && idle.take(server.upstreamLimits)) {
-                if (hop.parent == null) idle.chainedProxy = chained(match);
-                idle.flowContext = new FullFlowContext(ex.flow, hop.proxy, idle.chainedProxy, idle.remoteAddress,
-                        idle::serverSslSession);
-                // It has waited, and may have been closed meanwhile: the CONNECT may be sent again.
-                idle.used = true;
-                return idle;
+            if (!ex.channel.multiplexed() && idle != null && idle.claim(this) != ServerConnection.Claim.CLAIMED) {
+                // Given up meanwhile (perhaps another client's now), or another exchange's: left alone.
+                idle = null;
+            }
+            try {
+                // (A hop through another hop is reached by that hop: its route is the parent's.)
+                ChainedProxy match = idle == null ? null
+                        : hop.parent != null ? idle.chainedProxy : routeMatch(route, idle.chainedProxy);
+                // (Not one that hands an HTTP chained proxy its requests: the CONNECT is the proxy's.)
+                if (idle != null && (hop.parent != null || match != null) && idle.isOpen()
+                        && idle.nextHopIsOrigin() && idle.take(server.upstreamLimits)) {
+                    if (hop.parent == null) idle.chainedProxy = chained(match);
+                    idle.flowContext = new FullFlowContext(ex.flow, hop.proxy, idle.chainedProxy, idle.remoteAddress,
+                            idle::serverSslSession);
+                    // It has waited, and may have been closed meanwhile: the CONNECT may be sent again.
+                    idle.used = true;
+                    return idle;
+                }
+            } catch (RuntimeException | Error e) {
+                // (A chained proxy's accessor threw: the tunnel, taken from the session's and so no
+                // longer closed with it, is closed here, its places in the limits with it.)
+                if (idle != null) idle.close();
+                throw e;
             }
             if (idle != null) idle.close();
         }
@@ -7395,7 +7576,7 @@ final class ClientConnection implements Runnable {
                 reply = tunnel.readResponse(server.limits);
                 if (reply == null) throw new EOFException(hop.proxy + " closed the connection");
             } while (reply.status().code() / 100 == 1);
-        } catch (IOException | RuntimeException e) {
+        } catch (IOException | RuntimeException | Error e) {
             tunnel.close();
             throw e;
         }
@@ -7411,12 +7592,17 @@ final class ClientConnection implements Runnable {
                 }
                 HostAndPort target = HostAndPort.parse(hostAndPort, 443);
                 layerServerTls(ex, conn, target, target.host(), hostAndPort, upstreamAlpn(ex.offerHttp2, sessionHello()));
-            } catch (IOException | RuntimeException e) {
+            } catch (IOException | RuntimeException | Error e) {
                 conn.close();
                 throw e;
             }
         }
-        connected(ex, conn);
+        try {
+            connected(ex, conn);
+        } catch (RuntimeException | Error e) {
+            conn.close();
+            throw e;
+        }
         return conn;
     }
 
@@ -7473,9 +7659,17 @@ final class ClientConnection implements Runnable {
      */
     private void intercept(Exchange ex, ServerConnection conn, SSLSession serverSession, String serverAlpn,
             HostAndPort target, String hostAndPort) throws IOException {
-        SSLContext clientContext = connectionMitm.clientSslContextFor(ex.request, serverSession, flowContext);
         boolean http2 = server.http2;
-        SSLSocket tls = handshakeWithClient(clientContext, false, s -> mirrorAlpn(s, serverAlpn, http2), target.host());
+        SSLSocket tls;
+        try {
+            SSLContext clientContext = connectionMitm.clientSslContextFor(ex.request, serverSession, flowContext);
+            tls = handshakeWithClient(clientContext, false, s -> mirrorAlpn(s, serverAlpn, http2), target.host());
+        } catch (IOException | RuntimeException | Error e) {
+            // The client's handshake failed: a connection to the server established for it and
+            // never used goes back to its pool at once, as good as it was leased.
+            if (conn != null && !conn.tlsPending && !conn.used) giveUpKept(conn);
+            throw e;
+        }
 
         mitmHostAndPort = hostAndPort;
         sessionServerHandshake = ex.serverHandshake;
@@ -7486,8 +7680,9 @@ final class ClientConnection implements Runnable {
         }
         if (conn != null && conn.perRequestLease) {
             // Each intercepted request leases its own connection; start with this one.
-            serverConnections.remove(conn.key, conn);
-            conn.pool.release(conn);
+            giveUpKept(conn);
+        } else {
+            sessionTakesOver(conn);
         }
         // The CONNECT exchange is over; the requests inside the session are exchanges of their own.
         endExchange(ex);
@@ -7540,6 +7735,10 @@ final class ClientConnection implements Runnable {
         // which the access log records, as the CONNECT's, when it closes.
         ex.deferRecord = true;
         endExchange(ex);
+        if (!holdForTunnel(ex, conn)) {
+            recordExchange(ex);
+            return;
+        }
         serverConnections.remove(conn.key, conn);
         if (conn.pool != null) {
             // Never to be pooled: it carries this session only.
@@ -7638,7 +7837,7 @@ final class ClientConnection implements Runnable {
             if (conn != null) {
                 // The server connection made for the CONNECT is this connection's now.
                 conn.onDetach = () -> detach(conn);
-                serverConnections.put(conn.key, conn);
+                keepForExchange(conn.key, conn);
             }
             interceptOrTunnel(ex, conn, serverSession, serverAlpn, target, hostAndPort, route, http2Key);
         } catch (SocketTimeoutException e) {
@@ -7676,7 +7875,7 @@ final class ClientConnection implements Runnable {
         // Choose once, before concurrent streams begin (secure extended CONNECT may need
         // origin TLS even on a forward-proxy connection).
         if (target == null && server.mitmManager != null) mitmManager();
-        StreamServerConnections streams = new StreamServerConnections(server.http2Options.maxConcurrentStreams());
+        StreamServerConnections streams = new StreamServerConnections(this, server.http2Options.maxConcurrentStreams());
         streamConnections = streams;
         // The server connection made for the CONNECT serves the first stream that wants one.
         for (ServerConnection c : List.copyOf(serverConnections.values())) {
@@ -7736,7 +7935,7 @@ final class ClientConnection implements Runnable {
                 server.trackers.fire(t -> t.clientConnected(flowContext));
             }
             if (server.mitmManager != null) mitmManager();
-            streamConnections = new StreamServerConnections(server.http3Options.maxConcurrentStreams());
+            streamConnections = new StreamServerConnections(this, server.http3Options.maxConcurrentStreams());
             // An intercepted flow's requests are for the server its SNI named; the listener's are
             // a reverse proxy's or a forward proxy's.
             Http3Connection.Role role = !connected ? Http3Connection.Role.INTERCEPTED
@@ -8036,11 +8235,42 @@ final class ClientConnection implements Runnable {
     }
 
     /**
+     * Gives up {@code conn}, the connection at hand for a request that is not sent on it after all
+     * (null for none): a stream ends, and a stream's idle connection of the client's goes back to it.
+     */
+    private void giveBack(ServerConnection conn) {
+        // (A session's connection the client's teardown gave up while the exchange had it was closed then.)
+        if (conn == null) return;
+        if (conn.multiplexed()) {
+            conn.close();
+            return;
+        }
+        if (conn.hasUnsolicitedInput()) {
+            // Poisoned by bytes no request asked for.
+            conn.close();
+            return;
+        }
+        // The session's (a stream's too) again: idle as reuse() leaves one, watched, and closed at
+        // its age, or now when that passed while the exchange had it (or the client's teardown
+        // gave it up meanwhile).
+        switch (conn.finish(this, server.upstreamLimits, false)) {
+            case CLOSE -> conn.close();
+            case NOT_OWNER -> { }
+            case KEPT -> {
+                StreamServerConnections streams = streamConnections;
+                if (streams != null) streams.release(conn);
+            }
+        }
+    }
+
+    /**
      * An idle server connection for {@code key} that a stream's exchange can have to itself, or
      * null; it now records that exchange's flow.
      */
     private ServerConnection takeStreamConnection(String key, Exchange ex, String hostAndPort) {
         ServerConnection conn = streamConnections.take(key);
+        // (Given up by the client's teardown meanwhile: perhaps another client's now, left alone.)
+        if (conn != null && conn.claim(this) != ServerConnection.Claim.CLAIMED) conn = null;
         if (conn != null) {
             ServerConnection leased = conn;
             conn.flowContext = new FullFlowContext(ex.flow, hostAndPort, conn.chainedProxy, conn.remoteAddress,
@@ -8132,16 +8362,25 @@ final class ClientConnection implements Runnable {
 
     private ServerConnection lease(String hostAndPort, Exchange ex, List<ChainedProxy> route, Mode mode,
             int priorFailures, IOException prior, boolean reserved, boolean priorKnowledge) throws IOException {
-        // A pooled connection to an upstream outlier detection ejected is not reused either.
-        List<ChainedProxy> healthy = healthyRoute(route, hostAndPort);
-        if (healthy == null && !reserved) throw new OutlierDetector.Ejected(hostAndPort);
-        if (healthy != null) route = healthy;
         String hostKey = mode + "|" + hostAndPort;
-        // (The TLS identity and per-exchange allowance keep connections apart, while the per-host limit counts them all.)
-        String managerKey = mitmPoolKey(mode) + tlsIdentityKey(ex, mode, hostAndPort) + ex.destinationAllowanceKey
-                + (priorKnowledge ? "|h2c" : "");
+        List<ChainedProxy> healthy;
+        String managerKey;
+        try {
+            // A pooled connection to an upstream outlier detection ejected is not reused either.
+            healthy = healthyRoute(route, hostAndPort);
+            if (healthy == null && !reserved) throw new OutlierDetector.Ejected(hostAndPort);
+            // (The TLS identity and per-exchange allowance keep connections apart, while the per-host limit counts them all.)
+            managerKey = mitmPoolKey(mode) + tlsIdentityKey(ex, mode, hostAndPort) + ex.destinationAllowanceKey
+                    + (priorKnowledge ? "|h2c" : "");
+        } catch (Throwable t) {
+            // (A reservation handed over is never left, whatever threw before the connect takes it.)
+            if (reserved) server.pool.cancel(hostKey);
+            throw t;
+        }
+        if (healthy != null) route = healthy;
         ServerConnection conn = reserved ? null : server.pool.acquire(
-                hostKey + "|" + routeKey(route.getFirst()) + managerKey, hostKey, Math.max(1000, server.getConnectTimeout()));
+                hostKey + "|" + routeKey(route.getFirst()) + managerKey, hostKey, Math.max(1000, server.getConnectTimeout()),
+                this);
         if (conn != null) {
             if (LOG.isLoggable(Level.DEBUG)) {
                 LOG.log(Level.DEBUG, ex.log + "reusing pooled " + conn);
@@ -8152,21 +8391,38 @@ final class ClientConnection implements Runnable {
             conn.flowContext = new FullFlowContext(ex.flow, hostAndPort, conn.chainedProxy, conn.remoteAddress,
                     leased::serverSslSession);
         } else {
+            boolean made = false;
             try {
                 conn = connect(hostAndPort, ex, route, priorKnowledge ? Mode.TUNNEL : mode, via, priorFailures,
                         prior);
-            } catch (IOException | RuntimeException e) {
-                server.pool.cancel(hostKey);
-                throw e;
+                made = true;
+            } finally {
+                // (Errors too: the reservation is never left.)
+                if (!made) server.pool.cancel(hostKey);
             }
-            if (conn.multiplexed()) {
-                // A stream to a chained HTTP/2 proxy: its connection is shared already, never pooled.
-                server.pool.cancel(hostKey);
-                return conn;
+            boolean held = false;
+            try {
+                if (conn.multiplexed()) {
+                    // A stream to a chained HTTP/2 proxy: its connection is shared already, never pooled.
+                    server.pool.cancel(hostKey);
+                    held = true;
+                    return conn;
+                }
+                ChainedProxy actual = conn.chainedProxy == null
+                        ? ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION : conn.chainedProxy;
+                server.pool.register(conn, hostKey + "|" + routeKey(actual) + managerKey, hostKey);
+                held = true;
+            } finally {
+                if (!held) {
+                    // (A chained proxy's methods threw: the connection made goes, and its place in
+                    // the pool, even if closing it throws too.)
+                    try {
+                        conn.close();
+                    } finally {
+                        server.pool.cancel(hostKey);
+                    }
+                }
             }
-            ChainedProxy actual = conn.chainedProxy == null
-                    ? ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION : conn.chainedProxy;
-            server.pool.register(conn, hostKey + "|" + routeKey(actual) + managerKey, hostKey);
         }
         ServerConnection leased = conn;
         leased.onDetach = () -> detach(leased);
@@ -8622,6 +8878,10 @@ final class ClientConnection implements Runnable {
                 last = connectionOverflow(ex, proxy, hostAndPort);
                 continue;
             }
+            // The slot goes with the connection made, or back, however the attempt ends: in the backoff
+            // (the client left), in a tracer, dialing or in a hook.
+            boolean slotHeld = false;
+            try {
             // The last attempt failed and this one takes over from it.
             if (failedCluster != null) failedCluster.failover.inc();
             try {
@@ -8642,9 +8902,8 @@ final class ClientConnection implements Runnable {
                 connectionSlot.release();
                 throw t;
             }
-            boolean slotHeld = false;
+            ServerConnection conn = null;
             try {
-                ServerConnection conn;
                 try {
                     conn = connectVia(hostAndPort, ex, proxy, mode);
                 } catch (SniRejected rejected) {
@@ -8661,6 +8920,10 @@ final class ClientConnection implements Runnable {
                 // A tunnel made is the exchange's last word with the upstream: a success for outlier detection.
                 if (mode == Mode.TUNNEL && ProxyUtils.isCONNECT(ex.request)) outlierResult(ex, proxy, hostAndPort, 200);
                 return conn;
+            } catch (RuntimeException | Error e) {
+                // A hook threw: nobody gets the connection.
+                if (conn != null) conn.close();
+                throw e;
             } catch (NotTlsServer e) {
                 // The route works; the server just is not a TLS server. The caller retries as a tunnel.
                 traceAttemptEnded(ex, "not_tls_server");
@@ -8690,6 +8953,7 @@ final class ClientConnection implements Runnable {
                         : new FullFlowContext(ex.flow, hostAndPort, proxy, proxy == null ? null : proxy.getChainedProxyAddress());
                 reportServerFailure(failed, cause);
                 traceAttemptEnded(ex, ClientFlowContext.failureKind(connectFailure(hostAndPort, e)));
+            }
             } finally {
                 if (!slotHeld) connectionSlot.release();
             }
@@ -9297,6 +9561,9 @@ final class ClientConnection implements Runnable {
             Tls.closeQuietly(plain);
             cluster.connectFailed(e);
             throw new IOException("connecting to " + hostAndPort + " failed", e);
+        } catch (Error e) {
+            Tls.closeQuietly(plain);
+            throw e;
         }
     }
 
@@ -9403,7 +9670,13 @@ final class ClientConnection implements Runnable {
             if (stream != null) {
                 // A new stream on a connection made before: as a new connection to the proxy would be.
                 ex.connectionFailedTold = false;
-                ex.filters.proxyToServerConnectionStarted();
+                try {
+                    ex.filters.proxyToServerConnectionStarted();
+                } catch (RuntimeException | Error e) {
+                    // (The stream taken goes back to the connection.)
+                    stream.close();
+                    throw e;
+                }
             } else {
                 // (Making a connection for the key is reported back, so others stop waiting for it.)
                 boolean reported = false;
@@ -9513,7 +9786,7 @@ final class ClientConnection implements Runnable {
             created.http2 = active instanceof SSLSocket tls && ClientHello.H2.equals(tls.getApplicationProtocol());
             created.onDetach = () -> detach(created);
             return created;
-        } catch (IOException | RuntimeException e) {
+        } catch (IOException | RuntimeException | Error e) {
             // (Closing the connection closes the stream it runs on.)
             if (conn != null) {
                 conn.close();

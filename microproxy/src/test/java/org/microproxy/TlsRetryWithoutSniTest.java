@@ -361,6 +361,83 @@ class TlsRetryWithoutSniTest {
         }
     }
 
+    /**
+     * The redial without SNI cannot connect, and the CONNECT fails over to the next route: the
+     * connection that route makes is the session's, as the first was, and goes back to the shared
+     * pool when the client leaves, never left in use there.
+     */
+    @Test
+    void aConnectionFailedOverToAfterAFailedRedialIsTheSessions() throws Exception {
+        PickyOrigin origin = pickyOrigin();
+        com.sun.net.httpserver.HttpsServer plain = TestSupport.httpsOrigin(
+                originCa.serverContext("localhost", "127.0.0.1"), TestSupport.fixed(200, "next route"));
+        closeables.add(() -> plain.stop(0));
+        // The next route: a proxy that reaches a server accepting any name.
+        HttpProxyServer next = TestBootstrap.bootstrap().withPort(0)
+                .withServerResolver((host, port) -> new InetSocketAddress(TestSupport.LOOPBACK, plain.getAddress().getPort()))
+                .start();
+        closeables.add(next::abort);
+        java.net.Socket refusing = TestSupport.refusingPort();
+        closeables.add(refusing);
+        InetSocketAddress first = new InetSocketAddress(TestSupport.LOOPBACK, origin.port());
+        InetSocketAddress redial = new InetSocketAddress(TestSupport.LOOPBACK, refusing.getLocalPort());
+        AtomicInteger resolutions = new AtomicInteger();
+        proxy = forward().withTlsRetryWithoutSni(true).withSharedServerConnectionPool(true).withPoolSharedMitmConnections(true)
+                .withChainProxyManager(ChainTestSupport.always(ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION,
+                        ChainTestSupport.http(next.getListenAddress())))
+                .withFiltersSource((request, ctx) -> new HttpFilters() {
+                    @Override
+                    public InetSocketAddress proxyToServerResolutionStarted(String hostAndPort) {
+                        return resolutions.getAndIncrement() == 0 ? first : redial;
+                    }
+                })
+                .start();
+        String target = "localhost:" + origin.port();
+        try (java.net.Socket raw = new java.net.Socket(TestSupport.LOOPBACK, proxy.getListenAddress().getPort())) {
+            raw.setSoTimeout(20_000);
+            TestSupport.write(raw.getOutputStream(), "CONNECT " + target + " HTTP/1.1\r\nHost: " + target + "\r\n\r\n");
+            assertTrue(TestSupport.readUntil(raw.getInputStream(), "\r\n\r\n").startsWith("HTTP/1.1 200"));
+            SSLSocket tls = (SSLSocket) proxyCa.clientContext().getSocketFactory()
+                    .createSocket(raw, "localhost", origin.port(), true);
+            tls.startHandshake();
+            TestSupport.write(tls.getOutputStream(), "GET / HTTP/1.1\r\nHost: " + target + "\r\n\r\n");
+            String head = TestSupport.readUntil(tls.getInputStream(), "\r\n\r\n");
+            assertTrue(head.startsWith("HTTP/1.1 200"), head);
+        }
+        assertEquals(1, origin.rejected.get());
+        TestSupport.eventually("every pooled connection given back", () -> {
+            var m = proxy.getServerConnectionPoolMetrics();
+            return m.totalConnections() == m.idleConnections();
+        });
+    }
+
+    /**
+     * The server's handshake ran before the {@code CONNECT} was answered, on a pooled connection;
+     * the client's handshake then fails: the connection, never used, is back in the pool idle.
+     */
+    @Test
+    void aPooledConnectionWhoseClientHandshakeFailedIsGivenBack() throws Exception {
+        com.sun.net.httpserver.HttpsServer plain = TestSupport.httpsOrigin(
+                originCa.serverContext("localhost", "127.0.0.1"), TestSupport.fixed(200, "ok"));
+        closeables.add(() -> plain.stop(0));
+        proxy = forward().withSharedServerConnectionPool(true).withPoolSharedMitmConnections(true)
+                .onAllProtocols(p -> p.mitmServerHandshake(MitmServerHandshake.EAGER)).start();
+        String target = "localhost:" + plain.getAddress().getPort();
+        try (java.net.Socket raw = new java.net.Socket(TestSupport.LOOPBACK, proxy.getListenAddress().getPort())) {
+            raw.setSoTimeout(20_000);
+            TestSupport.write(raw.getOutputStream(), "CONNECT " + target + " HTTP/1.1\r\nHost: " + target + "\r\n\r\n");
+            assertTrue(TestSupport.readUntil(raw.getInputStream(), "\r\n\r\n").startsWith("HTTP/1.1 200"));
+            // A client that trusts not the proxy's CA: it fails the handshake on the certificate.
+            SSLSocket tls = (SSLSocket) originCa.clientContext().getSocketFactory()
+                    .createSocket(raw, "localhost", plain.getAddress().getPort(), true);
+            org.junit.jupiter.api.Assertions.assertThrows(IOException.class, tls::startHandshake);
+        }
+        TestSupport.eventually("the connection back in the pool, idle", () -> {
+            var m = proxy.getServerConnectionPoolMetrics();
+            return m.totalConnections() == 1 && m.idleConnections() == 1;
+        });
+    }
+
     @Test
     void aRetryWithoutSniThatWorksReportsNoFailure() throws Exception {
         for (MitmServerHandshake mode : MitmServerHandshake.values()) {

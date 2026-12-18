@@ -23,12 +23,20 @@ final class StreamServerConnections {
     /** Idle connections per key, most recently used first. */
     private final Map<String, ConcurrentLinkedDeque<ServerConnection>> idle = new ConcurrentHashMap<>();
     private final int maxIdlePerKey;
+    /** The client connection that keeps them ({@link ServerConnection#own}). */
+    private final Object owner;
+    /** The client connection closed ({@link #releaseAll}): no connection is owned from then on. */
+    private volatile boolean sealed;
 
-    StreamServerConnections(int maxIdlePerKey) {
+    StreamServerConnections(Object owner, int maxIdlePerKey) {
+        this.owner = owner;
         this.maxIdlePerKey = maxIdlePerKey;
     }
 
-    /** Takes an idle, open connection for {@code key} for one exchange; null if there is none. */
+    /**
+     * Takes an idle, open connection for {@code key} for one exchange; null if there is none. The
+     * exchange {@linkplain ServerConnection#claim claims} it before it uses it.
+     */
     ServerConnection take(String key) {
         ConcurrentLinkedDeque<ServerConnection> deque = idle.get(key);
         if (deque == null) return null;
@@ -40,9 +48,18 @@ final class StreamServerConnections {
         return null;
     }
 
-    /** Owns a connection just made (or leased) for a stream's exchange. */
-    void add(ServerConnection c) {
+    /**
+     * Owns a connection just made (or leased) for a stream's exchange, or one the client connection
+     * kept already. False, the connection closed, once the client connection has closed ({@link
+     * #releaseAll}): one made too late for it is no one's, and its exchange fails.
+     */
+    boolean add(ServerConnection c) {
+        c.own(owner);
         owned.add(c);
+        // (Added, then the seal read: a releaseAll that sealed before this read sees it in owned.)
+        if (!sealed) return true;
+        if (owned.remove(c)) c.close();
+        return false;
     }
 
     /** A stream's exchange is done with {@code c}, which is open and reusable. */
@@ -53,7 +70,7 @@ final class StreamServerConnections {
         }
         ConcurrentLinkedDeque<ServerConnection> deque = idle.computeIfAbsent(c.key, k -> new ConcurrentLinkedDeque<>());
         if (deque.size() >= maxIdlePerKey) {
-            if (owned.remove(c)) giveUp(c);
+            if (owned.remove(c)) giveUp(c, owner);
             return;
         }
         deque.addFirst(c);
@@ -77,17 +94,14 @@ final class StreamServerConnections {
      * close (streams still using one fail).
      */
     void releaseAll() {
-        for (ServerConnection c : List.copyOf(owned)) {
+        sealed = true;
+        ServerConnection.forEachOnItsOwn(List.copyOf(owned), c -> {
             // Given back to the pool since the copy was made: perhaps another client's by now.
-            if (!owned.remove(c)) continue;
+            if (!owned.remove(c)) return;
             ConcurrentLinkedDeque<ServerConnection> deque = idle.get(c.key);
-            boolean wasIdle = deque != null && deque.remove(c);
-            if (wasIdle && c.pool != null && !c.inExchange && c.isOpen()) {
-                c.pool.release(c);
-            } else {
-                c.close();
-            }
-        }
+            if (deque != null) deque.remove(c);
+            giveUp(c, owner);
+        });
     }
 
     /** Connections owned now, idle or in use (for tests). */
@@ -95,11 +109,21 @@ final class StreamServerConnections {
         return owned.size();
     }
 
-    private static void giveUp(ServerConnection c) {
-        if (c.pool != null && c.isOpen()) {
-            c.pool.release(c);
-        } else {
-            c.close();
+    /**
+     * Gives {@code c} up: back to its pool, or closed, if no exchange has it; closed if one has it
+     * (the exchange fails); left alone if it is no longer {@code owner}'s (another client's by now).
+     */
+    static void giveUp(ServerConnection c, Object owner) {
+        switch (c.giveUp(owner)) {
+            case IDLE -> {
+                if (c.pool != null && c.isOpen() && !c.tlsPending) {
+                    c.pool.release(c);
+                } else {
+                    c.close();
+                }
+            }
+            case IN_EXCHANGE -> c.close();
+            case NOT_OWNER -> { }
         }
     }
 }
