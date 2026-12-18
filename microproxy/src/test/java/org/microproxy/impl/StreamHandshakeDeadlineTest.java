@@ -34,11 +34,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import org.microproxy.ActivityTrackerAdapter;
 import org.microproxy.ChainedProxy;
 import org.microproxy.ChainedProxyAdapter;
-import org.microproxy.FlowContext;
-import org.microproxy.FullFlowContext;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.MetricsAssertions;
 import org.microproxy.TestBootstrap;
@@ -63,6 +60,7 @@ class StreamHandshakeDeadlineTest {
     @AfterEach
     void tearDown() throws Exception {
         Tls.deadlineArmed = armedBefore;
+        Http2Endpoint.writing = (endpoint, opening) -> {};
         for (AutoCloseable c : closeables) c.close();
     }
 
@@ -204,16 +202,13 @@ class StreamHandshakeDeadlineTest {
         closeables.add(writerGoes::countDown);
         HttpProxyServer proxy = start(TestBootstrap.bootstrap().withPort(0).withHttp2Cleartext(true)
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
-                .withTlsHandshakeTimeout(Duration.ofMillis(1))
-                .plusActivityTracker(new ActivityTrackerAdapter() {
-                    @Override
-                    public void bytesSentToClient(FlowContext flowContext, int numberOfBytes) {
-                        // (Called as the connection's bytes are written, with its writer held.)
-                        if (!hold.get()) return;
-                        writing.countDown();
-                        await(writerGoes);
-                    }
-                }));
+                .withTlsHandshakeTimeout(Duration.ofMillis(1)));
+        // A write to the client, once held, holds the connection's writer.
+        Http2Endpoint.writing = (endpoint, opening) -> {
+            if (!hold.get() || !(endpoint instanceof Http2Connection)) return;
+            writing.countDown();
+            await(writerGoes);
+        };
         // Every deadline from here on waits until the stream's writer is held.
         HeldSocket deadlines = holdDeadlines();
         CountDownLatch armed = onStreamDeadline(hold);
@@ -292,16 +287,13 @@ class StreamHandshakeDeadlineTest {
         HttpProxyServer proxy = start(TestBootstrap.bootstrap().withPort(0).withStats(stats)
                 .withChainProxyManager((request, queue, details) -> queue.add(h2c))
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
-                .withTlsHandshakeTimeout(Duration.ofMillis(1))
-                .plusActivityTracker(new ActivityTrackerAdapter() {
-                    @Override
-                    public void bytesSentToServer(FullFlowContext flowContext, int numberOfBytes) {
-                        // (Called as a stream's bytes are written, with the connection's writer held.)
-                        if (!hold.get()) return;
-                        writing.countDown();
-                        await(writerGoes);
-                    }
-                }));
+                .withTlsHandshakeTimeout(Duration.ofMillis(1)));
+        // The next stream opened to the chained proxy, once held, holds that connection's writer.
+        Http2Endpoint.writing = (endpoint, opening) -> {
+            if (!hold.get() || !opening || !(endpoint instanceof Http2UpstreamConnection)) return;
+            writing.countDown();
+            await(writerGoes);
+        };
         HeldSocket deadlines = holdDeadlines();
         CountDownLatch armed = onStreamDeadline(hold);
 

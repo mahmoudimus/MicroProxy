@@ -79,6 +79,8 @@ final class Http3Connection extends Http3Endpoint {
 
     private final ClientConnection client;
     private final ClientFlowContext connectionFlow;
+    /** The request streams' bytes for the trackers; null with no trackers. */
+    private final TrackedBytes tracked;
     private final Http3Frames.Origin origin;
     final Role role;
     /**
@@ -121,6 +123,8 @@ final class Http3Connection extends Http3Endpoint {
         super(server, quic, logPrefix, Http3StreamValidator.Role.SERVER, server.stats.http3Downstream);
         this.client = client;
         this.connectionFlow = connectionFlow;
+        this.tracked = server.trackers.isEmpty() ? null : new TrackedBytes(connectionFlow, (flow, inbound, n) ->
+                server.trackers.fire(inbound ? t -> t.bytesReceivedFromClient(flow, n) : t -> t.bytesSentToClient(flow, n)));
         this.role = role;
         this.target = target;
         this.origin = new Http3Frames.Origin(connectionFlow.getConnectionId(), connectionFlow.getClientAddress(), null);
@@ -368,12 +372,20 @@ final class Http3Connection extends Http3Endpoint {
             return;
         }
         ClientFlowContext flow = client.streamOpened(new ClientFlowContext(connectionFlow, (int) id, HttpVersion.HTTP_3_0));
+        // The stream's bytes, every one its reader or writer takes, are its flow's (TrackedBytes).
+        TrackedBytes tracked = trackedBytes();
+        TrackedBytes.Account account = tracked == null ? null : tracked.account(flow);
+        flow.trackedBytes(account);
         Http3StreamChannel[] channel = new Http3StreamChannel[1];
         Http3StreamReader reader = new Http3StreamReader(this, s, false,
-                server.trackers.isEmpty() ? null : n -> server.trackers.fire(t -> t.bytesReceivedFromClient(connectionFlow, n)),
+                account == null ? null : n -> {
+                    account.count(true, n);
+                    tracked.drain();
+                },
                 () -> clientReset(channel[0]), () -> udpFlowEnded(id));
         Http3MessageWriter writer = new Http3MessageWriter(this, s, true,
-                server.trackers.isEmpty() ? null : n -> server.trackers.fire(t -> t.bytesSentToClient(flow, n)));
+                account == null ? null : n -> account.count(false, n));
+        if (tracked != null) writer.afterWrite = tracked::drain;
         Http3StreamChannel stream = new Http3StreamChannel(this, reader, writer, flow);
         channel[0] = stream;
         stateLock.lock();
@@ -615,7 +627,15 @@ final class Http3Connection extends Http3Endpoint {
     }
 
     /** The stream's thread is done: ends what is still open of the stream, and forgets it. */
+    /** The request streams' bytes for the trackers; null with no trackers. */
+    private TrackedBytes trackedBytes() {
+        return tracked;
+    }
+
     private void finishStream(Http3StreamChannel s) {
+        // (Its exchange's record, if any, ended its bytes already, but for a tunnel's or session's:
+        // those after are the connection's.)
+        s.flowContext().finishBytes();
         ServerConnection dangling = s.cancelServer();
         if (dangling != null) dangling.close();
         if (!s.writer.ended()) {
@@ -799,6 +819,7 @@ final class Http3Connection extends Http3Endpoint {
         IOException cause = new IOException("HTTP/3 connection closed");
         for (Http3StreamChannel s : open) s.reader.failWith(cause);
         if (quic.isOpen()) quic.close(Http3ErrorCode.H3_NO_ERROR.code(), "");
+        if (tracked != null) tracked.close();
         client.close();
     }
 }

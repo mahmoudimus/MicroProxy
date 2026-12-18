@@ -134,6 +134,11 @@ final class H2TestClient implements AutoCloseable {
         return new H2TestClient(raw, raw, authority, "http");
     }
 
+    /** Speaks HTTP/2 with prior knowledge over {@code socket}, connected to the proxy's plain listener. */
+    static H2TestClient cleartextOver(Socket socket, String authority) throws IOException {
+        return new H2TestClient(socket, socket, authority, "http");
+    }
+
     /** Speaks HTTP/2 over {@code tls}, an established TLS session that negotiated {@code h2}. */
     static H2TestClient over(Socket tls, String authority) throws IOException {
         return new H2TestClient(tls, tls, authority, "https");

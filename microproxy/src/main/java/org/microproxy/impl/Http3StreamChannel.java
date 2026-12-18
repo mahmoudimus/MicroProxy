@@ -245,6 +245,8 @@ final class Http3StreamChannel implements ClientChannel, StreamSocket.Stream, Ud
             reader.tunnelOpened();
             // Before the HEADERS go out: the client may reset the stream as soon as it reads them.
             tunnelOpen = true;
+            // (The tunnel's bytes are the stream's user's after the CONNECT's record too.)
+            flow.tunnelBytes();
             writer.headers(Http3Messages.responseFields(code == 101 ? 200 : code, headers), false);
             writer.flush();
             return;

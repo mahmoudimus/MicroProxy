@@ -76,6 +76,8 @@ public final class FrameReader {
     private int type;
     private int flags;
     private int streamId;
+    /** The wire bytes of the frame being read: its header and payload, and its CONTINUATIONs'. */
+    private long frameBytes;
 
     /**
      * Creates a reader for the supplied input stream.
@@ -177,6 +179,18 @@ public final class FrameReader {
     }
 
     /**
+     * The bytes on the wire of the frame the last {@link #readFrame} returned: its header and
+     * payload, and those of the CONTINUATION frames its field block took. Frames skipped before it
+     * (unknown extension frames not delivered) are not counted, nor the client preface. Undefined
+     * after a {@code readFrame} that threw or returned null.
+     *
+     * @return the frame's size on the wire, in bytes
+     */
+    public long lastFrameBytes() {
+        return frameBytes;
+    }
+
+    /**
      * Reads the next frame.
      *
      * @return the frame, or null if the stream ended cleanly between frames
@@ -186,6 +200,8 @@ public final class FrameReader {
      */
     public Frame readFrame() throws IOException {
         while (true) {
+            // (A frame skipped is not the one returned.)
+            frameBytes = 0;
             if (!readHeader(false)) return null;
             Frame frame = readPayload();
             if (frame != null) return frame;
@@ -393,6 +409,7 @@ public final class FrameReader {
         if (n == 0 && !inBlock) return false;
         if (n < header.length) throw new EOFException("connection closed inside a frame header");
         length = ((header[0] & 0xff) << 16) | ((header[1] & 0xff) << 8) | (header[2] & 0xff);
+        frameBytes += header.length + length;
         type = header[3] & 0xff;
         flags = header[4] & 0xff;
         streamId = int32(header, 5) & 0x7fffffff; // the reserved bit is ignored

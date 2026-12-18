@@ -140,6 +140,9 @@ abstract class Http2Endpoint {
     /** Called under {@link #writeLock} after each write for stream {@code s} (null: the connection). */
     void written(Stream s) {}
 
+    /** Called after each write, once {@link #writeLock} is released (what {@link #written} counted is reported). */
+    void afterWrite() {}
+
     /**
      * Stream {@code s} is about to write END_STREAM: called before the frame that carries it is
      * written (and whether or not the write then succeeds), with no lock held, so the stream's
@@ -256,6 +259,12 @@ abstract class Http2Endpoint {
         write(s, action, true, true);
     }
 
+    /**
+     * Told of each write, with {@link #writeLock} held, and whether it opens a stream, with {@link
+     * Tls#TEST_HOOKS}.
+     */
+    static volatile java.util.function.BiConsumer<Http2Endpoint, Boolean> writing = (endpoint, opening) -> {};
+
     private void write(Stream s, FrameWrite action, boolean flush, boolean opening) throws IOException {
         boolean failed = false;
         writeLock.lock();
@@ -265,6 +274,7 @@ abstract class Http2Endpoint {
             if (s != null && (s.rstWritten || !opening && s.resetCause != null)) throw s.failure();
             writeStartedNanos = nanoTime();
             try {
+                if (Tls.TEST_HOOKS) writing.accept(this, opening);
                 action.run();
                 if (flush) writer.flush();
             } catch (IOException e) {
@@ -278,6 +288,8 @@ abstract class Http2Endpoint {
             }
         } finally {
             writeLock.unlock();
+            // (Not while an outer write holds it still: that one reports once it lets it go.)
+            if (!writeLock.isHeldByCurrentThread()) afterWrite();
             if (failed) writeFailed();
         }
     }
@@ -440,10 +452,13 @@ abstract class Http2Endpoint {
                 lastWriteFailure = e;
             } finally {
                 writeStartedNanos = 0;
-                written(s);
+                // (A RST_STREAM this endpoint generates is the connection's, not the stream's.)
+                written(null);
             }
         } finally {
             writeLock.unlock();
+            // (Not while an outer write holds it still: that one reports once it lets it go.)
+            if (!writeLock.isHeldByCurrentThread()) afterWrite();
             if (failed) writeFailed();
         }
     }

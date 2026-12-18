@@ -47,6 +47,8 @@ final class Http3MessageWriter {
 
     /** The exchange the stream carries, for the interceptor. */
     volatile FlowContext flow;
+    /** Run after each write, with {@link #lock} released: reports the bytes counted (TrackedBytes). */
+    volatile Runnable afterWrite;
 
     Http3MessageWriter(Http3Endpoint endpoint, QuicStream stream, boolean response, IntConsumer onBytes) {
         this.endpoint = endpoint;
@@ -82,6 +84,7 @@ final class Http3MessageWriter {
             if (end) finish();
         } finally {
             lock.unlock();
+            written();
         }
     }
 
@@ -102,6 +105,7 @@ final class Http3MessageWriter {
             if (end) finish();
         } finally {
             lock.unlock();
+            written();
         }
     }
 
@@ -112,6 +116,7 @@ final class Http3MessageWriter {
             if (!ended) finish();
         } finally {
             lock.unlock();
+            written();
         }
     }
 
@@ -130,7 +135,14 @@ final class Http3MessageWriter {
             reset(code);
         } finally {
             lock.unlock();
+            written();
         }
+    }
+
+    /** Reports what the write counted, with {@link #lock} released ({@link #afterWrite}). */
+    private void written() {
+        Runnable r = afterWrite;
+        if (r != null) r.run();
     }
 
     /** Abandons the message (RESET_STREAM with {@code code}), unless it has ended. */

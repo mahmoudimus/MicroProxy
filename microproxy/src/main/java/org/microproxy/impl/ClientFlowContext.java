@@ -53,6 +53,12 @@ final class ClientFlowContext extends FlowContext {
     private final ClientFlowContext connectionFlow;
     /** The ClientHello that started the connection's session, once read. */
     private volatile ClientHello clientHello;
+    /** A stream's bytes for the trackers (an HTTP/2 or HTTP/3 stream's flow, with trackers); else null. */
+    private volatile TrackedBytes.Account trackedBytes;
+    /** The stream carries a tunnel or session: its bytes are its own until the stream ends. */
+    private volatile boolean tunnelBytes;
+    /** The accounts of the exchange's streams to servers over HTTP/2, ended with its own. */
+    private final java.util.List<TrackedBytes.Account> upstreamBytes = new java.util.concurrent.CopyOnWriteArrayList<>();
     /** The session's server (the client's proxy) the current exchange is forwarded through, or null. */
     private volatile String forwardedVia;
     /** The SOCKS version the client connection began with, or 0. */
@@ -177,6 +183,57 @@ final class ClientFlowContext extends FlowContext {
     void ownStream() {
         unauthenticated();
         ownStream = true;
+    }
+
+    /** A stream's bytes for the trackers: null but for an HTTP/2 or HTTP/3 stream's flow, with trackers. */
+    TrackedBytes.Account trackedBytes() {
+        return trackedBytes;
+    }
+
+    void trackedBytes(TrackedBytes.Account account) {
+        trackedBytes = account;
+    }
+
+    /** The stream's user is known ({@link TrackedBytes.Account#settle}); nothing without an account. */
+    void settleBytes() {
+        TrackedBytes.Account a = trackedBytes;
+        if (a != null) a.settle();
+    }
+
+    /**
+     * The stream's exchange has ended ({@link TrackedBytes.Account#end}), and with it its streams to
+     * servers; nothing without an account. A stream that carries a tunnel or a session (an
+     * intercepted {@code CONNECT}) keeps its own until it ends ({@link #finishBytes}).
+     */
+    void endBytes() {
+        endUpstreamBytes();
+        TrackedBytes.Account a = trackedBytes;
+        if (a != null && !tunnelBytes) a.end();
+    }
+
+    /** The stream has ended: its bytes are all reported, a tunnel's or session's too. */
+    void finishBytes() {
+        endUpstreamBytes();
+        TrackedBytes.Account a = trackedBytes;
+        if (a != null) a.end();
+    }
+
+    /** The stream carries a tunnel or a session from now on: {@link #endBytes} leaves its account open. */
+    void tunnelBytes() {
+        tunnelBytes = true;
+    }
+
+    /** {@code account} is the bytes of a stream of this exchange's to a server: it ends with the exchange's record. */
+    void upstreamBytes(TrackedBytes.Account account) {
+        upstreamBytes.add(account);
+    }
+
+    private void endUpstreamBytes() {
+        if (upstreamBytes.isEmpty()) return;
+        for (TrackedBytes.Account a : upstreamBytes) {
+            upstreamBytes.remove(a);
+            a.end();
+        }
     }
 
     /** Whether the current exchange is no one's until its authentication starts ({@link #unauthenticated}). */

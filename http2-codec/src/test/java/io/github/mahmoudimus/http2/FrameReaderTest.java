@@ -261,4 +261,15 @@ class FrameReaderTest {
         FrameReader r = new FrameReader(new ByteArrayInputStream(TestBytes.concat(unknown, ping())));
         assertInstanceOf(Frame.Ping.class, r.readFrame());
     }
+
+    /** A frame's size on the wire counts its header, its payload and its CONTINUATIONs, not frames skipped before it. */
+    @Test
+    void lastFrameBytesCountsTheFrameAndItsContinuationsOnly() throws IOException {
+        FrameReader r = reader(frame(0xee, 0, 0, new byte[10]), frame(FrameType.HEADERS, 0, 1, new byte[3]),
+                frame(FrameType.CONTINUATION, FrameType.FLAG_END_HEADERS, 1, new byte[4]), ping());
+        assertInstanceOf(Frame.Headers.class, r.readFrame());
+        assertEquals(9 + 3 + 9 + 4, r.lastFrameBytes());
+        assertInstanceOf(Frame.Ping.class, r.readFrame());
+        assertEquals(9 + 8, r.lastFrameBytes());
+    }
 }
