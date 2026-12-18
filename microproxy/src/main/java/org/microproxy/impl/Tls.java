@@ -9,7 +9,10 @@ import java.security.cert.Certificate;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.time.Duration;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.WeakHashMap;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -87,6 +90,7 @@ final class Tls {
             throws IOException {
         long start = System.nanoTime();
         SSLSocket socket = (SSLSocket) context.getSocketFactory().createSocket(plain, host, port, true);
+        LAYERED.put(socket, plain);
         try {
             socket.setUseClientMode(true);
             pinProtocols(socket, protocols);
@@ -139,6 +143,7 @@ final class Tls {
         SSLSocket socket =
                 (SSLSocket) context.getSocketFactory()
                         .createSocket(plain, consumed.length == 0 ? null : new ByteArrayInputStream(consumed), true);
+        LAYERED.put(socket, plain);
         try {
             socket.setUseClientMode(false);
             pinProtocols(socket, protocols);
@@ -278,6 +283,13 @@ final class Tls {
         return true;
     }
 
+    /**
+     * The socket each TLS socket made here runs over (its {@code plain}), for {@link #cut}: what a
+     * handshake's deadline closes may itself be TLS over another socket. Weak: a socket gone is
+     * forgotten.
+     */
+    private static final Map<Socket, Socket> LAYERED = Collections.synchronizedMap(new WeakHashMap<>());
+
     /** Closes sockets whose handshake overran its deadline. One daemon thread serves the whole JVM. */
     private static final ScheduledThreadPoolExecutor DEADLINES = deadlines();
 
@@ -339,13 +351,49 @@ final class Tls {
      * deadline's timer. Closing a TCP socket a virtual thread reads defers the close until that
      * thread runs again, which may be long when other work holds every carrier; until then the
      * peer's bytes are still taken. Shutting both directions down is done here and now (the peer's
-     * writes are refused). Any other socket (a stream's, {@link StreamSocket}, whose output's end
-     * may wait for a write blocked on flow control) is only closed, which never waits.
+     * writes are refused). A stream's socket ({@link StreamSocket}) is cut ({@link StreamSocket#cut}):
+     * closing it may wait for its connection's writer, which another stream's write may hold, and
+     * one stalled timer would leave every other handshake without its deadline. Any other socket
+     * is only closed.
+     *
+     * <p>Which is done to the transport {@code socket} runs over, under any TLS of the proxy's own
+     * ({@link #LAYERED}): closing that TLS sends its close_notify, which may wait as a write does,
+     * so it is closed on a thread of its own.
      */
     static void cut(Socket socket) {
-        Socket tcp = socket instanceof ClientHelloSocket hello ? hello.underlying() : socket;
+        Socket tcp = socket;
+        boolean tlsAbove = false;
+        while (true) {
+            if (tcp instanceof ClientHelloSocket hello) {
+                tcp = hello.underlying();
+                continue;
+            }
+            Socket under = LAYERED.get(tcp);
+            if (under == null) break;
+            tlsAbove = true;
+            tcp = under;
+        }
+        if (tlsAbove) {
+            try {
+                cutTransport(tcp);
+            } finally {
+                Thread.ofVirtual().name("microproxy-tls-cut").start(() -> closeQuietly(socket));
+            }
+            return;
+        }
         try {
-            if (tcp.getClass() == Socket.class) {
+            cutTransport(tcp);
+        } finally {
+            closeQuietly(socket);
+        }
+    }
+
+    /** Ends {@code tcp} as {@link #cut} says, at once; closing it is left to the caller. */
+    private static void cutTransport(Socket tcp) {
+        try {
+            if (tcp instanceof StreamSocket stream) {
+                stream.cut();
+            } else if (tcp.getClass() == Socket.class) {
                 try {
                     tcp.shutdownInput();
                 } catch (IOException | UnsupportedOperationException ignored) {
@@ -358,7 +406,7 @@ final class Tls {
                 }
             }
         } finally {
-            closeQuietly(socket);
+            closeQuietly(tcp);
         }
     }
 

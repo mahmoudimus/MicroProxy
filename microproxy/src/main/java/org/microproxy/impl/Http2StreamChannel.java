@@ -477,6 +477,22 @@ final class Http2StreamChannel extends Http2Endpoint.Stream implements ClientCha
         }
     }
 
+    /**
+     * Ends the stream for a deadline's timer: reads fail, and the stream is reset, its RST_STREAM
+     * written on another thread ({@link Http2Connection#cutStream}).
+     */
+    @Override
+    public void cutTunnel() {
+        connection.stateLock.lock();
+        try {
+            inputClosed = true;
+            changed.signalAll();
+        } finally {
+            connection.stateLock.unlock();
+        }
+        connection.cutStream(this);
+    }
+
     /** The tunnel's bytes to the client, in DATA frames that wait for send window. */
     private final class TunnelOutput extends OutputStream {
         @Override

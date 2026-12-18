@@ -48,40 +48,72 @@ class Http2UpstreamWriteFailureTest {
         if (server != null) server.abort();
     }
 
-    /** A socket that is the chained proxy's, as far as the connection can tell. */
+    /**
+     * A socket that is the chained proxy's, as far as the connection can tell: its input is the
+     * proxy's SETTINGS, then what a test adds ({@link #input}), until it is closed; its output
+     * is kept ({@link #written}).
+     */
     private static final class FakeSocket extends Socket {
+        private static final byte[] END = new byte[0];
         final CountDownLatch closed = new CountDownLatch(1);
+        final java.util.concurrent.BlockingQueue<byte[]> input = new java.util.concurrent.LinkedBlockingQueue<>();
+        final java.io.ByteArrayOutputStream written = new java.io.ByteArrayOutputStream();
         volatile Runnable beforeWrite = () -> {};
         volatile SocketException writeFailure;
+
+        FakeSocket() {
+            input.add(EMPTY_SETTINGS);
+        }
 
         @Override
         public InputStream getInputStream() {
             return new InputStream() {
-                final ByteArrayInputStream settings = new ByteArrayInputStream(EMPTY_SETTINGS);
+                ByteArrayInputStream current = new ByteArrayInputStream(new byte[0]);
 
                 @Override
                 public int read() throws IOException {
-                    int b = settings.read();
-                    if (b >= 0) return b;
-                    return awaitClose();
+                    byte[] one = new byte[1];
+                    return read(one, 0, 1) < 0 ? -1 : one[0] & 0xff;
                 }
 
                 @Override
                 public int read(byte[] dst, int off, int len) throws IOException {
-                    int n = settings.read(dst, off, len);
-                    if (n > 0) return n;
-                    return awaitClose();
-                }
-
-                private int awaitClose() throws IOException {
-                    try {
-                        closed.await();
-                    } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
+                    while (true) {
+                        int n = current.read(dst, off, len);
+                        if (n > 0) return n;
+                        byte[] next;
+                        try {
+                            next = input.take();
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            return -1;
+                        }
+                        if (next == END) {
+                            input.add(END);
+                            return -1;
+                        }
+                        current = new ByteArrayInputStream(next);
                     }
-                    return -1;
                 }
             };
+        }
+
+        /** The types of the frames written for stream {@code id}, in order (past the preface). */
+        List<Integer> frameTypes(int id) {
+            byte[] out;
+            synchronized (written) {
+                out = written.toByteArray();
+            }
+            List<Integer> types = new java.util.ArrayList<>();
+            int at = out.length >= 24 && out[0] == 'P' ? 24 : 0;
+            while (at + 9 <= out.length) {
+                int length = (out[at] & 0xff) << 16 | (out[at + 1] & 0xff) << 8 | out[at + 2] & 0xff;
+                int stream = (out[at + 5] & 0x7f) << 24 | (out[at + 6] & 0xff) << 16 | (out[at + 7] & 0xff) << 8
+                        | out[at + 8] & 0xff;
+                if (stream == id) types.add(out[at + 3] & 0xff);
+                at += 9 + length;
+            }
+            return types;
         }
 
         @Override
@@ -97,6 +129,9 @@ class Http2UpstreamWriteFailureTest {
                     beforeWrite.run();
                     SocketException failure = writeFailure;
                     if (failure != null) throw failure;
+                    synchronized (written) {
+                        written.write(bytes, off, len);
+                    }
                 }
             };
         }
@@ -110,6 +145,7 @@ class Http2UpstreamWriteFailureTest {
         @Override
         public synchronized void close() {
             closed.countDown();
+            input.add(END);
         }
 
         @Override
@@ -119,7 +155,11 @@ class Http2UpstreamWriteFailureTest {
     }
 
     private FakeSocket start() throws Exception {
-        server = TestBootstrap.bootstrap().withPort(0).start();
+        return start(TestBootstrap.bootstrap());
+    }
+
+    private FakeSocket start(org.microproxy.HttpProxyServerBootstrap bootstrap) throws Exception {
+        server = bootstrap.withPort(0).start();
         DefaultHttpProxyServer impl = (DefaultHttpProxyServer) server;
         assertNotNull(impl.http2Proxies, "the http2-codec module");
         FakeSocket socket = new FakeSocket();
@@ -217,6 +257,125 @@ class Http2UpstreamWriteFailureTest {
         } finally {
             connection.stateLock.unlock();
         }
+    }
+
+    /** Opens a {@code CONNECT} stream, its HEADERS written. */
+    private Http2UpstreamConnection.StreamState openedConnect() throws IOException {
+        Http2UpstreamConnection.StreamState stream = connection.reserve(false, "[test] ", null);
+        assertNotNull(stream);
+        connection.open(stream, List.of(new HeaderField(":method", "CONNECT"),
+                new HeaderField(":authority", "origin.test:443")), false);
+        return stream;
+    }
+
+    /**
+     * A stream cut (by a deadline) whose RST_STREAM waits for the writer keeps its place among the
+     * proxy's concurrent streams when its exchange is done with it meanwhile: until the proxy has
+     * been told, it counts against the proxy's limit.
+     */
+    @Test
+    void aCutStreamKeepsItsPlaceUntilItsResetIsWrittenThoughItsExchangeIsDone() throws Exception {
+        FakeSocket socket = start();
+        Http2UpstreamConnection.StreamState stream = openedConnect();
+        assertEquals(1, connection.streamCount());
+        CountDownLatch writing = new CountDownLatch(1);
+        CountDownLatch writerGoes = new CountDownLatch(1);
+        socket.beforeWrite = () -> {
+            writing.countDown();
+            try {
+                writerGoes.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        };
+        try {
+            connection.cut(stream);
+            assertTrue(writing.await(30, TimeUnit.SECONDS), "the RST_STREAM's write started");
+            // Its exchange, failed by the cut, is done with it.
+            connection.cancel(stream);
+            assertEquals(1, connection.streamCount(), "counted until its RST_STREAM is out");
+        } finally {
+            writerGoes.countDown();
+        }
+        org.microproxy.TestSupport.eventually("the stream's place given back", () -> connection.streamCount() == 0);
+    }
+
+    /**
+     * A stream reset (by a deadline) as its HEADERS are about to be written, its id assigned: the
+     * HEADERS still go, then its RST_STREAM. A RST_STREAM alone would name a stream the proxy
+     * never saw opened, a connection error ending every stream on the connection.
+     */
+    @Test
+    void aStreamResetBeforeItsHeadersAreWrittenIsOpenedThenReset() throws Exception {
+        AtomicReference<Http2UpstreamConnection.StreamState> opening = new AtomicReference<>();
+        FakeSocket socket = start(TestBootstrap.bootstrap().withFrameInterceptor((frame, direction, context) -> {
+            Http2UpstreamConnection.StreamState s = opening.get();
+            if (s != null && frame instanceof org.microproxy.frames.Http2Frame.Headers) connection.cut(s);
+            return frame;
+        }));
+        Http2UpstreamConnection.StreamState stream = connection.reserve(false, "[test] ", null);
+        assertNotNull(stream);
+        opening.set(stream);
+        connection.open(stream, List.of(new HeaderField(":method", "CONNECT"),
+                new HeaderField(":authority", "origin.test:443")), false);
+        // HEADERS (1), then RST_STREAM (3).
+        org.microproxy.TestSupport.eventually("the stream's RST_STREAM written", () -> socket.frameTypes(1).size() == 2);
+        assertEquals(List.of(1, 3), socket.frameTypes(1));
+        assertTrue(connection.usable());
+    }
+
+    /** An empty DATA frame that ends a reset stream fails as the stream does. */
+    @Test
+    void anEmptyEndOfAResetStreamFailsAsTheStreamDoes() throws Exception {
+        start();
+        Http2UpstreamConnection.StreamState stream = connection.reserve(false, "[test] ", null);
+        assertNotNull(stream);
+        connection.open(stream, List.of(new HeaderField(":method", "POST"), new HeaderField(":scheme", "http"),
+                new HeaderField(":authority", "origin.test"), new HeaderField(":path", "/")), false);
+        connection.cut(stream);
+        IOException e = assertThrows(IOException.class, () -> connection.writeData(stream, new byte[0], 0, 0, true, true));
+        assertNotNull(e.getMessage());
+    }
+
+    /**
+     * A stream reset for the proxy's protocol error (DATA before its response head) keeps its
+     * place among the proxy's concurrent streams until its RST_STREAM is written.
+     */
+    @Test
+    void aStreamResetForAProtocolErrorKeepsItsPlaceUntilItsResetIsWritten() throws Exception {
+        FakeSocket socket = start();
+        openedConnect();
+        CountDownLatch writing = new CountDownLatch(1);
+        CountDownLatch writerGoes = new CountDownLatch(1);
+        socket.beforeWrite = () -> {
+            writing.countDown();
+            try {
+                writerGoes.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        };
+        try {
+            // DATA on stream 1, one octet: no response head came before it.
+            socket.input.add(new byte[] {0, 0, 1, 0, 0, 0, 0, 0, 1, 'x'});
+            assertTrue(writing.await(30, TimeUnit.SECONDS), "the RST_STREAM's write started");
+            assertEquals(1, connection.streamCount(), "counted until its RST_STREAM is out");
+        } finally {
+            writerGoes.countDown();
+        }
+        org.microproxy.TestSupport.eventually("the stream's place given back", () -> connection.streamCount() == 0);
+        assertEquals(List.of(1, 3), socket.frameTypes(1));
+    }
+
+    /** A RST_STREAM whose write fails ends the connection, as any other failed write does. */
+    @Test
+    void aResetWhoseWriteFailsEndsTheConnection() throws Exception {
+        FakeSocket socket = start();
+        Http2UpstreamConnection.StreamState stream = openedConnect();
+        socket.writeFailure = new SocketException("Broken pipe");
+        connection.cancel(stream);
+        assertFalse(connection.usable());
+        assertTrue(connection.isClosed());
     }
 
     @Test

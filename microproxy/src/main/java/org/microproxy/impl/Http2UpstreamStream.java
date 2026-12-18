@@ -382,6 +382,16 @@ final class Http2UpstreamStream extends ServerConnection implements StreamSocket
         close();
     }
 
+    /**
+     * Ends the tunnel for a deadline's timer: the stream is reset here and now, and its RST_STREAM
+     * written on another thread ({@link Http2UpstreamConnection#cut}).
+     */
+    @Override
+    public void cutTunnel() {
+        releaseCircuitBreakerSlot();
+        connection.cut(state);
+    }
+
     @Override
     void refreshFlow(FullFlowContext context) {
         super.refreshFlow(context);

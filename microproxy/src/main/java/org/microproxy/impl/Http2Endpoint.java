@@ -244,11 +244,25 @@ abstract class Http2Endpoint {
      * s} (if given) was reset, so nothing more is written for it.
      */
     final void write(Stream s, FrameWrite action, boolean flush) throws IOException {
+        write(s, action, flush, false);
+    }
+
+    /**
+     * {@link #write} for the HEADERS that open stream {@code s}, its id assigned: written though the
+     * stream was reset meanwhile (not after its RST_STREAM), since the RST_STREAM that follows
+     * would otherwise name a stream the peer never saw opened, a connection error.
+     */
+    final void writeOpening(Stream s, FrameWrite action) throws IOException {
+        write(s, action, true, true);
+    }
+
+    private void write(Stream s, FrameWrite action, boolean flush, boolean opening) throws IOException {
         boolean failed = false;
         writeLock.lock();
         try {
             if (writesFailed || closed) throw writeFailure(new IOException("HTTP/2 connection closed"));
-            if (s != null && s.rstWritten) throw s.failure();
+            // (Reset since its write began, by the peer or here: its RST_STREAM may still be on its way.)
+            if (s != null && (s.rstWritten || !opening && s.resetCause != null)) throw s.failure();
             writeStartedNanos = nanoTime();
             try {
                 action.run();
@@ -316,7 +330,17 @@ abstract class Http2Endpoint {
             boolean end = endStream && n == len;
             int at = off;
             if (end) endingStream(s);
-            write(s, () -> writer.writeData(s.id, data, at, n, end), flush || end || n < len);
+            boolean[] sent = {false};
+            try {
+                write(s, () -> {
+                    sent[0] = true;
+                    writer.writeData(s.id, data, at, n, end);
+                }, flush || end || n < len);
+            } catch (IOException e) {
+                // (Not written: the connection's window it took goes back, for the other streams.)
+                if (!sent[0] && n > 0) refund(n);
+                throw e;
+            }
             off += n;
             len -= n;
         } while (len > 0);
@@ -362,10 +386,38 @@ abstract class Http2Endpoint {
         write(null, () -> {}, true);
     }
 
+    /**
+     * Gives back {@code n} octets of the connection's send window that DATA took and never sent. The
+     * peer's own count has them, so the window cannot pass 2^31-1 with them back unless the peer's
+     * WINDOW_UPDATEs overflowed its count: a flow-control error, on which the connection ends.
+     */
+    private void refund(int n) {
+        boolean overflow = false;
+        stateLock.lock();
+        try {
+            flow.connectionSendWindow().increment(n);
+            windowOpened.signalAll();
+        } catch (io.github.mahmoudimus.http2.Http2Exception e) {
+            overflow = true;
+        } finally {
+            stateLock.unlock();
+        }
+        if (!overflow) return;
+        writeLock.lock();
+        try {
+            writesFailed = true;
+            lastWriteFailure = new IOException("the " + peer() + " opened the connection's send window past 2^31-1");
+        } finally {
+            writeLock.unlock();
+        }
+        writeFailed();
+    }
+
     /** Writes RST_STREAM for stream {@code id} (once for {@code s}, if given); failures only mark the writer failed. */
     final void writeReset(Stream s, int id, ErrorCode code) {
         List<Http2Frame> out = frames == null || s != null && s.rstWritten ? null
                 : sent(s, new Http2Frame.RstStream(id, code.code() & 0xffffffffL));
+        boolean failed = false;
         writeLock.lock();
         try {
             if (s != null) {
@@ -384,12 +436,15 @@ abstract class Http2Endpoint {
                 writer.flush();
             } catch (IOException e) {
                 writesFailed = true;
+                failed = true;
+                lastWriteFailure = e;
             } finally {
                 writeStartedNanos = 0;
                 written(s);
             }
         } finally {
             writeLock.unlock();
+            if (failed) writeFailed();
         }
     }
 

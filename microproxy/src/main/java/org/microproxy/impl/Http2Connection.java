@@ -1148,19 +1148,37 @@ final class Http2Connection extends Http2Endpoint {
 
     /** The exchange logic closed a stream: reset it unless both sides already ended it. */
     void closeStream(Http2StreamChannel s) {
-        ErrorCode code;
+        ErrorCode code = closing(s);
+        if (code != null) writeReset(s, s.id, code);
+    }
+
+    /**
+     * {@link #closeStream} for a deadline's timer: the stream is reset here and now (its waits and
+     * writes fail), and its RST_STREAM written on a thread of its own, since the connection's
+     * writer may be held for long by another stream's write.
+     */
+    void cutStream(Http2StreamChannel s) {
+        ErrorCode code = closing(s);
+        if (code != null) {
+            Thread.ofVirtual().name(server.name + "-h2-cut-" + connectionFlow.getConnectionId() + "-" + s.id)
+                    .start(() -> writeReset(s, s.id, code));
+        }
+    }
+
+    /** Marks {@code s} reset, unless both sides already ended it; the code to tell the client, or null. */
+    private ErrorCode closing(Http2StreamChannel s) {
         stateLock.lock();
         try {
-            if (s.reset) return;
-            code = !s.responseEnded ? ErrorCode.CANCEL : !s.remoteClosed ? ErrorCode.NO_ERROR : null;
-            if (code == null) return;
+            if (s.reset) return null;
+            ErrorCode code = !s.responseEnded ? ErrorCode.CANCEL : !s.remoteClosed ? ErrorCode.NO_ERROR : null;
+            if (code == null) return null;
             s.markReset(new IOException("stream " + s.id + " closed"));
             recentlyClosed.putIfAbsent(s.id, CLOSED_HERE);
             windowOpened.signalAll();
+            return code;
         } finally {
             stateLock.unlock();
         }
-        writeReset(s, s.id, code);
     }
 
     /** Resets stream {@code id} for a stream error (or refuses it), telling its exchange. */

@@ -153,6 +153,7 @@ public final class QuicStream implements Closeable {
             connection.checkOpen();
             conn.resetStream(id, errorCode);
             output.closed = true;
+            driver.changed.signalAll(); // a writer blocked on flow control fails now
         } catch (StreamException e) {
             throw new IOException("cannot reset " + id + ": " + e.getMessage());
         } finally {
@@ -279,6 +280,7 @@ public final class QuicStream implements Closeable {
             connection.checkOpen();
             input.stopped = true;
             conn.stopSending(id, errorCode);
+            driver.changed.signalAll(); // a reader waiting for data fails now
         } catch (StreamException e) {
             throw new IOException("cannot stop " + id + ": " + e.getMessage());
         } finally {

@@ -380,6 +380,12 @@ final class Http3StreamChannel implements ClientChannel, StreamSocket.Stream, Ud
         if (!reader.ended()) reader.abort(Http3ErrorCode.H3_NO_ERROR);
     }
 
+    /** As {@link #closeTunnel}, which never waits for the connection: QUIC's frames wait in its driver's queue. */
+    @Override
+    public void cutTunnel() {
+        closeTunnel();
+    }
+
     // ---------------------------------------------------------------------------------------
     // CONNECT-UDP (RFC 9298): the stream's capsules, and the connection's HTTP Datagrams
     // ---------------------------------------------------------------------------------------
