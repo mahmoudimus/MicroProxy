@@ -136,10 +136,10 @@ class PathNormalizationTest {
         assertEquals(403, status(get(proxy, "/public/.;x/../admin")));
         assertEquals(403, status(get(proxy, "/public/..\\admin")));
         assertEquals("GET /public/x/ HTTP/1.1", body(get(proxy, "/public\\x\\.;y")));
-        // What follows "#" is never normalized, and %00 is refused, as Envoy refuses both.
+        // A "#" is refused before normalization (invalid_request_target), and %00 by it, as Envoy refuses both.
         assertEquals(400, status(get(proxy, "/a/../b#/../admin")));
         assertEquals(400, status(get(proxy, "/xyz/.%00../admin")));
-        assertEquals(2L, counter(proxy, "downstream_rq_failed_path_normalization"));
+        assertEquals(1L, counter(proxy, "downstream_rq_failed_path_normalization"));
         assertEquals(List.of("GET /public/x/ HTTP/1.1"), originSaw);
 
         HttpProxyServer unescape = proxies.start(reverse().withNormalizePath(true).withFiltersSource(adminRule())
@@ -217,7 +217,8 @@ class PathNormalizationTest {
     void aTargetWithoutAPathIsRefusedWhenNormalizing() throws Exception {
         HttpProxyServer proxy = proxies.start(reverse().withNormalizePath(true));
         assertEquals(400, status(get(proxy, "a/../admin")));
-        assertEquals(1L, counter(proxy, "downstream_rq_failed_path_normalization"));
+        // (As any target that is not a path, before normalization.)
+        assertEquals(0L, counter(proxy, "downstream_rq_failed_path_normalization"));
         assertEquals(List.of(), originSaw);
     }
 

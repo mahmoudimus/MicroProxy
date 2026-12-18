@@ -709,6 +709,7 @@ public final class AccessLogFormat {
             if (request == null) return null;
             String uri = request.uri();
             if (uri.regionMatches(true, 0, "http://", 0, 7) || uri.regionMatches(true, 0, "https://", 0, 8)
+                    || uri.regionMatches(true, 0, "ws://", 0, 5) || uri.regionMatches(true, 0, "wss://", 0, 6)
                     || HttpMethod.CONNECT.equals(request.method())) {
                 return uri;
             }

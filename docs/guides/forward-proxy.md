@@ -267,3 +267,45 @@ HttpProxyServer server = MicroProxy.bootstrap()
         .withUpstreamMaxConnectionDuration(Duration.ofMinutes(10))
         .start();
 ```
+
+## Request targets
+
+In the proxy's exchanges in every mode (forward, reverse, transparent, relay, and inside an
+intercepted session) a request's target must be one of these; any other is answered `400`, with the
+response code details `invalid_request_target`, before path normalization, authentication, the
+filters, the cache and the routes see it. (The admin server and the handshakes of the agents' tunnels
+check their own requests.)
+
+- a path: `GET /admin?x=1`;
+- an `http://`, `https://`, `ws://` or `wss://` URI that names a host: `GET http://example.com/`
+  (not `http://:80/` or `http://[]/`; an IPv6 address in brackets, `http://[::1]/`, not `http://::1/`);
+- `OPTIONS *`;
+- a `CONNECT`'s `host:port`.
+
+So `GET ftp://host/admin`, `GET admin`, `GET http:/host/admin` and anything with a `#` (`GET /admin#x`)
+are refused, over HTTP/1, HTTP/2 and HTTP/3 (`:path`) alike. Rules that look at a request's URL would
+find no path there, or another one than the server, which may still serve `/admin`.
+
+Up to 0.11.2 reverse mode and intercepted sessions forwarded such requests as they came, and so did
+forward mode those with another scheme, to the server their `Host` named. A `#` is now a `400` for every
+client, also one that sends a fragment by mistake.
+
+A `ws://` or `wss://` target is an `http://` or `https://` one from then on: filters, rules, the cache
+and the logs see the server it names, as the WebSocket's handshake does.
+
+Only what the client sent is checked. A target that a filter or a script sets is forwarded as it is, so
+one that edits targets as text should leave a path or an `http://` or `https://` URI. Two checks look at
+what the filters left: a reverse proxy's or relay's routes refuse (`400`) a target that is no path or has
+a `#`, and a URI that names no host (`http:///admin`) is answered `502`, not sent to the `Host`.
+
+In reverse mode a filter's absolute URI for the URL the filters were given is not a redirect: one that
+begins with its scheme and `Host` (`https` when the client's connection is TLS on TCP), followed by `/`,
+`?` or nothing, or one with that scheme and the host and port that `Host` names (the scheme's default
+port when it names none). A rule that edits the path of the URL it sees (`MapRemote.of("|/v1/|/v2/")`),
+or a script that rebuilds the URL from its parts (`req.scheme`, `req.host`, `req.port`), leaves the
+request with the upstream, or the routes, with that path, whatever `Host` the client sent. So does a URI
+that names no host. Any other server a filter names (another name for the same address too), or another
+scheme, is where the request goes instead. A rule that sends a request to exactly the server the
+client's `Host` names cannot be told from one that edits the path, and stays. For the same reason a reverse proxy answers
+`400` to two different `Host` fields and to a `Host` that is no host and port (`evil.test/x`), before the
+filters.

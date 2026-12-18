@@ -26,7 +26,7 @@ class ClusterBalancerTest {
         UpstreamCluster.Builder b = UpstreamCluster.builder("c", "http").loadBalancing(policy);
         for (int i = 0; i < weights.length; i++) b.endpoint("e" + i, 80, weights[i]);
         return new ClusterBalancer(b.build(), bound -> {
-            bounds.add(bound);
+            bounds.add(Math.toIntExact(bound));
             return numbers.remove();
         });
     }
@@ -43,6 +43,14 @@ class ClusterBalancerTest {
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < n; i++) sb.append(pick(b, inService));
         return sb.toString();
+    }
+
+    @Test
+    void weightsMayAddUpPastAnInt() {
+        UpstreamCluster.Builder b = UpstreamCluster.builder("c", "http").loadBalancing(LoadBalancing.RANDOM);
+        for (int i = 0; i < 2_200; i++) b.endpoint("e" + i, 80, UpstreamCluster.MAX_WEIGHT);
+        assertEquals(2_199, pick(new ClusterBalancer(b.build(), bound -> bound - 1), ALL));
+        assertEquals(1_100, pick(new ClusterBalancer(b.build(), bound -> bound / 2), ALL));
     }
 
     @Test

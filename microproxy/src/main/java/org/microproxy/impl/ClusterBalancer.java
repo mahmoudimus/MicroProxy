@@ -20,7 +20,7 @@ final class ClusterBalancer {
     @FunctionalInterface
     interface Random {
         /** A number from 0 to {@code bound - 1}. */
-        int nextInt(int bound);
+        long next(long bound);
     }
 
     /** A request's hold on its endpoint, counted there until it is closed (once; closing again does nothing). */
@@ -148,7 +148,7 @@ final class ClusterBalancer {
         for (int i = 0; i < count; i++) {
             if (from[i] != except) total += weights[from[i]];
         }
-        int at = random.nextInt((int) Math.min(total, Integer.MAX_VALUE));
+        long at = random.next(total);
         int last = -1;
         for (int i = 0; i < count; i++) {
             if (from[i] == except) continue;

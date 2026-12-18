@@ -12,6 +12,7 @@ import org.microproxy.ReverseRoutes.Route;
 import org.microproxy.ReverseRoutes.WeightedCluster;
 import org.microproxy.UpstreamCluster;
 import org.microproxy.http.HttpHeaderNames;
+import org.microproxy.http.HttpMethod;
 import org.microproxy.http.HttpRequest;
 
 /**
@@ -83,18 +84,19 @@ final class RouteTable {
 
     /**
      * Routes {@code request}, in origin-form, and sets its URI to the normalized path (and its
-     * query) when a route looks at the path.
+     * query) when a route looks at the path. A target with another scheme, or that is not a path, or
+     * that has a {@code #}, is refused, whatever the routes look at, but for {@code OPTIONS *}: it
+     * would pass by the routes that look at paths, and may name another host than the one they see,
+     * while a server may read a path or a host out of it ({@code ftp://host/admin}, {@code admin},
+     * {@code /admin#x}).
      */
     Decision route(HttpRequest request) {
-        String host = null;
-        for (String value : request.headers().getAll(HttpHeaderNames.HOST)) {
-            String h = TunnelRouter.host(value);
-            if (h == null) continue;
-            // The proxy would route by one and the server may read the other.
-            if (host != null && !host.equals(h)) return new Refused("the request names more than one host");
-            host = h;
-        }
-        RoutePath path = pathRoutes ? RoutePath.of(request.uri()) : null;
+        String uri = request.uri();
+        String refusal = ProxyUtils.pathRefusal(request);
+        if (refusal != null) return new Refused(refusal);
+        if (TunnelRouter.ambiguousHost(request)) return new Refused("the request names more than one host");
+        String host = TunnelRouter.host(request.headers().get(HttpHeaderNames.HOST));
+        RoutePath path = pathRoutes ? RoutePath.of(uri) : null;
         int match;
         try {
             match = match(request, host, path == null ? null : path.path());
@@ -107,7 +109,7 @@ final class RouteTable {
         if (match < 0) return new NoRoute();
         if (path != null) {
             String target = path.path() + path.query();
-            if (!target.equals(request.uri())) request.setUri(target);
+            if (!target.equals(uri)) request.setUri(target);
         }
         return new Matched(draw(routes.get(match).clusters(), clusters.get(match)));
     }
@@ -144,9 +146,9 @@ final class RouteTable {
 
     private ClusterBalancer draw(List<WeightedCluster> weighted, List<ClusterBalancer> to) {
         if (to.size() == 1) return to.getFirst();
-        int total = 0;
-        for (WeightedCluster c : weighted) total = Math.addExact(total, c.weight());
-        int at = random.nextInt(total);
+        long total = 0;
+        for (WeightedCluster c : weighted) total += c.weight();
+        long at = random.next(total);
         for (int i = 0; i < to.size(); i++) {
             at -= weighted.get(i).weight();
             if (at < 0) return to.get(i);

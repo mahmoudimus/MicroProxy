@@ -19,6 +19,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import javax.net.ssl.SSLContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.microproxy.RelayOptions.Route;
 import org.microproxy.cache.HttpCache;
 import org.microproxy.http.HttpObject;
@@ -178,6 +180,64 @@ class ReverseTunnelRoutingTest {
         assertEquals("grafana /d/1?x=1", get(s.relay(), "/grafana/d/1?x=1", "relay.test").body());
         assertEquals("nb /nb/tree", get(s.relay(), "/nb/tree", "relay.test").body());
         assertEquals("grafana /", get(s.relay(), "/grafana", "relay.test").body());
+    }
+
+    /** So it is for what a filter writes, and for two hosts, of which the routes would judge one. */
+    @Test
+    void whatAFilterLeavesIsJudgedByTheRoutes() throws Exception {
+        for (String target : List.of("/grafana#x", "grafana/d", "ftp://x/grafana/d")) {
+            Setup s = twoBackends(RelayOptions.builder().route(Route.pathPrefix("/grafana/", "grafana")).defaultBackend("nb"),
+                    HttpFilters.builder().onRequest(request -> {
+                        request.setUri(target);
+                        return null;
+                    }).build());
+            assertEquals(400, get(s.relay(), "/", "relay.test").status(), target);
+            assertEquals(List.of(), s.nb().seen());
+        }
+    }
+
+    /** A rule that edits the path leaves the request with the relay's backends, whatever the {@code Host}. */
+    @Test
+    void aPathRewriteStaysWithTheBackends() throws Exception {
+        List<String> elsewhere = new CopyOnWriteArrayList<>();
+        try (TestSupport.RawServer other = TestSupport.rawServer(s -> {
+            elsewhere.add(TestSupport.readUntil(s.getInputStream(), "\r\n\r\n"));
+            TestSupport.write(s.getOutputStream(), "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        })) {
+            Setup s = twoBackends(RelayOptions.builder().route(Route.pathPrefix("/grafana/", "grafana")).defaultBackend("nb"),
+                    org.microproxy.extras.MapRemote.of("|/v1/|/v2/"));
+            assertEquals(200, get(s.relay(), "/v1/x", "127.0.0.1:" + other.port()).status());
+            assertEquals(List.of("/v2/x backend-header=null"), s.nb().seen());
+            assertEquals(List.of(), elsewhere);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void twoHostsAreRefused(boolean fromAFilter) throws Exception {
+        Setup s = twoBackends(RelayOptions.builder().route(Route.hostSuffix(".relay.test")).defaultBackend("nb"),
+                !fromAFilter ? null : HttpFilters.builder().onRequest(request -> {
+                    request.headers().add("Host", "grafana.relay.test");
+                    return null;
+                }).build());
+        Response response = fromAFilter ? get(s.relay(), "/", "nb.relay.test")
+                : get(s.relay(), "/", "nb.relay.test", "Host", "grafana.relay.test");
+        assertEquals(400, response.status());
+        assertEquals(List.of(), s.nb().seen());
+        assertEquals(List.of(), s.grafana().seen());
+    }
+
+    /** A target the path routes cannot judge reaches no backend, the default one neither. */
+    @Test
+    void aTargetInNoFormReachesNoBackend() throws Exception {
+        Setup s = twoBackends(RelayOptions.builder().route(Route.pathPrefix("/grafana/", "grafana")).defaultBackend("nb"),
+                null);
+        for (String target : List.of("/grafana#x", "/grafana/d#x", "grafana/d", "ftp://x/grafana/d", "http:/x/grafana/d")) {
+            assertEquals(400, get(s.relay(), target, "relay.test").status(), target);
+        }
+        assertEquals("grafana /grafana/d", get(s.relay(), "/grafana/d", "relay.test").body());
+        assertEquals(List.of(), s.nb().seen());
+        assertEquals(1, s.grafana().seen().size());
     }
 
     @Test

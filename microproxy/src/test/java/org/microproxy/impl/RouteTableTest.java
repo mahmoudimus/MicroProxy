@@ -108,8 +108,9 @@ class RouteTableTest {
         assertEquals("rest", to(t, request("/?q", "x")));
         assertEquals("a", to(table(on().pathPrefix("/").to(A)), request("/anything", "x")));
         // OPTIONS * has no path.
-        assertEquals("-", to(table(on().pathPrefix("/").to(A)), request("*", "x")));
-        assertEquals("a", to(table(on().to(A)), request("*", "x")));
+        HttpRequest options = request("*", "x").setMethod(HttpMethod.OPTIONS);
+        assertEquals("-", to(table(on().pathPrefix("/").to(A)), options));
+        assertEquals("a", to(table(on().to(A)), options));
     }
 
     @Test
@@ -160,6 +161,33 @@ class RouteTableTest {
         assertEquals("400", to(table(on().pathRegex("/.*.*.*.*.*b").to(A)), request("/" + "a".repeat(200), "x")));
         // Recurses once for each repetition of the group.
         assertEquals("400", to(table(on().pathRegex("/(?:a|b)*c").to(A)), request("/" + "ab".repeat(200_000), "x")));
+    }
+
+    /** A target that is no path would pass by the routes that look at one. */
+    @Test
+    void aTargetThatIsNoPathIsRefused() {
+        RouteTable paths = table(on().pathPrefix("/admin").to(A), on().to(REST));
+        RouteTable hosts = table(on().host("x").to(A), on().to(REST));
+        for (String target : List.of("admin", "ftp://x/admin", "http://x/admin", "http://x", "?q", "#/admin", "/admin#x", "/?q#x", "*", "**",
+                "\\admin")) {
+            assertEquals("400", to(paths, request(target, "x")), target);
+            assertEquals("400", to(hosts, request(target, "x")), target);
+        }
+        HttpRequest options = request("*", "x").setMethod(HttpMethod.OPTIONS);
+        assertEquals("rest", to(paths, options));
+        assertEquals("a", to(hosts, options));
+        assertEquals("*", options.uri());
+        assertEquals("400", to(paths, request("admin", "x").setMethod(HttpMethod.OPTIONS)));
+    }
+
+    @Test
+    void weightsMayAddUpPastAnInt() {
+        RouteBuilder route = on();
+        for (int i = 0; i < 2_200; i++) route.to(cluster("c" + i), UpstreamCluster.MAX_WEIGHT);
+        RouteTable t = new RouteTable(ReverseRoutes.of(route), bound -> bound - 1);
+        assertEquals("c2199", to(t, request("/", "x")));
+        t = new RouteTable(ReverseRoutes.of(route), bound -> bound / 2);
+        assertEquals("c1100", to(t, request("/", "x")));
     }
 
     @Test

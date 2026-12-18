@@ -80,6 +80,15 @@ public final class RewriteRules implements HttpFiltersSource {
         return matched.isEmpty() ? null : new Filters(matched, maxBodySize);
     }
 
+    /**
+     * The scheme of the URL filters see for a request that has no absolute URI: {@code https} when
+     * the client's connection has a TLS session, else {@code http}. A reverse proxy reads a rule's
+     * result with the same scheme, to tell a path it edited from a server it named.
+     */
+    public static String scheme(FlowContext ctx) {
+        return ctx != null && ctx.getClientSslSession() != null ? "https" : "http";
+    }
+
     static String absoluteUrl(HttpRequest request, FlowContext ctx) {
         String uri = request.uri();
         String lower = uri.toLowerCase(Locale.ROOT);
@@ -87,8 +96,7 @@ public final class RewriteRules implements HttpFiltersSource {
             return uri;
         }
         String host = request.headers().get(HttpHeaderNames.HOST, "");
-        String scheme = ctx != null && ctx.getClientSslSession() != null ? "https" : "http";
-        return scheme + "://" + host + (uri.startsWith("/") ? uri : "/" + uri);
+        return scheme(ctx) + "://" + host + (uri.startsWith("/") ? uri : "/" + uri);
     }
 
     /** The filters applied to one matched request. */

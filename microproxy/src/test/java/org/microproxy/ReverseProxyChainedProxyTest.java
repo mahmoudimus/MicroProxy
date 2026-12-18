@@ -139,6 +139,34 @@ class ReverseProxyChainedProxyTest {
         assertEquals(List.of("OPTIONS http://10.9.8.1:8080 HTTP/1.1", "OPTIONS * HTTP/1.1"), lines);
     }
 
+    /** So it is for a forward proxy's client, whose {@code OPTIONS *} is an absolute URI without a path. */
+    @Test
+    void aForwardedOptionsWithoutAPathIsTheServersAsterisk() throws Exception {
+        List<String> lines = new CopyOnWriteArrayList<>();
+        TestSupport.RawServer server = TestSupport.rawServer(socket -> {
+            lines.add(TestSupport.readUntil(socket.getInputStream(), "\r\n\r\n").lines().findFirst().orElse(""));
+            TestSupport.write(socket.getOutputStream(),
+                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+        });
+        closeables.add(server);
+        ChainedProxy up = ChainTestSupport.http(new InetSocketAddress(TestSupport.LOOPBACK, server.port()));
+        ChainedProxy down = ChainTestSupport.http(new InetSocketAddress(TestSupport.LOOPBACK, refusingPort()));
+        ChainedProxy direct = ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION;
+        String here = "http://127.0.0.1:" + server.port();
+        String nowhere = "http://127.0.0.1:" + refusingPort();
+        assertEquals("ok", exchange(proxies.start(TestBootstrap.bootstrap()), "OPTIONS " + here, "x"));
+        assertEquals("ok", exchange(through(up), "OPTIONS " + here, "x"));
+        assertEquals("ok", exchange(through(down, direct), "OPTIONS " + here, "x"));
+        assertEquals("ok", exchange(through(direct, up), "OPTIONS " + nowhere, "x"));
+        assertEquals("ok", exchange(through(down, direct), "OPTIONS " + here + "/", "x"));
+        assertEquals(List.of("OPTIONS * HTTP/1.1", "OPTIONS " + here + " HTTP/1.1", "OPTIONS * HTTP/1.1",
+                "OPTIONS " + nowhere + " HTTP/1.1", "OPTIONS / HTTP/1.1"), lines);
+    }
+
+    private HttpProxyServer through(ChainedProxy... ways) {
+        return proxies.start(TestBootstrap.bootstrap().withChainProxyManager(ChainTestSupport.always(ways)));
+    }
+
     /** A filter that gives the request a URI of its own chooses the server: the chained proxy is told that one. */
     @Test
     void aFiltersOwnTargetStays() throws Exception {

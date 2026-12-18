@@ -31,6 +31,10 @@ scheme `https` by default, the port 443 for `https` and 80 for `http` and `h2c`.
   MITM manager, as mitmproxy refuses it outside its regular and upstream modes. Only filters and
   scripts may send a request elsewhere: an absolute URI that a filter sets is followed, the one
   the client sent never is.
+- A target in no form a request may have is answered `400` before path normalization, authentication
+  and the filters ([Request targets](forward-proxy.md#request-targets)). A filter that edits the path of
+  the URL it sees (`http://host/path`) leaves the request with the upstream; only a server it names
+  itself is where the request goes instead.
 - `Host` is set to the upstream's (`example.com`, with the port unless it is the scheme's
   default) before any filter sees the request, unless `--keep-host-header` (`keep_host_header`,
   `withKeepHostHeader(true)`) keeps the client's. Either way the `Host` is only what the upstream
@@ -114,6 +118,16 @@ When any route looks at the path, the normalized one is what the endpoint gets. 
 take another route if its `%2F`, `%5C` or backslashes were slashes gets `400`, since the server may
 read it so. Runs of slashes and `..;x` segments are not resolved:
 turn on [path normalization](#path-normalization) when access depends on paths.
+
+A target with another scheme, or that is not a path, or that has a `#`, gets `400`, whatever the
+routes look at: `GET ftp://host/admin`, `GET admin/users`, `GET /admin#x`, or an HTTP/2 or HTTP/3
+`:path` like those. It would pass by the routes that look at paths, while a server may read a path
+out of it. An `http://`, `https://`, `ws://` or `wss://` URI is made a path first, `/` when it has
+none. `OPTIONS *`, also written as `OPTIONS http://host`, goes to the first matching route that looks
+at no path.
+
+Routes see the request as the `clientToProxyRequest` filters leave it. What `proxyToServerRequest` and
+later hooks change is not routed again.
 
 **Regular expressions** run on paths that clients choose, and Java's engine backtracks. A match
 that looks at more than a million characters, or runs out of stack, is given up and the request
@@ -200,14 +214,14 @@ All three are off by default, as in Envoy, so requests are forwarded exactly as 
   is one too. Without `normalize_path`, backslashes are left as they are.
 - With `normalize_path`, a path holding `%00` (`/xyz/.%00../abc`) is answered `400`, as Envoy
   answers it.
-- A target holding `#` is answered `400` whenever any of the three settings is on, as Envoy
-  answers it (`http_reject_path_with_fragment`): what follows `#` is never normalized, and a
-  server may read it as part of the path.
+- A target holding `#` is answered `400`, as Envoy answers it (`http_reject_path_with_fragment`),
+  with or without these settings, before normalization: its details are `invalid_request_target`
+  ([Request targets](forward-proxy.md#request-targets)).
 - `..` above the root stays at the root: `/../../admin` is `/admin`.
 - Escaped slashes are handled first, then dot segments, then runs of slashes, the order Envoy uses.
 - Origin-form (`/path`) and absolute-form (`http://host/path`) targets are normalized on HTTP/1,
-  HTTP/2 (`:path`) and HTTP/3. A `CONNECT`'s authority and `OPTIONS *` are not touched. With
-  `normalize_path`, any other target (`GET a/../admin`) is answered `400`.
+  HTTP/2 (`:path`) and HTTP/3. A `CONNECT`'s authority and `OPTIONS *` are not touched. Any other
+  target (`GET a/../admin`) is answered `400` before normalization, as an invalid request target.
 - Normalization applies in every mode, not only reverse mode: a forward proxy normalizes
   absolute-form requests, and an intercepted session normalizes the requests inside it.
 - Trackers see the request as the client sent it, in `requestReceivedFromClient` and in the

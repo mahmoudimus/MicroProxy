@@ -587,8 +587,15 @@ final class ClientConnection implements Runnable {
         /** Starts the exchange's log lines: {@code [conn <id>] }, or {@code [conn <id> stream <s>] }. */
         final String log;
         HttpRequest request;
-        /** The request-target as the client sent it, before any rewriting. */
-        final String originalUri;
+        /**
+         * The request-target as the filters got it: as the client sent it, or, in reverse mode, made
+         * origin-form ({@link #reverseProxyTarget}).
+         */
+        String originalUri;
+        /** A reverse proxy's request's {@code Host} as the filters got it. */
+        String filtersHost;
+        /** The scheme of the URL the filters saw for it: https when the client's connection is TLS. */
+        String filtersScheme;
         /**
          * The authority of the reverse proxy's upstream, when the request goes there: what its target
          * names to an HTTP chained proxy, whatever the {@code Host} says. Null for other requests.
@@ -2130,7 +2137,9 @@ final class ClientConnection implements Runnable {
         }
         // Before the health check, routing, authentication, filters and scripts see the path (the
         // trackers' snapshot above keeps it as sent), and before the exchange keeps its URI.
-        PathNormalizer.Result pathResult = normalizePath(request);
+        // (A target that is refused is so before normalization could answer it with a redirect.)
+        String badTarget = ProxyUtils.targetRefusal(request);
+        PathNormalizer.Result pathResult = badTarget == null ? normalizePath(request) : null;
         Exchange ex = new Exchange(channel, request, body, keepAlive,
                 server.policy(channel.flowContext().getHttpVersion().majorVersion()));
         ex.trace = trace;
@@ -2151,6 +2160,12 @@ final class ClientConnection implements Runnable {
         if (pathResult != null && pathResult.verdict() != PathNormalizer.Verdict.FORWARD) {
             return answerPathNormalization(ex, pathResult);
         }
+        if (badTarget == null) badTarget = ProxyUtils.targetRefusal(request);
+        if (badTarget != null) return refuseTarget(ex, badTarget);
+        // ws:// and wss:// as everything that reads URLs knows them: the server's, over TLS or not. (As
+        // the client sent it, then: not as a redirect.)
+        request.setUri(ProxyUtils.httpScheme(request.uri()));
+        ex.originalUri = request.uri();
         if (server.healthCheckPath != null && !ex.implicit && ex.socks == 0 && mitmHostAndPort == null
                 && isHealthCheck(request)) {
             HttpResponse answer = server.healthCheckResponse();
@@ -2165,7 +2180,13 @@ final class ClientConnection implements Runnable {
             }
         }
         if (server.reverseProxy != null && !ex.implicit && !ProxyUtils.isCONNECT(request)) {
+            String badHost = ProxyUtils.reverseHostRefusal(request);
+            if (badHost != null) return refuseTarget(ex, badHost);
             reverseProxyTarget(request);
+            ex.originalUri = request.uri();
+            ex.filtersHost = request.headers().get(HttpHeaderNames.HOST);
+            // (As the filters' URL has it: RewriteRules makes it.)
+            ex.filtersScheme = org.microproxy.extras.RewriteRules.scheme(channel.flowContext());
         }
         if (server.relay != null && server.relay.sameListener() && !ex.implicit && ex.socks == 0
                 && mitmHostAndPort == null && isTunnelPath(request)) {
@@ -2404,6 +2425,24 @@ final class ClientConnection implements Runnable {
         requestStarted(ex);
         try {
             return respondDirect(ex, answer, false, ResponseSource.PROXY);
+        } finally {
+            // Answered before its filters were made: no exchangeEnded, but a record.
+            recordExchange(ex);
+        }
+    }
+
+    /**
+     * Answers {@code 400} to a request whose target is in no form the proxy takes ({@link
+     * ProxyUtils#targetRefusal}), before authentication, the filters, the cache and the routes, all
+     * of which judge requests by their URL, see it.
+     */
+    private boolean refuseTarget(Exchange ex, String reason) throws IOException {
+        ex.flow.addResponseFlag(ResponseFlag.DOWNSTREAM_PROTOCOL_ERROR);
+        ex.flow.setResponseCodeDetails("invalid_request_target");
+        requestStarted(ex);
+        try {
+            return respondDirect(ex, errorResponse(ex, HttpResponseStatus.BAD_REQUEST, "Bad Request: " + reason), false,
+                    ResponseSource.PROXY);
         } finally {
             // Answered before its filters were made: no exchangeEnded, but a record.
             recordExchange(ex);
@@ -2920,9 +2959,15 @@ final class ClientConnection implements Runnable {
             if (!readForReplay(ex, ex.retryPolicy.maxReplayBytes())) return false;
         }
 
+        boolean asterisk = ex.request.uri().equals("*");
         HttpResponse shortCircuit = requestHook(ex.filters, ex.request, false);
         if (shortCircuit != null) {
             return respondDirect(ex, shortCircuit, true, ResponseSource.FILTER);
+        }
+        // OPTIONS * is http://host/* to every filter (RewriteRules.absoluteUrl): left so by them all,
+        // and still an OPTIONS, it is that server's OPTIONS * from here on.
+        if (asterisk && HttpMethod.OPTIONS.equals(ex.request.method())) {
+            ex.request.setUri(ProxyUtils.dropAsterisk(ex.request.uri()));
         }
 
         ex.destinationAllowance = destinationAllowance(ex.filters, ex.log);
@@ -2979,6 +3024,7 @@ final class ClientConnection implements Runnable {
             }
         }
 
+        if (server.reverseProxy != null && mitmHostAndPort == null) keepPathRewrite(ex);
         if (server.reverseProxy != null && mitmHostAndPort == null && !redirected(ex)) {
             // A relay's go down the tunnels of their backend.
             if (server.relay != null) return proxyToTunnel(ex);
@@ -3044,15 +3090,49 @@ final class ClientConnection implements Runnable {
     }
 
     /**
-     * Whether filters gave a request an absolute URI other than the one it arrived with, so that
-     * it leaves the session's server (or a reverse proxy's upstream). An absolute URI the client
-     * sent, left as it was, is not a redirect: inside a session it is a proxy request for the
+     * Makes a reverse proxy's request origin-form again when its filters left an absolute URI whose
+     * authority is the {@code Host} they were given, as a rule that edits the URL's path does with
+     * the URL the filters see ({@code http://host/path}): it was not sent elsewhere, so it goes to
+     * the upstream, or by the routes, as a request with that path: that scheme and {@code Host} as
+     * they were given ({@link ProxyUtils#startsWithOrigin}), or the same scheme, host and port
+     * ({@link ProxyUtils#sameOrigin}), as a filter that rebuilds the URL from its parts writes them. (With {@code keepHostHeader},
+     * routes or a relay, that {@code Host} is the client's: as a redirect it would go where the
+     * client chose.) Only an authority a filter chose itself redirects.
+     */
+    private static void keepPathRewrite(Exchange ex) {
+        String uri = ex.request.uri();
+        if (!redirected(ex)) return;
+        // (No Host is an empty one, as in the filters' URL.)
+        String host = ex.filtersHost == null ? "" : ex.filtersHost;
+        if (!ProxyUtils.startsWithOrigin(uri, ex.filtersScheme, host)
+                && !ProxyUtils.sameOrigin(uri, ex.filtersScheme, host)) {
+            // Anything else a filter wrote names another server, so the request goes there; unless it
+            // names none, or none validly (an IPv6 address without brackets, as http://::1:80/).
+            String authority = ProxyUtils.parseHostAndPort(uri);
+            try {
+                if (!ProxyUtils.namesNoHost(authority) && !ProxyUtils.unbracketedIpv6(authority)) {
+                    HostAndPort.parse(authority, ProxyUtils.defaultPort(uri));
+                    return;
+                }
+            } catch (IllegalArgumentException e) {
+                // None chosen: the request stays.
+            }
+        }
+        ex.request.setUri(ProxyUtils.serverTarget(ex.request.method(), uri));
+    }
+
+    /**
+     * Whether filters gave a request an absolute URI ({@code http}, {@code https}, {@code ws} or
+     * {@code wss}) other than the one it arrived with, so that it leaves the session's server (or a
+     * reverse proxy's upstream). One of another scheme names no server the proxy can tell, only the
+     * client's {@code Host} would: it stays, also when a filter edited it. An absolute URI the client
+     * sent, left as it was, is not a redirect either: inside a session it is a proxy request for the
      * session's server ({@link Exchange#proxyForm}); a reverse proxy has made it origin-form
      * before any filter ran ({@link #reverseProxyTarget}).
      */
     private static boolean redirected(Exchange ex) {
         String uri = ex.request.uri();
-        return ProxyUtils.isAbsoluteUri(uri) && !uri.equals(ex.originalUri);
+        return ProxyUtils.hasHttpScheme(uri) && !uri.equals(ex.originalUri);
     }
 
     /**
@@ -3152,7 +3232,7 @@ final class ClientConnection implements Runnable {
         String uri = request.uri();
         if (ProxyUtils.isAbsoluteUri(uri)) {
             String authority = ProxyUtils.parseHostAndPort(uri);
-            request.setUri(ProxyUtils.stripHost(uri));
+            request.setUri(ProxyUtils.serverTarget(request.method(), uri));
             if ((server.keepHostHeader || server.routes != null) && authority != null && !authority.isEmpty()) {
                 request.headers().set(HttpHeaderNames.HOST, authority);
             }
@@ -9101,7 +9181,7 @@ final class ClientConnection implements Runnable {
                 request.headers().set(HttpHeaderNames.HOST, authority);
             }
             if (nextHopOrigin) {
-                request.setUri(ProxyUtils.stripHost(request.uri()));
+                request.setUri(ProxyUtils.serverTarget(request.method(), request.uri()));
             }
         }
         if (!server.transparent) {
@@ -9139,10 +9219,10 @@ final class ClientConnection implements Runnable {
                 request.setUri(uri.equals("*") ? upstream : upstream + uri);
             }
         } else if (nextHopOrigin) {
-            request.setUri(ProxyUtils.stripHost(uri));
+            request.setUri(ProxyUtils.serverTarget(request.method(), uri));
         } else if (!ProxyUtils.isAbsoluteUri(uri)) {
             String host = request.headers().get(HttpHeaderNames.HOST, hostAndPort);
-            request.setUri("http://" + host + uri);
+            request.setUri("http://" + host + (uri.equals("*") ? "" : uri));
         }
     }
 
@@ -9173,9 +9253,8 @@ final class ClientConnection implements Runnable {
     private static String identifyHostAndPort(HttpRequest request) {
         String uri = request.uri();
         String authority = ProxyUtils.parseHostAndPort(uri);
-        if (authority == null || authority.isEmpty()) {
-            authority = request.headers().get(HttpHeaderNames.HOST);
-        }
+        // (An absolute URI without a host, which only a filter may have made, names none: not the client's Host.)
+        if (authority == null) authority = request.headers().get(HttpHeaderNames.HOST);
         if (authority == null || authority.isBlank()) {
             return null;
         }

@@ -339,6 +339,8 @@ class AccessLogFormatTest {
         DefaultHttpRequest request = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/x?y", headers);
         FlowRecord r = builder(new Context(null, new Session("TLSv1.3", "X", clientCert))).request(request).build();
         assertEquals("/x?y https https://example.test/x?y", render("%REQ(:PATH)% %REQ(:SCHEME)% %MP_URL%", r));
+        DefaultHttpRequest ws = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "wss://other.test/w", headers);
+        assertEquals("wss://other.test/w", render("%MP_URL%", builder(new Context(null, null)).request(ws).build()));
         assertEquals("/", AccessLogFormat.Operators.path("http://example.test"));
         assertEquals("/?q", AccessLogFormat.Operators.path("http://example.test?q"));
     }
