@@ -124,7 +124,7 @@
                     <version>3.5.2</version>
                     <configuration>
                         <!-- Surface virtual-thread pinning (JDK 21-23) during tests. -->
-                        <argLine>-Djdk.tracePinnedThreads=short -Djava.util.logging.config.file=${maven.multiModuleProjectDirectory}/microproxy/src/test/resources/logging.properties</argLine>
+                        <argLine>-Dmicroproxy.testHooks=true -Djdk.tracePinnedThreads=short -Djava.util.logging.config.file=${maven.multiModuleProjectDirectory}/microproxy/src/test/resources/logging.properties</argLine>
                     </configuration>
                 </plugin>
                 <plugin>

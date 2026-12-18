@@ -10,9 +10,8 @@ import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.util.List;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
@@ -280,11 +279,26 @@ final class Tls {
     }
 
     /** Closes sockets whose handshake overran its deadline. One daemon thread serves the whole JVM. */
-    private static final ScheduledExecutorService DEADLINES = Executors.newSingleThreadScheduledExecutor(r -> {
-        Thread t = new Thread(r, "microproxy-tls-deadline");
-        t.setDaemon(true);
-        return t;
-    });
+    private static final ScheduledThreadPoolExecutor DEADLINES = deadlines();
+
+    private static ScheduledThreadPoolExecutor deadlines() {
+        ScheduledThreadPoolExecutor timer = new ScheduledThreadPoolExecutor(1, r -> {
+            Thread t = new Thread(r, "microproxy-tls-deadline");
+            t.setDaemon(true);
+            return t;
+        });
+        timer.setRemoveOnCancelPolicy(true);
+        return timer;
+    }
+
+    /**
+     * Whether the hooks tests observe deadlines by are called ({@code -Dmicroproxy.testHooks=true},
+     * as the build's tests run): read once, so that otherwise they cost nothing.
+     */
+    static final boolean TEST_HOOKS = Boolean.getBoolean("microproxy.testHooks");
+
+    /** Told of each plain socket whose handshake deadline was armed, with {@link #TEST_HOOKS}. */
+    static volatile java.util.function.Consumer<Socket> deadlineArmed = socket -> {};
 
     /**
      * Runs the handshake, closing the underlying socket if it has not finished within {@code
@@ -300,8 +314,9 @@ final class Tls {
         // Closing the plain socket, not the SSLSocket, avoids contending for the handshake's locks.
         ScheduledFuture<?> timer = DEADLINES.schedule(() -> {
             expired.set(true);
-            closeQuietly(plain);
+            cut(plain);
         }, deadline.toMillis(), TimeUnit.MILLISECONDS);
+        if (TEST_HOOKS) deadlineArmed.accept(plain);
         try {
             socket.startHandshake();
         } catch (IOException e) {
@@ -317,6 +332,34 @@ final class Tls {
         SocketTimeoutException e = new SocketTimeoutException("TLS handshake not finished within " + deadline.toMillis() + " ms");
         if (cause != null) e.initCause(cause);
         return e;
+    }
+
+    /**
+     * Ends {@code socket} at once, for its peer too, though a thread is blocked reading it: for a
+     * deadline's timer. Closing a TCP socket a virtual thread reads defers the close until that
+     * thread runs again, which may be long when other work holds every carrier; until then the
+     * peer's bytes are still taken. Shutting both directions down is done here and now (the peer's
+     * writes are refused). Any other socket (a stream's, {@link StreamSocket}, whose output's end
+     * may wait for a write blocked on flow control) is only closed, which never waits.
+     */
+    static void cut(Socket socket) {
+        Socket tcp = socket instanceof ClientHelloSocket hello ? hello.underlying() : socket;
+        try {
+            if (tcp.getClass() == Socket.class) {
+                try {
+                    tcp.shutdownInput();
+                } catch (IOException | UnsupportedOperationException ignored) {
+                    // closed or not connected: the close below is all there is to do
+                }
+                try {
+                    tcp.shutdownOutput();
+                } catch (IOException | UnsupportedOperationException ignored) {
+                    // the same
+                }
+            }
+        } finally {
+            closeQuietly(socket);
+        }
     }
 
     static void closeQuietly(Closeable c) {
