@@ -809,6 +809,10 @@ final class ClientConnection implements Runnable {
         boolean pinnedPlain;
         /** The routes the request's last attempt took, which outlier detection judges an ejection on; null before. */
         List<ChainedProxy> routeGiven;
+        /** The group outlier detection counts {@link #routeGiven}'s chained proxies in, made once for them. */
+        OutlierDetector.RouteGroup outlierGroup;
+        /** The routes {@link #outlierGroup} was made for. */
+        List<ChainedProxy> outlierGroupOf;
         /** Outlier detection asked the manager for routes the exchange was never given ({@link #routeAsked}). */
         boolean routeAskedDone;
         /** What that one ask gave (null for none). */
@@ -9451,6 +9455,10 @@ final class ClientConnection implements Runnable {
         // (A cluster's endpoints are each other's alternatives: max_ejection_percent is of them.)
         // (Judged on the routes the request was given: the manager is not asked again. One that
         // took a connection it already had was given none, and the manager is asked for them.)
+        if (ex.outlierGroupOf != ex.routeGiven) {
+            ex.outlierGroupOf = ex.routeGiven;
+            ex.outlierGroup = outliers.routeGroup(ex.routeGiven);
+        }
         outliers.result(proxy, hostAndPort, status, () -> {
             if (ex.routeGiven != null) return ex.routeGiven;
             // (Once: every detection on the exchange's results is judged on that one answer.)
@@ -9460,7 +9468,7 @@ final class ClientConnection implements Runnable {
             }
             return ex.routeAsked;
         },
-                ex.clusterTarget == null ? List.of() : ex.clusterTarget.cluster().hostsAndPorts());
+                ex.clusterTarget == null ? List.of() : ex.clusterTarget.cluster().hostsAndPorts(), ex.outlierGroup);
     }
 
     /**

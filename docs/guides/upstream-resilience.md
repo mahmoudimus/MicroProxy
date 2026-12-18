@@ -284,14 +284,14 @@ above hold whatever the policy.
 
 ## Outlier detection
 
-Outlier detection ejects an upstream that fails several times in a row: for a while, requests
-no longer go to it. An ejected chained proxy is passed over, as one whose connection failed would
-be, and the next route the `ChainedProxyManager` offered takes its traffic. A request whose every
-route is ejected (such as one that goes straight to an ejected server) is answered
-`503 Service Unavailable` at once, with the `UH` response flag, without the server being asked.
-This is Envoy's consecutive-failure detection (`consecutive_5xx` and
-`consecutive_gateway_failure`); its success-rate and failure-percentage detection are not
-implemented. It is off unless set.
+Outlier detection ejects an upstream that fails several times in a row, or far more often than the
+others of its group: for a while, requests no longer go to it. An ejected chained proxy is passed
+over, as one whose connection failed would be, and the next route the `ChainedProxyManager` offered
+takes its traffic. A request whose every route is ejected (such as one that goes straight to an
+ejected server) is answered `503 Service Unavailable` at once, with the `UH` response flag, without
+the server being asked. This is Envoy's consecutive-failure detection (`consecutive_5xx` and
+`consecutive_gateway_failure`) and its success-rate and failure-percentage detection. It is off
+unless set.
 
 An upstream is what the [circuit breakers](#circuit-breakers) count against: a chained proxy, by
 its address, for what goes through one, and the destination `host:port` for what goes straight to
@@ -338,6 +338,39 @@ ejected unless
 - the detection is not enforced: `enforcing_consecutive_5xx` and
   `enforcing_consecutive_gateway_failure` are the chance, in percent, that a detection ejects.
 
+### Success rate and failure percentage
+
+These judge an upstream next to the others of its group, Envoy's cluster: the endpoints of a
+reverse proxy's [cluster](reverse-proxy.md#several-upstreams-routes-and-clusters), or the routes
+(chained proxies, and the direct connection) a `ChainedProxyManager` gave a request. A request
+that goes straight to the one server it names has no group: only the consecutive counts apply to
+it. Over each `interval`, each upstream of a group counts its requests and how many failed (a
+`5xx`, a failed connection, a reset or a timeout, as above; a request the proxy answered itself
+without reaching the upstream, such as one an open circuit breaker refused, counts neither way).
+When the interval is over:
+
+- **Success rate:** the upstreams with `success_rate_request_volume` requests or more are compared,
+  if there are at least `success_rate_minimum_hosts` of them. One whose success rate is below their
+  mean less `success_rate_stdev_factor` thousandths of their standard deviation (1.9 by default) is
+  an outlier.
+- **Failure percentage:** with at least `failure_percentage_minimum_hosts` upstreams that have
+  `failure_percentage_request_volume` requests or more, one of them whose failures are
+  `failure_percentage_threshold` percent of its requests or more is an outlier.
+
+An outlier is a detection, ejected as above: `max_ejection_percent` is of the group, and
+`enforcing_success_rate` and `enforcing_failure_percentage` are the chance that it ejects.
+Unlike Envoy, which looks on a timer, an interval is judged when the group's first result after it
+comes in, once, on that request's thread; an interval judged an interval or more after its end is
+dropped, not judged. An upstream listed by two groups (an endpoint of two clusters, say) is
+counted in each apart; once judged an outlier in one, it is ejected from both, being one upstream
+by its address, where Envoy ejects a cluster's host from that cluster only.
+
+With Envoy's defaults, success-rate detection ejects (`enforcing_success_rate` 100) wherever
+outlier detection is on, for groups of at least 5 upstreams with 100 requests each in an interval;
+failure percentage is counted but does not eject (`enforcing_failure_percentage` 0).
+
+### Ejection time
+
 An upstream is ejected for `base_ejection_time` times the number of times it has been ejected, at
 most `max_ejection_time`. That number goes down by one for each `interval` the upstream stays in
 service, so an upstream that recovers is soon back to the base time. When its time is up, the
@@ -357,6 +390,14 @@ The defaults are Envoy's:
 | `interval` | `10000` ms |
 | `max_ejection_percent` | `10` |
 | `always_eject_one_host` | `false` |
+| `success_rate_minimum_hosts` | `5` |
+| `success_rate_request_volume` | `100` |
+| `success_rate_stdev_factor` | `1900` (1.9 standard deviations) |
+| `enforcing_success_rate` | `100` |
+| `failure_percentage_threshold` | `85` |
+| `failure_percentage_minimum_hosts` | `5` |
+| `failure_percentage_request_volume` | `50` |
+| `enforcing_failure_percentage` | `0`: detected and counted, never ejecting |
 
 With Envoy's `max_ejection_percent` of 10, a route of fewer than ten upstreams has none ejected:
 one of two is 50%. For a chained proxy with one fallback, raise it to `50` (or set
@@ -413,11 +454,13 @@ that ejected an upstream goes to the next route.
   `"no_healthy_upstream"`.
 - **Stats:** each cluster ([Stats](../reference/stats.md#http-listener-cluster-and-server-stats))
   has, under `outlier_detection.`, `ejections_active` (its upstreams ejected now),
-  `ejections_enforced_total`, `ejections_enforced_consecutive_5xx` and
-  `ejections_enforced_consecutive_gateway_failure` (ejections made),
-  `ejections_detected_consecutive_5xx` and `ejections_detected_consecutive_gateway_failure`
-  (detections, ejecting or not), `ejections_overflow` (ejections `max_ejection_percent` kept from
-  being made) and Envoy's deprecated `ejections_consecutive_5xx` (`consecutive_5xx` detections).
-  They exist only while outlier detection is on.
+  `ejections_enforced_total`, `ejections_enforced_consecutive_5xx`,
+  `ejections_enforced_consecutive_gateway_failure`, `ejections_enforced_success_rate` and
+  `ejections_enforced_failure_percentage` (ejections made), `ejections_detected_consecutive_5xx`,
+  `ejections_detected_consecutive_gateway_failure`, `ejections_detected_success_rate` and
+  `ejections_detected_failure_percentage` (detections, ejecting or not), `ejections_overflow`
+  (ejections `max_ejection_percent` kept from being made) and Envoy's deprecated
+  `ejections_consecutive_5xx` (`consecutive_5xx` detections). They exist only while outlier
+  detection is on.
 - **Admin listener:** `/config_dump` shows the settings under `outlier_detection`, with Envoy's
   field names (null when off).
