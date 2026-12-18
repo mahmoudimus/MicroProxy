@@ -69,6 +69,7 @@ class SharedConnectionPoolTest {
         for (int i = 0; i < 3; i++) {
             // A new HttpClient per request means a new client connection each time.
             assertEquals(200, get(client(proxy), url(origin, "/c" + i)).statusCode());
+            awaitReturned(i + 1);
         }
         assertEquals(1, serverConnections.get());
         PoolMetrics metrics = proxy.getServerConnectionPoolMetrics();
@@ -143,6 +144,16 @@ class SharedConnectionPoolTest {
         PoolMetrics metrics = proxy.getServerConnectionPoolMetrics();
         assertEquals(1, metrics.totalConnections());
         assertEquals(1, metrics.idleConnections());
+    }
+
+    /**
+     * Waits until {@code n} connections in all went back to the pool: one goes back once its
+     * response is written, which may be after the client read it, and the next client is to find
+     * it there.
+     */
+    private void awaitReturned(long n) {
+        TestSupport.eventually(n + " connections given back",
+                () -> proxy.getServerConnectionPoolMetrics().returnCount() == n);
     }
 
     /** Waits until the proxy is done with every client connection but {@code n}. */
@@ -234,6 +245,10 @@ class SharedConnectionPoolTest {
                 try (HttpClient c = client(proxy, proxyCa.clientContext())) {
                     assertEquals(200, get(c, url(secure, "/m" + i)).statusCode());
                 }
+                // (Back in the pool, idle, for the next session: given back once its response is
+                // written, which may be after the client read it.)
+                TestSupport.eventually("the connection idle in the pool",
+                        () -> proxy.getServerConnectionPoolMetrics().idleConnections() == 1);
             }
             assertEquals(1, serverConnections.get(), "one upstream TLS connection for all intercepted sessions");
         } finally {
@@ -299,9 +314,11 @@ class SharedConnectionPoolTest {
         try {
             proxy = bootstrap().withSharedServerConnectionPool(true)
                     .withChainProxyManager(routeByPath(upstreamA, upstreamB)).start();
+            long requests = 0;
             for (int round = 0; round < 2; round++) {
                 for (String path : List.of("/a", "/b", "/direct")) {
                     assertEquals(200, get(client(proxy), url(origin, path + round)).statusCode());
+                    awaitReturned(++requests);
                 }
             }
             assertEquals(2, viaA.get(), "only /a goes through upstream A");
