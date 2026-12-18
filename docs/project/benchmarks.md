@@ -112,9 +112,15 @@ code and the same CA.
   `SslHandler`; both negotiate TLS 1.3 with the JDK's provider.
 - **Alt-Svc.** MicroProxy strips HTTP/3 from `Alt-Svc` by default when intercepting; it is turned
   off here (the origin sends none anyway), as LittleProxy has no such rewrite.
-- **Logging.** LittleProxy logs through SLF4J, bound to the no-op provider; Netty, which skips that
-  provider, and MicroProxy log through `java.util.logging`, set to warnings only. None of them
-  writes anything during a healthy run.
+- **Logging.** LittleProxy and Netty log through SLF4J, bound to `slf4j-simple`
+  (`benchmarks/src/main/resources/simplelogger.properties`): errors only, and Netty's warnings,
+  on standard error. MicroProxy logs through `java.util.logging`, set to warnings only. None of
+  them writes anything during a healthy run; a failing one says why.
+- **LittleProxy's state race.** LittleProxy can close a keep-alive connection, unanswered, on its
+  second request (two event loops write the connection's state at once when its first request
+  opens the server connection). The client sees an end of stream, or a broken pipe while it still
+  sends a body. The harness tolerates exactly that, a bounded number of times, and reports each
+  one; see `HttpConnection`.
 - **TLS handshake timeout.** MicroProxy bounds handshakes (10 s by default); LittleProxy has no
   such setting. No handshake comes near it.
 

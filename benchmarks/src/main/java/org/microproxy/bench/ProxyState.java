@@ -91,7 +91,8 @@ public abstract class ProxyState {
 
     /**
      * Stops the proxy, then the origin, once every attached thread state has detached (or after
-     * a minute).
+     * a minute), and reports how many LittleProxy connections had to be opened again (see {@link
+     * HttpConnection}), if any.
      *
      * @throws InterruptedException if interrupted while waiting
      */
@@ -106,6 +107,11 @@ public abstract class ProxyState {
         }
         if (server != null) server.close();
         if (origin != null) origin.close();
+        long reopens = HttpConnection.littleProxyReopens();
+        if (reopens > 0) {
+            System.out.println("\nLittleProxy closed " + reopens + " connection(s) before answering their second "
+                    + "request; a new connection answered each (see HttpConnection).");
+        }
     }
 
     /** {@return the proxy's address} */

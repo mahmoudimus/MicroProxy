@@ -62,7 +62,7 @@ public class FilterBenchmark {
         @Setup(Level.Trial)
         public void open(Filtered servers) throws IOException {
             request = HttpConnection.get(servers.origin.plainAddress(), responseBytes, true, false, "");
-            connection = HttpConnection.open(servers.proxyAddress());
+            connection = HttpConnection.open(servers.proxyAddress(), servers.proxy);
             exchange();
         }
 

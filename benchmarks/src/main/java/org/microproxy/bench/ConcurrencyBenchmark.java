@@ -81,7 +81,7 @@ public class ConcurrencyBenchmark {
             request = HttpConnection.get(servers.origin.plainAddress(), responseBytes, true, false, "");
             mine = new HttpConnection[connections / threads];
             for (int i = 0; i < mine.length; i++) {
-                mine[i] = HttpConnection.open(servers.proxyAddress());
+                mine[i] = HttpConnection.open(servers.proxyAddress(), servers.proxy);
                 mine[i].send(request);
             }
             next = 0;

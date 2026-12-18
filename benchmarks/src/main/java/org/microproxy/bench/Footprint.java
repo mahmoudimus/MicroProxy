@@ -88,6 +88,12 @@ public final class Footprint {
         out.println("| Proxy | Heap/conn | Direct/conn | RSS/conn | Platform threads/conn |");
         out.println("|---|---:|---:|---:|---:|");
         for (String[] row : rows) out.println("| " + String.join(" | ", row) + " |");
+        long reopens = HttpConnection.littleProxyReopens();
+        if (reopens > 0) {
+            out.println();
+            out.println("LittleProxy closed " + reopens + " connection(s) before answering their second request; a new "
+                    + "connection answered each (see HttpConnection).");
+        }
     }
 
     private static String[] measure(String proxy, Origin origin, int connections, List<String> jvmArgs) throws Exception {
@@ -112,7 +118,7 @@ public final class Footprint {
             for (int round = 0; round < 5; round++) {
                 List<HttpConnection> warm = new ArrayList<>();
                 for (int i = 0; i < 50; i++) {
-                    HttpConnection c = HttpConnection.open(address);
+                    HttpConnection c = HttpConnection.open(address, proxy);
                     warm.add(c);
                     for (int r = 0; r < 4; r++) {
                         c.send(request);
@@ -125,7 +131,7 @@ public final class Footprint {
 
             Sample before = Sample.parse(ask(commands, replies));
             for (int i = 0; i < connections; i++) {
-                HttpConnection c = HttpConnection.open(address);
+                HttpConnection c = HttpConnection.open(address, proxy);
                 open.add(c);
                 c.send(request);
                 c.readResponse(200, 1024);
