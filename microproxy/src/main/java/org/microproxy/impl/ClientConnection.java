@@ -804,6 +804,8 @@ final class ClientConnection implements Runnable {
          * the exchange's thread ends it ({@code durationReached}). Set under {@link #durationLock}.
          */
         volatile boolean durationExceeded;
+        /** The limit armed, in nanoseconds from {@link #durationStart}; 0 for none. Guarded by {@link #durationLock}. */
+        long durationNanos;
         /** The exchange's thread has ended it for {@link #durationExceeded}: counted, flagged, answered. */
         boolean durationHandled;
         /**
@@ -836,17 +838,71 @@ final class ClientConnection implements Runnable {
         }
 
         /**
+         * The response starts now, so an expiring {@code max_stream_duration} timer resets it.
+         * Returns false if the timer expired before, with nothing to reset: what comes after that
+         * is its {@code 408}, as this response would be under no limit any more.
+         */
+        boolean startResponse() {
+            ServerConnection taken = null;
+            durationLock.lock();
+            try {
+                taken = elapsed();
+                if (durationExceeded && !durationHandled) return false;
+                responseStarted = true;
+                return true;
+            } finally {
+                durationLock.unlock();
+                if (taken != null) taken.close();
+            }
+        }
+
+        /**
+         * Whether the {@code max_stream_duration} is over: the timer expired, or the time is up and the
+         * timer has yet to run. Asked before anything else is made of a failure or timeout, so one
+         * exchange is never counted under two.
+         */
+        boolean durationUp() {
+            ServerConnection taken = null;
+            durationLock.lock();
+            try {
+                taken = elapsed();
+                return durationExceeded;
+            } finally {
+                durationLock.unlock();
+                if (taken != null) taken.close();
+            }
+        }
+
+        /**
+         * Under {@link #durationLock}: if the time is up and the timer has yet to run, does what it would
+         * before the response starts. Returns the server connection it takes from the exchange, to close.
+         */
+        private ServerConnection elapsed() {
+            if (durationExceeded || durationDisarmed || durationNanos <= 0 || responseStarted
+                    || System.nanoTime() - durationStart < durationNanos) {
+                return null;
+            }
+            durationExceeded = true;
+            ServerConnection taken = durationUpstream;
+            durationUpstream = null;
+            return taken;
+        }
+
+        /**
          * The exchange now sends on {@code conn}, which its {@code max_stream_duration} timer
          * closes if it expires. Returns false if it has expired already: {@code conn} must not be used.
          */
         boolean durationUpstream(ServerConnection conn) {
+            ServerConnection taken = null;
             durationLock.lock();
             try {
+                taken = elapsed();
                 if (durationExceeded) return false;
                 durationUpstream = conn;
                 return true;
             } finally {
                 durationLock.unlock();
+                if (taken != null) taken.close();
             }
         }
 
@@ -2296,7 +2352,7 @@ final class ClientConnection implements Runnable {
             armDuration(ex, maxDuration != null ? maxDuration : ex.policy.maxStreamDuration());
             return handleFilteredRequest(ex);
         } catch (ClientFailure e) {
-            if (ex.durationExceeded && !ex.durationHandled) return durationReached(ex, null);
+            if (ex.durationUp() && !ex.durationHandled) return durationReached(ex, null);
             RequestTimeoutException timeout = RequestTimeoutException.in(e);
             if (timeout != null) return requestTimedOut(ex, timeout);
             clientFailed(ex, e);
@@ -2305,7 +2361,7 @@ final class ClientConnection implements Runnable {
             // A body buffered for the filters (aggregateRequest) came too slowly.
             return requestTimedOut(ex, e);
         } catch (SocketTimeoutException e) {
-            if (ex.durationExceeded && !ex.durationHandled) return durationReached(ex, null);
+            if (ex.durationUp() && !ex.durationHandled) return durationReached(ex, null);
             ex.flow.addResponseFlag(ResponseFlag.STREAM_IDLE_TIMEOUT);
             ex.flow.defaultResponseCodeDetails("stream_idle_timeout");
             throw e;
@@ -2490,10 +2546,12 @@ final class ClientConnection implements Runnable {
             previous.cancel(false);
         }
         int arming;
+        long nanos = limit == null || ProxyUtils.isCONNECT(ex.request) || ex.durationDisarmed ? 0 : ByteReader.nanos(limit);
         ex.durationLock.lock();
         try {
             // A timer already running for the previous limit no longer acts.
             arming = ++ex.durationArming;
+            ex.durationNanos = nanos;
             if (ex.durationExceeded && !ex.durationHandled && ex.durationUpstream == null && !ex.responseStarted) {
                 // The previous limit expired while the filters were being made: the timer found
                 // nothing to abort (no server connection, no response yet), so the new one decides.
@@ -2555,7 +2613,14 @@ final class ClientConnection implements Runnable {
      */
     private boolean durationReached(Exchange ex, ServerConnection conn) {
         if (conn != null && ex.releasedServer != conn) conn.close();
-        ex.durationHandled = true;
+        // Under the lock: a timer still deciding whether the response has started must not take the
+        // 408 for it, and reset that.
+        ex.durationLock.lock();
+        try {
+            ex.durationHandled = true;
+        } finally {
+            ex.durationLock.unlock();
+        }
         server.stats.http.rqMaxDurationReached.inc();
         ex.flow.addResponseFlag(ResponseFlag.DURATION_TIMEOUT);
         ex.flow.setResponseCodeDetails("max_duration_timeout");
@@ -2596,6 +2661,8 @@ final class ClientConnection implements Runnable {
      */
     private boolean requestTimedOut(Exchange ex, RequestTimeoutException timeout) {
         LOG.log(Level.DEBUG, ex.log + timeout.getMessage());
+        // (The timer expired first, while the exchange did something else.)
+        if (ex.durationUp() && !ex.durationHandled) return durationReached(ex, null);
         if (timeout.maxDuration()) {
             // The body's read deadline (max_stream_duration) came as soon as its timer, or sooner:
             // the exchange ends here, and the timer may no longer act.
@@ -4214,7 +4281,7 @@ final class ClientConnection implements Runnable {
                 // A deadline (request_timeout, stream_idle_timeout, max_stream_duration) is not the
                 // client leaving: handleRequest answers it 408 and counts it, as it does when the
                 // filters buffer the body.
-                if (ex.durationExceeded || RequestTimeoutException.in(e) != null) throw new ClientFailure(e);
+                if (ex.durationUp() || RequestTimeoutException.in(e) != null) throw new ClientFailure(e);
                 return clientBodyFailed(ex, new ClientFailure(e));
             }
             if (content == null) break;
@@ -4480,7 +4547,7 @@ final class ClientConnection implements Runnable {
             }
             return relayResponse(ex, conn, response);
         } catch (ServerTimeout e) {
-            if (ex.durationExceeded) return durationReached(ex, conn);
+            if (ex.durationUp()) return durationReached(ex, conn);
             if (pump != null && pump.clientFailed()) return clientLeft(ex, conn, pump);
             // (Outlier detection counts a timeout as a 504.)
             if (!headRead) outlierResult(ex, chainedProxy, conn.hostAndPort, 504);
@@ -4506,7 +4573,7 @@ final class ClientConnection implements Runnable {
             }
             return respondFailure(ex, new ProxyFailure.ServerTimeout(conn.hostAndPort, cause), false);
         } catch (ServerFailure e) {
-            if (ex.durationExceeded) return durationReached(ex, conn);
+            if (ex.durationUp()) return durationReached(ex, conn);
             if (pump != null && pump.clientFailed()) return clientLeft(ex, conn, pump);
             LOG.log(Level.DEBUG, ex.log + "server failure on " + conn, e);
             IOException reason = e.reason();
@@ -4549,7 +4616,7 @@ final class ClientConnection implements Runnable {
             throw e;
         } catch (ClientFailure e) {
             LOG.log(Level.DEBUG, ex.log + "client failure", e);
-            if (ex.durationExceeded) return durationReached(ex, conn);
+            if (ex.durationUp()) return durationReached(ex, conn);
             RequestTimeoutException timeout = RequestTimeoutException.in(e);
             if (timeout != null) {
                 if (ex.releasedServer != conn) conn.close();
@@ -4899,7 +4966,7 @@ final class ClientConnection implements Runnable {
                             }
                             break;
                         } catch (SocketTimeoutException e) {
-                            if (ex.durationExceeded || pump.clientFailed() || pump.failure != null) {
+                            if (ex.durationUp() || pump.clientFailed() || pump.failure != null) {
                                 throw e;
                             }
                             if (pump.progressCount == progress) {
@@ -5077,7 +5144,7 @@ final class ClientConnection implements Runnable {
         if (switching && finalResponse.status().code() != 101) {
             // A filter rejected the opening handshake: complete its response and release the
             // origin now, rather than entering a relay that can never become a WebSocket.
-            ex.responseStarted = true;
+            if (!ex.startResponse()) return durationReached(ex, conn);
             boolean rejectionBody = Framing.responseMayHaveBody(finalResponse, request.method());
             writeToClient(() -> ex.channel.writeComplete(finalResponse, rejectionBody));
             countFull(ex, finalResponse, rejectionBody);
@@ -5092,7 +5159,7 @@ final class ClientConnection implements Runnable {
         if (pump != null && pump.clientFailed()) {
             return clientLeft(ex, conn, pump);
         }
-        ex.responseStarted = true;
+        if (!ex.startResponse()) return durationReached(ex, conn);
         boolean writeBody = Framing.responseMayHaveBody(finalResponse, request.method());
         boolean relayed = body != null && prefetched.isEmpty() && !observes(filters, OBSERVES_RESPONSE_CONTENT);
         // A Content-Length body that is already buffered is read without waiting, and relaying
@@ -5891,7 +5958,11 @@ final class ClientConnection implements Runnable {
                 return false;
             }
             ResponseSource source = source(ResponseSource.PROXY, accepted, 101, response);
-            ex.responseStarted = true;
+            if (!ex.startResponse()) {
+                client.detach(flow);
+                place.release();
+                return durationReached(ex, null);
+            }
             if (response.status().code() != 101) {
                 // A filter refused the flow: its answer goes to the client as it is, once the flow
                 // holds no place.
@@ -9429,7 +9500,7 @@ final class ClientConnection implements Runnable {
         }
         ex.channel.setKeepAlive(res, keepAlive);
         boolean bodyAllowed = Framing.responseMayHaveBody(res, ex.request.method());
-        ex.responseStarted = true;
+        if (!ex.startResponse()) return durationReached(ex, null);
         HttpResponse written = res;
         writeToClient(() -> ex.channel.writeComplete(written, bodyAllowed));
         countFull(ex, res, bodyAllowed);
@@ -9449,7 +9520,7 @@ final class ClientConnection implements Runnable {
      */
     private boolean respondFailure(Exchange ex, ProxyFailure failure, boolean rewriteHeaders) throws IOException {
         // The failure is the timer's doing (it closed the server connection), or came after it expired.
-        if (ex.durationExceeded && !ex.durationHandled) return durationReached(ex, null);
+        if (ex.durationUp() && !ex.durationHandled) return durationReached(ex, null);
         ex.flow.failure(failure);
         HttpResponse response = ex.filters.proxyToServerFailure(failure);
         ResponseSource source = response != null ? ResponseSource.FILTER : ResponseSource.PROXY;

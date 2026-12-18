@@ -43,6 +43,19 @@ final class ExchangeDeadlines implements AutoCloseable {
         }
     }
 
+    /** Holds the timers up until {@code release} counts down, or 30 seconds pass: for tests. */
+    void hold(java.util.concurrent.CountDownLatch release) {
+        ScheduledThreadPoolExecutor s = scheduler();
+        if (s == null) return;
+        s.execute(() -> {
+            try {
+                release.await(30, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+    }
+
     /** How many timers wait: armed, and neither expired nor cancelled (for tests and monitoring). */
     synchronized int scheduled() {
         return scheduler == null ? 0 : scheduler.getQueue().size();
