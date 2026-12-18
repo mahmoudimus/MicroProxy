@@ -131,6 +131,80 @@ class Http3ForwardProxyTest {
         }
     }
 
+    /**
+     * The bytes of a stream refused before it is served (its head too large) are told to trackers
+     * as that stream's, no one's, though bob's stream went before it on the connection.
+     */
+    @Test
+    void aRefusedStreamsBytesAreItsOwn() throws Exception {
+        origin = TestSupport.origin(TestSupport.echo());
+        List<String> sent = new CopyOnWriteArrayList<>();
+        java.util.concurrent.atomic.AtomicInteger recorded = new java.util.concurrent.atomic.AtomicInteger();
+        proxy = forwardProxy().withMaxHeaderSize(2048).withMaxInitialLineLength(1024)
+                .plusActivityTracker(new ActivityTrackerAdapter() {
+                    @Override
+                    public void bytesSentToClient(FlowContext flowContext, int numberOfBytes) {
+                        sent.add(String.valueOf(flowContext.getClientDetails().getUserName()));
+                    }
+
+                    @Override
+                    public void flowEnded(FlowRecord record) {
+                        recorded.incrementAndGet();
+                    }
+                })
+                .withProxyAuthenticator(org.microproxy.extras.BasicCredentials.parse("t", List.of("bob:pw"))).start();
+        H3TestClient.Options options = new H3TestClient.Options();
+        options.authority = originAuthority();
+        options.obeyFieldSectionSize = false;
+        InetSocketAddress address = new InetSocketAddress(TestSupport.LOOPBACK, proxy.getListenAddress().getPort());
+        try (H3TestClient client = H3TestClient.connect(address, "localhost", tls.getCertificate(), options)) {
+            String bob = "Basic " + Base64.getEncoder().encodeToString("bob:pw".getBytes(StandardCharsets.UTF_8));
+            List<HeaderField> head = List.of(new HeaderField(":method", "GET"), new HeaderField(":scheme", "http"),
+                    new HeaderField(":authority", originAuthority()), new HeaderField(":path", "/"),
+                    new HeaderField("proxy-authorization", bob));
+            assertEquals(200, client.readResponse(client.send(head, true)).status());
+            // (Recorded once all its bytes were told.)
+            TestSupport.eventually("bob's record", () -> recorded.get() == 1);
+            assertTrue(sent.contains("bob"), "bob's bytes: " + sent);
+            sent.clear();
+            List<HeaderField> big = new java.util.ArrayList<>(head);
+            big.add(new HeaderField("x-big", "v".repeat(5000)));
+            assertEquals(431, client.readResponse(client.send(big, true)).status());
+        }
+        assertTrue(!sent.isEmpty() && sent.stream().allMatch("null"::equals), "the refusal's bytes: " + sent);
+    }
+
+    /** A malformed stream after bob's (no {@code :method}), reset unread, is told to trackers as no one's. */
+    @Test
+    void aMalformedStreamAfterBobsIsNoOnes() throws Exception {
+        origin = TestSupport.origin(TestSupport.echo());
+        List<String> caught = new CopyOnWriteArrayList<>();
+        proxy = forwardProxy()
+                .plusActivityTracker(new ActivityTrackerAdapter() {
+                    @Override
+                    public void connectionExceptionCaught(FlowContext flowContext, Throwable cause) {
+                        if (flowContext.getStreamId() != 0 || flowContext.getConnectionContext() != flowContext) {
+                            caught.add(String.valueOf(flowContext.getClientDetails().getUserName()));
+                        }
+                    }
+                })
+                .withProxyAuthenticator(org.microproxy.extras.BasicCredentials.parse("t", List.of("bob:pw"))).start();
+        H3TestClient.Options options = new H3TestClient.Options();
+        options.authority = originAuthority();
+        InetSocketAddress address = new InetSocketAddress(TestSupport.LOOPBACK, proxy.getListenAddress().getPort());
+        try (H3TestClient client = H3TestClient.connect(address, "localhost", tls.getCertificate(), options)) {
+            String bob = "Basic " + Base64.getEncoder().encodeToString("bob:pw".getBytes(StandardCharsets.UTF_8));
+            List<HeaderField> head = List.of(new HeaderField(":method", "GET"), new HeaderField(":scheme", "http"),
+                    new HeaderField(":authority", originAuthority()), new HeaderField(":path", "/"),
+                    new HeaderField("proxy-authorization", bob));
+            assertEquals(200, client.readResponse(client.send(head, true)).status());
+            client.send(List.of(new HeaderField(":scheme", "http"), new HeaderField(":authority", originAuthority()),
+                    new HeaderField(":path", "/")), true);
+            TestSupport.eventually("the malformed stream told", () -> !caught.isEmpty());
+        }
+        assertEquals(List.of("null"), caught);
+    }
+
     @Test
     void aCredentialsBindingIsJudgedOnTheStream() throws Exception {
         origin = TestSupport.origin(TestSupport.echo());

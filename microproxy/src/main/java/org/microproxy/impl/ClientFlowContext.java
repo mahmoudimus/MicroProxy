@@ -69,6 +69,10 @@ final class ClientFlowContext extends FlowContext {
     private volatile String tunnelAgent;
     /** A relay's current exchange's own client details ({@link #exchangeUser}), or null for the connection's. */
     private volatile ClientDetails exchangeDetails;
+    /** The current exchange is to be authenticated, and has not been yet ({@link #unauthenticated}). */
+    private volatile boolean unauthenticated;
+    /** A stream's flow whose details are its own for good ({@link #ownStream}): never the connection's. */
+    private volatile boolean ownStream;
 
     // The outcome of the current exchange, for access logs; reset by startExchange. Tunnel
     // directions and a connection's reader thread write some of it, hence the atomic updates.
@@ -154,6 +158,125 @@ final class ClientFlowContext extends FlowContext {
         proxyProtocolDestination = connection.proxyProtocolDestination;
     }
 
+    /**
+     * The current exchange is to be authenticated on its own: until its authentication starts
+     * ({@link #authenticated}), it is no one's, not the user's the connection (or the request before)
+     * authenticated as. A request refused before authentication is logged and counted as no one's.
+     */
+    void unauthenticated() {
+        ClientDetails own = new ClientDetails();
+        own.setClientAddress(super.getClientDetails().getClientAddress());
+        exchangeDetails = own;
+        unauthenticated = true;
+    }
+
+    /**
+     * A stream's flow that the stream authenticates on its own: no one's from the start, and never
+     * the connection's details, whose user is the last one any of its streams was accepted as.
+     */
+    void ownStream() {
+        unauthenticated();
+        ownStream = true;
+    }
+
+    /** Whether the current exchange is no one's until its authentication starts ({@link #unauthenticated}). */
+    boolean isUnauthenticated() {
+        return unauthenticated;
+    }
+
+    /**
+     * A copy of this context as it is now, for an exchange's record: the record keeps that
+     * exchange's identity (its user, no one for one refused before its authentication, and its
+     * client address) after the connection is another's, or another exchange's, however late a
+     * tracker reads it.
+     */
+    ClientFlowContext snapshot() {
+        return new ClientFlowContext(this);
+    }
+
+    /** See {@link #snapshot}: the parent's client details as they are now, and its fields. */
+    private ClientFlowContext(ClientFlowContext from) {
+        super(from);
+        connectionFlow = from.connectionFlow;
+        for (int i = 0; i < EXCHANGE_MARKS; i++) marks.set(i, from.marks.get(i));
+        startNanos = from.startNanos;
+        startMillis = from.startMillis;
+        clientTlsStart = from.clientTlsStart;
+        clientTlsEnd = from.clientTlsEnd;
+        upstreamStatus = from.upstreamStatus;
+        clientHello = from.clientHello;
+        forwardedVia = from.forwardedVia;
+        socksVersion = from.socksVersion;
+        transparentQuic = from.transparentQuic;
+        earlyData = from.earlyData;
+        chunkedWithContentLength = from.chunkedWithContentLength;
+        tunnelBackend = from.tunnelBackend;
+        tunnelAgent = from.tunnelAgent;
+        flags = from.flags;
+        bytesReceived = from.bytesReceived;
+        bytesSent = from.bytesSent;
+        upstreamSent = from.upstreamSent;
+        upstreamReceived = from.upstreamReceived;
+        failure = from.failure;
+        details = from.details;
+        responseSource = from.responseSource;
+        hookSource = from.hookSource;
+        transportFailure = from.transportFailure;
+        upstreamAddress = from.upstreamAddress;
+        upstreamLocalAddress = from.upstreamLocalAddress;
+        upstreamCluster = from.upstreamCluster;
+        upstreamProtocol = from.upstreamProtocol;
+        upstreamSslSession = from.upstreamSslSession;
+        localAddress = from.localAddress;
+        directClientAddress = from.directClientAddress;
+        proxyProtocolDestination = from.proxyProtocolDestination;
+        derivedClientAddress = from.derivedClientAddress;
+        principal = from.principal;
+        trace = from.trace;
+        destinationAllowance = from.destinationAllowance;
+        // Its own details, copied: not the connection's object, which the next exchange's
+        // authentication and filters change.
+        ClientDetails details = from.getClientDetails();
+        ClientDetails own = new ClientDetails();
+        if (details != null) {
+            own.setClientAddress(details.getClientAddress());
+            own.setUserName(details.getUserName());
+        }
+        exchangeDetails = own;
+        unauthenticated = from.unauthenticated;
+        // Its client addresses as they are now: not the connection's, which a later exchange's
+        // trusted hop changes.
+        derivedClientAddress = from.getClientAddress();
+        directClientAddress = from.getDirectClientAddress();
+        // Its script totals as they are now: the connection's next exchange starts its own.
+        scriptsAtSnapshot = from.scriptStatsNow();
+    }
+
+    /** A snapshot's script totals ({@link #snapshot}); null for a live context, which reads the exchange's. */
+    private org.microproxy.ScriptUsage scriptsAtSnapshot;
+
+    @Override
+    public org.microproxy.ScriptUsage scriptStats() {
+        org.microproxy.ScriptUsage frozen = scriptsAtSnapshot;
+        return frozen != null ? frozen : super.scriptStats();
+    }
+
+    /**
+     * The current exchange's authentication starts: its user is the connection's again, which the
+     * authenticator sees and then sets.
+     */
+    void authenticated() {
+        if (!unauthenticated) return;
+        if (ownStream) {
+            // (A stream's own: its authentication, if any, gives it its user.)
+            unauthenticated = false;
+            return;
+        }
+        // (Its details are the connection's again, which the authentication set.)
+        exchangeDetails = null;
+        unauthenticated = false;
+    }
+
     /** Forgets the previous exchange: the first byte of a new request has arrived. */
     void startExchange() {
         for (int i = 0; i < EXCHANGE_MARKS; i++) marks.set(i, 0L);
@@ -162,6 +285,9 @@ final class ClientFlowContext extends FlowContext {
         tunnelBackend = null;
         tunnelAgent = null;
         exchangeDetails = null;
+        unauthenticated = false;
+        // (A stream's own flow starts no one's, never the connection's.)
+        if (ownStream) unauthenticated();
         FLAGS.setVolatile(this, 0L);
         BYTES_RECEIVED.setVolatile(this, 0L);
         BYTES_SENT.setVolatile(this, 0L);
@@ -645,6 +771,7 @@ final class ClientFlowContext extends FlowContext {
 
     /** {@return the credential the client authenticated with, or null; a stream of a session has its connection's} */
     String principal() {
+        if (unauthenticated) return null;
         String own = principal;
         return own != null || connectionFlow == null ? own : connectionFlow.principal();
     }

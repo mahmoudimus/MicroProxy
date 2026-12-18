@@ -367,13 +367,13 @@ final class Http3Connection extends Http3Endpoint {
             if (server.isStopping()) stopGracefully();
             return;
         }
-        ClientFlowContext flow = new ClientFlowContext(connectionFlow, (int) id, HttpVersion.HTTP_3_0);
+        ClientFlowContext flow = client.streamOpened(new ClientFlowContext(connectionFlow, (int) id, HttpVersion.HTTP_3_0));
         Http3StreamChannel[] channel = new Http3StreamChannel[1];
         Http3StreamReader reader = new Http3StreamReader(this, s, false,
                 server.trackers.isEmpty() ? null : n -> server.trackers.fire(t -> t.bytesReceivedFromClient(connectionFlow, n)),
                 () -> clientReset(channel[0]), () -> udpFlowEnded(id));
         Http3MessageWriter writer = new Http3MessageWriter(this, s, true,
-                server.trackers.isEmpty() ? null : n -> server.trackers.fire(t -> t.bytesSentToClient(connectionFlow, n)));
+                server.trackers.isEmpty() ? null : n -> server.trackers.fire(t -> t.bytesSentToClient(flow, n)));
         Http3StreamChannel stream = new Http3StreamChannel(this, reader, writer, flow);
         channel[0] = stream;
         stateLock.lock();
@@ -504,6 +504,7 @@ final class Http3Connection extends Http3Endpoint {
                 LOG.log(Level.DEBUG, s.logPrefix() + "425: " + (request.isConnect() ? "CONNECT" : http1.method())
                         + " in 0-RTT data");
                 if (!reader.endsHere()) reader.abort(Http3ErrorCode.H3_NO_ERROR);
+                client.refusingStream(s.flowContext());
                 s.flowContext().setResponseCodeDetails("too_early");
                 stats.tooEarly.inc();
                 FullHttpResponse tooEarly = ProxyUtils.createFullHttpResponse(HttpVersion.HTTP_1_1,
@@ -569,6 +570,7 @@ final class Http3Connection extends Http3Endpoint {
      * HEAD}), and otherwise no content ({@code content-length: 0}).
      */
     private void refuse(Http3StreamChannel s, String details, boolean withText) throws IOException {
+        client.refusingStream(s.flowContext());
         s.flowContext().addResponseFlag(org.microproxy.ResponseFlag.DOWNSTREAM_PROTOCOL_ERROR);
         s.flowContext().setResponseCodeDetails(details);
         FullHttpResponse response = ProxyUtils.createFullHttpResponse(HttpVersion.HTTP_1_1,
