@@ -43,6 +43,17 @@ public final class ScriptUsage {
 
     ScriptUsage() {}
 
+    /** A copy of these totals as they are now, which later calls do not change. */
+    ScriptUsage copy() {
+        if (this == NONE) return NONE;
+        ScriptUsage copy = new ScriptUsage();
+        copy.calls = calls;
+        copy.nanos = nanos;
+        copy.steps = steps;
+        copy.allocBytes = allocBytes;
+        return copy;
+    }
+
     /** Adds one call. */
     void add(long nanos, long steps, long allocBytes) {
         CALLS.getAndAdd(this, 1L);

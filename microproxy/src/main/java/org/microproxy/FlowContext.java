@@ -547,6 +547,11 @@ public class FlowContext {
         usage.add(nanos, steps, allocBytes);
     }
 
+    /** {@link #scriptStats()} as they are now, which later calls do not change: for a record of the exchange. */
+    protected ScriptUsage scriptStatsNow() {
+        return scriptStats().copy();
+    }
+
     /** Forgets the script totals of the previous exchange: for the proxy, when a new one starts. */
     protected void resetScriptStats() {
         root.scriptUsage = null;

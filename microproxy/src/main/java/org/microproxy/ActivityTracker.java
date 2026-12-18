@@ -56,6 +56,12 @@ public interface ActivityTracker {
     /**
      * Called after bytes are read from the client.
      *
+     * <p>From an HTTP/2 or HTTP/3 client the bytes are the connection's, not a stream's: {@code
+     * flowContext} is the connection's. Its user is the one the authenticator last accepted one of
+     * its streams as: none before any was, and none again after a stream accepted without a user.
+     * In an intercepted session it is the user of the {@code CONNECT} that opened the session. A
+     * stream's own user is in its exchange's records.
+     *
      * @param flowContext the client connection or exchange context
      * @param numberOfBytes the number of bytes transferred
      */
@@ -103,6 +109,10 @@ public interface ActivityTracker {
 
     /**
      * Called after bytes are written to the client.
+     *
+     * <p>To an HTTP/2 client the bytes are the connection's, as {@link #bytesReceivedFromClient}
+     * says: {@code flowContext} is the connection's, with its last accepted user. To an HTTP/3
+     * client they are the stream's, with the stream's user.
      *
      * @param flowContext the client connection or exchange context
      * @param numberOfBytes the number of bytes transferred

@@ -1367,6 +1367,8 @@ final class ClientConnection implements Runnable {
 
     /** Gives this session's connection the client of the exchange that opened it: the address a trusted hop gave, and the credential. */
     private void inheritClient(ClientFlowContext opener) {
+        // (An HTTP/2 or HTTP/3 stream's user is its own, not the connection's: the opener's.)
+        clientDetails.setUserName(opener.getClientDetails().getUserName());
         flowContext.derivedClientAddress(opener.derivedClientAddressOrNull());
         flowContext.principal(opener.principal());
     }
@@ -2090,14 +2092,12 @@ final class ClientConnection implements Runnable {
                 // The whole request's deadline (request_timeout) came before the head's.
                 flowContext.setResponseCodeDetails(e.details());
                 server.stats.http.rqTimeout.inc();
-                http1.reject(HttpResponseStatus.REQUEST_TIMEOUT);
-                recordRejected(flowContext, FlowRecord.Kind.HTTP1, null, HttpResponseStatus.REQUEST_TIMEOUT);
+                refuseUnreadHead(HttpResponseStatus.REQUEST_TIMEOUT);
                 return;
             } catch (RequestHeadTimeoutException e) {
                 flowContext.setResponseCodeDetails("downstream_rq_head_timeout");
                 server.stats.http.rqHeadTimeout.inc();
-                http1.reject(HttpResponseStatus.REQUEST_TIMEOUT);
-                recordRejected(flowContext, FlowRecord.Kind.HTTP1, null, HttpResponseStatus.REQUEST_TIMEOUT);
+                refuseUnreadHead(HttpResponseStatus.REQUEST_TIMEOUT);
                 return;
             } catch (HttpParseException e) {
                 if (LOG.isLoggable(Level.DEBUG)) {
@@ -2105,8 +2105,7 @@ final class ClientConnection implements Runnable {
                 }
                 flowContext.addResponseFlag(ResponseFlag.DOWNSTREAM_PROTOCOL_ERROR);
                 flowContext.setResponseCodeDetails(e.details() != null ? e.details() : "downstream_protocol_error");
-                http1.reject(e.status());
-                recordRejected(flowContext, FlowRecord.Kind.HTTP1, null, e.status());
+                refuseUnreadHead(e.status());
                 return;
             }
             if (request == null) {
@@ -2168,6 +2167,9 @@ final class ClientConnection implements Runnable {
         // The request this thread serves, for the log of policy decisions and the credential's binding.
         try (DecisionLog.Scope serving = server.decisions.enter(flow)) {
             return serveRequest(channel, request);
+        } finally {
+            // (Whatever ended it, even unexpectedly while it was no one's: the connection is its user's again.)
+            flow.authenticated();
         }
     }
 
@@ -2177,8 +2179,13 @@ final class ClientConnection implements Runnable {
      * the right-most untrusted address. Requests in a session (a {@code CONNECT} was judged) and made-up
      * ones (SOCKS, transparent) carry no such header, and keep what the connection has.
      */
+    /** Whether this connection's requests each derive their client address from a trusted hop's fields ({@link #deriveClientAddress}). */
+    private boolean derivesClientAddress() {
+        return !(server.trustedProxies.all() || mitmHostAndPort != null || implicitConnect || socksConnect != 0);
+    }
+
     private void deriveClientAddress(ClientFlowContext flow, HttpRequest request) {
-        if (server.trustedProxies.all() || mitmHostAndPort != null || implicitConnect || socksConnect != 0) return;
+        if (!derivesClientAddress()) return;
         InetSocketAddress peer = flow.connectionClientAddress();
         InetSocketAddress derived = ClientAddresses.derive(peer, server.trustedProxies, server.trustedProxyHeader,
                 request.headers().getAll("X-Forwarded-For"), request.headers().getAll("Forwarded"));
@@ -2187,6 +2194,13 @@ final class ClientConnection implements Runnable {
 
     /** Handles one request, as {@link #handleRequest} says, with the decision log and the client address in place. */
     private boolean serveRequest(ClientChannel channel, HttpRequest request) throws IOException {
+        if (server.proxyAuthenticator != null && mitmHostAndPort == null
+                && (channel.multiplexed() || mustAuthenticate(request, implicitConnect || socksConnect != 0))) {
+            // To be authenticated: refused before that (its fields, its framing, its target, its
+            // Host, overload, path normalization, ...), it is logged and counted as no one's, not as
+            // the user of the request before it.
+            channel.flowContext().unauthenticated();
+        }
         // Header names first, for every protocol: what the trackers, authentication and filters see
         // has no dropped field, and a refused request reaches none of them. (A made-up CONNECT has
         // only the proxy's own fields.)
@@ -2342,6 +2356,9 @@ final class ClientConnection implements Runnable {
             // to every backend before routing; per-backend authentication (RelayOptions.userAuthenticator
             // and RelayOptions.Access) cannot be combined with it and runs after routing instead.
             HttpResponse refusal = null;
+            // (Over HTTP/1 the authenticator sees whom the connection authenticated as before; an
+            // HTTP/2 or HTTP/3 stream it sees as no one's, its flow being its own: streamOpened.)
+            ex.flow.authenticated();
             if (mitmHostAndPort == null && channel.multiplexed()) {
                 refusal = authenticateStream(ex);
             } else if (mitmHostAndPort == null && mustAuthenticate(ex)) {
@@ -2873,6 +2890,16 @@ final class ClientConnection implements Runnable {
             flow.defaultResponseCodeDetails("downstream_remote_disconnect");
         }
         countExchange(ex);
+        try {
+            recordExchangeFlow(ex, flow);
+        } finally {
+            // Refused before its authentication, it was recorded as no one's; the connection is its user's again.
+            flow.authenticated();
+        }
+    }
+
+    /** Hands the trackers {@code ex}'s access-log record (when there are trackers). */
+    private void recordExchangeFlow(Exchange ex, ClientFlowContext flow) {
         if (server.trackers.isEmpty() && server.tracer == FlowTracer.NOOP) return;
         FlowRecord.Kind kind = ex.kind;
         boolean http = kind.isHttp() && ex.sentResponse != null && ex.sentResponse.status().code() != 101;
@@ -2880,7 +2907,9 @@ final class ClientConnection implements Runnable {
         long start = flow.startNanos();
         long duration = http && timings.total().isPresent() ? timings.responseCompleteNanos()
                 : start == 0 ? -1 : Math.max(0, ClientFlowContext.now() - start);
-        FlowRecord record = FlowRecord.builder(flow, kind)
+        // (The record keeps the exchange's identity, its user and client address, as they are now:
+        // no one's for one refused before its authentication; the next exchange's are not its own.)
+        FlowRecord record = FlowRecord.builder(flow.snapshot(), kind)
                 .request(ex.logRequest)
                 .response(ex.sentResponse, ex.sentSource)
                 .trailers(ex.sentTrailers)
@@ -2984,6 +3013,48 @@ final class ClientConnection implements Runnable {
         series.txBytes.add(flow.bytesSent());
     }
 
+    /**
+     * Refuses a request head that could not be read (malformed, too large, too slow) with {@code
+     * status}, and records it. Read or not, the request would have been authenticated on its own
+     * where the connection's user does not carry over to it whatever it presents ({@link
+     * #mustAuthenticateAnyway}): there it is no one's, from its refusal's first byte to its
+     * record. Elsewhere it is the connection's user's, as a request refused after its head was
+     * read is. Its client address is the connection's: no header a trusted hop sent was read. Then
+     * the connection is its user's again, for what follows its refusal.
+     */
+    private void refuseUnreadHead(HttpResponseStatus status) throws IOException {
+        // (Inside a session, the session's client address stays: no request derives one there.)
+        if (derivesClientAddress()) flowContext.derivedClientAddress(null);
+        if (server.proxyAuthenticator != null && mitmHostAndPort == null && mustAuthenticateAnyway(false)) {
+            flowContext.unauthenticated();
+        }
+        try {
+            http1.reject(status);
+            recordRejected(flowContext, FlowRecord.Kind.HTTP1, null, status);
+        } finally {
+            flowContext.authenticated();
+        }
+    }
+
+    /**
+     * Refuses {@code flow}'s stream before its request is served (its head too large, too early,
+     * misdirected): as {@link #serveRequest} would, the stream's exchange is no one's when a
+     * proxy authenticator would authenticate it, not the user another stream set on the connection.
+     */
+    void refusingStream(ClientFlowContext flow) {
+        if (server.proxyAuthenticator != null && mitmHostAndPort == null) flow.unauthenticated();
+    }
+
+    /**
+     * Stream {@code flow} starts: when a proxy authenticator would authenticate it, it is no one's
+     * until then, whatever user the connection's last accepted stream was. (A stream of an
+     * intercepted session is the session's opening CONNECT's user's, as the connection is.)
+     */
+    ClientFlowContext streamOpened(ClientFlowContext flow) {
+        if (server.proxyAuthenticator != null && mitmHostAndPort == null) flow.ownStream();
+        return flow;
+    }
+
     /** Records a request the client connection refused before it became an exchange: it could not be read. */
     private void recordRejected(ClientFlowContext flow, FlowRecord.Kind kind, HttpRequest request,
             HttpResponseStatus status) {
@@ -2995,6 +3066,15 @@ final class ClientConnection implements Runnable {
      * one, or an HTTP/3 request in 0-RTT data that is not safe to replay).
      */
     void recordAnswered(ClientFlowContext flow, FlowRecord.Kind kind, HttpRequest request, HttpResponse response) {
+        try {
+            recordAnsweredFlow(flow, kind, request, response);
+        } finally {
+            // Refused before its authentication, it was recorded as no one's; the connection is its user's again.
+            flow.authenticated();
+        }
+    }
+
+    private void recordAnsweredFlow(ClientFlowContext flow, FlowRecord.Kind kind, HttpRequest request, HttpResponse response) {
         long start = flow.startNanos();
         if (server.stats.enabled) {
             int status = response.status().code();
@@ -3004,7 +3084,8 @@ final class ClientConnection implements Runnable {
         }
         if (server.trackers.isEmpty() && server.tracer == FlowTracer.NOOP) return;
         flow.responseSource(ResponseSource.PROXY);
-        FlowRecord record = FlowRecord.builder(flow, kind)
+        // (As every record, the exchange's identity as it is now: see recordExchangeFlow.)
+        FlowRecord record = FlowRecord.builder(flow.snapshot(), kind)
                 .request(request == null ? null : copy(request))
                 .response(response, ResponseSource.PROXY)
                 .time(flow.startMillis(), start == 0 ? -1 : Math.max(0, ClientFlowContext.now() - start))
@@ -3700,7 +3781,7 @@ final class ClientConnection implements Runnable {
                 now = routeFor(ex, hostAndPort);
                 held = conn;
             } else {
-                now = chainedRoute(connectRequest(via.proxy));
+                now = chainedRoute(connectRequest(via.proxy), ex);
                 held = conn.through;
             }
             ChainedProxy current = held != null ? held.chainedProxy : null;
@@ -5891,7 +5972,7 @@ final class ClientConnection implements Runnable {
         ex.serverHandshake = mitm ? mitmServerHandshake(ex) : null;
         ex.deferServerTls = ex.serverHandshake == MitmServerHandshake.DEFERRED;
 
-        List<ChainedProxy> route = lookupRoute(request);
+        List<ChainedProxy> route = lookupRoute(request, ex);
         if (route == null) {
             return respondFailure(ex, new ProxyFailure.NoRoute(hostAndPort), false);
         }
@@ -6114,7 +6195,7 @@ final class ClientConnection implements Runnable {
             server.stats.masque.rejectedPolicy.inc();
             return respondFailure(ex, unresolved(hostAndPort, e), false);
         }
-        List<ChainedProxy> route = lookupRoute(connectRequest(hostAndPort));
+        List<ChainedProxy> route = lookupRoute(connectRequest(hostAndPort), ex);
         if (route == null || !route.contains(ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION)) {
             // A chained proxy carries no UDP: only a direct route (or a fallback to one) will do.
             LOG.log(Level.DEBUG, ex.log + "no direct route for UDP to " + hostAndPort);
@@ -7301,7 +7382,7 @@ final class ClientConnection implements Runnable {
         String key = hop.mode() + "|" + hop.proxy + (hop.tls ? tlsIdentityKey(ex, Mode.TLS, hop.proxy) : "")
                 + ex.destinationAllowanceKey + (hop.tls ? "" : PINNED);
         List<ChainedProxy> route = chosen != null ? chosen
-                : hop.parent != null ? DIRECT : chainedRoute(connectRequest(hop.proxy));
+                : hop.parent != null ? DIRECT : chainedRoute(connectRequest(hop.proxy), ex);
         // (What outlier detection judges the tunnel's results on: this lookup's, each time.)
         if (route != null && route != DIRECT) ex.routeGiven = route;
         if (route == null) {
@@ -8351,8 +8432,8 @@ final class ClientConnection implements Runnable {
      * through an intercepted proxy ({@link #via}) there is one way, through the proxy, which the
      * manager routes to as it routes the session's other requests to it.
      */
-    private List<ChainedProxy> lookupRoute(HttpRequest request) {
-        return via != null ? DIRECT : chainedRoute(request);
+    private List<ChainedProxy> lookupRoute(HttpRequest request, Exchange ex) {
+        return via != null ? DIRECT : chainedRoute(request, ex);
     }
 
     /**
@@ -8515,16 +8596,17 @@ final class ClientConnection implements Runnable {
     /** The routes for {@code ex}'s request to {@code hostAndPort}, as {@link #routeFor}, only asked for: none taken. */
     private List<ChainedProxy> lookupFor(Exchange ex, String hostAndPort) {
         // (A pinned plain session's request is routed by its target, as its CONNECT was.)
-        return lookupRoute(ex.proxyForm || ex.pinnedPlain ? connectRequest(hostAndPort) : ex.request);
+        return lookupRoute(ex.proxyForm || ex.pinnedPlain ? connectRequest(hostAndPort) : ex.request, ex);
     }
 
     /** The chained proxy manager's routes for {@code request}, as {@link #lookupRoute}. */
-    private List<ChainedProxy> chainedRoute(HttpRequest request) {
+    private List<ChainedProxy> chainedRoute(HttpRequest request, Exchange ex) {
         if (server.chainProxyManager == null) {
             return DIRECT;
         }
         Queue<ChainedProxy> queue = new ArrayDeque<>();
-        server.chainProxyManager.lookupChainedProxies(request, queue, clientDetails);
+        // (The exchange's details: an HTTP/2 or HTTP/3 stream's user is its own.)
+        server.chainProxyManager.lookupChainedProxies(request, queue, ex.flow.getClientDetails());
         return queue.isEmpty() ? null : new ArrayList<>(queue);
     }
 
@@ -10312,14 +10394,28 @@ final class ClientConnection implements Runnable {
      * no credentials of its own, and keeps what the handshake decided.
      */
     private boolean mustAuthenticate(Exchange ex) {
+        return mustAuthenticate(ex.request, ex.socks != 0 || ex.implicit);
+    }
+
+    /** As {@link #mustAuthenticate(Exchange)}, before the exchange is made; {@code madeUp} for SOCKS or transparent. */
+    private boolean mustAuthenticate(HttpRequest request, boolean madeUp) {
+        if (mustAuthenticateAnyway(madeUp)) return true;
+        if (madeUp) return false;
+        String presented = request.headers().get(HttpHeaderNames.PROXY_AUTHORIZATION);
+        return presented != null && !presented.equals(authenticatedWith);
+    }
+
+    /**
+     * Whether the next request is authenticated whatever it presents: the conditions of {@link
+     * #mustAuthenticate(HttpRequest, boolean)} that no header decides.
+     */
+    private boolean mustAuthenticateAnyway(boolean madeUp) {
         org.microproxy.ProxyAuthenticator authenticator = server.proxyAuthenticator;
         if (!authenticated) return true;
         if (authenticator.authenticateEveryRequest()) return true;
-        if (ex.socks != 0 || ex.implicit) return false;
+        if (madeUp) return false;
         if (authenticator.hasBindings()) return true;
-        if (!server.trustedProxies.all() && server.trustedProxies.trusts(flowContext.connectionClientAddress())) return true;
-        String presented = ex.request.headers().get(HttpHeaderNames.PROXY_AUTHORIZATION);
-        return presented != null && !presented.equals(authenticatedWith);
+        return !server.trustedProxies.all() && server.trustedProxies.trusts(flowContext.connectionClientAddress());
     }
 
     /** Asks the authenticator about {@code ex}'s request: null if it may proceed, else the answer. */
@@ -10370,12 +10466,17 @@ final class ClientConnection implements Runnable {
     private HttpResponse authenticateStream(Exchange ex) {
         AuthResult result = server.proxyAuthenticator.authenticate(ex.request, ex.flow);
         if (result instanceof AuthResult.Accepted ok) {
-            if (ok.userName() != null) clientDetails.setUserName(ok.userName());
+            // The stream's own: concurrent streams share the connection's details.
+            ex.flow.exchangeUser(ok.userName());
+            // The connection's last accepted user (none, if it named none), which its byte
+            // callbacks carry; no stream's identity is read from it (streamOpened).
+            clientDetails.setUserName(ok.userName());
             ex.streamAuthenticated = true;
             ex.streamUser = ok.userName();
             ex.flow.principal(ok.userName());
             return null;
         }
+        ex.flow.exchangeUser(null);
         ex.flow.principal(null);
         authFailed(ex.request);
         HttpResponse challenge = result instanceof AuthResult.Rejected rejected ? rejected.challenge() : null;

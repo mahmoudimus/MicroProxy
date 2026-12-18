@@ -693,7 +693,8 @@ final class Http2Connection extends Http2Endpoint {
         // there in absolute-form (ClientConnection's proxy requests).
         boolean proxyRequest = target != null && !head.isConnect() && "http".equalsIgnoreCase(head.scheme());
         HttpRequest request = toHttp1(id, head, endStream, target == null || proxyRequest);
-        Http2StreamChannel stream = new Http2StreamChannel(this, id, new ClientFlowContext(connectionFlow, id),
+        Http2StreamChannel stream = new Http2StreamChannel(this, id,
+                client.streamOpened(new ClientFlowContext(connectionFlow, id)),
                 request, head.isConnect() ? -1 : head.contentLength(), endStream, head.protocol(), head.scheme());
         stateLock.lock();
         try {
@@ -1020,7 +1021,8 @@ final class Http2Connection extends Http2Endpoint {
     private void refuseStream(int id, boolean endStream, String details, boolean withText) {
         // A stand-in for the request no one reads; the access log shows none.
         HttpRequest placeholder = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/");
-        Http2StreamChannel stream = new Http2StreamChannel(this, id, new ClientFlowContext(connectionFlow, id),
+        Http2StreamChannel stream = new Http2StreamChannel(this, id,
+                client.streamOpened(new ClientFlowContext(connectionFlow, id)),
                 placeholder, -1, endStream);
         stateLock.lock();
         try {
@@ -1046,6 +1048,7 @@ final class Http2Connection extends Http2Endpoint {
         try {
             FullHttpResponse response = ProxyUtils.createFullHttpResponse(HttpVersion.HTTP_1_1,
                     HttpResponseStatus.REQUEST_HEADER_FIELDS_TOO_LARGE, withText ? "Request Header Fields Too Large" : null);
+            client.refusingStream(s.flowContext());
             s.flowContext().addResponseFlag(org.microproxy.ResponseFlag.DOWNSTREAM_PROTOCOL_ERROR);
             s.flowContext().setResponseCodeDetails(details);
             s.writeComplete(response, true);
@@ -1077,6 +1080,7 @@ final class Http2Connection extends Http2Endpoint {
                         + ": this connection reaches " + target);
                 FullHttpResponse response = ProxyUtils.createFullHttpResponse(HttpVersion.HTTP_1_1,
                         HttpResponseStatus.valueOf(421), "Misdirected Request");
+                client.refusingStream(s.flowContext());
                 s.writeComplete(response, !ProxyUtils.isHEAD(s.request));
                 s.flowContext().setResponseCodeDetails("misdirected_request");
                 client.recordAnswered(s.flowContext(), org.microproxy.FlowRecord.Kind.HTTP2, s.request, response);
