@@ -508,6 +508,17 @@ class AdminTest {
     }
 
     @Test
+    void theConfigDumpShowsHowRequestsAreDecompressed() throws Exception {
+        proxy = withAdmin().withRequestDecompression(RequestDecompression.builder().maxRatio(7).build()).start();
+        Map<?, ?> doc = (Map<?, ?>) Json.parse(get("/config_dump").body());
+        Map<?, ?> boot = (Map<?, ?>) ((Map<?, ?>) ((List<?>) doc.get("configs")).get(0)).get("bootstrap");
+        assertEquals(true, boot.get("decompress_requests"));
+        assertEquals(7L, ((Number) boot.get("decompress_requests_max_ratio")).longValue());
+        assertEquals(64L << 20, ((Number) boot.get("decompress_requests_max_bytes")).longValue());
+        assertEquals(false, boot.get("decompress_requests_ignore_no_transform"));
+    }
+
+    @Test
     void theConfigDumpShowsTheConnectionStreamAndHeaderLimits() throws Exception {
         proxy = withAdmin().withMaxRequestsPerConnection(10).withRequestTimeout(Duration.ofSeconds(20))
                 .onHttp2(p -> p.maxHeadersCount(50).streamIdleTimeout(Duration.ofMinutes(5))

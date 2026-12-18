@@ -448,6 +448,25 @@ public final class H2StreamClient implements AutoCloseable {
             return new String(readAll(), StandardCharsets.UTF_8);
         }
 
+        /** Ends the stream's output with trailers: a HEADERS frame with END_STREAM. */
+        public void trailers(String... nameValues) throws IOException {
+            List<HeaderField> fields = new ArrayList<>();
+            for (int i = 0; i < nameValues.length; i += 2) fields.add(new HeaderField(nameValues[i], nameValues[i + 1]));
+            writeLock.lock();
+            try {
+                lock.lock();
+                try {
+                    localEnded = true;
+                } finally {
+                    lock.unlock();
+                }
+                writer.writeHeaders(id, encoder.encode(fields), true);
+                writer.flush();
+            } finally {
+                writeLock.unlock();
+            }
+        }
+
         /** Ends the stream's output: an empty DATA frame with END_STREAM. */
         public void end() throws IOException {
             send(new byte[0], 0, 0, true);

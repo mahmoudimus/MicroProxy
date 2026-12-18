@@ -150,6 +150,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     final ProtectedHeaders protectedHeaders;
     /** Whether {@code TRACE} requests are forwarded rather than refused. */
     final boolean allowTrace;
+    /** How request bodies are decompressed; null when they are not. */
+    final org.microproxy.RequestDecompression requestDecompression;
     /** Whether client connections start with a PROXY header: always, maybe, or never. */
     final ProxyProtocolMode proxyProtocolMode;
     /** Whether {@link #proxyProtocolMode} is not {@link ProxyProtocolMode#OFF}. */
@@ -497,6 +499,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         this.proxyAlias = Objects.requireNonNullElseGet(b.proxyAlias, ProxyUtils::newPseudonym);
         this.protectedHeaders = new ProtectedHeaders(b.protectedHeaders.values());
         this.allowTrace = b.allowTrace;
+        this.requestDecompression = b.requestDecompression;
         this.proxyProtocolMode = b.proxyProtocolMode;
         this.acceptProxyProtocol = b.proxyProtocolMode != ProxyProtocolMode.OFF;
         this.proxyProtocolTrustedSources = b.proxyProtocolTrustedSources;

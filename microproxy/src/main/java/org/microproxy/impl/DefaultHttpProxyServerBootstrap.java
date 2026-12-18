@@ -39,6 +39,7 @@ import org.microproxy.MitmManager;
 import org.microproxy.ProxyAuthenticator;
 import org.microproxy.ProxyProtocolMode;
 import org.microproxy.RelayOptions;
+import org.microproxy.RequestDecompression;
 import org.microproxy.RetryBackoff;
 import org.microproxy.RetryPolicy;
 import org.microproxy.ReverseProxyMode;
@@ -148,6 +149,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     /** Fields a Connection token cannot remove, besides {@link ProtectedHeaders#DEFAULTS}; lower-cased name to name as given. */
     final java.util.LinkedHashMap<String, String> protectedHeaders = new java.util.LinkedHashMap<>();
     boolean allowTrace;
+    org.microproxy.RequestDecompression requestDecompression;
     ProxyProtocolMode proxyProtocolMode = ProxyProtocolMode.OFF;
     /** The peers whose PROXY headers are honored; empty for every peer. */
     ProxyProtocol.TrustedSources proxyProtocolTrustedSources = ProxyProtocol.TrustedSources.ALL;
@@ -309,6 +311,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         c.proxyAlias = proxyAlias;
         c.protectedHeaders.putAll(protectedHeaders);
         c.allowTrace = allowTrace;
+        c.requestDecompression = requestDecompression;
         c.proxyProtocolMode = proxyProtocolMode;
         c.proxyProtocolTrustedSources = proxyProtocolTrustedSources;
         c.trustedProxies = trustedProxies;
@@ -531,6 +534,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         if (p.containsKey("proxy_alias")) withProxyAlias(p.getProperty("proxy_alias").strip());
         if (p.containsKey("protected_headers")) plusProtectedHeaders(p.getProperty("protected_headers").split(","));
         if (p.containsKey("allow_trace")) withAllowTrace(bool(p, "allow_trace"));
+        decompressRequests(p);
         if (p.containsKey("allow_requests_to_origin_server")) {
             withAllowRequestToOriginServer(bool(p, "allow_requests_to_origin_server"));
         }
@@ -1758,6 +1762,30 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
             protectedHeaders.putIfAbsent(n.toLowerCase(Locale.ROOT), n);
         }
         return this;
+    }
+
+    /** {@code decompress_requests} and the limits that go with it. */
+    private void decompressRequests(Properties p) {
+        RequestDecompression.Builder b = RequestDecompression.builder();
+        boolean on = bool(p, "decompress_requests");
+        for (String name : List.of("max_bytes", "max_ratio", "ignore_no_transform")) {
+            String key = "decompress_requests_" + name;
+            if (!p.containsKey(key)) continue;
+            if (!on) throw new IllegalArgumentException(key + " needs decompress_requests=true");
+            b.set(name, p.getProperty(key));
+        }
+        if (on) withRequestDecompression(b.build());
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withRequestDecompression(RequestDecompression decompression) {
+        this.requestDecompression = decompression;
+        return this;
+    }
+
+    @Override
+    public RequestDecompression getRequestDecompression() {
+        return requestDecompression;
     }
 
     @Override

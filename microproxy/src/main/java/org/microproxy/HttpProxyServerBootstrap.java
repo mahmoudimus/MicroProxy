@@ -1487,6 +1487,28 @@ public interface HttpProxyServerBootstrap {
     }
 
     /**
+     * Decompresses request bodies that clients sent with a {@code Content-Encoding}, so that filters, mirrors
+     * and servers get them plain, with limits against decompression bombs ({@link RequestDecompression}). Off by
+     * default.
+     *
+     * @param decompression the settings, or null to forward bodies as they come
+     * @return this bootstrap
+     */
+    default HttpProxyServerBootstrap withRequestDecompression(RequestDecompression decompression) {
+        if (decompression == null) return this;
+        throw new UnsupportedOperationException(getClass().getName() + " does not decompress requests");
+    }
+
+    /**
+     * How request bodies are decompressed.
+     *
+     * @return the settings {@link #withRequestDecompression} was given, or null when they are not
+     */
+    default RequestDecompression getRequestDecompression() {
+        return null;
+    }
+
+    /**
      * Whether {@code TRACE} requests are forwarded. They are refused with {@code 405} by default: a
      * server that answers {@code TRACE} reflects the request, cookies and credentials included,
      * which is what cross-site tracing reads. With this on, {@code TRACE} is forwarded, and
