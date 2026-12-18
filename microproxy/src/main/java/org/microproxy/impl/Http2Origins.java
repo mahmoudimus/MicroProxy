@@ -404,8 +404,16 @@ final class Http2Origins {
                 () -> c.toProxy ? null : c.carrier.serverSslSession());
         Http2UpstreamConnection.StreamState state = c.reserve(headRequest, log, context);
         if (state == null) return null;
+        Http2UpstreamStream stream;
+        try {
+            stream = new Http2UpstreamStream(c, state, context, server.trackers, hostAndPort, coalesced, proxy);
+        } catch (RuntimeException | Error e) {
+            // (The reservation is given back: it would keep its place among the server's streams.)
+            c.cancel(state);
+            throw e;
+        }
         if (coalesced) server.stats.http2Upstream.coalescedStreams.inc();
-        return new Http2UpstreamStream(c, state, context, server.trackers, hostAndPort, coalesced, proxy);
+        return stream;
     }
 
     /**
@@ -432,7 +440,8 @@ final class Http2Origins {
             throw e;
         }
         ServerConnection first = null;
-        boolean late;
+        boolean late = false;
+        boolean kept = false;
         lock.lock();
         try {
             if (flow != null) first = streamOn(c, false, null, flow, hostAndPort, log, headRequest);
@@ -442,9 +451,12 @@ final class Http2Origins {
                 http1Only.remove(key);
                 http1Only.remove(lookupKey);
             }
-            release(lookupKey);
+            kept = true;
         } finally {
+            // (However this ends: no exchange is left waiting for the connection.)
+            release(lookupKey);
             lock.unlock();
+            if (!kept) c.shutdown("its first stream could not be made");
         }
         if (late) c.shutdown("the proxy is stopping");
         if (flow != null && first == null) {

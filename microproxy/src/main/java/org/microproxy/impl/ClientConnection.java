@@ -4012,9 +4012,19 @@ final class ClientConnection implements Runnable {
         }
 
         // A connection at hand decides the upstream; otherwise the route does, as it is tried (admitRoute).
-        if (conn != null && chargeUpstream(ex, conn.chainedProxy, hostAndPort, false, true) != null) {
-            giveBack(conn);
-            return respondFailure(ex, new ProxyFailure.NoConnectionAvailable(hostAndPort), false);
+        if (conn != null) {
+            UpstreamCircuitBreakers.Resource full;
+            try {
+                full = chargeUpstream(ex, conn.chainedProxy, hostAndPort, false, true);
+            } catch (RuntimeException | Error e) {
+                // (A chained proxy's getter threw: the request is not sent on the connection.)
+                giveBack(conn);
+                throw e;
+            }
+            if (full != null) {
+                giveBack(conn);
+                return respondFailure(ex, new ProxyFailure.NoConnectionAvailable(hostAndPort), false);
+            }
         }
         boolean replayable = ex.bodyReplayable();
         ex.retries = webSocket || ex.forwarding != null ? null : Retries.forRequest(ex.retryPolicy, ex.request, ex.body);
@@ -5074,7 +5084,7 @@ final class ClientConnection implements Runnable {
                 }
             }
             headRead = true;
-            outlierResult(ex, chainedProxy, conn.hostAndPort, conn.responseStatus(response));
+            outlierResult(ex, conn, conn.responseStatus(response));
             if (ex.retries != null && (pump == null || pump.endedReplayable())) {
                 retryOnStatus(ex, conn, response);
             }
@@ -5083,7 +5093,7 @@ final class ClientConnection implements Runnable {
             if (ex.durationUp()) return durationReached(ex, conn);
             if (pump != null && pump.clientFailed()) return clientLeft(ex, conn, pump);
             // (Outlier detection counts a timeout as a 504.)
-            if (!headRead) outlierResult(ex, chainedProxy, conn.hostAndPort, 504);
+            if (!headRead) outlierResult(ex, conn, 504);
             if (e.getCause() instanceof PerTryTimeout perTry) {
                 cluster.rqPerTryTimeout.inc();
                 if (!headRead && retriable(ex) && retrying(ex, cluster,
@@ -5116,7 +5126,7 @@ final class ClientConnection implements Runnable {
             // with it the server connections it owns, or the drain timeout of the retired
             // connection to the server cut the stream.)
             if (!headRead && !closedByProxy() && !UpstreamConnectionLimits.drainCut(reason)) {
-                outlierResult(ex, chainedProxy, conn.hostAndPort, 503);
+                outlierResult(ex, conn, 503);
             }
             if (ex.responseStarted || ClientFlowContext.serverClosedEarly(reason)) {
                 cluster.rqRxReset.inc();
@@ -6719,8 +6729,7 @@ final class ClientConnection implements Runnable {
             Http2Origins.Key http2Key) {
         serverConnections.remove(carrier.key, carrier);
         try {
-            Http2Origins.Key key = http2Key(ex, mode, hostAndPort, carrier.chainedProxy == null
-                    ? ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION : carrier.chainedProxy);
+            Http2Origins.Key key = adoptionKey(ex, mode, hostAndPort, carrier, via, ex.proxyForm, http2Key);
             server.http2Origins.adopt(carrier, http2Key, key, http2Owner(mode, via, ex.proxyForm), null, hostAndPort, ex.log, false);
         } catch (IOException e) {
             LOG.log(Level.DEBUG, ex.log + "HTTP/2 with " + hostAndPort + " failed: " + e.getMessage()
@@ -7698,9 +7707,8 @@ final class ClientConnection implements Runnable {
             ServerConnection conn = connect(hop.proxy, ex, route, Mode.TLS, hop.parent);
             reported = true;
             if (conn.http2) {
-                ChainedProxy actual = conn.chainedProxy == null ? ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION
-                        : conn.chainedProxy;
-                return server.http2Origins.adopt(conn, http2Key, http2Key(ex, Mode.TLS, hop.proxy, actual, hop.parent, false),
+                Http2Origins.Key adopted = adoptionKey(ex, Mode.TLS, hop.proxy, conn, hop.parent, false, http2Key);
+                return server.http2Origins.adopt(conn, http2Key, adopted,
                         http2Owner(Mode.TLS, hop.parent, false), ex.flow, hop.proxy, ex.log, false);
             }
             if (http2Key != null) server.http2Origins.negotiatedHttp1(http2Key);
@@ -8741,8 +8749,29 @@ final class ClientConnection implements Runnable {
      */
     private Http2Origins.Key http2Key(Exchange ex, Mode mode, String hostAndPort, ChainedProxy route, Hop via,
             boolean proxyForm) {
+        return http2Key(ex, mode, hostAndPort, via != null ? null : routeKey(route), via, proxyForm);
+    }
+
+    /**
+     * The key of the HTTP/2 connection {@code carrier} is about to be, by the route it went through
+     * as it was made ({@link ServerConnection#routeIdentity}): its chained proxy's getters are not
+     * asked again while it is held.
+     */
+    private Http2Origins.Key http2KeyOf(Exchange ex, Mode mode, String hostAndPort, ServerConnection carrier, Hop via,
+            boolean proxyForm) {
+        String identity = carrier.routeIdentity;
+        if (identity == null && via == null) {
+            identity = routeKey(carrier.chainedProxy == null ? ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION
+                    : carrier.chainedProxy);
+        }
+        return http2Key(ex, mode, hostAndPort, identity, via, proxyForm);
+    }
+
+    /** {@link #http2Key(Exchange, Mode, String, ChainedProxy, Hop, boolean)} by the route's key ({@link #routeKey}). */
+    private Http2Origins.Key http2Key(Exchange ex, Mode mode, String hostAndPort, String routeKey, Hop via,
+            boolean proxyForm) {
         String isolation = via != null ? mode + "|via" + via.id + mitmPoolKey(mode)
-                : mode + "|" + routeKey(route) + mitmPoolKey(mode)
+                : mode + "|" + routeKey + mitmPoolKey(mode)
                         + (proxyForm ? "|proxy" : "")
                         + (http2Owner(mode, null, proxyForm) == null ? "" : "|conn" + owner.id);
         return new Http2Origins.Key(
@@ -8817,11 +8846,29 @@ final class ClientConnection implements Runnable {
      */
     private ServerConnection adoptHttp2(ServerConnection carrier, Http2Origins.Key lookupKey, Mode mode,
             String hostAndPort, Exchange ex) throws IOException {
-        ChainedProxy actual = carrier.chainedProxy == null ? ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION
-                : carrier.chainedProxy;
         LOG.log(Level.DEBUG, ex.log + "HTTP/2 to " + hostAndPort + (carrier.priorKnowledge ? " (prior knowledge)" : " (ALPN h2)"));
-        return server.http2Origins.adopt(carrier, lookupKey, http2Key(ex, mode, hostAndPort, actual), http2Owner(mode, via, ex.proxyForm),
+        Http2Origins.Key key = adoptionKey(ex, mode, hostAndPort, carrier, via, ex.proxyForm, lookupKey);
+        return server.http2Origins.adopt(carrier, lookupKey, key, http2Owner(mode, via, ex.proxyForm),
                 ex.flow, hostAndPort, ex.log, ProxyUtils.isHEAD(ex.request));
+    }
+
+    /**
+     * The key {@code carrier} is adopted under ({@link #http2KeyOf}): if working it out throws, the
+     * carrier is closed and the connection made for {@code lookupKey} reported failed, so that no
+     * exchange waits for it.
+     */
+    private Http2Origins.Key adoptionKey(Exchange ex, Mode mode, String hostAndPort, ServerConnection carrier, Hop via,
+            boolean proxyForm, Http2Origins.Key lookupKey) {
+        try {
+            return http2KeyOf(ex, mode, hostAndPort, carrier, via, proxyForm);
+        } catch (RuntimeException | Error e) {
+            try {
+                carrier.close();
+            } finally {
+                if (lookupKey != null) server.http2Origins.connectFailed(lookupKey);
+            }
+            throw e;
+        }
     }
 
     /** Whether the request's {@code TE} field accepts trailers. */
@@ -9248,7 +9295,7 @@ final class ClientConnection implements Runnable {
                 ex.failedAttempts = failures;
                 connected(ex, conn);
                 // A tunnel made is the exchange's last word with the upstream: a success for outlier detection.
-                if (mode == Mode.TUNNEL && ProxyUtils.isCONNECT(ex.request)) outlierResult(ex, proxy, hostAndPort, 200);
+                if (mode == Mode.TUNNEL && ProxyUtils.isCONNECT(ex.request)) outlierResult(ex, conn, 200);
                 return conn;
             } catch (RuntimeException | Error e) {
                 // A hook threw: nobody gets the connection.
@@ -9448,10 +9495,36 @@ final class ClientConnection implements Runnable {
         // (A relay's backend is no upstream outlier detection could eject: its agents' tunnels are
         // the only way to it, so the request's results are not counted.)
         if (outliers == null || via != null || hostAndPort == null || ex.tunnelBackend != null) return;
-        // (A cluster's endpoints are each other's alternatives: max_ejection_percent is of them.)
-        // (Judged on the routes the request was given: the manager is not asked again. One that
-        // took a connection it already had was given none, and the manager is asked for them.)
-        outliers.result(proxy, hostAndPort, status, () -> {
+        outliers.result(proxy, hostAndPort, status, outlierRoute(ex, hostAndPort), outlierPeers(ex));
+    }
+
+    /**
+     * Counts {@code status} as the result of {@code ex}'s exchange on {@code conn}, which it holds:
+     * for the upstream {@code conn} went through as it was made ({@link ServerConnection#outlierKey},
+     * its cluster's stats), so that no chained proxy's getter runs. One whose upstream was not
+     * recorded is counted by its chained proxy.
+     */
+    private void outlierResult(Exchange ex, ServerConnection conn, int status) {
+        OutlierDetector outliers = server.outlierDetector;
+        String hostAndPort = conn.hostAndPort;
+        String outlierKey = conn.outlierKey;
+        if (outlierKey == null) {
+            outlierResult(ex, conn.chainedProxy, hostAndPort, status);
+            return;
+        }
+        if (outliers == null || via != null || hostAndPort == null || ex.tunnelBackend != null) return;
+        ProxyStats.ClusterStats cluster = conn.cluster;
+        outliers.result(outlierKey, hostAndPort, cluster.name, cluster.outlier, status, outlierRoute(ex, hostAndPort),
+                outlierPeers(ex));
+    }
+
+    /**
+     * The request's routes, what {@code max_ejection_percent} applies to: those it was given, so
+     * that the manager is not asked again. One that took a connection it already had was given
+     * none, and the manager is asked for them, once.
+     */
+    private Supplier<List<ChainedProxy>> outlierRoute(Exchange ex, String hostAndPort) {
+        return () -> {
             if (ex.routeGiven != null) return ex.routeGiven;
             // (Once: every detection on the exchange's results is judged on that one answer.)
             if (!ex.routeAskedDone) {
@@ -9459,8 +9532,12 @@ final class ClientConnection implements Runnable {
                 ex.routeAsked = lookupFor(ex, hostAndPort);
             }
             return ex.routeAsked;
-        },
-                ex.clusterTarget == null ? List.of() : ex.clusterTarget.cluster().hostsAndPorts());
+        };
+    }
+
+    /** A cluster's endpoints, each other's alternatives: what {@code max_ejection_percent} is of. */
+    private static List<String> outlierPeers(Exchange ex) {
+        return ex.clusterTarget == null ? List.of() : ex.clusterTarget.cluster().hostsAndPorts();
     }
 
     /**

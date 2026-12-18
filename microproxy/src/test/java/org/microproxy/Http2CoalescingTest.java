@@ -25,6 +25,8 @@ import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManager;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.microproxy.frames.FrameDirection;
 import org.microproxy.frames.FrameInterceptor;
 import org.microproxy.frames.Http2Frame;
@@ -244,6 +246,94 @@ class Http2CoalescingTest {
         assertEquals(2, origin.accepts.get());
         assertEquals(List.of("CONNECT b.test:" + origin.port()), upstreamLog.received);
         assertEquals(0, stat("http2.upstream.coalesced_streams"));
+    }
+
+    /** Whether the current call comes from {@code method} of a class whose name ends with {@code type}. */
+    private static boolean calledFrom(String type, String... methods) {
+        List<String> names = List.of(methods);
+        return java.util.Arrays.stream(Thread.currentThread().getStackTrace())
+                .anyMatch(f -> f.getClassName().endsWith(type) && names.contains(f.getMethodName()));
+    }
+
+    /** A proxy that tunnels to the test servers, as the proxy's resolver resolves their names. */
+    private InetSocketAddress chainedProxy() {
+        HttpProxyServer upstream = TestBootstrap.bootstrap().withPort(0).withServerResolver(resolver).start();
+        closeables.add(upstream::abort);
+        return upstream.getListenAddress();
+    }
+
+    /**
+     * A stream coalesced onto a connection through a chained proxy counts in that proxy's cluster,
+     * its connection's: the proxy is not asked for its address under the lock streams are handed out
+     * with. One whose address throws there fails no request, and every stream's place is given back.
+     */
+    @Test
+    void aStreamCoalescedThroughAChainedProxyAsksTheProxyNothing() throws Exception {
+        H2TestOrigin.Options options = new H2TestOrigin.Options();
+        origin = origin(options, "a.test");
+        options.origins = List.of("https://b.test:" + origin.port());
+        InetSocketAddress address = chainedProxy();
+        AtomicInteger asked = new AtomicInteger();
+        ChainedProxy chained = () -> {
+            if (calledFrom("Http2Origins", "streamOn")) {
+                asked.incrementAndGet();
+                throw new IllegalStateException("getChainedProxyAddress");
+            }
+            return address;
+        };
+        proxy = coalescing(mitm()).withChainProxyManager(ChainTestSupport.always(chained)).start();
+        HttpClient client = client();
+        assertEquals(answered("a.test", 0), get(client, "a.test"));
+        assertEquals(answered("b.test", 0), get(client, "b.test"));
+        assertEquals(answered("a.test", 0), get(client, "a.test"));
+        assertEquals(0, asked.get(), "asked under the lock");
+        assertEquals(1, stat("http2.upstream.coalesced_streams"));
+        TestSupport.eventually("every stream given back", () -> org.microproxy.impl.Http2Probe.streams(proxy) == 0);
+    }
+
+    /**
+     * A connection through a chained proxy that negotiates HTTP/2 is kept by the route it was made
+     * with: the proxy is not asked again as the connection is taken over, for an intercepted
+     * session or for a request in absolute form. One whose address throws then leaves no
+     * connection made for nothing, nor a request waiting for it.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void anHttp2ConnectionThroughAChainedProxyIsKeptWithoutAskingTheProxyAgain(boolean intercepted) throws Exception {
+        origin = origin(new H2TestOrigin.Options(), "a.test");
+        InetSocketAddress address = chainedProxy();
+        AtomicInteger asked = new AtomicInteger();
+        ChainedProxy chained = () -> {
+            if (calledFrom("ClientConnection", "adoptHttp2", "adoptForSession", "proxyConnection")) {
+                asked.incrementAndGet();
+                throw new IllegalStateException("getChainedProxyAddress");
+            }
+            return address;
+        };
+        proxy = coalescing(mitm()).withChainProxyManager(ChainTestSupport.always(chained)).start();
+        if (intercepted) {
+            assertEquals(answered("a.test", 0), get(client(), "a.test"));
+            assertEquals(answered("a.test", 0), get(client(), "a.test"));
+        } else {
+            // (A request in absolute form has its connections to itself: the same client asks twice.)
+            try (java.net.Socket s = ChainTestSupport.open(proxy.getListenAddress())) {
+                assertEquals(answered("a.test", 0), absolute(s, "a.test"));
+                assertEquals(answered("a.test", 0), absolute(s, "a.test"));
+            }
+        }
+        assertEquals(0, asked.get(), "asked as the connection was taken over");
+        assertEquals(1, origin.accepts.get());
+        TestSupport.eventually("every stream given back", () -> org.microproxy.impl.Http2Probe.streams(proxy) == 0);
+    }
+
+    /** A request for {@code https://<host>:<port>/} in absolute form on {@code s}: its answer. */
+    private String absolute(java.net.Socket s, String host) throws IOException {
+        String target = host + ":" + origin.port();
+        TestSupport.write(s.getOutputStream(), "GET https://" + target + "/ HTTP/1.1\r\nHost: " + target + "\r\n\r\n");
+        String head = TestSupport.readUntil(s.getInputStream(), "\r\n\r\n");
+        assertEquals(200, ChainTestSupport.status(head), head);
+        int length = Integer.parseInt(head.replaceAll("(?is).*content-length:\\s*(\\d+).*", "$1"));
+        return new String(s.getInputStream().readNBytes(length), StandardCharsets.UTF_8);
     }
 
     @Test

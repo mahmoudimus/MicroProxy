@@ -929,6 +929,112 @@ class UpstreamLeaksTest {
         assertEquals(1, connections.get());
     }
 
+    /**
+     * A response's result counts for outlier detection by the upstream its connection went through
+     * as it was made: the chained proxy is not asked for its address while the connection is held.
+     * One whose address throws then fails no request and leaves no connection.
+     */
+    @Test
+    void anOutlierResultAsksTheChainedProxyNothing() throws Exception {
+        AtomicInteger asked = new AtomicInteger();
+        ChainedProxy chained = () -> {
+            if (calledFrom("outlierResult")) {
+                asked.incrementAndGet();
+                throw new IllegalStateException("getChainedProxyAddress");
+            }
+            return origin.address();
+        };
+        HttpProxyServer proxy = proxies.start(oneConnection().withChainProxyManager(ChainTestSupport.always(chained))
+                .withOutlierDetection(OutlierDetection.builder().consecutive5xx(1).maxEjectionPercent(100).build()));
+        try (H2TestClient c = H2TestClient.cleartext(proxy.getListenAddress(), authority).handshake()) {
+            for (int i = 0; i < 2; i++) {
+                get(c, 2 * i + 1);
+                assertEquals(200, c.response(2 * i + 1).status());
+            }
+        }
+        assertEquals(0, asked.get(), "asked while the connection was held");
+        assertEquals(1, connections.get());
+        TestSupport.eventually("the slots released", () -> CircuitBreakerProbe.upstreamsInUse(proxy) == 0);
+    }
+
+    /**
+     * A chained proxy's address that throws as the request on the connection at hand is charged to
+     * its upstream's limits, before it is sent: the connection goes back, and the next request takes it.
+     */
+    @Test
+    void aChargeThatThrowsOnTheConnectionAtHandGivesItBack() throws Exception {
+        AtomicBoolean armed = new AtomicBoolean();
+        ChainedProxy chained = () -> {
+            if (armed.get() && calledFrom("chargeUpstream") && armed.getAndSet(false)) {
+                throw new IllegalStateException("getChainedProxyAddress");
+            }
+            return origin.address();
+        };
+        HttpProxyServer proxy = proxies.start(oneConnection().withChainProxyManager(ChainTestSupport.always(chained)));
+        try (H2TestClient c = H2TestClient.cleartext(proxy.getListenAddress(), authority).handshake()) {
+            get(c, 1);
+            assertEquals(200, c.response(1).status());
+            armed.set(true);
+            get(c, 3);
+            try {
+                c.response(3);
+            } catch (Exception failed) {
+                // (The exchange failed with the chained proxy.)
+            }
+            assertFalse(armed.get(), "thrown");
+            get(c, 5);
+            assertEquals(200, c.response(5).status());
+        }
+        assertEquals(1, connections.get());
+        TestSupport.eventually("the slots released", () -> CircuitBreakerProbe.upstreamsInUse(proxy) == 0);
+    }
+
+    /**
+     * An HTTP/3 client's request a filter answers, or whose filter throws, before it is sent gives
+     * back the connection it took: the next request takes it.
+     */
+    @Test
+    void anHttp3ClientsShortCircuitGivesTheConnectionBack() throws Exception {
+        AtomicInteger how = new AtomicInteger();
+        org.microproxy.tls.SelfSignedSslContextSource tls = new org.microproxy.tls.SelfSignedSslContextSource();
+        HttpProxyServer proxy = proxies.start(oneConnection().withSslContextSource(tls).withHttp3(true)
+                .withFiltersSource(new HttpFiltersSourceAdapter() {
+                    @Override
+                    public HttpFilters filterRequest(HttpRequest original, FlowContext flow) {
+                        return new HttpFiltersAdapter(original, flow) {
+                            @Override
+                            public HttpResponse proxyToServerRequest(HttpObject object) {
+                                if (how.get() == 2) throw new IllegalStateException("proxyToServerRequest");
+                                return how.get() == 1 ? new DefaultFullHttpResponse(HttpVersion.HTTP_1_1,
+                                        HttpResponseStatus.valueOf(418), "") : null;
+                            }
+                        };
+                    }
+                }));
+        H3TestClient.Options options = new H3TestClient.Options();
+        options.authority = authority;
+        InetSocketAddress address = new InetSocketAddress(TestSupport.LOOPBACK, proxy.getListenAddress().getPort());
+        try (H3TestClient client = H3TestClient.connect(address, "localhost", tls.getCertificate(), options)) {
+            List<io.github.mahmoudimus.http3.HeaderField> head = List.of(
+                    new io.github.mahmoudimus.http3.HeaderField(":method", "GET"),
+                    new io.github.mahmoudimus.http3.HeaderField(":scheme", "http"),
+                    new io.github.mahmoudimus.http3.HeaderField(":authority", authority),
+                    new io.github.mahmoudimus.http3.HeaderField(":path", "/"));
+            for (int step : new int[] {0, 1, 0, 2, 0}) {
+                how.set(step);
+                int status;
+                try {
+                    status = client.readResponse(client.send(head, true)).status();
+                } catch (java.io.IOException reset) {
+                    status = -1;
+                }
+                if (step != 2) assertEquals(step == 1 ? 418 : 200, status, "step " + step);
+            }
+        }
+        assertEquals(1, connections.get());
+        TestSupport.eventually("the slots released", () -> CircuitBreakerProbe.upstreamsInUse(proxy) == 0);
+    }
+
     /** Whether the current call comes from {@code method} of the proxy's client connection. */
     private static boolean calledFrom(String method) {
         return java.util.Arrays.stream(Thread.currentThread().getStackTrace())
