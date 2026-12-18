@@ -308,6 +308,201 @@ class HopRetryTest {
                 origin.request().replaceAll(via, "it"));
     }
 
+    /** The manager is asked at each request through a proxy of the client's, for the tunnel to that proxy. */
+    @Test
+    void aHopsTunnelTheManagerRoutesElsewhereIsOpenedAgainThatWay() throws Exception {
+        List<String> connects = new CopyOnWriteArrayList<>();
+        // The client's own proxy: answers the CONNECT, then every request on the tunnel.
+        TestSupport.RawServer target = TestSupport.rawServer(s -> {
+            String connect = TestSupport.readUntil(s.getInputStream(), "\r\n\r\n");
+            if (!connect.startsWith("CONNECT ")) return;
+            connects.add(connect.lines().findFirst().orElseThrow() + " " + values(connect, "X-Way"));
+            TestSupport.write(s.getOutputStream(), "HTTP/1.1 200 OK\r\n\r\n");
+            while (!TestSupport.readUntil(s.getInputStream(), "\r\n\r\n").isEmpty()) {
+                TestSupport.write(s.getOutputStream(), "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+            }
+        });
+        closeables.add(target);
+        try (ChainTestSupport.RecordingConnectProxy a = new ChainTestSupport.RecordingConnectProxy();
+                ChainTestSupport.RecordingConnectProxy b = new ChainTestSupport.RecordingConnectProxy()) {
+            ChainedProxy wayA = filtering(a.address(), false, r -> r.headers().add("X-Way", "a"));
+            ChainedProxy wayB = filtering(b.address(), false, r -> r.headers().add("X-Way", "b"));
+            AtomicInteger use = new AtomicInteger();
+            HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap()
+                    .withChainProxyManager((request, queue, details) -> queue.add(use.get() == 0 ? wayA : wayB))
+                    .withManInTheMiddle(new CertificateAuthorityMitmManager(Http2ChainedProxyTest.proxyCa,
+                            Http2ChainedProxyTest.originCa.clientContext())));
+            try (Socket client = ChainTestSupport.open(proxy.getListenAddress())) {
+                assertEquals(200, ChainTestSupport.status(ChainTestSupport.connect(client, "127.0.0.1:" + target.port())));
+                TestSupport.write(client.getOutputStream(), "CONNECT inner.test:80 HTTP/1.1\r\nHost: inner.test:80\r\n\r\n");
+                assertEquals(200, ChainTestSupport.status(TestSupport.readUntil(client.getInputStream(), "\r\n\r\n")));
+                for (int i = 0; i < 4; i++) {
+                    // The first two on the tunnel the first one opened; then the manager routes elsewhere.
+                    if (i == 2) use.set(1);
+                    TestSupport.write(client.getOutputStream(), "GET /" + i + " HTTP/1.1\r\nHost: inner.test\r\n\r\n");
+                    assertEquals(200, ChainTestSupport.status(
+                            TestSupport.readUntil(client.getInputStream(), "\r\n\r\n")));
+                }
+            }
+        }
+        assertEquals(List.of("CONNECT inner.test:80 HTTP/1.1 [a]", "CONNECT inner.test:80 HTTP/1.1 [b]"), connects);
+    }
+
+    /**
+     * A CONNECT forwarded to the client's proxy takes the session's tunnel to that proxy only if
+     * the manager still routes it that way: here it routes the next tunnel elsewhere.
+     */
+    @Test
+    void aForwardedConnectTakesTheSessionsTunnelOnlyIfTheManagerStillRoutesItThatWay() throws Exception {
+        List<String> connects = new CopyOnWriteArrayList<>();
+        TestSupport.RawServer target = connectAnsweringProxy(connects);
+        try (ChainTestSupport.RecordingConnectProxy a = new ChainTestSupport.RecordingConnectProxy();
+                ChainTestSupport.RecordingConnectProxy b = new ChainTestSupport.RecordingConnectProxy()) {
+            ChainedProxy wayA = filtering(a.address(), false, r -> r.headers().add("X-Way", "a"));
+            ChainedProxy wayB = filtering(b.address(), false, r -> r.headers().add("X-Way", "b"));
+            AtomicInteger use = new AtomicInteger();
+            HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap()
+                    .withChainProxyManager((request, queue, details) -> queue.add(use.get() == 0 ? wayA : wayB))
+                    .withManInTheMiddle(new CertificateAuthorityMitmManager(Http2ChainedProxyTest.proxyCa,
+                            Http2ChainedProxyTest.originCa.clientContext())));
+            try (Socket client = ChainTestSupport.open(proxy.getListenAddress())) {
+                assertEquals(200, ChainTestSupport.status(ChainTestSupport.connect(client, "127.0.0.1:" + target.port())));
+                use.set(1);
+                TestSupport.write(client.getOutputStream(), "CONNECT inner.test:80 HTTP/1.1\r\nHost: inner.test:80\r\n\r\n");
+                assertEquals(200, ChainTestSupport.status(TestSupport.readUntil(client.getInputStream(), "\r\n\r\n")));
+                TestSupport.write(client.getOutputStream(), "GET / HTTP/1.1\r\nHost: inner.test\r\n\r\n");
+                assertEquals(200, ChainTestSupport.status(TestSupport.readUntil(client.getInputStream(), "\r\n\r\n")));
+            }
+        }
+        assertEquals(List.of("CONNECT inner.test:80 HTTP/1.1 [b]"), connects);
+    }
+
+    /**
+     * The manager is asked once for the tunnel a hop's request takes when its route changed: a
+     * manager whose next answer differs (B, then A again) still has the request go B's way.
+     */
+    @Test
+    void aHopsTunnelOpenedAgainGoesTheWayTheRequestsLookupChose() throws Exception {
+        List<String> connects = new CopyOnWriteArrayList<>();
+        TestSupport.RawServer target = connectAnsweringProxy(connects);
+        try (ChainTestSupport.RecordingConnectProxy a = new ChainTestSupport.RecordingConnectProxy();
+                ChainTestSupport.RecordingConnectProxy b = new ChainTestSupport.RecordingConnectProxy()) {
+            ChainedProxy wayA = filtering(a.address(), false, r -> r.headers().add("X-Way", "a"));
+            ChainedProxy wayB = filtering(b.address(), false, r -> r.headers().add("X-Way", "b"));
+            // Once armed, the next answer is B, and those after it A again.
+            java.util.concurrent.atomic.AtomicBoolean armed = new java.util.concurrent.atomic.AtomicBoolean();
+            HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap()
+                    .withChainProxyManager((request, queue, details) -> queue.add(armed.getAndSet(false) ? wayB : wayA))
+                    .withManInTheMiddle(new CertificateAuthorityMitmManager(Http2ChainedProxyTest.proxyCa,
+                            Http2ChainedProxyTest.originCa.clientContext())));
+            try (Socket client = ChainTestSupport.open(proxy.getListenAddress())) {
+                assertEquals(200, ChainTestSupport.status(ChainTestSupport.connect(client, "127.0.0.1:" + target.port())));
+                TestSupport.write(client.getOutputStream(), "CONNECT inner.test:80 HTTP/1.1\r\nHost: inner.test:80\r\n\r\n");
+                assertEquals(200, ChainTestSupport.status(TestSupport.readUntil(client.getInputStream(), "\r\n\r\n")));
+                TestSupport.write(client.getOutputStream(), "GET /0 HTTP/1.1\r\nHost: inner.test\r\n\r\n");
+                assertEquals(200, ChainTestSupport.status(TestSupport.readUntil(client.getInputStream(), "\r\n\r\n")));
+                armed.set(true);
+                TestSupport.write(client.getOutputStream(), "GET /1 HTTP/1.1\r\nHost: inner.test\r\n\r\n");
+                assertEquals(200, ChainTestSupport.status(TestSupport.readUntil(client.getInputStream(), "\r\n\r\n")));
+            }
+        }
+        assertEquals(List.of("CONNECT inner.test:80 HTTP/1.1 [a]", "CONNECT inner.test:80 HTTP/1.1 [b]"), connects);
+    }
+
+    /**
+     * Outlier detection judges a forwarded CONNECT's tunnel on the routes its lookup gave (those to
+     * the client's proxy): the manager is asked no more than for the CONNECTs themselves.
+     */
+    @Test
+    void anEjectionOnAForwardedConnectsTunnelDoesNotAskTheManagerAboutTheInnerConnect() throws Exception {
+        List<String> connects = new CopyOnWriteArrayList<>();
+        TestSupport.RawServer target = connectAnsweringProxy(connects);
+        TestSupport.RawServer refusing = TestSupport.rawServer(s -> {
+            TestSupport.readUntil(s.getInputStream(), "\r\n\r\n");
+            TestSupport.write(s.getOutputStream(), "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n");
+        });
+        closeables.add(refusing);
+        try (ChainTestSupport.RecordingConnectProxy b = new ChainTestSupport.RecordingConnectProxy()) {
+            ChainedProxy wayA = filtering(refusing.address(), false, r -> r.headers().add("X-Way", "a"));
+            ChainedProxy wayB = filtering(b.address(), false, r -> r.headers().add("X-Way", "b"));
+            List<String> asked = new CopyOnWriteArrayList<>();
+            HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap()
+                    .withChainProxyManager((request, queue, details) -> {
+                        asked.add(request.uri());
+                        queue.add(wayA);
+                        queue.add(wayB);
+                    })
+                    .withOutlierDetection(OutlierDetection.builder().consecutive5xx(1).maxEjectionPercent(50).build())
+                    .withManInTheMiddle(new CertificateAuthorityMitmManager(Http2ChainedProxyTest.proxyCa,
+                            Http2ChainedProxyTest.originCa.clientContext())));
+            try (Socket client = ChainTestSupport.open(proxy.getListenAddress())) {
+                assertEquals(200, ChainTestSupport.status(ChainTestSupport.connect(client, "127.0.0.1:" + target.port())));
+                TestSupport.write(client.getOutputStream(), "CONNECT inner.test:80 HTTP/1.1\r\nHost: inner.test:80\r\n\r\n");
+                assertEquals(200, ChainTestSupport.status(TestSupport.readUntil(client.getInputStream(), "\r\n\r\n")));
+            }
+            assertEquals(List.of("CONNECT inner.test:80 HTTP/1.1 [b]"), connects);
+            org.junit.jupiter.api.Assertions.assertFalse(asked.contains("inner.test:80"), asked.toString());
+            org.junit.jupiter.api.Assertions.assertTrue(
+                    org.microproxy.impl.OutlierDetectionProbe.ejected(proxy, wayA, "127.0.0.1:" + target.port()), "A ejected");
+            assertEquals(2, asked.size(), asked.toString());
+        }
+    }
+
+    /** A forwarded CONNECT the manager has no route for closes the session's tunnel it would have taken. */
+    @Test
+    void aForwardedConnectWithNoRouteClosesTheSessionsIdleTunnel() throws Exception {
+        java.util.concurrent.CountDownLatch ended = new java.util.concurrent.CountDownLatch(1);
+        TestSupport.RawServer target = TestSupport.rawServer(s -> {
+            try {
+                String head;
+                while (!(head = TestSupport.readUntil(s.getInputStream(), "\r\n\r\n")).isEmpty()) {
+                    TestSupport.write(s.getOutputStream(), head.startsWith("CONNECT ") ? "HTTP/1.1 200 OK\r\n\r\n"
+                            : "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+                }
+            } finally {
+                ended.countDown();
+            }
+        });
+        closeables.add(target);
+        try (ChainTestSupport.RecordingConnectProxy a = new ChainTestSupport.RecordingConnectProxy()) {
+            ChainedProxy wayA = filtering(a.address(), false, r -> {});
+            java.util.concurrent.atomic.AtomicBoolean none = new java.util.concurrent.atomic.AtomicBoolean();
+            HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap()
+                    .withChainProxyManager((request, queue, details) -> {
+                        if (!none.get()) queue.add(wayA);
+                    })
+                    .withManInTheMiddle(new CertificateAuthorityMitmManager(Http2ChainedProxyTest.proxyCa,
+                            Http2ChainedProxyTest.originCa.clientContext())));
+            try (Socket client = ChainTestSupport.open(proxy.getListenAddress())) {
+                assertEquals(200, ChainTestSupport.status(ChainTestSupport.connect(client, "127.0.0.1:" + target.port())));
+                // A proxy request, on the session's tunnel through A, which stays idle after it.
+                TestSupport.write(client.getOutputStream(), "GET http://inner.test/ HTTP/1.1\r\nHost: inner.test\r\n\r\n");
+                assertEquals(200, ChainTestSupport.status(TestSupport.readUntil(client.getInputStream(), "\r\n\r\n")));
+                none.set(true);
+                TestSupport.write(client.getOutputStream(), "CONNECT inner.test:80 HTTP/1.1\r\nHost: inner.test:80\r\n\r\n");
+                String answer = TestSupport.readUntil(client.getInputStream(), "\r\n\r\n");
+                org.junit.jupiter.api.Assertions.assertTrue(ChainTestSupport.status(answer) >= 500, answer);
+                org.junit.jupiter.api.Assertions.assertTrue(ended.await(20, TimeUnit.SECONDS),
+                        "the session's idle tunnel was closed");
+            }
+        }
+    }
+
+    /** The client's own proxy: records each CONNECT and its X-Way, answers it, then every request on the tunnel. */
+    private TestSupport.RawServer connectAnsweringProxy(List<String> connects) {
+        TestSupport.RawServer target = TestSupport.rawServer(s -> {
+            String connect = TestSupport.readUntil(s.getInputStream(), "\r\n\r\n");
+            if (!connect.startsWith("CONNECT ")) return;
+            connects.add(connect.lines().findFirst().orElseThrow() + " " + values(connect, "X-Way"));
+            TestSupport.write(s.getOutputStream(), "HTTP/1.1 200 OK\r\n\r\n");
+            while (!TestSupport.readUntil(s.getInputStream(), "\r\n\r\n").isEmpty()) {
+                TestSupport.write(s.getOutputStream(), "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+            }
+        });
+        closeables.add(target);
+        return target;
+    }
+
     /** Tunnels opened later through a proxy of the client's are opened for the way they go, not the first one's. */
     @Test
     void aTunnelOpenedAgainCarriesItsOwnHopsChanges() throws Exception {

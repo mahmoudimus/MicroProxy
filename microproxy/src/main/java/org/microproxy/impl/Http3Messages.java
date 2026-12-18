@@ -47,15 +47,16 @@ final class Http3Messages {
 
     /**
      * The field section for {@code request}: {@code :method}, {@code :scheme} ({@code https}, or
-     * an absolute-form URI's), {@code :authority} (from {@code Host}, else the target without the
-     * default port) and {@code :path}, then the regular fields, with {@code te} only as {@code
+     * an absolute-form URI's), {@code :authority} (an absolute-form URI's, else from {@code Host},
+     * else the target without the default port) and {@code :path} ({@code *} for an {@code OPTIONS}
+     * of an absolute-form URI without a path), then the regular fields, with {@code te} only as {@code
      * trailers} (added when the client accepts trailers: the proxy relays them).
      */
     static List<HeaderField> requestFields(HttpRequest request, String hostAndPort, boolean trailersAccepted) {
         String uri = request.uri();
-        String path = ProxyUtils.isAbsoluteUri(uri) ? ProxyUtils.stripHost(uri) : uri;
+        String path = ProxyUtils.isAbsoluteUri(uri) ? ProxyUtils.serverTarget(request.method(), uri) : uri;
         if (path.isEmpty()) path = "/";
-        String authority = request.headers().get(HttpHeaderNames.HOST);
+        String authority = ProxyUtils.authority(request);
         if (authority == null || authority.isBlank()) {
             authority = hostAndPort.endsWith(":443") ? hostAndPort.substring(0, hostAndPort.length() - 4) : hostAndPort;
         }
@@ -134,8 +135,8 @@ final class Http3Messages {
         }
         String uri = head.path();
         boolean httpScheme = "http".equalsIgnoreCase(head.scheme()) || "https".equalsIgnoreCase(head.scheme());
-        if (absolute && httpScheme && head.authority() != null && uri != null && uri.startsWith("/")) {
-            uri = head.scheme().toLowerCase(Locale.ROOT) + "://" + head.authority() + uri;
+        if (absolute && httpScheme && head.authority() != null && uri != null && ProxyUtils.asksAServer(method, uri)) {
+            uri = head.scheme().toLowerCase(Locale.ROOT) + "://" + head.authority() + (uri.equals("*") ? "" : uri);
         }
         return new DefaultHttpRequest(HttpVersion.HTTP_3_0, method, uri, headers);
     }

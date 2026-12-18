@@ -972,8 +972,10 @@ final class Http2Connection extends Http2Endpoint {
         }
         String uri = head.isConnect() && !webSocket && !connectUdp ? head.authority() : head.path();
         boolean httpScheme = "http".equalsIgnoreCase(head.scheme()) || "https".equalsIgnoreCase(head.scheme());
-        if (forwardProxy && (!head.isConnect() || webSocket) && httpScheme && head.authority() != null && head.path().startsWith("/")) {
-            uri = head.scheme().toLowerCase(java.util.Locale.ROOT) + "://" + head.authority() + head.path();
+        if (forwardProxy && (!head.isConnect() || webSocket) && httpScheme && head.authority() != null
+                && ProxyUtils.asksAServer(method, head.path())) {
+            uri = head.scheme().toLowerCase(java.util.Locale.ROOT) + "://" + head.authority()
+                    + (head.path().equals("*") ? "" : head.path());
         }
         if (webSocket || connectUdp) {
             // The HTTP/1.1 upgrade an HTTP/1.1 client would send: CONNECT-UDP's names its target by

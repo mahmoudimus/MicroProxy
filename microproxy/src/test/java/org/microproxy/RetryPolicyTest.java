@@ -565,6 +565,25 @@ class RetryPolicyTest {
         assertEquals(1, stat("upstream_rq_retry"));
     }
 
+    /**
+     * A response head that arrives whole in the first read, which the read throttle holds for far
+     * longer than the per-try timeout: the throttled wait ends at the timeout.
+     */
+    @Test
+    void aHeadThrottledInItsFirstReadEndsAtThePerTryTimeout() throws Exception {
+        String padding = "x".repeat(6_000);
+        ScriptedOrigin origin = new ScriptedOrigin((n, r, out, s) -> {
+            out.write(("HTTP/1.1 200 OK\r\nX-Padding: " + padding + "\r\nContent-Length: 0\r\n\r\n")
+                    .getBytes(StandardCharsets.US_ASCII));
+            out.flush();
+        });
+        // A byte a second, read: some 6,000 s for the head without the bound.
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withThrottling(1, 0)
+                .withRetryPolicy(policy(RetryOn.GATEWAY_ERROR).perTryTimeout(Duration.ofMillis(300)).build()));
+        org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(Duration.ofSeconds(30),
+                () -> assertEquals(504, get(proxy, origin.url("/throttled")).statusCode()));
+    }
+
     @Test
     void theLastAttemptsPerTryTimeoutIsA504WithUtAndUrx() throws Exception {
         ScriptedOrigin origin = new ScriptedOrigin((n, r, out, s) -> {

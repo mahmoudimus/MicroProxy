@@ -100,6 +100,27 @@ class OutlierDetectionTest {
         return "cluster.127_0_0_1_" + upstream.getAddress().getPort() + ".outlier_detection.";
     }
 
+    /** An ejection is judged on the routes the request was given: the manager is not asked again for them. */
+    @Test
+    void anEjectionIsJudgedOnTheRequestsRoutesWithoutAskingTheManagerAgain() {
+        AtomicInteger asked = new AtomicInteger();
+        HttpServer a = server(new AtomicInteger(502), new AtomicInteger(), "A");
+        HttpServer b = server(new AtomicInteger(200), new AtomicInteger(), "B");
+        HttpServer origin = server(new AtomicInteger(200), new AtomicInteger(), "origin");
+        ChainedProxy viaA = ChainTestSupport.http(address(a));
+        ChainedProxy viaB = ChainTestSupport.http(address(b));
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap()
+                .withChainProxyManager((request, queue, details) -> {
+                    asked.incrementAndGet();
+                    queue.add(viaA);
+                    queue.add(viaB);
+                })
+                .withOutlierDetection(OutlierDetection.builder().consecutive5xx(1).maxEjectionPercent(50).build()));
+        assertEquals(502, fresh(proxy, url(origin, "/")).statusCode());
+        assertTrue(OutlierDetectionProbe.ejected(proxy, viaA, "127.0.0.1:" + origin.getAddress().getPort()));
+        assertEquals(1, asked.get());
+    }
+
     @Test
     void aChainedProxyFailingFiveTimesInARowIsEjectedPassedOverAndBackedOff() {
         AtomicInteger aStatus = new AtomicInteger(502);

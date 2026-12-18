@@ -130,6 +130,21 @@ class ReverseProxyTest {
         assertEquals(List.of("proxy.test"), echoedHeader(body(response), "host"));
     }
 
+    /** A kept Host with an unbracketed IPv6 address (its last group could be read as a port) is refused, not forwarded. */
+    @Test
+    void aKeptHostWithAnUnbracketedIpv6AddressIsRefused() throws Exception {
+        java.util.concurrent.atomic.AtomicInteger reached = new java.util.concurrent.atomic.AtomicInteger();
+        origin = TestSupport.origin(exchange -> {
+            reached.incrementAndGet();
+            TestSupport.echo().handle(exchange);
+        });
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap()
+                .withReverseProxy("http://127.0.0.1:" + origin.getAddress().getPort()).withKeepHostHeader(true));
+        String response = get(proxy, "/v6", "::1:8080");
+        assertTrue(response.startsWith("HTTP/1.1 400"), response);
+        assertEquals(0, reached.get());
+    }
+
     @Test
     void anHttpsUpstreamIsReachedOverTls() throws Exception {
         HttpsServer secure = TestSupport.httpsOrigin(originCa.serverContext("localhost", "127.0.0.1"), TestSupport.echo());
