@@ -161,13 +161,22 @@ class ChainedProxyCredentialsTest {
         assertEquals(List.of(List.of(USER), List.of(USER)), again.seen.stream().map(Seen::credentials).toList());
     }
 
-    /** Nothing but a kept connection the proxy had closed: no retry policy is needed for the request to go again. */
+    /**
+     * Nothing but a kept connection the proxy had closed: no retry policy is needed for the request
+     * to go again, the way its own lookup chose (the manager is not asked again), with that way's
+     * credentials.
+     */
     @Test
-    void theResendAfterAStaleConnectionCarriesNoProxyCredentials() throws Exception {
+    void theResendAfterAStaleConnectionGoesTheWayItsLookupChose() throws Exception {
         Peer origin = new Peer(200);
-        Peer first = new Peer(200, 0);
+        Peer first = new Peer(200, 0, 200);
+        AtomicInteger asked = new AtomicInteger();
+        ChainedProxyManager turns = inTurn(authenticated(first), authenticated(first), null);
         HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap()
-                .withChainProxyManager(inTurn(authenticated(first), null)));
+                .withChainProxyManager((request, queue, details) -> {
+                    asked.incrementAndGet();
+                    turns.lookupChainedProxies(request, queue, details);
+                }));
         try (Socket client = ChainTestSupport.open(proxy.getListenAddress())) {
             String request = "GET http://" + authority(origin) + "/x HTTP/1.1\r\nHost: " + authority(origin) + "\r\n\r\n";
             for (int i = 0; i < 2; i++) {
@@ -175,9 +184,10 @@ class ChainedProxyCredentialsTest {
                 assertEquals(200, ChainTestSupport.status(TestSupport.readUntil(client.getInputStream(), "\r\n\r\n")));
             }
         }
-        assertEquals(2, first.seen.size());
-        assertEquals(1, origin.seen.size());
-        assertEquals(List.of(), origin.seen.getFirst().credentials());
+        assertEquals(2, asked.get(), "once for each request");
+        assertEquals(List.of(List.of(USER), List.of(USER), List.of(USER)),
+                first.seen.stream().map(Seen::credentials).toList());
+        assertEquals(0, origin.seen.size());
     }
 
     @ParameterizedTest

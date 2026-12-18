@@ -134,7 +134,11 @@ final class OutlierDetector {
 
     /** Whether the upstream through {@code proxy} (null or the direct connection for none) to {@code hostAndPort} is ejected now. */
     boolean ejected(ChainedProxy proxy, String hostAndPort) {
-        String key = key(proxy, hostAndPort);
+        return ejected(key(proxy, hostAndPort));
+    }
+
+    /** Whether the upstream of {@code key} ({@link #key}) is ejected now. */
+    boolean ejected(String key) {
         if (!ejected.contains(key)) return false;
         return isEjected(key, clock.getAsLong());
     }
@@ -383,7 +387,7 @@ final class OutlierDetector {
     }
 
     /** The upstream's key, as {@link UpstreamCircuitBreakers} keys it. */
-    private static String key(ChainedProxy proxy, String hostAndPort) {
+    static String key(ChainedProxy proxy, String hostAndPort) {
         if (direct(proxy)) return "host|" + hostAndPort.toLowerCase(java.util.Locale.ROOT);
         String address = UpstreamCircuitBreakers.proxyAddress(proxy);
         return "proxy|" + (address == null ? "?" : address);

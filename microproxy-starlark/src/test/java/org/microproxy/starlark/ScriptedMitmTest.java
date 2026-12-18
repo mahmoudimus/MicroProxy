@@ -86,6 +86,53 @@ class ScriptedMitmTest {
         assertEquals("False True", response.headers().firstValue("x-timings").orElseThrow());
     }
 
+    /** An upstream hook routing an intercepted TLS request: by {@code route}, a Starlark condition. */
+    private void startRouting(String route) throws Exception {
+        ScriptedProxy script = ScriptedProxy.builder("""
+                def buffer_request(req, ctx):
+                    return req.method != "CONNECT"
+
+                def upstream(req, ctx):
+                    if req.method == "CONNECT" or ROUTE:
+                        return None
+                    # (Nothing listens there: the request fails if it goes this way.)
+                    return "http://127.0.0.1:1"
+                """.replace("ROUTE", route), "route.star").build();
+        proxy = TestBootstrap.bootstrap().withPort(0)
+                .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
+                .withFiltersSource(script)
+                .withChainProxyManager(script)
+                .start();
+    }
+
+    @Test
+    void anInterceptedPostsUpstreamHookRoutesOnItsBufferedBody() throws Exception {
+        startRouting("req.text == \"direct\"");
+        HttpClient client = client(proxy, proxyCa.clientContext());
+        HttpResponse<String> response = client.send(java.net.http.HttpRequest.newBuilder(
+                        java.net.URI.create(url(origin, "/post")))
+                .POST(java.net.http.HttpRequest.BodyPublishers.ofString("direct")).build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, response.statusCode(), response.body());
+    }
+
+    @Test
+    void anInterceptedRequestsUpstreamHookSeesTls() throws Exception {
+        startRouting("ctx.tls");
+        assertEquals(200, get(client(proxy, proxyCa.clientContext()), url(origin, "/tls")).statusCode());
+    }
+
+    @Test
+    void aPlainProxyRequestsUpstreamHookSeesNoTls() throws Exception {
+        startRouting("not ctx.tls");
+        com.sun.net.httpserver.HttpServer plain = TestSupport.origin(echo());
+        try {
+            assertEquals(200, get(client(proxy), url(plain, "/plain")).statusCode());
+        } finally {
+            plain.stop(0);
+        }
+    }
+
     @Test
     void scriptsSeeTheHttpVersion() throws Exception {
         ScriptedProxy script = ScriptedProxy.builder("""

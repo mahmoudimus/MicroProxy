@@ -786,10 +786,22 @@ final class ClientConnection implements Runnable {
         /** The request goes to the session's target (a {@code CONNECT}'s, a SOCKS one's), whatever its {@code Host} says. */
         boolean pinned;
         /**
-         * The route the manager gave for the hop's proxy when this request's tunnel through the hop
-         * was found to go another way: the tunnel opened in its place takes it, without asking again.
+         * The routes the manager gave this routing attempt for the tunnels to the outermost hop's
+         * proxy ({@link #hopAskedFor}; null for none): asked once, by whatever needed them first
+         * ({@link ClientConnection#hopRoute}).
          */
         List<ChainedProxy> hopRoute;
+        /** The outermost hop's proxy {@link #hopRoute} was asked for; null before. */
+        String hopAskedFor;
+        /**
+         * Whether this routing attempt asked the manager for its routes ({@link #lookup}), to {@link
+         * #lookedFor}: it asks once, whatever needs them ({@link ClientConnection#lookupFor}).
+         */
+        boolean looked;
+        /** What that ask gave (null for none). */
+        List<ChainedProxy> lookup;
+        /** The server that ask was for. */
+        String lookedFor;
         /**
          * A pinned plain session's request: it is routed as the session's {@code CONNECT} was, by
          * its target, whatever its {@code Host} says ({@link #routeFor}).
@@ -3630,8 +3642,9 @@ final class ClientConnection implements Runnable {
     private boolean endpointInService(Exchange ex, String hostAndPort) {
         if (!outlierEjected(null, hostAndPort)) return true;
         if (server.chainProxyManager == null) return false;
-        // (Only asked: no attempt takes this route, so outlier detection is not given it.)
-        List<ChainedProxy> route = lookupFor(ex, hostAndPort);
+        // (Only asked: no attempt takes this route, so outlier detection is not given it, nor is it
+        // kept for the attempt, whose request is not yet the endpoint's.)
+        List<ChainedProxy> route = askFor(ex, hostAndPort);
         return route == null || healthyRoute(route, hostAndPort) != null;
     }
 
@@ -3809,6 +3822,28 @@ final class ClientConnection implements Runnable {
         // it is at hand (the one an intercepted CONNECT made, say), which stays for later.
         ServerConnection conn = http3 && server.http3Origins.http3Port(hostAndPort) >= 0 && directRoute(ex, hostAndPort)
                 ? http3Stream(ex, hostAndPort) : null;
+        // The chained proxy manager is asked on every request, whatever connection is at hand (a
+        // kept-alive one, an HTTP/2 client's stream-owned one, an intercepted or pinned session's),
+        // once (lookupFor), and before any connection is taken: no connection is held while it
+        // answers, nor while its proxies' identities are taken. Through a hop, it is asked for the
+        // proxy of the hop reached by the usual routes (a hop through another hop is reached by that
+        // hop), once for every tunnel to it the request may open (hopRoute). (A pinned session's
+        // request is asked about as the session's CONNECT was, by its target and port: not by the
+        // Host the client sends.) (An HTTP/3 stream taken was its direct route's: directRoute.)
+        boolean askFirst = conn == null && ex.tunnelBackend == null && server.chainProxyManager != null
+                && !(pooled && leasesPerRequest(mode));
+        List<ChainedProxy> asked = null;
+        Map<String, ChainedProxy> askedIdentities = null;
+        Hop outer = via == null ? null : outermost(via);
+        if (askFirst) {
+            asked = via == null ? routeFor(ex, hostAndPort) : hopRoute(ex, outer);
+            if (asked != null) {
+                askedIdentities = identities(asked);
+                // (Another spelling of a proxy may be the one the answer has: one outlier detection
+                // ejected takes no request, on a connection at hand either.)
+                dropEjected(askedIdentities, hostAndPort);
+            }
+        }
         // Per-request leases always come fresh from the pool; otherwise reuse this client's own.
         // (A relay's request takes a new tunnel stream, below.)
         if (conn == null && ex.tunnelBackend == null) {
@@ -3823,7 +3858,7 @@ final class ClientConnection implements Runnable {
             if (claim == ServerConnection.Claim.CLOSED) serverConnections.remove(key, conn);
             if (claim != ServerConnection.Claim.CLAIMED) conn = null;
         }
-        if (conn != null && throughTunnel && !conn.multiplexed() && !conn.nextHopIsOrigin()) {
+        if (conn != null && throughTunnel && !conn.multiplexed() && !nextHopIsOrigin(conn, key)) {
             // (Never so, its key being a tunnel's: a connection that hands a chained proxy its
             // requests would take this one's, Host and all, for the proxy's own.)
             serverConnections.remove(key, conn);
@@ -3839,7 +3874,11 @@ final class ClientConnection implements Runnable {
             conn.close();
             conn = null;
         }
-        if (conn != null && outlierEjected(conn.chainedProxy, hostAndPort)) {
+        // (With a manager, its answer's candidates were judged before the connection was taken
+        // (dropEjected), and the connection is judged by what it went through as it was made: no
+        // chained proxy's code runs while it is held. Another spelling of its proxy may be the
+        // answer's, and that one's ejection not its own.)
+        if (conn != null && (askFirst ? ownEjected(conn) : outlierEjected(conn.chainedProxy, hostAndPort))) {
             // An ejected upstream takes no more requests, not even on a connection at hand.
             serverConnections.remove(key, conn);
             StreamServerConnections streams = streamConnections;
@@ -3848,52 +3887,45 @@ final class ClientConnection implements Runnable {
             conn = null;
         }
         List<ChainedProxy> route = null;
-        if (conn != null && throughTunnel && ex.tunnelBackend == null && (via == null || via.parent == null)) {
-            // The chained proxy manager is asked on every request, a pinned session's too: a route
-            // without its tunnel's proxy takes a tunnel of its own, under the session's key, in
-            // place of that one. Through a hop, it is asked for the hop's proxy, as each of the
-            // hop's tunnels is opened (proxyConnection), and the tunnel the connection runs in is
-            // the one held to it. (A hop through another hop is reached by that hop alone.)
-            // (Asked as the session's CONNECT was, by its target: not by the Host the client sends.)
-            List<ChainedProxy> now;
-            ServerConnection held;
-            if (via == null) {
-                now = routeFor(ex, hostAndPort);
-                held = conn;
-            } else {
-                now = chainedRoute(connectRequest(via.proxy), ex);
-                held = conn.through;
+        if (conn != null && askFirst) {
+            // The connection at hand takes the request only if the route has its proxy: by what that
+            // proxy was when the connection was made (routeIdentity), not by what its object says
+            // now. Through a hop, the tunnel to the outermost hop is the one compared; one that
+            // cannot be followed stays.
+            ServerConnection held = conn;
+            if (via != null) {
+                held = outward(conn);
+                for (Hop h = via; held != null && h.parent != null; h = h.parent) held = outward(held);
             }
-            ChainedProxy current = held != null ? held.chainedProxy : null;
-            ChainedProxy match = now == null || held == null ? null : routeMatch(now, current);
+            ChainedProxy match = held == null || askedIdentities == null ? null : askedIdentities.get(held.routeIdentity);
             if (match != null) {
                 // The request goes with the object its own lookup gave (its filterRequest, its
-                // credentials); the connection's callbacks stay with the one it was made with.
-                held.chainedProxy = chained(match);
-                // (Its flow, the trackers' and filters' view of where it goes, names that object too.)
-                held.refreshFlow(new FullFlowContext(ex.flow, via == null ? hostAndPort : via.proxy,
-                        held.chainedProxy, held.remoteAddress, held::serverSslSession));
-            } else {
+                // credentials); the connection's callbacks stay with the one it was made with. (Only
+                // on a connection or tunnel this exchange has to itself: not one an HTTP/2
+                // connection's concurrent streams share, nor a tunnel beneath another hop's.)
+                if (via == null || held == conn.through && !conn.multiplexed()) {
+                    held.chainedProxy = chained(match);
+                    // (Its flow, the trackers' and filters' view of where it goes, names that object too.)
+                    held.refreshFlow(new FullFlowContext(ex.flow, via == null ? hostAndPort : outer.proxy,
+                            held.chainedProxy, held.remoteAddress, held::serverSslSession));
+                }
+            } else if (held != null || asked == null) {
                 serverConnections.remove(key, conn);
                 StreamServerConnections streams = streamConnections;
                 if (streams != null) streams.remove(conn);
                 conn.close();
                 conn = null;
-                if (now == null) {
-                    return respondFailure(ex, new ProxyFailure.NoRoute(via == null ? hostAndPort : via.proxy), false);
-                }
-                if (via == null) {
-                    route = now;
-                } else {
-                    // (The hop's tunnel opened in its place goes this way, not the way a second
-                    // lookup would give.)
-                    ex.hopRoute = now;
+                if (asked == null) {
+                    return respondFailure(ex, new ProxyFailure.NoRoute(via == null ? hostAndPort : outer.proxy), false);
                 }
             }
+            // (A new connection in its place, should it be stale, goes the same way; through a hop,
+            // the tunnel opened in its place goes the way hopRoute gave.)
+            if (via == null) route = asked;
         }
         boolean nextHopOrigin;
         if (conn != null) {
-            nextHopOrigin = conn.nextHopIsOrigin();
+            nextHopOrigin = nextHopIsOrigin(conn, key);
         } else if (ex.tunnelBackend != null) {
             // The agent serves it as the backend's origin; no chained proxy is on the way.
             nextHopOrigin = true;
@@ -3995,6 +4027,10 @@ final class ClientConnection implements Runnable {
         for (int attempt = 0; ; attempt++) {
             if (retrying) {
                 retrying = false;
+                // (A retry is routed again: the manager is asked again, and may give another route.)
+                ex.looked = false;
+                ex.hopAskedFor = null;
+                ex.hopRoute = null;
                 try {
                     awaitRetry(ex, hostAndPort);
                 } catch (ClientFailure e) {
@@ -4071,13 +4107,33 @@ final class ClientConnection implements Runnable {
                 }
                 // A stream on an HTTP/2 connection to the server, if there is one with room.
                 http2Key = http2 && conn == null ? http2Key(ex, mode, hostAndPort, route.getFirst()) : null;
+                // An HTTP/2 connection takes the request only if the manager's answer has the proxy
+                // it goes through, by what that was when it was made (as the key names it: a plain
+                // proxy by its address, whatever its name); through a hop, only if the
+                // manager still routes the outermost hop's tunnels the way its own goes. Checked as
+                // a stream is reserved on it (routedBy).
+                java.util.function.Predicate<Http2UpstreamConnection> eligible = null;
+                // (One the manager no longer routes a hop's tunnels for is retired, if idle; one its
+                // first proxy does not go through is left to its idle timeout.)
+                boolean retireRefused = true;
+                if (http2Key != null && server.chainProxyManager != null) {
+                    if (via != null) {
+                        List<ChainedProxy> now = hopRoute(ex, outer);
+                        if (now == null) return respondFailure(ex, new ProxyFailure.NoRoute(outer.proxy), false);
+                        eligible = routedBy(now, via);
+                    } else {
+                        eligible = goesThrough(route);
+                        retireRefused = false;
+                    }
+                }
                 if (http2Key != null) {
                     try {
                         Http2Coalescing.Request coalescing =
                                 coalesce ? coalescing(ex, mode, hostAndPort, route.getFirst()) : null;
                         conn = server.http2Origins.stream(http2Key, coalescing,
                                 via != null ? null : chained(route.getFirst()), ex.flow, hostAndPort, ex.log,
-                                ProxyUtils.isHEAD(ex.request), Math.max(1000, connectTimeoutMillis(ex)));
+                                ProxyUtils.isHEAD(ex.request), Math.max(1000, connectTimeoutMillis(ex)), eligible,
+                                retireRefused);
                     } catch (IOException e) {
                         LOG.log(Level.DEBUG, ex.log + "no HTTP/2 stream to " + hostAndPort + ": " + e.getMessage());
                         server.stats.cluster(route.getFirst(), hostAndPort).cxPoolOverflow.inc();
@@ -4250,6 +4306,9 @@ final class ClientConnection implements Runnable {
                                 exhaustedNow(ex, stream, hostAndPort);
                             }
                             ex.unprocessedFailovers++;
+                            // (A failover from the proxy: the manager is asked again, as for a
+                            // retry, and may answer otherwise.)
+                            ex.looked = false;
                         }
                     }
                 } finally {
@@ -4257,6 +4316,8 @@ final class ClientConnection implements Runnable {
                     conn.close();
                 }
                 conn = null;
+                // (Routed again, without the proxies that left as many streams unprocessed as they may:
+                // the way its lookup chose, or after such a failover, the way the manager answers now.)
                 route = null;
             }
         }
@@ -7534,21 +7595,13 @@ final class ClientConnection implements Runnable {
      * that chained proxies open, never as their own requests.
      */
     private ServerConnection proxyConnection(Hop hop, Exchange ex, boolean sessionIdle) throws IOException {
-        return proxyConnection(hop, ex, sessionIdle, null);
-    }
-
-    /**
-     * As {@link #proxyConnection(Hop, Exchange, boolean)}, by {@code chosen} when the request's own
-     * lookup gave the route already (null to ask the manager). The manager is asked before an idle
-     * connection is taken: one its route no longer has is closed.
-     */
-    private ServerConnection proxyConnection(Hop hop, Exchange ex, boolean sessionIdle, List<ChainedProxy> chosen)
-            throws IOException {
         // (An HTTP proxy's: the plain session's tunnel to it, kept as its pinned requests' are.)
         String key = hop.mode() + "|" + hop.proxy + (hop.tls ? tlsIdentityKey(ex, Mode.TLS, hop.proxy) : "")
                 + ex.destinationAllowanceKey + (hop.tls ? "" : PINNED);
-        List<ChainedProxy> route = chosen != null ? chosen
-                : hop.parent != null ? DIRECT : chainedRoute(connectRequest(hop.proxy), ex);
+        // (The manager is asked once in a routing attempt, and before an idle connection is taken:
+        // one its route no longer has is closed. A hop through another hop is reached by that hop,
+        // whose tunnels the manager routes.)
+        List<ChainedProxy> route = hop.parent != null ? DIRECT : hopRoute(ex, hop);
         // (What outlier detection judges the tunnel's results on: this lookup's, each time.)
         if (route != null && route != DIRECT) ex.routeGiven = route;
         if (route == null) {
@@ -7564,7 +7617,14 @@ final class ClientConnection implements Runnable {
             throw new ConnectException("no route to " + hop.proxy);
         }
         if (sessionIdle) {
-            // (A stream's is claimed as it is taken.)
+            // (The routes compared, and their identities, are taken before the idle tunnel is: none
+            // of the manager's code runs while it is held. A hop through another hop is reached by
+            // that hop: the tunnel compared is the one to the outermost hop. A stream's is claimed
+            // as it is taken.)
+            List<ChainedProxy> compared = hop.parent == null ? route : hopRoute(ex, outermost(hop));
+            Map<String, ChainedProxy> comparedIdentities = compared == null ? null : identities(compared);
+            // (One outlier detection ejected takes no tunnel, the idle one either.)
+            if (comparedIdentities != null && hop.parent == null) dropEjected(comparedIdentities, hop.proxy);
             ServerConnection idle = ex.channel.multiplexed() ? takeStreamConnection(key, ex, hop.proxy)
                     : serverConnections.remove(key);
             if (!ex.channel.multiplexed() && idle != null && idle.claim(this) != ServerConnection.Claim.CLAIMED) {
@@ -7572,12 +7632,19 @@ final class ClientConnection implements Runnable {
                 idle = null;
             }
             try {
-                // (A hop through another hop is reached by that hop: its route is the parent's.)
-                ChainedProxy match = idle == null ? null
-                        : hop.parent != null ? idle.chainedProxy : routeMatch(route, idle.chainedProxy);
+                ChainedProxy match = null;
+                boolean routed = false;
+                if (idle != null) {
+                    ServerConnection held = idle;
+                    for (Hop h = hop; held != null && h.parent != null; h = h.parent) held = outward(held);
+                    // (One whose tunnels cannot be followed stays.)
+                    match = held == null || comparedIdentities == null ? null
+                            : comparedIdentities.get(held.routeIdentity);
+                    routed = match != null || held == null && hop.parent != null;
+                }
                 // (Not one that hands an HTTP chained proxy its requests: the CONNECT is the proxy's.)
-                if (idle != null && (hop.parent != null || match != null) && idle.isOpen()
-                        && idle.nextHopIsOrigin() && idle.take(server.upstreamLimits)) {
+                if (idle != null && routed && idle.isOpen() && idle.nextHopIsOrigin()
+                        && idle.take(server.upstreamLimits)) {
                     if (hop.parent == null) idle.chainedProxy = chained(match);
                     idle.flowContext = new FullFlowContext(ex.flow, hop.proxy, idle.chainedProxy, idle.remoteAddress,
                             idle::serverSslSession);
@@ -7586,8 +7653,8 @@ final class ClientConnection implements Runnable {
                     return idle;
                 }
             } catch (RuntimeException | Error e) {
-                // (A chained proxy's accessor threw: the tunnel, taken from the session's and so no
-                // longer closed with it, is closed here, its places in the limits with it.)
+                // (Whatever threw: the tunnel, taken from the session's and so no longer closed with
+                // it, is closed here, its places in the limits with it.)
                 if (idle != null) idle.close();
                 throw e;
             }
@@ -7604,10 +7671,23 @@ final class ClientConnection implements Runnable {
         Http2Origins.Key http2Key = server.http2Origins == null ? null
                 : http2Key(ex, Mode.TLS, hop.proxy, route.getFirst(), hop.parent, false);
         if (http2Key != null) {
+            // (One through a proxy the manager's answer has, as it was made; through a hop, one the
+            // manager still routes the outermost hop's tunnels for: routedBy.)
+            java.util.function.Predicate<Http2UpstreamConnection> eligible = null;
+            boolean retireRefused = true;
+            if (hop.parent != null && server.chainProxyManager != null) {
+                Hop outer = outermost(hop);
+                List<ChainedProxy> now = hopRoute(ex, outer);
+                if (now == null) throw new ConnectException("no route to " + outer.proxy);
+                eligible = routedBy(now, hop.parent);
+            } else if (server.chainProxyManager != null) {
+                eligible = goesThrough(route);
+                retireRefused = false;
+            }
             // (A proxy's connections are its own: never coalesced with another's.)
             ServerConnection stream = server.http2Origins.stream(http2Key, null,
                     hop.parent != null ? null : chained(route.getFirst()), ex.flow, hop.proxy, ex.log, false,
-                    Math.max(1000, connectTimeoutMillis(ex)));
+                    Math.max(1000, connectTimeoutMillis(ex)), eligible, retireRefused);
             if (stream != null) return stream;
         }
         boolean offerHttp2 = ex.offerHttp2;
@@ -7641,9 +7721,9 @@ final class ClientConnection implements Runnable {
      * @throws ConnectException if the proxy refused the tunnel
      */
     private ServerConnection connectThrough(Hop hop, String hostAndPort, Exchange ex, Mode mode) throws IOException {
-        List<ChainedProxy> chosen = ex.hopRoute;
-        ex.hopRoute = null;
-        ServerConnection tunnel = proxyConnection(hop, ex, false, chosen);
+        // (The way to the hop reached by the usual routes is the one the routing attempt's lookup
+        // gave, if it asked already: hopRoute. One through another hop goes through that hop.)
+        ServerConnection tunnel = proxyConnection(hop, ex, false);
         HttpResponse reply;
         try {
             HttpRequest connect = hop.connectTo(hostAndPort);
@@ -7698,7 +7778,9 @@ final class ClientConnection implements Runnable {
         Socket carrier;
         ByteReader in;
         OutputStream out;
+        String identity;
         try {
+            identity = proxyIdentity(hop.chained);
             if (tunnel instanceof Http2UpstreamStream stream) {
                 carrier = stream.tunnelSocket();
                 in = new ByteReader(carrier.getInputStream(), server.ioBuffers);
@@ -7708,7 +7790,7 @@ final class ClientConnection implements Runnable {
                 in = tunnel.in;
                 out = tunnel.out;
             }
-        } catch (IOException e) {
+        } catch (IOException | RuntimeException | Error e) {
             tunnel.close();
             throw e;
         }
@@ -7718,7 +7800,7 @@ final class ClientConnection implements Runnable {
         ex.attempt = serverContext;
         ServerConnection conn = new ServerConnection(
                 mode + "|" + hostAndPort + tlsIdentityKey(ex, mode, hostAndPort) + ex.destinationAllowanceKey,
-                hostAndPort, hop.chained, true, carrier,
+                hostAndPort, hop.chained, identity, true, carrier,
                 in, out, tunnel.remoteAddress, serverContext, server.trackers);
         holder[0] = conn;
         conn.transport = tunnel instanceof Http2UpstreamStream ? carrier : tunnel.transport;
@@ -8444,31 +8526,54 @@ final class ClientConnection implements Runnable {
     private ServerConnection lease(String hostAndPort, Exchange ex, List<ChainedProxy> route, Mode mode,
             int priorFailures, IOException prior, boolean reserved, boolean priorKnowledge) throws IOException {
         String hostKey = mode + "|" + hostAndPort;
-        List<ChainedProxy> healthy;
         String managerKey;
+        String routeKey = null;
+        ChainedProxy chosen = null;
+        String chosenIdentity = null;
         try {
             // A pooled connection to an upstream outlier detection ejected is not reused either.
-            healthy = healthyRoute(route, hostAndPort);
+            List<ChainedProxy> healthy = healthyRoute(route, hostAndPort);
             if (healthy == null && !reserved) throw new OutlierDetector.Ejected(hostAndPort);
-            // (The TLS identity and per-exchange allowance keep connections apart, while the per-host limit counts them all.)
+            if (healthy != null) route = healthy;
+            // (The TLS identity and per-exchange allowance keep connections apart, while the per-host
+            // limit counts them all.)
             managerKey = mitmPoolKey(mode) + tlsIdentityKey(ex, mode, hostAndPort) + ex.destinationAllowanceKey
                     + (priorKnowledge ? "|h2c" : "");
+            if (!reserved) {
+                // (What the chained proxy's getters say is taken before a connection is leased: none
+                // of its code runs between the pool handing one over and the lease being this
+                // exchange's.)
+                routeKey = routeKey(route.getFirst());
+                // (Another object for the same proxy may have made a pooled connection: the request
+                // gets its own one's filter, and the connection that object's identity.)
+                chosen = chained(route.getFirst());
+                // (The same proxy object's: its identity is its route key.)
+                chosenIdentity = via == null ? routeKey : null;
+            }
         } catch (Throwable t) {
             // (A reservation handed over is never left, whatever threw before the connect takes it.)
             if (reserved) server.pool.cancel(hostKey);
             throw t;
         }
-        if (healthy != null) route = healthy;
         ServerConnection conn = reserved ? null : server.pool.acquire(
-                hostKey + "|" + routeKey(route.getFirst()) + managerKey, hostKey, Math.max(1000, server.getConnectTimeout()),
-                this);
+                hostKey + "|" + routeKey + managerKey, hostKey, Math.max(1000, server.getConnectTimeout()), this);
+        while (conn != null && ownEjected(conn)) {
+            // (Made through another spelling of the proxy, one outlier detection ejected: the pool
+            // key, by the numeric address, does not tell them apart. It goes, its place in the pool
+            // with it, and the lease is a miss, or another of the pool's.)
+            ServerConnection.forEachOnItsOwn(List.of(conn), ServerConnection::close);
+            conn = server.pool.acquire(hostKey + "|" + routeKey + managerKey, hostKey,
+                    Math.max(1000, server.getConnectTimeout()), this);
+        }
         if (conn != null) {
             if (LOG.isLoggable(Level.DEBUG)) {
-                LOG.log(Level.DEBUG, ex.log + "reusing pooled " + conn);
+                LOG.log(Level.DEBUG, ex.log + "reusing a pooled connection to " + hostAndPort + " (" + routeKey + ")");
             }
             ServerConnection leased = conn;
-            // (Another object for the same proxy may have made it: the request gets its own one's filter.)
-            if (via == null) conn.chainedProxy = chained(route.getFirst());
+            if (via == null) {
+                conn.chainedProxy = chosen;
+                conn.routeIdentity = chosenIdentity;
+            }
             conn.flowContext = new FullFlowContext(ex.flow, hostAndPort, conn.chainedProxy, conn.remoteAddress,
                     leased::serverSslSession);
         } else {
@@ -8491,7 +8596,9 @@ final class ClientConnection implements Runnable {
                 }
                 ChainedProxy actual = conn.chainedProxy == null
                         ? ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION : conn.chainedProxy;
-                server.pool.register(conn, hostKey + "|" + routeKey(actual) + managerKey, hostKey);
+                // (What it went through as it was made: the proxy's getters are not asked again.)
+                String actualKey = conn.routeIdentity != null ? conn.routeIdentity : routeKey(actual);
+                server.pool.register(conn, hostKey + "|" + actualKey + managerKey, hostKey);
                 held = true;
             } finally {
                 if (!held) {
@@ -8533,38 +8640,84 @@ final class ClientConnection implements Runnable {
      * connection), by what it is, as {@link #routeHas}; null if none is.
      */
     private static ChainedProxy routeMatch(List<ChainedProxy> route, ChainedProxy proxy) {
-        String identity = proxyIdentity(proxy == null ? ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION : proxy);
-        for (ChainedProxy candidate : route) {
-            if (candidate == proxy || proxyIdentity(candidate).equals(identity)) return candidate;
-        }
-        return null;
+        return routeMatch(route, proxyIdentity(proxy));
     }
 
     /**
-     * What a chained proxy is, whichever object stands for it: its type, its address as it was
-     * given (not what it resolved to, which may change at each call), TLS, its credentials and its
-     * local address. Not its TLS context: a manager may give a new one at each call.
+     * The candidate of {@code route} that is the chained proxy {@code identity} names ({@link
+     * #proxyIdentity}); null if none is. By what each candidate is now: the same object with other
+     * settings is another proxy.
      */
-    private static String proxyIdentity(ChainedProxy proxy) {
-        if (proxy == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION) return "direct";
-        InetSocketAddress address = proxy.getChainedProxyAddress();
-        StringBuilder key = new StringBuilder().append(proxy.getChainedProxyType()).append(':');
-        key.append(address == null ? "?:0" : address.getHostString() + ":" + address.getPort());
-        if (proxy.requiresEncryption()) key.append(":tls");
-        if (proxy.getUsername() != null) key.append(":cred").append(credentialsId(proxy));
-        if (proxy.getLocalAddress() != null) key.append(":local").append(numeric(proxy.getLocalAddress()));
-        return key.toString();
+    private static ChainedProxy routeMatch(List<ChainedProxy> route, String identity) {
+        return identities(route).get(identity);
+    }
+
+    /**
+     * {@code route}'s candidates by what each is now ({@link #proxyIdentity}), the first of each:
+     * taken before a connection is, so that a connection's {@link ServerConnection#routeIdentity}
+     * is looked up in it with none of the candidates' code running.
+     */
+    private static Map<String, ChainedProxy> identities(List<ChainedProxy> route) {
+        Map<String, ChainedProxy> identities = new java.util.HashMap<>();
+        for (ChainedProxy candidate : route) {
+            String identity;
+            try {
+                identity = proxyIdentity(candidate);
+            } catch (RuntimeException e) {
+                // (One whose getters throw matches no connection: it fails only if it is connected to.)
+                LOG.log(Level.DEBUG, "chained proxy " + candidate.getClass().getName() + " failed: " + e);
+                continue;
+            }
+            identities.putIfAbsent(identity, candidate);
+        }
+        return identities;
+    }
+
+    /**
+     * What a chained proxy is, whichever object stands for it, as its connections are told apart
+     * in the pool and among HTTP/2 connections ({@link #routeKey}): its type, its address ({@link
+     * #addressKey}), TLS, its credentials and its local address; for an HTTP/2 proxy, that too, and
+     * its TLS context ({@link #http2ProxyKey}). Not an HTTP/1.1 proxy's TLS context: a manager may
+     * give a new one at each call.
+     */
+    static String proxyIdentity(ChainedProxy proxy) {
+        return proxy == null ? "direct" : routeKey(proxy);
+    }
+
+    /**
+     * What tells an HTTP/2 proxy's connections apart besides its route: HTTP/2, and over TLS its TLS
+     * context ({@link #http2ProxyKey}); nothing for any other proxy.
+     */
+    private static String protocolKey(ChainedProxy proxy) {
+        if (proxy.getChainedProxyType() != ChainedProxyType.HTTP || !proxy.http2()) return "";
+        return ":h2" + (proxy.requiresEncryption()
+                ? ":ctx" + Integer.toHexString(System.identityHashCode(proxy.getSslContext())) : "");
     }
 
     private static String routeKey(ChainedProxy proxy) {
         if (proxy == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION) {
             return "direct";
         }
-        InetSocketAddress address = proxy.getChainedProxyAddress();
-        return proxy.getChainedProxyType() + ":" + (address == null ? "?:0" : numeric(address))
+        return routeKey(proxy, proxy.getChainedProxyAddress());
+    }
+
+    /** {@link #routeKey(ChainedProxy)} with {@code address}, the proxy's address as read already. */
+    private static String routeKey(ChainedProxy proxy, InetSocketAddress address) {
+        return proxy.getChainedProxyType() + ":" + (address == null ? "?:0" : addressKey(proxy, address))
                 + (proxy.requiresEncryption() ? ":tls" : "")
                 + (proxy.getUsername() != null ? ":cred" + credentialsId(proxy) : "")
-                + (proxy.getLocalAddress() != null ? ":local" + numeric(proxy.getLocalAddress()) : "");
+                + (proxy.getLocalAddress() != null ? ":local" + numeric(proxy.getLocalAddress()) : "")
+                + protocolKey(proxy);
+    }
+
+    /**
+     * A chained proxy's {@code address} as it tells the proxy apart: by its number and port ({@link
+     * #numeric}), whatever name it was given, as connections to it are the same whatever the name;
+     * for a proxy reached over TLS, by the name too, which its connections' SNI and certificate check
+     * use.
+     */
+    private static String addressKey(ChainedProxy proxy, InetSocketAddress address) {
+        return (proxy.requiresEncryption() ? address.getHostString() + "/" : "") + numeric(address);
     }
 
     /** {@code address} by its number and port, whatever name it was made with; by its name when it is unresolved. */
@@ -8740,7 +8893,7 @@ final class ClientConnection implements Runnable {
             if (candidate == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION || ex.proxyKeys.containsKey(candidate)) {
                 continue;
             }
-            String identity = proxyIdentity(candidate);
+            String identity = unprocessedIdentity(candidate);
             int n = 0;
             while (held.contains("#" + n + "|" + identity)) n++;
             String key = "#" + n + "|" + identity;
@@ -8851,8 +9004,103 @@ final class ClientConnection implements Runnable {
 
     /** The routes for {@code ex}'s request to {@code hostAndPort}, as {@link #routeFor}, only asked for: none taken. */
     private List<ChainedProxy> lookupFor(Exchange ex, String hostAndPort) {
-        // (A pinned plain session's request is routed by its target, as its CONNECT was.)
-        return lookupRoute(ex.proxyForm || ex.pinnedPlain ? connectRequest(hostAndPort) : ex.request, ex);
+        // (Asked once in a routing attempt, whatever needs the routes: HTTP/3, the connection at
+        // hand, a new one, outlier detection. A retry asks again.)
+        if (ex.looked && hostAndPort.equals(ex.lookedFor)) return ex.lookup;
+        List<ChainedProxy> route = askFor(ex, hostAndPort);
+        ex.looked = true;
+        ex.lookedFor = hostAndPort;
+        ex.lookup = route;
+        return route;
+    }
+
+    /**
+     * The manager's routes for {@code ex}'s request to {@code hostAndPort}, asked now: {@link
+     * #lookupFor} keeps them for the routing attempt. A proxy request's, and a pinned plain
+     * session's, are asked for as a {@code CONNECT} to the target; a pinned TLS session's request
+     * as it is, at the session's target ({@link #sessionRequest}): the client's {@code Host} does
+     * not steer it.
+     */
+    private List<ChainedProxy> askFor(Exchange ex, String hostAndPort) {
+        HttpRequest request = ex.proxyForm || ex.pinnedPlain ? connectRequest(hostAndPort)
+                : ex.pinned ? sessionRequest(ex.request, hostAndPort) : ex.request;
+        return lookupRoute(request, ex);
+    }
+
+    /**
+     * {@code request}, a pinned TLS session's, as the manager is asked about it: a copy, its body
+     * too if it was buffered, with its target made absolute to the session's authority {@code
+     * hostAndPort} ({@code https}, the session's host and port) and its {@code Host} that authority.
+     */
+    private static HttpRequest sessionRequest(HttpRequest request, String hostAndPort) {
+        String path = request.uri();
+        if (ProxyUtils.isAbsoluteUri(path)) {
+            int at = path.indexOf('/', path.indexOf("://") + 3);
+            path = at < 0 ? "/" : path.substring(at);
+        } else if (!path.startsWith("/")) {
+            // (An asterisk-form target: the authority alone.)
+            path = "";
+        }
+        HttpRequest asked = copy(request);
+        asked.setUri("https://" + hostAndPort + path);
+        asked.headers().set(HttpHeaderNames.HOST, hostAndPort);
+        return asked;
+    }
+
+    /**
+     * Whether an HTTP/2 connection made through the tunnel to {@code level}'s proxy (its carrier's)
+     * goes the way {@code now} routes the outermost hop's tunnels: the tunnel to that hop it goes
+     * through has one of {@code now}'s proxies. One whose tunnels cannot be followed does.
+     */
+    private static java.util.function.Predicate<Http2UpstreamConnection> routedBy(List<ChainedProxy> now, Hop level) {
+        // (Its identities taken now, once: the check runs under the connections' lock, and compares
+        // them with each tunnel's, taken as it was made.)
+        java.util.Set<String> identities = identities(now).keySet();
+        return c -> {
+            ServerConnection held = outward(c.carrier);
+            for (Hop h = level; held != null && h.parent != null; h = h.parent) held = outward(held);
+            return held == null || identities.contains(held.routeIdentity);
+        };
+    }
+
+    /**
+     * The manager's routes for the tunnels to {@code hop}'s proxy, a hop reached by the usual routes
+     * ({@code hop.parent} null): asked once in a routing attempt, by whatever needs them first (a
+     * connection at hand through the hop, an HTTP/2 connection through it, a new tunnel).
+     */
+    private List<ChainedProxy> hopRoute(Exchange ex, Hop hop) {
+        if (!hop.proxy.equals(ex.hopAskedFor)) {
+            ex.hopRoute = chainedRoute(connectRequest(hop.proxy), ex);
+            ex.hopAskedFor = hop.proxy;
+        }
+        return ex.hopRoute;
+    }
+
+    /**
+     * Whether an HTTP/2 connection goes through {@code route}'s first proxy (directly, for the
+     * direct route), the one its streams are given ({@link Http2Origins#stream}), by what that proxy
+     * was when the connection was made: its identity is taken now, once, the check running under
+     * the connections' lock. (Its key names that proxy already: this keeps a proxy object whose
+     * getters changed since off a connection made as it was.)
+     */
+    private static java.util.function.Predicate<Http2UpstreamConnection> goesThrough(List<ChainedProxy> route) {
+        String identity = proxyIdentity(route.getFirst());
+        return c -> identity.equals(c.carrier.routeIdentity);
+    }
+
+    /** The hop {@code hop} is reached through, reached by the usual routes itself. */
+    private static Hop outermost(Hop hop) {
+        while (hop.parent != null) hop = hop.parent;
+        return hop;
+    }
+
+    /**
+     * The tunnel {@code conn} goes through to the hop outside its own (for a stream, its
+     * connection's), or null if there is none to follow.
+     */
+    private static ServerConnection outward(ServerConnection conn) {
+        if (conn instanceof Http2UpstreamStream stream) conn = stream.carrier();
+        return conn == null ? null : conn.through;
     }
 
     /** The chained proxy manager's routes for {@code request}, as {@link #lookupRoute}. */
@@ -9140,6 +9388,47 @@ final class ClientConnection implements Runnable {
      */
     private boolean closedByProxy() {
         return closed || owner.closed;
+    }
+
+    /**
+     * Drops from {@code identities} ({@link #identities}) the candidates outlier detection ejected
+     * for {@code hostAndPort}, and any whose getters throw as it is asked.
+     */
+    private void dropEjected(Map<String, ChainedProxy> identities, String hostAndPort) {
+        identities.values().removeIf(candidate -> {
+            try {
+                return outlierEjected(chained(candidate), hostAndPort);
+            } catch (RuntimeException e) {
+                return true;
+            }
+        });
+    }
+
+    /**
+     * Whether {@code conn}, which this exchange holds, hands its requests to the origin ({@link
+     * ServerConnection#nextHopIsOrigin}): if its chained proxy's getter throws, the connection goes,
+     * its places in the upstream's limits with it, and the exception with it.
+     */
+    private boolean nextHopIsOrigin(ServerConnection conn, String key) {
+        try {
+            return conn.nextHopIsOrigin();
+        } catch (RuntimeException | Error e) {
+            serverConnections.remove(key, conn);
+            StreamServerConnections streams = streamConnections;
+            if (streams != null) streams.remove(conn);
+            conn.close();
+            throw e;
+        }
+    }
+
+    /**
+     * Whether outlier detection has ejected the upstream {@code conn} went through as it was made
+     * ({@link ServerConnection#outlierKey}): no chained proxy's code runs.
+     */
+    private boolean ownEjected(ServerConnection conn) {
+        OutlierDetector outliers = server.outlierDetector;
+        String outlierKey = conn.outlierKey;
+        return outliers != null && via == null && outlierKey != null && outliers.ejected(outlierKey);
     }
 
     /** Whether outlier detection has ejected the upstream through {@code proxy} (null for none) to {@code hostAndPort}. */
@@ -9452,6 +9741,9 @@ final class ClientConnection implements Runnable {
         HttpFilters filters = ex.filters;
         HostAndPort target = HostAndPort.parse(hostAndPort, 80);
         InetSocketAddress remote;
+        // (The chained proxy's address, read once: what the socket connects to and what the connection
+        // is said to go through are the same, whatever another call would answer.)
+        InetSocketAddress given = null;
         if (proxy == null) {
             remote = ex.takePreResolved(hostAndPort);
             if (remote == null) {
@@ -9462,6 +9754,7 @@ final class ClientConnection implements Runnable {
             if (remote == null) {
                 throw new ConnectException("chained proxy has no address");
             }
+            given = remote;
             // Through the proxy's resolver, and judged (an UpstreamProxyManager's are the operator's; others' are not)
             ex.flow.markFirst(ClientFlowContext.DNS_START);
             try {
@@ -9484,9 +9777,16 @@ final class ClientConnection implements Runnable {
         filters.proxyToServerConnectionStarted();
         Socket plain = new Socket(Proxy.NO_PROXY);
         try {
+            // (What the chained proxy is, taken before the socket connects: none of its code runs
+            // between connecting and the connection being made. Its getters' failures fail this
+            // attempt, as any other here, and the next route is tried.)
+            // What the proxy says it is (its type, TLS, credentials, local address) is read once too:
+            // the connection is made, and authenticated, as it is said to go through.
+            ChainedProxy seen = proxy == null ? null : new ProxySeen(proxy, given);
+            String identity = seen == null ? "direct" : routeKey(seen, given);
             server.socketBuffers.upstream(plain);
-            InetSocketAddress local = proxy != null && proxy.getLocalAddress() != null
-                    ? proxy.getLocalAddress() : server.localAddress;
+            InetSocketAddress local = seen != null && seen.getLocalAddress() != null
+                    ? seen.getLocalAddress() : server.localAddress;
             if (local != null) {
                 plain.bind(local);
             }
@@ -9513,8 +9813,8 @@ final class ClientConnection implements Runnable {
             }
 
             Socket active = plain;
-            if (proxy != null && proxy.requiresEncryption()) {
-                SSLContext context = proxy.getSslContext();
+            if (seen != null && seen.requiresEncryption()) {
+                SSLContext context = seen.getSslContext();
                 if (context == null) {
                     throw new ConnectException("chained proxy requires encryption but has no SSLContext");
                 }
@@ -9543,10 +9843,13 @@ final class ClientConnection implements Runnable {
             if (http2) {
                 // HTTP/2 to the proxy (ALPN h2, or prior knowledge): a connection to it, not to the
                 // server, which streams on it reach. Its frames count in the proxy's cluster.
-                ServerConnection carrier = new ServerConnection(proxyKey.toString(), proxyKey.authority(), proxy, false,
+                ServerConnection carrier = new ServerConnection(proxyKey.toString(), proxyKey.authority(), proxy, identity,
+                        false,
                         active, null, null, remote, serverContext, server.trackers);
                 holder[0] = carrier;
                 carrier.http2 = true;
+                carrier.connectedAs = seen;
+                carrier.outlierKey = OutlierDetector.key(seen, hostAndPort);
                 carrier.cluster = cluster;
                 if (cluster.enabled) {
                     carrier.countedAt = ClientFlowContext.now();
@@ -9554,7 +9857,7 @@ final class ClientConnection implements Runnable {
                 }
                 return carrier;
             }
-            ChainedProxyType type = proxy == null ? null : proxy.getChainedProxyType();
+            ChainedProxyType type = seen == null ? null : seen.getChainedProxyType();
             boolean socks = type == ChainedProxyType.SOCKS4 || type == ChainedProxyType.SOCKS5;
 
             Supplier<FullFlowContext> currentContext =
@@ -9576,12 +9879,12 @@ final class ClientConnection implements Runnable {
                         hostAndPort, type, remote);
             }
             if (type == ChainedProxyType.SOCKS4) {
-                Socks.connect4(rawIn, rawOut, target.host(), target.port(), proxy.getUsername());
+                Socks.connect4(rawIn, rawOut, target.host(), target.port(), seen.getUsername());
             } else if (type == ChainedProxyType.SOCKS5) {
-                Socks.connect5(rawIn, rawOut, target.host(), target.port(), proxy.getUsername(), proxy.getPassword());
+                Socks.connect5(rawIn, rawOut, target.host(), target.port(), seen.getUsername(), seen.getPassword());
             }
             if (type == ChainedProxyType.HTTP && mode != Mode.PLAIN) {
-                HttpRequest connectRequest = upstreamConnectRequest(ex.request, hostAndPort, proxy);
+                HttpRequest connectRequest = upstreamConnectRequest(ex.request, hostAndPort, seen);
                 proxy.filterRequest(connectRequest);
                 stripRequestHeaders(connectRequest.headers());
                 traceUpstream(ex, connectRequest.headers());
@@ -9618,9 +9921,10 @@ final class ClientConnection implements Runnable {
                 reader = new ByteReader(serverInput(active, currentContext, cluster), server.ioBuffers);
                 output = new PooledOutputStream(serverOutput(active, currentContext, cluster), server.ioBuffers);
             }
-            holder[0] = new ServerConnection(mode + "|" + hostAndPort, hostAndPort, proxy, mode != Mode.PLAIN,
+            holder[0] = new ServerConnection(mode + "|" + hostAndPort, hostAndPort, proxy, identity, mode != Mode.PLAIN,
                     active, reader, output, remote, serverContext, server.trackers);
             ServerConnection created = holder[0];
+            created.outlierKey = OutlierDetector.key(seen, hostAndPort);
             created.transport = plain;
             created.tlsPending = deferTls;
             if (mode == Mode.TLS && !deferTls) created.tlsContext = ex.serverTlsContext;
@@ -9687,7 +9991,7 @@ final class ClientConnection implements Runnable {
 
     /**
      * What tells chained HTTP/2 proxies apart when their unprocessed streams are counted: what the
-     * candidate is ({@link #proxyIdentity}), and its order among the candidates alike when its
+     * candidate is ({@link #unprocessedIdentity}), and its order among the candidates alike when its
      * object was first offered ({@link #offered}, {@link Exchange#proxyKeys}). Two candidates alike
      * but for their TLS contexts are two; one name that resolves to another address at each call
      * is one. A candidate never offered is told by what it is alone.
@@ -9702,7 +10006,124 @@ final class ClientConnection implements Runnable {
     private static String unprocessedKey(Exchange ex, ChainedProxy proxy) {
         keyOffered(ex);
         String key = ex.proxyKeys == null ? null : ex.proxyKeys.get(proxy);
-        return key != null ? key : proxyIdentity(proxy);
+        return key != null ? key : unprocessedIdentity(proxy);
+    }
+
+    /**
+     * What a chained proxy is when its unprocessed streams are counted ({@link #unprocessedKey}): its
+     * type, its address as it was given (not what it resolved to, which may change at each call),
+     * TLS, its credentials and its local address.
+     */
+    private static String unprocessedIdentity(ChainedProxy proxy) {
+        if (proxy == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION) return "direct";
+        InetSocketAddress address = proxy.getChainedProxyAddress();
+        StringBuilder key = new StringBuilder().append(proxy.getChainedProxyType()).append(':');
+        key.append(address == null ? "?:0" : address.getHostString() + ":" + address.getPort());
+        if (proxy.requiresEncryption()) key.append(":tls");
+        if (proxy.getUsername() != null) key.append(":cred").append(credentialsId(proxy));
+        if (proxy.getLocalAddress() != null) key.append(":local").append(numeric(proxy.getLocalAddress()));
+        return key.toString();
+    }
+
+    /**
+     * A chained proxy as its getters answered once ({@link #connectVia}): what a connection is made
+     * and authenticated with, and said to go through, is the same, whatever later calls would
+     * answer. Its hooks are the proxy's own.
+     */
+    private static final class ProxySeen implements ChainedProxy {
+        private final ChainedProxy proxy;
+        private final InetSocketAddress address;
+        private final InetSocketAddress local;
+        private final ChainedProxyType type;
+        private final String username;
+        private final String password;
+        private final boolean tls;
+        private final boolean http2;
+        private final SSLContext context;
+
+        ProxySeen(ChainedProxy proxy, InetSocketAddress address) {
+            this.proxy = proxy;
+            this.address = address;
+            this.type = proxy.getChainedProxyType();
+            this.local = proxy.getLocalAddress();
+            this.username = proxy.getUsername();
+            // (Only what the connection uses is read: a password with a user, or for SOCKS5; HTTP/2
+            // for an HTTP proxy.)
+            this.password = username != null || type == ChainedProxyType.SOCKS5 ? proxy.getPassword() : null;
+            this.tls = proxy.requiresEncryption();
+            this.http2 = type == ChainedProxyType.HTTP && proxy.http2();
+            this.context = tls ? proxy.getSslContext() : null;
+        }
+
+        @Override
+        public InetSocketAddress getChainedProxyAddress() {
+            return address;
+        }
+
+        @Override
+        public InetSocketAddress getLocalAddress() {
+            return local;
+        }
+
+        @Override
+        public ChainedProxyType getChainedProxyType() {
+            return type;
+        }
+
+        @Override
+        public String getUsername() {
+            return username;
+        }
+
+        @Override
+        public String getPassword() {
+            return password;
+        }
+
+        @Override
+        public boolean requiresEncryption() {
+            return tls;
+        }
+
+        @Override
+        public boolean http2() {
+            return http2;
+        }
+
+        @Override
+        public SSLContext getSslContext() {
+            return context;
+        }
+
+        @Override
+        public void configure(SSLSocket socket, boolean clientMode) {
+            proxy.configure(socket, clientMode);
+        }
+
+        @Override
+        public org.microproxy.KeyMaterial getKeyMaterial(String serverName) {
+            return proxy.getKeyMaterial(serverName);
+        }
+
+        @Override
+        public void filterRequest(HttpObject httpObject) {
+            proxy.filterRequest(httpObject);
+        }
+
+        @Override
+        public void connectionSucceeded() {
+            proxy.connectionSucceeded();
+        }
+
+        @Override
+        public void connectionFailed(Throwable cause) {
+            proxy.connectionFailed(cause);
+        }
+
+        @Override
+        public void disconnected() {
+            proxy.disconnected();
+        }
     }
 
     /** Tells {@code proxy}'s credentials apart without naming them (SHA-256, shortened). */
@@ -9818,7 +10239,12 @@ final class ClientConnection implements Runnable {
             ChainedProxy proxy, Mode mode) throws IOException {
         ServerConnection conn = null;
         try {
-            HttpRequest connect = proxy != null ? upstreamConnectRequest(ex.request, hostAndPort, proxy)
+            // (What the stream's connection went through, taken as it was made: none of the proxy's
+            // code runs for it.)
+            String identity = proxy == null ? "direct" : stream.routeIdentity;
+            // (Its credentials are those its connection was made with, as its identity is.)
+            ChainedProxy as = stream.connection().carrier.connectedAs;
+            HttpRequest connect = proxy != null ? upstreamConnectRequest(ex.request, hostAndPort, as != null ? as : proxy)
                     : connectRequest(hostAndPort);
             if (proxy != null) proxy.filterRequest(connect);
             stripRequestHeaders(connect.headers());
@@ -9855,10 +10281,12 @@ final class ClientConnection implements Runnable {
             ByteReader reader = new ByteReader(trackedInput(active.getInputStream(), currentContext), server.ioBuffers);
             OutputStream output = new PooledOutputStream(trackedOutput(active.getOutputStream(), currentContext),
                     server.ioBuffers);
-            conn = new ServerConnection(mode + "|" + hostAndPort, hostAndPort, proxy, true, active, reader, output,
+            conn = new ServerConnection(mode + "|" + hostAndPort, hostAndPort, proxy, identity, true, active, reader,
+                    output,
                     stream.remoteAddress, new FullFlowContext(ex.flow, hostAndPort, proxy, stream.remoteAddress,
                             serverSession(holder)), server.trackers);
             holder[0] = conn;
+            conn.outlierKey = stream.outlierKey;
             ServerConnection created = conn;
             created.transport = tunnel;
             created.through = stream;

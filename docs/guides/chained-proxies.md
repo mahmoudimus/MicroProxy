@@ -8,7 +8,34 @@ MicroProxy in front of (or behind) a corporate proxy.
 Chained proxies are HTTP (with Basic credentials, optionally over TLS, spoken to in HTTP/1.1 or
 [HTTP/2](#http2-to-chained-proxies)), SOCKS4a and SOCKS5 (with username/password). A `ChainedProxyManager` chooses them per request, as a list of candidates: the
 proxy falls back to the next proxy or a direct connection when one fails, optionally with
-exponential backoff between attempts. `UpstreamProxyManager` configures them from proxy URLs,
+exponential backoff between attempts. The manager is asked again for every request, also one
+that could reuse a connection: a kept-alive client connection's, an HTTP/2 client's, or an
+intercepted session's. It is asked once per routing attempt, and a retry asks again, as does a
+failover from an HTTP/2 chained proxy that left the request's streams unprocessed. A request
+sent again because its connection turned out stale, or because a coalesced HTTP/2 connection
+answered `421`, stays in its attempt and goes the way that answer gave. The request
+takes that connection only if the manager's list still has its proxy, and otherwise goes on a new
+connection. A manager that returns a different proxy each time, round-robin for example, therefore
+closes the kept connection on every request. An HTTP/2 proxy over TLS keeps its connection only
+while the manager returns the same `SSLContext` instance for it, and the shared pool keys its
+connections the same way, so a fresh `SSLContext` on every call means no pooled connection. A
+request inside an intercepted TLS session reaches the manager as a copy, with its method, path and
+headers, its target made absolute to the session's host and port, and its `Host` set to match, so
+the client's `Host` cannot change the route. A request in absolute form inside a session, and one
+in a plain HTTP session after a `CONNECT`, reach it as a `CONNECT` to the target's host and port.
+With outlier detection, the manager may also be asked about an ejected endpoint, besides the
+request's own question, to see whether any of its routes is still in service. An origin that
+authenticates the connection rather than each request (NTLM, Negotiate) inside an intercepted
+session needs a manager that answers the session's requests with the same route, since a changed
+answer closes the connection between the legs of the handshake.
+The list's proxies are compared by what they are, not by which object stands for them: type,
+address, TLS, credentials and local address. A plain proxy is named by its numeric address,
+whatever name it was given, so two names for it share its connections. A proxy over TLS is named
+by its name too, which its SNI and certificate check use. A `ChainedProxy` object's getters must
+return the same values every time they are called and must not throw: MicroProxy may read each of
+them more than once, and at different times, for one connection. To route a request another way,
+or with other credentials, the manager returns another object.
+`UpstreamProxyManager` configures them from proxy URLs,
 `NO_PROXY` rules or the environment; a [Starlark script's `upstream` hook](../reference/starlark-api.md)
 can choose them too.
 

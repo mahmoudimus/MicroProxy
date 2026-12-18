@@ -213,6 +213,8 @@ final class Http2UpstreamConnection extends Http2Endpoint {
      * drain timeout. Unlike {@link #goingAway}, the streams already reserved may still be opened.
      */
     private UpstreamConnectionLimits.Reason retired;
+    /** Taken out of service with no streams ({@link #retireUnused}). Guarded by stateLock. */
+    private boolean unused;
     /**
      * The drain timeout passed with tunnels still open ({@link #drainTimedOut}): the other streams
      * were failed, and the streams reserved but not yet opened are refused ({@link Unprocessed}).
@@ -1054,7 +1056,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
     boolean usable() {
         stateLock.lock();
         try {
-            return !goingAway && !closed && retired == null;
+            return !goingAway && !closed && retired == null && !unused;
         } finally {
             stateLock.unlock();
         }
@@ -1073,7 +1075,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
         StreamState s = null;
         stateLock.lock();
         try {
-            if (goingAway || closed || retired != null) return null;
+            if (goingAway || closed || retired != null || unused) return null;
             if (!tunnel && limits.expired(carrier.openedAt, System.nanoTime())) {
                 retiring = retired = UpstreamConnectionLimits.Reason.MAX_DURATION;
             } else if (reserved < peerSettings.maxConcurrentStreams()) {
@@ -1099,12 +1101,29 @@ final class Http2UpstreamConnection extends Http2Endpoint {
     void retire(UpstreamConnectionLimits.Reason reason) {
         stateLock.lock();
         try {
-            if (goingAway || closed || retired != null) return;
+            if (goingAway || closed || retired != null || unused) return;
             retired = reason;
         } finally {
             stateLock.unlock();
         }
         retired(reason);
+    }
+
+    /**
+     * Closes the connection if no stream is reserved on it, for {@code why}: checked, and the
+     * connection marked to take no new streams, under the reservation lock, so a stream reserved
+     * meanwhile keeps it open. Not counted as the upstream limits' retirements are.
+     */
+    void retireUnused(String why) {
+        stateLock.lock();
+        try {
+            if (reserved > 0 || goingAway || closed || retired != null || unused) return;
+            unused = true;
+        } finally {
+            stateLock.unlock();
+        }
+        origins.remove(this);
+        shutdown(why);
     }
 
     /**

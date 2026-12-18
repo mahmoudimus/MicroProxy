@@ -1370,8 +1370,11 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
             return;
         }
         Mutability mu = Mutability.create("upstream");
-        // Without the flow context, an intercepted request's scheme is unknown; guess from the port.
-        boolean secure = request.uri().startsWith("/") && request.headers().get(HttpHeaderNames.HOST) != null
+        // An intercepted TLS session's request is asked about in absolute form, https; without the
+        // flow context, one in origin form is guessed from the port. (A proxy request's absolute
+        // http:// form is not TLS.)
+        boolean secure = request.uri().regionMatches(true, 0, "https://", 0, 8)
+                || request.uri().startsWith("/") && request.headers().get(HttpHeaderNames.HOST) != null
                 && request.headers().get(HttpHeaderNames.HOST).endsWith(":443");
         ScriptContext ctx = new ScriptContext(client.getClientAddress(), client.getUserName(), -1, secure, mu);
         try {
