@@ -992,6 +992,11 @@ public final class Recovery {
      * @param id the space
      * @return nanoseconds
      */
+    /** Three times {@code pto}, or {@link Long#MAX_VALUE} past what a long counts: an initial RTT may be that long. */
+    static long threeTimes(long pto) {
+        return pto > Long.MAX_VALUE / 3 ? Long.MAX_VALUE : 3 * pto;
+    }
+
     public long pto(SpaceId id) {
         long maxAckDelay = id == SpaceId.DATA ? ackFrequency.maxAckDelayForPto() : 0;
         return path.rtt.ptoBase() + maxAckDelay;
@@ -1058,7 +1063,9 @@ public final class Recovery {
             timers.stop(Timer.IDLE);
             return;
         }
-        timers.set(Timer.IDLE, now + Math.max(idleTimeout, 3 * pto(id)));
+        long timeout = Math.max(idleTimeout, threeTimes(pto(id)));
+        // (A clock may start near the end of a long: past it, the time never comes.)
+        timers.set(Timer.IDLE, now > Long.MAX_VALUE - timeout ? Long.MAX_VALUE : now + timeout);
     }
 
     /**

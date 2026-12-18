@@ -1003,6 +1003,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     private void goLive() {
         // A platform, non-daemon acceptor keeps the JVM alive while the proxy runs, like Netty's
         // event loops did; all per-connection work happens on (daemon) virtual threads.
+        overload.onTimeoutsScaled(() -> connections.forEach(ClientConnection::idleTimeoutScaled));
         overload.start();
         acceptor = Thread.ofPlatform().name(name + "-acceptor").daemon(false).start(this::acceptLoop);
         state.compareAndSet(ServerState.INITIALIZING, ServerState.LIVE);
@@ -1451,6 +1452,11 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
      */
     int clientIdleTimeoutMillis() {
         return overload.reduceMillis(org.microproxy.OverloadManager.Timer.IDLE_CONNECTION, idleTimeoutMillis());
+    }
+
+    /** The limits of QUIC's idle timeout on the open HTTP/3 connections, in ms, 0 for none; for tests. */
+    java.util.List<Integer> http3IdleLimits() {
+        return connections.stream().map(ClientConnection::http3IdleLimit).filter(java.util.Objects::nonNull).toList();
     }
 
     /** HTTP/1's {@code request_head_timeout} as {@code reduce_timeouts} makes it now (zero for none). */

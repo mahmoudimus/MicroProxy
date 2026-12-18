@@ -274,6 +274,67 @@ class OverloadManagerTest {
                 "every heap pool counts");
     }
 
+    /** What follows the scale may take its time, which another refresh does not wait for. */
+    @Test
+    void waitsFollowTheScaleWithoutHoldingUpTheNextRefresh() throws Exception {
+        AtomicLong used = new AtomicLong();
+        OverloadProbe.Handle o = OverloadProbe.create(OverloadManager.builder().heapMonitor(1000)
+                .action(OverloadAction.REDUCE_TIMEOUTS, Trigger.threshold(0.9)).build(), 0, used::get, -1, StatsRegistry.create());
+        List<Double> scales = new java.util.concurrent.CopyOnWriteArrayList<>();
+        o.onTimeoutsScaled(() -> {
+            scales.add(o.scale(OverloadAction.REDUCE_TIMEOUTS));
+            Thread other = Thread.ofPlatform().daemon().start(o::refresh);
+            try {
+                assertTrue(other.join(Duration.ofSeconds(10)), "the other refresh waits");
+            } catch (InterruptedException e) {
+                throw new AssertionError(e);
+            }
+        });
+        o.notifyGc(950);
+        assertEquals(List.of(1.0), scales);
+        o.notifyGc(960);
+        assertEquals(List.of(1.0), scales, "the same scale");
+        o.notifyGc(100);
+        assertEquals(List.of(1.0, 0.0), scales);
+    }
+
+    /**
+     * Once stop() returns, nothing it stopped runs: not what follows a change of the scale either, even
+     * with its thread interrupted (whose interrupt it keeps).
+     */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void stopWaitsForWhatFollowsTheScale(boolean interrupted) throws Exception {
+        AtomicLong used = new AtomicLong();
+        OverloadProbe.Handle o = OverloadProbe.create(OverloadManager.builder().heapMonitor(1000)
+                .action(OverloadAction.REDUCE_TIMEOUTS, Trigger.threshold(0.9)).build(), 0, used::get, -1, StatsRegistry.create());
+        java.util.concurrent.CountDownLatch inCallback = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        List<String> order = new java.util.concurrent.CopyOnWriteArrayList<>();
+        o.onTimeoutsScaled(() -> {
+            inCallback.countDown();
+            try {
+                release.await(10, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                throw new AssertionError(e);
+            }
+            order.add("callback");
+        });
+        Thread gc = Thread.ofPlatform().daemon().start(() -> o.notifyGc(950));
+        assertTrue(inCallback.await(10, java.util.concurrent.TimeUnit.SECONDS));
+        Thread stopping = Thread.ofPlatform().daemon().start(() -> {
+            if (interrupted) Thread.currentThread().interrupt();
+            o.stop();
+            order.add(Thread.currentThread().isInterrupted() == interrupted ? "stopped" : "interrupt lost");
+        });
+        // It returned, or it waits for the callback to end.
+        while (stopping.isAlive() && !o.waitsForCallbacks(stopping)) Thread.onSpinWait();
+        release.countDown();
+        stopping.join(10_000);
+        gc.join(10_000);
+        assertEquals(List.of("callback", "stopped"), order);
+    }
+
     @Test
     void theRealGarbageCollectorsAreListenedToUntilStopped() {
         // A started manager without a timer refresh (a long interval) refreshes only when a

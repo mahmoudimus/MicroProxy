@@ -573,6 +573,7 @@
       "requirement_level": "MUST",
       "implementation": [
         "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#idleTimeout",
+        "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#limitIdleTimeout",
         "quic/src/main/java/io/github/mahmoudimus/quic/connection/Connection.java#resetKeepAlive",
         "quic/src/main/java/io/github/mahmoudimus/quic/connection/TransportConfig.java#maxIdleTimeout",
         "quic/src/main/java/io/github/mahmoudimus/quic/connection/TransportConfig.java#keepAliveInterval"
@@ -580,11 +581,13 @@
       "tests": [
         "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#idleTimeout",
         "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#idleTimeoutIsTheMinimumOfBothSides",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/IdleLimitTest.java#thePeerIsToldWhenTheLimitEndsTheConnection",
+        "quic/src/test/java/io/github/mahmoudimus/quic/connection/IdleLimitTest.java#threeProbeTimeoutsAreTheLeast",
         "quic/src/test/java/io/github/mahmoudimus/quic/connection/ConnectionTest.java#keepAlive"
       ],
       "status": "supported",
       "issue": null,
-      "notes": "Idle timeout is the smaller non-zero value of both sides; keep-alive PINGs."
+      "notes": "Idle timeout is the smaller non-zero value of both sides; keep-alive PINGs. An endpoint may limit it further on its side, and then closes with CONNECTION_CLOSE."
     },
     {
       "id": "rfc9000.close.immediate",

@@ -13,6 +13,7 @@ import static org.microproxy.TestSupport.eventually;
 import com.sun.net.httpserver.HttpServer;
 import io.github.mahmoudimus.http2.ErrorCode;
 import io.github.mahmoudimus.http2.Frame;
+import io.github.mahmoudimus.http3.Http3ErrorCode;
 import io.github.mahmoudimus.http3.Http3FrameWriter;
 import io.github.mahmoudimus.quic.QuicClient;
 import io.github.mahmoudimus.quic.QuicConnection;
@@ -38,8 +39,10 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -534,6 +537,52 @@ class OverloadActionsTest {
     }
 
     // --- stop_accepting_connections, reject_incoming_connections -------------------------------
+
+    @Test
+    void anIdleHttp3ConnectionIsClosedAtTheReducedIdleTimeoutAndOneInUseIsNot() throws Exception {
+        CountDownLatch answer = new CountDownLatch(1);
+        SelfSignedSslContextSource tls = new SelfSignedSslContextSource();
+        origin = TestSupport.origin(exchange -> {
+            if (exchange.getRequestURI().getPath().equals("/slow")) {
+                try {
+                    answer.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            TestSupport.fixed(200, "done").handle(exchange);
+        });
+        proxy = TestBootstrap.bootstrap().withPort(0).withMetrics(true).withSslContextSource(tls).withHttp3(true)
+                .withIdleConnectionTimeout(Duration.ofMinutes(10)).withReverseProxy("http://" + target())
+                .withOverloadManager(overload().action(OverloadAction.REDUCE_TIMEOUTS, Trigger.threshold(0.9))
+                        .timerMinimum(Timer.IDLE_CONNECTION, Duration.ofMillis(200)).build()).start();
+        H3TestClient busy = h3(tls);
+        H3TestClient idle = h3(tls);
+        QuicStream slow = busy.send(busy.head("GET", "/slow", List.of()), true);
+        assertEquals(200, idle.get("/before").status());
+
+        // Idle before the pressure rises, and so at once.
+        pressure(1);
+        ConnectionError why = idle.quic.awaitClosed(Duration.ofMinutes(1));
+        assertNotNull(why, "open a minute later");
+        assertEquals(ConnectionError.Kind.APPLICATION_CLOSED, why.kind());
+        assertEquals(Http3ErrorCode.H3_NO_ERROR.code(), why.code());
+        assertEquals("idle", why.reason());
+        // One that comes under pressure.
+        H3TestClient next = h3(tls);
+        assertEquals(200, next.get("/under").status());
+        assertEquals(ConnectionError.Kind.APPLICATION_CLOSED, next.quic.awaitClosed(Duration.ofMinutes(1)).kind());
+
+        assertTrue(busy.quic.isOpen(), "its request is not answered yet");
+        // (Those closed may still be there.)
+        assertEquals(Set.of(200), Set.copyOf(OverloadProbe.idleLimits(proxy)));
+        pressure(0);
+        assertEquals(Set.of(0), Set.copyOf(OverloadProbe.idleLimits(proxy)), "the full timeout again");
+        pressure(1);
+        answer.countDown();
+        assertEquals(200, busy.readResponse(slow).status());
+        assertEquals(ConnectionError.Kind.APPLICATION_CLOSED, busy.quic.awaitClosed(Duration.ofMinutes(1)).kind());
+    }
 
     @Test
     void stopAcceptingConnectionsLeavesATcpConnectionUnansweredUntilItClears() throws IOException {

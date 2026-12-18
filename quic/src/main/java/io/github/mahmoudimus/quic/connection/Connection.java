@@ -41,6 +41,7 @@ import java.net.Inet4Address;
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.security.cert.X509Certificate;
+import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -343,6 +344,30 @@ public final class Connection {
     private Close closeReason;
     private boolean closePending;
     private long idleTimeout;
+    /** The most an idle time counts for, 73 years: the time it is over stays within a long. */
+    private static final long LONGEST_IDLE = Long.MAX_VALUE >> 2;
+
+    /**
+     * {@code duration} in nanoseconds, or as near as a long comes: {@link Duration#toNanos} throws past
+     * 292 years.
+     *
+     * @param duration a duration
+     * @return its nanoseconds, from {@link Long#MIN_VALUE} to {@link Long#MAX_VALUE}
+     */
+    public static long nanos(Duration duration) {
+        try {
+            return duration.toNanos();
+        } catch (ArithmeticException e) {
+            return duration.isNegative() ? Long.MIN_VALUE : Long.MAX_VALUE;
+        }
+    }
+    /** When the idle timer was last restarted, and by a packet of which space. */
+    private long idleRestarted = NanoClock.NONE;
+    private SpaceId idleSpace;
+    /** The local limit of the idle timeout ({@link #limitIdleTimeout}), or 0, and how it closes. */
+    private long idleLimit;
+    private long idleLimitCode;
+    private String idleLimitReason;
     private boolean permitIdleReset = true;
     private long nextBundledAckTime = NanoClock.NONE;
     private final boolean spinEnabled;
@@ -422,7 +447,7 @@ public final class Connection {
         this.spinEnabled = config.allowSpin && random.nextInt(8) != 0;
         // A small first key phase makes peers that mishandle key updates fail early, as quinn does
         this.keyPhaseSize = random.nextLong(10, 1000);
-        this.idleTimeout = config.maxIdleTimeout.toNanos();
+        this.idleTimeout = Math.min(nanos(config.maxIdleTimeout), LONGEST_IDLE);
     }
 
     private static int activeCidLimit(TransportConfig config, int localCidLength) {
@@ -441,7 +466,7 @@ public final class Connection {
                 .initialMaxStreamDataBidiRemote(c.streamReceiveWindow)
                 .initialMaxStreamDataUni(c.streamReceiveWindow)
                 .maxUdpPayloadSize(c.maxUdpPayloadSize)
-                .maxIdleTimeout(c.maxIdleTimeout.toMillis())
+                .maxIdleTimeout(Math.min(nanos(c.maxIdleTimeout), LONGEST_IDLE) / 1_000_000)
                 .activeConnectionIdLimit(activeCidLimit(c, localCidLength))
                 .maxDatagramFrameSize(Math.min(c.datagramReceiveBufferSize, 0xffff))
                 .ackDelayExponent(c.ackDelayExponent)
@@ -1164,7 +1189,7 @@ public final class Connection {
             PacketHeader.Numbered header, int ecn, boolean ackEliciting) {
         totalAuthedPackets++;
         resetKeepAlive(now);
-        recovery.resetIdleTimer(now, spaceId, idleTimeout);
+        restartIdleTimer(now, spaceId);
         permitIdleReset = true;
         if (ecn != 0) {
             receivingEcn = true;
@@ -2340,8 +2365,9 @@ public final class Connection {
             checkVersionInformation(params.versionInformation());
         }
         streams.setParams(params);
-        long peerIdle = params.maxIdleTimeout() * 1_000_000L;
-        long localIdle = config.maxIdleTimeout.toNanos();
+        // (The peer's is up to 2^62 - 1 ms: times a million, it could come out negative, and end no connection.)
+        long peerIdle = Math.min(params.maxIdleTimeout(), LONGEST_IDLE / 1_000_000) * 1_000_000;
+        long localIdle = Math.min(nanos(config.maxIdleTimeout), LONGEST_IDLE);
         idleTimeout = localIdle == 0 ? peerIdle : peerIdle == 0 ? localIdle : Math.min(localIdle, peerIdle);
         recovery.setPeerParams(params);
         if (params.preferredAddress() != null) {
@@ -2461,7 +2487,7 @@ public final class Connection {
                         endpointEvents.add(new EndpointEvent.Drained());
                     }
                 }
-                case IDLE -> kill(now, ConnectionError.of(ConnectionError.Kind.TIMED_OUT));
+                case IDLE -> idleTimerExpired(now);
                 case KEEP_ALIVE -> ping();
                 case LOSS_DETECTION -> {
                     long lostBefore = recovery.lostPackets();
@@ -2555,6 +2581,9 @@ public final class Connection {
      * @return the time, or {@link NanoClock#NONE} if no timer is set
      */
     public long pollTimeout() {
+        if (idleLimit > 0) {
+            armIdleTimer(); // streams may have opened or closed
+        }
         return timers.nextTimeout();
     }
 
@@ -2986,7 +3015,7 @@ public final class Connection {
         }
         if (p.ackEliciting) {
             if (permitIdleReset) {
-                recovery.resetIdleTimer(now, p.space, idleTimeout);
+                restartIdleTimer(now, p.space);
             }
             permitIdleReset = false;
             resetKeepAlive(now);
@@ -3227,6 +3256,69 @@ public final class Connection {
         qlog(now, "connectivity:connection_closed", "{\"reason\":\"" + reason.kind() + "\"}");
     }
 
+    /**
+     * Closes the connection after a shorter idle time than the negotiated one, while the peer has no
+     * bidirectional stream open. The peer does not know of the limit and expects the connection to
+     * last, so it is told (RFC 9000 section 10.1): the connection is closed with CONNECTION_CLOSE,
+     * where the negotiated timeout ends it silently. {@link #closeReason()} is {@link
+     * ConnectionError.Kind#TIMED_OUT} either way. As with the negotiated timeout, every packet
+     * received starts the time again and three PTOs is the least.
+     *
+     * <p>The limit applies from the last such packet, not from now: a connection idle for longer
+     * already is closed at the next {@link #handleTimeout}. Without a limit, the negotiated timeout
+     * counts again from the same packet.
+     *
+     * @param limit the longest idle time in nanoseconds, or 0 for no limit. One that is not shorter
+     *     than the negotiated timeout changes nothing
+     * @param code the application error code to close with
+     * @param reason the reason phrase
+     */
+    public void limitIdleTimeout(long limit, long code, String reason) {
+        idleLimit = Math.min(limit, LONGEST_IDLE);
+        idleLimitCode = code;
+        idleLimitReason = reason;
+        armIdleTimer();
+    }
+
+    private void restartIdleTimer(long now, SpaceId space) {
+        idleRestarted = now;
+        idleSpace = space;
+        armIdleTimer();
+    }
+
+    /** Sets the idle timer for the timeout that applies now, from its last restart. */
+    private void armIdleTimer() {
+        if (idleRestarted == NanoClock.NONE) {
+            return;
+        }
+        long timeout = idleLimited() ? idleLimit : idleTimeout;
+        if (timeout > 0) {
+            recovery.resetIdleTimer(idleRestarted, idleSpace, timeout);
+        } else {
+            timers.stop(Timer.IDLE);
+        }
+    }
+
+    private boolean idleLimited() {
+        return idleLimit > 0 && (idleTimeout == 0 || idleLimit < idleTimeout) && streams.remoteOpenStreams(Dir.BI) == 0;
+    }
+
+    private void idleTimerExpired(long now) {
+        armIdleTimer(); // a stream may have opened since it was set
+        if (!timers.isExpired(Timer.IDLE, now)) {
+            return;
+        }
+        ConnectionError timedOut = ConnectionError.of(ConnectionError.Kind.TIMED_OUT);
+        // (With the negotiated timeout over as well, the peer has forgotten the connection.)
+        if (idleLimited() && (idleTimeout == 0
+                || now - idleRestarted < Math.max(idleTimeout, Recovery.threeTimes(recovery.pto(idleSpace))))) {
+            error = timedOut;
+            close(now, idleLimitCode, idleLimitReason);
+        } else {
+            kill(now, timedOut);
+        }
+    }
+
     private void closeCommon() {
         timers.stopAll();
         recovery.close();
@@ -3234,7 +3326,8 @@ public final class Connection {
     }
 
     private void setCloseTimer(long now) {
-        timers.set(Timer.CLOSE, now + 3 * recovery.pto(highestSpace));
+        long closing = Recovery.threeTimes(recovery.pto(highestSpace));
+        timers.set(Timer.CLOSE, now > Long.MAX_VALUE - closing ? Long.MAX_VALUE : now + closing);
     }
 
     /** Queues a PING in the highest space with keys, to elicit an acknowledgement. */
@@ -3930,7 +4023,7 @@ public final class Connection {
     }
 
     /**
-     * The negotiated idle timeout.
+     * The negotiated idle timeout, whatever the {@linkplain #limitIdleTimeout local limit}.
      *
      * @return nanoseconds, or 0 for none
      */
