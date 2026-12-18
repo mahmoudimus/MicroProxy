@@ -539,7 +539,7 @@ class ReverseRoutesTest {
         }
         ReverseRoutes routes = ReverseRoutes.of(route().host("X.test").pathPrefix("/api/").header("E", "c").to(a, 9)
                 .to(cluster2("b"), 1), route().to(a));
-        assertEquals("ReverseRoutes[host:x.test prefix:/api header:E=c -> a:9, b:1, any -> a]", routes.toString());
+        assertEquals("ReverseRoutes[host:x.test prefix:/api header:E=c -> a*9, b*1, any -> a]", routes.toString());
         assertEquals(List.of(a, cluster2("b")), routes.clusters());
     }
 

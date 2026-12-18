@@ -46,6 +46,7 @@ import org.microproxy.extras.RequestMirror;
 import org.microproxy.extras.ResponseCompressor;
 import org.microproxy.extras.ServerReplay;
 import org.microproxy.extras.StickyCookie;
+import org.microproxy.impl.RouteSettings;
 import org.microproxy.impl.TunnelSettings;
 import org.microproxy.simd.Simd;
 import org.microproxy.stats.StatsRegistry;
@@ -92,6 +93,16 @@ public final class Launcher {
               --socks                      also serve SOCKS5 and SOCKS4(a) clients on the listener,
                                            told apart by their first byte
               --reverse <spec>             reverse proxy to one upstream: [scheme://]host[:port]
+              --reverse-cluster <cluster>  reverse proxy to several upstreams: a named group of servers,
+                                           <name>=<scheme>://<host>:<port>[*<weight>][,...]
+                                           [balance:round_robin|least_request|random] (scheme http,
+                                           https or h2c; repeatable)
+              --reverse-route <route>      which requests go to which clusters: conditions, all of
+                                           which must hold, then the clusters and their weights, as in
+                                           'host:a.example prefix:/api -> api*95, canary*5'; host:,
+                                           path:, prefix:, regex: and header:<name>[=<value>], or any
+                                           alone; a value with spaces goes in double quotes
+                                           (repeatable; the first that matches decides)
               --keep-host-header           in reverse mode, keep the client's Host
               --normalize-path             remove dot segments from request paths (/a/../b is /b)
                                            before routing, filters and scripts see them
@@ -792,6 +803,8 @@ public final class Launcher {
         boolean healthCheckPassThrough = false;
         // The tunnel mode and settings of --config and of the flags, applied together at the end.
         TunnelSettings.Sources tunnel = new TunnelSettings.Sources();
+        // So are a reverse proxy's clusters and routes.
+        RouteSettings routes = new RouteSettings();
         if (queue.contains("--config")) {
             List<String> all = List.copyOf(queue);
             int i = all.indexOf("--config");
@@ -800,7 +813,7 @@ public final class Launcher {
             if (!java.nio.file.Files.isRegularFile(config)) {
                 throw new IllegalArgumentException("--config file not found: " + config.toAbsolutePath());
             }
-            bootstrap = tunnel.load(config);
+            bootstrap = tunnel.load(config, routes);
         }
         while (!queue.isEmpty()) {
             String arg = queue.poll();
@@ -828,6 +841,7 @@ public final class Launcher {
                 case "--mode" -> {
                     String mode = value(queue, arg);
                     tunnel.mode(mode);
+                    routes.mode();
                     if (TunnelSettings.isTunnelMode(mode)) {
                         // relay or agent:<uri>[,<uri>...]: configured once every --tunnel-* flag is read.
                         bootstrap.withReverseProxy((ReverseProxyMode) null);
@@ -855,7 +869,10 @@ public final class Launcher {
                 case "--tunnel-strip-authorization" -> tunnel.set("tunnel_strip_authorization", "true");
                 case "--tunnel-same-listener" -> tunnel.set("tunnel_same_listener", "true");
                 case "--socks" -> bootstrap.withSocksDetection(true);
+                case "--reverse-cluster" -> routes.cluster(value(queue, arg));
+                case "--reverse-route" -> routes.route(value(queue, arg));
                 case "--reverse" -> {
+                    routes.mode();
                     bootstrap.withReverseProxy(ReverseProxyMode.parse(value(queue, arg)));
                     bootstrap.withSocksServer(false);
                 }
@@ -1162,6 +1179,7 @@ public final class Launcher {
             }
         }
         tunnel.apply(bootstrap, console::println);
+        routes.apply(bootstrap, console::println);
         if (healthCheckPath != null) {
             bootstrap.withHealthCheckPath(healthCheckPath, healthCheckPassThrough);
         } else if (healthCheckPassThrough) {

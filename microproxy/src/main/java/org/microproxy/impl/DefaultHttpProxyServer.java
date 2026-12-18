@@ -379,7 +379,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         checkRoutes(b);
         if (b.connectUdp && (b.reverseProxy != null || b.reverseRoutes != null)) {
             throw new IllegalStateException("CONNECT-UDP (withConnectUdp, --masque, masque) is served by a forward proxy,"
-                    + " not a reverse proxy");
+                    + " not a reverse proxy" + (b.reverseRoutes == null ? "" : " with routes (withReverseRoutes, "
+                            + RouteSettings.ROUTE_NAMES + ")"));
         }
         if (b.connectUdp && !Http3Support.available()) {
             throw new IllegalStateException("CONNECT-UDP is enabled (withConnectUdp, --masque, masque) but the quic and"
@@ -389,7 +390,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         }
         if (b.transparentQuicPort >= 0 && (!b.transparent || b.reverseProxy != null || b.reverseRoutes != null)) {
             throw new IllegalStateException("transparent QUIC (withTransparentQuicPort, --transparent-quic-port,"
-                    + " transparent_quic_port) needs transparent mode (withTransparent, --transparent), and no reverse proxy");
+                    + " transparent_quic_port) needs transparent mode (withTransparent, --transparent), and no reverse proxy"
+                    + (b.reverseRoutes == null ? "" : " routes (withReverseRoutes, " + RouteSettings.ROUTE_NAMES + ")"));
         }
         if (b.http3 && b.reverseProxy != null && b.reverseProxy.rawTcp()) {
             throw new IllegalStateException("HTTP/3 (withHttp3, --http3, http3) is served by a reverse proxy only for an"
@@ -429,7 +431,9 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         this.pathNormalizer = PathNormalizer.of(b.normalizePath, b.mergeSlashes, b.pathWithEscapedSlashesAction);
         if ((b.socksServer || b.socksDetection)
                 && (b.reverseProxy != null || b.reverseRoutes != null || b.sslContextSource != null)) {
-            throw new IllegalStateException("SOCKS clients are served neither by a reverse proxy nor on a TLS listener");
+            throw new IllegalStateException("SOCKS clients are served neither by a reverse proxy"
+                    + (b.reverseRoutes == null ? "" : " (withReverseRoutes, " + RouteSettings.ROUTE_NAMES + ")")
+                    + " nor on a TLS listener");
         }
         this.socksServer = b.socksServer;
         this.socksDetection = b.socksDetection;
@@ -604,20 +608,23 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     /** Refuses a bootstrap whose routes ({@code withReverseRoutes}) cannot be served. */
     private static void checkRoutes(DefaultHttpProxyServerBootstrap b) {
         if (b.reverseRoutes == null) return;
-        String other = b.relay != null ? "a relay (withRelay), whose requests go down its agents' tunnels"
-                : b.agent != null ? "an agent (withAgent), whose requests go to its one target"
-                : b.reverseProxy != null ? "a single upstream (withReverseProxy " + b.reverseProxy + ")" : null;
+        String other = b.relay != null ? "a relay (withRelay, --mode relay), whose requests go down its agents' tunnels"
+                : b.agent != null ? "an agent (withAgent, --mode agent:<uri>), whose requests go to its one target"
+                : b.reverseProxy != null ? "a single upstream (withReverseProxy, --reverse, --mode, mode: "
+                        + b.reverseProxy + ")" : null;
         if (other != null) {
-            throw new IllegalStateException("reverse proxy routes (withReverseRoutes) cannot be combined with " + other);
+            throw new IllegalStateException("reverse proxy routes (withReverseRoutes, " + RouteSettings.ROUTE_NAMES
+                    + ") cannot be combined with " + other);
         }
         if (caches(b) && b.reverseRoutes.routes().stream().anyMatch(r -> !r.headers().isEmpty())) {
-            throw new IllegalStateException("a route by header (ReverseRoutes.RouteBuilder.header) cannot be combined"
+            throw new IllegalStateException("a route by header (ReverseRoutes.RouteBuilder.header, header: in "
+                    + RouteSettings.ROUTE_NAMES + ") cannot be combined"
                     + " with the HTTP cache (withHttpCache), which answers before routing and from entries keyed on"
                     + " the URL: one cluster's response could answer a request for another");
         }
         for (org.microproxy.UpstreamCluster cluster : b.reverseRoutes.clusters()) {
             if (!cluster.scheme().equals("h2c") || b.offersHttp2Upstream()) continue;
-            throw new IllegalStateException("the h2c cluster " + cluster.name() + " " + (Http2Support.available()
+            throw new IllegalStateException("the h2c cluster " + cluster.name() + " (" + RouteSettings.CLUSTER_NAMES + ") " + (Http2Support.available()
                     ? "is spoken to in HTTP/2 only, so HTTP/2 to servers (withHttp2Upstream, --http2-upstream,"
                             + " http2_upstream) cannot be off"
                     : "needs the http2-codec module (io.github.mahmoudimus:http2-codec) on the class path; add its"

@@ -70,9 +70,9 @@ scheme `https` by default, the port 443 for `https` and 80 for `http` and `h2c`.
 
 ## Several upstreams: routes and clusters
 
-`withReverseRoutes` serves several upstreams instead of one. Each request takes the first route
-that matches it, which names one or more clusters; the cluster picks one of its endpoints. Routes
-are set from Java; there is no flag or property for them yet.
+`withReverseRoutes` (`--reverse-cluster` and `--reverse-route`) serves several upstreams instead of
+one. Each request takes the first route that matches it, which names one or more clusters; the
+cluster picks one of its endpoints.
 
 ```java
 UpstreamCluster api = UpstreamCluster.builder("api", "http")
@@ -90,6 +90,33 @@ MicroProxy.bootstrap().withPort(8080)
                 ReverseRoutes.route().to(site)))
         .start();
 ```
+
+The same on the command line, with a fourth route added:
+
+```bash
+java -jar microproxy.jar --port 8080 \
+    --reverse-cluster 'api=http://10.0.0.1:8080,10.0.0.2:8080 balance:least_request' \
+    --reverse-cluster 'api-canary=http://10.0.1.1:8080' \
+    --reverse-cluster 'site=https://site.internal:443' \
+    --reverse-route 'prefix:/api header:X-Env=canary -> api-canary' \
+    --reverse-route 'prefix:/api -> api*95, api-canary*5' \
+    --reverse-route 'regex:"/old%20(one|two)\.[a-z]{2,4}" -> site' \
+    --reverse-route 'any -> site'
+```
+
+and in a properties file, where a backslash is written twice:
+
+```properties
+reverse_cluster.api = http://10.0.0.1:8080,10.0.0.2:8080 balance:least_request
+reverse_cluster.api-canary = http://10.0.1.1:8080
+reverse_cluster.site = https://site.internal:443
+reverse_route.1 = prefix:/api header:X-Env=canary -> api-canary
+reverse_route.2 = prefix:/api -> api*95, api-canary*5
+reverse_route.3 = regex:"/old%20(one|two)\\.[a-z]{2,4}" -> site
+reverse_route.4 = any -> site
+```
+
+[Writing clusters and routes](#writing-clusters-and-routes) has the rules of both.
 
 What [reverse proxy mode](#reverse-proxy-mode) says of one upstream holds for each endpoint:
 how `http`, `https` and `h2c` are spoken, that the client never names the server, that a filter's
@@ -152,6 +179,49 @@ Requests in progress are this proxy's own, WebSockets included until they close.
   the default 10, a cluster of fewer than ten ejects none.
 - Circuit breakers, outlier detection and stats know an endpoint by its `host:port`, so two clusters
   that list the same one share its state. There are no stats by cluster name yet.
+
+### Writing clusters and routes
+
+Each `--reverse-cluster` (`reverse_cluster.<name>`) gives one cluster, and each `--reverse-route`
+(`reverse_route.<n>`) one route.
+
+**A cluster** is `<name>=<scheme>://<host>:<port>[*<weight>][,<host>:<port>[*<weight>]...]
+[balance:<policy>]`. The scheme is `http`, `https` or `h2c`, for all the endpoints; every endpoint
+has a port, and an IPv6 address is in brackets (`[fd00::2]:8080`). The policy is `round_robin`,
+`least_request` or `random`. The property has the name in its key, `reverse_cluster.<name>`, and the
+rest as its value.
+
+**A route** is its conditions, ` -> `, and its clusters with their weights, separated by commas:
+
+| text | the Java condition |
+|---|---|
+| `host:api.example.com` | `host("api.example.com")` |
+| `prefix:/api` | `pathPrefix("/api")` |
+| `path:/status` | `path("/status")` |
+| `regex:/users/[0-9]++` | `pathRegex("/users/[0-9]++")` |
+| `header:X-Env=canary`, `header:X-Env` | `header("X-Env", "canary")`, `header("X-Env")` |
+| `any`, alone | none: every request |
+
+- White space separates the conditions and surrounds the arrow. A value that has white space in it,
+  or starts with a double quote, goes in double quotes, with the double quotes in it doubled:
+  `header:X-Note="say ""hi"" -> now"`. Commas, `=`, `->` and backslashes mean nothing in a value and
+  need no quotes.
+- On a command line, put each cluster and route in single quotes: to a shell, `>` redirects and `*`
+  matches files.
+- Routes are tried in the order of their flags, or of the numbers of their properties,
+  `reverse_route.<n>`. The numbers may leave gaps (10, 20, 30).
+- A route that names a cluster there is none of is an error. A cluster no route names is a warning,
+  so that a cluster can stay defined while nothing is sent to it; clusters without any route are an
+  error.
+- With `--config`, a `--reverse-cluster` replaces the file's cluster of that name and leaves the
+  others. Any `--reverse-route` replaces all the file's routes. A `--mode` or `--reverse` drops the
+  file's routes and clusters; `--mode regular` does only that. A cluster of the file that is dropped
+  or replaced is not read, so a mistake in it does not stop the proxy.
+- A key of the file that looks like a route's or a cluster's and is not one (`reverse-route.1`,
+  `reverse_routes.1`, `reverse_cluster`) is an error, whatever replaces the file's routes. Keys of
+  other things, such as `reverse_route_table`, are left alone.
+- Routes make the proxy a reverse proxy without a `--mode`. With another upstream, a relay, an agent
+  or SOCKS, from a flag or the file, the proxy does not start.
 
 The proxy does not start with routes and `withReverseProxy`, `withRelay`, `withAgent`, SOCKS,
 CONNECT-UDP or transparent QUIC; with an `h2c` cluster and HTTP/2 to servers off; or with a route by
