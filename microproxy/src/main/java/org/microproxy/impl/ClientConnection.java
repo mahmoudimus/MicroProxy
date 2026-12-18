@@ -779,6 +779,16 @@ final class ClientConnection implements Runnable {
         long durationStart;
         /** The {@code max_stream_duration} timer ({@link ExchangeDeadlines}) while armed; null otherwise. */
         java.util.concurrent.ScheduledFuture<?> durationTimer;
+        /** What the last attempt did to the request for its chained proxy; null if it had none. */
+        HopChanges hopChanges;
+
+        /** The request is about to go again, and not necessarily the same way ({@link HopChanges}). */
+        void undoHopChanges() {
+            HopChanges changes = hopChanges;
+            hopChanges = null;
+            if (changes != null) changes.undo(request);
+        }
+
         /** Which arming of the timer is current: one replaced by re-arming no longer acts. Guarded by {@link #durationLock}. */
         int durationArming;
         /**
@@ -946,8 +956,11 @@ final class ClientConnection implements Runnable {
         final boolean tls;
         /** How {@link #proxy} itself is reached: through another hop, or null for the usual routes. */
         final Hop parent;
-        /** The {@code CONNECT} as it was forwarded: the fields every tunnel is opened with. */
-        final HttpRequest connect;
+        /**
+         * The {@code CONNECT} as it was forwarded, but for what was done to it for the chained proxy
+         * it went through: the fields every tunnel is opened with, whatever its way.
+         */
+        private volatile HttpRequest connect;
         /** The proxy, as the flow contexts of server connections through it name it. */
         final ChainedProxy chained;
         /** The client connection whose session runs through this hop: it closes the hop's HTTP/2 connections. */
@@ -957,7 +970,7 @@ final class ClientConnection implements Runnable {
             this.proxy = proxy;
             this.tls = tls;
             this.parent = parent;
-            this.connect = connect;
+            this.connect = copy(connect);
             HostAndPort address = HostAndPort.parse(proxy, tls ? 443 : 80);
             this.chained = new InterceptedProxy(InetSocketAddress.createUnresolved(address.host(), address.port()), tls);
         }
@@ -965,6 +978,13 @@ final class ClientConnection implements Runnable {
         /** How connections to {@link #proxy} are made, and keyed. */
         Mode mode() {
             return tls ? Mode.TLS : Mode.PLAIN;
+        }
+
+        /** The proxy accepted {@code connect}, sent with {@code changes} (null for none). */
+        void opened(HttpRequest connect, HopChanges changes) {
+            HttpRequest kept = copy(connect);
+            if (changes != null) changes.undo(kept);
+            this.connect = kept;
         }
 
         /** The {@code CONNECT} for a tunnel to {@code target}. */
@@ -3545,7 +3565,8 @@ final class ClientConnection implements Runnable {
                     try {
                         Http2Coalescing.Request coalescing =
                                 coalesce ? coalescing(ex, mode, hostAndPort, route.getFirst()) : null;
-                        conn = server.http2Origins.stream(http2Key, coalescing, ex.flow, hostAndPort, ex.log,
+                        conn = server.http2Origins.stream(http2Key, coalescing,
+                                via != null ? null : chained(route.getFirst()), ex.flow, hostAndPort, ex.log,
                                 ProxyUtils.isHEAD(ex.request), Math.max(1000, connectTimeoutMillis(ex)));
                     } catch (IOException e) {
                         LOG.log(Level.DEBUG, ex.log + "no HTTP/2 stream to " + hostAndPort + ": " + e.getMessage());
@@ -3662,10 +3683,12 @@ final class ClientConnection implements Runnable {
                 return exchange(ex, conn, attempt - policyRetries < (ex.tunnelBackend != null ? 1 : 3)
                         && conn.used && replayable);
             } catch (RetryAttempt e) {
+                ex.undoHopChanges();
                 conn = null;
                 route = null;
                 retrying = true;
             } catch (StaleConnection e) {
+                ex.undoHopChanges();
                 conn.cluster.rqRetry.inc();
                 unprocessed = conn;
                 if (e.getCause() instanceof Misdirected) {
@@ -4232,16 +4255,20 @@ final class ClientConnection implements Runnable {
         if (ex.trace != FlowTrace.NONE) ex.trace.injectUpstream(headers, server.stripsTracingHeaders);
     }
 
+    /** Puts on {@code request} what {@code conn}'s chained proxy is to get: its credentials, and its own changes. */
+    private static void changeForChainedProxy(HttpRequest request, ServerConnection conn) {
+        if (!conn.nextHopIsOrigin()) addUpstreamProxyAuthorization(request.headers(), conn.chainedProxy);
+        conn.chainedProxy.filterRequest(request);
+    }
+
     /** Sends the request on {@code conn} and relays the response. */
     private boolean send(Exchange ex, ServerConnection conn, boolean retryAllowed) throws IOException {
         HttpRequest request = ex.request;
         HttpFilters filters = ex.filters;
         ChainedProxy chainedProxy = conn.chainedProxy;
-        if (!conn.nextHopIsOrigin()) {
-            addUpstreamProxyAuthorization(request.headers(), chainedProxy);
-        }
         if (chainedProxy != null) {
-            chainedProxy.filterRequest(request);
+            ex.hopChanges = new HopChanges();
+            ex.hopChanges.make(request, () -> changeForChainedProxy(request, conn));
         }
         // (A CONNECT forwarded to a proxy has no body: its stream's DATA are the tunnel's, later.)
         boolean connect = ProxyUtils.isCONNECT(request);
@@ -4261,9 +4288,14 @@ final class ClientConnection implements Runnable {
                 throw new ServerFailure("max_stream_duration reached", new SocketTimeoutException("max_stream_duration"));
             }
             filters.proxyToServerRequestSending();
-            stripRequestHeaders(request.headers());
             if (ex.trace != FlowTrace.NONE) ex.trace.upstreamRequest(upstreamTls(ex, conn), upstreamVersion(conn));
-            traceUpstream(ex, request.headers());
+            Runnable finish = () -> {
+                stripRequestHeaders(request.headers());
+                traceUpstream(ex, request.headers());
+                HttpCodec.frame(request, !conn.multiplexed());
+            };
+            if (ex.hopChanges != null) ex.hopChanges.make(request, finish);
+            else finish.run();
             try {
                 conn.writeRequestHead(request, streamingBody, ex.trailersAccepted);
             } catch (IOException e) {
@@ -6725,12 +6757,14 @@ final class ClientConnection implements Runnable {
                 open = exchange(ex, conn, attempt < 3 && conn.used);
             } catch (StaleConnection e) {
                 LOG.log(Level.DEBUG, ex.log + "retrying on a new connection after stale " + conn);
+                ex.undoHopChanges();
                 conn.cluster.rqRetry.inc();
                 conn.closedByServer = true;
                 conn.close();
                 continue;
             }
             HttpResponse established = ex.tunnelOpened;
+            if (established != null) hop.opened(request, ex.hopChanges);
             return established == null ? open : openForwardedTunnel(ex, conn, established, target, hostAndPort, mitm);
         }
     }
@@ -6847,7 +6881,8 @@ final class ClientConnection implements Runnable {
                 : http2Key(ex, Mode.TLS, hop.proxy, route.getFirst(), hop.parent);
         if (http2Key != null) {
             // (A proxy's connections are its own: never coalesced with another's.)
-            ServerConnection stream = server.http2Origins.stream(http2Key, null, ex.flow, hop.proxy, ex.log, false,
+            ServerConnection stream = server.http2Origins.stream(http2Key, null,
+                    hop.parent != null ? null : chained(route.getFirst()), ex.flow, hop.proxy, ex.log, false,
                     Math.max(1000, connectTimeoutMillis(ex)));
             if (stream != null) return stream;
         }
@@ -6886,6 +6921,8 @@ final class ClientConnection implements Runnable {
         HttpResponse reply;
         try {
             HttpRequest connect = hop.connectTo(hostAndPort);
+            // (As the first one: for the chained proxy this connection goes through, if any.)
+            if (tunnel.chainedProxy != null) changeForChainedProxy(connect, tunnel);
             stripRequestHeaders(connect.headers());
             traceUpstream(ex, connect.headers());
             tunnel.writeRequestHead(connect, false, false);
@@ -7634,6 +7671,8 @@ final class ClientConnection implements Runnable {
                 LOG.log(Level.DEBUG, ex.log + "reusing pooled " + conn);
             }
             ServerConnection leased = conn;
+            // (Another object for the same proxy may have made it: the request gets its own one's filter.)
+            if (via == null) conn.chainedProxy = chained(route.getFirst());
             conn.flowContext = new FullFlowContext(ex.flow, hostAndPort, conn.chainedProxy, conn.remoteAddress,
                     leased::serverSslSession);
         } else {
@@ -7659,16 +7698,30 @@ final class ClientConnection implements Runnable {
         return leased;
     }
 
-    /** Identifies the route (direct, or which chained proxy) part of a pool key. */
+    /** The chained proxy that {@code route} is, or null for the direct connection. */
+    private static ChainedProxy chained(ChainedProxy route) {
+        return route == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION ? null : route;
+    }
+
+    /**
+     * Identifies the route part of a pool key: direct, or which chained proxy, and as whom (its
+     * credentials and the local address).
+     */
     private static String routeKey(ChainedProxy proxy) {
         if (proxy == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION) {
             return "direct";
         }
         InetSocketAddress address = proxy.getChainedProxyAddress();
-        String host = address == null ? "?" : address.getAddress() != null
-                ? address.getAddress().getHostAddress() : address.getHostString();
-        return proxy.getChainedProxyType() + ":" + host + ":" + (address == null ? 0 : address.getPort())
-                + (proxy.requiresEncryption() ? ":tls" : "");
+        return proxy.getChainedProxyType() + ":" + (address == null ? "?:0" : numeric(address))
+                + (proxy.requiresEncryption() ? ":tls" : "")
+                + (proxy.getUsername() != null ? ":cred" + credentialsId(proxy) : "")
+                + (proxy.getLocalAddress() != null ? ":local" + numeric(proxy.getLocalAddress()) : "");
+    }
+
+    /** {@code address} by its number and port, whatever name it was made with; by its name when it is unresolved. */
+    private static String numeric(InetSocketAddress address) {
+        return (address.getAddress() != null ? address.getAddress().getHostAddress() : address.getHostString())
+                + ":" + address.getPort();
     }
 
     /**
@@ -8549,7 +8602,7 @@ final class ClientConnection implements Runnable {
      * an HTTP/2 proxy ({@link ChainedProxy#http2()}), the http2-codec module is missing, or the
      * exchange is a plain-HTTP upgrade (a WebSocket), which goes over HTTP/1.1. The key's authority
      * is the proxy's, its isolation everything else that tells its connections apart: the route
-     * (address, TLS), the TLS context, the credentials and the local address. Connections to a
+     * (address, TLS, credentials), the TLS context and the local address. Connections to a
      * proxy carry nothing particular to one client, so every client shares them.
      */
     private Http2Origins.Key http2ProxyKey(ChainedProxy proxy, Exchange ex, Mode mode) {
@@ -8568,8 +8621,6 @@ final class ClientConnection implements Runnable {
         if (proxy.requiresEncryption()) {
             isolation.append("|ctx").append(Integer.toHexString(System.identityHashCode(proxy.getSslContext())));
         }
-        if (proxy.getUsername() != null) isolation.append("|cred").append(credentialsId(proxy));
-        if (proxy.getLocalAddress() != null) isolation.append("|local").append(proxy.getLocalAddress());
         isolation.append(ex.destinationAllowanceKey);
         return new Http2Origins.Key(isolation.toString(),
                 new HostAndPort(address.getHostString(), address.getPort()).toString());
@@ -8578,9 +8629,14 @@ final class ClientConnection implements Runnable {
     /** Tells {@code proxy}'s credentials apart without naming them (SHA-256, shortened). */
     private static String credentialsId(ChainedProxy proxy) {
         try {
-            byte[] digest = java.security.MessageDigest.getInstance("SHA-256")
-                    .digest((proxy.getUsername() + "\0" + proxy.getPassword()).getBytes(UTF_8));
-            return java.util.HexFormat.of().formatHex(digest, 0, 8);
+            java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
+            for (String part : new String[] {proxy.getUsername(), proxy.getPassword()}) {
+                // (Its length first, so that no two pairs read the same; -1 for none.)
+                byte[] bytes = part == null ? new byte[0] : part.getBytes(UTF_8);
+                digest.update(java.nio.ByteBuffer.allocate(4).putInt(part == null ? -1 : bytes.length).array());
+                digest.update(bytes);
+            }
+            return java.util.HexFormat.of().formatHex(digest.digest(), 0, 16);
         } catch (java.security.NoSuchAlgorithmException e) {
             throw new IllegalStateException(e);
         }
@@ -8607,8 +8663,8 @@ final class ClientConnection implements Runnable {
                 throw new ConnectException("chained proxy " + proxyKey.authority() + " left " + unprocessed
                         + " HTTP/2 streams unprocessed");
             }
-            ServerConnection stream = server.http2Proxies.stream(proxyKey, null, ex.flow, hostAndPort, ex.log,
-                    headRequest, Math.max(1000, connectTimeoutMillis(ex)));
+            ServerConnection stream = server.http2Proxies.stream(proxyKey, null, proxy, ex.flow, hostAndPort,
+                    ex.log, headRequest, Math.max(1000, connectTimeoutMillis(ex)));
             if (stream != null) {
                 // A new stream on a connection made before: as a new connection to the proxy would be.
                 ex.filters.proxyToServerConnectionStarted();

@@ -34,7 +34,10 @@ class ServerConnection {
     /** Key in the owning client's connection map. */
     volatile String key;
     final String hostAndPort;
-    final ChainedProxy chainedProxy;
+    /** The chained proxy it goes through, as the route of the request it currently serves has it; null for none. */
+    volatile ChainedProxy chainedProxy;
+    /** The chained proxy it was made with, which is told when it closes; null for none. */
+    private final ChainedProxy connectedWith;
     /**
      * The connection reaches the server itself (TLS with it, or a tunnel), even through an HTTP
      * chained proxy, rather than handing that proxy requests in absolute-form.
@@ -164,6 +167,7 @@ class ServerConnection {
         this.key = key;
         this.hostAndPort = hostAndPort;
         this.chainedProxy = chainedProxy;
+        this.connectedWith = chainedProxy;
         this.reachesOrigin = reachesOrigin;
         this.socket = socket;
         this.transport = socket;
@@ -181,6 +185,7 @@ class ServerConnection {
         this.key = null;
         this.hostAndPort = hostAndPort;
         this.chainedProxy = chainedProxy;
+        this.connectedWith = chainedProxy;
         this.reachesOrigin = true;
         this.socket = socket;
         this.transport = socket;
@@ -623,8 +628,8 @@ class ServerConnection {
             if (p != null) {
                 p.discarded(this);
             }
-            if (chainedProxy != null) {
-                chainedProxy.disconnected();
+            if (connectedWith != null) {
+                connectedWith.disconnected();
             }
             FullFlowContext ctx = flowContext;
             trackers.fire(t -> t.serverDisconnected(ctx, remoteAddress));

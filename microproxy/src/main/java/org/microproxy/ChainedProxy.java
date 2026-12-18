@@ -59,7 +59,14 @@ public interface ChainedProxy extends SslContextSource {
     }
 
     /**
-     * Last chance to modify each request object before it is sent to this proxy.
+     * Last chance to modify each request object before it is sent to this proxy. The changes are for
+     * this proxy only: a request that is sent again, which may go another way (a retry, or a kept
+     * connection the proxy had closed), goes without them and without this proxy's credentials, and
+     * is filtered again if it comes back to this proxy. Set a new content rather than changing the
+     * bytes of the present one, which are the request's. A request whose body is streamed (a head
+     * that is no {@link org.microproxy.http.FullHttpRequest}, with its body in pieces after it) must
+     * keep its framing: do not change its {@code Content-Length} or {@code Transfer-Encoding}, nor
+     * the size of its body.
      *
      * @param httpObject the request head or body piece
      */

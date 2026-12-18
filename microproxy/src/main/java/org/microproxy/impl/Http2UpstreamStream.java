@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
+import org.microproxy.ChainedProxy;
 import org.microproxy.FullFlowContext;
 import org.microproxy.http.FullHttpRequest;
 import org.microproxy.http.HttpContent;
@@ -61,10 +62,12 @@ final class Http2UpstreamStream extends ServerConnection implements StreamSocket
     /**
      * @param hostAndPort the exchange's server
      * @param coalesced whether the connection was made for another authority
+     * @param chainedProxy the chained proxy picked for the exchange; null for none
      */
     Http2UpstreamStream(Http2UpstreamConnection connection, Http2UpstreamConnection.StreamState state,
-            FullFlowContext flowContext, Trackers trackers, String hostAndPort, boolean coalesced) {
-        super(hostAndPort, connection.carrier.chainedProxy, connection.carrier.socket,
+            FullFlowContext flowContext, Trackers trackers, String hostAndPort, boolean coalesced,
+            ChainedProxy chainedProxy) {
+        super(hostAndPort, chainedProxy, connection.carrier.socket,
                 connection.carrier.remoteAddress, flowContext, trackers);
         this.connection = connection;
         this.coalesced = coalesced;

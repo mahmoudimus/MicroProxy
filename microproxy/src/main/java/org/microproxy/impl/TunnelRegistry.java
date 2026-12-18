@@ -145,7 +145,7 @@ final class TunnelRegistry {
      */
     ServerConnection stream(String backend, ClientFlowContext flow, String log, boolean headRequest) throws IOException {
         Http2Origins.Key key = key(backend);
-        ServerConnection stream = origins.stream(key, null, flow, hostAndPort(backend), log, headRequest, 0);
+        ServerConnection stream = origins.stream(key, null, null, flow, hostAndPort(backend), log, headRequest, 0);
         // No stream claims the making of a connection, which never comes for a tunnel: given
         // back at once, so no other request waits for it.
         if (stream == null) origins.connectFailed(key);
