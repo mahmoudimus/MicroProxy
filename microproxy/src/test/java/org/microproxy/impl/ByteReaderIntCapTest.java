@@ -129,6 +129,9 @@ class ByteReaderIntCapTest {
             public void closeTunnel() {}
 
             @Override
+            public void cutTunnel() {}
+
+            @Override
             public String logPrefix() {
                 return "";
             }

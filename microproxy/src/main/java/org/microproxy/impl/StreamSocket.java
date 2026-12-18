@@ -43,6 +43,13 @@ final class StreamSocket extends Socket {
         /** Closes the stream as a socket is closed: reads fail, and the output ends (or the stream is reset). */
         void closeTunnel();
 
+        /**
+         * Ends the stream at once, for a deadline's timer: reads and writes in progress fail now,
+         * and what tells the peer goes out on another thread, so that this never waits for the
+         * connection's writer (another stream's write may hold it for long).
+         */
+        void cutTunnel();
+
         /** Names the stream in log lines. */
         String logPrefix();
     }
@@ -116,6 +123,13 @@ final class StreamSocket extends Socket {
         if (closed) return;
         closed = true;
         stream.closeTunnel();
+    }
+
+    /** Closes the socket for a deadline's timer, never waiting for the connection: {@link Stream#cutTunnel}. */
+    void cut() {
+        if (closed) return;
+        closed = true;
+        stream.cutTunnel();
     }
 
     @Override

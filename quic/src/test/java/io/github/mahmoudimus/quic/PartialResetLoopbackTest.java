@@ -167,6 +167,37 @@ class PartialResetLoopbackTest {
         c.close();
     }
 
+    /** A plain reset fails a writer already waiting for flow-control credit, as resetAt does. */
+    @Test
+    void resetWhileAWriterIsBlockedFailsTheWrite() throws Exception {
+        QuicConnection c = connect(true, 64 * 1024);
+        byte[] data = LoopbackTest.data(3, 1 << 20);
+        QuicStream s = c.openBidirectionalStream();
+        CountDownLatch go = new CountDownLatch(1);
+        CompletableFuture<Received> reader = reader(go);
+        CompletableFuture<IOException> writer = new CompletableFuture<>();
+        Thread writing = Thread.ofVirtual().start(() -> {
+            try {
+                s.getOutputStream().write(data);
+                writer.complete(null);
+            } catch (IOException e) {
+                writer.complete(e);
+            }
+        });
+        // Waiting for credit: the window is far smaller than the write, and the reader reads nothing.
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (writing.getState() != Thread.State.WAITING && System.nanoTime() < deadline) {
+            Thread.onSpinWait();
+        }
+        assertEquals(Thread.State.WAITING, writing.getState(), "the writer waits for credit");
+        s.reset(42);
+        IOException w = writer.get(10, TimeUnit.SECONDS);
+        assertNotNull(w, "the blocked write fails once the output is reset");
+        go.countDown();
+        reader.get(60, TimeUnit.SECONDS);
+        c.close();
+    }
+
     @Test
     void rejectedResetAtLeavesTheStreamWorking() throws Exception {
         QuicConnection c = connect(true, 1 << 20);

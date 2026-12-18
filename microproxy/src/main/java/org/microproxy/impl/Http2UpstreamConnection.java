@@ -269,6 +269,8 @@ final class Http2UpstreamConnection extends Http2Endpoint {
          * a tunnel, whose DATA are its bytes, not a message body.
          */
         boolean tunnel;
+        /** Cancelled, its RST_STREAM not written yet ({@link #cancelled}). Guarded by stateLock. */
+        boolean resetPending;
         /**
          * The peer ended a CONNECT's stream (END_STREAM) before its final head, a malformed
          * response the stream is reset for (PROTOCOL_ERROR). Guarded by stateLock.
@@ -396,7 +398,8 @@ final class Http2UpstreamConnection extends Http2Endpoint {
             writeEnded = ended;
             close(ended);
         } else {
-            close(new IOException("writing to the server failed"));
+            close(failure == null ? new IOException("writing to the server failed")
+                    : new IOException("writing to the server failed: " + failure.getMessage(), failure));
         }
     }
 
@@ -1031,7 +1034,8 @@ final class Http2UpstreamConnection extends Http2Endpoint {
                                 "the " + peer() + " ended stream " + id + " before answering", cause)
                         : cause;
                 s.markReset(new IOException("invalid response from the server: " + cause.getMessage(), why));
-                forget(s);
+                // (It keeps its place among the server's concurrent streams until its RST_STREAM is out.)
+                s.resetPending = true;
                 windowOpened.signalAll();
             }
         } finally {
@@ -1039,6 +1043,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
         }
         LOG.log(Level.DEBUG, logPrefix + "resetting stream " + id + ": " + cause.getMessage());
         writeReset(s, id, code);
+        if (s != null) cancelled(s, true);
     }
 
     // ---------------------------------------------------------------------------------------
@@ -1203,11 +1208,11 @@ final class Http2UpstreamConnection extends Http2Endpoint {
             try {
                 if (frames == null) {
                     Frame.PrioritySpec priority = profile != null ? profile.priority(wire) : null;
-                    write(s, () -> writer.writeHeaders(s.id, encoder.encode(wire), endStream, priority), true);
+                    writeOpening(s, () -> writer.writeHeaders(s.id, encoder.encode(wire), endStream, priority));
                 } else {
                     // Under writeLock, so that ids reach the server in order whatever the interceptor does.
                     List<Http2Frame> out = sent(s, new Http2Frame.Headers(s.id, Http2Frames.fields(wire), endStream));
-                    write(s, () -> writeFrames(out), true);
+                    writeOpening(s, () -> writeFrames(out));
                 }
             } catch (java.net.SocketException e) {
                 // The write that reset the connection: the peer's reset, as the reader would see it.
@@ -1301,27 +1306,71 @@ final class Http2UpstreamConnection extends Http2Endpoint {
      * CANCEL}), and its slot is given back.
      */
     void cancel(StreamState s) {
-        boolean rst;
+        boolean rst = cancelling(s);
+        if (rst) writeReset(s, s.id, ErrorCode.CANCEL);
+        cancelled(s, rst);
+    }
+
+    /**
+     * {@link #cancel} for a deadline's timer: the stream is reset here and now (its waits and
+     * writes fail), and what is written (RST_STREAM, GOAWAY) is written on a thread of its own,
+     * since the connection's writer may be held for long by another stream's write.
+     */
+    void cut(StreamState s) {
+        boolean rst = cancelling(s);
+        Thread.ofVirtual().name(server.name + "-h2-cut-" + s.id).start(() -> {
+            if (rst) writeReset(s, s.id, ErrorCode.CANCEL);
+            cancelled(s, rst);
+        });
+    }
+
+    /**
+     * Marks {@code s} cancelled: whether it is to be reset. It keeps its place among the peer's
+     * concurrent streams until {@link #cancelled}, after the RST_STREAM: until the peer reads that,
+     * the stream counts against its limit.
+     */
+    private boolean cancelling(StreamState s) {
+        stateLock.lock();
+        try {
+            boolean rst = s.id != 0 && !s.reset && !(s.localClosed && s.remoteClosed);
+            if (!s.reset && (rst || s.id == 0)) s.markReset(new IOException("stream " + s.id + " cancelled"));
+            // (Whoever writes its RST_STREAM stops tracking it: not another cancel before that.)
+            if (rst) s.resetPending = true;
+            s.inbound.clear();
+            s.buffered = 0;
+            windowOpened.signalAll();
+            return rst;
+        } finally {
+            stateLock.unlock();
+        }
+    }
+
+    /**
+     * Stops tracking a cancelled stream, and ends the connection if it was the last a closing one
+     * had: by the thread that wrote its RST_STREAM ({@code wroteReset}), or by any when none is to be
+     * written. One still to be written keeps the stream among the peer's concurrent streams.
+     */
+    private void cancelled(StreamState s, boolean wroteReset) {
         boolean idleAndGoingAway;
         UpstreamConnectionLimits.Reason retiredFor;
         stateLock.lock();
         try {
-            rst = s.id != 0 && !s.reset && !(s.localClosed && s.remoteClosed);
-            if (!s.reset && (rst || s.id == 0)) s.markReset(new IOException("stream " + s.id + " cancelled"));
+            if (wroteReset) {
+                s.resetPending = false;
+            } else if (s.resetPending) {
+                return;
+            }
             if (s.id != 0) {
                 forget(s);
             } else {
                 releaseSlot(s);
             }
-            s.inbound.clear();
-            s.buffered = 0;
             idleAndGoingAway = (goingAway || retired != null) && reserved == 0;
             retiredFor = goingAway ? null : retired;
             windowOpened.signalAll();
         } finally {
             stateLock.unlock();
         }
-        if (rst) writeReset(s, s.id, ErrorCode.CANCEL);
         if (idleAndGoingAway) {
             if (retiredFor != null) {
                 shutdown("retired (" + retiredFor + "), its streams done");
