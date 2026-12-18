@@ -337,6 +337,22 @@ class TunnelHandshakeTest {
         assertEquals(400, refusal(with("Host: relay.example.com\r\n", "")));
         assertEquals(400, refusal(with("Host: relay.example.com\r\n", "Host:\r\n")));
         assertEquals(400, refusal(with("Host: relay.example.com\r\n", "Host: a\r\nHost: b\r\n")));
+        assertEquals(400, refusal(with("Host: relay.example.com\r\n", "Host: relay.example.com, relay.example.com\r\n")));
+    }
+
+    /** The Host is checked before the path and the method, at both entry points: a 400, never a 404 or a 405. */
+    @Test
+    void theHostIsCheckedBeforeThePathAndTheMethod() {
+        String twoHosts = with("Host: relay.example.com\r\n", "Host: a\r\nHost: b\r\n");
+        assertEquals(400, refusal(twoHosts.replace("GET /.well-known/microproxy-tunnel ", "GET /elsewhere ")));
+        assertEquals(400, refusal(twoHosts.replace("GET /", "POST /")));
+        HttpHeaders headers = new HttpHeaders().add("Host", "a").add("Host", "b").add("Connection", "Upgrade")
+                .add("Upgrade", "microproxy-tunnel/1").add("MicroProxy-Backend", "notebooks");
+        for (String[] line : List.of(new String[] {"GET", "/elsewhere"}, new String[] {"POST", TunnelHandshake.PATH})) {
+            assertEquals(400, assertThrows(HttpParseException.class,
+                    () -> TunnelHandshake.check(line[0], line[1], "HTTP/1.1", headers, TunnelHandshake.PATH)).status().code(),
+                    String.join(" ", line));
+        }
     }
 
     @Test

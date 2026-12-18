@@ -209,6 +209,11 @@ class OverloadActionsTest {
         assertEquals(1, filtersMade.get(), "refused before its filters were made");
         assertEquals(1, originRequests.get(), "nor did it reach the origin");
 
+        // Two Host fields are a 400 first, overloaded or not (RFC 9112 section 3.2).
+        Socket twoHosts = open();
+        assertEquals(400, RawProxyClient.exchange(twoHosts, get("/at").replace("\r\n\r\n",
+                "\r\nHost: " + target() + "\r\n\r\n")).status());
+
         // The connection stays usable, and serves again once the pressure drops.
         pressure(0.5);
         assertEquals(200, RawProxyClient.exchange(s, get("/after")).status());

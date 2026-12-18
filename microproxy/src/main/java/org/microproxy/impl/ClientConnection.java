@@ -2232,6 +2232,8 @@ final class ClientConnection implements Runnable {
         // Armed once the filters are made (they may choose another limit), still counted from here.
         ex.durationStart = requestStart != 0 ? requestStart : System.nanoTime();
         if (ex.kind == FlowRecord.Kind.HTTP1) cxCarries(1);
+        // First: whatever else would refuse the request, RFC 9112 section 3.2 makes it a 400.
+        if (channel instanceof Http1ClientChannel && !ProxyUtils.oneHost(request.headers())) return refuseHost(ex);
         if (server.overload.acts(org.microproxy.OverloadAction.STOP_ACCEPTING_REQUESTS)) {
             // Before the health check, authentication and the filters, as Envoy refuses it.
             return overloaded(ex);
@@ -3252,6 +3254,24 @@ final class ClientConnection implements Runnable {
             }
         }
         ex.request.setUri(ProxyUtils.serverTarget(ex.request.method(), uri));
+    }
+
+    /**
+     * Answers {@code 400} to an HTTP/1 request with more than one {@code Host} field, or one holding a
+     * list (RFC 9112 section 3.2), in every mode, before authentication and the filters: two parsers
+     * may read different hosts out of it.
+     */
+    private boolean refuseHost(Exchange ex) throws IOException {
+        ex.flow.addResponseFlag(ResponseFlag.DOWNSTREAM_PROTOCOL_ERROR);
+        ex.flow.setResponseCodeDetails("invalid_host_header");
+        requestStarted(ex);
+        try {
+            return respondDirect(ex, errorResponse(ex, HttpResponseStatus.BAD_REQUEST, "Bad Request: invalid Host"), false,
+                    ResponseSource.PROXY);
+        } finally {
+            // Answered before its filters were made: no exchangeEnded, but a record.
+            recordExchange(ex);
+        }
     }
 
     /**
