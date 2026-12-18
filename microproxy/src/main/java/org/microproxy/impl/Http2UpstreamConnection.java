@@ -156,6 +156,12 @@ final class Http2UpstreamConnection extends Http2Endpoint {
 
     /** What the peer's GOAWAY said, when it was an error: it explains the connection's end. */
     private volatile ErrorCode goAwayError;
+    /**
+     * Why the proxy shuts the connection down ({@link #shutdown(String, IOException)}), from before
+     * its GOAWAY is sent: a server that closes on it ends the connection for that reason, whichever
+     * of the reader and the shutdown closes it first.
+     */
+    private volatile IOException shutdownCause;
 
     /** The server connection the HTTP/2 connection runs over: its socket, pool slot and trackers. */
     final ServerConnection carrier;
@@ -358,8 +364,32 @@ final class Http2UpstreamConnection extends Http2Endpoint {
         return toProxy ? "chained proxy" : tunnel ? "agent" : "server";
     }
 
+    /**
+     * A write that fails once the proxy began to shut the connection down fails for the shutdown's
+     * reason (its drain timeout, say), not against the server.
+     */
+    @Override
+    IOException writeFailure(IOException failure) {
+        return writeFailure(failure, shutdownCause);
+    }
+
+    /** {@code failure}, or once {@code shutdownCause} is set, one of that cause with {@code failure} suppressed. */
+    static IOException writeFailure(IOException failure, IOException shutdownCause) {
+        if (shutdownCause == null || failure == shutdownCause) return failure;
+        IOException translated = new IOException(shutdownCause.getMessage(), shutdownCause);
+        translated.addSuppressed(failure);
+        return translated;
+    }
+
     @Override
     void writeFailed() {
+        IOException shuttingDown = shutdownCause;
+        if (shuttingDown != null) {
+            // A write of the shutdown (its GOAWAY) or after it: the connection ends for the
+            // shutdown's reason.
+            close(shuttingDown);
+            return;
+        }
         IOException failure = lastWriteFailure;
         PeerEnded ended = failure == null ? null : writeEnded(failure);
         if (ended != null) {
@@ -543,15 +573,30 @@ final class Http2UpstreamConnection extends Http2Endpoint {
      * closing the connection ({@link EOFException}) or resetting it ({@link java.net.SocketException}),
      * unless the connection is closing already (the failure is then the socket we closed), is a
      * {@link PeerEnded}. A GOAWAY with an error before it is its reason. Other failures (a timeout,
-     * a protocol error) are as they were.
+     * a protocol error) are as they were. Once the proxy has begun to shut the connection down, its
+     * end (a close or a reset) is the proxy's: the shutdown's reason.
      */
     private IOException peerEnded(IOException failure) {
-        return peerEnded(failure, closing.get(), goAwayError, peer());
+        return peerEnded(failure, closing.get(), shutdownCause, goAwayError, peer());
     }
 
     /** {@link #peerEnded(IOException)} for a connection that is {@code closing}, or not, with the GOAWAY's error, if any. */
     static IOException peerEnded(IOException failure, boolean closing, ErrorCode goAway, String peer) {
+        return peerEnded(failure, closing, null, goAway, peer);
+    }
+
+    /**
+     * {@link #peerEnded(IOException)} for a connection that is {@code closing}, or not, that the
+     * proxy began to shut down for {@code shuttingDown} (null if it did not), with the GOAWAY's
+     * error, if any.
+     */
+    static IOException peerEnded(IOException failure, boolean closing, IOException shuttingDown, ErrorCode goAway,
+            String peer) {
         if (closing) return failure;
+        if (shuttingDown != null && (failure instanceof EOFException || failure instanceof java.net.SocketException)) {
+            // The connection's end, which the shutdown's GOAWAY may have brought on.
+            return shuttingDown;
+        }
         String why = goAway != null ? " after GOAWAY (" + goAway + ")" : "";
         if (failure instanceof EOFException) {
             return new PeerEnded(goAway != null ? PeerEnded.Kind.RESET : PeerEnded.Kind.CLOSED, goAway,
@@ -1487,6 +1532,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
     /** As {@link #shutdown(String)}, its streams still open failing with {@code cause}. */
     private void shutdown(String why, IOException cause) {
         if (closed) return;
+        shutdownCause = cause;
         writeGoAway(0, ErrorCode.NO_ERROR, why);
         close(cause);
     }

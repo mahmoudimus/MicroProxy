@@ -71,6 +71,14 @@ abstract class Http2Endpoint {
     FrameWriter writer;
     HpackEncoder encoder;
     boolean writesFailed;
+    /**
+     * What a writer is told of {@code failure}, a write that failed or found the connection closed:
+     * {@code failure} itself, unless the connection's end has a reason of its own.
+     */
+    IOException writeFailure(IOException failure) {
+        return failure;
+    }
+
     /** What the write that failed threw; read by {@link #writeFailed()}, which runs right after. */
     volatile IOException lastWriteFailure;
     /** When the write in progress started (System.nanoTime, never 0), or 0: for stall detection. */
@@ -239,7 +247,7 @@ abstract class Http2Endpoint {
         boolean failed = false;
         writeLock.lock();
         try {
-            if (writesFailed || closed) throw new IOException("HTTP/2 connection closed");
+            if (writesFailed || closed) throw writeFailure(new IOException("HTTP/2 connection closed"));
             if (s != null && s.rstWritten) throw s.failure();
             writeStartedNanos = nanoTime();
             try {
@@ -249,7 +257,7 @@ abstract class Http2Endpoint {
                 writesFailed = true;
                 failed = true;
                 lastWriteFailure = e;
-                throw e;
+                throw writeFailure(e);
             } finally {
                 writeStartedNanos = 0;
                 written(s);
@@ -324,7 +332,7 @@ abstract class Http2Endpoint {
         try {
             while (true) {
                 if (s.reset) throw s.failure();
-                if (closed) throw new IOException("HTTP/2 connection closed");
+                if (closed) throw writeFailure(new IOException("HTTP/2 connection closed"));
                 int n = Math.min(len, Math.min(flow.sendable(s.id), Math.min(peerSettings.maxFrameSize(), MAX_DATA_FRAME)));
                 if (n > 0) {
                     flow.onDataSent(s.id, n);
@@ -337,13 +345,14 @@ abstract class Http2Endpoint {
                             : stats.streamFlowControlBlocked).inc();
                 }
                 if (remaining <= 0) {
-                    throw new SocketTimeoutException("the " + peer() + " opened no flow-control window for " + idle + " ms");
+                    throw writeFailure(new SocketTimeoutException("the " + peer() + " opened no flow-control window for "
+                            + idle + " ms"));
                 }
                 remaining = windowOpened.awaitNanos(remaining);
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new InterruptedIOException("interrupted waiting for flow-control window");
+            throw writeFailure(new InterruptedIOException("interrupted waiting for flow-control window"));
         } finally {
             stateLock.unlock();
         }
