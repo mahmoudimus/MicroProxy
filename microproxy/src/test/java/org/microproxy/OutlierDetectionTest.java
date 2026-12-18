@@ -269,6 +269,10 @@ class OutlierDetectionTest {
         for (int i = 0; i < 5; i++) assertEquals("down", TestSupport.get(client, target).body());
         assertEquals(1, value(stats, "cluster.direct.outlier_detection.ejections_active"));
 
+        // (A record is made once its response is written, which may be after the client read it:
+        // the five answers' records are all in before the refused request's is looked for.)
+        TestSupport.eventually("the five answers' records",
+                () -> flows.records.stream().filter(r -> r.responseCode() == 503).count() == 5);
         int before = flows.records.size();
         long start = System.nanoTime();
         HttpResponse<String> refused = TestSupport.get(client, target);
