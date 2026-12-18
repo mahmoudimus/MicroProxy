@@ -102,6 +102,18 @@ final class Http2UpstreamStream extends ServerConnection implements StreamSocket
         return connection.toProxy ? null : connection.carrier.serverSslSession();
     }
 
+    /**
+     * What its chained proxy's unprocessed streams are counted under ({@code
+     * ClientConnection.unprocessedKey}), taken once as the proxy was chosen; null for a stream to an
+     * origin server.
+     */
+    String unprocessedKey;
+    /**
+     * The chained proxy (the manager's object) the stream was made through, under {@link
+     * #unprocessedKey}; null for an origin's.
+     */
+    org.microproxy.ChainedProxy unprocessedProxy;
+
     /** Whether the stream is on a connection to a chained proxy, not to an origin server. */
     boolean toProxy() {
         return connection.toProxy;
