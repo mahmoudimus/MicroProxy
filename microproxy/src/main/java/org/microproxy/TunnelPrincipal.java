@@ -65,4 +65,18 @@ public record TunnelPrincipal(String backend, String agentId) {
         }
         return name;
     }
+
+    /**
+     * Checks a backend a filter or script asked for ({@link FlowContext#requestTunnelBackend}).
+     * Unlike {@link #checkBackend}, the message leaves the name out: it may come from a request.
+     *
+     * @param name the name, not null
+     * @throws IllegalArgumentException if it is not a valid backend name
+     */
+    static void checkRequestedBackend(String name) {
+        if (!isValidBackend(name)) {
+            throw new IllegalArgumentException("the backend asked for is not a valid backend name (1 to 63 of a-z,"
+                    + " 0-9, '-' and '_', starting with a letter or digit)");
+        }
+    }
 }

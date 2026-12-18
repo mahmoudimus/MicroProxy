@@ -96,6 +96,7 @@ final class ScriptType extends StarlarkType {
             .put("script_stats", SCRIPT_STATS)
             .put("client_hello", Types.union(CLIENT_HELLO, Types.NONE))
             .put("forwarded_via", Types.union(Types.STR, Types.NONE))
+            .put("tunnel_backend", Types.union(Types.STR, Types.NONE))
             .put("socks_version", Types.union(Types.INT, Types.NONE))
             .put("transparent_quic", Types.BOOL)
             .put("early_data", Types.BOOL)

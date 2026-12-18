@@ -1249,15 +1249,17 @@ The admin's `reverse_proxy` feature stays false.
 `handleFilteredRequest` sends them to `proxyToTunnel` instead of the upstream, after the
 `clientToProxyRequest` filters. It asks `DefaultHttpProxyServer.tunnelRouter` (`TunnelRouter`,
 built from `RelayOptions.routes()`) for the backend: the first route that matches, else
-`RelayOptions.defaultBackend()`. The router removes the routing headers (`MicroProxy-Backend` and
+`RelayOptions.defaultBackend()`. A flow route (`Route.Flow`) takes the backend a filter or script
+asked for in `ClientFlowContext.requestedBackend` (`FlowContext.requestTunnelBackend`, a script's
+`ctx.tunnel_backend`), which `startExchange` clears. The router removes the routing headers (`MicroProxy-Backend` and
 those header routes read) and, when a path prefix decided, sets the URI to the normalized path
 (`FlowFilter.normalizedPath`, prefix stripped if asked) and query. `proxyToTunnel` sets
 `Exchange.tunnelBackend`, or answers 502 (`NoRoute`) when nothing matched and there is no default,
-404 (`UnknownBackend`) for a host-suffix or header name that is not in
+404 (`UnknownBackend`) for a host-suffix, header or flow name that is not in
 `RelayOptions.knownBackends()` and has no agent (`TunnelRegistry.hasAgents`), and 400
 (`BadRequest`) for a path whose route depends on escaped slashes or for two backends in a routing
 header. The HTTP cache answers before routing, from entries keyed on the URL, so
-`checkTunnels` refuses a header route together with a cache (`withHttpCache` or an `HttpCache`
+`checkTunnels` refuses a header or flow route together with a cache (`withHttpCache` or an `HttpCache`
 among the filters). `proxyRequest` then differs only in how it gets its connection:
 
 - No HTTP/3, pooled, per-client or HTTP/2-origin connection, and no chained-proxy route: the next

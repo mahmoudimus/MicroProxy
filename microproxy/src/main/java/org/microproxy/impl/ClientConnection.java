@@ -4388,7 +4388,8 @@ final class ClientConnection implements Runnable {
     private boolean proxyToTunnel(Exchange ex) throws IOException {
         TunnelRegistry registry = server.tunnels;
         String backend;
-        switch (server.tunnelRouter.route(ex.request, b -> registry != null && registry.connected(b))) {
+        switch (server.tunnelRouter.route(ex.request, ex.flow.requestedTunnelBackend().orElse(null),
+                b -> registry != null && registry.connected(b))) {
             case TunnelRouter.Backend b -> backend = b.backend();
             case TunnelRouter.Unknown u -> {
                 return respondFailure(ex, new ProxyFailure.UnknownBackend(u.backend()), false);
@@ -4486,7 +4487,8 @@ final class ClientConnection implements Runnable {
         }
         TunnelRegistry registry = server.tunnels;
         String backend;
-        switch (server.tunnelRouter.route(ex.request, b -> registry != null && registry.connected(b))) {
+        switch (server.tunnelRouter.route(ex.request, ex.flow.requestedTunnelBackend().orElse(null),
+                b -> registry != null && registry.connected(b))) {
             case TunnelRouter.Backend b -> backend = b.backend();
             case TunnelRouter.Unknown u -> {
                 return respondFailure(ex, new ProxyFailure.UnknownBackend(u.backend()), false);

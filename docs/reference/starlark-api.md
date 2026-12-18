@@ -65,7 +65,9 @@ All are optional.
   (the exchange's [response flags](response-flags.md#response-flags-and-details) so far, as short codes: `["UF"]`),
   `response_code_details` (`"proxy_failure:connect_failed"`, ..., or `None`), `script_stats`
   (what the calls into scripts for the exchange added up to before this one: `calls`, `time_ms`,
-  `steps` and `alloc_bytes`; see [Budgets and measurements](#script-budgets)), and `vars`, a dict that lives for
+  `steps` and `alloc_bytes`; see [Budgets and measurements](#script-budgets)), `tunnel_backend` (on a
+  [reverse-tunnel relay](../guides/reverse-tunnels.md#routing), the backend routing picked, else the one
+  a script asked for, else `None`; the one field a script assigns, below), and `vars`, a dict that lives for
   one request so `on_request` can pass values to `on_response`. For a WebSocket it lives as long
   as the connection.
 - `ctx.add_response_flag(flag)`: adds an Envoy [response flag](response-flags.md#response-flags-and-details)
@@ -74,6 +76,12 @@ All are optional.
   and `ctx.response_flags`. An unknown name, or a call from `upstream` (which has no exchange),
   fails the hook. A script that injects its own faults marks them `FI` (see
   [Fault injection](../guides/fault-injection.md#from-a-starlark-script)).
+- `ctx.tunnel_backend = "grafana"`: asks a reverse-tunnel relay with a flow route (`--tunnel-routes
+  flow`) to send the request to that backend; set it in `on_request` or `authenticate` (the same
+  exchange), before routing. `None` withdraws it. A value that is not a backend name (lower case
+  `a-z`, `0-9`, `-` and `_`), or an assignment in `upstream`, fails the hook; the error leaves the
+  value out. See
+  [Routing](../guides/reverse-tunnels.md#routing).
 - `hello` (and `ctx.client_hello`): `sni` (`None` without one), `alpn` (the offered protocols, in
   the client's order), `versions` (`"TLSv1.3"`, `"TLSv1.2"`, ...) and `cipher_suites` (numbers).
   Its type is `ClientHello`.

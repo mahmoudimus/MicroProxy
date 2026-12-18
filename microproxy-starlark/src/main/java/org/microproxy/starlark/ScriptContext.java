@@ -47,7 +47,10 @@ import org.microproxy.thirdparty.starlark.syntax.TypeConstructor;
  * span_id} are the exchange's trace id and the proxy's span id for it, in hex, with a tracer
  * ({@code microproxy-otel}), else {@code None}; the {@code trace} module adds to that span.
  * {@code add_response_flag(flag)} adds an Envoy response flag to the exchange, as {@link
- * FlowContext#addResponseFlag} does for filters.
+ * FlowContext#addResponseFlag} does for filters. {@code tunnel_backend}, the one field a script
+ * sets, asks a relay for a backend ({@link FlowContext#requestTunnelBackend}); read, it is the
+ * backend routing picked ({@link FlowContext#tunnelBackend}), else the one asked for, else {@code
+ * None}.
  */
 @StarlarkBuiltin(name = "context", doc = "The client and per-request scratch space.")
 public final class ScriptContext implements Structure {
@@ -56,7 +59,7 @@ public final class ScriptContext implements Structure {
             ImmutableList.of("client_ip", "client_port", "user", "connection_id", "tls", "vars", "timings",
                     "script_stats", "client_hello", "forwarded_via", "socks_version", "transparent_quic", "early_data",
                     "protocol",
-                    "failure", "response_flags", "response_code_details", "trace_id", "span_id");
+                    "failure", "response_flags", "response_code_details", "trace_id", "span_id", "tunnel_backend");
 
     private final InetSocketAddress client;
     private final String user;
@@ -136,8 +139,35 @@ public final class ScriptContext implements Structure {
                     : flow.responseCodeDetails().<Object>map(d -> d).orElse(Starlark.NONE);
             case "trace_id" -> orNone(flow == null ? null : flow.trace().traceId());
             case "span_id" -> orNone(flow == null ? null : flow.trace().spanId());
+            case "tunnel_backend" -> flow == null ? Starlark.NONE
+                    : flow.tunnelBackend().or(flow::requestedTunnelBackend).<Object>map(b -> b).orElse(Starlark.NONE);
             default -> null;
         };
+    }
+
+    /**
+     * Sets {@code tunnel_backend}, the only field a script may set: asks a relay to send the
+     * request to that backend ({@link FlowContext#requestTunnelBackend}), which its flow route
+     * ({@code --tunnel-routes flow}) does; {@code None} withdraws the request.
+     *
+     * @throws EvalException for another field, a value that is not a backend name or {@code
+     *     None}, or a hook without an exchange ({@code upstream})
+     */
+    @Override
+    public void setField(String field, Object value) throws EvalException {
+        if (!field.equals("tunnel_backend")) {
+            throw Starlark.errorf(FIELDS.contains(field) ? "ctx.%s is read-only" : getErrorMessageForUnknownField(field),
+                    field);
+        }
+        if (flow == null) throw Starlark.errorf("ctx.tunnel_backend: this hook has no exchange");
+        if (value != Starlark.NONE && !(value instanceof String)) {
+            throw Starlark.errorf("ctx.tunnel_backend must be a string or None, not %s", Starlark.type(value));
+        }
+        try {
+            flow.requestTunnelBackend(value == Starlark.NONE ? null : (String) value);
+        } catch (IllegalArgumentException e) {
+            throw Starlark.errorf("ctx.tunnel_backend: %s", e.getMessage());
+        }
     }
 
     /**

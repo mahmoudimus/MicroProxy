@@ -338,6 +338,34 @@ public class FlowContext {
     }
 
     /**
+     * Asks a relay ({@link HttpProxyServerBootstrap#withRelay}) to send the exchange in progress
+     * to {@code backend}: its {@linkplain RelayOptions.Route#flow() flow route}, where the relay
+     * has one, routes the request there. For a {@code clientToProxyRequest} filter or a script's
+     * {@code on_request}, which run before routing. The request holds for the exchange in
+     * progress only; null withdraws it. On any other proxy, on a relay without a flow route,
+     * once the request is routed, and on a context made outside the proxy, it changes nothing.
+     *
+     * @param backend the backend's name (see {@link TunnelPrincipal}), or null for none
+     * @throws IllegalArgumentException if {@code backend} is not a valid backend name
+     */
+    public void requestTunnelBackend(String backend) {
+        if (backend != null) TunnelPrincipal.checkRequestedBackend(backend);
+        if (root != this) root.requestTunnelBackend(backend);
+    }
+
+    /**
+     * The backend a filter or script asked for the exchange in progress ({@link
+     * #requestTunnelBackend}), which a relay's {@linkplain RelayOptions.Route#flow() flow route}
+     * routes to. Once routing has picked one, {@link #tunnelBackend} is where the request went,
+     * which an earlier route may have decided otherwise.
+     *
+     * @return the backend's name, or empty
+     */
+    public Optional<String> requestedTunnelBackend() {
+        return root == this ? Optional.empty() : root.requestedTunnelBackend();
+    }
+
+    /**
      * The agent of the exchange in progress on this connection (or the last one). On a relay, the
      * {@link TunnelPrincipal#agentId()} of the agent whose tunnel took the user's request, as its
      * {@link TunnelAuthenticator} said (a token's {@code tunnel-tokens#2}, a certificate's subject),

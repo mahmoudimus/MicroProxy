@@ -445,7 +445,8 @@ MicroProxy.bootstrap()
 ```
 
 On the command line, `--tunnel-routes` (property `tunnel_routes`) gives the same routes as text,
-separated by commas or spaces: `header,host-suffix:.relay.example.com,host:grafana.example.com=grafana,path-strip:/nb/=notebooks`.
+separated by commas or spaces: `header,host-suffix:.relay.example.com,host:grafana.example.com=grafana,path-strip:/nb/=notebooks`
+(and `flow`, for the backend a script asks for).
 
 | Route | Text | Matches |
 |---|---|---|
@@ -455,6 +456,7 @@ separated by commas or spaces: `header,host-suffix:.relay.example.com,host:grafa
 | `Route.pathPrefix(prefix, backend, true)` | `path-strip:<prefix>=<backend>` | The same, and the agent gets the path without the prefix: `/nb/tree?x=1` becomes `/tree?x=1`, `/nb` becomes `/`. |
 | `Route.header()` | `header` | A request with a `MicroProxy-Backend` header: the backend it names, in lower case. |
 | `Route.header(name)` | `header:<name>` | The same, with another header. |
+| `Route.flow()` | `flow` | A request a filter or script asked a backend for (`FlowContext.requestTunnelBackend`, `ctx.tunnel_backend`): that backend. |
 
 **Hosts.** The host is the request's `Host` (`:authority` over HTTP/2 and HTTP/3), compared without
 its port or a final dot and in lower case.
@@ -484,11 +486,33 @@ With a header route, a user's own header counts too, unless a filter removes it 
 request without the header, or with an empty one, goes on to the next route; one with two backends
 in it is answered `400`. Without a header route, the header picks nothing.
 
+**Or the script asks for the backend.** With a flow route (`Route.flow()`, `flow` in
+`--tunnel-routes`), a script sets `ctx.tunnel_backend`, and a Java filter calls
+`FlowContext.requestTunnelBackend`, in place of a header. The user cannot ask for a backend this
+way, so nothing needs removing first:
+
+```python
+def on_request(req, ctx):
+    if req.path.startswith("/ops/"):
+        ctx.tunnel_backend = "grafana"
+    return None
+```
+
+The request holds for that exchange only; `None` withdraws it. `authenticate`, which runs first
+for the same exchange, may set it too. A value that is not a backend name fails the hook, and the
+request is answered `500` (by `authenticate`, rejected); the error does not repeat the value. A request nothing asked a backend for goes on to
+the next route, and the flow route takes its place among the others: after a host route, it decides
+only what that route did not. As with a header route, a backend the relay does not know and that
+has no agent connected is answered `404`. Read, `ctx.tunnel_backend` is the backend routing picked
+(in `on_response`), which an earlier route may have chosen over the one asked for, else the one
+asked for, else `None`. Without a flow route, asking changes
+nothing.
+
 **Header routes and the HTTP cache.** The [HTTP cache](caching.md) keys its entries on the
 request's URL, its `Host` and path. Host and path routes route by those, so a cached response only
-answers requests for the backend that sent it. A header picks a backend the key does not name, so a
-relay with a header route does not start with a cache (`withHttpCache`, `--cache-dir`,
-`--cache-memory`, or an `HttpCache` among its filters). A cached response is served before routing:
+answers requests for the backend that sent it. A header, or a script, picks a backend the key does
+not name, so a relay with a header route or a flow route does not start with a cache
+(`withHttpCache`, `--cache-dir`, `--cache-memory`, or an `HttpCache` among its filters). A cached response is served before routing:
 while a backend's agents are away, its fresh entries still answer.
 
 **What the agent sees.** The relay removes `MicroProxy-Backend`, with or without a header route, and

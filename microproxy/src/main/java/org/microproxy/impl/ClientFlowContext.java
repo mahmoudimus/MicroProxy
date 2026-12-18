@@ -18,6 +18,7 @@ import org.microproxy.FlowTrace;
 import org.microproxy.ProxyFailure;
 import org.microproxy.ResponseFlag;
 import org.microproxy.ResponseSource;
+import org.microproxy.TunnelPrincipal;
 
 /**
  * The context of one client connection, which also records the exchange in progress (exchanges on
@@ -65,6 +66,8 @@ final class ClientFlowContext extends FlowContext {
     private volatile boolean chunkedWithContentLength;
     /** The reverse-tunnel backend of the current exchange (a relay's or an agent's), or null. */
     private volatile String tunnelBackend;
+    /** The backend a filter or script asked for the current exchange ({@link #requestTunnelBackend}), or null. */
+    private volatile String requestedBackend;
     /** The agent of the current exchange's tunnel (a relay's or an agent's), or null. */
     private volatile String tunnelAgent;
     /** A relay's current exchange's own client details ({@link #exchangeUser}), or null for the connection's. */
@@ -211,6 +214,7 @@ final class ClientFlowContext extends FlowContext {
         earlyData = from.earlyData;
         chunkedWithContentLength = from.chunkedWithContentLength;
         tunnelBackend = from.tunnelBackend;
+        requestedBackend = from.requestedBackend;
         tunnelAgent = from.tunnelAgent;
         flags = from.flags;
         bytesReceived = from.bytesReceived;
@@ -283,6 +287,7 @@ final class ClientFlowContext extends FlowContext {
         upstreamStatus = 0;
         chunkedWithContentLength = false;
         tunnelBackend = null;
+        requestedBackend = null;
         tunnelAgent = null;
         exchangeDetails = null;
         unauthenticated = false;
@@ -441,6 +446,21 @@ final class ClientFlowContext extends FlowContext {
     @Override
     public Optional<String> tunnelBackend() {
         return Optional.ofNullable(tunnelBackend);
+    }
+
+    @Override
+    public void requestTunnelBackend(String backend) {
+        // (The name left out of the message: it may come from the request.)
+        if (backend != null && !TunnelPrincipal.isValidBackend(backend)) {
+            throw new IllegalArgumentException("the backend asked for is not a valid backend name (1 to 63 of a-z,"
+                    + " 0-9, '-' and '_', starting with a letter or digit)");
+        }
+        requestedBackend = backend;
+    }
+
+    @Override
+    public Optional<String> requestedTunnelBackend() {
+        return Optional.ofNullable(requestedBackend);
     }
 
     /** Records the agent whose tunnel carries the current exchange. */
