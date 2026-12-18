@@ -79,7 +79,7 @@ final class SharedConnectionPool {
      * @return an idle connection to reuse, or {@code null}: the caller then holds a reservation
      *     and must either {@link #register} the connection it creates or {@link #cancel}
      */
-    ServerConnection acquire(String poolKey, String hostKey, long waitMillis) throws IOException {
+    ServerConnection acquire(String poolKey, String hostKey, long waitMillis, Object owner) throws IOException {
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.max(0, waitMillis));
         List<ServerConnection> toClose = new ArrayList<>();
         lock.lock();
@@ -101,6 +101,7 @@ final class SharedConnectionPool {
                         continue;
                     }
                     if (c.isOpen()) {
+                        c.handedOut(owner);
                         borrows.incrementAndGet();
                         return c;
                     }
@@ -142,7 +143,8 @@ final class SharedConnectionPool {
             }
         } finally {
             lock.unlock();
-            toClose.forEach(ServerConnection::close);
+            // (Each on its own: one that throws loses neither the others nor the acquisition.)
+            ServerConnection.forEachOnItsOwn(toClose, ServerConnection::close);
         }
     }
 
@@ -192,7 +194,9 @@ final class SharedConnectionPool {
         boolean keep;
         lock.lock();
         try {
-            keep = !closed && connection.pool == this && connection.isOpen() && !connection.retireIfDue(limits);
+            // (One whose TLS handshake is deferred is no pooled TLS connection: never to be reused as one.)
+            keep = !closed && connection.pool == this && connection.isOpen() && !connection.tlsPending
+                    && !connection.retireIfDue(limits);
             if (keep) {
                 idle.computeIfAbsent(connection.poolKey, k -> new ArrayDeque<>()).addFirst(connection);
                 idleSince.put(connection, System.nanoTime());
@@ -241,7 +245,7 @@ final class SharedConnectionPool {
         } finally {
             lock.unlock();
         }
-        toClose.forEach(ServerConnection::close);
+        ServerConnection.forEachOnItsOwn(toClose, ServerConnection::close);
         if (evictor != null) {
             evictor.interrupt();
         }
@@ -318,7 +322,7 @@ final class SharedConnectionPool {
             }
             if (!toClose.isEmpty()) {
                 LOG.log(Level.DEBUG, "evicting {0} idle pooled connections", toClose.size());
-                toClose.forEach(ServerConnection::close);
+                ServerConnection.forEachOnItsOwn(toClose, ServerConnection::close);
             }
         }
     }

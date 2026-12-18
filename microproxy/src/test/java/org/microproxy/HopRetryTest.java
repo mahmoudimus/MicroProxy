@@ -488,6 +488,66 @@ class HopRetryTest {
         }
     }
 
+    /**
+     * A chained proxy's accessor that throws as a forwarded CONNECT compares the session's idle
+     * tunnel with its route: the tunnel, taken for the comparison, is closed.
+     */
+    @Test
+    void aForwardedConnectWhoseProxyThrowsClosesTheSessionsIdleTunnel() throws Exception {
+        TestSupport.RawServer target = TestSupport.rawServer(s -> {
+            String head;
+            while (!(head = TestSupport.readUntil(s.getInputStream(), "\r\n\r\n")).isEmpty()) {
+                TestSupport.write(s.getOutputStream(), head.startsWith("CONNECT ") ? "HTTP/1.1 200 OK\r\n\r\n"
+                        : "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+            }
+        });
+        closeables.add(target);
+        try (ChainTestSupport.RecordingConnectProxy a = new ChainTestSupport.RecordingConnectProxy()) {
+            java.util.concurrent.atomic.AtomicBoolean armed = new java.util.concurrent.atomic.AtomicBoolean();
+            java.util.concurrent.atomic.AtomicBoolean thrown = new java.util.concurrent.atomic.AtomicBoolean();
+            ChainedProxy wayA = new ChainedProxyAdapter() {
+                @Override
+                public InetSocketAddress getChainedProxyAddress() {
+                    if (armed.get() && calledFrom("proxyConnection") && calledFrom("routeMatch")
+                            && thrown.compareAndSet(false, true)) {
+                        throw new IllegalStateException("the address is gone");
+                    }
+                    return a.address();
+                }
+            };
+            org.microproxy.stats.StatsRegistry stats = org.microproxy.stats.StatsRegistry.create();
+            HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withStats(stats)
+                    .withChainProxyManager(ChainTestSupport.always(wayA))
+                    .withManInTheMiddle(new CertificateAuthorityMitmManager(Http2ChainedProxyTest.proxyCa,
+                            Http2ChainedProxyTest.originCa.clientContext())));
+            String active = "cluster." + org.microproxy.stats.TagExtractor.sanitize(
+                    a.address().getHostString() + "_" + a.address().getPort()) + ".upstream_cx_active";
+            try (Socket client = ChainTestSupport.open(proxy.getListenAddress())) {
+                client.setSoTimeout(30_000);
+                assertEquals(200, ChainTestSupport.status(ChainTestSupport.connect(client, "127.0.0.1:" + target.port())));
+                // A proxy request, on the session's tunnel through A, which stays idle after it.
+                TestSupport.write(client.getOutputStream(), "GET http://inner.test/ HTTP/1.1\r\nHost: inner.test\r\n\r\n");
+                assertEquals(200, ChainTestSupport.status(TestSupport.readUntil(client.getInputStream(), "\r\n\r\n")));
+                assertEquals(1, MetricsAssertions.value(stats, active));
+                armed.set(true);
+                TestSupport.write(client.getOutputStream(), "CONNECT inner.test:80 HTTP/1.1\r\nHost: inner.test:80\r\n\r\n");
+                try {
+                    TestSupport.readUntil(client.getInputStream(), "\r\n\r\n");
+                } catch (IOException e) {
+                    // (The client connection the accessor threw on may close unanswered.)
+                }
+            }
+            org.junit.jupiter.api.Assertions.assertTrue(thrown.get());
+            MetricsAssertions.awaitValue(stats, active, 0);
+        }
+    }
+
+    /** Whether the current call comes from {@code method} of the proxy's client connection. */
+    private static boolean calledFrom(String method) {
+        return java.util.Arrays.stream(Thread.currentThread().getStackTrace())
+                .anyMatch(f -> f.getClassName().endsWith("ClientConnection") && f.getMethodName().equals(method));
+    }
+
     /** The client's own proxy: records each CONNECT and its X-Way, answers it, then every request on the tunnel. */
     private TestSupport.RawServer connectAnsweringProxy(List<String> connects) {
         TestSupport.RawServer target = TestSupport.rawServer(s -> {

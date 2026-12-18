@@ -609,6 +609,38 @@ class Http2ConnectTest {
         assertEquals(List.of("allow localhost [http/1.1] flow=localhost", "/inside localhost"), seen);
     }
 
+    /**
+     * Inside an intercepted {@code CONNECT} stream, the server rejected the name the proxy sent and
+     * the proxy dialled it again without one: the new connection is the session's, as the first
+     * was, so when the session ends it goes to the pool, and the stream's end leaves it there.
+     */
+    @Test
+    void aConnectionRedialledInsideAnInterceptedStreamIsLeftToTheSession() throws Exception {
+        TlsRetryWithoutSniTest.PickyOrigin origin = closing(new TlsRetryWithoutSniTest.PickyOrigin(
+                TlsRetryWithoutSniTest.originCa.serverContext("localhost", "127.0.0.1")));
+        org.microproxy.stats.StatsRegistry stats = org.microproxy.stats.StatsRegistry.create();
+        proxy = h2c().withStats(stats).withManInTheMiddle(
+                        new CertificateAuthorityMitmManager(proxyCa, TlsRetryWithoutSniTest.originCa.clientContext()))
+                .withTlsRetryWithoutSni(true).withSharedServerConnectionPool(true)
+                .withPoolSharedMitmConnections(true).start();
+        try (H2StreamClient c = h2c("unused:1")) {
+            H2StreamClient.Stream tunnel = c.open(H2StreamClient.connect("localhost:" + origin.port()), false);
+            assertEquals(200, tunnel.status());
+            SSLSocket tls = tlsWithSni(tunnel, proxyCa.clientContext(), origin.port(), "http/1.1");
+            write(tls.getOutputStream(), "GET /once HTTP/1.1\r\nHost: localhost\r\n\r\n");
+            String head = TestSupport.readUntil(tls.getInputStream(), "\r\n\r\n");
+            assertTrue(head.startsWith("HTTP/1.1 200"), head);
+            assertEquals("none", WebSocketTestSupport.header(head, "X-Sni"), head);
+            assertEquals("picky", new String(tls.getInputStream().readNBytes(5), StandardCharsets.ISO_8859_1));
+            tls.close();
+            // The stream's thread is done once the stream is no longer counted open.
+            eventually("the stream finished", () -> ((org.microproxy.stats.Gauge) stats
+                    .get("http2.downstream.streams_active")).value() == 0);
+        }
+        assertEquals(1, origin.rejected.get());
+        assertEquals(1, proxy.getServerConnectionPoolMetrics().idleConnections(), "pooled, not closed");
+    }
+
     @Test
     void aConnectStreamWhoseSniIsIgnoredIsTunnelled() throws Exception {
         HttpsServer origin = httpsOrigin();

@@ -113,6 +113,31 @@ class OutlierDetectorTest {
         assertEquals(10, ejectedForSeconds(d));
     }
 
+    /** An ejection that begins just as another thread has found the last one over is not forgotten. */
+    @Test
+    void aNewEjectionIsNotForgottenWithTheLast() throws Exception {
+        OutlierDetector d = detector(OutlierDetection.builder().maxEjectionPercent(100)
+                .baseEjectionTime(Duration.ofSeconds(10)).build());
+        fail(d, a, 500, 5, route);
+        java.util.concurrent.atomic.AtomicInteger removals = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.Set<String> ejected = new java.util.HashSet<>() {
+            @Override
+            public boolean remove(Object key) {
+                // (The first is the one under the upstream's lock, as the ejection ends.)
+                if (removals.incrementAndGet() == 2) fail(d, a, 500, 5, route);
+                return super.remove(key);
+            }
+        };
+        java.lang.reflect.Field field = OutlierDetector.class.getDeclaredField("ejected");
+        field.setAccessible(true);
+        ejected.addAll((java.util.Set<String>) field.get(d));
+        field.set(d, ejected);
+        now.addAndGet(10 * SECOND);
+        assertEquals(false, d.ejected(a, HOST));
+        if (removals.get() < 2) fail(d, a, 500, 5, route);
+        assertEquals(true, d.ejected(a, HOST));
+    }
+
     @Test
     void gatewayFailuresEjectOnlyWhenEnforced() {
         // consecutive_5xx off: only the gateway count can eject.

@@ -148,6 +148,19 @@ class ServerConnection {
     private final ReentrantLock idleLock = new ReentrantLock();
     /** Kept between exchanges ({@link #kept}) and not taken since. Guarded by {@link #idleLock}. */
     private volatile boolean idle;
+    /**
+     * The client connection the connection is kept by ({@link #own}), whose exchanges alone may
+     * {@linkplain #claim claim} it; null in the pool, or when no client keeps it. Guarded by {@link
+     * #idleLock}, as {@link #inExchange} is changed.
+     */
+    private Object owner;
+    /** The {@link #owner} of a connection given up ({@link #giveUp}): no one's, until the pool hands it out. */
+    private static final Object GIVEN_UP = new Object();
+    /**
+     * Its owner gave the connection up while an exchange had it ({@link #giveUp}): that exchange
+     * closes it as it ends ({@link #finish}), and no one keeps or pools it. Guarded by {@link #idleLock}.
+     */
+    private boolean closeWhenFinished;
     /** Retires the connection, if it is idle then, at the upstream max_connection_duration; or null. */
     private volatile ScheduledFuture<?> expiry;
 
@@ -460,20 +473,206 @@ class ServerConnection {
      * The connection is kept between exchanges, by its client or the pool: it is idle until it is
      * {@linkplain #take taken} again. With a duration limit it gets a timer the first time, which
      * closes it at its age if it is idle then, as Envoy closes an idle upstream connection at its
-     * {@code max_connection_duration}; one in use then is retired as its exchange ends.
+     * {@code max_connection_duration}; one in use then is retired as its exchange ends. One past
+     * its age already is closed now.
      */
     void kept(UpstreamConnectionLimits limits) {
+        boolean retire;
         idleLock.lock();
         try {
-            idle = true;
+            // Its age may have passed while an exchange had it, when its timer left it be: it is
+            // retired now. (Under the lock, as the timer looks: one of the two closes it.)
+            retire = retireIfDue(limits);
+            if (!retire) idle = true;
         } finally {
             idleLock.unlock();
+        }
+        if (retire) {
+            close();
+            return;
         }
         if (!multiplexed() && !http2 && in != null) IdleSweeper.watch(this);
         if (expiry != null || limits.maxDurationNanos() == 0 || multiplexed() || http2) return;
         expiry = UpstreamConnectionLimits.schedule(() -> expire(limits),
                 limits.untilExpiry(openedAt, System.nanoTime()));
         if (closed.get()) expiry.cancel(false);
+    }
+
+    /** What {@link #claim} found. */
+    enum Claim {
+        /** The exchange has the connection now. */
+        CLAIMED,
+        /** It is not the claimant's (any more): perhaps another client's by now. Left alone. */
+        NOT_OWNER,
+        /** Another exchange of the owner has it. Left alone. */
+        BUSY,
+        /** The owner's, but closed. */
+        CLOSED
+    }
+
+    /** What {@link #giveUp} found. */
+    enum GiveUp {
+        /** No exchange had it: the caller pools it, or closes it. */
+        IDLE,
+        /** An exchange has it: that exchange closes it as it ends; the caller may close it now. */
+        IN_EXCHANGE,
+        /** It was not the caller's: left alone. */
+        NOT_OWNER
+    }
+
+    /** What {@link #finish} decided. */
+    enum Finish {
+        /** Idle again, the owner's still. */
+        KEPT,
+        /** The exchange closes it: retired, or given up while it was in use. No one else may have it. */
+        CLOSE,
+        /** It is not the exchange's to keep. Left alone. */
+        NOT_OWNER
+    }
+
+    /**
+     * The pool hands the connection out to {@code newOwner}, which keeps it from now on, for the
+     * exchange that acquired it ({@link #inExchange}): in the same step, so the client that gave
+     * it up never claims, holds, finishes or gives up a connection another just acquired, nor
+     * does another exchange of the new owner claim it from a reference it kept from before.
+     */
+    void handedOut(Object newOwner) {
+        idleLock.lock();
+        try {
+            owner = newOwner;
+            inExchange = true;
+        } finally {
+            idleLock.unlock();
+        }
+    }
+
+    /**
+     * {@code owner}, a client connection, keeps the connection from now on (an exchange of it still
+     * {@linkplain #claim claims} it before using it). Set before the connection is published
+     * anywhere the owner's teardown finds it.
+     */
+    void own(Object owner) {
+        idleLock.lock();
+        try {
+            this.owner = owner;
+        } finally {
+            idleLock.unlock();
+        }
+    }
+
+    /**
+     * The exchange about to use a connection no client keeps (a stream, a forwarded {@code
+     * CONNECT}'s, one made for that exchange alone) has it: under the same lock as {@link #claim},
+     * so the flag changes as every other change of it does. One a client keeps was claimed already.
+     */
+    void exchangeHasIt(boolean has) {
+        idleLock.lock();
+        try {
+            inExchange = has;
+        } finally {
+            idleLock.unlock();
+        }
+    }
+
+    /**
+     * {@code owner} keeps the connection, and the exchange about to use it has it already: for a
+     * connection just made or leased for that exchange, before it is published.
+     */
+    void ownForExchange(Object owner) {
+        idleLock.lock();
+        try {
+            this.owner = owner;
+            inExchange = true;
+        } finally {
+            idleLock.unlock();
+        }
+    }
+
+    /**
+     * An exchange of {@code owner} has the connection from now on ({@link #inExchange}), if it is
+     * still {@code owner}'s and no other exchange has it. Only then may the exchange use it, or look
+     * at it further ({@link #take}): otherwise it drops its reference without touching it.
+     */
+    Claim claim(Object owner) {
+        idleLock.lock();
+        try {
+            if (this.owner != owner) return Claim.NOT_OWNER;
+            if (closed.get()) return Claim.CLOSED;
+            if (inExchange) return Claim.BUSY;
+            inExchange = true;
+            return Claim.CLAIMED;
+        } finally {
+            idleLock.unlock();
+        }
+    }
+
+    /**
+     * {@code owner} relays a tunnel over the connection: it is in use until it closes, so the
+     * owner's teardown never pools it. False if it is not {@code owner}'s any more. (One no client
+     * keeps is the tunnel's alone.)
+     */
+    boolean hold(Object owner) {
+        idleLock.lock();
+        try {
+            if (this.owner != null && this.owner != owner) return false;
+            inExchange = true;
+            return true;
+        } finally {
+            idleLock.unlock();
+        }
+    }
+
+    /**
+     * The exchange of {@code owner} that had the connection is done with it: it counts the request
+     * if {@code counted} ({@link #exchangeEnded}), and the connection is retired, or idle again (as
+     * {@link #kept} leaves one), with {@link #inExchange} cleared last, all at once: the owner's
+     * teardown sees it in use, or idle and kept, never between. A connection no client keeps
+     * ({@code owner} null: a stream's, a forwarded {@code CONNECT}'s) is the exchange's alone.
+     */
+    Finish finish(Object owner, UpstreamConnectionLimits limits, boolean counted) {
+        idleLock.lock();
+        try {
+            if (closeWhenFinished) return Finish.CLOSE;
+            if (this.owner != null && this.owner != owner) return Finish.NOT_OWNER;
+            if (counted) requests++;
+            if (retireIfDue(limits)) {
+                this.owner = GIVEN_UP;
+                return Finish.CLOSE;
+            }
+            idle = true;
+            if (!multiplexed() && !http2 && in != null) IdleSweeper.watch(this);
+            if (expiry == null && limits.maxDurationNanos() != 0 && !multiplexed() && !http2) {
+                expiry = UpstreamConnectionLimits.schedule(() -> expire(limits),
+                        limits.untilExpiry(openedAt, System.nanoTime()));
+                if (closed.get()) expiry.cancel(false);
+            }
+            inExchange = false;
+            return Finish.KEPT;
+        } finally {
+            idleLock.unlock();
+        }
+    }
+
+    /**
+     * {@code owner} gives the connection up (its client closes, or the connection goes back to the
+     * pool): it is no one's from now on, until the pool hands it out ({@link #handedOut}). If no
+     * exchange has it, the caller pools or closes it; if one has it, that exchange closes it as it
+     * ends ({@link #finish}). Losing it to another never lets the caller close or pool it. (One no
+     * client kept is the caller's.)
+     */
+    GiveUp giveUp(Object owner) {
+        idleLock.lock();
+        try {
+            if (this.owner != null && this.owner != owner) return GiveUp.NOT_OWNER;
+            this.owner = GIVEN_UP;
+            if (inExchange) {
+                closeWhenFinished = true;
+                return GiveUp.IN_EXCHANGE;
+            }
+            return GiveUp.IDLE;
+        } finally {
+            idleLock.unlock();
+        }
     }
 
     /**
@@ -677,6 +876,21 @@ class ServerConnection {
 
     @Override
     public String toString() {
-        return "ServerConnection[" + hostAndPort + (chainedProxy != null ? " via " + chainedProxy.getChainedProxyAddress() : "") + "]";
+        // (Fields set once only: no chained proxy's code runs, nor a field another thread changes.)
+        return "ServerConnection[" + hostAndPort + "@" + Integer.toHexString(System.identityHashCode(this)) + "]";
+    }
+
+    /**
+     * Runs {@code action} (a close, a give-up) on each of {@code connections} on its own: one that
+     * throws (its chained proxy's {@code disconnected()}, say) leaves none of the others open.
+     */
+    static <C> void forEachOnItsOwn(Iterable<? extends C> connections, java.util.function.Consumer<? super C> action) {
+        for (C c : connections) {
+            try {
+                action.accept(c);
+            } catch (RuntimeException | Error e) {
+                LOG.log(System.Logger.Level.WARNING, "closing " + c + " failed", e);
+            }
+        }
     }
 }

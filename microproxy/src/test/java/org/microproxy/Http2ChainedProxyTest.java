@@ -1344,6 +1344,41 @@ class Http2ChainedProxyTest {
         assertEquals(null, received.requests.getFirst().proxyAuthorization());
     }
 
+    /** A stream taken on a chained proxy's connection goes back when a hook throws before it is used. */
+    @Test
+    void aStreamIsNotLeftWhenAHookThrows() throws Exception {
+        H2TestOrigin.Options options = new H2TestOrigin.Options();
+        options.cleartext = true;
+        options.maxConcurrentStreams = 1;
+        try (H2TestOrigin chained = new H2TestOrigin(null, options, s -> {
+            s.readBody();
+            s.respond(200, true);
+        })) {
+            java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
+            HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withProxyAlias("micro")
+                    .withChainProxyManager(always(chained(chained.address(), true, false, null, null)))
+                    .withFiltersSource(new HttpFiltersSourceAdapter() {
+                        @Override
+                        public HttpFilters filterRequest(org.microproxy.http.HttpRequest original, FlowContext flow) {
+                            return new HttpFiltersAdapter(original, flow) {
+                                @Override
+                                public void proxyToServerConnectionStarted() {
+                                    if (calls.incrementAndGet() == 2) throw new IllegalStateException("started");
+                                }
+                            };
+                        }
+                    }));
+            for (int i = 0; i < 3; i++) {
+                try (Socket client = open(proxy.getListenAddress())) {
+                    TestSupport.write(client.getOutputStream(), "GET http://127.0.0.1:" + target(secureOrigin).split(":")[1]
+                            + "/ HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+                    TestSupport.readUntil(client.getInputStream(), "\r\n\r\n");
+                }
+            }
+            assertEquals(1, chained.accepts.get(), "a new connection for want of a stream");
+        }
+    }
+
     @Test
     void aProxyThatGoesAwayIsFailedOverWhileItsTunnelsGoOn() throws Exception {
         Received first = new Received();

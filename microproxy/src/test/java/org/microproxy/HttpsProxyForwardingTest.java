@@ -271,6 +271,23 @@ class HttpsProxyForwardingTest {
         assertEquals(List.of("CONNECT " + target(echo) + " HTTP/1.1 null"), corpSaw);
     }
 
+    /**
+     * An HTTP/2 client's first {@code CONNECT} goes on the connection its session made to an
+     * HTTP/1.1 corporate proxy, idle until then: not stranded for a new one.
+     */
+    @Test
+    void anHttp2ClientsFirstConnectTakesTheSessionsIdleConnection() throws Exception {
+        TestSupport.RawServer echo = echoServer();
+        startCorp(false, null);
+        proxy = microProxy().withFiltersSource(interceptOnlyTheCorporateProxy()).start();
+        try (H2StreamClient c = h2Session()) {
+            H2StreamClient.Stream tunnel = c.open(H2StreamClient.connect(target(echo)), false);
+            assertEquals(200, tunnel.status());
+            assertEquals("once", roundTrip(tunnel, "once"));
+        }
+        assertEquals(1, corpConnections.get(), "the session's connection carried the CONNECT");
+    }
+
     @Test
     void anHttp11ClientsConnectInsideTheSessionGoesThroughTheCorporateProxy() throws Exception {
         TestSupport.RawServer echo = echoServer();

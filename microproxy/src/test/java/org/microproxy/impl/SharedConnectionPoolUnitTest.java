@@ -32,6 +32,8 @@ class SharedConnectionPoolUnitTest {
     private static final String HOST_A = "PLAIN|a.test:80";
     private static final String HOST_B = "PLAIN|b.test:80";
     private static final String DIRECT_A = HOST_A + "|direct";
+    /** The client an acquire hands a pooled connection to. */
+    private static final Object OWNER = new Object();
 
     private ServerSocket listener;
     private final List<Socket> sockets = new ArrayList<>();
@@ -60,10 +62,34 @@ class SharedConnectionPoolUnitTest {
 
     /** Reserves a slot for {@code poolKey} and registers a new connection in it. */
     private ServerConnection leaseNew(String poolKey, String hostKey) throws IOException {
-        assertNull(pool.acquire(poolKey, hostKey, 0), "expected a reservation, not a pooled connection");
+        assertNull(pool.acquire(poolKey, hostKey, 0, OWNER), "expected a reservation, not a pooled connection");
         ServerConnection c = connection();
         pool.register(c, poolKey, hostKey);
         return c;
+    }
+
+    /** An idle connection evicted for room whose closing throws loses the acquisition nothing. */
+    @Test
+    void anEvictedConnectionThatThrowsAsItClosesLeavesTheAcquisition() throws IOException {
+        pool = new SharedConnectionPool(1, 1, null);
+        assertNull(pool.acquire(DIRECT_A, HOST_A, 0, OWNER));
+        Socket client = new Socket(listener.getInetAddress(), listener.getLocalPort());
+        sockets.add(client);
+        sockets.add(listener.accept());
+        org.microproxy.ChainedProxy throwing = new org.microproxy.ChainedProxyAdapter() {
+            @Override
+            public void disconnected() {
+                throw new IllegalStateException("disconnected");
+            }
+        };
+        ServerConnection c = new ServerConnection("k", "a.test:80", throwing, false, client,
+                new ByteReader(client.getInputStream(), 1024), client.getOutputStream(),
+                (InetSocketAddress) client.getRemoteSocketAddress(), null, new Trackers());
+        pool.register(c, DIRECT_A, HOST_A);
+        pool.release(c);
+        // Another key for the same host: the idle one is evicted to make room.
+        assertNull(pool.acquire(DIRECT_A + "|other", HOST_A, 0, OWNER), "a reservation");
+        assertFalse(c.isOpen());
     }
 
     @Test
@@ -75,7 +101,7 @@ class SharedConnectionPoolUnitTest {
         pool.release(c);
         assertEquals(new PoolMetrics(1, 0, 1, 1, 1, 0, 0), pool.metrics());
 
-        assertSame(c, pool.acquire(DIRECT_A, HOST_A, 0));
+        assertSame(c, pool.acquire(DIRECT_A, HOST_A, 0, OWNER));
         assertEquals(new PoolMetrics(1, 1, 0, 2, 1, 0, 0), pool.metrics());
     }
 
@@ -94,9 +120,9 @@ class SharedConnectionPoolUnitTest {
         assertEquals(1, pool.metrics().idleConnections(), "the direct connection stayed in the pool");
 
         for (ServerConnection c : List.of(viaProxy, viaOther, viaTlsProxy, tls)) pool.release(c);
-        assertSame(direct, pool.acquire(DIRECT_A, HOST_A, 0));
-        assertSame(viaOther, pool.acquire(HOST_A + "|HTTP:10.0.0.2:3128", HOST_A, 0));
-        assertSame(tls, pool.acquire("TLS|a.test:80|direct", "TLS|a.test:80", 0));
+        assertSame(direct, pool.acquire(DIRECT_A, HOST_A, 0, OWNER));
+        assertSame(viaOther, pool.acquire(HOST_A + "|HTTP:10.0.0.2:3128", HOST_A, 0, OWNER));
+        assertSame(tls, pool.acquire("TLS|a.test:80|direct", "TLS|a.test:80", 0, OWNER));
     }
 
     @Test
@@ -104,16 +130,16 @@ class SharedConnectionPoolUnitTest {
         pool = new SharedConnectionPool(1, 200, null);
         ServerConnection a = leaseNew(DIRECT_A, HOST_A);
         long start = System.nanoTime();
-        assertThrows(SharedConnectionPool.PoolExhaustedException.class, () -> pool.acquire(DIRECT_A, HOST_A, 100));
+        assertThrows(SharedConnectionPool.PoolExhaustedException.class, () -> pool.acquire(DIRECT_A, HOST_A, 100, OWNER));
         assertTrue(Duration.ofNanos(System.nanoTime() - start).toMillis() >= 80, "waited for a connection first");
         // Routes to the same host count against the same limit.
         assertThrows(SharedConnectionPool.PoolExhaustedException.class,
-                () -> pool.acquire(HOST_A + "|HTTP:10.0.0.1:3128", HOST_A, 0));
-        assertNull(pool.acquire(HOST_B + "|direct", HOST_B, 0), "other hosts are not limited");
+                () -> pool.acquire(HOST_A + "|HTTP:10.0.0.1:3128", HOST_A, 0, OWNER));
+        assertNull(pool.acquire(HOST_B + "|direct", HOST_B, 0, OWNER), "other hosts are not limited");
         pool.cancel(HOST_B);
 
         a.close();
-        assertNull(pool.acquire(DIRECT_A, HOST_A, 0), "a closed connection frees its slot");
+        assertNull(pool.acquire(DIRECT_A, HOST_A, 0, OWNER), "a closed connection frees its slot");
     }
 
     /** One host's connections are split by TLS identity and destination allowance, but share the host's limit. */
@@ -127,13 +153,13 @@ class SharedConnectionPoolUnitTest {
         pool.release(oldest);
         pool.release(newer);
 
-        assertNull(pool.acquire(DIRECT_A, HOST_A, 0), "room was made for a connection of its own");
+        assertNull(pool.acquire(DIRECT_A, HOST_A, 0, OWNER), "room was made for a connection of its own");
         assertFalse(oldest.isOpen(), "the one idle the longest");
         assertTrue(newer.isOpen());
         assertTrue(other.isOpen(), "closing another host's would not help");
         assertEquals(1, pool.metrics().evictionCount());
-        assertSame(newer, pool.acquire(DIRECT_A + "|allow=2", HOST_A, 0));
-        assertThrows(SharedConnectionPool.PoolExhaustedException.class, () -> pool.acquire(DIRECT_A, HOST_A, 0),
+        assertSame(newer, pool.acquire(DIRECT_A + "|allow=2", HOST_A, 0, OWNER));
+        assertThrows(SharedConnectionPool.PoolExhaustedException.class, () -> pool.acquire(DIRECT_A, HOST_A, 0, OWNER),
                 "connections in use are never closed for it");
     }
 
@@ -143,7 +169,7 @@ class SharedConnectionPoolUnitTest {
         ServerConnection inUse = leaseNew(DIRECT_A + "|allow=1", HOST_A);
         CompletableFuture<ServerConnection> waiting = CompletableFuture.supplyAsync(() -> {
             try {
-                return pool.acquire(DIRECT_A, HOST_A, 10_000);
+                return pool.acquire(DIRECT_A, HOST_A, 10_000, OWNER);
             } catch (IOException e) {
                 throw new java.io.UncheckedIOException(e);
             }
@@ -156,11 +182,11 @@ class SharedConnectionPoolUnitTest {
     @Test
     void cancelledReservationFreesItsSlot() throws IOException {
         pool = new SharedConnectionPool(1, 1, null);
-        assertNull(pool.acquire(DIRECT_A, HOST_A, 0));
+        assertNull(pool.acquire(DIRECT_A, HOST_A, 0, OWNER));
         assertEquals(1, pool.metrics().totalConnections());
         pool.cancel(HOST_A);
         assertEquals(0, pool.metrics().totalConnections());
-        assertNull(pool.acquire(DIRECT_A, HOST_A, 0));
+        assertNull(pool.acquire(DIRECT_A, HOST_A, 0, OWNER));
     }
 
     @Test
@@ -180,7 +206,7 @@ class SharedConnectionPoolUnitTest {
         ServerConnection c = leaseNew(DIRECT_A, HOST_A);
         pool.release(c);
         c.socket.close(); // as if the server had closed it while idle
-        assertNull(pool.acquire(DIRECT_A, HOST_A, 0), "a stale connection is discarded, a new one reserved");
+        assertNull(pool.acquire(DIRECT_A, HOST_A, 0, OWNER), "a stale connection is discarded, a new one reserved");
         PoolMetrics m = pool.metrics();
         assertEquals(1, m.validationFailureCount());
         assertEquals(1, m.totalConnections(), "only the new reservation is counted");
@@ -203,7 +229,7 @@ class SharedConnectionPoolUnitTest {
         CompletableFuture<ServerConnection> waiter = new CompletableFuture<>();
         Thread.ofVirtual().start(() -> {
             try {
-                waiter.complete(pool.acquire(DIRECT_A, HOST_A, 5000));
+                waiter.complete(pool.acquire(DIRECT_A, HOST_A, 5000, OWNER));
             } catch (Throwable t) {
                 waiter.completeExceptionally(t);
             }
@@ -234,13 +260,13 @@ class SharedConnectionPoolUnitTest {
         pool = new SharedConnectionPool(10, 200, null, UpstreamConnectionLimits.of(0, max, Duration.ZERO));
         ServerConnection c = leaseNew(DIRECT_A, HOST_A);
         pool.release(c);
-        assertSame(c, pool.acquire(DIRECT_A, HOST_A, 0), "still young: handed out");
+        assertSame(c, pool.acquire(DIRECT_A, HOST_A, 0, OWNER), "still young: handed out");
         pool.release(c);
 
         // The limit is a duration: the wait is what is tested.
         long left = c.openedAt + max.toNanos() - System.nanoTime();
         if (left > 0) TimeUnit.NANOSECONDS.sleep(left);
-        assertNull(pool.acquire(DIRECT_A, HOST_A, 0), "too old: a reservation for a new connection instead");
+        assertNull(pool.acquire(DIRECT_A, HOST_A, 0, OWNER), "too old: a reservation for a new connection instead");
         // (The evictor, if it took it first, closes it just after it stops counting it.)
         TestSupport.eventually("the expired connection closed", () -> !c.isOpen());
         assertEquals(1, pool.metrics().totalConnections(), "only the new reservation counts");
@@ -265,7 +291,7 @@ class SharedConnectionPoolUnitTest {
         ServerConnection c = leaseNew(DIRECT_A, HOST_A);
         assertFalse(c.exchangeEnded(limits), "one request of two");
         pool.release(c);
-        assertSame(c, pool.acquire(DIRECT_A, HOST_A, 0));
+        assertSame(c, pool.acquire(DIRECT_A, HOST_A, 0, OWNER));
         c.requests = 2; // as if its exchange had ended without the check
         pool.release(c);
         assertFalse(c.isOpen());
@@ -301,7 +327,7 @@ class SharedConnectionPoolUnitTest {
         pool.closeAll();
         assertFalse(idle.isOpen());
         assertTrue(leased.isOpen(), "a connection in use is left to finish its exchange");
-        assertThrows(SharedConnectionPool.PoolExhaustedException.class, () -> pool.acquire(DIRECT_A, HOST_A, 1000));
+        assertThrows(SharedConnectionPool.PoolExhaustedException.class, () -> pool.acquire(DIRECT_A, HOST_A, 1000, OWNER));
 
         pool.release(leased);
         assertFalse(leased.isOpen(), "returned after closeAll, it is closed instead of pooled");

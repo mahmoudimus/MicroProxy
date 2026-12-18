@@ -291,7 +291,7 @@ final class OutlierDetector {
             out[0] = u.ejectedUntil != 0;
             return u;
         });
-        if (!out[0]) ejected.remove(key);
+        // (refresh has forgotten an ejection that ended, under its lock: out here it might be a new one.)
         return out[0];
     }
 
