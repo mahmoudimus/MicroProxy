@@ -399,11 +399,19 @@ class KeepAliveCredentialTest {
     @Test
     void anHttp2StreamsBytesAreItsOwnUsers() throws Exception {
         List<String> sent = new java.util.concurrent.CopyOnWriteArrayList<>();
+        java.util.concurrent.CountDownLatch firstEnded = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch refusalEnded = new java.util.concurrent.CountDownLatch(1);
         proxy = TestBootstrap.bootstrap().withPort(0).withHttp2Cleartext(true).withMaxHeadersCount(8)
                 .plusActivityTracker(new ActivityTrackerAdapter() {
                     @Override
                     public void bytesSentToClient(FlowContext flowContext, int numberOfBytes) {
                         sent.add(flowContext.getStreamId() + " " + flowContext.getClientDetails().getUserName());
+                    }
+
+                    @Override
+                    public void flowEnded(FlowRecord record) {
+                        if (record.context().getStreamId() == 1) firstEnded.countDown();
+                        if (record.context().getStreamId() == 3) refusalEnded.countDown();
                     }
                 })
                 .withProxyAuthenticator(BasicCredentials.parse("t", List.of("alice:pw", "bob:pw"))).start();
@@ -411,6 +419,9 @@ class KeepAliveCredentialTest {
         try (H2TestClient h2 = H2TestClient.cleartext(proxy.getListenAddress(), "127.0.0.1:" + port).handshake()) {
             h2.get(1, "/", "proxy-authorization", credentials);
             assertEquals(200, h2.response(1).status());
+            // A stream's bytes are counted as they are written, which may be after the client has
+            // read them: all of them are told before its record.
+            await(firstEnded);
             sent.clear();
             String[] many = new String[20];
             for (int i = 0; i < many.length; i += 2) {
@@ -420,8 +431,19 @@ class KeepAliveCredentialTest {
             h2.headers(3, h2.request("GET", "/", many), true);
             assertEquals(431, h2.response(3).status());
         }
+        await(refusalEnded);
         assertTrue(sent.contains("3 null") && sent.stream().noneMatch(s -> s.endsWith(" bob")),
                 "the refusal's bytes: " + sent);
+    }
+
+    /** Waits for {@code latch}, for at most 30 seconds. */
+    private static void await(java.util.concurrent.CountDownLatch latch) {
+        try {
+            if (!latch.await(30, java.util.concurrent.TimeUnit.SECONDS)) throw new AssertionError("timed out");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(e);
+        }
     }
 
     /**
