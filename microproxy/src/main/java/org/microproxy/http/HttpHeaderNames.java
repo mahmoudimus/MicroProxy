@@ -15,6 +15,8 @@ public final class HttpHeaderNames {
     public static final String CONTENT_LENGTH = "Content-Length";
     /** The {@code Content-Type} header field name. */
     public static final String CONTENT_TYPE = "Content-Type";
+    /** The {@code Cookie} header field name. */
+    public static final String COOKIE = "Cookie";
     /** The {@code Date} header field name. */
     public static final String DATE = "Date";
     /** The {@code Expect} header field name. */
@@ -37,6 +39,8 @@ public final class HttpHeaderNames {
     public static final String SEC_WEBSOCKET_EXTENSIONS = "Sec-WebSocket-Extensions";
     /** The {@code Sec-WebSocket-Key} header field name. */
     public static final String SEC_WEBSOCKET_KEY = "Sec-WebSocket-Key";
+    /** The {@code Set-Cookie} header field name. */
+    public static final String SET_COOKIE = "Set-Cookie";
     /** The {@code TE} header field name. */
     public static final String TE = "TE";
     /** The {@code Trailer} header field name. */

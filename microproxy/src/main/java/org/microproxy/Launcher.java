@@ -95,14 +95,17 @@ public final class Launcher {
               --reverse <spec>             reverse proxy to one upstream: [scheme://]host[:port]
               --reverse-cluster <cluster>  reverse proxy to several upstreams: a named group of servers,
                                            <name>=<scheme>://<host>:<port>[*<weight>][,...]
-                                           [balance:round_robin|least_request|random] (scheme http,
-                                           https or h2c; repeatable)
+                                           [balance:round_robin|least_request|random|ring_hash|maglev]
+                                           [minimum_ring_size:<n>] [maximum_ring_size:<n>]
+                                           [maglev_table_size:<n>] (scheme http, https or h2c; repeatable)
               --reverse-route <route>      which requests go to which clusters: conditions, all of
-                                           which must hold, then the clusters and their weights, as in
-                                           'host:a.example prefix:/api -> api*95, canary*5'; host:,
-                                           path:, prefix:, regex: and header:<name>[=<value>], or any
-                                           alone; a value with spaces goes in double quotes
-                                           (repeatable; the first that matches decides)
+                                           which must hold, then the clusters and their weights, and
+                                           optional hash:<policy> entries (header=, cookie=, source_ip,
+                                           query=), as in 'prefix:/api -> api hash:header=X-User-Id';
+                                           conditions are host:, path:, prefix:, regex: and
+                                           header:<name>[=<value>], or any alone; a value with spaces
+                                           goes in double quotes (repeatable; the first that matches
+                                           decides)
               --keep-host-header           in reverse mode, keep the client's Host
               --normalize-path             remove dot segments from request paths (/a/../b is /b)
                                            before routing, filters and scripts see them

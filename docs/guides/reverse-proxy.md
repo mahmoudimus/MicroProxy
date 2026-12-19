@@ -168,11 +168,35 @@ gets `400`, so one request costs a bounded time; still, prefer prefixes, and pos
 | `ROUND_ROBIN` (default) | each in turn, as often as its weight says, spread evenly |
 | `LEAST_REQUEST` | of two drawn at random by weight, the one with fewer requests in progress for its weight |
 | `RANDOM` | one at random by weight |
+| `RING_HASH` | the next endpoint clockwise on a Ketama-style 64-bit xxHash ring (`minimum_ring_size` default 1,024; `maximum_ring_size` default 1,048,576, ~16 MiB, or up to Envoy's 8,388,608 when set explicitly) |
+| `MAGLEV` | the endpoint at `hash mod table_size` in a Google Maglev lookup table (prime `maglev_table_size`, default 65,537, up to 5,000,011) |
 
 Requests in progress are this proxy's own, WebSockets included until they close.
 
+- **Consistent hashing and hash policies.** A route to a `RING_HASH` or `MAGLEV` cluster may carry
+  an ordered list of Envoy-style `HashPolicy` rules (`RouteBuilder.hashPolicy`, `hash:<policy>` in
+  text):
+  - `header=<name>[,terminal]` — hashes the request header (multiple values joined by commas).
+  - `cookie=<name>[,ttl=<n><s|m|h|d>][,path=<path>][,terminal]` — hashes the named cookie from the
+    request. When `ttl` is set and the request has no cookie, MicroProxy generates a random 128-bit
+    value (32 hex characters, never derived from an upstream address), hashes it, and returns
+    `Set-Cookie: <name>=<value>[; Max-Age=<seconds>][; Path=<path>]; HttpOnly` on the upstream
+    response (`ttl=0s` emits a session cookie without `Max-Age`). Without `ttl`, a missing cookie is
+    skipped.
+  - `source_ip[,terminal]` — hashes the client IP address without port (respecting
+    `--trusted-proxies` and PROXY protocol).
+  - `query=<name>[,terminal]` — hashes the first value of that query parameter.
+  Each policy that yields a value mixes into the running 64-bit xxHash (`rotateLeft(h, 1) ^ next`);
+  a `terminal` policy stops once a hash has been produced. When no policy yields a value (or none
+  is configured), a random hash is used. A route with hash policies and no hashing cluster of
+  positive weight is refused at config time; a weighted route mixing hashing and non-hashing
+  clusters is allowed (policies and cookie generation run only when a hashing cluster is drawn).
+- **Unhealthy endpoints on hashing clusters.** An ejected or already-tried endpoint is skipped by
+  walking clockwise to the next eligible endpoint without rebuilding the ring or Maglev table, so a
+  key stays on its primary endpoint across health flaps. That walk uses a per-endpoint position
+  index and takes at most one step per endpoint rather than scanning the ring or table.
 - **Retries.** A request the [retry policy](upstream-resilience.md) sends again goes to an endpoint it has not
-  tried, if one is in service, in the same cluster. Without a retry policy, a failed
+  tried, if one is in service, in the same cluster (walking clockwise on hashing clusters). Without a retry policy, a failed
   connection is the request's failure (`502`): it does not move on by itself.
 - **Outlier detection.** An ejected endpoint is passed over; with all of them ejected the request
   gets `503` with the `UH` flag. `max_ejection_percent` is of the cluster's endpoints: at
@@ -186,14 +210,17 @@ Each `--reverse-cluster` (`reverse_cluster.<name>`) gives one cluster, and each 
 (`reverse_route.<n>`) one route.
 
 **A cluster** is `<name>=<scheme>://<host>:<port>[*<weight>][,<host>:<port>[*<weight>]...]
-[balance:<policy>]`. The scheme is `http`, `https` or `h2c`, for all the endpoints; every endpoint
-has a port, and an IPv6 address is in brackets (`[fd00::2]:8080`). The policy is `round_robin`,
-`least_request` or `random`. The property has the name in its key, `reverse_cluster.<name>`, and the
-rest as its value.
+[balance:<policy>] [minimum_ring_size:<n>] [maximum_ring_size:<n>] [maglev_table_size:<n>]`. The
+scheme is `http`, `https` or `h2c`, for all the endpoints; every endpoint has a port, and an IPv6
+address is in brackets (`[fd00::2]:8080`). The policy is `round_robin`, `least_request`, `random`,
+`ring_hash` or `maglev`. `minimum_ring_size` and `maximum_ring_size` apply only to `ring_hash`, and
+`maglev_table_size` (prime) only to `maglev`. The property has the name in its key,
+`reverse_cluster.<name>`, and the rest as its value.
 
-**A route** is its conditions, ` -> `, and its clusters with their weights, separated by commas:
+**A route** is its conditions, ` -> `, its clusters with their weights separated by commas, and
+optional `hash:<policy>` entries in evaluation order:
 
-| text | the Java condition |
+| text | the Java condition or option |
 |---|---|
 | `host:api.example.com` | `host("api.example.com")` |
 | `prefix:/api` | `pathPrefix("/api")` |
@@ -201,6 +228,10 @@ rest as its value.
 | `regex:/users/[0-9]++` | `pathRegex("/users/[0-9]++")` |
 | `header:X-Env=canary`, `header:X-Env` | `header("X-Env", "canary")`, `header("X-Env")` |
 | `any`, alone | none: every request |
+| `hash:header=X-User-Id[,terminal]` | `hashPolicy(HashPolicy.header(...))` (after clusters) |
+| `hash:cookie=sid[,ttl=3600s][,path=/api][,terminal]` | `hashPolicy(HashPolicy.cookie(...))` (after clusters) |
+| `hash:source_ip[,terminal]` | `hashPolicy(HashPolicy.sourceIp(...))` (after clusters) |
+| `hash:query=tenant[,terminal]` | `hashPolicy(HashPolicy.queryParameter(...))` (after clusters) |
 
 - White space separates the conditions and surrounds the arrow. A value that has white space in it,
   or starts with a double quote, goes in double quotes, with the double quotes in it doubled:
