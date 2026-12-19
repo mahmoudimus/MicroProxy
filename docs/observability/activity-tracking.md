@@ -54,9 +54,13 @@ or flow. Use this page to build your own logging or metrics; the [access log](ac
   of a stream's are reported before its `flowEnded`, so a tracker that totals per user there has
   them. A stream that carries a tunnel or an intercepted session (a `CONNECT`) reports its bytes,
   with its user, until it ends: after the `CONNECT`'s `flowEnded`. Together they add up to the bytes
-  the connection read and wrote; a byte sent counts when the frame writer accepts it. An HTTP/2
-  connection to a server reports its bytes the same way: each exchange's frames against its server
-  context, the connection's own against the context of the exchange the connection was opened for.
+  the connection read and wrote; a byte sent counts when the frame writer accepts it. When each
+  stream authenticates on its own, the connection's context has no user: its bytes are no stream's
+  user's. On a relay with per-backend authentication, a stream's user is known once its backend's
+  access rule decided it. An HTTP/2 connection to a server reports its bytes the same way: each
+  exchange's frames against its server context, the connection's own (a frame cut short or that
+  failed to decode included) against a context of the connection's, with its server and no client
+  or user, so that none is reported on an exchange's context after its `flowEnded`.
   The callbacks run with none of the connection's locks held. Counts not yet reported add up, so one
   call may carry several frames' bytes.
 - **Transparent QUIC:** each flow of the [transparent QUIC](../guides/transparent-mode.md#transparent-quic) listener is a

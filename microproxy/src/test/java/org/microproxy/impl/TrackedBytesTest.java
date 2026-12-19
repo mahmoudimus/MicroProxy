@@ -1,5 +1,6 @@
 package org.microproxy.impl;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.util.ArrayList;
@@ -40,6 +41,52 @@ class TrackedBytesTest {
         account.count(true, 6);
         tracked.drain();
         assertEquals("connection in 6", reported.getLast(), "after its end");
+    }
+
+    @Test
+    void underAConnectionsLockNothingIsReportedUntilItIsLetGo() {
+        TrackedBytes.deferDrains();
+        try {
+            tracked.queue(stream, true, 5);
+            tracked.drain();
+            TrackedBytes.deferDrains();
+            tracked.queue(stream, true, 1);
+            TrackedBytes.resumeDrains();
+            tracked.drain();
+            assertEquals(List.of(), reported, "a lock is still held");
+        } finally {
+            TrackedBytes.resumeDrains();
+        }
+        tracked.drain();
+        assertEquals(List.of("stream in 6"), reported);
+        // (Another thread's drains are its own.)
+        TrackedBytes.deferDrains();
+        try {
+            tracked.queue(stream, false, 2);
+            Thread t = Thread.ofVirtual().start(tracked::drain);
+            assertDoesNotThrow(() -> t.join());
+            assertEquals(List.of("stream in 6", "stream out 2"), reported);
+        } finally {
+            TrackedBytes.resumeDrains();
+        }
+    }
+
+    /** A stream that carries a tunnel from now on has its user known: what it held is reported, and what comes next. */
+    @Test
+    void aStreamThatCarriesATunnelReportsWhatItHeld() {
+        ClientFlowContext flow = new ClientFlowContext(1, () -> null, () -> null, new org.microproxy.ClientDetails());
+        TrackedBytes perFlow = new TrackedBytes(connection, (f, received, n) -> reported.add(
+                (f == flow ? "stream" : "connection") + (received ? " in " : " out ") + n));
+        TrackedBytes.Account account = perFlow.account(flow);
+        flow.trackedBytes(account);
+        account.count(true, 9);
+        perFlow.drain();
+        assertEquals(List.of(), reported, "held");
+        flow.tunnelBytes();
+        assertEquals(List.of("stream in 9"), reported);
+        account.count(true, 2);
+        perFlow.drain();
+        assertEquals(List.of("stream in 9", "stream in 2"), reported);
     }
 
     @Test

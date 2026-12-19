@@ -122,6 +122,9 @@ class StreamBytesTest {
         assertEquals(tap.up.connection() + late, recorder.connection(true), "received on the connection");
         assertEquals(tap.down.connection(), recorder.connection(false), "sent on the connection");
         assertEquals(List.of(), recorder.afterEnd(), "bytes of a stream after its flowEnded");
+        // (Each stream authenticated on its own: the connection's bytes, an ended stream's late ones
+        // included, are no one's, not the last user's accepted.)
+        assertEquals(Set.of("null"), recorder.connectionUsers());
     }
 
     /** A TLS connection to the proxy's listener that negotiated {@code h2}. */
@@ -188,19 +191,63 @@ class StreamBytesTest {
                         Tally tally = received ? tap.up : tap.down;
                         if (recorder.total(received) != tally.total()) return false;
                         for (String path : paths) {
-                            long connection = path.equals("/first") ? tally.connection() : 0;
-                            if (recorder.of(path, received) != tally.stream(streamOf.get(path)) + connection) return false;
+                            if (recorder.of(path, received) != tally.stream(streamOf.get(path))) return false;
                         }
+                        if (recorder.connection(received) != tally.connection()) return false;
                     }
                     return true;
                 };
                 TestSupport.eventually("every byte reported, each exchange's its own", agree);
                 assertEquals(tap.up.total(), recorder.total(true), "received in all");
                 assertTrue(tap.up.connection() >= 9 + 7, "the extension frame is the connection's");
+                assertEquals(tap.up.connection(), recorder.connection(true));
+                assertEquals(List.of(), recorder.afterEnd(), "bytes on an exchange's context after its flowEnded");
+                assertEquals(Set.of("null"), recorder.connectionUsers(), "no client's user on the connection's own");
             }
         } finally {
             origin.close();
         }
+    }
+
+    /**
+     * An HTTP/2 connection to a server that fails (a preface that is no SETTINGS, a frame cut
+     * short) reports every byte it read: the server's bytes, all of them the connection's.
+     */
+    @Test
+    void anHttp2ServerConnectionThatFailsReportsWhatItRead() throws Exception {
+        byte[] settings = frame(0x4, 0, 0, new byte[0]);
+        byte[] ping = frame(0x6, 0, 0, new byte[8]);
+        byte[] cutShort = java.util.Arrays.copyOf(frame(0x1, 0x4, 1, new byte[20]), 14);
+        for (byte[] answer : List.of(ping, concat(settings, cutShort))) {
+            ServerRecorder recorder = new ServerRecorder();
+            try (java.net.ServerSocket listener = new java.net.ServerSocket(0, 50, TestSupport.LOOPBACK)) {
+                Thread.ofVirtual().start(() -> {
+                    try (Socket s = listener.accept()) {
+                        s.getOutputStream().write(answer);
+                        s.getOutputStream().flush();
+                        // (Its half closed, the rest read: no reset takes what it wrote from the proxy.)
+                        s.shutdownOutput();
+                        s.getInputStream().transferTo(java.io.OutputStream.nullOutputStream());
+                    } catch (IOException e) {
+                        // the proxy closed
+                    }
+                });
+                HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap()
+                        .withReverseProxy("h2c://127.0.0.1:" + listener.getLocalPort()).plusActivityTracker(recorder));
+                String response = TestSupport.rawExchange(proxy.getListenAddress(),
+                        "GET / HTTP/1.1\r\nHost: client.test\r\nConnection: close\r\n\r\n");
+                assertTrue(response.startsWith("HTTP/1.1 502"), response);
+                TestSupport.eventually("the " + answer.length + " bytes the server wrote reported",
+                        () -> recorder.total(true) == answer.length);
+                assertEquals(answer.length, recorder.connection(true), "all the connection's");
+            }
+        }
+    }
+
+    private static byte[] concat(byte[] a, byte[] b) {
+        byte[] c = java.util.Arrays.copyOf(a, a.length + b.length);
+        System.arraycopy(b, 0, c, a.length, b.length);
+        return c;
     }
 
     /**
@@ -408,6 +455,7 @@ class StreamBytesTest {
         private final Map<Integer, long[]> streams = new HashMap<>();
         private final Map<Integer, Set<String>> users = new HashMap<>();
         private final long[] connectionBytes = new long[2];
+        private final Set<String> connectionUsers = new java.util.HashSet<>();
         private final Set<Integer> ended = new java.util.HashSet<>();
         private final List<String> afterEnd = new ArrayList<>();
 
@@ -430,6 +478,8 @@ class StreamBytesTest {
             int i = received ? 0 : 1;
             if (connections.contains(flow)) {
                 connectionBytes[i] += n;
+                ClientDetails details = flow.getClientDetails();
+                connectionUsers.add(details == null ? "(none)" : String.valueOf(details.getUserName()));
                 return;
             }
             int id = flow.getStreamId();
@@ -474,6 +524,10 @@ class StreamBytesTest {
         synchronized List<String> afterEnd() {
             return List.copyOf(afterEnd);
         }
+
+        synchronized Set<String> connectionUsers() {
+            return Set.copyOf(connectionUsers);
+        }
     }
 
     /** Records the trackers' bytes to and from servers by the path of the exchange they were reported for. */
@@ -512,11 +566,31 @@ class StreamBytesTest {
             add(flow, 1, n);
         }
 
+        private final Map<FlowContext, long[]> connectionBytes = new IdentityHashMap<>();
+        private final Set<String> connectionUsers = new java.util.HashSet<>();
+
         private synchronized void add(FullFlowContext flow, int i, int n) {
-            int id = flow.getClientContext().getStreamId();
-            // (The context of the exchange a connection was opened for carries its own frames after it ends.)
-            if (ended.contains(id) && id != 1) afterEnd.add((i == 0 ? "received " : "sent ") + n + " for stream " + id);
-            bytes.computeIfAbsent(flow.getClientContext(), k -> new long[2])[i] += n;
+            FlowContext client = flow.getClientContext();
+            if (client.getConnectionId() == 0) {
+                // (A connection's own bytes: a context of its own, no exchange's.)
+                connectionBytes.computeIfAbsent(client, k -> new long[2])[i] += n;
+                connectionUsers.add(String.valueOf(client.getClientDetails() == null ? null
+                        : client.getClientDetails().getUserName()));
+                return;
+            }
+            int id = client.getStreamId();
+            if (ended.contains(id)) afterEnd.add((i == 0 ? "received " : "sent ") + n + " for stream " + id);
+            bytes.computeIfAbsent(client, k -> new long[2])[i] += n;
+        }
+
+        synchronized long connection(boolean received) {
+            long t = 0;
+            for (long[] b : connectionBytes.values()) t += b[received ? 0 : 1];
+            return t;
+        }
+
+        synchronized Set<String> connectionUsers() {
+            return Set.copyOf(connectionUsers);
         }
 
         synchronized long of(String path, boolean received) {
@@ -529,7 +603,7 @@ class StreamBytesTest {
         }
 
         synchronized long total(boolean received) {
-            long t = 0;
+            long t = connection(received);
             for (long[] b : bytes.values()) t += b[received ? 0 : 1];
             return t;
         }

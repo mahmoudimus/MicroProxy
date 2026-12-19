@@ -2433,8 +2433,10 @@ final class ClientConnection implements Runnable {
             tcp.resolve(request);
         }
 
-        // (A stream's user is known from here: the bytes it carried so far are reported as its.)
-        if (server.proxyAuthenticator == null) ex.flow.settleBytes();
+        // (A stream's user is known from here: the bytes it carried so far are reported as its. On a
+        // relay without a proxy authenticator, once its backend's access rule decided it:
+        // authorizeTunnelBackend.)
+        if (server.proxyAuthenticator == null && server.relay == null) ex.flow.settleBytes();
         if (server.proxyAuthenticator != null) {
             // Requests in an intercepted session (HTTP/2 streams included) are covered by the
             // CONNECT that started it. Streams of an h2c connection, which run concurrently,
@@ -4410,6 +4412,8 @@ final class ClientConnection implements Runnable {
         ex.tunnelBackend = backend;
         ex.flow.tunnelBackend(backend);
         HttpResponse refusal = authorizeTunnelBackend(ex, backend);
+        // (The request's user is known now, its filters' or the relay's authenticator's.)
+        ex.flow.settleBytes();
         if (refusal != null) {
             return respondDirect(ex, refusal, false, ResponseSource.PROXY);
         }
@@ -4509,6 +4513,8 @@ final class ClientConnection implements Runnable {
         ex.tunnelBackend = backend;
         ex.flow.tunnelBackend(backend);
         HttpResponse refusal = authorizeTunnelBackend(ex, backend);
+        // (The request's user is known now, its filters' or the relay's authenticator's.)
+        ex.flow.settleBytes();
         if (refusal != null) {
             return respondDirect(ex, refusal, false, ResponseSource.PROXY);
         }
@@ -11252,11 +11258,10 @@ final class ClientConnection implements Runnable {
     private HttpResponse authenticateStream(Exchange ex) {
         AuthResult result = server.proxyAuthenticator.authenticate(ex.request, ex.flow);
         if (result instanceof AuthResult.Accepted ok) {
-            // The stream's own: concurrent streams share the connection's details.
+            // The stream's own: concurrent streams share the connection's details, which stay
+            // no one's, so that the connection's own bytes (and an ended stream's late ones) are
+            // no stream's user's. No stream's identity is read from them (streamOpened).
             ex.flow.exchangeUser(ok.userName());
-            // The connection's last accepted user (none, if it named none), which its byte
-            // callbacks carry; no stream's identity is read from it (streamOpened).
-            clientDetails.setUserName(ok.userName());
             ex.streamAuthenticated = true;
             ex.streamUser = ok.userName();
             ex.flow.principal(ok.userName());

@@ -233,6 +233,7 @@ final class Http2Connection extends Http2Endpoint {
             throw new IllegalArgumentException("a stream limit of 0 to " + options.maxConcurrentStreams() + ": " + limit);
         }
         settingsLock.lock();
+        TrackedBytes.deferDrains();
         try {
             int before = streamLimit;
             streamLimit = limit;
@@ -249,7 +250,9 @@ final class Http2Connection extends Http2Endpoint {
             LOG.log(Level.DEBUG, logPrefix + "SETTINGS not sent: " + e);
         } finally {
             settingsLock.unlock();
+            TrackedBytes.resumeDrains();
         }
+        afterWrite();
     }
 
     /** {@return the SETTINGS_MAX_CONCURRENT_STREAMS in force (for tests)} */
@@ -384,6 +387,7 @@ final class Http2Connection extends Http2Endpoint {
             // The server's preface: SETTINGS (and a larger connection window), sent at once.
             // (Under settingsLock: a limitStreams meanwhile sends its SETTINGS after these.)
             settingsLock.lock();
+            TrackedBytes.deferDrains();
             try {
                 int limit = streamLimit;
                 Http2Settings ours = Http2Settings.builder()
@@ -406,7 +410,9 @@ final class Http2Connection extends Http2Endpoint {
                 advertisedLimit = limit;
             } finally {
                 settingsLock.unlock();
+                TrackedBytes.resumeDrains();
             }
+            afterWrite();
             settingsSentNanos = nanoTime();
             prefaceWritten = true;
             if (client.goingAway()) {
@@ -1429,6 +1435,7 @@ final class Http2Connection extends Http2Endpoint {
         // Before the preface nothing may be written: serve() says GOAWAY after it, if still wanted.
         if (!prefaceWritten) return;
         goAwayLock.lock();
+        TrackedBytes.deferDrains();
         try {
             int last;
             stateLock.lock();
@@ -1446,6 +1453,8 @@ final class Http2Connection extends Http2Endpoint {
             writeGoAway(last, code, debug);
         } finally {
             goAwayLock.unlock();
+            TrackedBytes.resumeDrains();
+            afterWrite();
         }
     }
 
