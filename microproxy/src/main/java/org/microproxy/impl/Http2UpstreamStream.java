@@ -73,6 +73,8 @@ final class Http2UpstreamStream extends ServerConnection implements StreamSocket
         this.connection = connection;
         this.coalesced = coalesced;
         this.outlierKey = chainedProxy == null ? OutlierDetector.key(null, hostAndPort) : connection.carrier.outlierKey;
+        this.outlierCluster = chainedProxy == null ? connection.server.stats.cluster(null, hostAndPort)
+                : connection.carrier.outlierCluster;
         // A coalesced stream's requests count in its own server's cluster, its connection in the other's;
         // through a chained proxy, the proxy's, which is its connection's: no getter runs under the lock.
         this.cluster = coalesced && direct(connection.carrier.chainedProxy)

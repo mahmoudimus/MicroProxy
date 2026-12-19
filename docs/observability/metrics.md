@@ -68,7 +68,10 @@ by default. A request's cluster is `direct` for a direct connection, the chained
 through a chained proxy (`host_port` of its address, such as `proxy_example_com_3128`), `cache`
 for a response from the HTTP cache, and `replay` for one from server replay. With
 `perHostClusters(true)` (`--stats-per-host`) each server of a direct connection is a cluster of its
-own (`api_example_com_443`). Chained proxies and servers together are bounded by `maxClusters`
+own (`api_example_com_443`). A reverse proxy's [clusters](../guides/reverse-proxy.md#several-upstreams-routes-and-clusters)
+are clusters by their names, for the requests routed to them (and for the connections, HTTP/3 ones
+included, that those requests open), and are known from the start: they never count in `other` or
+lose their stats. Chained proxies and servers together are bounded by `maxClusters`
 (`--stats-max-clusters`, default 100): past it, new ones count in the cluster `other`, or, with
 `clusterOverflow(Overflow.LRU)` (`--stats-cluster-lru`), the least recently used cluster loses its
 stats (which start from zero if it comes back). A cluster is looked up once per server

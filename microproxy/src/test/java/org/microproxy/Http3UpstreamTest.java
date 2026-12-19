@@ -232,6 +232,55 @@ class Http3UpstreamTest {
     }
 
     @Test
+    void aConnectionARoutedRequestOpensCountsInItsCluster() throws Exception {
+        var origin = TestSupport.onSamePort(() -> tcpOrigin(TestSupport.fixed(200, "over tcp")), this::h3Origin);
+        org.microproxy.stats.StatsRegistry stats = org.microproxy.stats.StatsRegistry.create();
+        UpstreamCluster api = UpstreamCluster.parse("api=https://localhost:" + origin.tcp().getAddress().getPort());
+        proxy = TestBootstrap.bootstrap()
+                .withPort(0)
+                .withStats(stats)
+                .withReverseRoutes(ReverseRoutes.of(ReverseRoutes.route().to(api)))
+                .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
+                .withHttp3Upstream(true)
+                .withHttp3UpstreamHosts("localhost")
+                .start();
+        String response = TestSupport.rawExchange(proxy.getListenAddress(),
+                "GET /hello HTTP/1.1\r\nHost: client.test\r\nConnection: close\r\n\r\n");
+        assertTrue(response.startsWith("HTTP/1.1 200"), response);
+        assertTrue(response.endsWith(new String(H3TestOrigin.HELLO, StandardCharsets.US_ASCII)), response);
+        assertEquals(1, origin.udp().connections.get());
+        assertEquals(1, MetricsAssertions.value(stats, "cluster.api.upstream_cx_http3_total"));
+        assertEquals(1, MetricsAssertions.value(stats, "cluster.api.upstream_rq_total"));
+        assertEquals(0, MetricsAssertions.value(stats, "cluster.direct.upstream_cx_http3_total"),
+                "as its request, not as the direct connection's");
+    }
+
+    @Test
+    void aClusterWhoseBreakerIsOpenDialsNoHttp3Connection() throws Exception {
+        var origin = TestSupport.onSamePort(() -> tcpOrigin(TestSupport.fixed(200, "over tcp")), this::h3Origin);
+        org.microproxy.stats.StatsRegistry stats = org.microproxy.stats.StatsRegistry.create();
+        UpstreamCluster api = UpstreamCluster.parse("api=https://localhost:" + origin.tcp().getAddress().getPort());
+        proxy = TestBootstrap.bootstrap()
+                .withPort(0)
+                .withStats(stats)
+                .withReverseRoutes(ReverseRoutes.of(ReverseRoutes.route().to(api)))
+                .withCircuitBreakers(CircuitBreakers.unlimited().forCluster("api",
+                        new CircuitBreakers.Thresholds(1024, 1024, 0, 3)))
+                .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
+                .withHttp3Upstream(true)
+                .withHttp3UpstreamHosts("localhost")
+                .start();
+        String response = TestSupport.rawExchange(proxy.getListenAddress(),
+                "GET /hello HTTP/1.1\r\nHost: client.test\r\nConnection: close\r\n\r\n");
+        assertTrue(response.startsWith("HTTP/1.1 503"), response);
+        // (Admitted before it dials: the breaker refuses the request before any QUIC handshake.)
+        assertEquals(0, MetricsAssertions.value(stats, "cluster.api.upstream_cx_http3_total"));
+        assertEquals(0, MetricsAssertions.value(stats, "cluster.api.upstream_cx_total"));
+        assertEquals(1, MetricsAssertions.value(stats, "cluster.api.upstream_rq_pending_overflow")
+                + MetricsAssertions.value(stats, "cluster.api.upstream_rq_overflow"));
+    }
+
+    @Test
     void anHttp2ClientReachesAnHttp3Server() throws Exception {
         var origin = TestSupport.onSamePort(() -> tcpOrigin(TestSupport.fixed(200, "over tcp")), this::h3Origin);
         HttpsServer tcp = origin.tcp();

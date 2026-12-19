@@ -303,4 +303,229 @@ class UpstreamCircuitBreakersTest {
         assertEquals(0, open.open("a.example:443", Resource.RETRIES));
         assertEquals(0, b.upstreams());
     }
+
+    // ---- a reverse proxy's clusters as a whole ------------------------------------------------------
+
+    @Test
+    void aClustersThresholdsApplyWhateverTheCaseOfItsName() {
+        UpstreamCircuitBreakers b = breakers(CircuitBreakers.unlimited().forCluster("API", new Thresholds(1, 1, 1, 1)));
+        assertEquals(new Thresholds(1, 1, 1, 1), b.clusterThresholds("api"));
+        Slot first = b.tryAcquire(Resource.REQUESTS, null, "a.example:80", "Api");
+        assertNotNull(first);
+        assertNull(b.tryAcquire(Resource.REQUESTS, null, "b.example:80", "api"), "one cluster, whatever the case");
+        first.release();
+        assertEquals(0, b.upstreams());
+    }
+
+    @Test
+    void aFullClusterRefusesBeforeItsEndpointIsCharged() {
+        // The endpoint b is full too: the refusal is the cluster's, and b's own counts are left alone.
+        UpstreamCircuitBreakers b = breakers(CircuitBreakers.unlimited().forCluster("api", new Thresholds(1, 1, 1, 1))
+                .forHost("b.example:80", new Thresholds(1, 1, 1, 1)));
+        Slot first = b.tryAcquire(Resource.REQUESTS, null, "a.example:80", "api");
+        Slot unrouted = b.tryAcquire(Resource.REQUESTS, null, "b.example:80");
+        boolean[] byCluster = new boolean[1];
+        assertNull(b.tryAcquire(Resource.REQUESTS, null, "b.example:80", "api", byCluster));
+        assertTrue(byCluster[0], "the cluster's refusal");
+        assertEquals(1, b.inUse(Resource.REQUESTS, null, "b.example:80"));
+        first.release();
+        // Now only the endpoint is full: its own refusal, which another endpoint might not make.
+        byCluster[0] = false;
+        assertNull(b.tryAcquire(Resource.REQUESTS, null, "b.example:80", "api", byCluster));
+        assertTrue(!byCluster[0], "the endpoint's refusal");
+        assertEquals(0, open.open("api", Resource.REQUESTS), "the cluster's slot went back");
+        Slot moved = b.move(null, Resource.REQUESTS, null, "b.example:80", "api", byCluster);
+        assertNull(moved);
+        assertTrue(!byCluster[0]);
+        unrouted.release();
+        assertEquals(0, b.upstreams(), "nothing in use is left");
+    }
+
+    @Test
+    void clusterThresholdsMustNameAClusterOfTheRoutes() {
+        org.microproxy.UpstreamCluster api = org.microproxy.UpstreamCluster.parse("api=http://a.test:80");
+        org.microproxy.ReverseRoutes routes = org.microproxy.ReverseRoutes.of(org.microproxy.ReverseRoutes.route().to(api));
+        Thresholds t = new Thresholds(1, 1, 1, 1);
+        DefaultHttpProxyServer.checkClusterBreakers(CircuitBreakers.unlimited().forCluster("API", t), routes);
+        DefaultHttpProxyServer.checkClusterBreakers(CircuitBreakers.unlimited(), null);
+        String typo = org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                () -> DefaultHttpProxyServer.checkClusterBreakers(CircuitBreakers.unlimited().forCluster("apl", t), routes))
+                .getMessage();
+        assertTrue(typo.contains("circuit breakers for the cluster apl") && typo.contains("circuit_breakers_cluster.apl")
+                && typo.contains("no route sends to a cluster of that name (there are: api)"), typo);
+        String none = org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                () -> DefaultHttpProxyServer.checkClusterBreakers(CircuitBreakers.unlimited().forCluster("api", t), null))
+                .getMessage();
+        assertTrue(none.contains("there are no routes"), none);
+        // A name in another case replaces the thresholds.
+        Thresholds other = new Thresholds(2, 2, 2, 2);
+        assertEquals(java.util.Map.of("API", other),
+                CircuitBreakers.unlimited().forCluster("api", t).forCluster("API", other).clusters());
+        // As the proxy starts.
+        String start = org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                () -> org.microproxy.MicroProxy.bootstrap().withPort(0).withReverseRoutes(routes)
+                        .withCircuitBreakers(CircuitBreakers.unlimited().forCluster("apl", t)).start()).getMessage();
+        assertTrue(start.contains("no route sends to a cluster of that name"), start);
+    }
+
+    @Test
+    void aClustersBreakerRefusesARequestItsEndpointHasRoomFor() {
+        UpstreamCircuitBreakers b = breakers(CircuitBreakers.unlimited().forCluster("api", new Thresholds(1, 1, 1, 1)));
+        Slot first = b.tryAcquire(Resource.REQUESTS, null, "a.example:80", "api");
+        assertNotNull(first);
+        assertEquals(1, open.open("api", Resource.REQUESTS), "the cluster is at its limit");
+        assertNull(b.tryAcquire(Resource.REQUESTS, null, "b.example:80", "api"), "another endpoint of the cluster");
+        assertEquals(0, b.inUse(Resource.REQUESTS, null, "b.example:80"), "the endpoint's slot went back");
+        // Not routed to a cluster, or routed to another: not the cluster's.
+        Slot unrouted = b.tryAcquire(Resource.REQUESTS, null, "b.example:80");
+        Slot other = b.tryAcquire(Resource.REQUESTS, null, "a.example:80", "web");
+        assertNotNull(unrouted);
+        assertNotNull(other);
+        first.release();
+        assertEquals(0, open.open("api", Resource.REQUESTS));
+        Slot again = b.tryAcquire(Resource.REQUESTS, null, "b.example:80", "api");
+        assertNotNull(again);
+        again.release();
+        unrouted.release();
+        other.release();
+        assertEquals(0, b.upstreams(), "nothing in use is left");
+    }
+
+    @Test
+    void aChainedProxyWhoseAddressThrowsLeavesNoClusterSlot() {
+        UpstreamCircuitBreakers b = breakers(CircuitBreakers.unlimited().forCluster("api", new Thresholds(1, 1, 1, 1)));
+        ChainedProxy throwing = () -> {
+            throw new IllegalStateException("no address");
+        };
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+                () -> b.tryAcquire(Resource.REQUESTS, throwing, "a.example:80", "api"));
+        assertEquals(0, b.upstreams(), "the cluster's slot went back");
+        assertEquals(0, open.open("api", Resource.REQUESTS));
+        Slot next = b.tryAcquire(Resource.REQUESTS, null, "a.example:80", "api");
+        assertNotNull(next, "the cluster's one slot is free");
+        next.release();
+        // One that answers for the key, then throws for the new upstream's thresholds.
+        AtomicInteger calls = new AtomicInteger();
+        InetSocketAddress address = InetSocketAddress.createUnresolved("p.example", 3128);
+        ChainedProxy once = () -> {
+            if (calls.getAndIncrement() > 0) throw new IllegalStateException("gone");
+            return address;
+        };
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+                () -> b.tryAcquire(Resource.REQUESTS, once, "a.example:80", "api"));
+        assertEquals(2, calls.get());
+        assertEquals(0, b.upstreams(), "the cluster's slot went back again");
+    }
+
+    @Test
+    void aRetryTheClusterRefusesNeverTakesTheEndpointsRetrySlot() {
+        List<String> opened = new java.util.concurrent.CopyOnWriteArrayList<>();
+        UpstreamCircuitBreakers.OpenCounts recording = new UpstreamCircuitBreakers.OpenCounts() {
+            @Override
+            void add(String cluster, Resource resource, int delta) {
+                if (resource == Resource.RETRIES) opened.add(cluster + " " + delta);
+                super.add(cluster, resource, delta);
+            }
+        };
+        UpstreamCircuitBreakers b = new UpstreamCircuitBreakers(CircuitBreakers.of(new Thresholds(1024, 1024, 1024, 1))
+                .forCluster("api", new Thresholds(1024, 1024, 1024, 1)), recording, (proxy, hostAndPort) -> hostAndPort);
+        Slot first = b.tryAcquire(Resource.REQUESTS, null, "a.example:80", "api");
+        Slot firstRetry = b.tryAcquireRetry(first, null);
+        assertNotNull(firstRetry);
+        Slot second = b.tryAcquire(Resource.REQUESTS, null, "b.example:80", "api");
+        opened.clear();
+        assertNull(b.tryAcquireRetry(second, null), "the cluster's max_retries is reached");
+        // (Taken first, the endpoint's one retry would have opened its breaker, for other clusters too, until given back.)
+        assertEquals(List.of(), opened);
+        assertEquals(0, b.inUse(Resource.RETRIES, null, "b.example:80"));
+        firstRetry.release();
+        first.release();
+        second.release();
+        assertEquals(0, b.upstreams());
+    }
+
+    @Test
+    void anEndpointsBreakerStillHoldsForARequestRoutedToACluster() {
+        UpstreamCircuitBreakers b = breakers(CircuitBreakers.of(new Thresholds(1024, 1024, 1, 3))
+                .forCluster("api", new Thresholds(1024, 1024, 2, 3)));
+        Slot first = b.tryAcquire(Resource.REQUESTS, null, "a.example:80", "api");
+        assertNull(b.tryAcquire(Resource.REQUESTS, null, "a.example:80", "api"), "the endpoint is full");
+        // The refused one gave back the cluster's slot it took: the cluster has room for one more.
+        Slot second = b.tryAcquire(Resource.REQUESTS, null, "b.example:80", "api");
+        assertNotNull(second);
+        assertEquals(1, open.open("api", Resource.REQUESTS), "two of two");
+        first.release();
+        second.release();
+        assertEquals(0, b.upstreams());
+    }
+
+    @Test
+    void aRequestMovingToAnotherEndpointKeepsItsClustersSlot() {
+        UpstreamCircuitBreakers b = breakers(CircuitBreakers.unlimited().forCluster("api", new Thresholds(1, 1, 1, 1)));
+        Slot pending = b.tryAcquire(Resource.PENDING_REQUESTS, null, "a.example:80", "api");
+        assertSame(pending, b.move(pending, Resource.PENDING_REQUESTS, null, "a.example:80", "api"), "already there");
+        Slot moved = b.move(pending, Resource.PENDING_REQUESTS, null, "b.example:80", "api");
+        assertNotNull(moved, "the cluster's one slot moves with the request");
+        assertEquals(0, b.inUse(Resource.PENDING_REQUESTS, null, "a.example:80"));
+        assertEquals(1, b.inUse(Resource.PENDING_REQUESTS, null, "b.example:80"));
+        pending.release();
+        assertEquals(1, open.open("api", Resource.PENDING_REQUESTS), "the old slot holds the cluster's no more");
+        assertNull(b.tryAcquire(Resource.PENDING_REQUESTS, null, "c.example:80", "api"));
+        moved.release();
+        assertEquals(0, open.open("api", Resource.PENDING_REQUESTS));
+        assertEquals(0, b.upstreams());
+    }
+
+    @Test
+    void aClusterIsTheSameWhateverTheCaseOfItsName() {
+        UpstreamCircuitBreakers b = breakers(CircuitBreakers.unlimited().forCluster("api", new Thresholds(1, 1, 1, 1)));
+        Slot pending = b.tryAcquire(Resource.PENDING_REQUESTS, null, "a.example:80", "api");
+        assertSame(pending, b.move(pending, Resource.PENDING_REQUESTS, null, "a.example:80", "API"), "already there");
+        Slot moved = b.move(pending, Resource.PENDING_REQUESTS, null, "b.example:80", "Api");
+        assertNotNull(moved, "the cluster's one slot moves with the request");
+        pending.release();
+        moved.release();
+        assertEquals(0, open.open("api", Resource.PENDING_REQUESTS));
+    }
+
+    @Test
+    void aClustersRetriesAreCountedAcrossItsEndpoints() {
+        UpstreamCircuitBreakers b =
+                breakers(CircuitBreakers.unlimited().forCluster("api", new Thresholds(1024, 1024, 1024, 1)));
+        Slot r1 = b.tryAcquire(Resource.REQUESTS, null, "a.example:80", "api");
+        Slot r2 = b.tryAcquire(Resource.REQUESTS, null, "b.example:80", "api");
+        Slot retry = b.tryAcquireRetry(r1, null);
+        assertNotNull(retry);
+        assertEquals(1, open.open("api", Resource.RETRIES));
+        assertNull(b.tryAcquireRetry(r2, null), "the cluster's one retry is in use");
+        assertEquals(0, b.inUse(Resource.RETRIES, null, "b.example:80"), "the endpoint's retry went back");
+        retry.release();
+        assertEquals(0, open.open("api", Resource.RETRIES));
+        Slot retry2 = b.tryAcquireRetry(r2, null);
+        assertNotNull(retry2);
+        assertEquals(1, open.open("api", Resource.RETRIES));
+        retry2.release();
+        r1.release();
+        r2.release();
+        assertEquals(0, b.upstreams());
+    }
+
+    @Test
+    void aClustersThresholdsAreConfiguredByName() {
+        Thresholds t = new Thresholds(1, 2, 3, 4);
+        CircuitBreakers c = CircuitBreakers.unlimited().forCluster("api-v2.blue", t);
+        assertEquals(java.util.Map.of("api-v2.blue", t), c.clusters());
+        assertEquals(c, CircuitBreakers.unlimited().forCluster("api-v2.blue", t));
+        assertEquals(c.hashCode(), CircuitBreakers.unlimited().forCluster("api-v2.blue", t).hashCode());
+        assertTrue(!c.equals(CircuitBreakers.unlimited()));
+        assertTrue(!c.isUnlimited());
+        assertTrue(CircuitBreakers.unlimited().forCluster("api", Thresholds.unlimited()).isUnlimited());
+        assertTrue(c.toString().contains("cluster api-v2.blue: max_connections=1"), c.toString());
+        assertEquals(java.util.Map.of("api-v2.blue", t), c.withDefaults(Thresholds.defaults()).forHost("h:1", t)
+                .forChainedProxy("p:2", t).clusters(), "kept by the other settings");
+        for (String bad : new String[] {"", "a b", ".api", "a/b"}) {
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                    () -> CircuitBreakers.unlimited().forCluster(bad, t), bad);
+        }
+    }
 }

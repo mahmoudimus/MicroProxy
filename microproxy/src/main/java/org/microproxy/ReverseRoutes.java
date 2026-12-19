@@ -2,6 +2,7 @@ package org.microproxy;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -500,11 +501,19 @@ public final class ReverseRoutes {
         this.routes = List.copyOf(routes);
         if (this.routes.isEmpty()) throw new IllegalArgumentException("no routes");
         Map<String, UpstreamCluster> byName = new LinkedHashMap<>();
+        // By the name of their stats, cluster.<name>.*, where a dot is '_'.
+        Map<String, UpstreamCluster> byStats = new HashMap<>();
         for (Route route : this.routes) {
             for (WeightedCluster c : route.clusters()) {
-                UpstreamCluster other = byName.putIfAbsent(c.cluster().name().toLowerCase(Locale.ROOT), c.cluster());
+                String name = c.cluster().name();
+                UpstreamCluster other = byName.putIfAbsent(name.toLowerCase(Locale.ROOT), c.cluster());
                 if (other != null && !other.equals(c.cluster())) {
                     throw new IllegalArgumentException("two different clusters are named " + other.name());
+                }
+                other = byStats.putIfAbsent(name.replace('.', '_').toLowerCase(Locale.ROOT), c.cluster());
+                if (other != null && !other.name().equalsIgnoreCase(name)) {
+                    throw new IllegalArgumentException("the clusters " + other.name() + " and " + name + " would share"
+                            + " their stats, cluster." + name.replace('.', '_') + ".*: a dot in a name is '_' there");
                 }
             }
         }

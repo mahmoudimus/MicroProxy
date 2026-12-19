@@ -344,7 +344,7 @@ class ReverseRoutesTest {
         noneInProgress(proxy, "ab");
         // One connection to each is kept: the retry's took the place of the one there was.
         TestSupport.eventually("one connection to each endpoint",
-                () -> value(stats, "cluster.direct.upstream_cx_active") == 2);
+                () -> value(stats, "cluster.ab.upstream_cx_active") == 2);
     }
 
     @Test
@@ -566,6 +566,41 @@ class ReverseRoutesTest {
                 .target(ReverseProxyMode.parse("http://x.test")).build()));
         // null is none: a forward proxy.
         assertNotNull(proxies.start(MicroProxy.bootstrap().withReverseRoutes(routes).withReverseRoutes(null)));
+    }
+
+    /**
+     * A request a filter sends off the routes counts in the stats of its own upstream, even on a
+     * connection a routed request opened before, whose own counts stay its cluster's.
+     */
+    @Test
+    void aRequestOffTheRoutesOnAClustersConnectionCountsAsItsOwnUpstreams() throws Exception {
+        List<Integer> ports = new CopyOnWriteArrayList<>();
+        HttpServer origin = TestSupport.origin(exchange -> {
+            ports.add(exchange.getRemoteAddress().getPort());
+            TestSupport.fixed(200, "o").handle(exchange);
+        });
+        closeables.add(() -> origin.stop(0));
+        String address = "127.0.0.1:" + origin.getAddress().getPort();
+        HttpFiltersSource filter = HttpFilters.builder().onRequest(req -> {
+            if (req.uri().equals("/away")) req.setUri("http://" + address + "/away");
+            return null;
+        }).build();
+        UpstreamCluster api = UpstreamCluster.builder("api", "http").endpoint("127.0.0.1", origin.getAddress().getPort())
+                .build();
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withFiltersSource(filter), route().to(api));
+        try (Socket client = ChainTestSupport.open(proxy.getListenAddress())) {
+            for (String path : new String[] {"/a", "/away"}) {
+                TestSupport.write(client.getOutputStream(), "GET " + path + " HTTP/1.1\r\nHost: www.example.test\r\n\r\n");
+                String head = TestSupport.readUntil(client.getInputStream(), "\r\n\r\n");
+                assertTrue(head.startsWith("HTTP/1.1 200"), head);
+                assertEquals('o', client.getInputStream().read());
+            }
+        }
+        assertEquals(2, ports.size());
+        assertEquals(ports.get(0), ports.get(1), "one connection to the origin");
+        assertEquals(1, value(stats, "cluster.api.upstream_rq_total"));
+        assertEquals(1, value(stats, "cluster.direct.upstream_rq_total"), "the off-route request's own");
+        assertEquals(1, value(stats, "cluster.api.upstream_cx_total"), "the connection stays the cluster's");
     }
 
     @Test

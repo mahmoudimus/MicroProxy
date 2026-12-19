@@ -119,6 +119,33 @@ class ReverseRoutesTextTest {
         assertTrue(message.startsWith(start) && message.contains(problem), message);
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"direct", "cache", "replay", "chained_proxy", "other", "Direct", "CACHE", "chained.proxy",
+            "Chained.Proxy", "oTHER"})
+    void theNamesOfTheProxysOwnStatsClustersAreRefused(String name) {
+        refused(() -> UpstreamCluster.builder(name, "http"), "the cluster name \"" + name + "\" is reserved",
+                "cluster.direct, cluster.cache, cluster.replay, cluster.chained_proxy, cluster.other");
+        refused(() -> UpstreamCluster.parse(name + "=http://a.test:80"), "the cluster \"" + name, "is reserved");
+        // Names that only start or end like them are names like any other.
+        UpstreamCluster.builder(name + "2", "http");
+        UpstreamCluster.builder("x" + name, "http");
+    }
+
+    @Test
+    void clustersWhoseStatsWouldBeOneAreRefused() {
+        UpstreamCluster dot = UpstreamCluster.parse("a.b=http://a.test:80");
+        UpstreamCluster underscore = UpstreamCluster.parse("A_b=http://b.test:80");
+        refused(() -> ReverseRoutes.of(route().pathPrefix("/x").to(dot), route().to(underscore)), "the clusters a.b and A_b",
+                "would share their stats, cluster.A_b.*");
+        refused(() -> ReverseRoutes.of(route().to(dot).to(underscore)), "the clusters a.b and A_b", "share their stats");
+        refused(() -> ReverseRoutes.of(List.of(Route.parse("any -> a.b, A_b", List.of(dot, underscore)))),
+                "the clusters a.b and A_b", "share their stats");
+        // One cluster named by two routes, and clusters whose names only look alike, are fine.
+        assertEquals(List.of(dot), ReverseRoutes.of(route().pathPrefix("/x").to(dot), route().to(dot)).clusters());
+        assertEquals(2, ReverseRoutes.of(route().to(dot).to(UpstreamCluster.parse("a-b=http://b.test:80")))
+                .clusters().size());
+    }
+
     // ---- routes --------------------------------------------------------------------------------------
 
     @Test

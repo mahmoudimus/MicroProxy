@@ -259,6 +259,9 @@ final class AdminConfigDump {
         Map<String, Object> proxyBreakers = new LinkedHashMap<>();
         b.circuitBreakers.chainedProxies().forEach((k, v) -> proxyBreakers.put(k, thresholds(v)));
         breakers.put("chained_proxies", proxyBreakers);
+        Map<String, Object> clusterBreakers = new LinkedHashMap<>();
+        b.circuitBreakers.clusters().forEach((k, v) -> clusterBreakers.put(k, thresholds(v)));
+        breakers.put("clusters", clusterBreakers);
         boot.put("circuit_breakers", breakers);
         boot.put("retry_policy", retryPolicy(b.retryPolicy));
         boot.put("outlier_detection", outlierDetection(b.outlierDetection));
