@@ -443,13 +443,26 @@ final class Http2StreamChannel extends Http2Endpoint.Stream implements ClientCha
         return readTimeoutMillis;
     }
 
+    /** Takes the tunnel output's lock: the bytes written under it are reported once it is let go. */
+    private void lockOutput() {
+        tunnelOutput.lock();
+        TrackedBytes.deferDrains();
+    }
+
+    /** Lets the tunnel output's lock go, and reports what was written under it. */
+    private void unlockOutput() {
+        tunnelOutput.unlock();
+        TrackedBytes.resumeDrains();
+        connection.afterWrite();
+    }
+
     @Override
     public void endTunnelOutput() throws IOException {
-        tunnelOutput.lock();
+        lockOutput();
         try {
             if (!responseEnded) sendData(Http2Endpoint.EMPTY, 0, 0, true, true);
         } finally {
-            tunnelOutput.unlock();
+            unlockOutput();
         }
     }
 
@@ -470,12 +483,13 @@ final class Http2StreamChannel extends Http2Endpoint.Stream implements ClientCha
             close();
             return;
         }
+        TrackedBytes.deferDrains();
         try {
             if (!responseEnded) sendData(Http2Endpoint.EMPTY, 0, 0, true, true);
         } catch (IOException e) {
             close();
         } finally {
-            tunnelOutput.unlock();
+            unlockOutput();
         }
     }
 
@@ -505,12 +519,12 @@ final class Http2StreamChannel extends Http2Endpoint.Stream implements ClientCha
         @Override
         public void write(byte[] b, int off, int len) throws IOException {
             if (len == 0) return;
-            tunnelOutput.lock();
+            lockOutput();
             try {
                 if (responseEnded) throw new SocketException("the stream's output has ended");
                 sendData(b, off, len, false, false);
             } finally {
-                tunnelOutput.unlock();
+                unlockOutput();
             }
         }
 
@@ -566,12 +580,12 @@ final class Http2StreamChannel extends Http2Endpoint.Stream implements ClientCha
     @Override
     public boolean sendDatagram(byte[] content) throws IOException {
         byte[] capsule = UdpFlow.datagramCapsule(content);
-        tunnelOutput.lock();
+        lockOutput();
         try {
             if (responseEnded) throw new SocketException("the stream's output has ended");
             sendData(capsule, 0, capsule.length, false, true);
         } finally {
-            tunnelOutput.unlock();
+            unlockOutput();
         }
         return true;
     }
@@ -594,11 +608,12 @@ final class Http2StreamChannel extends Http2Endpoint.Stream implements ClientCha
         boolean ended = false;
         try {
             if (clean && tunnelOutput.tryLock(FLOW_END_WAIT_MILLIS, TimeUnit.MILLISECONDS)) {
+                TrackedBytes.deferDrains();
                 try {
                     if (!responseEnded) sendData(Http2Endpoint.EMPTY, 0, 0, true, true);
                     ended = true;
                 } finally {
-                    tunnelOutput.unlock();
+                    unlockOutput();
                 }
             }
         } catch (IOException e) {

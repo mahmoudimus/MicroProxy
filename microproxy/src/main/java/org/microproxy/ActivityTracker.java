@@ -60,7 +60,8 @@ public interface ActivityTracker {
      * with that stream's own user, or against the connection ({@code flowContext} the
      * connection's). Over HTTP/2 a stream's bytes are its HEADERS frames (with their
      * CONTINUATIONs), its DATA frames and the client's RST_STREAM for it; over HTTP/3, every byte
-     * of its request stream. The connection's are the rest: the preface, SETTINGS, PING, GOAWAY,
+     * of its request stream. When each stream authenticates on its own, the connection's {@code
+     * flowContext} has no user. The connection's are the rest: the preface, SETTINGS, PING, GOAWAY,
      * WINDOW_UPDATE, PRIORITY and extension frames, bytes that fail to decode as a frame, bytes
      * read after a connection error, the bytes HTTP/1 read before an h2c connection became HTTP/2,
      * and frames of a stream whose exchange has ended. A stream's bytes that arrive before its
@@ -88,9 +89,10 @@ public interface ActivityTracker {
      *
      * <p>Over an HTTP/2 connection to a server, a stream's HEADERS and DATA frames are reported
      * against its exchange's server context, and the connection's own frames (SETTINGS, PING,
-     * GOAWAY, WINDOW_UPDATE, the RST_STREAM the proxy sends) against the context the connection
-     * carries: that of the exchange it was opened for. A byte is counted when the frame writer
-     * accepts it. An exchange's are reported before its {@link #flowEnded}.
+     * GOAWAY, WINDOW_UPDATE, the RST_STREAM the proxy sends, bytes that fail to decode) against a
+     * context of the connection's: its server, no client and no user (connection id 0). A byte is
+     * counted when the frame writer accepts it. An exchange's are reported before its {@link
+     * #flowEnded}, and none after it.
      *
      * @param flowContext the server connection context
      * @param numberOfBytes the number of bytes transferred
@@ -110,8 +112,9 @@ public interface ActivityTracker {
      *
      * <p>Over an HTTP/2 connection to a server, a stream's HEADERS (with their CONTINUATIONs),
      * DATA and RST_STREAM frames are reported against its exchange's server context, and the rest
-     * (SETTINGS, PING, GOAWAY, WINDOW_UPDATE, extension frames, skipped ones included) against
-     * the context the connection carries: that of the exchange it was opened for.
+     * (SETTINGS, PING, GOAWAY, WINDOW_UPDATE, extension frames, skipped ones included, and bytes
+     * that fail to decode) against a context of the connection's: its server, no client and no
+     * user (connection id 0).
      *
      * @param flowContext the server connection context
      * @param numberOfBytes the number of bytes transferred

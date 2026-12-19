@@ -403,6 +403,107 @@ class ReverseTunnelAccessTest {
         assertEquals(List.of("alice", "alice"), privOrigin.seen.stream().map(Seen::userHeader).toList());
     }
 
+    /**
+     * Over HTTP/2 to a relay that authenticates per backend, a stream's bytes are its user's: the
+     * one the backend's access rule accepted, known only after routing.
+     */
+    @Test
+    void anHttp2StreamsBytesAreTheUserItsBackendAccepted() throws Exception {
+        Map<Integer, Set<String>> users = new java.util.concurrent.ConcurrentHashMap<>();
+        Set<Integer> ended = java.util.concurrent.ConcurrentHashMap.newKeySet();
+        ActivityTrackerAdapter tracker = new ActivityTrackerAdapter() {
+            @Override
+            public void bytesReceivedFromClient(org.microproxy.FlowContext flow, int n) {
+                if (flow.getStreamId() <= 0) return;
+                String user = flow.getClientDetails() == null ? null : flow.getClientDetails().getUserName();
+                users.computeIfAbsent(flow.getStreamId(), k -> java.util.concurrent.ConcurrentHashMap.newKeySet())
+                        .add(String.valueOf(user));
+            }
+
+            @Override
+            public void flowEnded(FlowRecord record) {
+                ended.add(record.context().getStreamId());
+            }
+        };
+        CountDownLatch release = new CountDownLatch(1);
+        Origin privOrigin = origin(path -> {
+            if ("/held".equals(path)) {
+                try {
+                    assertTrue(release.await(20, TimeUnit.SECONDS));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        });
+        HttpProxyServer relay = relay(r -> r
+                .route(Route.hostSuffix(".relay.test"))
+                .userAuthenticator(OriginBasicAuthenticator.ofUsers(Map.of("alice", "a-pw", "bob", "b-pw")))
+                .backend("priv").access(Access.users(Set.of("alice", "bob"))),
+                b -> b.plusActivityTracker(tracker));
+        agent(relay, "priv", "priv-t0ken", privOrigin, null);
+        try (H2TestClient h2 = H2TestClient.cleartext(relay.getListenAddress(), "priv.relay.test").handshake()) {
+            h2.headers(1, h2Headers("GET", "priv.relay.test", "/a", "authorization", basic("alice", "a-pw")), true);
+            assertEquals(200, h2.response(1).status());
+            h2.headers(3, h2Headers("POST", "priv.relay.test", "/b", "authorization", basic("bob", "b-pw")), false);
+            h2.data(3, "body".getBytes(UTF_8), true);
+            assertEquals(200, h2.response(3).status());
+            h2.headers(5, h2Headers("GET", "priv.relay.test", "/c"), true);
+            assertEquals(401, h2.response(5).status());
+            // Reported as its user's once its backend accepted it, not held until it ends.
+            h2.headers(7, h2Headers("GET", "priv.relay.test", "/held", "authorization", basic("alice", "a-pw")), true);
+            TestSupport.eventually("the open stream's bytes reported", () -> users.containsKey(7));
+            assertEquals(Set.of("alice"), users.get(7));
+            release.countDown();
+            assertEquals(200, h2.response(7).status());
+            TestSupport.eventually("the streams recorded", () -> ended.containsAll(List.of(1, 3, 5, 7)));
+        } finally {
+            release.countDown();
+        }
+        assertEquals(Set.of("alice"), users.get(1));
+        assertEquals(Set.of("bob"), users.get(3));
+        assertEquals(Set.of("null"), users.get(5), "refused: no one's");
+    }
+
+    /**
+     * An HTTP/2 {@code CONNECT} through a relay that authenticates per backend: the tunnel's bytes
+     * are the accepted user's, reported while it is open.
+     */
+    @Test
+    void anHttp2ConnectStreamsBytesAreTheUserItsBackendAccepted() throws Exception {
+        Map<Integer, Set<String>> users = new java.util.concurrent.ConcurrentHashMap<>();
+        ActivityTrackerAdapter tracker = new ActivityTrackerAdapter() {
+            @Override
+            public void bytesReceivedFromClient(org.microproxy.FlowContext flow, int n) {
+                if (flow.getStreamId() <= 0) return;
+                String user = flow.getClientDetails() == null ? null : flow.getClientDetails().getUserName();
+                users.computeIfAbsent(flow.getStreamId(), k -> java.util.concurrent.ConcurrentHashMap.newKeySet())
+                        .add(String.valueOf(user));
+            }
+        };
+        TestSupport.RawServer echo = TestSupport.rawServer(s -> {
+            s.getInputStream().transferTo(s.getOutputStream());
+            s.shutdownOutput();
+        });
+        closing.add(echo);
+        HttpProxyServer relay = relay(r -> r
+                .route(Route.hostSuffix(".relay.test"))
+                .userAuthenticator(OriginBasicAuthenticator.ofUsers(Map.of("alice", "a-pw", "bob", "b-pw")))
+                .backend("priv").access(Access.users("alice")),
+                b -> b.plusActivityTracker(tracker));
+        agent(relay, "priv", "priv-t0ken", origin(), a -> a.tcpPorts(Set.of(echo.port())));
+        String target = "priv.relay.test:" + echo.port();
+        try (H2TestClient h2 = H2TestClient.cleartext(relay.getListenAddress(), "priv.relay.test").handshake()) {
+            h2.headers(1, List.of(new HeaderField(":method", "CONNECT"), new HeaderField(":authority", target),
+                    new HeaderField("authorization", basic("alice", "a-pw"))), false);
+            h2.awaitFrame(f -> f instanceof io.github.mahmoudimus.http2.Frame.Headers h && h.streamId() == 1);
+            h2.data(1, "hello".getBytes(UTF_8), false);
+            h2.awaitFrame(f -> f instanceof io.github.mahmoudimus.http2.Frame.Data d && d.streamId() == 1);
+            // The tunnel is still open: its bytes so far are reported, as alice's.
+            TestSupport.eventually("the open tunnel's bytes reported", () -> users.containsKey(1));
+            assertEquals(Set.of("alice"), users.get(1));
+        }
+    }
+
     @Test
     void http2RefusedStreamsDoNotAffectConcurrentAuthorizedStream() throws Exception {
         CountDownLatch slowArrived = new CountDownLatch(1);

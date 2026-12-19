@@ -191,6 +191,8 @@ final class Http2UpstreamConnection extends Http2Endpoint {
     private TrackedBytes.CountingInput countedIn;
     /** The bytes counted for the trackers, reported once no lock is held; null with no trackers. */
     private TrackedBytes tracked;
+    /** The flow of the connection's own bytes for the trackers ({@link #tracked}): no exchange's. */
+    private FullFlowContext connectionFlow;
 
     // Guarded by writeLock.
     private CountingOutput countedOut;
@@ -492,7 +494,12 @@ final class Http2UpstreamConnection extends Http2Endpoint {
         // Skipped frames too: they are the connection's bytes.
         countedIn = new TrackedBytes.CountingInput(is, 0);
         if (!server.trackers.isEmpty()) {
-            tracked = new TrackedBytes(carrier.flowContext, (flow, inbound, n) -> server.trackers.fire(inbound
+            // (The connection's own bytes are no exchange's: a context of the connection's, with its
+            // server, and no client or user.)
+            FlowContext noClient = new FlowContext(0, () -> null, () -> null, new org.microproxy.ClientDetails());
+            connectionFlow = new FullFlowContext(noClient, carrier.hostAndPort, carrier.chainedProxy,
+                    carrier.remoteAddress, carrier::serverSslSession);
+            tracked = new TrackedBytes(connectionFlow, (flow, inbound, n) -> server.trackers.fire(inbound
                     ? t -> t.bytesReceivedFromServer((FullFlowContext) flow, n)
                     : t -> t.bytesSentToServer((FullFlowContext) flow, n)));
         }
@@ -540,6 +547,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
         } catch (IOException | RuntimeException e) {
             if (e instanceof Http2Exception h2) writeGoAway(0, h2.errorCode(), h2.getMessage());
             close(e instanceof IOException io ? io : new IOException(e));
+            closeTracked();
             throw e;
         }
         LOG.log(Level.DEBUG, logPrefix + "HTTP/2 to the " + peer()
@@ -580,7 +588,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
             failure = new IOException(e);
         } finally {
             close(peerEnded(failure != null ? failure : new EOFException("the server closed the HTTP/2 connection")));
-            if (tracked != null) tracked.close();
+            closeTracked();
         }
     }
 
@@ -1789,7 +1797,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
         }
         // (A tunnel's bytes are counted by the connection layered on it: not again here.)
         if (s != null && !s.countedAbove) count(s, s.flowContext, true, own);
-        count(null, carrier.flowContext, true, n - own);
+        count(null, connectionFlow, true, n - own);
         tracked.drain();
     }
 
@@ -1802,13 +1810,33 @@ final class Http2UpstreamConnection extends Http2Endpoint {
         if (s instanceof StreamState state) {
             count(state, state.flowContext, false, n);
         } else {
-            count(null, carrier.flowContext, false, n);
+            count(null, connectionFlow, false, n);
         }
     }
 
     @Override
     void afterWrite() {
         if (tracked != null) tracked.drain();
+    }
+
+    /**
+     * The connection has closed: what it read and wrote and has not counted (a frame cut short or
+     * that failed to decode, a preface that was no SETTINGS) is the connection's, and everything is
+     * reported.
+     */
+    private void closeTracked() {
+        if (tracked == null) return;
+        count(null, connectionFlow, true, countedIn.take());
+        // (Under writeLock, as written() reads and moves countedOutReported.)
+        writeLock.lock();
+        try {
+            long total = countedOut.count;
+            count(null, connectionFlow, false, total - countedOutReported);
+            countedOutReported = total;
+        } finally {
+            writeLock.unlock();
+        }
+        tracked.close();
     }
 
     /**

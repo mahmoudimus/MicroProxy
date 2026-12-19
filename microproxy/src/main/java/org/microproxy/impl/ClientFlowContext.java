@@ -221,9 +221,14 @@ final class ClientFlowContext extends FlowContext {
         if (a != null) a.end();
     }
 
-    /** The stream carries a tunnel or a session from now on: {@link #endBytes} leaves its account open. */
+    /**
+     * The stream carries a tunnel or a session from now on: {@link #endBytes} leaves its account
+     * open. Its user is known by now, however the request got here (a relay's request a filter
+     * sent off its backends' tunnels included): its bytes are reported as they come.
+     */
     void tunnelBytes() {
         tunnelBytes = true;
+        settleBytes();
     }
 
     /** {@code account} is the bytes of a stream of this exchange's to a server: it ends with the exchange's record. */

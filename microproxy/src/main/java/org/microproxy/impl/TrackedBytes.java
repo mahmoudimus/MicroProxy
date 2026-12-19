@@ -33,6 +33,13 @@ final class TrackedBytes {
         void report(FlowContext flow, boolean received, int n);
     }
 
+    /**
+     * How many of the connections' own locks (a SETTINGS or GOAWAY being written, a stream's tunnel
+     * output) the thread holds: while it holds one, its drains leave what is pending to the drain
+     * after it lets them go ({@link #deferDrains}).
+     */
+    private static final ThreadLocal<int[]> DEFERRED = ThreadLocal.withInitial(() -> new int[1]);
+
     private final FlowContext connection;
     private final Sink sink;
     /** Each flow's bytes not yet reported: received, then sent. Guarded by {@link #pendingLock}. */
@@ -94,6 +101,7 @@ final class TrackedBytes {
      * has closed). Called with no lock of the connection held.
      */
     void drain() {
+        if (DEFERRED.get()[0] > 0) return;
         for (int round = 0; (round < 2 || closed) && pending() && draining.tryLock(); round++) {
             try {
                 report();
@@ -116,6 +124,20 @@ final class TrackedBytes {
         }
         // (What another thread added while this one reported, and left to it.)
         drain();
+    }
+
+    /**
+     * The calling thread takes a lock of a connection's, under which it may write: until {@link
+     * #resumeDrains}, its {@link #drain}s report nothing, so that no tracker runs under that lock.
+     * The caller drains once it has let the lock go.
+     */
+    static void deferDrains() {
+        DEFERRED.get()[0]++;
+    }
+
+    /** The calling thread let go of the lock it took after {@link #deferDrains}. */
+    static void resumeDrains() {
+        DEFERRED.get()[0]--;
     }
 
     /** The connection has closed: reports what is pending, now or by the drain in progress. */
