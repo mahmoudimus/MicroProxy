@@ -167,6 +167,7 @@ public final class ResponseCompressor implements HttpFiltersSource, StatsSource 
 
     private final List<String> codings;
     private final int minContentLength;
+    private final List<String> contentTypes;
     private final Set<String> exactTypes;
     private final List<String> typePrefixes;
     private final int compressionLevel;
@@ -180,6 +181,7 @@ public final class ResponseCompressor implements HttpFiltersSource, StatsSource 
     private ResponseCompressor(Builder b) {
         codings = List.copyOf(b.codings);
         minContentLength = b.minContentLength;
+        contentTypes = List.copyOf(b.contentTypes);
         Set<String> exact = new LinkedHashSet<>();
         List<String> prefixes = new java.util.ArrayList<>();
         for (String type : b.contentTypes) {
@@ -225,6 +227,48 @@ public final class ResponseCompressor implements HttpFiltersSource, StatsSource 
     /** {@return the codings produced, in order of preference} */
     public List<String> codings() {
         return codings;
+    }
+
+    /** {@return the media types compressed, as {@link Builder#contentTypes} took them} */
+    public List<String> contentTypes() {
+        return contentTypes;
+    }
+
+    /** {@return the zlib level for {@code gzip} and {@code deflate}, -1 for zlib's default} */
+    public int compressionLevel() {
+        return compressionLevel;
+    }
+
+    /** {@return the Brotli quality} */
+    public int brotliQuality() {
+        return brotliQuality;
+    }
+
+    /** {@return the Brotli window, in bits} */
+    public int brotliWindowBits() {
+        return brotliWindowBits;
+    }
+
+    /** {@return the zstd window, in bits} */
+    public int zstdWindowBits() {
+        return zstdWindowBits;
+    }
+
+    /**
+     * Starts a builder with this compressor's settings, to make one that differs in some.
+     *
+     * @return a new builder
+     */
+    public Builder toBuilder() {
+        Builder b = new Builder();
+        b.codings = codings;
+        b.minContentLength = minContentLength;
+        b.contentTypes = contentTypes;
+        b.compressionLevel = compressionLevel;
+        b.brotliQuality = brotliQuality;
+        b.brotliWindowBits = brotliWindowBits;
+        b.zstdWindowBits = zstdWindowBits;
+        return b;
     }
 
     /**
@@ -843,8 +887,10 @@ public final class ResponseCompressor implements HttpFiltersSource, StatsSource 
         /**
          * The zstd window, 10 to 23 bits (8 MiB, the most a client has to take: RFC 9659); default 18. A
          * body whose {@code Content-Length} a smaller window spans gets the smaller one. A larger window
-         * finds more to repeat in long bodies, and each response being compressed may take twice the window
-         * and up to 1 MiB of tables.
+         * finds more to repeat in long bodies, and each response being compressed may take twice the window,
+         * up to 1 MiB of tables, and the buffers of a block: about 1 MiB more at the default window
+         * (literals 128 KiB, the three arrays of sequences about 384 KiB, their codes 96 KiB, and about
+         * 385 KiB to write the block in), less for a window under a block's 128 KiB.
          *
          * @param bits the window size in bits
          * @return this builder

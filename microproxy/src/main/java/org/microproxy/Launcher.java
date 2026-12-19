@@ -1449,7 +1449,14 @@ public final class Launcher {
             if (compressCodings != null) b.codings(compressCodings.split(","));
             compressor = b.build();
         } else if (compressCodings != null) {
-            throw new IllegalArgumentException("--compress-responses-codings needs --compress-responses");
+            // The properties file may have turned compression on: the flag gives its codings.
+            ResponseCompressor fromFile = compressorOf(bootstrap.getFiltersSource());
+            if (fromFile == null) {
+                throw new IllegalArgumentException("--compress-responses-codings needs --compress-responses"
+                        + " (or compress_responses=true in the properties file)");
+            }
+            // (Every other setting stays the file's.)
+            compressor = fromFile.toBuilder().codings(compressCodings.split(",")).build();
         }
         bootstrap.withFiltersSource(withCompressorLast(bootstrap.getFiltersSource(), compressor));
         // For the admin's /server_info, which redacts the secrets among them.
@@ -1770,6 +1777,15 @@ public final class Launcher {
         }
         sources.add(at, faults.build());
         return HttpFiltersChain.of(sources.toArray(HttpFiltersSource[]::new));
+    }
+
+    /** The last {@link ResponseCompressor} among {@code source}'s filters (the properties file's), or null. */
+    private static ResponseCompressor compressorOf(HttpFiltersSource source) {
+        List<HttpFiltersSource> sources = source instanceof HttpFiltersChain chain ? chain.sources() : List.of(source);
+        for (int i = sources.size() - 1; i >= 0; i--) {
+            if (sources.get(i) instanceof ResponseCompressor compressor) return compressor;
+        }
+        return null;
     }
 
     /**
