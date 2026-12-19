@@ -414,6 +414,24 @@ class CircuitBreakerTest {
     }
 
     @Test
+    void theAdminListenerShowsARouteClustersThresholds() throws Exception {
+        UpstreamCluster api = UpstreamCluster.builder("api", "http").endpoint("127.0.0.1", origin.getAddress().getPort())
+                .build();
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap()
+                .withStats(StatsRegistry.create())
+                .withAdmin(new InetSocketAddress(TestSupport.LOOPBACK, 0))
+                .withReverseRoutes(ReverseRoutes.of(ReverseRoutes.route().to(api)))
+                .withCircuitBreakers(CircuitBreakers.defaults().forCluster("API", new Thresholds(9, 10, 11, 12))));
+        String clustersText = admin(proxy, "/clusters");
+        assertTrue(clustersText.contains("api::default_priority::max_connections::9\n"), clustersText);
+        assertTrue(clustersText.contains("api::default_priority::max_retries::12\n"), clustersText);
+        Map<?, ?> dump = (Map<?, ?>) AdminTest.Json.parse(admin(proxy, "/config_dump"));
+        Map<?, ?> bootstrap = (Map<?, ?>) ((Map<?, ?>) ((List<?>) dump.get("configs")).get(0)).get("bootstrap");
+        Map<?, ?> own = (Map<?, ?>) ((Map<?, ?>) ((Map<?, ?>) bootstrap.get("circuit_breakers")).get("clusters")).get("API");
+        assertEquals(10L, ((Number) own.get("max_pending_requests")).longValue());
+    }
+
+    @Test
     void thresholdsParseAndValidate() {
         assertEquals(new Thresholds(1024, 1024, 1024, 3), Thresholds.parse(""));
         assertEquals(Thresholds.defaults(), Thresholds.parse("default"));
@@ -476,6 +494,91 @@ class CircuitBreakerTest {
                 quiet()).bootstrap().getCircuitBreakers();
         assertEquals(Thresholds.unlimited(), one.thresholds());
         assertEquals(Thresholds.unlimited(), one.thresholdsForHost("other.example:443"));
+    }
+
+    @Test
+    void theLauncherAndPropertiesSetAClustersThresholds(@TempDir Path dir) throws Exception {
+        CircuitBreakers b = Launcher.parse(new String[] {"--circuit-breakers-for-cluster", "api=max_requests=2",
+                "--circuit-breakers-for-cluster", "api-canary = unlimited"}, quiet()).bootstrap().getCircuitBreakers();
+        assertEquals(java.util.Map.of("api", new Thresholds(1024, 1024, 2, 3), "api-canary", Thresholds.unlimited()),
+                b.clusters());
+        assertEquals(Thresholds.unlimited(), b.thresholds(), "the defaults stay off");
+        assertThrows(IllegalArgumentException.class,
+                () -> Launcher.parse(new String[] {"--circuit-breakers-for-cluster", "api"}, quiet()));
+        assertThrows(IllegalArgumentException.class,
+                () -> Launcher.parse(new String[] {"--circuit-breakers-for-cluster", "a b=max_requests=2"}, quiet()));
+
+        Path config = dir.resolve("proxy.properties");
+        Files.writeString(config, """
+                circuit_breakers_cluster.api = max_connections=3
+                """);
+        assertEquals(java.util.Map.of("api", new Thresholds(3, 1024, 1024, 3)),
+                TestBootstrap.bootstrapFromFile(config).getCircuitBreakers().clusters());
+        Files.writeString(config, """
+                circuit_breakers_cluster.api = max_connections=3
+                circuit_breakers_cluster.API = max_connections=4
+                """);
+        String twice = assertThrows(IllegalArgumentException.class, () -> TestBootstrap.bootstrapFromFile(config))
+                .getMessage();
+        assertTrue(twice.contains("given twice for the cluster api"), twice);
+    }
+
+    /** The file's thresholds for a cluster go with its routes, and a flag's replace them. */
+    @Test
+    void aFilesClusterThresholdsGoWithItsRoutes(@TempDir Path dir) throws Exception {
+        Path config = dir.resolve("proxy.properties");
+        Files.writeString(config, """
+                reverse_cluster.api = http://127.0.0.1:9001
+                reverse_cluster.web = http://127.0.0.1:9002
+                reverse_route.1 = prefix:/api -> api
+                reverse_route.2 = any -> web
+                circuit_breakers_cluster.API = max_connections=3
+                circuit_breakers_cluster.web = max_connections=4
+                """);
+        String file = config.toString();
+        // The file's routes in force: its thresholds apply.
+        assertEquals(java.util.Map.of("API", new Thresholds(3, 1024, 1024, 3), "web", new Thresholds(4, 1024, 1024, 3)),
+                clusters(file));
+        // A flag for the same cluster, in another case, replaces the file's.
+        assertEquals(java.util.Map.of("api", new Thresholds(5, 1024, 1024, 3), "web", new Thresholds(4, 1024, 1024, 3)),
+                clusters(file, "--circuit-breakers-for-cluster", "api=max_connections=5"));
+        // A --reverse or --mode drops the file's routes and clusters, and their thresholds.
+        assertEquals(java.util.Map.of(), clusters(file, "--reverse", "http://127.0.0.1:9003"));
+        assertEquals(java.util.Map.of(), clusters(file, "--mode", "regular"));
+        // Also for a cluster of the same name the command line gives, with its routes.
+        assertEquals(java.util.Map.of(), clusters(file, "--mode", "regular", "--reverse-cluster", "web=http://127.0.0.1:9004",
+                "--reverse-route", "any -> web"));
+        // Routes of the command line keep those of the clusters they send to.
+        assertEquals(java.util.Map.of("web", new Thresholds(4, 1024, 1024, 3)),
+                clusters(file, "--reverse-route", "any -> web"));
+        // A flag's for a cluster no route in force sends to is still refused, as the proxy starts.
+        HttpProxyServerBootstrap b = Launcher.parse(new String[] {"--config", file, "--reverse-route", "any -> web",
+                "--circuit-breakers-for-cluster", "api=max_connections=5", "--port", "0"}, quiet()).bootstrap();
+        String unrouted = assertThrows(IllegalArgumentException.class, b::start).getMessage();
+        assertTrue(unrouted.contains("circuit breakers for the cluster api") && unrouted.contains("(there are: web)"),
+                unrouted);
+        // A file's without routes is kept, to be refused as the proxy starts.
+        Files.writeString(config, """
+                circuit_breakers_cluster.api = max_connections=3
+                """);
+        assertEquals(java.util.Map.of("api", new Thresholds(3, 1024, 1024, 3)), clusters(file));
+        // So is one of the file's, when its routes are in force.
+        Files.writeString(config, """
+                reverse_cluster.web = http://127.0.0.1:9002
+                reverse_route.1 = any -> web
+                circuit_breakers_cluster.apl = max_connections=3
+                """);
+        HttpProxyServerBootstrap typo = Launcher.parse(new String[] {"--config", file, "--port", "0"}, quiet()).bootstrap();
+        String refused = assertThrows(IllegalArgumentException.class, typo::start).getMessage();
+        assertTrue(refused.contains("circuit breakers for the cluster apl"), refused);
+    }
+
+    private static java.util.Map<String, Thresholds> clusters(String config, String... flags) throws Exception {
+        String[] args = new String[flags.length + 2];
+        args[0] = "--config";
+        args[1] = config;
+        System.arraycopy(flags, 0, args, 2, flags.length);
+        return Launcher.parse(args, quiet()).bootstrap().getCircuitBreakers().clusters();
     }
 
     private static Socket open(HttpProxyServer proxy) throws IOException {

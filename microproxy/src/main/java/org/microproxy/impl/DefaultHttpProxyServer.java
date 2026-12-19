@@ -414,6 +414,10 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         this.outlierDetector = b.outlierDetection == null ? null
                 : new OutlierDetector(b.outlierDetection, this::clusterName, this::outlierStats);
         this.stats = new ProxyStats(b.stats, b.name, outlierDetector);
+        if (b.reverseRoutes != null) {
+            // (Its clusters' stats from the start, before any server's takes the room they need.)
+            for (org.microproxy.UpstreamCluster c : b.reverseRoutes.clusters()) stats.routes(c.name());
+        }
         this.transparent = b.transparent;
         this.transparentTlsPort = b.transparentTlsPort;
         this.hostRules = HostRules.of(b.ignoreHosts, b.allowHosts);
@@ -519,6 +523,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                 ? new SharedConnectionPool(b.maxConnectionsPerHost, b.maxConnections, b.poolIdleTimeout, upstreamLimits)
                 : null;
         this.poolSharedMitmConnections = b.poolSharedMitmConnections;
+        checkClusterBreakers(b.circuitBreakers, b.reverseRoutes);
         this.circuitBreakers = new UpstreamCircuitBreakers(b.circuitBreakers, stats.breakersOpen,
                 (proxy, hostAndPort) -> stats.cluster(proxy, hostAndPort).name);
         this.retryPolicy = b.retryPolicy;
@@ -1745,5 +1750,25 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     /** The {@code outlier_detection.*} stats of that upstream's cluster. */
     private OutlierDetector.Counters outlierStats(org.microproxy.ChainedProxy proxy, String hostAndPort) {
         return stats.cluster(proxy, hostAndPort).outlier;
+    }
+
+    /**
+     * Checks that each cluster with circuit breakers of its own ({@link
+     * org.microproxy.CircuitBreakers#forCluster}) is one of the routes' clusters: thresholds for
+     * another would never apply.
+     *
+     * @throws IllegalArgumentException if one names no cluster of the routes, or there are none
+     */
+    static void checkClusterBreakers(org.microproxy.CircuitBreakers breakers, org.microproxy.ReverseRoutes routes) {
+        List<String> names = routes == null ? List.of()
+                : routes.clusters().stream().map(org.microproxy.UpstreamCluster::name).toList();
+        for (String name : breakers.clusters().keySet()) {
+            String where = " (forCluster, --circuit-breakers-for-cluster, circuit_breakers_cluster." + name + ")";
+            if (names.stream().noneMatch(n -> n.equalsIgnoreCase(name))) {
+                throw new IllegalArgumentException("circuit breakers for the cluster " + name + where + ": "
+                        + (routes == null ? "there are no routes (withReverseRoutes, --reverse-route)"
+                                : "no route sends to a cluster of that name (there are: " + String.join(", ", names) + ")"));
+            }
+        }
     }
 }

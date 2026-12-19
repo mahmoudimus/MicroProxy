@@ -12,6 +12,7 @@ import org.microproxy.ChainedProxy;
 import org.microproxy.ChainedProxyAdapter;
 import org.microproxy.CircuitBreakers;
 import org.microproxy.RetryPolicy;
+import org.microproxy.stats.TagExtractor;
 
 /**
  * The proxy's {@link CircuitBreakers} at work: what each upstream has in use now, by resource,
@@ -31,6 +32,12 @@ import org.microproxy.RetryPolicy;
  * ({@link #tryAcquireRetry}), which a retry budget ({@link RetryPolicy.Budget}) weighs against
  * that upstream's requests in progress. Breakers that are all off count nothing, until a retry
  * budget needs the counts ({@link #countRequests()}).
+ *
+ * <p>A slot taken for a request routed to a reverse proxy's cluster with thresholds of its own
+ * ({@link CircuitBreakers#forCluster}) also holds a slot of the cluster as a whole: refused when
+ * either is full, and both given back by its one {@link Slot#release()}. A connection's slot
+ * holds its cluster's for as long as the connection is open, whichever cluster's requests it then
+ * serves.
  */
 final class UpstreamCircuitBreakers {
 
@@ -75,7 +82,7 @@ final class UpstreamCircuitBreakers {
      * while one of its breakers is open, so the state is bounded by the upstreams at a limit now,
      * not by every cluster that ever reached one.
      */
-    static final class OpenCounts {
+    static class OpenCounts {
         private final Map<String, AtomicIntegerArray> byCluster = new ConcurrentHashMap<>();
 
         /** How many upstreams counted in {@code cluster} have {@code resource}'s breaker open. */
@@ -113,6 +120,8 @@ final class UpstreamCircuitBreakers {
     private final OpenCounts open;
     /** The cluster stats name of an upstream, for {@link #open}. */
     private final BiFunction<ChainedProxy, String, String> clusterName;
+    /** The thresholds of the clusters as a whole ({@link CircuitBreakers#clusters()}), by their names in lower case. */
+    private final Map<String, CircuitBreakers.Thresholds> clusterThresholds;
     private final Map<String, Upstream> upstreams = new ConcurrentHashMap<>();
 
     /**
@@ -126,10 +135,19 @@ final class UpstreamCircuitBreakers {
         this.off = config.isUnlimited();
         this.open = open;
         this.clusterName = clusterName;
+        // (A cluster's name is one whatever its case, as the routes name it.)
+        Map<String, CircuitBreakers.Thresholds> byCluster = new java.util.HashMap<>();
+        config.clusters().forEach((name, t) -> byCluster.put(name.toLowerCase(Locale.ROOT), t));
+        this.clusterThresholds = byCluster;
     }
 
     CircuitBreakers config() {
         return config;
+    }
+
+    /** The thresholds of the cluster {@code cluster} as a whole, whatever the case of its name; null for none. */
+    CircuitBreakers.Thresholds clusterThresholds(String cluster) {
+        return clusterThresholds.get(cluster.toLowerCase(Locale.ROOT));
     }
 
     /**
@@ -141,12 +159,70 @@ final class UpstreamCircuitBreakers {
      *     upstream's breaker for it is open
      */
     Slot tryAcquire(Resource resource, ChainedProxy proxy, String hostAndPort) {
+        return tryAcquire(resource, proxy, hostAndPort, null);
+    }
+
+    /**
+     * As {@link #tryAcquire(Resource, ChainedProxy, String)}, for a request routed to the
+     * reverse proxy's cluster {@code cluster}: with thresholds of its own, the slot holds one of
+     * the cluster's too, and is refused when either the upstream's or the cluster's breaker is
+     * open.
+     *
+     * @param cluster the routes cluster's name, or null for a request routed to none
+     */
+    Slot tryAcquire(Resource resource, ChainedProxy proxy, String hostAndPort, String cluster) {
+        return tryAcquire(resource, proxy, hostAndPort, cluster, null);
+    }
+
+    /**
+     * As {@link #tryAcquire(Resource, ChainedProxy, String, String)}, telling in {@code
+     * byCluster[0]} (when given) whether a refusal was the cluster's: then no other upstream of
+     * the request would be admitted either. The cluster's slot is taken first, so a full cluster
+     * leaves the upstream's counts alone.
+     */
+    Slot tryAcquire(Resource resource, ChainedProxy proxy, String hostAndPort, String cluster, boolean[] byCluster) {
         if (off && !counting) return NONE;
         ChainedProxy via = proxy == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION ? null : proxy;
+        // (Before the cluster's slot: a chained proxy's getter may throw.)
         String key = key(via, hostAndPort);
+        Slot whole = null;
+        if (cluster != null) {
+            whole = acquireCluster(cluster, resource);
+            if (whole == null) {
+                if (byCluster != null) byCluster[0] = true;
+                return null;
+            }
+        }
+        Slot slot;
+        try {
+            slot = acquire(key, resource,
+                    () -> new Upstream(thresholds(via, hostAndPort), clusterName.apply(via, hostAndPort)));
+        } catch (RuntimeException | Error e) {
+            // (The thresholds or the stats name of a new upstream: a chained proxy's getter threw.)
+            if (whole != null) whole.release();
+            throw e;
+        }
+        if (slot == null) {
+            if (whole != null) whole.release();
+            return null;
+        }
+        if (whole == null) return slot;
+        slot.cluster = cluster;
+        slot.whole = whole;
+        return slot;
+    }
+
+    /** A slot of the cluster {@code cluster} as a whole: {@link #NONE} without thresholds of its own, null when full. */
+    private Slot acquireCluster(String cluster, Resource resource) {
+        CircuitBreakers.Thresholds t = clusterThresholds(cluster);
+        if (t == null) return NONE;
+        return acquire(clusterKey(cluster), resource, () -> new Upstream(t, TagExtractor.sanitize(cluster)));
+    }
+
+    private Slot acquire(String key, Resource resource, java.util.function.Supplier<Upstream> make) {
         boolean[] admitted = new boolean[1];
         upstreams.compute(key, (k, u) -> {
-            if (u == null) u = new Upstream(thresholds(via, hostAndPort), clusterName.apply(via, hostAndPort));
+            if (u == null) u = make.get();
             int i = resource.ordinal();
             int max = resource.max(u.thresholds);
             if (u.inUse[i] >= max) return u.idle() ? null : u;
@@ -155,6 +231,11 @@ final class UpstreamCircuitBreakers {
             return u;
         });
         return admitted[0] ? new Slot(this, key, resource) : null;
+    }
+
+    /** The key of a cluster as a whole, which no upstream's ({@code host|}, {@code proxy|}) equals. */
+    private static String clusterKey(String cluster) {
+        return "cluster|" + cluster.toLowerCase(Locale.ROOT);
     }
 
     /**
@@ -166,14 +247,50 @@ final class UpstreamCircuitBreakers {
      *     ({@code held} is kept then)
      */
     Slot move(Slot held, Resource resource, ChainedProxy proxy, String hostAndPort) {
-        if (held != null && held.breakers == this && held.resource == resource
+        return move(held, resource, proxy, hostAndPort, null);
+    }
+
+    /**
+     * As {@link #move(Slot, Resource, ChainedProxy, String)}, for a request routed to the cluster
+     * {@code cluster} ({@link #tryAcquire(Resource, ChainedProxy, String, String)}): the cluster's
+     * slot {@code held} has stays with the request, moved to the new slot, when only the upstream
+     * changes.
+     */
+    Slot move(Slot held, Resource resource, ChainedProxy proxy, String hostAndPort, String cluster) {
+        return move(held, resource, proxy, hostAndPort, cluster, null);
+    }
+
+    /**
+     * As {@link #move(Slot, Resource, ChainedProxy, String, String)}, telling as {@link
+     * #tryAcquire(Resource, ChainedProxy, String, String, boolean[])} does.
+     */
+    Slot move(Slot held, Resource resource, ChainedProxy proxy, String hostAndPort, String cluster, boolean[] byCluster) {
+        boolean ours = held != null && held.breakers == this && held.resource == resource;
+        if (ours && sameCluster(held.cluster, cluster)
                 && held.key.equals(key(proxy == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION ? null : proxy,
                         hostAndPort))) {
             return held;
         }
-        Slot slot = tryAcquire(resource, proxy, hostAndPort);
-        if (slot != null && held != null) held.release();
+        if (!ours || cluster == null || !sameCluster(cluster, held.cluster)) {
+            Slot slot = tryAcquire(resource, proxy, hostAndPort, cluster, byCluster);
+            if (slot != null && held != null) held.release();
+            return slot;
+        }
+        // (The same cluster: its slot passes from held to the new one, never given back between.)
+        Slot slot = tryAcquire(resource, proxy, hostAndPort, null);
+        if (slot == null) return null;
+        if (slot != NONE) {
+            slot.cluster = cluster;
+            slot.whole = held.whole;
+            held.whole = null;
+        }
+        held.release();
         return slot;
+    }
+
+    /** Whether {@code a} and {@code b} name the same cluster: as its thresholds are found, in any case. */
+    private static boolean sameCluster(String a, String b) {
+        return a == null ? b == null : b != null && a.toLowerCase(Locale.ROOT).equals(b.toLowerCase(Locale.ROOT));
     }
 
     /**
@@ -211,9 +328,26 @@ final class UpstreamCircuitBreakers {
                 || request.released.get()) {
             return NONE;
         }
+        // The cluster's retries first, weighed against the cluster's requests in progress: a retry
+        // the cluster refuses never holds the endpoint's slot, which other clusters' requests share.
+        Slot whole = request.whole;
+        Slot wholeRetry = whole == null || whole == NONE ? NONE : retry(whole.key, budget);
+        if (wholeRetry == null) return null;
+        Slot retry = retry(request.key, budget);
+        if (retry == null || retry == NONE || wholeRetry == NONE) {
+            if (wholeRetry != NONE) wholeRetry.release();
+            return retry;
+        }
+        retry.cluster = request.cluster;
+        retry.whole = wholeRetry;
+        return retry;
+    }
+
+    /** A retry slot of the entry {@code key}: {@link #NONE} when it has none, null when refused. */
+    private Slot retry(String key, RetryPolicy.Budget budget) {
         boolean[] admitted = new boolean[1];
         boolean[] present = new boolean[1];
-        upstreams.computeIfPresent(request.key, (k, u) -> {
+        upstreams.computeIfPresent(key, (k, u) -> {
             present[0] = true;
             int i = Resource.RETRIES.ordinal();
             int max = Resource.RETRIES.max(u.thresholds);
@@ -227,7 +361,7 @@ final class UpstreamCircuitBreakers {
         });
         // (The request's slot keeps its upstream's entry; were it gone, there would be nothing to weigh against.)
         if (!present[0]) return NONE;
-        return admitted[0] ? new Slot(this, request.key, Resource.RETRIES) : null;
+        return admitted[0] ? new Slot(this, key, Resource.RETRIES) : null;
     }
 
     private void release(String key, Resource resource) {
@@ -300,12 +434,19 @@ final class UpstreamCircuitBreakers {
         }
     }
 
-    /** One resource of one upstream, held until {@link #release()}. */
+    /**
+     * One resource of one upstream, held until {@link #release()}, with, for a request routed to a
+     * cluster with thresholds of its own, one of the cluster as a whole.
+     */
     static final class Slot {
         private final UpstreamCircuitBreakers breakers;
         private final String key;
         private final Resource resource;
         private final AtomicBoolean released = new AtomicBoolean();
+        /** The routes cluster the slot was taken for, or null. */
+        private volatile String cluster;
+        /** The cluster's slot this one holds too, or null (or {@link #NONE} when the cluster has no limit). */
+        private volatile Slot whole;
 
         private Slot(UpstreamCircuitBreakers breakers, String key, Resource resource) {
             this.breakers = breakers;
@@ -315,7 +456,14 @@ final class UpstreamCircuitBreakers {
 
         /** Gives the resource back; only the first call does anything. */
         void release() {
-            if (breakers != null && released.compareAndSet(false, true)) breakers.release(key, resource);
+            if (breakers != null && released.compareAndSet(false, true)) {
+                try {
+                    breakers.release(key, resource);
+                } finally {
+                    Slot w = whole;
+                    if (w != null) w.release();
+                }
+            }
         }
 
         @Override

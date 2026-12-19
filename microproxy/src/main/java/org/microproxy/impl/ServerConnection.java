@@ -89,6 +89,12 @@ class ServerConnection {
      * null if not recorded. A stream's is its connection's, or its own server's if direct.
      */
     volatile String outlierKey;
+    /**
+     * The stats outlier detection counts the upstream of {@link #outlierKey} in: the upstream's own
+     * ({@code direct}, the endpoint's, or the chained proxy's), never the reverse proxy cluster a
+     * request was routed to, as {@link #cluster} may be. Recorded with it.
+     */
+    volatile ProxyStats.ClusterStats outlierCluster;
     /** Whether this connection has carried a request before (so it may have gone stale). */
     volatile boolean used;
     /**

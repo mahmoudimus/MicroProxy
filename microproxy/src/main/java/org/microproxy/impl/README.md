@@ -1212,6 +1212,16 @@ count `LEAST_REQUEST` reads) and the `DestinationGuard.operator` scope for exact
 `host:port`. `proxyToCluster` closes it however the exchange ends, so a WebSocket holds its lease
 until it closes. `Exchange.clusterTarget` is null for every other request.
 
+The cluster's name (`routedCluster`) decides what the exchange is counted in. `clusterStats` and
+`requestStats` give its routes cluster's `ProxyStats.routes` (registered at start), not the
+upstream's: the request's stats are its cluster's; a connection's are those of the cluster whose
+request opened it (`ServerConnection.cluster`), whoever leases it later. Its breaker slots
+(`UpstreamCircuitBreakers.tryAcquire` and `move` with the cluster) hold one of the cluster as a
+whole too, when `CircuitBreakers.forCluster` gives it thresholds: a `Slot`'s `whole`, released
+with it. `move` within the cluster passes `whole` on rather than taking another, and a retry
+(`tryAcquireRetry`) takes one of the cluster's retries next to the endpoint's. A connection slot
+keeps its cluster's until the connection closes, pooled or not.
+
 A retry (`RetryAttempt`, or a failed connection the policy retries) calls `moveToNextEndpoint` after
 its backoff, at the top of `proxyRequestHoldingSlots`'s loop. Whatever comes from `hostAndPort`
 is made again there: the connection key (with the TLS identity asked for the new endpoint), whether

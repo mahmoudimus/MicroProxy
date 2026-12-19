@@ -53,6 +53,14 @@ public final class UpstreamCluster {
     private static final Pattern NAME = Pattern.compile("[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}");
 
     /**
+     * The names no cluster may have, in any case and with {@code .} and {@code _} alike: the
+     * proxy keeps stats of its own under {@code cluster.<name>.*} for them (requests not routed to
+     * a cluster, the HTTP cache's, server replay's, a chained proxy without an address, and the
+     * overflow once there are too many clusters).
+     */
+    public static final List<String> RESERVED = List.of("direct", "cache", "replay", "chained_proxy", "other");
+
+    /**
      * One server of a cluster.
      *
      * @param host the host name or IP address (IPv6 without brackets)
@@ -111,8 +119,9 @@ public final class UpstreamCluster {
     /**
      * Starts a cluster.
      *
-     * @param name its name, for log lines and failures: letters, digits, {@code .}, {@code _} and
-     *     {@code -}, at most 128 of them, not starting with a dot
+     * @param name its name, for log lines, failures and its stats: letters, digits, {@code .},
+     *     {@code _} and {@code -}, at most 128 of them, not starting with a dot, and none of the
+     *     {@linkplain #RESERVED reserved} names
      * @param scheme how its endpoints are spoken to: {@code http}, {@code https} or {@code h2c}
      * @return a builder
      * @throws IllegalArgumentException if either is invalid
@@ -266,6 +275,12 @@ public final class UpstreamCluster {
             if (!NAME.matcher(name).matches()) {
                 throw new IllegalArgumentException("a cluster's name is 1 to 128 letters, digits, '.', '_' and '-',"
                         + " not starting with a dot: \"" + name + "\"");
+            }
+            // (Its stats are cluster.<name>.*, with a dot as '_': these are the proxy's own.)
+            if (RESERVED.contains(name.replace('.', '_').toLowerCase(Locale.ROOT))) {
+                throw new IllegalArgumentException("the cluster name \"" + name + "\" is reserved: the proxy's own"
+                        + " stats are kept under cluster." + String.join(", cluster.", RESERVED) + ", in any case,"
+                        + " with '.' and '_' alike");
             }
             this.name = name;
             this.scheme = Objects.requireNonNull(scheme, "scheme").toLowerCase(Locale.ROOT);

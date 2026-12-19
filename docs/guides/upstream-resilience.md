@@ -18,7 +18,7 @@ defaults are Envoy's, but the breakers are off until you set them (see below):
 
 | threshold | what counts against it | Envoy's default |
 |---|---|---|
-| `max_connections` | connections open to the upstream, idle ones included: TCP connections (whatever they carry: HTTP/1.1, an HTTP/2 connection's streams, a `CONNECT` tunnel), and each tunnel or request stream through an HTTP/2 chained proxy. A request that needs a new connection is refused; one that finds an idle connection (its client's, or a pooled one) is not | `1024` |
+| `max_connections` | connections open to the upstream, idle ones included: TCP connections (whatever they carry: HTTP/1.1, an HTTP/2 connection's streams, a `CONNECT` tunnel), and each tunnel or request stream through an HTTP/2 chained proxy. A request that needs a new connection is refused; one that finds an idle connection (its client's, or a pooled one) is not. HTTP/3 connections to servers (`--http3-upstream`) take no slot: neither a server's nor a cluster's `max_connections` bounds them | `1024` |
 | `max_pending_requests` | requests and `CONNECT`s waiting for a connection: connecting, waiting for a pooled connection (`--shared-pool` with its per-host limit), or for a stream on an HTTP/2 connection being made | `1024` |
 | `max_requests` | requests in progress to the upstream, from the moment the proxy starts looking for a connection until the response is relayed (direct and chained-proxy `CONNECT` tunnels count as connections, not requests; [reverse-tunnel `CONNECT`s](reverse-tunnels.md#limits-and-upstream-resilience) hold a `max_requests` slot for the tunnel's lifetime) | `1024` |
 | `max_retries` | retries in progress to the upstream, for the [retry policy](#retry-policy): a retry counts from when it is decided until its attempt has an outcome (its final response head, an interim `1xx` relayed to the client, or a failure), or the request ends. A retry it refuses is not sent: the attempt's answer stands, with `UO`. A policy with a [retry budget](#retry-budget) is limited by the budget instead | `3` |
@@ -76,6 +76,45 @@ MicroProxy.bootstrap().withCircuitBreakers(CircuitBreakers
         .forHost("api.example.com:443", new CircuitBreakers.Thresholds(1024, 1024, 64, 3))
         .forChainedProxy("proxy.internal:3128", CircuitBreakers.Thresholds.unlimited()));
 ```
+
+### A reverse proxy's clusters
+
+A [cluster](reverse-proxy.md#several-upstreams-routes-and-clusters) of a reverse proxy with routes
+can have thresholds of its own, as Envoy's cluster circuit breakers: they limit what the requests
+routed to it use across all its endpoints together. Each endpoint keeps its own thresholds too
+(its `--circuit-breakers-for`, else the defaults), and a request must pass both: with
+`max_requests=1` for the cluster, a second request is refused with `503` and `UO` while the first
+is in progress, even when it would go to another endpoint with nothing in progress. A cluster
+without thresholds of its own has no limit as a whole.
+
+```sh
+java -jar microproxy.jar --reverse-cluster 'api=http://10.0.0.1:8080,10.0.0.2:8080' \
+    --reverse-route 'any -> api' \
+    --circuit-breakers-for-cluster api=max_connections=64,max_requests=256
+```
+
+```properties
+circuit_breakers_cluster.api = max_connections=64,max_requests=256
+```
+
+```java
+CircuitBreakers.unlimited().forCluster("api", CircuitBreakers.Thresholds.parse("max_connections=64,max_requests=256"))
+```
+
+A connection counts toward the cluster whose request opened it, for as long as it is open. Two
+clusters that list the same endpoint share its pooled connections: one opened for `api` and then
+reused, idle in the pool, by a request routed to `api-canary` still counts toward `api`'s
+`max_connections`, and in `api`'s `upstream_cx_*` stats, while the request counts toward
+`api-canary`'s `max_requests` and in its `upstream_rq_*` stats.
+
+A cluster's name in `--circuit-breakers-for-cluster` is matched whatever its case, as the routes
+match it; one that names no cluster the routes send to stops the proxy at start, and one given again
+in another case replaces it. A `circuit_breakers_cluster.<name>` of a `--config` file goes with the
+file's routes: a `--mode` or `--reverse` drops it, and so does a `--reverse-route`, unless a route
+of the command line sends to its cluster; a `--circuit-breakers-for-cluster` for the same cluster
+replaces it. The cluster's own breakers count in its stats
+(`cluster.api.circuit_breakers.default.*`), an endpoint's in the endpoint's cluster
+(`cluster.direct.*`, or the endpoint's with `--stats-per-host`).
 
 A destination is named as requests name it: the host in lower case and the port
 (`[2001:db8::1]:443` for an IPv6 literal). A chained proxy is named by its address as the
