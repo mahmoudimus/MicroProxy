@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.13.0](https://github.com/mahmoudimus/MicroProxy/compare/v0.12.0...v0.13.0) (2026-12-19)
+
+
+### Features
+
+* ask a gRPC external authorization service ([#310](https://github.com/mahmoudimus/MicroProxy/issues/310)) ([6dd223f](https://github.com/mahmoudimus/MicroProxy/commit/6dd223f2829dd43de732a2f49fe06ebfb77c50af))
+* compress responses with zstd, from a new zstd-encoder module ([#344](https://github.com/mahmoudimus/MicroProxy/issues/344)) ([db191a2](https://github.com/mahmoudimus/MicroProxy/commit/db191a22f369d7519a2eb01a65c0f3c5e59ff607))
+* decompress request bodies ([#311](https://github.com/mahmoudimus/MicroProxy/issues/311)) ([916c2aa](https://github.com/mahmoudimus/MicroProxy/commit/916c2aa416ee41fab0999afe99810e24b8e9d907))
+* let a filter or script pick a relay's backend with a flow route ([#340](https://github.com/mahmoudimus/MicroProxy/issues/340)) ([fdfb82b](https://github.com/mahmoudimus/MicroProxy/commit/fdfb82b40974c824eb317f77fe2abb2656b3f876))
+* reduce_timeouts shortens idle HTTP/3 connections too ([#314](https://github.com/mahmoudimus/MicroProxy/issues/314)) ([1583cb9](https://github.com/mahmoudimus/MicroProxy/commit/1583cb9c8d1d65c622b7bf15e7b926e0e11a8989))
+* set reverse proxy routes and clusters by flag and property ([#309](https://github.com/mahmoudimus/MicroProxy/issues/309)) ([6a594b6](https://github.com/mahmoudimus/MicroProxy/commit/6a594b68ff4e29010aad740583c07f2e65d91f6d))
+
+
+### Bug Fixes
+
+* a stream over its maximum duration always gets its 408 ([#313](https://github.com/mahmoudimus/MicroProxy/issues/313)) ([b6d5fd8](https://github.com/mahmoudimus/MicroProxy/commit/b6d5fd8a25eff02da5e04428c283c23f97fce57f))
+* ask the chained proxy manager on every request ([#337](https://github.com/mahmoudimus/MicroProxy/issues/337)) ([bc04094](https://github.com/mahmoudimus/MicroProxy/commit/bc0409432495b045c89ee1543bf180a992034357))
+* attribute HTTP/2 and HTTP/3 client bytes to each stream's user ([#339](https://github.com/mahmoudimus/MicroProxy/issues/339)) ([649acb3](https://github.com/mahmoudimus/MicroProxy/commit/649acb3c6bec4ad89b0426dd10f6cd05ef8234fc)), closes [#325](https://github.com/mahmoudimus/MicroProxy/issues/325)
+* count a drain timeout's cut against the proxy, not the server ([#330](https://github.com/mahmoudimus/MicroProxy/issues/330)) ([bd374fd](https://github.com/mahmoudimus/MicroProxy/commit/bd374fd805e5c47062aeef6c96ad2b13c298dad9))
+* cut a connection at its deadline though its thread cannot run ([#329](https://github.com/mahmoudimus/MicroProxy/issues/329)) ([ba25733](https://github.com/mahmoudimus/MicroProxy/commit/ba257338be199b6dd31c8322816850b9ebc49a6a))
+* cut a stream at its handshake deadline without the writer ([#335](https://github.com/mahmoudimus/MicroProxy/issues/335)) ([fc00c2b](https://github.com/mahmoudimus/MicroProxy/commit/fc00c2b4571ec180a817db3854875db10325fb0d))
+* fail over from an HTTP/2 chained proxy that leaves streams unsent ([#332](https://github.com/mahmoudimus/MicroProxy/issues/332)) ([23875fa](https://github.com/mahmoudimus/MicroProxy/commit/23875fadee5c8d153136322df9fed730a0c69111))
+* give back every upstream connection a failed exchange held ([#336](https://github.com/mahmoudimus/MicroProxy/issues/336)) ([ffa7f55](https://github.com/mahmoudimus/MicroProxy/commit/ffa7f55bfb1ddb62b155c8fe53c243d9767d604e))
+* record a request refused before authentication as no one's ([#333](https://github.com/mahmoudimus/MicroProxy/issues/333)) ([e52ce9f](https://github.com/mahmoudimus/MicroProxy/commit/e52ce9fbf83accac038efaa6fb5a9e539b75654a))
+* refuse an HTTP/1 request with more than one Host with 400 ([#322](https://github.com/mahmoudimus/MicroProxy/issues/322)) ([62a5531](https://github.com/mahmoudimus/MicroProxy/commit/62a5531ebd9944c9fda12a2e0fac551ce46eccdd))
+* report tracker bytes with the right user on relays and multiplexed connections ([#347](https://github.com/mahmoudimus/MicroProxy/issues/347)) ([01af719](https://github.com/mahmoudimus/MicroProxy/commit/01af7195f86c5e159e9a0b459153050349224d8e))
+* route chained-proxy requests by their real target and authority ([#328](https://github.com/mahmoudimus/MicroProxy/issues/328)) ([5d1b19d](https://github.com/mahmoudimus/MicroProxy/commit/5d1b19d34585f5ec053869a19035ea79a2569e5e))
+* run no chained proxy getter while a connection or stream is held ([#338](https://github.com/mahmoudimus/MicroProxy/issues/338)) ([4ce2a5d](https://github.com/mahmoudimus/MicroProxy/commit/4ce2a5db46063d67097b948e458ea7402658de75)), closes [#334](https://github.com/mahmoudimus/MicroProxy/issues/334)
+
 ## [0.12.0](https://github.com/mahmoudimus/MicroProxy/compare/v0.11.2...v0.12.0) (2026-12-18)
 
 
