@@ -500,7 +500,10 @@ def on_request(req, ctx):
 
 The request holds for that exchange only; `None` withdraws it. `authenticate`, which runs first
 for the same exchange, may set it too. A value that is not a backend name fails the hook, and the
-request is answered `500` (by `authenticate`, rejected); the error does not repeat the value. A request nothing asked a backend for goes on to
+request is answered `500` (by `authenticate`, rejected); the error does not repeat the value. A Java
+filter's `requestTunnelBackend` with such a name throws `IllegalArgumentException`, which fails the
+exchange as any filter's exception does: the client's HTTP/1 connection is closed, or its HTTP/2
+stream reset. A request nothing asked a backend for goes on to
 the next route, and the flow route takes its place among the others: after a host route, it decides
 only what that route did not. As with a header route, a backend the relay does not know and that
 has no agent connected is answered `404`. Read, `ctx.tunnel_backend` is the backend routing picked

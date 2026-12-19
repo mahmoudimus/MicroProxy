@@ -371,6 +371,26 @@ class ResponseCompressorTest {
 
     /** By default {@code zstd} is for those who ask for it, so that others get what they got without it. */
     @Test
+    void aBuilderFromACompressorKeepsEverySettingButThoseChanged() {
+        ResponseCompressor c = ResponseCompressor.builder().codings("gzip", "br").minContentLength(64)
+                .contentTypes(List.of("text/*", "application/x-thing")).compressionLevel(9).brotliQuality(5)
+                .brotliWindowBits(20).zstdWindowBits(20).build();
+        ResponseCompressor same = c.toBuilder().build();
+        ResponseCompressor other = c.toBuilder().codings("deflate").build();
+        for (ResponseCompressor r : List.of(same, other)) {
+            assertEquals(64, r.minContentLength());
+            assertEquals(List.of("text/*", "application/x-thing"), r.contentTypes());
+            assertEquals(9, r.compressionLevel());
+            assertEquals(5, r.brotliQuality());
+            assertEquals(20, r.brotliWindowBits());
+            assertEquals(20, r.zstdWindowBits());
+        }
+        assertEquals(List.of("gzip", "br"), same.codings());
+        assertEquals(List.of("deflate"), other.codings());
+        assertEquals(List.of("gzip", "br"), c.codings(), "the compressor itself is unchanged");
+    }
+
+    @Test
     void zstdIsChosenLastUnlessItIsPutFirst() throws Exception {
         assertEquals(List.of("br", "gzip", "deflate", "zstd"), ResponseCompressor.CODINGS);
         assertEquals(ResponseCompressor.CODINGS, ResponseCompressor.create().codings());
