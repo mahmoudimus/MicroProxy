@@ -459,6 +459,13 @@ final class Http2Origins {
             if (!kept) c.shutdown("its first stream could not be made");
         }
         if (late) c.shutdown("the proxy is stopping");
+        // (Made for a strict DNS cluster's member that left as it was made, after the connections to
+        // it were retired: retired too, taking no stream but the one it was made for. Kept first, so
+        // that a member leaving after this look finds it among those it retires.)
+        java.util.function.Predicate<String> member = carrier.stillMember;
+        if (!late && member != null && !member.test(carrier.hostAndPort)) {
+            c.retire(UpstreamConnectionLimits.Reason.REMOVED);
+        }
         if (flow != null && first == null) {
             throw new IOException("the server allows no HTTP/2 streams (SETTINGS_MAX_CONCURRENT_STREAMS 0)");
         }
@@ -654,6 +661,25 @@ final class Http2Origins {
         }
         // (Each on its own: one whose chained proxy's disconnected() throws leaves none of the others open.)
         ServerConnection.forEachOnItsOwn(owned, c -> c.shutdown("client connection closed"));
+    }
+
+    /**
+     * {@code hostsAndPorts} left their clusters: the connections made for them take no new streams,
+     * and close once their streams are done.
+     */
+    void retire(java.util.Set<String> hostsAndPorts) {
+        java.util.Set<String> authorities = new java.util.HashSet<>();
+        for (String h : hostsAndPorts) authorities.add(new Key("", h).authority());
+        List<Http2UpstreamConnection> gone = new ArrayList<>();
+        lock.lock();
+        try {
+            for (Http2UpstreamConnection c : all()) {
+                if (!TUNNEL_ISOLATION.equals(c.key.isolation()) && authorities.contains(c.key.authority())) gone.add(c);
+            }
+        } finally {
+            lock.unlock();
+        }
+        ServerConnection.forEachOnItsOwn(gone, c -> c.retire(UpstreamConnectionLimits.Reason.REMOVED));
     }
 
     /** The proxy is stopping: every connection is sent GOAWAY and closed. */

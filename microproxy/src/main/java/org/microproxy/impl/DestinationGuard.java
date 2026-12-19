@@ -56,7 +56,12 @@ final class DestinationGuard {
     private record LocalAddresses(long takenNanos, java.util.Set<InetAddress> addresses) {}
 
     /** An operator-configured destination: a canonical name or an address, and a port. */
-    private record Configured(String name, InetAddress literal, int port) {}
+    /**
+     * A destination the operator configured: a name, or a literal, on a port. {@code looked} for an
+     * address a strict DNS cluster's name was looked up to ({@link #member}): judged as configured,
+     * but the denylist applies to it.
+     */
+    private record Configured(String name, InetAddress literal, int port, boolean looked) {}
 
     /** How many denials are logged in one second; the rest are counted, and said to be suppressed. */
     static final int DENIAL_LINES_PER_SECOND = DecisionLog.LINES_PER_SECOND;
@@ -143,7 +148,7 @@ final class DestinationGuard {
                 return null;
             }
         }
-        return new Configured(name, literal, port);
+        return new Configured(name, literal, port, false);
     }
 
     /**
@@ -178,6 +183,52 @@ final class DestinationGuard {
         LOG.log(System.Logger.Level.WARNING, "the configured destination " + printable(host) + ":" + entry.port()
                 + " is on the own-platform denylist: it is exempt as the operator's explicit configuration, for the"
                 + " operator's own connections to exactly this host and port only (never for a destination a client chooses)");
+    }
+
+    /**
+     * Opens a scope in which the calling thread connects to {@code address:port}, an address that
+     * {@code name}, a strict DNS cluster's endpoint, was looked up to, for the operator; a name
+     * that was not {@linkplain #operatorConfigured registered} on that port gets no scope. In it
+     * exactly that address and port are judged as the operator's own destination ({@link
+     * DestinationPolicy#checkConfigured}: no allowance needed, instance metadata stays refused),
+     * except that the denylist applies: the operator named the name, not what it answers.
+     *
+     * @param address an IP literal
+     */
+    Scope member(String name, String address, int port) {
+        Configured entry = entryFor(name, port);
+        InetAddress literal = DestinationPolicy.parseLiteral(address);
+        if (entry == null || literal == null || !active || !configured.contains(entry)) return Scope.NONE;
+        Configured previous = operatorScope.get();
+        operatorScope.set(new Configured(null, literal, port, true));
+        return () -> {
+            if (previous == null) operatorScope.remove();
+            else operatorScope.set(previous);
+        };
+    }
+
+    /**
+     * Judges {@code remote}, an address that {@code name}, a strict DNS cluster's endpoint, was
+     * looked up to, as a connection to it would be ({@link #member}): when the name is looked up,
+     * so that a member the connection would be refused is never one. Denials are counted and
+     * logged.
+     *
+     * @throws DestinationDeniedException if it is refused
+     */
+    void admitMember(String name, InetSocketAddress remote) throws DestinationDeniedException {
+        try (Scope own = member(name, remote.getAddress().getHostAddress(), remote.getPort())) {
+            judge(remote, null, false, Transport.TCP);
+        }
+    }
+
+    /** The verdict on {@code address} of the configured destination {@code c}. */
+    private Verdict configuredVerdict(Configured c, InetAddress address) {
+        Verdict v = policy.checkConfigured(address);
+        if (c.looked() && v.allowed() && policy.hasDenylist()) {
+            Verdict listed = policy.check(null, address);
+            if (listed.reason() == Reason.OWN_PLATFORM) return listed;
+        }
+        return v;
     }
 
     /**
@@ -295,8 +346,8 @@ final class DestinationGuard {
         if (target.literal()) {
             DestinationPolicy.Allowance allowance = currentAllowance();
             for (InetAddress address : target.addresses()) {
-                Verdict verdict = !target.ambiguous() && configuredFor(null, address, port) != null
-                        ? policy.checkConfigured(address) : policy.check(null, address, allowance);
+                Configured match = target.ambiguous() ? null : configuredFor(null, address, port);
+                Verdict verdict = match != null ? configuredVerdict(match, address) : policy.check(null, address, allowance);
                 if (verdict.denied()) throw denied(verdict, target.host(), address, port);
             }
             if (target.ambiguous()) {
@@ -357,7 +408,7 @@ final class DestinationGuard {
         if (!active) {
             verdict = new Verdict(true, Reason.PERMIT_ALL, address, address);
         } else if (match != null) {
-            verdict = policy.checkConfigured(address);
+            verdict = configuredVerdict(match, address);
         } else {
             verdict = policy.check(name, address, currentAllowance());
         }

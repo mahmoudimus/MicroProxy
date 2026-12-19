@@ -18,6 +18,8 @@ import java.util.concurrent.ConcurrentLinkedDeque;
  */
 final class StreamServerConnections {
 
+    private static final System.Logger LOG = System.getLogger(StreamServerConnections.class.getName());
+
     /** Every connection owned: in use by a stream, or idle. */
     private final Set<ServerConnection> owned = ConcurrentHashMap.newKeySet();
     /** Idle connections per key, most recently used first. */
@@ -102,6 +104,21 @@ final class StreamServerConnections {
             if (deque != null) deque.remove(c);
             giveUp(c, owner);
         });
+    }
+
+    /**
+     * {@code hostsAndPorts} left their clusters: the idle connections to them close now, those in
+     * use as their exchanges end ({@link ServerConnection#leaveCluster}).
+     */
+    void leftClusters(Set<String> hostsAndPorts) {
+        for (ServerConnection c : List.copyOf(owned)) {
+            if (!hostsAndPorts.contains(c.hostAndPort)) continue;
+            try {
+                if (c.leaveCluster() && remove(c)) c.close();
+            } catch (RuntimeException e) {
+                LOG.log(System.Logger.Level.WARNING, "closing " + c + ", whose member left its cluster, failed", e);
+            }
+        }
     }
 
     /** Connections owned now, idle or in use (for tests). */

@@ -109,6 +109,11 @@ final class AdminConfigDump {
             m.put("name", c.name());
             m.put("scheme", c.scheme());
             m.put("load_balancing", c.loadBalancing().name().toLowerCase(java.util.Locale.ROOT));
+            m.put("discovery", c.discovery().name().toLowerCase(java.util.Locale.ROOT));
+            if (c.discovery() == org.microproxy.UpstreamCluster.Discovery.STRICT_DNS) {
+                m.put("dns_refresh_ms", c.dnsRefresh().toMillis());
+                m.put("dns_family", c.dnsFamily().name().toLowerCase(java.util.Locale.ROOT));
+            }
             List<Object> endpoints = new java.util.ArrayList<>();
             for (org.microproxy.UpstreamCluster.Endpoint e : c.endpoints()) {
                 Map<String, Object> endpoint = new LinkedHashMap<>();

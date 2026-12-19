@@ -1,6 +1,7 @@
 package org.microproxy.impl;
 
-import java.util.BitSet;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.function.Predicate;
 import org.microproxy.ReverseProxyMode;
 
@@ -15,7 +16,8 @@ final class ClusterTarget implements AutoCloseable {
 
     private final ClusterBalancer cluster;
     private final DestinationGuard destinations;
-    private final BitSet tried = new BitSet();
+    /** The members tried, by {@code host:port}: the members may change between tries. */
+    private final Set<String> tried = new HashSet<>();
     private ClusterBalancer.Lease lease;
     private DestinationGuard.Scope scope = DestinationGuard.Scope.NONE;
 
@@ -28,9 +30,14 @@ final class ClusterTarget implements AutoCloseable {
         return cluster;
     }
 
-    /** The endpoint picked last. */
+    /** The member picked last: where its connection goes. */
     ReverseProxyMode endpoint() {
         return lease.endpoint();
+    }
+
+    /** The member picked last. */
+    ClusterBalancer.Member member() {
+        return lease.member();
     }
 
     /**
@@ -44,8 +51,11 @@ final class ClusterTarget implements AutoCloseable {
         close();
         lease = cluster.pick(tried, inService);
         if (lease == null) return false;
-        tried.set(lease.index());
-        scope = destinations.operator(lease.endpoint().host(), lease.endpoint().port());
+        ClusterBalancer.Member member = lease.member();
+        tried.add(member.key());
+        // (An address a name was looked up to is the operator's destination as that name's: see DestinationGuard#member.)
+        scope = member.name() == null ? destinations.operator(member.mode().host(), member.mode().port())
+                : destinations.member(member.name(), member.mode().host(), member.mode().port());
         return true;
     }
 
