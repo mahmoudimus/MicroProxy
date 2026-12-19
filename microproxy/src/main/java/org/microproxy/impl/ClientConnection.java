@@ -2433,6 +2433,8 @@ final class ClientConnection implements Runnable {
             tcp.resolve(request);
         }
 
+        // (A stream's user is known from here: the bytes it carried so far are reported as its.)
+        if (server.proxyAuthenticator == null) ex.flow.settleBytes();
         if (server.proxyAuthenticator != null) {
             // Requests in an intercepted session (HTTP/2 streams included) are covered by the
             // CONNECT that started it. Streams of an h2c connection, which run concurrently,
@@ -2448,6 +2450,7 @@ final class ClientConnection implements Runnable {
             } else if (mitmHostAndPort == null && mustAuthenticate(ex)) {
                 refusal = authenticate(ex);
             }
+            ex.flow.settleBytes();
             if (refusal != null) {
                 ex.flow.addResponseFlag(ResponseFlag.UNAUTHORIZED_EXTERNAL_SERVICE);
                 ex.flow.setResponseCodeDetails("auth_rejected");
@@ -2965,6 +2968,8 @@ final class ClientConnection implements Runnable {
     private void recordExchange(Exchange ex) {
         if (ex.recorded) return;
         ex.recorded = true;
+        // (A stream's bytes are all reported before its record: later ones are the connection's.)
+        ex.flow.endBytes();
         if (ex.counted) server.overload.requestEnded();
         ex.disarmDuration();
         ClientFlowContext flow = ex.flow;
@@ -3150,6 +3155,7 @@ final class ClientConnection implements Runnable {
      * one, or an HTTP/3 request in 0-RTT data that is not safe to replay).
      */
     void recordAnswered(ClientFlowContext flow, FlowRecord.Kind kind, HttpRequest request, HttpResponse response) {
+        flow.endBytes();
         try {
             recordAnsweredFlow(flow, kind, request, response);
         } finally {

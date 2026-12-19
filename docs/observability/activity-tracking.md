@@ -44,6 +44,21 @@ or flow. Use this page to build your own logging or metrics; the [access log](ac
   concurrently, on the streams' threads. A stream that ends without a complete response (the
   client reset it, or the connection closed) is reported with `connectionExceptionCaught(streamCtx,
   cause)`. The request's `protocolVersion()` is `HTTP/2.0`; access logs say `HTTP/2`, as Envoy does.
+- **Bytes over HTTP/2 and HTTP/3:** `bytesReceivedFromClient` and `bytesSentToClient` report a
+  stream's bytes against the stream's context, with its own user, and the rest against the
+  connection's. A stream's are its HEADERS (with their CONTINUATIONs) and DATA frames, and the
+  client's RST_STREAM for it; over HTTP/3, every byte of its request stream. The connection's are
+  the preface, SETTINGS, PING, GOAWAY, WINDOW_UPDATE, PRIORITY and extension frames, the RST_STREAM
+  the proxy sends, bytes that are no frame, and frames of a stream whose exchange has ended. A
+  stream's bytes that arrive before it is authenticated are reported once its user is known, and all
+  of a stream's are reported before its `flowEnded`, so a tracker that totals per user there has
+  them. A stream that carries a tunnel or an intercepted session (a `CONNECT`) reports its bytes,
+  with its user, until it ends: after the `CONNECT`'s `flowEnded`. Together they add up to the bytes
+  the connection read and wrote; a byte sent counts when the frame writer accepts it. An HTTP/2
+  connection to a server reports its bytes the same way: each exchange's frames against its server
+  context, the connection's own against the context of the exchange the connection was opened for.
+  The callbacks run with none of the connection's locks held. Counts not yet reported add up, so one
+  call may carry several frames' bytes.
 - **Transparent QUIC:** each flow of the [transparent QUIC](../guides/transparent-mode.md#transparent-quic) listener is a
   client connection of its own (`clientConnected` ... `clientDisconnected`, with
   `ctx.isTransparentQuic()` true), whose made-up `CONNECT` is reported as a request.

@@ -124,6 +124,11 @@ final class Http2Connection extends Http2Endpoint {
     private FrameReader reader;
     private HpackDecoder decoder;
     private InputStream in;
+    /** The bytes counted for the trackers, frame by frame; null with no trackers. */
+    private TrackedBytes tracked;
+    private TrackedBytes.CountingInput countedIn;
+    /** Guarded by writeLock. */
+    private TrackedBytes.CountingOutput countedOut;
     private final int[] counts = new int[KINDS.length];
     private long rateWindowStart = System.nanoTime();
 
@@ -346,12 +351,19 @@ final class Http2Connection extends Http2Endpoint {
             is = CountingStreams.counting(is, rx::add);
             os = CountingStreams.counting(os, tx::add);
         }
-        if (!server.trackers.isEmpty()) {
-            is = CountingStreams.counting(is, n -> server.trackers.fire(t -> t.bytesReceivedFromClient(connectionFlow, n)));
-            os = CountingStreams.counting(os, n -> server.trackers.fire(t -> t.bytesSentToClient(connectionFlow, n)));
-        }
         if (received.length > 0) is = new SequenceInputStream(new ByteArrayInputStream(received), is);
         in = new BufferedInputStream(is, 16_384);
+        OutputStream buffered = new BufferedOutputStream(os, 16_384);
+        if (!server.trackers.isEmpty()) {
+            // Counted frame by frame above the buffers, for the stream each frame is of (countRead,
+            // written); the bytes HTTP/1 read before handing the connection over it counted already.
+            tracked = new TrackedBytes(connectionFlow, (flow, inbound, n) -> server.trackers.fire(inbound
+                    ? t -> t.bytesReceivedFromClient(flow, n) : t -> t.bytesSentToClient(flow, n)));
+            countedIn = new TrackedBytes.CountingInput(in, received.length);
+            in = countedIn;
+            countedOut = new TrackedBytes.CountingOutput(buffered);
+            buffered = countedOut;
+        }
         reader = new FrameReader(in);
         // Extension frames are skipped unread unless an interceptor is to see them.
         reader.setDeliverUnknownFrames(frames != null);
@@ -362,7 +374,7 @@ final class Http2Connection extends Http2Endpoint {
         // Any string a block can carry (Huffman expands at most 8/5): an oversized field is then
         // caught by the header list limit, a stream error, rather than ending the connection.
         decoder.setMaxStringLength(maxBlock * 2);
-        startWriting(new BufferedOutputStream(os, 16_384));
+        startWriting(buffered);
         long tick = tickMillis();
         watchdog = TIMERS.scheduleWithFixedDelay(this::tick, tick, tick, TimeUnit.MILLISECONDS);
         LOG.log(Level.DEBUG, logPrefix + "serving HTTP/2 (" + (target != null ? "ALPN h2" : "prior knowledge") + ")");
@@ -405,6 +417,8 @@ final class Http2Connection extends Http2Endpoint {
 
             reader.readClientPreface();
             Frame first = reader.readFrame();
+            // (The preface and the client's SETTINGS are the connection's.)
+            countRead(first, null);
             if (!(first instanceof Frame.Settings settings) || settings.ack()) {
                 throw Http2Exception.connectionError(ErrorCode.PROTOCOL_ERROR,
                         "the client preface must be followed by SETTINGS");
@@ -425,6 +439,9 @@ final class Http2Connection extends Http2Endpoint {
         } catch (IOException e) {
             if (!closed) LOG.log(Level.DEBUG, logPrefix + "HTTP/2 connection failed: " + e);
         } finally {
+            // (What no frame took: a frame cut short or that failed to decode, and what was drained.)
+            countRead(null, null);
+            if (tracked != null) tracked.close();
             closed();
         }
     }
@@ -436,6 +453,8 @@ final class Http2Connection extends Http2Endpoint {
                 frame = reader.readFrame();
             } catch (Http2Exception e) {
                 stats.rxMessagingError.inc();
+                // (A frame that failed to decode is the connection's.)
+                countRead(null, null);
                 if (e.isConnectionError()) throw e;
                 resetStream(e.streamId(), e.errorCode(), e);
                 continue;
@@ -445,14 +464,78 @@ final class Http2Connection extends Http2Endpoint {
                 return;
             }
             lastFrameNanos = System.nanoTime();
+            // (The stream as it is before the frame, which may end it; one the frame opens, after.)
+            TrackedBytes.Account before = accountOf(frame);
             try {
                 onFrame(frame);
             } catch (Http2Exception e) {
                 if (e.errorCode() != ErrorCode.ENHANCE_YOUR_CALM) stats.rxMessagingError.inc();
                 if (e.isConnectionError()) throw e;
                 resetStream(e.streamId(), e.errorCode(), e);
+            } finally {
+                countRead(frame, before);
             }
         }
+    }
+
+    /**
+     * The account of the stream whose bytes {@code frame} are, if it is open: a DATA, HEADERS (with
+     * its CONTINUATIONs) or RST_STREAM frame on a stream. Other frames (SETTINGS, PING, GOAWAY,
+     * WINDOW_UPDATE, PRIORITY, extension frames) and those of streams not open are the connection's.
+     */
+    private TrackedBytes.Account accountOf(Frame frame) {
+        if (tracked == null || frame == null || frame.streamId() == 0
+                || !(frame instanceof Frame.Data || frame instanceof Frame.Headers || frame instanceof Frame.RstStream)) {
+            return null;
+        }
+        Http2StreamChannel s;
+        stateLock.lock();
+        try {
+            s = streams.get(frame.streamId());
+        } finally {
+            stateLock.unlock();
+        }
+        return s == null ? null : s.flowContext().trackedBytes();
+    }
+
+    /**
+     * Counts the bytes read since the last count for the trackers: {@code frame}'s for its stream
+     * (the account it had before it was acted on, or has after), the rest (frames skipped before
+     * it, the preface) for the connection; all of them the connection's without a frame. Reports
+     * them, on the reading thread, with no lock held.
+     */
+    private void countRead(Frame frame, TrackedBytes.Account before) {
+        if (tracked == null) return;
+        long n = countedIn.take();
+        TrackedBytes.Account account = frame == null ? null : before != null ? before : accountOf(frame);
+        long own = account == null ? 0 : Math.min(n, reader.lastFrameBytes());
+        if (account != null) account.count(true, own);
+        tracked.connection(true, n - own);
+        tracked.drain();
+    }
+
+    @Override
+    void written(Stream s) {
+        if (tracked == null) return;
+        long n = countedOut.take();
+        TrackedBytes.Account account = s instanceof Http2StreamChannel c ? c.flowContext().trackedBytes() : null;
+        if (account != null) {
+            account.count(false, n);
+        } else {
+            tracked.connection(false, n);
+        }
+    }
+
+    @Override
+    void afterWrite() {
+        if (tracked != null) tracked.drain();
+    }
+
+    /** A stream's flow, with its account of bytes when there are trackers. */
+    private ClientFlowContext streamFlow(int id) {
+        ClientFlowContext f = client.streamOpened(new ClientFlowContext(connectionFlow, id));
+        if (tracked != null) f.trackedBytes(tracked.account(f));
+        return f;
     }
 
     private void onFrame(Frame frame) throws IOException {
@@ -693,8 +776,7 @@ final class Http2Connection extends Http2Endpoint {
         // there in absolute-form (ClientConnection's proxy requests).
         boolean proxyRequest = target != null && !head.isConnect() && "http".equalsIgnoreCase(head.scheme());
         HttpRequest request = toHttp1(id, head, endStream, target == null || proxyRequest);
-        Http2StreamChannel stream = new Http2StreamChannel(this, id,
-                client.streamOpened(new ClientFlowContext(connectionFlow, id)),
+        Http2StreamChannel stream = new Http2StreamChannel(this, id, streamFlow(id),
                 request, head.isConnect() ? -1 : head.contentLength(), endStream, head.protocol(), head.scheme());
         stateLock.lock();
         try {
@@ -1021,8 +1103,7 @@ final class Http2Connection extends Http2Endpoint {
     private void refuseStream(int id, boolean endStream, String details, boolean withText) {
         // A stand-in for the request no one reads; the access log shows none.
         HttpRequest placeholder = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/");
-        Http2StreamChannel stream = new Http2StreamChannel(this, id,
-                client.streamOpened(new ClientFlowContext(connectionFlow, id)),
+        Http2StreamChannel stream = new Http2StreamChannel(this, id, streamFlow(id),
                 placeholder, -1, endStream);
         stateLock.lock();
         try {
@@ -1107,6 +1188,9 @@ final class Http2Connection extends Http2Endpoint {
 
     /** The stream's thread is done: resets it if needed, forgets it and credits its unread data back. */
     private void finishStream(Http2StreamChannel s) {
+        // (Its exchange's record, if any, ended its bytes already, but for a tunnel's or session's:
+        // those after are the connection's.)
+        s.flowContext().finishBytes();
         // The exchange normally relinquishes its origin. Exceptions in filters or a CONNECT
         // handshake must not leave a stream's socket alive until the whole client disconnects.
         ServerConnection dangling = s.cancelServer();

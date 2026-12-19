@@ -392,12 +392,12 @@ class KeepAliveCredentialTest {
     }
 
     /**
-     * An HTTP/2 connection's bytes are told to trackers per connection, as its last accepted user's:
-     * a stream refused before it is served sends them as bob's, whose stream went before, though the
-     * refused stream itself is no one's ({@link #anHttp2StreamRefusedBeforeItIsServedIsNotAnotherStreamsUser}).
+     * An HTTP/2 stream's bytes are told to trackers as its own: a stream refused before it is
+     * served sends its answer as no one's, though bob's stream went before on the connection ({@link
+     * #anHttp2StreamRefusedBeforeItIsServedIsNotAnotherStreamsUser}).
      */
     @Test
-    void anHttp2ConnectionsBytesAreItsLastAcceptedUsers() throws Exception {
+    void anHttp2StreamsBytesAreItsOwnUsers() throws Exception {
         List<String> sent = new java.util.concurrent.CopyOnWriteArrayList<>();
         proxy = TestBootstrap.bootstrap().withPort(0).withHttp2Cleartext(true).withMaxHeadersCount(8)
                 .plusActivityTracker(new ActivityTrackerAdapter() {
@@ -420,7 +420,8 @@ class KeepAliveCredentialTest {
             h2.headers(3, h2.request("GET", "/", many), true);
             assertEquals(431, h2.response(3).status());
         }
-        assertTrue(!sent.isEmpty() && sent.stream().allMatch("0 bob"::equals), "the refusal's bytes: " + sent);
+        assertTrue(sent.contains("3 null") && sent.stream().noneMatch(s -> s.endsWith(" bob")),
+                "the refusal's bytes: " + sent);
     }
 
     /**
@@ -456,11 +457,11 @@ class KeepAliveCredentialTest {
     }
 
     /**
-     * A stream accepted as no one (an authenticator that names no user) leaves the connection no
-     * one's: its byte callbacks after bob's stream carry no user.
+     * A stream accepted as no one (an authenticator that names no user) reports its bytes as no
+     * one's, after bob's stream reported its own as bob's.
      */
     @Test
-    void aStreamAcceptedAsNoOneClearsTheConnectionsUser() throws Exception {
+    void aStreamAcceptedAsNoOneReportsItsBytesAsNoOnes() throws Exception {
         List<String> sent = new java.util.concurrent.CopyOnWriteArrayList<>();
         org.microproxy.ProxyAuthenticator basic = BasicCredentials.parse("t", List.of("bob:pw"));
         proxy = TestBootstrap.bootstrap().withPort(0).withHttp2Cleartext(true)
@@ -488,11 +489,12 @@ class KeepAliveCredentialTest {
         try (H2TestClient h2 = H2TestClient.cleartext(proxy.getListenAddress(), "127.0.0.1:" + port).handshake()) {
             h2.get(1, "/", "proxy-authorization", credentials);
             assertEquals(200, h2.response(1).status());
-            assertTrue(sent.contains("0 bob"), "bob's: " + sent);
+            assertTrue(sent.contains("1 bob"), "bob's: " + sent);
             h2.get(3, "/");
             assertEquals(200, h2.response(3).status());
         }
-        assertEquals("0 null", sent.get(sent.size() - 1), sent.toString());
+        assertTrue(sent.contains("3 null") && sent.stream().noneMatch(s -> s.startsWith("3 ") && !s.equals("3 null")),
+                sent.toString());
     }
 
     /**

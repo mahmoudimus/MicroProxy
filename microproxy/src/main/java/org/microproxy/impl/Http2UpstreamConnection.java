@@ -188,7 +188,9 @@ final class Http2UpstreamConnection extends Http2Endpoint {
     // The reading thread's.
     private FrameReader reader;
     private HpackDecoder decoder;
-    private CountingInput countedIn;
+    private TrackedBytes.CountingInput countedIn;
+    /** The bytes counted for the trackers, reported once no lock is held; null with no trackers. */
+    private TrackedBytes tracked;
 
     // Guarded by writeLock.
     private CountingOutput countedOut;
@@ -287,6 +289,8 @@ final class Http2UpstreamConnection extends Http2Endpoint {
          * connection does not count them again.
          */
         volatile boolean countedAbove;
+        /** The stream's bytes for the trackers; null with no trackers. */
+        volatile TrackedBytes.Account account;
 
         StreamState(boolean headRequest, String logPrefix, FullFlowContext flowContext) {
             this.headRequest = headRequest;
@@ -485,7 +489,13 @@ final class Http2UpstreamConnection extends Http2Endpoint {
             rawOut = CountingStreams.counting(rawOut, cluster.cxTxBytes::add);
         }
         InputStream is = new BufferedInputStream(raw, 16_384);
-        countedIn = new CountingInput(is);
+        // Skipped frames too: they are the connection's bytes.
+        countedIn = new TrackedBytes.CountingInput(is, 0);
+        if (!server.trackers.isEmpty()) {
+            tracked = new TrackedBytes(carrier.flowContext, (flow, inbound, n) -> server.trackers.fire(inbound
+                    ? t -> t.bytesReceivedFromServer((FullFlowContext) flow, n)
+                    : t -> t.bytesSentToServer((FullFlowContext) flow, n)));
+        }
         countedOut = new CountingOutput(new BufferedOutputStream(rawOut, 16_384));
         reader = new FrameReader(countedIn);
         // Extension frames are skipped unread unless an interceptor is to see them, or, with
@@ -570,6 +580,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
             failure = new IOException(e);
         } finally {
             close(peerEnded(failure != null ? failure : new EOFException("the server closed the HTTP/2 connection")));
+            if (tracked != null) tracked.close();
         }
     }
 
@@ -1090,6 +1101,11 @@ final class Http2UpstreamConnection extends Http2Endpoint {
             stateLock.unlock();
         }
         if (retiring != null) retired(retiring);
+        if (s != null && tracked != null) {
+            // The stream's bytes end with its exchange's record, before its flowEnded.
+            s.account = tracked.settledAccount(flowContext);
+            if (flowContext.getClientContext() instanceof ClientFlowContext flow) flow.upstreamBytes(s.account);
+        }
         return s;
     }
 
@@ -1241,6 +1257,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
             }
         } finally {
             writeLock.unlock();
+            afterWrite();
         }
     }
 
@@ -1750,23 +1767,30 @@ final class Http2UpstreamConnection extends Http2Endpoint {
     // Bytes, counted per stream for the trackers
     // ---------------------------------------------------------------------------------------
 
+    /**
+     * Counts the bytes read since the last count: {@code frame}'s for its stream if it is a DATA,
+     * HEADERS or RST_STREAM frame of an open one, the rest (frames skipped before it, connection
+     * frames, a stream's WINDOW_UPDATE) for the connection. Reported on the reading thread.
+     */
     private void countRead(Frame frame) {
         long n = countedIn.take();
-        if (n <= 0 || server.trackers.isEmpty()) return;
-        FullFlowContext ctx = carrier.flowContext;
-        if (frame.streamId() != 0) {
+        if (n <= 0 || tracked == null) return;
+        long own = 0;
+        StreamState s = null;
+        if (frame.streamId() != 0
+                && (frame instanceof Frame.Data || frame instanceof Frame.Headers || frame instanceof Frame.RstStream)) {
             stateLock.lock();
             try {
-                StreamState s = streams.get(frame.streamId());
-                if (s != null && s.countedAbove) return;
-                if (s != null) ctx = s.flowContext;
+                s = streams.get(frame.streamId());
             } finally {
                 stateLock.unlock();
             }
+            if (s != null) own = Math.min(n, reader.lastFrameBytes());
         }
-        FullFlowContext context = ctx;
-        if (context.getClientContext() instanceof ClientFlowContext flow) flow.addUpstreamReceived(n);
-        server.trackers.fire(t -> t.bytesReceivedFromServer(context, (int) n));
+        // (A tunnel's bytes are counted by the connection layered on it: not again here.)
+        if (s != null && !s.countedAbove) count(s, s.flowContext, true, own);
+        count(null, carrier.flowContext, true, n - own);
+        tracked.drain();
     }
 
     @Override
@@ -1774,43 +1798,40 @@ final class Http2UpstreamConnection extends Http2Endpoint {
         long total = countedOut.count;
         long n = total - countedOutReported;
         countedOutReported = total;
-        if (n <= 0 || server.trackers.isEmpty() || s instanceof StreamState state && state.countedAbove) return;
-        FullFlowContext ctx = s instanceof StreamState state ? state.flowContext : carrier.flowContext;
-        if (ctx.getClientContext() instanceof ClientFlowContext flow) flow.addUpstreamSent(n);
-        server.trackers.fire(t -> t.bytesSentToServer(ctx, (int) n));
-    }
-
-    /** Counts the bytes the frame reader takes, above the buffer, so each frame's bytes are known. */
-    private static final class CountingInput extends FilterInputStream {
-        private long count;
-
-        CountingInput(InputStream in) {
-            super(in);
-        }
-
-        @Override
-        public int read() throws IOException {
-            int b = in.read();
-            if (b >= 0) count++;
-            return b;
-        }
-
-        @Override
-        public int read(byte[] b, int off, int len) throws IOException {
-            int n = in.read(b, off, len);
-            if (n > 0) count += n;
-            return n;
-        }
-
-        /** The bytes read since the last call. */
-        long take() {
-            long n = count;
-            count = 0;
-            return n;
+        if (n <= 0 || tracked == null || s instanceof StreamState state && state.countedAbove) return;
+        if (s instanceof StreamState state) {
+            count(state, state.flowContext, false, n);
+        } else {
+            count(null, carrier.flowContext, false, n);
         }
     }
 
-    /** Counts the bytes written, above the buffer. Guarded by writeLock. */
+    @Override
+    void afterWrite() {
+        if (tracked != null) tracked.drain();
+    }
+
+    /**
+     * Adds {@code n} bytes of {@code ctx} for the trackers, to stream {@code s}'s account if it has
+     * one, and counts them in its exchange's record.
+     */
+    private void count(StreamState s, FullFlowContext ctx, boolean received, long n) {
+        if (n <= 0) return;
+        if (ctx.getClientContext() instanceof ClientFlowContext flow) {
+            if (received) {
+                flow.addUpstreamReceived(n);
+            } else {
+                flow.addUpstreamSent(n);
+            }
+        }
+        TrackedBytes.Account account = s != null ? s.account : null;
+        if (account != null) {
+            account.count(received, n);
+        } else {
+            tracked.queue(ctx, received, n);
+        }
+    }
+
     private static final class CountingOutput extends FilterOutputStream {
         private long count;
 

@@ -324,6 +324,8 @@ final class Http2StreamChannel extends Http2Endpoint.Stream implements ClientCha
             maxDuration = null;
             // Before the HEADERS go out: the client may reset the stream as soon as it reads them.
             tunnelOpen = true;
+            // (The tunnel's bytes are the stream's user's after the CONNECT's record too.)
+            flow.tunnelBytes();
             connection.writeHeaders(this, responseFields(code == 101 ? 200 : code, headers), false);
             return;
         }

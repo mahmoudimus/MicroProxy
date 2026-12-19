@@ -56,11 +56,19 @@ public interface ActivityTracker {
     /**
      * Called after bytes are read from the client.
      *
-     * <p>From an HTTP/2 or HTTP/3 client the bytes are the connection's, not a stream's: {@code
-     * flowContext} is the connection's. Its user is the one the authenticator last accepted one of
-     * its streams as: none before any was, and none again after a stream accepted without a user.
-     * In an intercepted session it is the user of the {@code CONNECT} that opened the session. A
-     * stream's own user is in its exchange's records.
+     * <p>From an HTTP/2 or HTTP/3 client, bytes are reported against the stream they belong to,
+     * with that stream's own user, or against the connection ({@code flowContext} the
+     * connection's). Over HTTP/2 a stream's bytes are its HEADERS frames (with their
+     * CONTINUATIONs), its DATA frames and the client's RST_STREAM for it; over HTTP/3, every byte
+     * of its request stream. The connection's are the rest: the preface, SETTINGS, PING, GOAWAY,
+     * WINDOW_UPDATE, PRIORITY and extension frames, bytes that fail to decode as a frame, bytes
+     * read after a connection error, the bytes HTTP/1 read before an h2c connection became HTTP/2,
+     * and frames of a stream whose exchange has ended. A stream's bytes that arrive before its
+     * user is known (its HEADERS, before authentication) are reported once it is, and every byte
+     * reported against a stream is reported before its {@link #flowEnded}, but for a stream that
+     * carries a tunnel or an intercepted session: its bytes are its own until the stream ends, after
+     * its {@code CONNECT}'s {@code flowEnded}. In an intercepted
+     * session a stream's user is the one of the {@code CONNECT} that opened the session.
      *
      * @param flowContext the client connection or exchange context
      * @param numberOfBytes the number of bytes transferred
@@ -78,6 +86,12 @@ public interface ActivityTracker {
     /**
      * Called after bytes are written to the server.
      *
+     * <p>Over an HTTP/2 connection to a server, a stream's HEADERS and DATA frames are reported
+     * against its exchange's server context, and the connection's own frames (SETTINGS, PING,
+     * GOAWAY, WINDOW_UPDATE, the RST_STREAM the proxy sends) against the context the connection
+     * carries: that of the exchange it was opened for. A byte is counted when the frame writer
+     * accepts it. An exchange's are reported before its {@link #flowEnded}.
+     *
      * @param flowContext the server connection context
      * @param numberOfBytes the number of bytes transferred
      */
@@ -93,6 +107,11 @@ public interface ActivityTracker {
 
     /**
      * Called after bytes are read from the server.
+     *
+     * <p>Over an HTTP/2 connection to a server, a stream's HEADERS (with their CONTINUATIONs),
+     * DATA and RST_STREAM frames are reported against its exchange's server context, and the rest
+     * (SETTINGS, PING, GOAWAY, WINDOW_UPDATE, extension frames, skipped ones included) against
+     * the context the connection carries: that of the exchange it was opened for.
      *
      * @param flowContext the server connection context
      * @param numberOfBytes the number of bytes transferred
@@ -110,9 +129,11 @@ public interface ActivityTracker {
     /**
      * Called after bytes are written to the client.
      *
-     * <p>To an HTTP/2 client the bytes are the connection's, as {@link #bytesReceivedFromClient}
-     * says: {@code flowContext} is the connection's, with its last accepted user. To an HTTP/3
-     * client they are the stream's, with the stream's user.
+     * <p>To an HTTP/2 or HTTP/3 client, bytes are reported against a stream or the connection as
+     * {@link #bytesReceivedFromClient} says: over HTTP/2 a stream's HEADERS and DATA frames are
+     * its, and SETTINGS, PING, GOAWAY, WINDOW_UPDATE and the RST_STREAM the proxy sends are the
+     * connection's. A byte is counted when the frame writer accepts it, before it is flushed to
+     * the socket: when the connection fails, the last ones counted may not have reached it.
      *
      * @param flowContext the client connection or exchange context
      * @param numberOfBytes the number of bytes transferred

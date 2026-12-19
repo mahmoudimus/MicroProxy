@@ -147,7 +147,8 @@ connection.
   callbacks, `HttpLogger` and the WARC recorder work per exchange as with HTTP/1.1. A new
   connection fires the connection hooks for the exchange that made it; exchanges that take a stream
   on an existing one look like exchanges on a reused pooled connection. Bytes sent and received are
-  counted per stream (each frame to its stream's exchange).
+  counted per stream (each frame to its stream's exchange), and the connection's own frames to the
+  connection ([details](../observability/activity-tracking.md)).
 
 ## Connection coalescing
 
