@@ -81,8 +81,12 @@ final class Http3UpstreamConnection extends Http3Endpoint {
     private final AtomicBoolean retiredClosing = new AtomicBoolean();
     private final AtomicBoolean shutDown = new AtomicBoolean();
 
+    /**
+     * @param routed the reverse proxy's cluster the request that opens it was routed to, whose
+     *     stats count the connection; null for none
+     */
     Http3UpstreamConnection(DefaultHttpProxyServer server, Http3Origins origins, QuicConnection quic, String key,
-            String hostAndPort) {
+            String hostAndPort, String routed) {
         super(server, quic, "[h3 " + hostAndPort + "] ", Http3StreamValidator.Role.CLIENT, server.stats.http3Upstream,
                 server.http3Options.upstreamProfile() != null ? server.http3Options.upstreamProfile().http3Profile() : null);
         this.origins = origins;
@@ -90,7 +94,8 @@ final class Http3UpstreamConnection extends Http3Endpoint {
         this.hostAndPort = hostAndPort;
         this.remote = quic.remoteAddress();
         this.origin = new Http3Frames.Origin(-1, null, hostAndPort);
-        this.cluster = server.stats.cluster(null, hostAndPort);
+        // (As a TCP connection's: in the cluster whose request opened it.)
+        this.cluster = server.stats.cluster(null, hostAndPort, routed);
     }
 
     @Override

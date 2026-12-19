@@ -242,6 +242,16 @@ final class Http3Origins {
      */
     Http3UpstreamStream stream(String key, String hostAndPort, X509TrustManager trust, ClientFlowContext flow, String log,
             boolean headRequest, boolean replaySafe, Resolver resolve) throws IOException {
+        return stream(key, hostAndPort, trust, flow, log, headRequest, replaySafe, resolve, null);
+    }
+
+    /**
+     * As {@link #stream(String, String, X509TrustManager, ClientFlowContext, String, boolean,
+     * boolean, Resolver)}, for a request routed to the reverse proxy's cluster {@code routed}
+     * (null for none): a connection it opens counts in that cluster's stats.
+     */
+    Http3UpstreamStream stream(String key, String hostAndPort, X509TrustManager trust, ClientFlowContext flow, String log,
+            boolean headRequest, boolean replaySafe, Resolver resolve, String routed) throws IOException {
         int port = http3Port(hostAndPort);
         if (port < 0) return null;
         String connectionKey = key + "|" + port;
@@ -251,7 +261,7 @@ final class Http3Origins {
             boolean made = false;
             if (c == null) {
                 if (!claimed(connectionKey)) return tcpFallback();
-                c = connect(connectionKey, hostAndPort, port, trust, resolve, log, replaySafe);
+                c = connect(connectionKey, hostAndPort, port, trust, resolve, log, replaySafe, routed);
                 if (c == null) return tcpFallback();
                 made = true;
             }
@@ -331,7 +341,7 @@ final class Http3Origins {
      * the server's ticket allows that.
      */
     private Http3UpstreamConnection connect(String key, String hostAndPort, int port, X509TrustManager trust, Resolver resolve,
-            String log, boolean replaySafe) {
+            String log, boolean replaySafe, String routed) {
         Http3UpstreamConnection c = null;
         try {
             InetSocketAddress tcp = resolve.resolve();
@@ -347,7 +357,7 @@ final class Http3Origins {
             QuicConnection quic = replaySafe && options.upstreamZeroRtt()
                     ? client.connectEarly(remote, host, options.upstreamHandshakeTimeout(), sessions)
                     : client.connect(remote, host, options.upstreamHandshakeTimeout(), sessions);
-            c = new Http3UpstreamConnection(server, this, quic, key, hostAndPort);
+            c = new Http3UpstreamConnection(server, this, quic, key, hostAndPort, routed);
             if (browser != null) c.ownedClient = client;
             if (c.cluster.enabled) {
                 c.countedAt = ClientFlowContext.now();
@@ -361,7 +371,7 @@ final class Http3Origins {
         } catch (IOException | RuntimeException e) {
             LOG.log(Level.DEBUG, log + "HTTP/3 to " + hostAndPort + " failed (" + e.getMessage() + "); TCP for "
                     + options.upstreamFailureTimeout().toSeconds() + " s");
-            if (c == null) server.stats.cluster(null, hostAndPort).connectFailed(e);
+            if (c == null) server.stats.cluster(null, hostAndPort, routed).connectFailed(e);
             if (c != null) c.shutdown("starting HTTP/3 failed");
             c = null;
             lock.lock();

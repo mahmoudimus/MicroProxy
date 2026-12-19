@@ -232,6 +232,405 @@ class Http3UpstreamTest {
     }
 
     @Test
+    void aConnectionARoutedRequestOpensCountsInItsCluster() throws Exception {
+        var origin = TestSupport.onSamePort(() -> tcpOrigin(TestSupport.fixed(200, "over tcp")), this::h3Origin);
+        org.microproxy.stats.StatsRegistry stats = org.microproxy.stats.StatsRegistry.create();
+        UpstreamCluster api = UpstreamCluster.parse("api=https://localhost:" + origin.tcp().getAddress().getPort());
+        proxy = TestBootstrap.bootstrap()
+                .withPort(0)
+                .withStats(stats)
+                .withReverseRoutes(ReverseRoutes.of(ReverseRoutes.route().to(api)))
+                .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
+                .withHttp3Upstream(true)
+                .withHttp3UpstreamHosts("localhost")
+                .start();
+        String response = TestSupport.rawExchange(proxy.getListenAddress(),
+                "GET /hello HTTP/1.1\r\nHost: client.test\r\nConnection: close\r\n\r\n");
+        assertTrue(response.startsWith("HTTP/1.1 200"), response);
+        assertTrue(response.endsWith(new String(H3TestOrigin.HELLO, StandardCharsets.US_ASCII)), response);
+        assertEquals(1, origin.udp().connections.get());
+        assertEquals(1, MetricsAssertions.value(stats, "cluster.api.upstream_cx_http3_total"));
+        assertEquals(1, MetricsAssertions.value(stats, "cluster.api.upstream_rq_total"));
+        assertEquals(0, MetricsAssertions.value(stats, "cluster.direct.upstream_cx_http3_total"),
+                "as its request, not as the direct connection's");
+    }
+
+    @Test
+    void aClusterWhoseBreakerIsOpenDialsNoHttp3Connection() throws Exception {
+        var origin = TestSupport.onSamePort(() -> tcpOrigin(TestSupport.fixed(200, "over tcp")), this::h3Origin);
+        org.microproxy.stats.StatsRegistry stats = org.microproxy.stats.StatsRegistry.create();
+        UpstreamCluster api = UpstreamCluster.parse("api=https://localhost:" + origin.tcp().getAddress().getPort());
+        proxy = TestBootstrap.bootstrap()
+                .withPort(0)
+                .withStats(stats)
+                .withReverseRoutes(ReverseRoutes.of(ReverseRoutes.route().to(api)))
+                .withCircuitBreakers(CircuitBreakers.unlimited().forCluster("api",
+                        new CircuitBreakers.Thresholds(1024, 1024, 0, 3)))
+                .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
+                .withHttp3Upstream(true)
+                .withHttp3UpstreamHosts("localhost")
+                .start();
+        String response = TestSupport.rawExchange(proxy.getListenAddress(),
+                "GET /hello HTTP/1.1\r\nHost: client.test\r\nConnection: close\r\n\r\n");
+        assertTrue(response.startsWith("HTTP/1.1 503"), response);
+        // (Admitted before it dials: the breaker refuses the request before any QUIC handshake.)
+        assertEquals(0, MetricsAssertions.value(stats, "cluster.api.upstream_cx_http3_total"));
+        assertEquals(0, MetricsAssertions.value(stats, "cluster.api.upstream_cx_total"));
+        assertEquals(1, MetricsAssertions.value(stats, "cluster.api.upstream_rq_pending_overflow")
+                + MetricsAssertions.value(stats, "cluster.api.upstream_rq_overflow"));
+    }
+
+    /**
+     * A request whose HTTP/3 dial the server's breaker refused waits for nothing while its {@code
+     * proxyToServerRequest} hook runs: the cluster's one pending request is another's meanwhile,
+     * which the chained proxy after the server takes.
+     */
+    @Test
+    void aRefusedHttp3DialLeavesNoPendingRequestHeld() throws Exception {
+        var origin = TestSupport.onSamePort(() -> tcpOrigin(TestSupport.fixed(200, "over tcp")), this::h3Origin);
+        int port = origin.tcp().getAddress().getPort();
+        HttpProxyServer upstream = TestBootstrap.bootstrap().withPort(0).start();
+        closeables.add(upstream::abort);
+        ChainedProxy chained = ChainTestSupport.http(upstream.getListenAddress());
+        java.util.concurrent.CountDownLatch inHook = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        UpstreamCluster api = UpstreamCluster.parse("api=https://localhost:" + port);
+        proxy = TestBootstrap.bootstrap()
+                .withPort(0)
+                .withReverseRoutes(ReverseRoutes.of(ReverseRoutes.route().to(api)))
+                .withCircuitBreakers(CircuitBreakers.unlimited()
+                        .forCluster("api", new CircuitBreakers.Thresholds(1024, 1, 1024, 3))
+                        .forHost("localhost:" + port, new CircuitBreakers.Thresholds(1024, 1024, 0, 3)))
+                .withChainProxyManager((request, queue, details) -> {
+                    queue.add(ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION);
+                    queue.add(chained);
+                })
+                .withFiltersSource(blockingThen(inHook, release, true))
+                .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
+                .withHttp3Upstream(true)
+                .withHttp3UpstreamHosts("localhost")
+                .start();
+        try (ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<String> slow = pool.submit(() -> TestSupport.rawExchange(proxy.getListenAddress(),
+                    "GET /slow HTTP/1.1\r\nHost: client.test\r\nConnection: close\r\n\r\n"));
+            assertTrue(inHook.await(30, TimeUnit.SECONDS));
+            String fast = TestSupport.rawExchange(proxy.getListenAddress(),
+                    "GET /fast HTTP/1.1\r\nHost: client.test\r\nConnection: close\r\n\r\n");
+            assertTrue(fast.startsWith("HTTP/1.1 200") && fast.endsWith("over tcp"), fast);
+            release.countDown();
+            String done = slow.get(30, TimeUnit.SECONDS);
+            assertTrue(done.startsWith("HTTP/1.1 204"), done);
+        }
+        assertEquals(0, origin.udp().connections.get());
+    }
+
+    /**
+     * A request whose HTTP/3 stream was taken before its {@code proxyToServerRequest} hook, and
+     * that the server's breaker refuses after it (another request took its one place meanwhile),
+     * goes the way of the next candidate of its route, as one over TCP would: the chained proxy.
+     */
+    @Test
+    void anHttp3StreamTheServersBreakerRefusesAfterTheHookLeavesTheRequestToTheNextCandidate() throws Exception {
+        var origin = TestSupport.onSamePort(() -> tcpOrigin(TestSupport.fixed(200, "over tcp")), this::h3Origin);
+        int port = origin.tcp().getAddress().getPort();
+        HttpProxyServer upstream = TestBootstrap.bootstrap().withPort(0).start();
+        closeables.add(upstream::abort);
+        ChainedProxy chained = ChainTestSupport.http(upstream.getListenAddress());
+        java.util.concurrent.CountDownLatch inHook = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        org.microproxy.stats.StatsRegistry stats = org.microproxy.stats.StatsRegistry.create();
+        UpstreamCluster api = UpstreamCluster.parse("api=https://localhost:" + port);
+        proxy = TestBootstrap.bootstrap()
+                .withPort(0)
+                .withStats(stats)
+                .withReverseRoutes(ReverseRoutes.of(ReverseRoutes.route().to(api)))
+                .withCircuitBreakers(CircuitBreakers.unlimited()
+                        .forHost("localhost:" + port, new CircuitBreakers.Thresholds(1024, 1024, 1, 3)))
+                .withChainProxyManager((request, queue, details) -> {
+                    queue.add(ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION);
+                    queue.add(chained);
+                })
+                .withFiltersSource(blockingThen(inHook, release, false))
+                .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
+                .withHttp3Upstream(true)
+                .withHttp3UpstreamHosts("localhost")
+                .start();
+        try (ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<String> slow = pool.submit(() -> TestSupport.rawExchange(proxy.getListenAddress(),
+                    "GET /slow HTTP/1.1\r\nHost: client.test\r\nConnection: close\r\n\r\n"));
+            assertTrue(inHook.await(30, TimeUnit.SECONDS));
+            Future<String> held = pool.submit(() -> TestSupport.rawExchange(proxy.getListenAddress(),
+                    "GET /hold HTTP/1.1\r\nHost: client.test\r\nConnection: close\r\n\r\n"));
+            assertTrue(origin.udp().held.await(30, TimeUnit.SECONDS));
+            release.countDown();
+            String done = slow.get(30, TimeUnit.SECONDS);
+            assertTrue(done.startsWith("HTTP/1.1 200") && done.endsWith("over tcp"), done);
+            origin.udp().release.countDown();
+            String answer = held.get(30, TimeUnit.SECONDS);
+            assertTrue(answer.startsWith("HTTP/1.1 200"), answer);
+        }
+        // (The server's refusal is counted once, as the route passed it over.)
+        assertEquals(1, MetricsAssertions.value(stats, "cluster.api.upstream_rq_pending_overflow")
+                + MetricsAssertions.value(stats, "cluster.direct.upstream_rq_pending_overflow"));
+    }
+
+    /**
+     * A request the breakers refuse holds nothing while its {@code proxyToServerFailure} hook
+     * runs: the cluster's one pending request is another's meanwhile, which the chained proxy
+     * after the server takes. Over TCP and over HTTP/3 alike.
+     */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void aRefusedRequestHoldsNothingWhileItsFailureIsAnswered(boolean http3) throws Exception {
+        var origin = TestSupport.onSamePort(() -> tcpOrigin(TestSupport.fixed(200, "over tcp")), this::h3Origin);
+        int port = origin.tcp().getAddress().getPort();
+        HttpProxyServer upstream = TestBootstrap.bootstrap().withPort(0).start();
+        closeables.add(upstream::abort);
+        ChainedProxy chained = ChainTestSupport.http(upstream.getListenAddress());
+        java.util.concurrent.CountDownLatch inHook = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        HttpFiltersSource failing = new HttpFiltersSourceAdapter() {
+            @Override
+            public HttpFilters filterRequest(org.microproxy.http.HttpRequest original, FlowContext flow) {
+                return new HttpFiltersAdapter(original, flow) {
+                    @Override
+                    public org.microproxy.http.HttpResponse proxyToServerFailure(ProxyFailure failure) {
+                        if (original.uri().endsWith("/slow")) {
+                            inHook.countDown();
+                            try {
+                                assertTrue(release.await(30, TimeUnit.SECONDS));
+                            } catch (InterruptedException e) {
+                                Thread.currentThread().interrupt();
+                            }
+                        }
+                        return null;
+                    }
+                };
+            }
+        };
+        UpstreamCluster api = UpstreamCluster.parse("api=https://localhost:" + port);
+        proxy = TestBootstrap.bootstrap()
+                .withPort(0)
+                .withReverseRoutes(ReverseRoutes.of(ReverseRoutes.route().to(api)))
+                .withCircuitBreakers(CircuitBreakers.unlimited()
+                        .forCluster("api", new CircuitBreakers.Thresholds(1024, 1, 1024, 3))
+                        .forHost("localhost:" + port, new CircuitBreakers.Thresholds(1024, 1024, 0, 3)))
+                .withChainProxyManager((request, queue, details) -> {
+                    queue.add(ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION);
+                    // (The request whose failure hook waits has no other way.)
+                    if (!request.uri().endsWith("/slow")) queue.add(chained);
+                })
+                .withFiltersSource(failing)
+                .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
+                .withHttp3Upstream(http3)
+                .withHttp3UpstreamHosts("localhost")
+                .start();
+        try (ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<String> slow = pool.submit(() -> TestSupport.rawExchange(proxy.getListenAddress(),
+                    "GET /slow HTTP/1.1\r\nHost: client.test\r\nConnection: close\r\n\r\n"));
+            assertTrue(inHook.await(30, TimeUnit.SECONDS));
+            String fast = TestSupport.rawExchange(proxy.getListenAddress(),
+                    "GET /fast HTTP/1.1\r\nHost: client.test\r\nConnection: close\r\n\r\n");
+            assertTrue(fast.startsWith("HTTP/1.1 200") && fast.endsWith("over tcp"), fast);
+            release.countDown();
+            String done = slow.get(30, TimeUnit.SECONDS);
+            assertTrue(done.startsWith("HTTP/1.1 503"), done);
+        }
+    }
+
+    /**
+     * Filters whose {@code proxyToServerRequest} waits for {@code release} on {@code /slow},
+     * having counted {@code inHook} down, then answers it {@code 204} with {@code answer}.
+     */
+    private static HttpFiltersSource blockingThen(java.util.concurrent.CountDownLatch inHook,
+            java.util.concurrent.CountDownLatch release, boolean answer) {
+        return new HttpFiltersSourceAdapter() {
+            @Override
+            public HttpFilters filterRequest(org.microproxy.http.HttpRequest original, FlowContext flow) {
+                return new HttpFiltersAdapter(original, flow) {
+                    @Override
+                    public org.microproxy.http.HttpResponse proxyToServerRequest(org.microproxy.http.HttpObject object) {
+                        if (!(object instanceof org.microproxy.http.HttpRequest r && r.uri().endsWith("/slow"))) {
+                            return null;
+                        }
+                        inHook.countDown();
+                        try {
+                            assertTrue(release.await(30, TimeUnit.SECONDS));
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                        return answer ? new org.microproxy.http.DefaultFullHttpResponse(
+                                org.microproxy.http.HttpVersion.HTTP_1_1, org.microproxy.http.HttpResponseStatus.NO_CONTENT)
+                                : null;
+                    }
+                };
+            }
+        };
+    }
+
+    /**
+     * A filter's {@code proxyToServerRequest} answers a request to a server known to speak HTTP/3
+     * whose cluster's breaker is open: the breaker refuses only what would go upstream.
+     */
+    @Test
+    void aFilterAnswersBeforeAnOpenBreakerRefuses() throws Exception {
+        var origin = TestSupport.onSamePort(() -> tcpOrigin(TestSupport.fixed(200, "over tcp")), this::h3Origin);
+        org.microproxy.stats.StatsRegistry stats = org.microproxy.stats.StatsRegistry.create();
+        HttpFiltersSource answers = new HttpFiltersSourceAdapter() {
+            @Override
+            public HttpFilters filterRequest(org.microproxy.http.HttpRequest original, FlowContext flow) {
+                return new HttpFiltersAdapter(original, flow) {
+                    @Override
+                    public org.microproxy.http.HttpResponse proxyToServerRequest(org.microproxy.http.HttpObject object) {
+                        return object instanceof org.microproxy.http.HttpRequest
+                                ? new org.microproxy.http.DefaultFullHttpResponse(org.microproxy.http.HttpVersion.HTTP_1_1,
+                                        org.microproxy.http.HttpResponseStatus.NO_CONTENT)
+                                : null;
+                    }
+                };
+            }
+        };
+        UpstreamCluster api = UpstreamCluster.parse("api=https://localhost:" + origin.tcp().getAddress().getPort());
+        proxy = TestBootstrap.bootstrap()
+                .withPort(0)
+                .withStats(stats)
+                .withFiltersSource(answers)
+                .withReverseRoutes(ReverseRoutes.of(ReverseRoutes.route().to(api)))
+                .withCircuitBreakers(CircuitBreakers.unlimited().forCluster("api",
+                        new CircuitBreakers.Thresholds(1024, 1024, 0, 3)))
+                .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
+                .withHttp3Upstream(true)
+                .withHttp3UpstreamHosts("localhost")
+                .start();
+        String response = TestSupport.rawExchange(proxy.getListenAddress(),
+                "GET /hello HTTP/1.1\r\nHost: client.test\r\nConnection: close\r\n\r\n");
+        assertTrue(response.startsWith("HTTP/1.1 204"), response);
+        assertEquals(0, MetricsAssertions.value(stats, "cluster.api.upstream_rq_pending_overflow")
+                + MetricsAssertions.value(stats, "cluster.api.upstream_rq_overflow"));
+        assertEquals(0, origin.udp().connections.get());
+    }
+
+    /**
+     * A server known to speak HTTP/3 whose own breaker is full is passed over for the next
+     * candidate of the request's route, as over TCP: the chained proxy after it.
+     */
+    @Test
+    void anEndpointWhoseBreakerIsFullLeavesTheRequestToTheNextCandidate() throws Exception {
+        var origin = TestSupport.onSamePort(() -> tcpOrigin(TestSupport.fixed(200, "over tcp")), this::h3Origin);
+        int port = origin.tcp().getAddress().getPort();
+        HttpProxyServer upstream = TestBootstrap.bootstrap().withPort(0).start();
+        closeables.add(upstream::abort);
+        ChainedProxy chained = ChainTestSupport.http(upstream.getListenAddress());
+        UpstreamCluster api = UpstreamCluster.parse("api=https://localhost:" + port);
+        proxy = TestBootstrap.bootstrap()
+                .withPort(0)
+                .withReverseRoutes(ReverseRoutes.of(ReverseRoutes.route().to(api)))
+                .withCircuitBreakers(CircuitBreakers.unlimited().forHost("localhost:" + port,
+                        new CircuitBreakers.Thresholds(1024, 1024, 0, 3)))
+                .withChainProxyManager((request, queue, details) -> {
+                    queue.add(ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION);
+                    queue.add(chained);
+                })
+                .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
+                .withHttp3Upstream(true)
+                .withHttp3UpstreamHosts("localhost")
+                .start();
+        String response = TestSupport.rawExchange(proxy.getListenAddress(),
+                "GET /hello HTTP/1.1\r\nHost: client.test\r\nConnection: close\r\n\r\n");
+        assertTrue(response.startsWith("HTTP/1.1 200"), response);
+        assertTrue(response.endsWith("over tcp"), "through the chained proxy, over TCP: " + response);
+        assertEquals(0, origin.udp().connections.get());
+    }
+
+    /**
+     * A request over HTTP/3 holds no admission while its {@code proxyToServerRequest} hook runs,
+     * as over TCP, where it is charged after the hook, and none when the hook answers it: with
+     * one pending request and one request in progress allowed, another request is served
+     * meanwhile.
+     */
+    @Test
+    void anHttp3RequestHoldsNoAdmissionWhileItsHookRuns() throws Exception {
+        var origin = TestSupport.onSamePort(() -> tcpOrigin(TestSupport.fixed(200, "over tcp")), this::h3Origin);
+        java.util.concurrent.CountDownLatch inHook = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        HttpFiltersSource filters = new HttpFiltersSourceAdapter() {
+            @Override
+            public HttpFilters filterRequest(org.microproxy.http.HttpRequest original, FlowContext flow) {
+                return new HttpFiltersAdapter(original, flow) {
+                    @Override
+                    public org.microproxy.http.HttpResponse proxyToServerRequest(org.microproxy.http.HttpObject object) {
+                        if (object instanceof org.microproxy.http.HttpRequest r && r.uri().contains("/slow")) {
+                            inHook.countDown();
+                            try {
+                                assertTrue(release.await(30, TimeUnit.SECONDS));
+                            } catch (InterruptedException e) {
+                                Thread.currentThread().interrupt();
+                            }
+                            return new org.microproxy.http.DefaultFullHttpResponse(org.microproxy.http.HttpVersion.HTTP_1_1,
+                                    org.microproxy.http.HttpResponseStatus.NO_CONTENT);
+                        }
+                        return null;
+                    }
+                };
+            }
+        };
+        UpstreamCluster api = UpstreamCluster.parse("api=https://localhost:" + origin.tcp().getAddress().getPort());
+        proxy = TestBootstrap.bootstrap()
+                .withPort(0)
+                .withReverseRoutes(ReverseRoutes.of(ReverseRoutes.route().to(api)))
+                .withCircuitBreakers(CircuitBreakers.of(new CircuitBreakers.Thresholds(1024, 1, 1, 3)))
+                .withFiltersSource(filters)
+                .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
+                .withHttp3Upstream(true)
+                .withHttp3UpstreamHosts("localhost")
+                .start();
+        try (ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<String> slow = pool.submit(() -> TestSupport.rawExchange(proxy.getListenAddress(),
+                    "GET /echo/slow HTTP/1.1\r\nHost: client.test\r\nConnection: close\r\n\r\n"));
+            assertTrue(inHook.await(30, TimeUnit.SECONDS));
+            String fast = TestSupport.rawExchange(proxy.getListenAddress(),
+                    "GET /echo/fast HTTP/1.1\r\nHost: client.test\r\nConnection: close\r\n\r\n");
+            assertTrue(fast.startsWith("HTTP/1.1 200"), fast);
+            release.countDown();
+            String done = slow.get(30, TimeUnit.SECONDS);
+            assertTrue(done.startsWith("HTTP/1.1 204"), done);
+        }
+    }
+
+    /**
+     * A request a filter sends off the routes, on the HTTP/3 connection a routed request opened,
+     * counts in its own upstream's stats.
+     */
+    @Test
+    void aRequestOffTheRoutesOnAClustersHttp3ConnectionCountsAsItsOwnUpstreams() throws Exception {
+        var origin = TestSupport.onSamePort(() -> tcpOrigin(TestSupport.fixed(200, "over tcp")), this::h3Origin);
+        int port = origin.tcp().getAddress().getPort();
+        org.microproxy.stats.StatsRegistry stats = org.microproxy.stats.StatsRegistry.create();
+        HttpFiltersSource away = HttpFilters.builder().onRequest(req -> {
+            if (req.uri().equals("/echo/away")) req.setUri("https://localhost:" + port + "/echo/away");
+            return null;
+        }).build();
+        UpstreamCluster api = UpstreamCluster.parse("api=https://localhost:" + port);
+        proxy = TestBootstrap.bootstrap()
+                .withPort(0)
+                .withStats(stats)
+                .withFiltersSource(away)
+                .withReverseRoutes(ReverseRoutes.of(ReverseRoutes.route().to(api)))
+                .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
+                .withHttp3Upstream(true)
+                .withHttp3UpstreamHosts("localhost")
+                .start();
+        for (String path : new String[] {"/hello", "/echo/away"}) {
+            String response = TestSupport.rawExchange(proxy.getListenAddress(),
+                    "GET " + path + " HTTP/1.1\r\nHost: client.test\r\nConnection: close\r\n\r\n");
+            assertTrue(response.startsWith("HTTP/1.1 200"), response);
+        }
+        assertEquals(1, origin.udp().connections.get(), "one HTTP/3 connection for both");
+        assertEquals(1, MetricsAssertions.value(stats, "cluster.api.upstream_rq_total"));
+        assertEquals(1, MetricsAssertions.value(stats, "cluster.direct.upstream_rq_total"), "the off-route request's own");
+    }
+
+    @Test
     void anHttp2ClientReachesAnHttp3Server() throws Exception {
         var origin = TestSupport.onSamePort(() -> tcpOrigin(TestSupport.fixed(200, "over tcp")), this::h3Origin);
         HttpsServer tcp = origin.tcp();

@@ -389,6 +389,7 @@ public final class Launcher {
                                            default: off); over one, 503 at once (UO)
               --circuit-breakers-for <host:port>=<spec>  thresholds of one destination server
               --circuit-breakers-for-proxy <host:port>=<spec>  thresholds of one chained proxy
+              --circuit-breakers-for-cluster <name>=<spec>  thresholds of a --reverse-cluster as a whole
               --retry-on <list>            Envoy's retry policy: retry requests to servers on
                                            connect-failure, reset, refused-stream, 5xx,
                                            gateway-error, retriable-status-codes, retriable-4xx
@@ -1025,6 +1026,7 @@ public final class Launcher {
                         bootstrap.getCircuitBreakers().withDefaults(CircuitBreakers.Thresholds.parse(value(queue, arg))));
                 case "--circuit-breakers-for" -> circuitBreakersFor(bootstrap, value(queue, arg), arg, false);
                 case "--circuit-breakers-for-proxy" -> circuitBreakersFor(bootstrap, value(queue, arg), arg, true);
+                case "--circuit-breakers-for-cluster" -> circuitBreakersForCluster(bootstrap, value(queue, arg), arg);
                 case "--retry-on" -> retryPolicy(bootstrap, b -> b.retryOn(RetryPolicy.parseRetryOn(value(queue, arg))));
                 case "--num-retries" -> retryPolicy(bootstrap, b -> b.numRetries(intValue(queue, arg)));
                 case "--per-try-timeout" -> retryPolicy(bootstrap,
@@ -1604,6 +1606,14 @@ public final class Launcher {
         CircuitBreakers breakers = bootstrap.getCircuitBreakers();
         bootstrap.withCircuitBreakers(proxy ? breakers.forChainedProxy(hostAndPort, thresholds)
                 : breakers.forHost(hostAndPort, thresholds));
+    }
+
+    /** {@code --circuit-breakers-for-cluster}: {@code <name>=<thresholds>}. */
+    private static void circuitBreakersForCluster(HttpProxyServerBootstrap bootstrap, String v, String option) {
+        int eq = v.indexOf('=');
+        if (eq <= 0) throw new IllegalArgumentException(option + " needs <cluster>=<thresholds>, got: " + v);
+        CircuitBreakers.Thresholds thresholds = CircuitBreakers.Thresholds.parse(v.substring(eq + 1));
+        bootstrap.withCircuitBreakers(bootstrap.getCircuitBreakers().forCluster(v.substring(0, eq).strip(), thresholds));
     }
 
     /** {@code --retry-budget}: {@code off} (or {@code none}) for none, else as {@link RetryPolicy.Budget#parse} reads it. */

@@ -118,6 +118,7 @@ replay](../guides/addons.md)), and so are `--mitm` and its CA options.
 | `circuit_breakers` | Envoy's [circuit breakers](../guides/upstream-resilience.md#circuit-breakers) for every upstream: `max_connections=N,max_pending_requests=N,max_requests=N,max_retries=N` (one left out takes Envoy's default: `1024`, `1024`, `1024`, `3`; a value or the whole setting may be `unlimited`; `default` sets Envoy's four); over a threshold, `503` at once with `UO` | `unlimited` (off) |
 | `circuit_breakers.<host>_<port>` | the thresholds of one destination server, as `circuit_breakers` (the port after the last underscore, or `host\:port` with the colon escaped) | `circuit_breakers` |
 | `circuit_breakers_proxy.<host>_<port>` | the thresholds of one chained proxy, by its address | `circuit_breakers` |
+| `circuit_breakers_cluster.<name>` | the thresholds of one reverse proxy cluster (`reverse_cluster.<name>`) as a whole, across its endpoints, as `circuit_breakers` | none |
 | `retry_on` | Envoy's [retry policy](../guides/upstream-resilience.md#retry-policy): the conditions that retry a request to a server, by Envoy's names separated by commas (`connect-failure`, `reset`, `refused-stream`, `5xx`, `gateway-error`, `retriable-status-codes`, `retriable-4xx`) | none (off) |
 | `num_retries` | retries per request after its first attempt | `1` |
 | `per_try_timeout` | milliseconds each attempt may wait for the response head | none |

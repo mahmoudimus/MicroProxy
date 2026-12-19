@@ -722,10 +722,18 @@ final class AdminServer {
 
     /**
      * The circuit breaker thresholds of {@code c}'s upstreams: a server's or a chained proxy's own
-     * when it has some, else the default; null for the cache and replays, which have no upstream.
+     * when it has some, a route cluster's own as a whole, else the default; null for the cache and
+     * replays, which have no upstream.
      */
     private org.microproxy.CircuitBreakers.Thresholds breakerThresholds(ProxyStats.Cluster c) {
         org.microproxy.CircuitBreakers breakers = server.circuitBreakers.config();
+        if (c.kind().equals(ProxyStats.ROUTES)) {
+            // (A route cluster's own, as a whole, by its name as its stats have it.)
+            for (Map.Entry<String, org.microproxy.CircuitBreakers.Thresholds> e : breakers.clusters().entrySet()) {
+                if (TagExtractor.sanitize(e.getKey()).equalsIgnoreCase(c.name())) return e.getValue();
+            }
+            return breakers.thresholds();
+        }
         Map<String, org.microproxy.CircuitBreakers.Thresholds> own = switch (c.kind()) {
             case ProxyStats.CACHE, ProxyStats.REPLAY -> null;
             case ProxyStats.HOST -> breakers.hosts();

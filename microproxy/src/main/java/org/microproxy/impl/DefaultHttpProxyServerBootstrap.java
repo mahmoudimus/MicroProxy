@@ -582,7 +582,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         if (p.containsKey("max_connections_per_client")) {
             withMaxConnectionsPerClient(Integer.parseInt(p.getProperty("max_connections_per_client").strip()));
         }
-        applyCircuitBreakerProperties(p);
+        applyCircuitBreakerProperties(p, deferredRoutes);
         applyRetryPolicyProperties(p);
         if (p.containsKey("outlier_detection")) {
             withOutlierDetection(parseOutlierDetection(p.getProperty("outlier_detection")));
@@ -1919,11 +1919,16 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
 
     /**
      * {@code circuit_breakers} (the default thresholds), {@code circuit_breakers.<host>_<port>} (a
-     * destination's) and {@code circuit_breakers_proxy.<host>_<port>} (a chained proxy's), each
+     * destination's), {@code circuit_breakers_proxy.<host>_<port>} (a chained proxy's) and {@code
+     * circuit_breakers_cluster.<name>} (a reverse proxy's cluster as a whole), each
      * {@code max_connections=N,max_pending_requests=N,max_requests=N,max_retries=N} or {@code
-     * unlimited} ({@link CircuitBreakers.Thresholds#parse}).
+     * unlimited} ({@link CircuitBreakers.Thresholds#parse}). A cluster's go to {@code routes}
+     * instead, when it is not null, to be applied with the routes they are for.
+     *
+     * @throws IllegalArgumentException if a value is invalid, or a cluster's are given twice
      */
-    private void applyCircuitBreakerProperties(Properties p) {
+    private void applyCircuitBreakerProperties(Properties p, RouteSettings routes) {
+        java.util.Set<String> clusters = new java.util.HashSet<>();
         CircuitBreakers breakers = circuitBreakers;
         if (p.containsKey("circuit_breakers")) {
             breakers = breakers.withDefaults(CircuitBreakers.Thresholds.parse(p.getProperty("circuit_breakers")));
@@ -1935,6 +1940,20 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
             } else if (key.startsWith("circuit_breakers_proxy.")) {
                 breakers = breakers.forChainedProxy(propertyHostAndPort(key, "circuit_breakers_proxy."),
                         CircuitBreakers.Thresholds.parse(p.getProperty(key)));
+            } else if (key.startsWith("circuit_breakers_cluster.")) {
+                String name = key.substring("circuit_breakers_cluster.".length());
+                if (!clusters.add(name.toLowerCase(java.util.Locale.ROOT))) {
+                    throw new IllegalArgumentException(key + ": circuit breakers are given twice for the cluster "
+                            + name + ", whose name is one whatever its case");
+                }
+                CircuitBreakers.Thresholds thresholds = CircuitBreakers.Thresholds.parse(p.getProperty(key));
+                if (routes != null) {
+                    // (Checked now, applied with the routes.)
+                    CircuitBreakers.unlimited().forCluster(name, thresholds);
+                    routes.fileClusterBreakers(name, thresholds);
+                } else {
+                    breakers = breakers.forCluster(name, thresholds);
+                }
             }
         }
         if (breakers != circuitBreakers) withCircuitBreakers(breakers);
