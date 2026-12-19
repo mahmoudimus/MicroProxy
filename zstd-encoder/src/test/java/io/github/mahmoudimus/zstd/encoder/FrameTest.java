@@ -146,6 +146,39 @@ class FrameTest {
     }
 
     @Test
+    void aFlushAfterCloseTouchesNothing() throws IOException {
+        int[] after = new int[1];
+        boolean[] closed = new boolean[1];
+        OutputStream sink = new OutputStream() {
+            @Override
+            public void write(int b) {
+                if (closed[0]) after[0]++;
+            }
+
+            @Override
+            public void write(byte[] b, int off, int len) {
+                if (closed[0]) after[0]++;
+            }
+
+            @Override
+            public void flush() {
+                if (closed[0]) after[0]++;
+            }
+
+            @Override
+            public void close() {
+                closed[0] = true;
+            }
+        };
+        ZstdOutputStream zstd = new ZstdOutputStream(sink);
+        zstd.write(new byte[] {1, 2, 3});
+        zstd.close();
+        zstd.flush();
+        zstd.close();
+        assertEquals(0, after[0], "writes and flushes of the closed sink");
+    }
+
+    @Test
     void memoryGrowsWithTheDataUpToALimit() {
         Matcher matcher = new Matcher(1 << 18, 1 << 17, -1);
         assertTrue(matcher.memory() < 10_000, "before there is data: " + matcher.memory());

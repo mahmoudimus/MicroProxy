@@ -345,6 +345,11 @@ public class FlowContext {
      * progress only; null withdraws it. On any other proxy, on a relay without a flow route,
      * once the request is routed, and on a context made outside the proxy, it changes nothing.
      *
+     * <p>A name that is not a backend name is a mistake in the filter: the exception it throws
+     * fails the exchange as any exception out of a filter does (the client's HTTP/1 connection is
+     * closed, its HTTP/2 or HTTP/3 stream reset), not with the {@code 500} a script's invalid {@code
+     * ctx.tunnel_backend} is answered.
+     *
      * @param backend the backend's name (see {@link TunnelPrincipal}), or null for none
      * @throws IllegalArgumentException if {@code backend} is not a valid backend name
      */

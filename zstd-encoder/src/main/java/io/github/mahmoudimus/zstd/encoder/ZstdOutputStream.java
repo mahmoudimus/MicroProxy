@@ -52,12 +52,14 @@ public final class ZstdOutputStream extends OutputStream {
     }
 
     /**
-     * Writes out everything written so far, and flushes the stream it goes to.
+     * Writes out everything written so far, and flushes the stream it goes to. Once closed, it does
+     * nothing: the stream it went to is closed.
      *
      * @throws IOException if that stream fails
      */
     @Override
     public void flush() throws IOException {
+        if (closed) return;
         if (!finished) encoder.flush();
         drain();
         out.flush();
