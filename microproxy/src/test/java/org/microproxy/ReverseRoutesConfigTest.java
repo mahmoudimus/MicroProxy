@@ -274,6 +274,33 @@ class ReverseRoutesConfigTest {
         assertTrue(printed().contains("MicroProxy listening on "), printed());
     }
 
+    @Test
+    void hashingClustersAndRoutesWorkFromFlagsAndPropertiesAndRefuseNonHashingRoutes() throws Exception {
+        HttpServer a = named("a");
+        HttpServer b = named("b");
+        String file = config("port=0",
+                "reverse_cluster.ring=http://127.0.0.1:" + a.getAddress().getPort()
+                        + ",127.0.0.1:" + b.getAddress().getPort()
+                        + " balance:ring_hash minimum_ring_size:512 maximum_ring_size:4096",
+                "reverse_cluster.mag=http://127.0.0.1:" + a.getAddress().getPort()
+                        + ",127.0.0.1:" + b.getAddress().getPort()
+                        + " balance:maglev maglev_table_size:1009",
+                "reverse_route.1=prefix:/ring -> ring hash:header=X-User-Id",
+                "reverse_route.2=prefix:/mag -> mag hash:query=tenant");
+        HttpProxyServer proxy = Launcher.start(new String[] {"--config", file}, out());
+        closeables.add(proxy::abort);
+        String r1 = get(proxy, "/ring/1", "app.test", "X-User-Id: alice");
+        assertEquals(r1, get(proxy, "/ring/2", "app.test", "X-User-Id: alice"));
+        String m1 = get(proxy, "/mag/1?tenant=t1", "app.test");
+        assertEquals(m1, get(proxy, "/mag/2?tenant=t1", "app.test"));
+
+        // Refused via CLI flag when route has hash policy on non-hashing cluster.
+        String err = assertThrows(IllegalArgumentException.class, () -> flags(
+                "--reverse-cluster", "rr=http://127.0.0.1:8080",
+                "--reverse-route", "any -> rr hash:header=X-User-Id")).getMessage();
+        assertTrue(err.contains("ring_hash or maglev"), err);
+    }
+
     private HttpServer named(String name) {
         HttpServer server = TestSupport.origin(TestSupport.fixed(200, name));
         closeables.add(() -> server.stop(0));

@@ -1,6 +1,8 @@
 package org.microproxy;
 
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -109,7 +111,347 @@ public final class ReverseRoutes {
         }
     }
 
-    /** One route: its conditions, all of which a request must meet, and its clusters. */
+    /**
+     * One input to the hash a {@linkplain UpstreamCluster.LoadBalancing#RING_HASH ring hash} or
+     * {@linkplain UpstreamCluster.LoadBalancing#MAGLEV Maglev} cluster routes a request by, as
+     * Envoy's per-route {@code hash_policy}.
+     *
+     * <p>A route's policies run in order; each that yields a value mixes its 64-bit xxHash into
+     * the running hash ({@code Long.rotateLeft(hash, 1) ^ next}). A {@linkplain #terminal()
+     * terminal} policy stops evaluation once a hash has been produced. When none yields a value,
+     * a random hash is used.
+     */
+    public sealed interface HashPolicy {
+
+        /** {@return whether evaluation stops after this policy once a hash has been produced} */
+        boolean terminal();
+
+        /**
+         * Hashes the value of one request header (multiple values joined by commas).
+         *
+         * @param name the header's name
+         * @param terminal whether to stop once a hash has been produced
+         */
+        record Header(String name, boolean terminal) implements HashPolicy {
+            /** Checks the header name. */
+            public Header {
+                Objects.requireNonNull(name, "name");
+                if (!HeaderMatch.TOKEN.matcher(name).matches()) {
+                    throw new IllegalArgumentException("not a header name: \"" + name + "\"");
+                }
+            }
+
+            @Override
+            public String toString() {
+                return "header=" + name + (terminal ? ",terminal" : "");
+            }
+        }
+
+        /**
+         * Hashes the value of one request cookie. When {@code ttl} is non-null and the request does
+         * not carry the cookie, the proxy generates a random 128-bit value, hashes it, and sets it
+         * on the upstream response via {@code Set-Cookie} ({@code HttpOnly}, with {@code Max-Age}
+         * when {@code ttl} is positive and {@code Path} when given).
+         *
+         * @param name the cookie's name (case-sensitive HTTP token)
+         * @param ttl how long a generated cookie lasts, in whole seconds ({@link Duration#ZERO}
+         *     for a session cookie without {@code Max-Age}); {@code null} to read only and never
+         *     generate
+         * @param path optional {@code Path} attribute for generated cookies; {@code null} for none
+         * @param terminal whether to stop once a hash has been produced
+         */
+        record Cookie(String name, Duration ttl, String path, boolean terminal) implements HashPolicy {
+            /** Checks the cookie name, TTL and path. */
+            public Cookie {
+                Objects.requireNonNull(name, "name");
+                if (!HeaderMatch.TOKEN.matcher(name).matches()) {
+                    throw new IllegalArgumentException("not a cookie name: \"" + name + "\"");
+                }
+                if (ttl != null) {
+                    if (ttl.isNegative() || ttl.getNano() != 0 || ttl.toSeconds() > Integer.MAX_VALUE) {
+                        throw new IllegalArgumentException("cookie ttl is 0 to " + Integer.MAX_VALUE
+                                + " seconds, in whole seconds: " + ttl);
+                    }
+                }
+                if (path != null) {
+                    if (ttl == null) {
+                        throw new IllegalArgumentException("cookie path requires ttl (use Duration.ZERO for a session cookie)");
+                    }
+                    if (!validCookiePath(path)) {
+                        throw new IllegalArgumentException("invalid cookie path (must start with '/' and contain"
+                                + " visible ASCII without ';', ',' or white space): \"" + path + "\"");
+                    }
+                }
+            }
+
+            private static boolean validCookiePath(String path) {
+                if (path.isEmpty() || path.charAt(0) != '/') return false;
+                for (int i = 0; i < path.length(); i++) {
+                    char c = path.charAt(i);
+                    if (c <= 0x20 || c >= 0x7F || c == ';' || c == ',') return false;
+                }
+                return true;
+            }
+
+            @Override
+            public String toString() {
+                StringBuilder sb = new StringBuilder("cookie=").append(name);
+                if (ttl != null) sb.append(",ttl=").append(ttl.toSeconds()).append('s');
+                if (path != null) sb.append(",path=").append(path);
+                if (terminal) sb.append(",terminal");
+                return sb.toString();
+            }
+        }
+
+        /**
+         * Hashes the client's IP address (without port; respecting trusted proxies and PROXY
+         * protocol).
+         *
+         * @param terminal whether to stop once a hash has been produced
+         */
+        record SourceIp(boolean terminal) implements HashPolicy {
+            @Override
+            public String toString() {
+                return terminal ? "source_ip,terminal" : "source_ip";
+            }
+        }
+
+        /**
+         * Hashes the first value of one query parameter in the request URI.
+         *
+         * @param name the query parameter's name (case-sensitive)
+         * @param terminal whether to stop once a hash has been produced
+         */
+        record QueryParameter(String name, boolean terminal) implements HashPolicy {
+            /** Checks the parameter name. */
+            public QueryParameter {
+                Objects.requireNonNull(name, "name");
+                if (!validQueryParam(name)) {
+                    throw new IllegalArgumentException("invalid query parameter name (must be non-empty visible"
+                            + " ASCII without '&', '=', '#', ',' or white space): \"" + name + "\"");
+                }
+            }
+
+            private static boolean validQueryParam(String name) {
+                if (name.isEmpty()) return false;
+                for (int i = 0; i < name.length(); i++) {
+                    char c = name.charAt(i);
+                    if (c <= 0x20 || c >= 0x7F || c == '&' || c == '=' || c == '#' || c == ',') return false;
+                }
+                return true;
+            }
+
+            @Override
+            public String toString() {
+                return "query=" + name + (terminal ? ",terminal" : "");
+            }
+        }
+
+        /**
+         * Creates a non-terminal header hash policy.
+         *
+         * @param name the header's name
+         * @return the policy
+         */
+        static Header header(String name) {
+            return new Header(name, false);
+        }
+
+        /**
+         * Creates a header hash policy.
+         *
+         * @param name the header's name
+         * @param terminal whether to stop once a hash has been produced
+         * @return the policy
+         */
+        static Header header(String name, boolean terminal) {
+            return new Header(name, terminal);
+        }
+
+        /**
+         * Creates a read-only non-terminal cookie hash policy.
+         *
+         * @param name the cookie's name
+         * @return the policy
+         */
+        static Cookie cookie(String name) {
+            return new Cookie(name, null, null, false);
+        }
+
+        /**
+         * Creates a read-only cookie hash policy.
+         *
+         * @param name the cookie's name
+         * @param terminal whether to stop once a hash has been produced
+         * @return the policy
+         */
+        static Cookie cookie(String name, boolean terminal) {
+            return new Cookie(name, null, null, terminal);
+        }
+
+        /**
+         * Creates a generating cookie hash policy ({@link Duration#ZERO} for a session cookie).
+         *
+         * @param name the cookie's name
+         * @param ttl how long generated cookies last, in whole seconds
+         * @return the policy
+         */
+        static Cookie cookie(String name, Duration ttl) {
+            return new Cookie(name, Objects.requireNonNull(ttl, "ttl"), null, false);
+        }
+
+        /**
+         * Creates a generating cookie hash policy with a {@code Path} attribute.
+         *
+         * @param name the cookie's name
+         * @param ttl how long generated cookies last, in whole seconds
+         * @param path the {@code Path} attribute, or {@code null} for none
+         * @return the policy
+         */
+        static Cookie cookie(String name, Duration ttl, String path) {
+            return new Cookie(name, Objects.requireNonNull(ttl, "ttl"), path, false);
+        }
+
+        /**
+         * Creates a cookie hash policy.
+         *
+         * @param name the cookie's name
+         * @param ttl how long generated cookies last, or {@code null} to read only
+         * @param path the {@code Path} attribute, or {@code null} for none
+         * @param terminal whether to stop once a hash has been produced
+         * @return the policy
+         */
+        static Cookie cookie(String name, Duration ttl, String path, boolean terminal) {
+            return new Cookie(name, ttl, path, terminal);
+        }
+
+        /** {@return a non-terminal source-IP hash policy} */
+        static SourceIp sourceIp() {
+            return new SourceIp(false);
+        }
+
+        /**
+         * Creates a source-IP hash policy.
+         *
+         * @param terminal whether to stop once a hash has been produced
+         * @return the policy
+         */
+        static SourceIp sourceIp(boolean terminal) {
+            return new SourceIp(terminal);
+        }
+
+        /**
+         * Creates a non-terminal query-parameter hash policy.
+         *
+         * @param name the query parameter's name
+         * @return the policy
+         */
+        static QueryParameter queryParameter(String name) {
+            return new QueryParameter(name, false);
+        }
+
+        /**
+         * Creates a query-parameter hash policy.
+         *
+         * @param name the query parameter's name
+         * @param terminal whether to stop once a hash has been produced
+         * @return the policy
+         */
+        static QueryParameter queryParameter(String name, boolean terminal) {
+            return new QueryParameter(name, terminal);
+        }
+
+        /**
+         * Parses a hash policy from its text form (the value after {@code hash:} in a route):
+         * {@code header=<name>[,terminal]},
+         * {@code cookie=<name>[,ttl=<n><s|m|h|d>][,path=<path>][,terminal]},
+         * {@code source_ip[,terminal]}, or {@code query=<name>[,terminal]}.
+         *
+         * @param text the policy's text
+         * @return the policy
+         * @throws IllegalArgumentException if the text is invalid
+         */
+        static HashPolicy parse(String text) {
+            Objects.requireNonNull(text, "text");
+            if (text.isEmpty()) {
+                throw new IllegalArgumentException("hash policy is empty (expected header=<name>, cookie=<name>,"
+                        + " source_ip or query=<name>)");
+            }
+            String[] parts = text.split(",", -1);
+            String first = parts[0];
+            if (first.equals("source_ip")) {
+                return new SourceIp(parseTerminalOnly(parts, "source_ip"));
+            }
+            if (first.startsWith("header=")) {
+                return new Header(first.substring("header=".length()), parseTerminalOnly(parts, "header"));
+            }
+            if (first.startsWith("query=")) {
+                return new QueryParameter(first.substring("query=".length()), parseTerminalOnly(parts, "query"));
+            }
+            if (first.startsWith("cookie=")) {
+                String name = first.substring("cookie=".length());
+                Duration ttl = null;
+                String path = null;
+                boolean terminal = false;
+                for (int i = 1; i < parts.length; i++) {
+                    String part = parts[i];
+                    if (part.equals("terminal")) {
+                        if (terminal) throw new IllegalArgumentException("cookie hash policy gives terminal twice");
+                        terminal = true;
+                    } else if (part.startsWith("ttl=")) {
+                        if (ttl != null) throw new IllegalArgumentException("cookie hash policy gives ttl twice");
+                        ttl = parseTtl(part.substring("ttl=".length()));
+                    } else if (part.startsWith("path=")) {
+                        if (path != null) throw new IllegalArgumentException("cookie hash policy gives path twice");
+                        path = part.substring("path=".length());
+                    } else {
+                        throw new IllegalArgumentException("unknown cookie hash policy option: \"" + part
+                                + "\" (expected ttl=<duration>, path=<path> or terminal)");
+                    }
+                }
+                return new Cookie(name, ttl, path, terminal);
+            }
+            throw new IllegalArgumentException("unknown hash policy: \"" + first
+                    + "\" (expected header=<name>, cookie=<name>, source_ip or query=<name>)");
+        }
+
+        private static boolean parseTerminalOnly(String[] parts, String kind) {
+            boolean terminal = false;
+            for (int i = 1; i < parts.length; i++) {
+                if (parts[i].equals("terminal")) {
+                    if (terminal) throw new IllegalArgumentException(kind + " hash policy gives terminal twice");
+                    terminal = true;
+                } else {
+                    throw new IllegalArgumentException("unexpected option on " + kind + " hash policy: \"" + parts[i]
+                            + "\" (only terminal is allowed)");
+                }
+            }
+            return terminal;
+        }
+
+        private static Duration parseTtl(String text) {
+            if (text.equals("0") || text.equals("0s")) return Duration.ZERO;
+            if (!text.matches("[0-9]{1,10}[smhd]")) {
+                throw new IllegalArgumentException("cookie ttl needs a whole number and unit (s, m, h or d;"
+                        + " 0s for a session cookie): \"" + text + "\"");
+            }
+            long value = Long.parseLong(text.substring(0, text.length() - 1));
+            long mult = switch (text.charAt(text.length() - 1)) {
+                case 's' -> 1L;
+                case 'm' -> 60L;
+                case 'h' -> 3_600L;
+                case 'd' -> 86_400L;
+                default -> throw new AssertionError();
+            };
+            long seconds = value * mult;
+            if (seconds > Integer.MAX_VALUE) {
+                throw new IllegalArgumentException("cookie ttl exceeds " + Integer.MAX_VALUE + " seconds: \"" + text + "\"");
+            }
+            return Duration.ofSeconds(seconds);
+        }
+    }
+
+    /** One route: its conditions, all of which a request must meet, its clusters, and its hash policies. */
     public static final class Route {
         private final String host;
         private final String path;
@@ -117,6 +459,7 @@ public final class ReverseRoutes {
         private final Pattern pathRegex;
         private final List<HeaderMatch> headers;
         private final List<WeightedCluster> clusters;
+        private final List<HashPolicy> hashPolicies;
 
         private Route(RouteBuilder b) {
             this.host = b.host;
@@ -125,12 +468,18 @@ public final class ReverseRoutes {
             this.pathRegex = b.pathRegex;
             this.headers = List.copyOf(b.headers);
             this.clusters = List.copyOf(b.clusters);
+            this.hashPolicies = List.copyOf(b.hashPolicies);
             if (clusters.isEmpty()) throw new IllegalArgumentException("a route has no cluster: " + this);
             if (clusters.stream().allMatch(c -> c.weight() == 0)) {
                 throw new IllegalArgumentException("every cluster of a route has the weight 0: " + this);
             }
             if (clusters.stream().map(c -> c.cluster().name()).distinct().count() != clusters.size()) {
                 throw new IllegalArgumentException("a route names a cluster twice: " + this);
+            }
+            if (!hashPolicies.isEmpty()
+                    && clusters.stream().noneMatch(c -> c.weight() > 0 && c.cluster().loadBalancing().hashing())) {
+                throw new IllegalArgumentException("a route with a hash policy needs a ring_hash or maglev cluster"
+                        + " with positive weight: " + this);
             }
         }
 
@@ -141,6 +490,7 @@ public final class ReverseRoutes {
          *
          * <pre>{@code
          * host:api.example.com prefix:/v2 header:X-Env=canary -> api*95, api-canary*5
+         * prefix:/api -> api hash:header=X-User-Id,terminal hash:cookie=sid,ttl=3600s,path=/api
          * }</pre>
          *
          * <ul>
@@ -151,6 +501,15 @@ public final class ReverseRoutes {
          *   <li>{@code header:<name>} and {@code header:<name>=<value>}, as many as needed, for
          *       {@link RouteBuilder#header(String)} and {@link RouteBuilder#header(String, String)};
          *   <li>{@code any}, alone, for a route without conditions.
+         * </ul>
+         *
+         * <p>After the clusters, optional route options, each {@code <name>:<value>}:
+         *
+         * <ul>
+         *   <li>{@code hash:<policy>}, repeatable in evaluation order, for {@link
+         *       RouteBuilder#hashPolicy}: {@code header=<name>[,terminal]},
+         *       {@code cookie=<name>[,ttl=<n><s|m|h|d>][,path=<path>][,terminal]},
+         *       {@code source_ip[,terminal]} or {@code query=<name>[,terminal]}.
          * </ul>
          *
          * <p>A value ends at white space. One that has white space in it, or starts with a double
@@ -203,6 +562,11 @@ public final class ReverseRoutes {
             return clusters;
         }
 
+        /** {@return the ordered hash policies for hashing clusters, unmodifiable} */
+        public List<HashPolicy> hashPolicies() {
+            return hashPolicies;
+        }
+
         /** {@return the route's text, which {@link #parse} reads back} */
         @Override
         public String toString() {
@@ -218,7 +582,11 @@ public final class ReverseRoutes {
             for (WeightedCluster c : clusters) {
                 to.add(c.cluster().name() + (clusters.size() == 1 && c.weight() == 1 ? "" : "*" + c.weight()));
             }
-            return (parts.isEmpty() ? "any" : String.join(" ", parts)) + " -> " + String.join(", ", to);
+            StringBuilder options = new StringBuilder();
+            for (HashPolicy p : hashPolicies) {
+                options.append(" hash:").append(p);
+            }
+            return (parts.isEmpty() ? "any" : String.join(" ", parts)) + " -> " + String.join(", ", to) + options;
         }
     }
 
@@ -272,8 +640,28 @@ public final class ReverseRoutes {
             if (given.contains("any") && given.size() > 1) {
                 throw new IllegalArgumentException("any stands alone, without other conditions");
             }
-            for (String to : text.substring(at).split(",", -1)) cluster(route, to.strip(), clusters);
+            // (The options start at the first word with a colon: a cluster's name has none.)
+            String rest = text.substring(at).strip();
+            String[] words = rest.isEmpty() ? new String[0] : rest.split("\\s+");
+            int first = 0;
+            while (first < words.length && words[first].indexOf(':') < 0) first++;
+            String to = String.join(" ", Arrays.copyOfRange(words, 0, first));
+            for (String c : to.split(",", -1)) cluster(route, c.strip(), clusters);
+            options(route, Arrays.copyOfRange(words, first, words.length));
             return route.build();
+        }
+
+        private static void options(RouteBuilder route, String[] words) {
+            for (String word : words) {
+                int colon = word.indexOf(':');
+                String name = colon < 0 ? word : word.substring(0, colon);
+                String value = colon < 0 ? "" : word.substring(colon + 1);
+                if (colon < 0 || !name.equals("hash")) {
+                    throw new IllegalArgumentException("\"" + word + "\" is not an option (expected hash:<policy>;"
+                            + " commas separate clusters, and a value has no white space)");
+                }
+                route.hashPolicy(HashPolicy.parse(value));
+            }
         }
 
         /** Whether the arrow is next, which is then passed; else the next condition is. */
@@ -356,6 +744,7 @@ public final class ReverseRoutes {
         private Pattern pathRegex;
         private final List<HeaderMatch> headers = new ArrayList<>();
         private final List<WeightedCluster> clusters = new ArrayList<>();
+        private final List<HashPolicy> hashPolicies = new ArrayList<>();
 
         private RouteBuilder() {}
 
@@ -482,11 +871,26 @@ public final class ReverseRoutes {
         }
 
         /**
+         * Appends a hash policy for consistent-hashing clusters ({@link
+         * UpstreamCluster.LoadBalancing#RING_HASH}, {@link UpstreamCluster.LoadBalancing#MAGLEV}).
+         * Policies run in the order added. A route with one or more hash policies must name at
+         * least one hashing cluster with positive weight; on a weighted route with mixed clusters,
+         * hash policies apply only when a hashing cluster is drawn.
+         *
+         * @param policy the policy
+         * @return this builder
+         */
+        public RouteBuilder hashPolicy(HashPolicy policy) {
+            hashPolicies.add(Objects.requireNonNull(policy, "policy"));
+            return this;
+        }
+
+        /**
          * Builds the route.
          *
          * @return the route
-         * @throws IllegalArgumentException if it has no cluster, only clusters of weight 0, or one
-         *     twice
+         * @throws IllegalArgumentException if it has no cluster, only clusters of weight 0, one
+         *     twice, or a hash policy with no hashing cluster of positive weight
          */
         public Route build() {
             return new Route(this);

@@ -15,13 +15,19 @@ final class ClusterTarget implements AutoCloseable {
 
     private final ClusterBalancer cluster;
     private final DestinationGuard destinations;
+    private final long hash;
     private final BitSet tried = new BitSet();
     private ClusterBalancer.Lease lease;
     private DestinationGuard.Scope scope = DestinationGuard.Scope.NONE;
 
     ClusterTarget(ClusterBalancer cluster, DestinationGuard destinations) {
+        this(cluster, destinations, 0L);
+    }
+
+    ClusterTarget(ClusterBalancer cluster, DestinationGuard destinations, long hash) {
         this.cluster = cluster;
         this.destinations = destinations;
+        this.hash = hash;
     }
 
     ClusterBalancer cluster() {
@@ -42,7 +48,7 @@ final class ClusterTarget implements AutoCloseable {
     boolean next(Predicate<String> inService) {
         // (Left first, so that its own request does not count against an endpoint picked again.)
         close();
-        lease = cluster.pick(tried, inService);
+        lease = cluster.pick(tried, inService, hash);
         if (lease == null) return false;
         tried.set(lease.index());
         scope = destinations.operator(lease.endpoint().host(), lease.endpoint().port());

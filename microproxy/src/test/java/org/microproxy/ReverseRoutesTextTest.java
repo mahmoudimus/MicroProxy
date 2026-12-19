@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.microproxy.ReverseRoutes.route;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Random;
 import java.util.regex.Pattern;
@@ -12,6 +13,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.microproxy.ReverseRoutes.HashPolicy;
 import org.microproxy.ReverseRoutes.Route;
 import org.microproxy.UpstreamCluster.LoadBalancing;
 
@@ -20,7 +22,9 @@ class ReverseRoutesTextTest {
 
     private static final UpstreamCluster API = UpstreamCluster.parse("api=http://a.test:80");
     private static final UpstreamCluster CANARY = UpstreamCluster.parse("canary=http://c.test:80");
-    private static final List<UpstreamCluster> CLUSTERS = List.of(API, CANARY);
+    private static final UpstreamCluster RING = UpstreamCluster.parse("ring=http://r1.test:80,r2.test:80 balance:ring_hash");
+    private static final UpstreamCluster MAGLEV = UpstreamCluster.parse("mag=http://m1.test:80,m2.test:80 balance:maglev");
+    private static final List<UpstreamCluster> CLUSTERS = List.of(API, CANARY, RING, MAGLEV);
 
     private static Route parse(String text) {
         return Route.parse(text, CLUSTERS);
@@ -33,6 +37,7 @@ class ReverseRoutesTextTest {
         assertEquals(expected.pathRegex().map(Pattern::pattern), actual.pathRegex().map(Pattern::pattern));
         assertEquals(expected.headers(), actual.headers());
         assertEquals(expected.clusters(), actual.clusters());
+        assertEquals(expected.hashPolicies(), actual.hashPolicies());
     }
 
     // ---- clusters ------------------------------------------------------------------------------------
@@ -99,8 +104,22 @@ class ReverseRoutesTextTest {
         "api=http://a:80,http://b:80     | the scheme is given once, before the first endpoint: \"http://b:80\"",
         "api=http://a:80 b:80            | \"b:80\" is not an option",
         "api=http://a:80 balance:        | unknown balance: \"\"",
-        "api=http://a:80 balance:hash    | unknown balance: \"hash\" (expected round_robin, least_request or random)",
+        "api=http://a:80 balance:hash    | unknown balance: \"hash\" (expected round_robin, least_request, random, ring_hash or maglev)",
         "api=http://a:80 balance:random balance:random | balance is given twice",
+        "api=http://a:80 minimum_ring_size:1024 | apply only to balance:ring_hash",
+        "api=http://a:80 balance:maglev maximum_ring_size:1024 | apply only to balance:ring_hash",
+        "api=http://a:80 balance:ring_hash maglev_table_size:101 | applies only to balance:maglev",
+        "api=http://a:80 balance:ring_hash minimum_ring_size:0 | minimum_ring_size is 1 to 8388608",
+        "api=http://a:80 balance:ring_hash maximum_ring_size:8388609 | maximum_ring_size is 1 to 8388608",
+        "api=http://a:80 balance:ring_hash minimum_ring_size:2000000 | exceeds maximum_ring_size (1048576)",
+        "api=http://a:80 balance:ring_hash minimum_ring_size:2048 maximum_ring_size:1024 | exceeds maximum_ring_size (1024)",
+        "api=http://a:80,b:80,c:80 balance:ring_hash minimum_ring_size:1 maximum_ring_size:2 | smaller than the 3 endpoints",
+        "api=http://a:80 balance:ring_hash minimum_ring_size:1024 minimum_ring_size:2048 | minimum_ring_size is given twice",
+        "api=http://a:80 balance:maglev maglev_table_size:100 | must be a prime number",
+        "api=http://a:80 balance:maglev maglev_table_size:1 | must be a prime number",
+        "api=http://a:80 balance:maglev maglev_table_size:5000017 | must be a prime number from 2 to 5000011",
+        "api=http://a:80,b:80,c:80 balance:maglev maglev_table_size:2 | smaller than the 3 endpoints",
+        "api=http://a:80 balance:maglev maglev_table_size:101 maglev_table_size:103 | maglev_table_size is given twice",
     })
     void aClustersMistakesAreNamed(String text, String problem) {
         refused(() -> UpstreamCluster.parse(text), "the cluster \"" + text + "\": ", problem);
@@ -206,16 +225,81 @@ class ReverseRoutesTextTest {
         "any ->                     | a cluster's name is missing after the arrow",
         "any -> api,                | a cluster's name is missing after the arrow",
         "any -> *2                  | a cluster's name is missing after the arrow",
-        "any -> web                 | no cluster is named \"web\" (there are: api, canary)",
+        "any -> web                 | no cluster is named \"web\" (there are: api, canary, ring, mag)",
         "any -> api canary          | no cluster is named \"api canary\"",
         "any -> api*                | invalid weight: \"\"",
         "any -> api*-1              | invalid weight: \"-1\"",
         "any -> api*1000001         | a cluster's weight in a route is 0 to 1000000: 1000001",
         "any -> api*0               | every cluster of a route has the weight 0",
         "any -> api, API            | a route names a cluster twice",
+        "any -> api hash:header=X-User | needs a ring_hash or maglev cluster with positive weight",
+        "any -> api*50, canary*50 hash:source_ip | needs a ring_hash or maglev cluster with positive weight",
+        "any -> ring*0, api*100 hash:source_ip | needs a ring_hash or maglev cluster with positive weight",
+        "any -> ring hash:          | hash policy is empty",
+        "any -> ring hash:foo=bar   | unknown hash policy",
+        "any -> ring hash:source_ip,extra | unexpected option on source_ip hash policy",
+        "any -> ring hash:header=X,terminal,terminal | header hash policy gives terminal twice",
+        "any -> ring hash:cookie=sid,path=/api | cookie path requires ttl",
+        "any -> ring hash:cookie=sid,ttl=60 | cookie ttl needs a whole number and unit",
+        "any -> ring hash:cookie=sid,ttl=60s,ttl=30s | cookie hash policy gives ttl twice",
+        "any -> ring hash:cookie=sid,ttl=60s,path=relative | invalid cookie path",
+        "any -> ring hash:query=a&b | invalid query parameter name",
+        "any -> ring foo:bar        | \"foo:bar\" is not an option",
     })
     void aRoutesMistakesAreNamed(String text, String problem) {
         refused(() -> parse(text), "the route \"" + text + "\": ", problem);
+    }
+
+    @Test
+    void ringHashAndMaglevClusterOptionsRoundTrip() {
+        UpstreamCluster customRing = UpstreamCluster.builder("r", "http")
+                .endpoint("a.test", 80).endpoint("b.test", 80)
+                .loadBalancing(LoadBalancing.RING_HASH)
+                .minimumRingSize(2_048)
+                .maximumRingSize(UpstreamCluster.MAX_RING_SIZE)
+                .build();
+        assertEquals("r=http://a.test:80,b.test:80 balance:ring_hash minimum_ring_size:2048 maximum_ring_size:8388608",
+                customRing.toString());
+        assertEquals(customRing, UpstreamCluster.parse(customRing.toString()));
+
+        UpstreamCluster customMaglev = UpstreamCluster.builder("m", "http")
+                .endpoint("a.test", 80).endpoint("b.test", 80)
+                .loadBalancing(LoadBalancing.MAGLEV)
+                .maglevTableSize(1009)
+                .build();
+        assertEquals("m=http://a.test:80,b.test:80 balance:maglev maglev_table_size:1009", customMaglev.toString());
+        assertEquals(customMaglev, UpstreamCluster.parse(customMaglev.toString()));
+    }
+
+    @Test
+    void routeHashPoliciesParseRoundTripAndAllowMixedWeightedClusters() {
+        Route full = route()
+                .pathPrefix("/api")
+                .hashPolicy(HashPolicy.header("X-User-Id", true))
+                .hashPolicy(HashPolicy.cookie("sid", Duration.ofHours(1), "/api"))
+                .hashPolicy(HashPolicy.cookie("sess", Duration.ZERO))
+                .hashPolicy(HashPolicy.cookie("ro"))
+                .hashPolicy(HashPolicy.queryParameter("tenant"))
+                .hashPolicy(HashPolicy.sourceIp(true))
+                .to(RING, 80)
+                .to(API, 20)
+                .build();
+        String expected = "prefix:/api -> ring*80, api*20"
+                + " hash:header=X-User-Id,terminal"
+                + " hash:cookie=sid,ttl=3600s,path=/api"
+                + " hash:cookie=sess,ttl=0s"
+                + " hash:cookie=ro"
+                + " hash:query=tenant"
+                + " hash:source_ip,terminal";
+        assertEquals(expected, full.toString());
+        same(full, parse(full.toString()));
+        // Shorthand duration units (1h, 5m, 1d, 0) parse to whole seconds.
+        same(route().hashPolicy(HashPolicy.cookie("c", Duration.ofDays(1))).to(MAGLEV).build(),
+                parse("any -> mag hash:cookie=c,ttl=1d"));
+        same(route().hashPolicy(HashPolicy.cookie("c", Duration.ofMinutes(5))).to(MAGLEV).build(),
+                parse("any -> mag hash:cookie=c,ttl=5m"));
+        same(route().hashPolicy(HashPolicy.cookie("c", Duration.ZERO)).to(MAGLEV).build(),
+                parse("any -> mag hash:cookie=c,ttl=0"));
     }
 
     @Test

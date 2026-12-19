@@ -1208,9 +1208,19 @@ clusters drawn by weight. `RoutePath` (shared with `TunnelRouter`) is the path b
 and how both find a path whose route depends on escaped slashes.
 
 `ClusterTarget` is where the exchange goes now: its `ClusterBalancer.Lease` on an endpoint (the
-count `LEAST_REQUEST` reads) and the `DestinationGuard.operator` scope for exactly that
-`host:port`. `proxyToCluster` closes it however the exchange ends, so a WebSocket holds its lease
-until it closes. `Exchange.clusterTarget` is null for every other request.
+count `LEAST_REQUEST` reads), the request's 64-bit hash for hashing clusters, and the
+`DestinationGuard.operator` scope for exactly that `host:port`. `proxyToCluster` closes it however
+the exchange ends, so a WebSocket holds its lease until it closes. `Exchange.clusterTarget` is null
+for every other request.
+
+For `RING_HASH` and `MAGLEV` clusters, `ClusterBalancer` builds an immutable `ConsistentHashTable`
+backed by `XxHash64` (primitive arrays sorted in-place with Introsort, ~16 MiB at the default
+1,048,576-point ring cap). Health changes never rebuild the table: a CSR index of each endpoint's
+sorted slot positions lets `pick` skip unhealthy or already-tried endpoints in exact clockwise order
+in at most one step per endpoint instead of scanning the ring or table. `RequestHasher` evaluates
+the matched route's `HashPolicy` list only when a hashing cluster is drawn; generating cookie
+policies emit a random 128-bit value (`Exchange.clusterSetCookies`, attached as `Set-Cookie` in
+`relayResponse` before `proxyToClientResponse`) so endpoint addresses are never exposed.
 
 A retry (`RetryAttempt`, or a failed connection the policy retries) calls `moveToNextEndpoint` after
 its backoff, at the top of `proxyRequestHoldingSlots`'s loop. Whatever comes from `hostAndPort`

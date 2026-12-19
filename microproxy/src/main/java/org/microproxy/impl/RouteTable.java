@@ -5,6 +5,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.LongSupplier;
 import java.util.regex.Pattern;
 import org.microproxy.ReverseRoutes;
 import org.microproxy.ReverseRoutes.HeaderMatch;
@@ -29,11 +31,12 @@ final class RouteTable {
     sealed interface Decision {}
 
     /**
-     * The request goes to {@code cluster}.
+     * The request goes to {@code cluster}, matched by {@code route}.
      *
      * @param cluster the cluster drawn from the route's
+     * @param route the route that matched
      */
-    record Matched(ClusterBalancer cluster) implements Decision {}
+    record Matched(ClusterBalancer cluster, Route route) implements Decision {}
 
     /** No route matched: {@code 502}. */
     record NoRoute() implements Decision {}
@@ -60,10 +63,16 @@ final class RouteTable {
     private final List<List<ClusterBalancer>> clusters = new ArrayList<>();
     private final boolean pathRoutes;
     private final ClusterBalancer.Random random;
+    private final LongSupplier randomHash;
 
     RouteTable(ReverseRoutes options, ClusterBalancer.Random random) {
+        this(options, random, () -> ThreadLocalRandom.current().nextLong());
+    }
+
+    RouteTable(ReverseRoutes options, ClusterBalancer.Random random, LongSupplier randomHash) {
         this.routes = options.routes();
         this.random = random;
+        this.randomHash = randomHash;
         Map<UpstreamCluster, ClusterBalancer> balancers = new HashMap<>();
         boolean paths = false;
         for (Route route : routes) {
@@ -75,6 +84,11 @@ final class RouteTable {
             paths |= route.path().isPresent() || route.pathPrefix().isPresent() || route.pathRegex().isPresent();
         }
         this.pathRoutes = paths;
+    }
+
+    /** A random 64-bit fallback hash when a route's hash policies yield no value. */
+    long randomHash() {
+        return randomHash.getAsLong();
     }
 
     /** The cluster named {@code name}; null for none. */
@@ -111,7 +125,8 @@ final class RouteTable {
             String target = path.path() + path.query();
             if (!target.equals(uri)) request.setUri(target);
         }
-        return new Matched(draw(routes.get(match).clusters(), clusters.get(match)));
+        Route matched = routes.get(match);
+        return new Matched(draw(matched.clusters(), clusters.get(match)), matched);
     }
 
     /** The index of the first route that matches, or -1. */

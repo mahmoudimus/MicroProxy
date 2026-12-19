@@ -109,6 +109,12 @@ final class AdminConfigDump {
             m.put("name", c.name());
             m.put("scheme", c.scheme());
             m.put("load_balancing", c.loadBalancing().name().toLowerCase(java.util.Locale.ROOT));
+            if (c.loadBalancing() == org.microproxy.UpstreamCluster.LoadBalancing.RING_HASH) {
+                m.put("minimum_ring_size", c.minimumRingSize());
+                m.put("maximum_ring_size", c.maximumRingSize());
+            } else if (c.loadBalancing() == org.microproxy.UpstreamCluster.LoadBalancing.MAGLEV) {
+                m.put("maglev_table_size", c.maglevTableSize());
+            }
             List<Object> endpoints = new java.util.ArrayList<>();
             for (org.microproxy.UpstreamCluster.Endpoint e : c.endpoints()) {
                 Map<String, Object> endpoint = new LinkedHashMap<>();

@@ -60,6 +60,8 @@ final class ClusterBalancer {
     private final ReentrantLock turn = new ReentrantLock();
     /** Round robin's credit of each endpoint: the one with the most goes next. */
     private final long[] credit;
+    /** Consistent-hashing table for {@code RING_HASH} or {@code MAGLEV} with &gt; 1 endpoint; null otherwise. */
+    private final ConsistentHashTable consistentHash;
 
     ClusterBalancer(UpstreamCluster cluster, Random random) {
         this.cluster = cluster;
@@ -75,10 +77,26 @@ final class ClusterBalancer {
         this.active = new AtomicInteger[n];
         for (int i = 0; i < n; i++) active[i] = new AtomicInteger();
         this.credit = new long[n];
+        this.consistentHash = n > 1 ? switch (cluster.loadBalancing()) {
+            case RING_HASH -> ConsistentHashTable.ringHash(hostsAndPorts, weights, cluster.minimumRingSize(),
+                    cluster.maximumRingSize());
+            case MAGLEV -> ConsistentHashTable.maglev(hostsAndPorts, weights, cluster.maglevTableSize());
+            default -> null;
+        } : null;
     }
 
     String name() {
         return cluster.name();
+    }
+
+    /** Whether this cluster routes by a per-request hash ({@code RING_HASH} or {@code MAGLEV}). */
+    boolean hashing() {
+        return cluster.loadBalancing().hashing();
+    }
+
+    /** The consistent-hashing table, or null when not hashing or only one endpoint. */
+    ConsistentHashTable consistentHash() {
+        return consistentHash;
     }
 
     /** The endpoints as {@code host:port}: the group outlier detection's {@code max_ejection_percent} is of. */
@@ -98,6 +116,21 @@ final class ClusterBalancer {
      * @return the request's hold on it, or null when none is in service
      */
     Lease pick(BitSet tried, Predicate<String> inService) {
+        return pick(tried, inService, 0L);
+    }
+
+    /**
+     * Picks an endpoint as {@link #pick(BitSet, Predicate)} does, using {@code hash} when this
+     * cluster uses {@code RING_HASH} or {@code MAGLEV}.
+     */
+    Lease pick(BitSet tried, Predicate<String> inService, long hash) {
+        if (cluster.loadBalancing().hashing()) {
+            if (endpoints.size() == 1) {
+                return inService.test(hostsAndPorts.getFirst()) ? new Lease(0) : null;
+            }
+            int chosen = consistentHash.pick(hash, tried, inService, hostsAndPorts);
+            return chosen < 0 ? null : new Lease(chosen);
+        }
         int n = endpoints.size();
         int[] fresh = new int[n];
         int[] again = new int[n];
@@ -120,6 +153,7 @@ final class ClusterBalancer {
                 // (active/weight compared without dividing; on a tie the first drawn, so idle endpoints share by weight.)
                 yield (long) active[b].get() * weights[a] < (long) active[a].get() * weights[b] ? b : a;
             }
+            case RING_HASH, MAGLEV -> throw new AssertionError();
         });
     }
 
