@@ -1488,6 +1488,16 @@ class LauncherTest {
                 view("--config", props.toString()).filtersSource()).codings());
         Files.writeString(props, "compress_responses_codings=gzip\n");
         assertThrows(IllegalArgumentException.class, () -> parse("--config", props.toString()));
+        // The file turns compression on, the flag gives the codings: the file's minimum stays.
+        Files.writeString(props, "compress_responses=true\ncompress_responses_min_length=64\n");
+        chain = assertInstanceOf(HttpFiltersChain.class, view("--config", props.toString(), "--anticache",
+                "--compress-responses-codings", "zstd").filtersSource());
+        compressors = chain.sources().stream().filter(ResponseCompressor.class::isInstance)
+                .map(ResponseCompressor.class::cast).toList();
+        assertEquals(1, compressors.size());
+        assertSame(compressors.getFirst(), chain.sources().getLast());
+        assertEquals(List.of("zstd"), compressors.getFirst().codings());
+        assertEquals(64, compressors.getFirst().minContentLength());
 
         Files.writeString(props, "compress_responses=false\ncompress_responses_min_length=64\n");
         assertThrows(IllegalArgumentException.class, () -> parse("--config", props.toString()));

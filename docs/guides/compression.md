@@ -127,7 +127,7 @@ is compressed whole, and its `Content-Length` is set to the compressed size.
 | `compressionLevel(int)` | zlib level for gzip and deflate, 1 to 9, or -1 for zlib's default (6) | `-1`, as Envoy's `DEFAULT_COMPRESSION` |
 | `brotliQuality(int)` | Brotli quality, 0 to 11 | `3`, as Envoy |
 | `brotliWindowBits(int)` | Brotli window, 10 to 24 bits; a body whose `Content-Length` fits a smaller window gets the smaller one | `18`, as Envoy |
-| `zstdWindowBits(int)` | zstd window, 10 to 23 bits (8 MiB, the most RFC 9659 allows); a body whose `Content-Length` fits a smaller window gets the smaller one. A response being compressed takes up to twice the window, its tables (1 MiB at most) and the buffers of a block | `18` |
+| `zstdWindowBits(int)` | zstd window, 10 to 23 bits (8 MiB, the most RFC 9659 allows); a body whose `Content-Length` fits a smaller window gets the smaller one. A response being compressed takes up to twice the window, its tables (1 MiB at most) and the buffers of a block: about 1 MiB more at the default window (literals 128 KiB, sequences about 384 KiB, their codes 96 KiB, about 385 KiB to write the block in), so about 2.1 MiB of the encoder's working memory at 18 bits (the matcher 1.1 MiB, the block 1 MiB), plus up to a block (128 KiB) of output waiting to be written: about 2.2 MiB. A buffered (full) response also holds its whole compressed output, in a `ByteArrayOutputStream` and in the copy `toByteArray()` makes of it, so an incompressible 8 MiB body can need about 16 MiB more. The compressor's output buffer keeps its largest size from one piece to the next | `18` |
 
 `Deflater` has no window setting, so gzip and deflate always use zlib's 32 KiB window. Envoy's
 gzip compressor defaults to a 4 KiB window (`window_bits` 12).
