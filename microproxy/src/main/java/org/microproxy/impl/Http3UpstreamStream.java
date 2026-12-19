@@ -78,6 +78,9 @@ final class Http3UpstreamStream extends ServerConnection {
         super(connection.hostAndPort, null, "direct", null, connection.remote, flowContext, connection.server.trackers);
         this.connection = connection;
         this.cluster = connection.cluster;
+        // (Its upstream's own stats, for a request that was routed to no cluster: not those of the
+        // cluster whose request opened the connection.)
+        this.outlierCluster = connection.server.stats.cluster(null, connection.hostAndPort);
         this.stream = stream;
         this.id = stream.id();
         this.headRequest = headRequest;

@@ -11,6 +11,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.function.Consumer;
+import org.microproxy.CircuitBreakers;
 import org.microproxy.HttpProxyServerBootstrap;
 import org.microproxy.ReverseRoutes;
 import org.microproxy.UpstreamCluster;
@@ -27,6 +28,11 @@ import org.microproxy.UpstreamCluster;
  * {@code --mode} or {@code --reverse} drops the file's routes and clusters, as it does the file's
  * mode. A cluster of the file is read only when it is used: one dropped or replaced is not, and a
  * mistake in it stops nothing.
+ *
+ * <p>The file's circuit breakers for a cluster ({@code circuit_breakers_cluster.<name>}) go with
+ * its routes: a {@code --mode} or {@code --reverse} drops them all, and a {@code --reverse-route}
+ * those for a cluster that no route sends to then. A {@code --circuit-breakers-for-cluster} for
+ * the same cluster, whatever the case of its name, replaces the file's.
  *
  * <p>Keys are checked as the file is read, whatever replaces its routes: a key that is meant as a
  * route's or a cluster's ({@code reverse_route} or {@code reverse_cluster}, with {@code -} for
@@ -57,6 +63,11 @@ public final class RouteSettings {
     private final Map<String, Cluster> flagClusters = new LinkedHashMap<>();
     private final List<Route> flagRoutes = new ArrayList<>();
     private boolean modeGiven;
+    /** The file's circuit breakers for a cluster, by its name in lower case. */
+    private final Map<String, Breakers> fileBreakers = new LinkedHashMap<>();
+
+    /** A cluster's circuit breakers ({@code circuit_breakers_cluster.<name>}). */
+    private record Breakers(String name, CircuitBreakers.Thresholds thresholds) {}
 
     /**
      * The properties of a file, which refuses a second value for one cluster or route: {@link
@@ -130,6 +141,11 @@ public final class RouteSettings {
         return null;
     }
 
+    /** The file's {@code circuit_breakers_cluster.<name>}, applied with its routes in {@link #apply}. */
+    void fileClusterBreakers(String name, CircuitBreakers.Thresholds thresholds) {
+        fileBreakers.put(name.toLowerCase(Locale.ROOT), new Breakers(name, thresholds));
+    }
+
     /** A {@code --mode} or {@code --reverse}, which takes the place of the file's routes. */
     public void mode() {
         modeGiven = true;
@@ -192,6 +208,7 @@ public final class RouteSettings {
         clusters.putAll(flagClusters);
         List<Route> routes = !flagRoutes.isEmpty() ? flagRoutes : modeGiven ? List.of() : fileRoutes;
         if (routes.isEmpty()) {
+            applyBreakers(bootstrap, Set.of());
             if (clusters.isEmpty()) return;
             Cluster first = clusters.values().iterator().next();
             throw new IllegalArgumentException(first.setting() + ": the cluster " + first.cluster().name()
@@ -215,6 +232,24 @@ public final class RouteSettings {
                         + ", so it gets no requests");
             }
         });
+        applyBreakers(bootstrap, used);
         bootstrap.withReverseRoutes(ReverseRoutes.of(parsed));
+    }
+
+    /**
+     * Gives {@code bootstrap} the file's circuit breakers for clusters, those its routes keep.
+     *
+     * @param routed the clusters the routes in force send to, by name in lower case
+     */
+    private void applyBreakers(HttpProxyServerBootstrap bootstrap, Set<String> routed) {
+        boolean fileRoutes = !modeGiven && flagRoutes.isEmpty();
+        CircuitBreakers given = bootstrap.getCircuitBreakers();
+        CircuitBreakers breakers = given;
+        for (Map.Entry<String, Breakers> e : fileBreakers.entrySet()) {
+            if (given.clusters().keySet().stream().anyMatch(name -> name.equalsIgnoreCase(e.getKey()))) continue;
+            if (!fileRoutes && (modeGiven || !routed.contains(e.getKey()))) continue;
+            breakers = breakers.forCluster(e.getValue().name(), e.getValue().thresholds());
+        }
+        if (breakers != given) bootstrap.withCircuitBreakers(breakers);
     }
 }

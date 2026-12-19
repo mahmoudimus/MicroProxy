@@ -18,6 +18,13 @@ import java.util.Objects;
  * upstream gets the default thresholds ({@link #thresholds()}) unless {@link #forHost} or {@link
  * #forChainedProxy} names it.
  *
+ * <p>A reverse proxy's cluster ({@link UpstreamCluster}, {@code --reverse-cluster}) may have
+ * thresholds of its own ({@link #forCluster}): limits on what the requests routed to it use
+ * across all its endpoints, as Envoy's cluster circuit breakers are, on top of each endpoint's
+ * own. A request routed to the cluster must pass both. A connection counts toward the cluster
+ * whose request opened it for as long as it is open, even while a pooled connection serves a
+ * request routed to another cluster that lists the same endpoint.
+ *
  * <p>The breakers are off unless configured: a proxy's bootstrap starts from {@link #unlimited()},
  * since any limit would newly refuse traffic that a busy upstream (a single chained proxy that
  * every client goes through, say) gets today.
@@ -169,18 +176,25 @@ public final class CircuitBreakers {
         }
     }
 
-    private static final CircuitBreakers DEFAULTS = new CircuitBreakers(Thresholds.defaults(), Map.of(), Map.of());
+    private static final CircuitBreakers DEFAULTS =
+            new CircuitBreakers(Thresholds.defaults(), Map.of(), Map.of(), Map.of());
     private static final CircuitBreakers UNLIMITED_BREAKERS =
-            new CircuitBreakers(Thresholds.unlimited(), Map.of(), Map.of());
+            new CircuitBreakers(Thresholds.unlimited(), Map.of(), Map.of(), Map.of());
+    /** A cluster's name, as {@link UpstreamCluster} allows it. */
+    private static final java.util.regex.Pattern CLUSTER =
+            java.util.regex.Pattern.compile("[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}");
 
     private final Thresholds thresholds;
     private final Map<String, Thresholds> hosts;
     private final Map<String, Thresholds> chainedProxies;
+    private final Map<String, Thresholds> clusters;
 
-    private CircuitBreakers(Thresholds thresholds, Map<String, Thresholds> hosts, Map<String, Thresholds> chainedProxies) {
+    private CircuitBreakers(Thresholds thresholds, Map<String, Thresholds> hosts, Map<String, Thresholds> chainedProxies,
+            Map<String, Thresholds> clusters) {
         this.thresholds = thresholds;
         this.hosts = hosts;
         this.chainedProxies = chainedProxies;
+        this.clusters = clusters;
     }
 
     /**
@@ -210,7 +224,7 @@ public final class CircuitBreakers {
      * @return circuit breakers with those defaults
      */
     public static CircuitBreakers of(Thresholds thresholds) {
-        return new CircuitBreakers(Objects.requireNonNull(thresholds, "thresholds"), Map.of(), Map.of());
+        return new CircuitBreakers(Objects.requireNonNull(thresholds, "thresholds"), Map.of(), Map.of(), Map.of());
     }
 
     /**
@@ -220,7 +234,7 @@ public final class CircuitBreakers {
      * @return new circuit breakers
      */
     public CircuitBreakers withDefaults(Thresholds thresholds) {
-        return new CircuitBreakers(Objects.requireNonNull(thresholds, "thresholds"), hosts, chainedProxies);
+        return new CircuitBreakers(Objects.requireNonNull(thresholds, "thresholds"), hosts, chainedProxies, clusters);
     }
 
     /**
@@ -233,7 +247,7 @@ public final class CircuitBreakers {
      * @throws IllegalArgumentException if {@code hostAndPort} is not {@code host:port}
      */
     public CircuitBreakers forHost(String hostAndPort, Thresholds thresholds) {
-        return new CircuitBreakers(this.thresholds, with(hosts, key(hostAndPort), thresholds), chainedProxies);
+        return new CircuitBreakers(this.thresholds, with(hosts, key(hostAndPort), thresholds), chainedProxies, clusters);
     }
 
     /**
@@ -247,7 +261,33 @@ public final class CircuitBreakers {
      * @throws IllegalArgumentException if {@code hostAndPort} is not {@code host:port}
      */
     public CircuitBreakers forChainedProxy(String hostAndPort, Thresholds thresholds) {
-        return new CircuitBreakers(this.thresholds, hosts, with(chainedProxies, key(hostAndPort), thresholds));
+        return new CircuitBreakers(this.thresholds, hosts, with(chainedProxies, key(hostAndPort), thresholds), clusters);
+    }
+
+    /**
+     * These breakers, with {@code thresholds} for the reverse proxy's cluster {@code name} as a
+     * whole: its connections, pending requests, requests and retries counted across all its
+     * endpoints, for the requests routed to it ({@link ReverseRoutes}). Each endpoint keeps its
+     * own thresholds ({@link #forHost}, else the default) too: a request must pass both. A
+     * connection counts toward the cluster whose request opened it until it closes, even while
+     * it serves, pooled, a request routed to another cluster that lists the same endpoint. A
+     * cluster without thresholds of its own has no limit as a whole. A cluster's name is one
+     * whatever its case, as the routes have it: these replace thresholds given for {@code name} in
+     * another case.
+     *
+     * @param name the cluster's name ({@link UpstreamCluster#name()})
+     * @param thresholds its thresholds
+     * @return new circuit breakers
+     * @throws IllegalArgumentException if {@code name} is not a cluster name
+     */
+    public CircuitBreakers forCluster(String name, Thresholds thresholds) {
+        Objects.requireNonNull(name, "name");
+        if (!CLUSTER.matcher(name).matches()) {
+            throw new IllegalArgumentException("not a cluster name (letters, digits, '.', '_' and '-'): \"" + name + "\"");
+        }
+        Map<String, Thresholds> others = new LinkedHashMap<>(clusters);
+        others.keySet().removeIf(other -> other.equalsIgnoreCase(name));
+        return new CircuitBreakers(this.thresholds, hosts, chainedProxies, with(others, name, thresholds));
     }
 
     private static Map<String, Thresholds> with(Map<String, Thresholds> map, String key, Thresholds thresholds) {
@@ -285,6 +325,15 @@ public final class CircuitBreakers {
     }
 
     /**
+     * The clusters with thresholds as a whole ({@link #forCluster}), by name.
+     *
+     * @return an unmodifiable map
+     */
+    public Map<String, Thresholds> clusters() {
+        return clusters;
+    }
+
+    /**
      * The thresholds of the destination {@code hostAndPort}: its own, else the default.
      *
      * @param hostAndPort the destination, {@code host:port}
@@ -311,7 +360,8 @@ public final class CircuitBreakers {
      */
     public boolean isUnlimited() {
         return thresholds.isUnlimited() && hosts.values().stream().allMatch(Thresholds::isUnlimited)
-                && chainedProxies.values().stream().allMatch(Thresholds::isUnlimited);
+                && chainedProxies.values().stream().allMatch(Thresholds::isUnlimited)
+                && clusters.values().stream().allMatch(Thresholds::isUnlimited);
     }
 
     /**
@@ -340,12 +390,12 @@ public final class CircuitBreakers {
     @Override
     public boolean equals(Object o) {
         return o instanceof CircuitBreakers c && thresholds.equals(c.thresholds) && hosts.equals(c.hosts)
-                && chainedProxies.equals(c.chainedProxies);
+                && chainedProxies.equals(c.chainedProxies) && clusters.equals(c.clusters);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(thresholds, hosts, chainedProxies);
+        return Objects.hash(thresholds, hosts, chainedProxies, clusters);
     }
 
     @Override
@@ -353,6 +403,7 @@ public final class CircuitBreakers {
         StringBuilder sb = new StringBuilder("CircuitBreakers[").append(thresholds.spec());
         hosts.forEach((k, v) -> sb.append("; ").append(k).append(": ").append(v.spec()));
         chainedProxies.forEach((k, v) -> sb.append("; chained proxy ").append(k).append(": ").append(v.spec()));
+        clusters.forEach((k, v) -> sb.append("; cluster ").append(k).append(": ").append(v.spec()));
         return sb.append(']').toString();
     }
 }

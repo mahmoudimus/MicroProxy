@@ -177,8 +177,18 @@ Requests in progress are this proxy's own, WebSockets included until they close.
 - **Outlier detection.** An ejected endpoint is passed over; with all of them ejected the request
   gets `503` with the `UH` flag. `max_ejection_percent` is of the cluster's endpoints: at
   the default 10, a cluster of fewer than ten ejects none.
-- Circuit breakers, outlier detection and stats know an endpoint by its `host:port`, so two clusters
-  that list the same one share its state. There are no stats by cluster name yet.
+- Circuit breakers, outlier detection and connection pools know an endpoint by its `host:port`, so
+  two clusters that list the same one share its state. A cluster can also have
+  [circuit breakers of its own](upstream-resilience.md#a-reverse-proxys-clusters), across its
+  endpoints.
+- **Stats** count by cluster name: a request's in the cluster it was routed to
+  (`cluster.api.upstream_rq_total`), a connection's in the cluster whose request opened it
+  (`cluster.api.upstream_cx_total`), even when a request routed to another cluster that lists the
+  same endpoint reuses it from the pool. Outlier detection's stats are still by endpoint
+  (`cluster.direct.outlier_detection.*`, or the endpoint's with `--stats-per-host`). Two clusters
+  whose names differ only by `.` and `_` are refused, since a dot is `_` in a stats name; with
+  `--stats-per-host`, a cluster named like an endpoint's stats (`10_0_0_1_8080`), or like a chained
+  proxy's (`<host>_<port>`), shares them.
 
 ### Writing clusters and routes
 
@@ -189,7 +199,8 @@ Each `--reverse-cluster` (`reverse_cluster.<name>`) gives one cluster, and each 
 [balance:<policy>]`. The scheme is `http`, `https` or `h2c`, for all the endpoints; every endpoint
 has a port, and an IPv6 address is in brackets (`[fd00::2]:8080`). The policy is `round_robin`,
 `least_request` or `random`. The property has the name in its key, `reverse_cluster.<name>`, and the
-rest as its value.
+rest as its value. The names `direct`, `cache`, `replay`, `chained_proxy` and `other` are the
+proxy's own stats clusters and are refused, in any case and with `.` for `_`.
 
 **A route** is its conditions, ` -> `, and its clusters with their weights, separated by commas:
 

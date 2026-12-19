@@ -841,6 +841,11 @@ final class ClientConnection implements Runnable {
         UpstreamCircuitBreakers.Slot pendingSlot;
         UpstreamCircuitBreakers.Slot requestSlot;
         /**
+         * Whether the last charge was refused by its routed cluster's breaker as a whole ({@link
+         * #chargeUpstream}): no other upstream would be admitted.
+         */
+        boolean clusterFull;
+        /**
          * The {@code max_retries} slot of the retry in progress ({@link
          * UpstreamCircuitBreakers#tryAcquireRetry}), held from the retry's decision until its attempt
          * has an outcome (its final response head, an interim response relayed to the client, or a
@@ -3828,8 +3833,27 @@ final class ClientConnection implements Runnable {
         boolean http3 = mayUseHttp3(ex, mode, hostAndPort);
         // A server known to speak HTTP/3 gets the exchange over it, even when a TCP connection to
         // it is at hand (the one an intercepted CONNECT made, say), which stays for later.
-        ServerConnection conn = http3 && server.http3Origins.http3Port(hostAndPort) >= 0 && directRoute(ex, hostAndPort)
-                ? http3Stream(ex, hostAndPort) : null;
+        ServerConnection conn = null;
+        // The HTTP/3 stream taken before proxyToServerRequest, or null.
+        ServerConnection earlyHttp3 = null;
+        if (http3 && server.http3Origins.http3Port(hostAndPort) >= 0 && directRoute(ex, hostAndPort)) {
+            // Dialed only if the server's breakers (and its cluster's) admit the request: its
+            // max_pending_requests slot is held while it waits for its stream. A refusal is not
+            // answered here: the request goes on as over TCP, where its route's candidates are
+            // admitted after proxyToServerRequest, and a refusal counted and answered (503 UO).
+            // Once the stream is had, or not, nothing stays held (a slot of a refused charge
+            // neither): the request is charged after proxyToServerRequest, as on any connection
+            // at hand. (No slot is held before: proxyRequest gave back every one.)
+            try {
+                if (chargeUpstream(ex, null, hostAndPort, true, true, false) == null) {
+                    conn = http3Stream(ex, hostAndPort);
+                }
+            } finally {
+                releasePending(ex);
+                releaseRequest(ex);
+            }
+            earlyHttp3 = conn;
+        }
         // The chained proxy manager is asked on every request, whatever connection is at hand (a
         // kept-alive one, an HTTP/2 client's stream-owned one, an intercepted or pinned session's),
         // once (lookupFor), and before any connection is taken: no connection is held while it
@@ -4021,17 +4045,24 @@ final class ClientConnection implements Runnable {
 
         // A connection at hand decides the upstream; otherwise the route does, as it is tried (admitRoute).
         if (conn != null) {
+            // (The HTTP/3 stream taken early is only the first of the route's candidates.)
+            boolean early = conn == earlyHttp3;
             UpstreamCircuitBreakers.Resource full;
             try {
-                full = chargeUpstream(ex, conn.chainedProxy, hostAndPort, false, true);
+                full = chargeUpstream(ex, conn.chainedProxy, hostAndPort, false, true, !early);
             } catch (RuntimeException | Error e) {
                 // (A chained proxy's getter threw: the request is not sent on the connection.)
                 giveBack(conn);
                 throw e;
             }
             if (full != null) {
+                // (Nothing was sent on it: an HTTP/3 stream is cancelled.)
                 giveBack(conn);
-                return respondFailure(ex, new ProxyFailure.NoConnectionAvailable(hostAndPort), false);
+                conn = null;
+                if (!early) return respondFailure(ex, new ProxyFailure.NoConnectionAvailable(hostAndPort), false);
+                // The request goes the way of the route's candidates, as over TCP: admitRoute counts
+                // the refusal, and answers it if no other candidate admits it (nor any when it is
+                // the cluster's breaker that is open).
             }
         }
         boolean replayable = ex.bodyReplayable();
@@ -4154,7 +4185,7 @@ final class ClientConnection implements Runnable {
                                 retireRefused);
                     } catch (IOException e) {
                         LOG.log(Level.DEBUG, ex.log + "no HTTP/2 stream to " + hostAndPort + ": " + e.getMessage());
-                        server.stats.cluster(route.getFirst(), hostAndPort).cxPoolOverflow.inc();
+                        clusterStats(ex, route.getFirst(), hostAndPort).cxPoolOverflow.inc();
                         return respondFailure(ex, new ProxyFailure.NoConnectionAvailable(hostAndPort), false);
                     }
                     if (conn != null && LOG.isLoggable(Level.DEBUG)) {
@@ -4176,7 +4207,7 @@ final class ClientConnection implements Runnable {
                                         ? Mode.TUNNEL : mode);
                     } catch (SharedConnectionPool.PoolExhaustedException e) {
                         LOG.log(Level.DEBUG, ex.log + e.getMessage());
-                        server.stats.cluster(route.getFirst(), hostAndPort).cxPoolOverflow.inc();
+                        clusterStats(ex, route.getFirst(), hostAndPort).cxPoolOverflow.inc();
                         return respondFailure(ex, new ProxyFailure.NoConnectionAvailable(hostAndPort), false);
                     } catch (ClientFailure e) {
                         LOG.log(Level.DEBUG, ex.log + "client left before " + hostAndPort + " could be reached: "
@@ -4189,7 +4220,7 @@ final class ClientConnection implements Runnable {
                         ProxyFailure failure = connectFailure(hostAndPort, e);
                         if (ex.retries != null && (failure instanceof ProxyFailure.ConnectFailed
                                 || failure instanceof ProxyFailure.TlsFailed)
-                                && retrying(ex, server.stats.cluster(route.getLast(), hostAndPort),
+                                && retrying(ex, clusterStats(ex, route.getLast(), hostAndPort),
                                         ex.retries.decide(Retries.Failure.CONNECT_FAILURE), "connect failure")) {
                             route = null;
                             retrying = true;
@@ -4303,7 +4334,7 @@ final class ClientConnection implements Runnable {
                 unprocessed = conn;
                 try {
                     ex.undoHopChanges();
-                    conn.cluster.rqRetry.inc();
+                    requestStats(ex, conn).rqRetry.inc();
                     if (e.getCause() instanceof Misdirected) {
                         LOG.log(Level.DEBUG, ex.log + "retrying on a connection of its own after 421 on " + conn);
                         server.stats.http2Upstream.misdirectedRetry.inc();
@@ -4471,7 +4502,7 @@ final class ClientConnection implements Runnable {
         if (tunnels == null || !tunnels.hasAgents(ex.tunnelBackend)) {
             return new ProxyFailure.NoTunnelAgent(ex.tunnelBackend);
         }
-        server.stats.cluster(null, hostAndPort).cxPoolOverflow.inc();
+        clusterStats(ex, null, hostAndPort).cxPoolOverflow.inc();
         return new ProxyFailure.NoConnectionAvailable(hostAndPort);
     }
 
@@ -4605,7 +4636,7 @@ final class ClientConnection implements Runnable {
             stream = server.http3Origins.stream(
                     hostAndPort + mitmPoolKey(Mode.TLS) + ex.destinationAllowanceKey, hostAndPort, trust,
                     ex.flow, ex.log, ProxyUtils.isHEAD(ex.request), Http3Connection.replaySafe(ex.request, noBody),
-                    () -> resolveServer(hostAndPort, ex));
+                    () -> resolveServer(hostAndPort, ex), routedCluster(ex));
             if (stream == null) return null;
             if (stream.newConnection) connected(ex, stream);
             if (LOG.isLoggable(Level.DEBUG)) LOG.log(Level.DEBUG, ex.log + "new stream on the HTTP/3 connection to " + hostAndPort);
@@ -4695,9 +4726,9 @@ final class ClientConnection implements Runnable {
         int code = conn.responseStatus(response);
         Retries.Decision decision = ex.retries.decide(code);
         if (decision == Retries.Decision.NO && ex.retries.retried() > 0) {
-            conn.cluster.rqRetrySuccess.inc();
+            requestStats(ex, conn).rqRetrySuccess.inc();
         }
-        if (retrying(ex, conn.cluster, decision, "status " + code)) {
+        if (retrying(ex, requestStats(ex, conn), decision, "status " + code)) {
             // The attempt's status, for its stats and its trace; the next attempt's replaces it.
             ex.flow.upstreamStatus(code);
             // (Its body is not read: the connection goes, a stream is reset.)
@@ -4972,7 +5003,7 @@ final class ClientConnection implements Runnable {
         // stream, a forwarded CONNECT's connection or one made for this exchange is no client's,
         // and only this exchange has it: no teardown reads the flag before the exchange ends.)
         conn.exchangeHasIt(true);
-        ProxyStats.ClusterStats cluster = conn.cluster;
+        ProxyStats.ClusterStats cluster = requestStats(ex, conn);
         cluster.requestStarted();
         long sentAt = cluster.enabled ? ClientFlowContext.now() : 0;
         RequestPump pump = null;
@@ -6211,7 +6242,7 @@ final class ClientConnection implements Runnable {
                 serverSession = server.http2Origins.session(http2Key,
                         coalescing(ex, mode, hostAndPort, route.getFirst()), Math.max(1000, connectTimeoutMillis(ex)));
             } catch (IOException e) {
-                server.stats.cluster(route.getFirst(), hostAndPort).cxPoolOverflow.inc();
+                clusterStats(ex, route.getFirst(), hostAndPort).cxPoolOverflow.inc();
                 return respondFailure(ex, new ProxyFailure.NoConnectionAvailable(hostAndPort), false);
             }
         }
@@ -6246,7 +6277,7 @@ final class ClientConnection implements Runnable {
                     }
                 } catch (SharedConnectionPool.PoolExhaustedException e) {
                     LOG.log(Level.DEBUG, ex.log + e.getMessage());
-                    server.stats.cluster(route.getFirst(), hostAndPort).cxPoolOverflow.inc();
+                    clusterStats(ex, route.getFirst(), hostAndPort).cxPoolOverflow.inc();
                     return respondFailure(ex, new ProxyFailure.NoConnectionAvailable(hostAndPort), false);
                 } catch (ClientFailure e) {
                     LOG.log(Level.DEBUG, ex.log + "client left before " + hostAndPort + " could be reached: " + e.getCause());
@@ -7520,7 +7551,7 @@ final class ClientConnection implements Runnable {
             } catch (StaleConnection e) {
                 LOG.log(Level.DEBUG, ex.log + "retrying on a new connection after stale " + conn);
                 ex.undoHopChanges();
-                conn.cluster.rqRetry.inc();
+                requestStats(ex, conn).rqRetry.inc();
                 conn.closedByServer = true;
                 conn.close();
                 continue;
@@ -8973,7 +9004,7 @@ final class ClientConnection implements Runnable {
         if (from == null) return;
         ex.exhaustedFrom = null;
         if (tookOver) {
-            if (server.stats.enabled) server.stats.cluster(from, hostAndPort).failover.inc();
+            if (server.stats.enabled) clusterStats(ex, from, hostAndPort).failover.inc();
         } else if (!ex.redialing) {
             connectionFailed(ex);
         }
@@ -9231,7 +9262,7 @@ final class ClientConnection implements Runnable {
         if (handedOver != null) {
             // One taken out of the route ({@link #withoutExhausted}): the first tried takes over from it.
             connecting = true;
-            if (server.stats.enabled) failedCluster = server.stats.cluster(handedOver, hostAndPort);
+            if (server.stats.enabled) failedCluster = clusterStats(ex, handedOver, hostAndPort);
         }
         for (ChainedProxy candidate : route) {
             ChainedProxy proxy = candidate == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION ? null : candidate;
@@ -9244,7 +9275,7 @@ final class ClientConnection implements Runnable {
                 if (reportExhausted(ex, proxy, unprocessedKey(ex, proxy), hostAndPort, exhausted)) {
                     connecting = true;
                     // (The next candidate takes over from it: a failover.)
-                    if (server.stats.enabled) failedCluster = server.stats.cluster(proxy, hostAndPort);
+                    if (server.stats.enabled) failedCluster = clusterStats(ex, proxy, hostAndPort);
                 }
                 last = exhausted;
                 continue;
@@ -9261,12 +9292,17 @@ final class ClientConnection implements Runnable {
                     ex.pendingSlot != null, ex.requestSlot != null);
             if (refused != null) {
                 last = new UpstreamCircuitBreakers.Overflow(refused, upstreamName(proxy, hostAndPort));
+                // (Its cluster as a whole is full: no other upstream would be admitted; counted once.)
+                if (ex.clusterFull) break;
                 continue;
             }
+            boolean[] byCluster = new boolean[1];
             UpstreamCircuitBreakers.Slot connectionSlot =
-                    server.circuitBreakers.tryAcquire(UpstreamCircuitBreakers.Resource.CONNECTIONS, proxy, hostAndPort);
+                    server.circuitBreakers.tryAcquire(UpstreamCircuitBreakers.Resource.CONNECTIONS, proxy, hostAndPort,
+                            routedCluster(ex), byCluster);
             if (connectionSlot == null) {
                 last = connectionOverflow(ex, proxy, hostAndPort);
+                if (byCluster[0]) break;
                 continue;
             }
             // The slot goes with the connection made, or back, however the attempt ends: in the backoff
@@ -9328,7 +9364,7 @@ final class ClientConnection implements Runnable {
                 }
                 last = e;
                 failures++;
-                if (server.stats.enabled) failedCluster = server.stats.cluster(proxy, hostAndPort);
+                if (server.stats.enabled) failedCluster = clusterStats(ex, proxy, hostAndPort);
                 // A name that did not resolve never got as far as connecting.
                 connecting |= !(e instanceof UnknownHostException || e instanceof UnresolvedChainedProxy);
                 if (proxy != null) {
@@ -9373,6 +9409,7 @@ final class ClientConnection implements Runnable {
             if (chargeUpstream(ex, route.get(i), hostAndPort, true, request) == null) {
                 return i == 0 ? route : route.subList(i, route.size());
             }
+            if (ex.clusterFull) return null;
         }
         return null;
     }
@@ -9388,20 +9425,33 @@ final class ClientConnection implements Runnable {
      */
     private UpstreamCircuitBreakers.Resource chargeUpstream(Exchange ex, ChainedProxy proxy, String hostAndPort,
             boolean pending, boolean request) {
+        return chargeUpstream(ex, proxy, hostAndPort, pending, request, true);
+    }
+
+    /**
+     * As {@link #chargeUpstream(Exchange, ChainedProxy, String, boolean, boolean)}; a refusal is
+     * counted only with {@code count}.
+     */
+    private UpstreamCircuitBreakers.Resource chargeUpstream(Exchange ex, ChainedProxy proxy, String hostAndPort,
+            boolean pending, boolean request, boolean count) {
+        boolean[] byCluster = new boolean[1];
+        ex.clusterFull = false;
         if (pending) {
             UpstreamCircuitBreakers.Slot slot = server.circuitBreakers.move(ex.pendingSlot,
-                    UpstreamCircuitBreakers.Resource.PENDING_REQUESTS, proxy, hostAndPort);
+                    UpstreamCircuitBreakers.Resource.PENDING_REQUESTS, proxy, hostAndPort, routedCluster(ex), byCluster);
+            ex.clusterFull = byCluster[0];
             if (slot == null) {
-                requestOverflow(ex, proxy, hostAndPort, UpstreamCircuitBreakers.Resource.PENDING_REQUESTS);
+                if (count) requestOverflow(ex, proxy, hostAndPort, UpstreamCircuitBreakers.Resource.PENDING_REQUESTS);
                 return UpstreamCircuitBreakers.Resource.PENDING_REQUESTS;
             }
             ex.pendingSlot = slot;
         }
         if (request) {
             UpstreamCircuitBreakers.Slot slot = server.circuitBreakers.move(ex.requestSlot,
-                    UpstreamCircuitBreakers.Resource.REQUESTS, proxy, hostAndPort);
+                    UpstreamCircuitBreakers.Resource.REQUESTS, proxy, hostAndPort, routedCluster(ex), byCluster);
+            ex.clusterFull = byCluster[0];
             if (slot == null) {
-                requestOverflow(ex, proxy, hostAndPort, UpstreamCircuitBreakers.Resource.REQUESTS);
+                if (count) requestOverflow(ex, proxy, hostAndPort, UpstreamCircuitBreakers.Resource.REQUESTS);
                 return UpstreamCircuitBreakers.Resource.REQUESTS;
             }
             ex.requestSlot = slot;
@@ -9412,7 +9462,7 @@ final class ClientConnection implements Runnable {
     private void requestOverflow(Exchange ex, ChainedProxy proxy, String hostAndPort, UpstreamCircuitBreakers.Resource r) {
         LOG.log(Level.DEBUG, ex.log + "circuit breaker open: " + r.threshold + " reached for "
                 + upstreamName(proxy, hostAndPort));
-        server.stats.cluster(proxy, hostAndPort).rqPendingOverflow.inc();
+        clusterStats(ex, proxy, hostAndPort).rqPendingOverflow.inc();
     }
 
     /** Counts a connection the upstream's {@code max_connections} breaker refused; returns what to throw. */
@@ -9420,8 +9470,35 @@ final class ClientConnection implements Runnable {
         UpstreamCircuitBreakers.Overflow overflow =
                 new UpstreamCircuitBreakers.Overflow(UpstreamCircuitBreakers.Resource.CONNECTIONS, upstreamName(proxy, hostAndPort));
         LOG.log(Level.DEBUG, ex.log + overflow.getMessage());
-        server.stats.cluster(proxy, hostAndPort).cxOverflow.inc();
+        clusterStats(ex, proxy, hostAndPort).cxOverflow.inc();
         return overflow;
+    }
+
+    /** The reverse proxy's cluster {@code ex}'s request was routed to ({@link #proxyToCluster}), or null. */
+    private static String routedCluster(Exchange ex) {
+        ClusterTarget target = ex == null ? null : ex.clusterTarget;
+        return target == null ? null : target.cluster().name();
+    }
+
+    /**
+     * The stats {@code ex}'s use of the upstream through {@code proxy} to {@code hostAndPort}
+     * counts in: those of the cluster its request was routed to, if any, else the upstream's.
+     */
+    private ProxyStats.ClusterStats clusterStats(Exchange ex, ChainedProxy proxy, String hostAndPort) {
+        return server.stats.cluster(proxy, hostAndPort, routedCluster(ex));
+    }
+
+    /**
+     * The stats {@code ex}'s request on {@code conn} counts in: those of the cluster it was routed
+     * to, else its upstream's own (recorded as the connection was made, {@link
+     * ServerConnection#outlierCluster}), never those of a cluster whose request opened the
+     * connection. A pooled connection counts its own ({@code upstream_cx_*}) in the cluster whose
+     * request opened it, whichever requests it serves after.
+     */
+    private ProxyStats.ClusterStats requestStats(Exchange ex, ServerConnection conn) {
+        String routed = routedCluster(ex);
+        if (routed != null) return server.stats.routes(routed);
+        return conn.outlierCluster != null ? conn.outlierCluster : conn.cluster;
     }
 
     private static String upstreamName(ChainedProxy proxy, String hostAndPort) {
@@ -9515,8 +9592,8 @@ final class ClientConnection implements Runnable {
     /**
      * Counts {@code status} as the result of {@code ex}'s exchange on {@code conn}, which it holds:
      * for the upstream {@code conn} went through as it was made ({@link ServerConnection#outlierKey},
-     * its cluster's stats), so that no chained proxy's getter runs. One whose upstream was not
-     * recorded is counted by its chained proxy.
+     * its own stats, {@link ServerConnection#outlierCluster}), so that no chained proxy's getter
+     * runs. One whose upstream was not recorded is counted by its chained proxy.
      */
     private void outlierResult(Exchange ex, ServerConnection conn, int status) {
         OutlierDetector outliers = server.outlierDetector;
@@ -9527,7 +9604,8 @@ final class ClientConnection implements Runnable {
             return;
         }
         if (outliers == null || via != null || hostAndPort == null || ex.tunnelBackend != null) return;
-        ProxyStats.ClusterStats cluster = conn.cluster;
+        // (The upstream's own stats: not those of the cluster the request was routed to.)
+        ProxyStats.ClusterStats cluster = conn.outlierCluster != null ? conn.outlierCluster : conn.cluster;
         outliers.result(outlierKey, hostAndPort, cluster.name, cluster.outlier, status, outlierRoute(ex, hostAndPort),
                 outlierPeers(ex));
     }
@@ -9580,6 +9658,14 @@ final class ClientConnection implements Runnable {
         UpstreamCircuitBreakers.Slot slot = ex.pendingSlot;
         if (slot != null) {
             ex.pendingSlot = null;
+            slot.release();
+        }
+    }
+
+    private static void releaseRequest(Exchange ex) {
+        UpstreamCircuitBreakers.Slot slot = ex.requestSlot;
+        if (slot != null) {
+            ex.requestSlot = null;
             slot.release();
         }
     }
@@ -9721,7 +9807,7 @@ final class ClientConnection implements Runnable {
                     + (next == null ? "a direct connection" : "chained proxy " + next.getChainedProxyAddress())
                     + " for " + hostAndPort + " after " + failures + " failed attempt" + (failures == 1 ? "" : "s"));
         }
-        ProxyStats.ClusterStats cluster = server.stats.enabled ? server.stats.cluster(next, hostAndPort)
+        ProxyStats.ClusterStats cluster = server.stats.enabled ? clusterStats(ex, next, hostAndPort)
                 : ProxyStats.ClusterStats.NOOP;
         cluster.backoffEngaged.inc();
         cluster.backoffActive.inc();
@@ -9861,7 +9947,7 @@ final class ClientConnection implements Runnable {
         ServerConnection[] holder = new ServerConnection[1];
         FullFlowContext serverContext = new FullFlowContext(ex.flow, hostAndPort, proxy, remote, serverSession(holder));
         ex.attempt = serverContext;
-        ProxyStats.ClusterStats cluster = server.stats.cluster(proxy, hostAndPort);
+        ProxyStats.ClusterStats cluster = clusterStats(ex, proxy, hostAndPort);
 
         // A real attempt starts: its failure is told to filters as its own.
         ex.connectionFailedTold = false;
@@ -9941,6 +10027,7 @@ final class ClientConnection implements Runnable {
                 carrier.http2 = true;
                 carrier.connectedAs = seen;
                 carrier.outlierKey = OutlierDetector.key(seen, hostAndPort);
+                carrier.outlierCluster = server.stats.cluster(seen, hostAndPort);
                 carrier.cluster = cluster;
                 if (cluster.enabled) {
                     carrier.countedAt = ClientFlowContext.now();
@@ -10016,6 +10103,7 @@ final class ClientConnection implements Runnable {
                     active, reader, output, remote, serverContext, server.trackers);
             ServerConnection created = holder[0];
             created.outlierKey = OutlierDetector.key(seen, hostAndPort);
+            created.outlierCluster = server.stats.cluster(seen, hostAndPort);
             created.transport = plain;
             created.tlsPending = deferTls;
             if (mode == Mode.TLS && !deferTls) created.tlsContext = ex.serverTlsContext;
@@ -10378,6 +10466,7 @@ final class ClientConnection implements Runnable {
                             serverSession(holder)), server.trackers);
             holder[0] = conn;
             conn.outlierKey = stream.outlierKey;
+            conn.outlierCluster = stream.outlierCluster;
             ServerConnection created = conn;
             created.transport = tunnel;
             created.through = stream;
@@ -10433,7 +10522,7 @@ final class ClientConnection implements Runnable {
         SSLContext context = serverTlsContext(manager, target, serverContext);
         ex.serverTlsContext = context;
         warnEagerBrowserProfile(ex, context);
-        ProxyStats.ClusterStats cluster = server.stats.cluster(serverContext.getChainedProxy(), hostAndPort);
+        ProxyStats.ClusterStats cluster = clusterStats(ex, serverContext.getChainedProxy(), hostAndPort);
         // The filters' identity, if any, over the names derived from the request.
         TlsServerIdentity identity = tlsIdentity(ex, hostAndPort);
         String serverName = identity != null && identity.serverName() != null ? identity.serverName() : sniHost;
@@ -10994,6 +11083,9 @@ final class ClientConnection implements Runnable {
         // The failure is the timer's doing (it closed the server connection), or came after it expired.
         // (A proxy reported failed that nothing took over from: the exchange's connection failed.)
         handOver(ex, null, false);
+        // The exchange goes no further upstream: what it holds of the circuit breakers goes back
+        // before the filters and the client hear of the failure (a refusal's slots too).
+        releaseUpstreamSlots(ex);
         if (ex.durationUp() && !ex.durationHandled) return durationReached(ex, null);
         ex.flow.failure(failure);
         HttpResponse response = ex.filters.proxyToServerFailure(failure);

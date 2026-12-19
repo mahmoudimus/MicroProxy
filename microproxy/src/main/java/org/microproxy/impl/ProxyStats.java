@@ -139,6 +139,7 @@ final class ProxyStats {
     static final String REPLAY = "replay";
     static final String CHAINED_PROXY = "chained_proxy";
     static final String HOST = "host";
+    static final String ROUTES = "routes";
     static final String OVERFLOW = "overflow";
 
     /** A cluster with stats of its own, and what it is. */
@@ -188,6 +189,27 @@ final class ProxyStats {
      * per request.
      */
     ClusterStats cluster(ChainedProxy proxy, String hostAndPort) {
+        return cluster(proxy, hostAndPort, null);
+    }
+
+    /**
+     * The cluster of what a request routed to the reverse proxy's cluster {@code routed} (null
+     * for one routed to none) uses: that cluster, by its name, whatever endpoint or chained proxy
+     * the request goes to; else as {@link #cluster(ChainedProxy, String)}. No cluster has one of
+     * the fixed clusters' names ({@link org.microproxy.UpstreamCluster#RESERVED}).
+     */
+    ClusterStats cluster(ChainedProxy proxy, String hostAndPort, String routed) {
+        if (routed != null) return routes(routed);
+        return upstreamCluster(proxy, hostAndPort);
+    }
+
+    /** {@code cluster.<name>.*} of the reverse proxy's cluster {@code name}. */
+    ClusterStats routes(String name) {
+        if (!enabled) return direct;
+        return clusters.get(TagExtractor.sanitize(name), ROUTES);
+    }
+
+    private ClusterStats upstreamCluster(ChainedProxy proxy, String hostAndPort) {
         if (!enabled) return direct;
         if (proxy == null || proxy == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION) {
             return registry.perHostClusters() && hostAndPort != null ? clusters.get(TagExtractor.sanitize(hostAndPort), HOST)
@@ -867,8 +889,9 @@ final class ProxyStats {
 
     /**
      * The clusters other than {@code direct}, {@code cache} and {@code replay}: at most {@link
-     * StatsRegistry#maxClusters()}, past which new ones share {@code other} or evict the least
-     * recently used. Lookups of a known cluster take no lock.
+     * StatsRegistry#maxClusters()} besides the reverse proxy's clusters ({@link #ROUTES}, which
+     * the configuration bounds and which are never evicted), past which new ones share {@code
+     * other} or evict the least recently used. Lookups of a known cluster take no lock.
      */
     static final class ClusterTable {
         private final StatsRegistry registry;
@@ -899,7 +922,7 @@ final class ProxyStats {
             try {
                 c = clusters.get(name);
                 if (c != null) return c;
-                if (clusters.size() >= registry.maxClusters()) {
+                if (!ROUTES.equals(kind) && bounded() >= registry.maxClusters()) {
                     if (registry.clusterOverflow() == StatsRegistry.Overflow.OTHER) return other();
                     evictLeastRecentlyUsed();
                 }
@@ -910,6 +933,15 @@ final class ProxyStats {
             } finally {
                 lock.unlock();
             }
+        }
+
+        /** The clusters the cap counts: all but the reverse proxy's. Called under the lock. */
+        private int bounded() {
+            int n = 0;
+            for (ClusterStats c : clusters.values()) {
+                if (!ROUTES.equals(c.kind)) n++;
+            }
+            return n;
         }
 
         private ClusterStats other() {
@@ -924,6 +956,7 @@ final class ProxyStats {
         private void evictLeastRecentlyUsed() {
             ClusterStats oldest = null;
             for (ClusterStats c : clusters.values()) {
+                if (ROUTES.equals(c.kind)) continue;
                 if (oldest == null || c.lastUsed - oldest.lastUsed < 0) oldest = c;
             }
             if (oldest != null && clusters.remove(oldest.name, oldest)) oldest.unregister();
