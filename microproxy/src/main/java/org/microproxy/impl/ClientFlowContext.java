@@ -76,6 +76,16 @@ final class ClientFlowContext extends FlowContext {
     private volatile String requestedBackend;
     /** The agent of the current exchange's tunnel (a relay's or an agent's), or null. */
     private volatile String tunnelAgent;
+    /** The current exchange's per-route filter configs ({@link #setFilterConfig}), or null for none. */
+    private volatile java.util.Map<Class<?>, Object> filterConfigs;
+    /** Set once the current exchange's filters are made: its filter configs are fixed. */
+    private volatile boolean filterConfigsFixed;
+    /**
+     * Where the reverse route the current exchange's request matches as it arrived is looked for,
+     * until it is (null then, and for no routes); and what was found.
+     */
+    private java.util.function.Supplier<RouteTable.Arrival> arrivingRoute;
+    private RouteTable.Arrival arrivedOn = RouteTable.Arrival.NONE;
     /** A relay's current exchange's own client details ({@link #exchangeUser}), or null for the connection's. */
     private volatile ClientDetails exchangeDetails;
     /** The current exchange is to be authenticated, and has not been yet ({@link #unauthenticated}). */
@@ -351,6 +361,12 @@ final class ClientFlowContext extends FlowContext {
         tunnelBackend = null;
         requestedBackend = null;
         tunnelAgent = null;
+        filterConfigs = null;
+        filterConfigsFixed = false;
+        synchronized (this) {
+            arrivingRoute = null;
+            arrivedOn = RouteTable.Arrival.NONE;
+        }
         exchangeDetails = null;
         unauthenticated = false;
         // (A stream's own flow starts no one's, never the connection's.)
@@ -523,6 +539,73 @@ final class ClientFlowContext extends FlowContext {
     @Override
     public Optional<String> requestedTunnelBackend() {
         return Optional.ofNullable(requestedBackend);
+    }
+
+    @Override
+    public <T> void setFilterConfig(Class<T> type, T config) {
+        checkFilterConfig(type, config);
+        synchronized (this) {
+            if (filterConfigsFixed) {
+                throw new IllegalStateException("filter configs are set while the exchange's filters are made"
+                        + " (HttpFiltersSource.filterRequest), not after");
+            }
+            java.util.Map<Class<?>, Object> configs = filterConfigs;
+            if (config == null) {
+                if (configs != null) configs.remove(type);
+                return;
+            }
+            if (configs == null) filterConfigs = configs = new java.util.concurrent.ConcurrentHashMap<>();
+            configs.put(type, config);
+        }
+    }
+
+    @Override
+    public <T> Optional<T> filterConfig(Class<T> type) {
+        java.util.Objects.requireNonNull(type, "type");
+        java.util.Map<Class<?>, Object> configs = filterConfigs;
+        return configs == null ? Optional.empty() : Optional.ofNullable(type.cast(configs.get(type)));
+    }
+
+    /** Forgets the filter configs of an earlier exchange: the current one's filters are about to be made. */
+    void openFilterConfigs() {
+        synchronized (this) {
+            filterConfigs = null;
+            filterConfigsFixed = false;
+            arrivingRoute = null;
+            arrivedOn = RouteTable.Arrival.NONE;
+        }
+    }
+
+    /** Fixes the current exchange's filter configs: its filters are made. */
+    void fixFilterConfigs() {
+        synchronized (this) {
+            filterConfigsFixed = true;
+        }
+    }
+
+    /** Where {@link #reverseRoute} looks, for the current exchange: null for no routes. */
+    synchronized void arrivingRoute(java.util.function.Supplier<RouteTable.Arrival> route) {
+        arrivingRoute = route;
+        arrivedOn = RouteTable.Arrival.NONE;
+    }
+
+    /** The current exchange's arriving route, looked for once (which lets the request copy go). */
+    private synchronized RouteTable.Arrival arrival() {
+        if (arrivingRoute != null) {
+            arrivedOn = arrivingRoute.get();
+            arrivingRoute = null;
+        }
+        return arrivedOn;
+    }
+
+    @Override
+    public Optional<org.microproxy.ReverseRoutes.Route> reverseRoute() {
+        return Optional.ofNullable(arrival().route());
+    }
+
+    @Override
+    public boolean reverseRouteRefused() {
+        return arrival().refused();
     }
 
     /** Records the agent whose tunnel carries the current exchange. */

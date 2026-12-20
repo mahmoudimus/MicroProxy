@@ -165,8 +165,11 @@ class FaultInjectionTest {
         }
         assertEquals(0, faults.abortsInjected());
         assertEquals(0, faults.delaysInjected());
-        // Nothing configured and no header control: the filter is not even installed.
-        assertNull(FaultInjection.builder().abort(0, 503).build().filterRequest(request(Map.of()), new RecordingFlow()));
+        // Nothing configured and no header control: nothing is injected (the filters are still made,
+        // for a per-route config to give them faults).
+        FaultInjection none = FaultInjection.builder().abort(0, 503).build();
+        assertNull(run(none).answer());
+        assertEquals(0, none.abortsInjected());
     }
 
     @Test
@@ -236,7 +239,8 @@ class FaultInjectionTest {
         FaultInjection faults = FaultInjection.builder().abort(0, 503).delay(0, Duration.ofMillis(10)).build();
         assertFalse(faults.headerControl());
         Map<String, String> headers = Map.of(FaultInjection.ABORT_REQUEST, "418", FaultInjection.DELAY_REQUEST, "300");
-        assertNull(faults.filterRequest(request(headers), new RecordingFlow()), "nothing to inject");
+        assertNull(run(faults, headers).answer(), "nothing to inject");
+        assertEquals(0, faults.abortsInjected() + faults.delaysInjected());
         FaultInjection configured = FaultInjection.builder().delay(100, Duration.ofMillis(1)).build();
         Outcome o = run(configured, headers);
         assertNull(o.answer(), "the abort header is ignored");

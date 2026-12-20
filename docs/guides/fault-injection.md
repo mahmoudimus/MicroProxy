@@ -135,8 +135,11 @@ for delays; both work alongside a script.
 ## Differences from Envoy
 
 - Only fixed delays and HTTP aborts: no response rate limit (`x-envoy-fault-throughput-response`),
-  no gRPC status aborts (`x-envoy-fault-abort-grpc-request`), and no per-route or
-  downstream-node settings (`when` covers those).
+  no gRPC status aborts (`x-envoy-fault-abort-grpc-request`), and no downstream-node settings
+  (`when` covers those). Per-route faults come from a script's
+  [`filter_config`](scripting.md#per-route-filter-config) (`"fault": {"abort": "5:503"}`, or `False`
+  for none, header control included), or `FaultInjection.PerRoute` from Java. They replace the
+  filter's delay and abort, and the filter's `when` does not apply to them.
 - Percentages are of 100; a configured one may be fractional (`0.5`).
 - Header control adds the headers' faults to the configured faults instead of replacing them,
   as two Envoy fault filters would (one with the configured faults, one with `header_delay` and

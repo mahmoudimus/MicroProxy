@@ -28,6 +28,8 @@ public final class StarlarkLauncherExtension implements LauncherExtension {
     private boolean reload = true;
     private StarlarkScript.Limits limits = StarlarkScript.Limits.DEFAULT;
     private String name;
+    /** {@code --script-allow-ambiguous-paths}. */
+    private boolean allowAmbiguousPaths;
     /** {@code --script-var} entries and {@code --script-var-file} paths, in command-line order. */
     private final List<Object> vars = new ArrayList<>();
 
@@ -36,6 +38,9 @@ public final class StarlarkLauncherExtension implements LauncherExtension {
         return """
                   --script <file.star>         drive the proxy with a Starlark script (docs/guides/scripting.md)
                   --script-no-reload           do not re-read the script when it changes
+                  --script-allow-ambiguous-paths
+                                               give filter_config a path a server may read as another
+                                               (%2F, //, ;) instead of answering 400
                   --script-var <NAME=VALUE>    a string constant for the script (repeatable)
                   --script-var-file <file>     string constants for the script, from a properties file
                   --script-name <name>         the name the script's hooks.starlark stats are tagged with
@@ -57,6 +62,10 @@ public final class StarlarkLauncherExtension implements LauncherExtension {
             }
             case "--script-no-reload" -> {
                 reload = false;
+                return true;
+            }
+            case "--script-allow-ambiguous-paths" -> {
+                allowAmbiguousPaths = true;
                 return true;
             }
             case "--script-var" -> {
@@ -112,6 +121,7 @@ public final class StarlarkLauncherExtension implements LauncherExtension {
         try {
             proxy = ScriptedProxy.builder(script)
                     .reload(reload)
+                    .allowAmbiguousPathsInFilterConfig(allowAmbiguousPaths)
                     .fallback(bootstrap.getChainProxyManager())
                     .constants(constants)
                     .stats(bootstrap.getStats())

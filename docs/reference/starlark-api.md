@@ -22,6 +22,7 @@ All are optional.
 | `on_websocket_message(msg, ctx)` | for each whole text or binary message of an upgraded WebSocket, in both directions, joined from its frames and inflated (after `on_websocket_frame`, if defined, has seen the frames) | `None` (or `msg`) to send the message with any changes, `False` to drop it, another message to replace it, or a list of messages to send instead (`[]` drops it) |
 | `on_failure(req, failure, ctx)` | when the proxy has to answer the request itself (see [Failure responses](../guides/filters.md#failure-responses)) | `response(...)` to answer, or `None` for the `FailureResponder`'s answer or the default |
 | `upstream_policy(req, ctx)` | once per request, when its filters are made (before `buffer_request` and `on_request`, so `req` is as the client sent it); also for `CONNECT` (see [Per-request retries and limits](../guides/scripting.md#per-request-retries-and-limits)) | `None` for the proxy's settings, or a dict of Envoy's per-route values: `retry_on` (names separated by commas, or a list), `num_retries`, `per_try_timeout_ms`, `retriable_status_codes` (a list of ints, or a string), `max_stream_duration_ms`, `stream_idle_timeout_ms` (`0` turns a limit off). Any retry key makes a [retry policy](../guides/upstream-resilience.md#retry-policy) of its own, from Envoy's defaults. Another key, or a value of the wrong kind, fails the hook: logged, and the proxy's settings stand |
+| `filter_config(req, ctx)` | once per request, while its filters are made (before every filter sees the request, `ext_authz` included, and before `on_request`; never again for a retry); also for `CONNECT`; `req.path` is normalized; a path a server may read as another (`%2F`, `%5C`, a backslash, `//`, `;`, a malformed `%`, a dot segment) is answered `400` without calling it, unless `--script-allow-ambiguous-paths` (see [Per-route filter config](../guides/scripting.md#per-route-filter-config)) | `None` for the filters' own settings, or a dict from `local_rate_limit`, `fault`, `compression`, `mirror` and `ext_authz` to `None`, `False` (the filter off for the request) or the filter's settings. A dict the proxy cannot read, or a failure, sets nothing and answers `500` |
 | `on_frame(frame, ctx)` | for each HTTP/2 and HTTP/3 frame, in each direction and on each side, when the script defines it (see [Frames](../guides/scripting.md#frames)); and for HTTP/3 frames run through an `Http3FramePipeline` | `None` (or the frame) to pass the frame on with any changes, `False` to drop it, another frame to replace it, or a list of frames to replace it with |
 | `on_tcp_start(ctx)`, `on_tcp_message(msg, ctx)`, `on_tcp_end(ctx)` | for raw TCP tunnels, when the script defines one of them (see [Raw TCP](../guides/scripting.md#tcp-hooks)): when a tunnel opens, for the bytes of each read, and when it ends | `on_tcp_message`: `None` (or `True`, or the message) to pass the bytes on with any changes, `False` to drop them, or bytes, a string or another message to replace them |
 | `on_udp_start(ctx)`, `on_udp_message(msg, ctx)`, `on_udp_end(ctx)` | for CONNECT-UDP flows, when the script defines one of them (see [UDP](../guides/scripting.md#udp-hooks)): when a flow opens, for each datagram, and when it ends | `on_udp_message`: as `on_tcp_message`, for one datagram |
@@ -42,7 +43,8 @@ All are optional.
   an origin-form request's is the client connection's. `mirror` (assignable in `on_request`)
   decides whether [request mirrors](../guides/mirroring.md#per-request-from-filters-and-scripts)
   copy the request: `True`, `False`, a target (`"http://host:port"` or `"host:port"`) to copy it
-  there instead, or `None` (the default) to leave it to their share and condition.
+  there instead, or `None` (the default) to leave it to the route's choice from `filter_config`,
+  or without one to their share and condition.
 - `res`: `status`, `reason` (assignable), and `headers`, `body`, `text`, plus `source` and
   `upstream_status` (below).
 - `body` and `text`: the decoded body as bytes or as a string. Both are `None` when the body was
@@ -67,7 +69,10 @@ All are optional.
   (what the calls into scripts for the exchange added up to before this one: `calls`, `time_ms`,
   `steps` and `alloc_bytes`; see [Budgets and measurements](#script-budgets)), `tunnel_backend` (on a
   [reverse-tunnel relay](../guides/reverse-tunnels.md#routing), the backend routing picked, else the one
-  a script asked for, else `None`; the one field a script assigns, below), and `vars`, a dict that lives for
+  a script asked for, else `None`; the one field a script assigns, below), `route` (the
+  [reverse route](../guides/reverse-proxy.md#several-upstreams-routes-and-clusters) the request matched as the client sent it, a dict of
+  `route`, its text, `clusters`, its clusters' names, and `cluster`, its only cluster's name or `None`; `None`
+  without routes or a match), and `vars`, a dict that lives for
   one request so `on_request` can pass values to `on_response`. For a WebSocket it lives as long
   as the connection.
 - `ctx.add_response_flag(flag)`: adds an Envoy [response flag](response-flags.md#response-flags-and-details)

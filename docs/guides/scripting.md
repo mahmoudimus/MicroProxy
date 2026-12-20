@@ -78,6 +78,7 @@ stats](../observability/metrics.md#script-stats).
 | Routing and interception | `upstream`, `allow_mitm`, `on_client_hello` | [Deciding by the ClientHello](#deciding-by-the-clienthello) |
 | Failures | `on_failure` | [Answering failures](#answering-failures) |
 | Retries and limits | `upstream_policy` | [Per-request retries and limits](#per-request-retries-and-limits) |
+| Filter settings per route | `filter_config` | [Per-route filter config](#per-route-filter-config) |
 | Authentication | `authenticate` | [Authenticating clients](#authenticating-clients) |
 | WebSockets | `on_websocket_frame`, `on_websocket_message` | [WebSocket examples](#websocket-examples), [WebSocket message examples](#websocket-message-examples) |
 | HTTP/2 and HTTP/3 frames | `on_frame` | [HTTP/2 and HTTP/3 frames](#frames) |
@@ -143,6 +144,135 @@ budget](upstream-resilience.md#retry-budget); `"retry_on": ""` turns retries off
 methods are retried, and only while the body is replayable, whatever the dict says. A key the
 proxy does not know, or a value of the wrong kind, fails the hook: the failure is logged, and the
 request goes on with the proxy's settings.
+
+## Per-route filter config
+
+`filter_config` gives one exchange its own settings for the extras filters, as Envoy's
+`typed_per_filter_config` gives a route its own: the [local rate limit](rate-limiting.md),
+[fault injection](fault-injection.md), [compression](compression.md),
+[mirroring](mirroring.md) and [external authorization](external-authorization.md). It runs once
+per exchange (a `CONNECT` included), while the exchange's filters are made: before `on_request`,
+and before any filter sees the request, `ext_authz` included, although that filter comes before
+the scripts. A retry, a stale connection's resend or the next chained proxy does not call it again.
+`req` is read-only, as the client sent it but for its path, which is normalized as routes see it
+(`/health/%7E` is `/health/~`). The server gets that path only when a path route rewrites the
+request to it; otherwise it gets the path as the client sent it. A path the server may read
+otherwise is not given to the hook (see below); with the proxy's
+[`--normalize-path`](reverse-proxy.md#path-normalization), `/health/../admin` is `/admin` before
+the hook sees it, and the server gets `/admin`.
+
+```python
+def filter_config(req, ctx):
+    route = ctx.route                      # the reverse route the request matched, or None
+    if req.path == "/health" or req.path.startswith("/health/"):
+        return {"ext_authz": False, "local_rate_limit": False, "compression": False}
+    if route != None and route["cluster"] == "api":
+        return {
+            "local_rate_limit": {"name": "api", "rate": "100/1s", "burst": 200,
+                                 "key": "header:x-api-key", "headers": True},
+            "fault": {"delay": "1:200"},                   # 1% of API calls wait 200 ms
+            "mirror": {"target": "127.0.0.1:8081", "percent": 10},
+        }
+    if req.path.startswith("/static/"):
+        return {"compression": {"min_content_length": 1024,
+                                "content_types": ["text/css", "application/javascript"]}}
+    return None                            # every filter's own config
+```
+
+Each key names a filter; its value is:
+
+- `None`, or the key left out: the filter's own config.
+- `False`: the filter is off for the exchange (Envoy's `disabled: true`). There is no
+  `{"disabled": True}`.
+- A dict: the filter's settings for the exchange, as the table says. For `mirror`, also `True`
+  (copy the request) or a target (`"http://canary:8080"`, `"canary:8080"`), as `req.mirror` takes.
+
+| filter | accepted | refused: stays the filter's own | a dict... |
+|---|---|---|---|
+| `local_rate_limit` | `name` (required: its buckets' name, 1 to 64 characters), `rate` (required: `100/1s`, as `--local-rate-limit`), `burst` (an int, at least the tokens), `key` (`client`, `host`, `user` or `header:<name>`), `shadow`, `headers` (bools), `status` (4xx or 5xx) | `max_keys`, `when` | replaces the limiter's settings; left-out keys take the defaults (key `client`, status `429`), not the limiter's |
+| `fault` | `delay` (`<percent>:<millis>`), `abort` (`<percent>:<status>`) | `max_active_faults`, `header_control`, `when` | replaces the filter's faults; a fault left out is not injected |
+| `compression` | `min_content_length` (an int), `content_types` (a list, or a string separated by commas) | `codings`, `compression_level`, `brotli_quality`, `brotli_window_bits`, `zstd_window_bits` | overlays the compressor's: left-out keys stay its own; with `False` or a dict, the exchange bypasses the [HTTP cache](caching.md) |
+| `mirror` | `target`, `percent` (0 to 100) | `buffer_bytes`, `max_in_flight`, `timeout_ms`, `host_suffix`, `when` | copies `percent` of the requests (default 100) to `target` (default: each mirror's own) |
+| `ext_authz` | `False` only | `service`, `timeout`, `failure_mode_allow`, the headers, the cache, `when` | refused: nothing else about the check is set per route |
+
+- **Before `when`.** A filter given a dict (or, for `mirror`, `True`) applies to the exchange
+  whatever its `when` says; one given `False` does not apply.
+- **The mirror.** `req.mirror`, set in `on_request`, comes after `filter_config`; set to `None`,
+  it goes back to the route's choice.
+- **Rate-limit buckets.**
+  - A per-route config has buckets of its own, named by its `name` and its settings.
+  - A config that changes under a name, as when the script is reloaded with another `rate`, starts
+    with full buckets. Two configs under one name never share buckets.
+  - Make `name` a constant. A name taken from the request gives each value buckets of its own.
+  - The buckets count toward the limiter's `max_keys`, and their requests count in its
+    `local_rate_limit.*` stats.
+- **Turning `ext_authz` off.** This leaves the exchange's request unchecked: it goes to the
+  server as a request `when` leaves out does, without the headers only the service may set.
+  - Keep the condition narrow. A script that returns `"ext_authz": False` for a path a client
+    chooses opens that path to every client.
+  - Each such exchange is logged at `DEBUG` by `org.microproxy.extras.ExternalAuthorization`, and
+    counted in `ext_authz.disabled_by_route`.
+- **Match whole segments.** `req.path.startswith("/health")` also takes `/healthz` and
+  `/health-admin`; compare the path, or `ctx.route`, as the example does.
+- **Paths a server may read as another.** A server may read a path otherwise than the proxy
+  normalizes it:
+  - with `%2F`, `%5C` or a backslash as a slash (`/health%2F..%2Fadmin` is `/admin`);
+  - with empty segments merged (`/health//../admin` is `/admin`);
+  - with `;` parameters dropped (`/health/..;/admin` is `/admin`);
+  - with its own decoding of a `%` that two hex digits do not follow (`/health%2%46..%2%46admin`
+    may be `/health%2F..%2Fadmin`, and so `/admin`);
+  - with dot segments, which the hook would see removed but the server gets as sent
+    (`/health/../admin`, `/health/%2E%2E/admin`).
+
+  So when the script defines `filter_config`, a request whose path has `%2F`, `%5C`, a backslash,
+  an empty segment (`//`), a `;`, a `%` not followed by two hex digits (`/sale/50%/x`) or a dot
+  segment (`.` or `..`, plain or escaped) is answered `400` without calling the hook. With
+  `--normalize-path` the proxy removes dot segments before the hook sees the path, and forwards it
+  so, and the request goes on. A script without the hook leaves such paths alone, and a request
+  the reverse routes refuse (`400`) is not given to the hook either.
+- **Allowing such paths.** Some applications put `;` in their paths, as servlet containers do with
+  `/app;jsessionid=...` when a client keeps no cookies. For them, `--script-allow-ambiguous-paths`
+  (`ScriptedProxy.Builder.allowAmbiguousPathsInFilterConfig(true)`) gives the hook such requests,
+  once, with the path normalized as routes see it. The server may then read the path as another
+  one than the hook saw: a choice made by path, such as `"ext_authz": False` for `/health/`, may
+  apply to `/health//../admin`, which is `/admin` to a server that merges slashes. Turn it on only
+  when the hook's choices do not loosen a check or a limit by path, or when every server behind
+  the proxy reads paths as the proxy normalizes them.
+- **A filter the proxy does not run** ignores its key.
+- **`ctx.route`.**
+  - It is the [reverse route](reverse-proxy.md#several-upstreams-routes-and-clusters) the request matched as the
+    client sent it: a dict with `route` (the route's text), `clusters` (the names of its
+    clusters) and `cluster` (the name of its only cluster, `None` for a weighted split).
+  - It is `None` without reverse routes, or when no route matches. The routes are matched again
+    after the filters, which may change the request.
+  - A split's cluster is drawn only when the request is sent, so the hook cannot see it.
+- **Errors fail closed.** The whole dict is checked before any of it is applied. A dict the proxy
+  cannot read, a failing call or a timeout sets nothing:
+  - the failure is logged;
+  - the request is answered `500 Proxy script error` when the script's filters see it.
+  - Filters before the script, such as `ext_authz`, have run with their own settings by then.
+  - Falling back to the filters' own settings, as `upstream_policy` does, could loosen a limit or
+    a check the script meant to set.
+  - The errors include an unknown filter or key, a refused key (its message says it stays the
+    filter's own), a value of the wrong type, a malformed spec and a value out of range.
+
+From Java, a `filterRequest` gives an exchange the same settings with
+`flow.setFilterConfig(type, config)`. The types are:
+
+- `LocalRateLimiter.PerRoute` (`PerRoute.builder(name, rate)`);
+- `FaultInjection.PerRoute.of(delay, abort)`;
+- `ResponseCompressor.PerRoute.of(min, types)`;
+- `RequestMirror.Choice`;
+- `ExternalAuthorization.PerRoute.DISABLED`.
+
+Each has a `DISABLED` constant, but for `RequestMirror.Choice` (`SKIP`). The rules for calling
+it:
+
+- Only a `filterRequest` may call it. Every source's `filterRequest` runs before any filter's
+  `clientToProxyRequest`, where the filters read their settings, whatever the order of the
+  filters.
+- Once the proxy has made the exchange's filters, a call throws `IllegalStateException`.
+- Settings last until the exchange's next one starts.
 
 ## Authenticating clients
 

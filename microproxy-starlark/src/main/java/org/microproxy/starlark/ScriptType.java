@@ -106,6 +106,7 @@ final class ScriptType extends StarlarkType {
             .put("response_code_details", Types.union(Types.STR, Types.NONE))
             .put("trace_id", Types.union(Types.STR, Types.NONE))
             .put("span_id", Types.union(Types.STR, Types.NONE))
+            .put("route", Types.union(Types.dict(Types.STR, Types.ANY), Types.NONE))
             .buildOrThrow(), false);
 
     static final ScriptType FRAME = new ScriptType("WebSocketFrame", ScriptFrame.class, ImmutableMap.<String, StarlarkType>builder()

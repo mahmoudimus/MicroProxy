@@ -100,9 +100,20 @@ RequestMirror.choose(flow, RequestMirror.Choice.SKIP);                        //
 RequestMirror.choose(flow, RequestMirror.Choice.copyTo("http://canary:8080")); // copy it there
 ```
 
+A script's [`filter_config`](scripting.md#per-route-filter-config) chooses the same way, before
+any filter sees the request, and may copy a share of a route's requests:
+
+- `"mirror": True`, `False`, a target, or `{"target": "canary:8080", "percent": 10}`;
+- from Java, `RequestMirror.Choice.share(10)` or `copyTo(target, 10)`, given with
+  `flow.setFilterConfig(RequestMirror.Choice.class, choice)`.
+
+A choice made with `choose` or `req.mirror` comes after it. Taking that choice back (`choose(flow,
+null)`, `req.mirror = None`) returns the request to the route's config, or to the mirrors' share
+and condition when it has none.
+
 In a [Starlark script](scripting.md), assign `req.mirror` in `on_request`: `True`, `False`, a
-target (`"http://canary:8080"` or `"canary:8080"`), or `None` to leave it to the mirrors. It reads
-back as set (`"http://canary:8080"` for a target):
+target (`"http://canary:8080"` or `"canary:8080"`), or `None` to leave it to the route's
+`filter_config` choice, or without one to the mirrors. It reads back as set (`"http://canary:8080"` for a target):
 
 ```python
 def on_request(req, ctx):

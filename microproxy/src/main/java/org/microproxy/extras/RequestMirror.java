@@ -104,7 +104,10 @@ import org.microproxy.stats.StatsSource;
  * <p>Filters and scripts can decide for one request, as Envoy's per-route mirror policies do:
  * {@link #choose(FlowContext, Choice)} copies it ({@link Choice#COPY}), whatever the share and
  * condition say, does not ({@link Choice#SKIP}), or copies it to another target ({@link
- * Choice#copyTo(String)}); Starlark scripts assign {@code req.mirror}.
+ * Choice#copyTo(String)}); Starlark scripts assign {@code req.mirror}. A {@link Choice} given
+ * as the exchange's per-route config ({@link FlowContext#setFilterConfig}, a script's {@code
+ * filter_config}) decides the same way, after a choice made with {@code choose}; there {@link
+ * Choice#share(double)} and {@link Choice#copyTo(String, double)} copy a share of the requests.
  *
  * <p>Stats ({@link StatsSource}, prefix {@code mirror}): {@code mirror.sent} (copies sent in full
  * whose response head arrived), {@code mirror.dropped} (abandoned when the buffer filled, when too
@@ -223,7 +226,8 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
      * req.mirror}.
      *
      * @param flow the exchange's flow context
-     * @param choice the choice, or null to leave the request to each mirror's share and condition
+     * @param choice the choice, or null to leave the request to the exchange's per-route config
+     *     ({@link FlowContext#setFilterConfig}), or without one to each mirror's share and condition
      */
     public static void choose(FlowContext flow, Choice choice) {
         Objects.requireNonNull(flow, "flow");
@@ -334,6 +338,11 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
     }
 
     private boolean sampled() {
+        return sampled(percent);
+    }
+
+    /** Whether a draw falls within {@code percent} of the requests. */
+    private boolean sampled(double percent) {
         if (percent >= 100) return true;
         if (percent <= 0) return false;
         double draw;
@@ -383,7 +392,9 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
                 if (!(httpObject instanceof HttpRequest request)) return null;
                 decided = true;
                 Choice choice = choice(flow);
-                if (choice != null ? !choice.copy : !drawn) return null;
+                // The exchange's per-route config, after a choice made for the request itself.
+                if (choice == null && flow != null) choice = flow.filterConfig(Choice.class).orElse(null);
+                if (choice != null ? !choice.copy || !sampled(choice.percent) : !drawn) return null;
                 copy = start(request, choice != null && choice.target != null ? choice.target : target);
                 // Without a body the request is whole now, whatever happens to it on the way to the server.
                 if (copy != null && !(request instanceof FullHttpRequest) && copy.length == 0) copy.end(null);
@@ -866,17 +877,49 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
      */
     public static final class Choice {
         /** Copy the request to each mirror's target, whatever their share and condition say. */
-        public static final Choice COPY = new Choice(true, null);
+        public static final Choice COPY = new Choice(true, null, 100);
         /** Do not copy the request. */
-        public static final Choice SKIP = new Choice(false, null);
+        public static final Choice SKIP = new Choice(false, null, 100);
 
         private final boolean copy;
         /** Where to copy the request instead of each mirror's own target; null for theirs. */
         private final Endpoint target;
+        /** The share of requests copied, from 0 to 100. */
+        private final double percent;
 
-        private Choice(boolean copy, Endpoint target) {
+        private Choice(boolean copy, Endpoint target, double percent) {
+            if (!(percent >= 0 && percent <= 100)) {
+                throw new IllegalArgumentException("mirror percentage must be from 0 to 100: " + percent);
+            }
             this.copy = copy;
             this.target = target;
+            this.percent = percent;
+        }
+
+        /**
+         * Copies {@code percent} of the requests to each mirror's target, whatever their own share
+         * and condition say, as Envoy's per-route mirror {@code runtime_fraction}: for a per-route
+         * config, where the choice is drawn for each request it is given to.
+         *
+         * @param percent the share, from 0 to 100
+         * @return the choice
+         * @throws IllegalArgumentException if the share is outside 0 to 100
+         */
+        public static Choice share(double percent) {
+            return new Choice(true, null, percent);
+        }
+
+        /**
+         * Copies {@code percent} of the requests to {@code target}, as {@link #copyTo(String)} and
+         * {@link #share(double)} together.
+         *
+         * @param target {@code http://host[:port]} or {@code host:port}
+         * @param percent the share, from 0 to 100
+         * @return the choice
+         * @throws IllegalArgumentException if {@code target} is not such an address or the share is outside 0 to 100
+         */
+        public static Choice copyTo(String target, double percent) {
+            return new Choice(true, Endpoint.parse(target), percent);
         }
 
         /**
@@ -889,12 +932,20 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
          * @throws IllegalArgumentException if {@code target} is not such an address
          */
         public static Choice copyTo(String target) {
-            return new Choice(true, Endpoint.parse(target));
+            return new Choice(true, Endpoint.parse(target), 100);
         }
 
         /** {@return whether the request is copied} */
         public boolean copies() {
             return copy;
+        }
+
+        /**
+         * {@return the share of requests copied, in percent: 100 but for {@link #share} and {@link
+         * #copyTo(String, double)}}
+         */
+        public double percent() {
+            return percent;
         }
 
         /** {@return the target the request is copied to instead of the mirrors' own, as {@code host:port}} */
@@ -904,17 +955,18 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
 
         @Override
         public boolean equals(Object o) {
-            return o instanceof Choice c && c.copy == copy && Objects.equals(c.target, target);
+            return o instanceof Choice c && c.copy == copy && Objects.equals(c.target, target) && c.percent == percent;
         }
 
         @Override
         public int hashCode() {
-            return Objects.hash(copy, target);
+            return Objects.hash(copy, target, percent);
         }
 
         @Override
         public String toString() {
-            return !copy ? "skip" : target == null ? "copy" : "copy to " + target;
+            String share = percent >= 100 ? "" : " " + percent + "%";
+            return !copy ? "skip" : target == null ? "copy" + share : "copy to " + target + share;
         }
     }
 

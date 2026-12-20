@@ -36,6 +36,8 @@ public class FlowContext {
      * null until the first call, and again when a new exchange starts.
      */
     private volatile ScriptUsage scriptUsage;
+    /** The filter configs of a context made outside the proxy ({@link #setFilterConfig}); null for none. */
+    private volatile Map<Class<?>, Object> ownFilterConfigs;
 
     private static final VarHandle SCRIPT_USAGE;
 
@@ -605,6 +607,96 @@ public class FlowContext {
      */
     public DestinationPolicy.Allowance getDestinationAllowance() {
         return root != this ? root.getDestinationAllowance() : DestinationPolicy.Allowance.NONE;
+    }
+
+    /**
+     * Gives the exchange in progress a per-route config for one filter, as Envoy's {@code
+     * typed_per_filter_config} gives a route one: the filter that reads {@code type} applies it
+     * instead of its own config for this exchange only. Each extras filter has such a type ({@link
+     * org.microproxy.extras.LocalRateLimiter.PerRoute}, {@link
+     * org.microproxy.extras.FaultInjection.PerRoute}, {@link
+     * org.microproxy.extras.ResponseCompressor.PerRoute}, {@link
+     * org.microproxy.extras.RequestMirror.Choice}, {@link
+     * org.microproxy.extras.ExternalAuthorization.PerRoute}); a script's {@code filter_config} hook
+     * sets them.
+     *
+     * <p>Only an {@link HttpFiltersSource#filterRequest} may call it, with the flow it was given:
+     * every source's {@code filterRequest} runs before any filter's {@code clientToProxyRequest},
+     * which is where the filters read their config, whatever their order. Once the proxy has made
+     * the exchange's filters, the configs are fixed: a later call throws, and fails the exchange
+     * as an exception out of a filter does. The configs last until the next exchange on the flow
+     * starts. On a context made outside the proxy they are only kept, for tests.
+     *
+     * @param type the config's type, as the filter reads it
+     * @param config the config, or null to remove the one set
+     * @param <T> the config's type
+     * @throws IllegalStateException once the exchange's filters are made
+     * @throws IllegalArgumentException if {@code config} is not a {@code type}
+     */
+    public <T> void setFilterConfig(Class<T> type, T config) {
+        checkFilterConfig(type, config);
+        if (root != this) {
+            root.setFilterConfig(type, config);
+            return;
+        }
+        synchronized (this) {
+            if (config == null) {
+                if (ownFilterConfigs != null) ownFilterConfigs.remove(type);
+            } else {
+                if (ownFilterConfigs == null) ownFilterConfigs = new ConcurrentHashMap<>();
+                ownFilterConfigs.put(type, config);
+            }
+        }
+    }
+
+    /** Checks {@link #setFilterConfig}'s arguments. */
+    protected static void checkFilterConfig(Class<?> type, Object config) {
+        Objects.requireNonNull(type, "type");
+        if (config != null && !type.isInstance(config)) {
+            throw new IllegalArgumentException("a " + config.getClass().getName() + " is not a " + type.getName());
+        }
+    }
+
+    /**
+     * The per-route config of type {@code type} given to the exchange in progress ({@link
+     * #setFilterConfig}); a filter reads it from its {@code clientToProxyRequest} on.
+     *
+     * @param type the config's type
+     * @param <T> the config's type
+     * @return the config, or empty for none
+     */
+    public <T> Optional<T> filterConfig(Class<T> type) {
+        Objects.requireNonNull(type, "type");
+        if (root != this) return root.filterConfig(type);
+        Map<Class<?>, Object> own = ownFilterConfigs;
+        return own == null ? Optional.empty() : Optional.ofNullable(type.cast(own.get(type)));
+    }
+
+    /**
+     * The reverse route ({@link HttpProxyServerBootstrap#withReverseRoutes}) the exchange's
+     * request matches as the client sent it: known while the filters are made, before they can
+     * change the request, so the route the request then takes may be another. Its cluster is drawn
+     * later, when the request is sent. Empty without routes, when no route matches or the routes
+     * would refuse the request, for a {@code CONNECT}, and on a context made outside the proxy.
+     *
+     * @return the route, or empty
+     */
+    public Optional<ReverseRoutes.Route> reverseRoute() {
+        return root != this ? root.reverseRoute() : Optional.empty();
+    }
+
+    /**
+     * Whether the reverse routes refuse the exchange's request as the client sent it, as they then
+     * answer it {@code 400}: a target that is not a path, more than one host, a path whose hidden
+     * slash ({@code %2F}, {@code %5C}, a backslash) gives it another route, one too costly to match.
+     * Known while the filters are made. A filter source gives such an exchange no per-route config
+     * ({@link #setFilterConfig}): a script's {@code filter_config} is not called for it. False
+     * without routes, for a {@code CONNECT}, and on a context made outside the proxy.
+     *
+     * @return whether the routes refuse the request
+     */
+    public boolean reverseRouteRefused() {
+        return root != this && root.reverseRouteRefused();
     }
 
     /**

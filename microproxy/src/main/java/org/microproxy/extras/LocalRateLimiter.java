@@ -83,11 +83,16 @@ import org.microproxy.stats.StatsSource;
  * its SHA-256 digest, so each tracked key takes a bounded amount of memory however long the header
  * or host it comes from.
  *
+ * <p>A filter or script may give an exchange a {@link PerRoute} config ({@link
+ * FlowContext#setFilterConfig}), as Envoy's per-route local rate limit: it replaces this limiter's
+ * settings and its {@link Builder#when} for the exchange, with buckets of its own, named by {@link
+ * PerRoute#name()}; {@link PerRoute#DISABLED} leaves the exchange unlimited.
+ *
  * <p>The limiter only reads request heads ({@link SelectiveFilters}), so bodies keep the proxy's
  * fast path. This is a request-rate limit, unrelated to {@code withThrottling}, which limits
  * bandwidth.
  */
-public final class LocalRateLimiter implements HttpFiltersSource, StatsSource {
+public final class LocalRateLimiter implements HttpFiltersSource, StatsSource, org.microproxy.ConfigDumpSource {
 
     private static final System.Logger LOG = System.getLogger(LocalRateLimiter.class.getName());
 
@@ -100,9 +105,19 @@ public final class LocalRateLimiter implements HttpFiltersSource, StatsSource {
     /** Starts the stored form of a key that is a digest; never the start of a key kept as it is. */
     private static final char DIGEST_MARK = '#';
 
+    /** Starts the stored form of a per-route key, and never the stored form of another key. */
+    private static final char ROUTE_MARK = '\0';
+
+    /**
+     * The most per-route config names ({@link PerRoute#name()}) a limiter lists ({@link
+     * #perRouteConfigs}); a new name past it takes the place of another. Limiting does not depend on it.
+     */
+    public static final int MAX_ROUTES = 1024;
+
     private final long maxTokens;
     private final long tokensPerFill;
     private final long fillNanos;
+    private final Rate rate;
     private final BiFunction<HttpRequest, FlowContext, String> keyFunction;
     private final BiPredicate<HttpRequest, FlowContext> when;
     private final boolean shadow;
@@ -112,6 +127,8 @@ public final class LocalRateLimiter implements HttpFiltersSource, StatsSource {
     private final LongSupplier clock;
 
     private final Map<String, Bucket> buckets = new ConcurrentHashMap<>();
+    /** The per-route config last seen under each name; at most {@link #MAX_ROUTES}. Guarded by itself for changes. */
+    private final Map<String, PerRoute> routes = new ConcurrentHashMap<>();
     private final Object evictionLock = new Object();
     private final LongAdder enabled = new LongAdder();
     private final LongAdder ok = new LongAdder();
@@ -122,6 +139,7 @@ public final class LocalRateLimiter implements HttpFiltersSource, StatsSource {
         maxTokens = b.maxTokens;
         tokensPerFill = b.tokensPerFill > 0 ? b.tokensPerFill : b.maxTokens;
         fillNanos = b.fillInterval.toNanos();
+        rate = new Rate(maxTokens, tokensPerFill, fillNanos);
         keyFunction = b.key;
         when = b.when;
         shadow = b.shadow;
@@ -164,16 +182,9 @@ public final class LocalRateLimiter implements HttpFiltersSource, StatsSource {
     public static Builder parse(String spec) {
         String[] parts = Objects.requireNonNull(spec, "spec").strip().split(",");
         String rate = parts[0].strip();
-        int slash = rate.indexOf('/');
-        if (slash <= 0) throw new IllegalArgumentException("expected <tokens>/<interval>, such as 100/1s: " + spec);
-        long tokens;
-        try {
-            tokens = Long.parseLong(rate.substring(0, slash).strip());
-        } catch (NumberFormatException e) {
-            throw new IllegalArgumentException("not a number of tokens: " + rate.substring(0, slash), e);
-        }
-        if (tokens <= 0) throw new IllegalArgumentException("tokens must be positive: " + spec);
-        Builder b = builder().tokensPerFill(tokens).maxTokens(tokens).fillInterval(interval(rate.substring(slash + 1)));
+        long tokens = tokens(rate, spec);
+        Builder b = builder().tokensPerFill(tokens).maxTokens(tokens)
+                .fillInterval(interval(rate.substring(rate.indexOf('/') + 1)));
         for (int i = 1; i < parts.length; i++) {
             String option = parts[i].strip();
             String lower = option.toLowerCase(Locale.ROOT);
@@ -191,25 +202,50 @@ public final class LocalRateLimiter implements HttpFiltersSource, StatsSource {
                 }
                 b.maxTokens(burst);
             } else if (lower.startsWith("key=")) {
-                String key = option.substring(4).strip();
-                String k = key.toLowerCase(Locale.ROOT);
-                if (k.equals("client")) {
-                    b.key(byClientIp());
-                } else if (k.equals("host")) {
-                    b.key(byHost());
-                } else if (k.equals("user")) {
-                    b.key(byUser());
-                } else if (k.startsWith("header:") && !key.substring(7).isBlank()) {
-                    b.key(byHeader(key.substring(7).strip()));
-                } else {
-                    throw new IllegalArgumentException("unknown key " + key + "; expected client, host, user or header:<name>");
-                }
+                b.key(keyFunction(keySpec(option.substring(4))));
             } else {
                 throw new IllegalArgumentException("unknown option " + option
                         + "; expected key=..., burst=<n> or headers");
             }
         }
         return b;
+    }
+
+    /** The tokens of {@code <tokens>/<interval>}, checked with its interval. */
+    private static long tokens(String rate, String spec) {
+        int slash = rate.indexOf('/');
+        if (slash <= 0) throw new IllegalArgumentException("expected <tokens>/<interval>, such as 100/1s: " + spec);
+        long tokens;
+        try {
+            tokens = Long.parseLong(rate.substring(0, slash).strip());
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("not a number of tokens: " + rate.substring(0, slash), e);
+        }
+        if (tokens <= 0) throw new IllegalArgumentException("tokens must be positive: " + spec);
+        interval(rate.substring(slash + 1));
+        return tokens;
+    }
+
+    /**
+     * A key's spec as the limiter keeps it: {@code client}, {@code host}, {@code user} or {@code
+     * header:<name>}, the kind in lower case.
+     */
+    private static String keySpec(String key) {
+        String k = key.strip();
+        String lower = k.toLowerCase(Locale.ROOT);
+        if (lower.equals("client") || lower.equals("host") || lower.equals("user")) return lower;
+        if (lower.startsWith("header:") && !k.substring(7).isBlank()) return "header:" + k.substring(7).strip();
+        throw new IllegalArgumentException("unknown key " + key + "; expected client, host, user or header:<name>");
+    }
+
+    /** The key function a {@link #keySpec} names. */
+    private static BiFunction<HttpRequest, FlowContext, String> keyFunction(String spec) {
+        return switch (spec) {
+            case "client" -> byClientIp();
+            case "host" -> byHost();
+            case "user" -> byUser();
+            default -> byHeader(spec.substring(7));
+        };
     }
 
     private static final Pattern INTERVAL = Pattern.compile("(\\d*)\\s*(ms|s|m|h)?");
@@ -356,7 +392,8 @@ public final class LocalRateLimiter implements HttpFiltersSource, StatsSource {
      * be spelled like the digest of another.
      */
     static String storedKey(String key) {
-        if (key.length() <= MAX_KEY_CHARS && (key.isEmpty() || key.charAt(0) != DIGEST_MARK)) return key;
+        boolean marked = !key.isEmpty() && (key.charAt(0) == DIGEST_MARK || key.charAt(0) == ROUTE_MARK);
+        if (key.length() <= MAX_KEY_CHARS && !marked) return key;
         MessageDigest sha256;
         try {
             sha256 = MessageDigest.getInstance("SHA-256");
@@ -365,6 +402,53 @@ public final class LocalRateLimiter implements HttpFiltersSource, StatsSource {
         }
         byte[] digest = sha256.digest(key.getBytes(StandardCharsets.UTF_8));
         return DIGEST_MARK + Base64.getUrlEncoder().withoutPadding().encodeToString(digest);
+    }
+
+    /**
+     * The stored form of {@code key} in the buckets named {@code name}: {@link #ROUTE_MARK} and the
+     * {@link #storedKey} of the name and the key, which no other key's stored form starts with.
+     */
+    static String routeKey(String name, String key) {
+        return ROUTE_MARK + storedKey(name + ROUTE_MARK + key);
+    }
+
+    /**
+     * Notes {@code route} as the config of its name, for {@link #perRouteConfigs}: it takes the place
+     * of the one seen before, and past {@link #MAX_ROUTES} names, of another name's.
+     */
+    private void seen(PerRoute route) {
+        if (route.equals(routes.get(route.name()))) return;
+        synchronized (routes) {
+            if (routes.size() >= MAX_ROUTES && !routes.containsKey(route.name())) {
+                routes.remove(routes.keySet().iterator().next());
+            }
+            routes.put(route.name(), route);
+        }
+    }
+
+    /**
+     * {@inheritDoc}
+     *
+     * <p>{@code per_route}: the per-route config last seen under each name ({@link
+     * #perRouteConfigs}), in name order, each as {@code name} and {@code config}, its text.
+     */
+    @Override
+    public Map<String, Object> configDump() {
+        List<Map<String, Object>> list = new ArrayList<>();
+        for (PerRoute route : perRouteConfigs().values()) {
+            Map<String, Object> m = new java.util.LinkedHashMap<>();
+            m.put("name", route.name());
+            m.put("config", route.toString());
+            list.add(m);
+        }
+        Map<String, Object> dump = new java.util.LinkedHashMap<>();
+        dump.put("per_route", list);
+        return dump;
+    }
+
+    /** {@return the per-route config last seen under each name (at most {@link #MAX_ROUTES}), in name order} */
+    public Map<String, PerRoute> perRouteConfigs() {
+        return java.util.Collections.unmodifiableMap(new java.util.TreeMap<>(routes));
     }
 
     @Override
@@ -421,9 +505,13 @@ public final class LocalRateLimiter implements HttpFiltersSource, StatsSource {
     // Buckets
     // ---------------------------------------------------------------------------------------
 
+    /** A bucket's size and how it fills. */
+    private record Rate(long maxTokens, long tokensPerFill, long fillNanos) {}
+
     /** One key's bucket. Guarded by itself; removed from the map when full or evicted. */
     private static final class Bucket {
         final String key;
+        final Rate rate;
         long tokens;
         /** When the bucket last gained tokens (or was created): fills come every interval after. */
         long lastFill;
@@ -432,51 +520,66 @@ public final class LocalRateLimiter implements HttpFiltersSource, StatsSource {
         /** Taken out of the map: callers that still hold it must look the key up again. */
         boolean removed;
 
-        Bucket(String key, long tokens, long now) {
+        Bucket(String key, Rate rate, long now) {
             this.key = key;
-            this.tokens = tokens;
+            this.rate = rate;
+            this.tokens = rate.maxTokens();
             this.lastFill = now;
             this.lastUsed = now;
         }
     }
 
     /** The outcome for one request: whether it had a token, and the values for the headers. */
-    record Decision(boolean allowed, long remaining, long resetSeconds) {}
+    record Decision(boolean allowed, long remaining, long resetSeconds, long limit) {}
 
     /** Adds the tokens of every whole interval since the last fill. Under the bucket's lock. */
-    private void refill(Bucket b, long now) {
+    private static void refill(Bucket b, long now) {
+        Rate r = b.rate;
         long elapsed = now - b.lastFill;
-        if (elapsed < fillNanos) return;
-        long fills = elapsed / fillNanos;
-        long missing = maxTokens - b.tokens;
-        b.tokens = fills >= (missing + tokensPerFill - 1) / tokensPerFill ? maxTokens : b.tokens + fills * tokensPerFill;
-        b.lastFill += fills * fillNanos;
+        if (elapsed < r.fillNanos()) return;
+        long fills = elapsed / r.fillNanos();
+        long missing = r.maxTokens() - b.tokens;
+        b.tokens = fills >= (missing + r.tokensPerFill() - 1) / r.tokensPerFill() ? r.maxTokens()
+                : b.tokens + fills * r.tokensPerFill();
+        b.lastFill += fills * r.fillNanos();
     }
 
     /** Takes a token for {@code requestKey}, or reports that there is none. */
     Decision take(String requestKey) {
-        String key = storedKey(requestKey);
+        return takeStored(storedKey(requestKey), rate);
+    }
+
+    /**
+     * Takes a token for {@code requestKey} from the buckets of the per-route config {@code route},
+     * named by its name and its settings: a config that changes under a name (a script reloaded)
+     * starts with full buckets, and two configs under one name never share theirs.
+     */
+    Decision take(PerRoute route, String requestKey) {
+        return takeStored(routeKey(route.name() + ROUTE_MARK + route, requestKey), route.rate);
+    }
+
+    private Decision takeStored(String key, Rate rate) {
         while (true) {
             long now = clock.getAsLong();
-            Bucket b = bucketFor(key, now);
+            Bucket b = bucketFor(key, rate, now);
             synchronized (b) {
                 if (b.removed) continue;
                 refill(b, now);
                 b.lastUsed = now;
                 boolean allowed = b.tokens > 0;
                 if (allowed) b.tokens--;
-                long untilFill = Math.max(0, b.lastFill + fillNanos - now);
+                long untilFill = Math.max(0, b.lastFill + b.rate.fillNanos() - now);
                 return new Decision(allowed, b.tokens, (untilFill + TimeUnit.SECONDS.toNanos(1) - 1)
-                        / TimeUnit.SECONDS.toNanos(1));
+                        / TimeUnit.SECONDS.toNanos(1), b.rate.maxTokens());
             }
         }
     }
 
-    private Bucket bucketFor(String key, long now) {
+    private Bucket bucketFor(String key, Rate rate, long now) {
         Bucket b = buckets.get(key);
         if (b != null) return b;
         if (buckets.size() >= maxKeys) evict(now);
-        Bucket created = new Bucket(key, maxTokens, now);
+        Bucket created = new Bucket(key, rate, now);
         b = buckets.putIfAbsent(key, created);
         return b != null ? b : created;
     }
@@ -500,7 +603,7 @@ public final class LocalRateLimiter implements HttpFiltersSource, StatsSource {
                 synchronized (b) {
                     if (b.removed) continue;
                     refill(b, now);
-                    if (b.tokens >= maxTokens) {
+                    if (b.tokens >= b.rate.maxTokens()) {
                         remove(b);
                     } else {
                         partial.add(new Candidate(b, b.lastUsed));
@@ -529,18 +632,18 @@ public final class LocalRateLimiter implements HttpFiltersSource, StatsSource {
         buckets.remove(b.key, b);
     }
 
-    private HttpResponse rejection(Decision d, FlowContext flow) {
+    private static HttpResponse rejection(Decision d, FlowContext flow, HttpResponseStatus status, boolean headers) {
         flow.addResponseFlag(ResponseFlag.RATE_LIMITED);
         flow.setResponseCodeDetails(DETAILS);
         FullHttpResponse response = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, status, DETAILS);
         response.headers().set(HttpHeaderNames.CONTENT_TYPE, "text/plain; charset=utf-8");
         response.headers().set(HttpHeaderNames.CONTENT_LENGTH, response.content().length);
-        if (responseHeaders) addHeaders(response, d);
+        if (headers) addHeaders(response, d);
         return response;
     }
 
-    private void addHeaders(HttpResponse response, Decision d) {
-        response.headers().set("x-ratelimit-limit", Long.toString(maxTokens));
+    private static void addHeaders(HttpResponse response, Decision d) {
+        response.headers().set("x-ratelimit-limit", Long.toString(d.limit()));
         response.headers().set("x-ratelimit-remaining", Long.toString(d.remaining()));
         response.headers().set("x-ratelimit-reset", Long.toString(d.resetSeconds()));
     }
@@ -550,6 +653,8 @@ public final class LocalRateLimiter implements HttpFiltersSource, StatsSource {
         private final FlowContext flow;
         private boolean decided;
         private Decision decision;
+        /** Whether the decision's response carries the x-ratelimit headers. */
+        private boolean headers;
 
         Exchange(FlowContext flow) {
             this.flow = flow;
@@ -564,10 +669,13 @@ public final class LocalRateLimiter implements HttpFiltersSource, StatsSource {
         public HttpResponse clientToProxyRequest(HttpObject httpObject) {
             if (!(httpObject instanceof HttpRequest request) || decided) return null;
             decided = true;
+            PerRoute route = flow == null ? null : flow.filterConfig(PerRoute.class).orElse(null);
+            if (route == PerRoute.DISABLED) return null;
+            if (route != null) seen(route);
             String key;
             try {
-                if (when != null && !when.test(request, flow)) return null;
-                key = keyFunction.apply(request, flow);
+                if (route == null && when != null && !when.test(request, flow)) return null;
+                key = (route != null ? route.keyFunction : keyFunction).apply(request, flow);
             } catch (RuntimeException e) {
                 LOG.log(Level.WARNING, "local rate limit key or when() function failed; not limiting this request", e);
                 return null;
@@ -575,7 +683,7 @@ public final class LocalRateLimiter implements HttpFiltersSource, StatsSource {
             if (key == null) return null;
             Decision d;
             try {
-                d = take(key);
+                d = route != null ? take(route, key) : take(key);
             } catch (RuntimeException e) {
                 // Fail open, as for a failing key function: a limiter bug must not break requests.
                 LOG.log(Level.WARNING, "local rate limiter failed; not limiting this request", e);
@@ -583,6 +691,8 @@ public final class LocalRateLimiter implements HttpFiltersSource, StatsSource {
             }
             enabled.increment();
             decision = d;
+            boolean shadowed = route != null ? route.shadow() : shadow;
+            headers = route != null ? route.responseHeaders() : responseHeaders;
             if (d.allowed()) {
                 ok.increment();
                 return null;
@@ -590,20 +700,252 @@ public final class LocalRateLimiter implements HttpFiltersSource, StatsSource {
             rateLimited.increment();
             if (LOG.isLoggable(Level.DEBUG)) {
                 LOG.log(Level.DEBUG, "[conn " + flow.getConnectionId() + "] over the local rate limit for " + key
-                        + (shadow ? " (shadow mode: let through): " : ": ") + request.method() + " " + request.uri());
+                        + (shadowed ? " (shadow mode: let through): " : ": ") + request.method() + " " + request.uri());
             }
-            if (shadow) return null;
+            if (shadowed) return null;
             enforced.increment();
-            return rejection(d, flow);
+            return rejection(d, flow, route != null ? HttpResponseStatus.valueOf(route.status()) : status, headers);
         }
 
         @Override
         public HttpObject proxyToClientResponse(HttpObject httpObject) {
             Decision d = decision;
-            if (responseHeaders && d != null && httpObject instanceof HttpResponse response) {
+            if (headers && d != null && httpObject instanceof HttpResponse response) {
                 addHeaders(response, d);
             }
             return httpObject;
+        }
+    }
+
+    /**
+     * A per-route config for an exchange ({@link FlowContext#setFilterConfig}), as Envoy's
+     * per-route local rate limit: it replaces the limiter's own settings, and its {@link
+     * Builder#when}, for the exchanges given it. Its buckets are its own, named by {@link #name()}
+     * and its settings, and counted toward the limiter's {@link Builder#maxKeys}; requests are
+     * counted in the limiter's counters. A config that changes under a name, as when a script is
+     * reloaded, starts with full buckets. The name should be a constant: one taken from the request
+     * gives each value buckets of its own. {@link #DISABLED} leaves an exchange unlimited.
+     */
+    public static final class PerRoute {
+        /** Leaves the exchange unlimited, whatever the limiter's {@link Builder#when} says. */
+        public static final PerRoute DISABLED = new PerRoute();
+
+        private final String name;
+        private final long tokensPerFill;
+        private final Duration fillInterval;
+        private final long maxTokens;
+        private final String key;
+        private final boolean shadow;
+        private final boolean responseHeaders;
+        private final int status;
+        final Rate rate;
+        final BiFunction<HttpRequest, FlowContext, String> keyFunction;
+
+        private PerRoute() {
+            name = null;
+            tokensPerFill = 0;
+            fillInterval = null;
+            maxTokens = 0;
+            key = null;
+            shadow = false;
+            responseHeaders = false;
+            status = 0;
+            rate = null;
+            keyFunction = null;
+        }
+
+        private PerRoute(PerRouteBuilder b) {
+            name = b.name;
+            tokensPerFill = b.tokensPerFill;
+            fillInterval = b.fillInterval;
+            maxTokens = b.burst > 0 ? b.burst : b.tokensPerFill;
+            key = b.key;
+            shadow = b.shadow;
+            responseHeaders = b.responseHeaders;
+            status = b.status;
+            rate = new Rate(maxTokens, tokensPerFill, fillInterval.toNanos());
+            keyFunction = keyFunction(key);
+        }
+
+        /**
+         * Starts a per-route config.
+         *
+         * @param name the name of its buckets: 1 to 64 characters, none of them a control character
+         * @param rate {@code <tokens>/<interval>}, as {@link LocalRateLimiter#parse} reads it: {@code 100/1s}
+         * @return a new builder, with the key {@code client}, no burst above {@code tokens}, and
+         *     the status {@code 429}
+         * @throws IllegalArgumentException if the name or the rate is malformed
+         */
+        public static PerRouteBuilder builder(String name, String rate) {
+            return new PerRouteBuilder(name, rate);
+        }
+
+        /** {@return whether this is {@link #DISABLED}} */
+        public boolean disabled() {
+            return this == DISABLED;
+        }
+
+        /** {@return the name of the config's buckets; null for {@link #DISABLED}} */
+        public String name() {
+            return name;
+        }
+
+        /** {@return the size of each key's bucket} */
+        public long maxTokens() {
+            return maxTokens;
+        }
+
+        /** {@return the tokens each bucket gains every {@link #fillInterval()}} */
+        public long tokensPerFill() {
+            return tokensPerFill;
+        }
+
+        /** {@return how often buckets gain {@link #tokensPerFill()} tokens; null for {@link #DISABLED}} */
+        public Duration fillInterval() {
+            return fillInterval;
+        }
+
+        /** {@return the key: {@code client}, {@code host}, {@code user} or {@code header:<name>}} */
+        public String key() {
+            return key;
+        }
+
+        /** {@return whether requests over the limit are only counted} */
+        public boolean shadow() {
+            return shadow;
+        }
+
+        /** {@return whether responses carry the {@code x-ratelimit-*} headers} */
+        public boolean responseHeaders() {
+            return responseHeaders;
+        }
+
+        /** {@return the status of a refusal} */
+        public int status() {
+            return status;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof PerRoute p && Objects.equals(p.name, name) && p.tokensPerFill == tokensPerFill
+                    && Objects.equals(p.fillInterval, fillInterval) && p.maxTokens == maxTokens
+                    && Objects.equals(p.key, key) && p.shadow == shadow && p.responseHeaders == responseHeaders
+                    && p.status == status;
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(name, tokensPerFill, fillInterval, maxTokens, key, shadow, responseHeaders, status);
+        }
+
+        /**
+         * {@return the config as text, without its name: {@code 100/1000ms,burst=200,key=header:x-api-key},
+         * then {@code shadow}, {@code headers} and {@code status=<n>} when they are not the defaults;
+         * {@code disabled} for {@link #DISABLED}}
+         */
+        @Override
+        public String toString() {
+            if (this == DISABLED) return "disabled";
+            StringBuilder sb = new StringBuilder().append(tokensPerFill).append('/').append(fillInterval.toMillis())
+                    .append("ms");
+            if (maxTokens != tokensPerFill) sb.append(",burst=").append(maxTokens);
+            sb.append(",key=").append(key);
+            if (shadow) sb.append(",shadow");
+            if (responseHeaders) sb.append(",headers");
+            if (status != 429) sb.append(",status=").append(status);
+            return sb.toString();
+        }
+    }
+
+    /** Configures a {@link PerRoute}. */
+    public static final class PerRouteBuilder {
+        private final String name;
+        private final long tokensPerFill;
+        private final Duration fillInterval;
+        private long burst;
+        private String key = "client";
+        private boolean shadow;
+        private boolean responseHeaders;
+        private int status = 429;
+
+        private PerRouteBuilder(String name, String rate) {
+            Objects.requireNonNull(name, "name");
+            if (name.isEmpty() || name.length() > 64 || name.chars().anyMatch(c -> c < 0x20 || c == 0x7f)) {
+                throw new IllegalArgumentException("a per-route name has 1 to 64 characters, none of them a control"
+                        + " character");
+            }
+            this.name = name;
+            String r = Objects.requireNonNull(rate, "rate").strip();
+            this.tokensPerFill = tokens(r, rate);
+            this.fillInterval = interval(r.substring(r.indexOf('/') + 1));
+        }
+
+        /**
+         * The bucket's size, when it is more than the tokens per interval.
+         *
+         * @param burst the size, at least the tokens per interval
+         * @return this builder
+         * @throws IllegalArgumentException if it is less
+         */
+        public PerRouteBuilder burst(long burst) {
+            if (burst < tokensPerFill) {
+                throw new IllegalArgumentException("burst must be at least the tokens per interval (" + tokensPerFill
+                        + "): " + burst);
+            }
+            this.burst = burst;
+            return this;
+        }
+
+        /**
+         * The key: {@code client} (the default), {@code host}, {@code user} or {@code header:<name>}.
+         *
+         * @param key the key
+         * @return this builder
+         * @throws IllegalArgumentException for another key
+         */
+        public PerRouteBuilder key(String key) {
+            this.key = keySpec(Objects.requireNonNull(key, "key"));
+            return this;
+        }
+
+        /**
+         * Counts requests over the limit without refusing them.
+         *
+         * @param shadow whether to
+         * @return this builder
+         */
+        public PerRouteBuilder shadow(boolean shadow) {
+            this.shadow = shadow;
+            return this;
+        }
+
+        /**
+         * Sends the {@code x-ratelimit-*} headers.
+         *
+         * @param responseHeaders whether to
+         * @return this builder
+         */
+        public PerRouteBuilder responseHeaders(boolean responseHeaders) {
+            this.responseHeaders = responseHeaders;
+            return this;
+        }
+
+        /**
+         * The status of a refusal (default 429).
+         *
+         * @param status a 4xx or 5xx status
+         * @return this builder
+         * @throws IllegalArgumentException for another
+         */
+        public PerRouteBuilder status(int status) {
+            if (status < 400 || status > 599) throw new IllegalArgumentException("status must be 4xx or 5xx: " + status);
+            this.status = status;
+            return this;
+        }
+
+        /** {@return the per-route config} */
+        public PerRoute build() {
+            return new PerRoute(this);
         }
     }
 

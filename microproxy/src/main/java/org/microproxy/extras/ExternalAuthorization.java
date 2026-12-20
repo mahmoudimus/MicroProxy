@@ -126,7 +126,15 @@ import org.microproxy.stats.StatsSource;
  * the timeout). A {@code CONNECT} is checked like any request, and so are the requests inside an
  * intercepted session. The filter reads request heads only ({@link SelectiveFilters}), so bodies
  * keep the proxy's fast path. Stats: {@code ext_authz.ok}, {@code .denied}, {@code .error}, {@code
- * .failure_mode_allowed} and {@code .cache_hits} ({@link StatsSource}).
+ * .failure_mode_allowed}, {@code .cache_hits} and {@code .disabled_by_route} ({@link StatsSource}).
+ *
+ * <p><b>Turning the check off per route.</b> A filter or script may give an exchange {@link
+ * PerRoute#DISABLED} ({@link FlowContext#setFilterConfig}, a script's {@code filter_config}
+ * returning {@code "ext_authz": False}), as Envoy's per-route {@code disabled: true}: the request
+ * is not checked at all and goes on to the server, as one {@link Builder#when} leaves out does
+ * (the upstream-only headers are still removed from it). That is a hole in the authorization, as
+ * wide as the condition that opens it: each such exchange is logged at {@code DEBUG} and counted
+ * in {@code ext_authz.disabled_by_route}. Nothing else about the check can be changed per route.
  */
 public final class ExternalAuthorization implements HttpFiltersSource, StatsSource, AutoCloseable {
 
@@ -166,6 +174,7 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
     private final LongAdder error = new LongAdder();
     private final LongAdder failureModeAllowed = new LongAdder();
     private final LongAdder cacheHits = new LongAdder();
+    private final LongAdder disabledByRoute = new LongAdder();
     private volatile HttpClient client;
     private volatile GrpcUnaryClient grpcClient;
     /** Guarded by this: no client is made any more. */
@@ -355,6 +364,13 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
         registry.counter(prefix + ".failure_mode_allowed", "Requests let through after a failed check",
                 failureModeAllowed::sum);
         registry.counter(prefix + ".cache_hits", "Requests answered from the authorization cache", cacheHits::sum);
+        registry.counter(prefix + ".disabled_by_route", "Requests not checked because their per-route config"
+                + " turned the check off", disabledByRoute::sum);
+    }
+
+    /** {@return the requests not checked because their per-route config turned the check off} */
+    public long disabledByRouteCount() {
+        return disabledByRoute.sum();
     }
 
     /** {@return {@code ext_authz}, the prefix a proxy registers the filter's stats under} */
@@ -876,6 +892,15 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
         public HttpResponse clientToProxyRequest(HttpObject httpObject) {
             if (!(httpObject instanceof HttpRequest request) || checked) return null;
             checked = true;
+            if (flow != null && flow.filterConfig(PerRoute.class).orElse(null) == PerRoute.DISABLED) {
+                disabledByRoute.increment();
+                if (LOG.isLoggable(Level.DEBUG)) {
+                    LOG.log(Level.DEBUG, "[conn " + flow.getConnectionId() + "] ext_authz turned off by the exchange's"
+                            + " per-route config; not checking " + request.method() + " " + request.uri());
+                }
+                removeUpstreamHeaders(request);
+                return null;
+            }
             try {
                 if (when != null && !when.test(request, flow)) {
                     removeUpstreamHeaders(request);
@@ -939,6 +964,22 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
             flow.addResponseFlag(ResponseFlag.DOWNSTREAM_PROTOCOL_ERROR);
             flow.setResponseCodeDetails("ext_authz_invalid_request");
             return badRequest();
+        }
+    }
+
+    /**
+     * The per-route config of an exchange ({@link FlowContext#setFilterConfig}): only {@link
+     * #DISABLED}, which turns the check off for it (see the class description).
+     */
+    public static final class PerRoute {
+        /** The exchange's request is not checked. */
+        public static final PerRoute DISABLED = new PerRoute();
+
+        private PerRoute() {}
+
+        @Override
+        public String toString() {
+            return "disabled";
         }
     }
 

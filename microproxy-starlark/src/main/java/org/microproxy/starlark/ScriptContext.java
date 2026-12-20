@@ -50,7 +50,10 @@ import org.microproxy.thirdparty.starlark.syntax.TypeConstructor;
  * FlowContext#addResponseFlag} does for filters. {@code tunnel_backend}, the one field a script
  * sets, asks a relay for a backend ({@link FlowContext#requestTunnelBackend}); read, it is the
  * backend routing picked ({@link FlowContext#tunnelBackend}), else the one asked for, else {@code
- * None}.
+ * None}. {@code route} is the reverse route the request matched as the client sent it ({@link
+ * FlowContext#reverseRoute}), a dict: {@code route}, the route's text, {@code clusters}, the names of
+ * its clusters, and {@code cluster}, the name of its only one ({@code None} for a split, drawn when
+ * the request is sent); {@code None} without reverse routes or a route that matches.
  */
 @StarlarkBuiltin(name = "context", doc = "The client and per-request scratch space.")
 public final class ScriptContext implements Structure {
@@ -59,7 +62,7 @@ public final class ScriptContext implements Structure {
             ImmutableList.of("client_ip", "client_port", "user", "connection_id", "tls", "vars", "timings",
                     "script_stats", "client_hello", "forwarded_via", "socks_version", "transparent_quic", "early_data",
                     "protocol",
-                    "failure", "response_flags", "response_code_details", "trace_id", "span_id", "tunnel_backend");
+                    "failure", "response_flags", "response_code_details", "trace_id", "span_id", "tunnel_backend", "route");
 
     private final InetSocketAddress client;
     private final String user;
@@ -141,8 +144,21 @@ public final class ScriptContext implements Structure {
             case "span_id" -> orNone(flow == null ? null : flow.trace().spanId());
             case "tunnel_backend" -> flow == null ? Starlark.NONE
                     : flow.tunnelBackend().or(flow::requestedTunnelBackend).<Object>map(b -> b).orElse(Starlark.NONE);
+            case "route" -> flow == null ? Starlark.NONE
+                    : flow.reverseRoute().<Object>map(ScriptContext::route).orElse(Starlark.NONE);
             default -> null;
         };
+    }
+
+    /** {@code ctx.route}: a reverse route as a dict of its text and the names of its clusters. */
+    private static Dict<String, Object> route(org.microproxy.ReverseRoutes.Route route) {
+        List<String> names = new ArrayList<>();
+        for (org.microproxy.ReverseRoutes.WeightedCluster c : route.clusters()) names.add(c.cluster().name());
+        java.util.Map<String, Object> m = new java.util.LinkedHashMap<>();
+        m.put("route", route.toString());
+        m.put("clusters", StarlarkList.immutableCopyOf(names));
+        m.put("cluster", names.size() == 1 ? names.getFirst() : Starlark.NONE);
+        return Dict.immutableCopyOf(m);
     }
 
     /**

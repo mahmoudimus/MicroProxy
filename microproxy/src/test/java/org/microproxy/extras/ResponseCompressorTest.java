@@ -147,14 +147,15 @@ class ResponseCompressorTest {
                     out.write(BIG, HELD_PREFIX, BIG.length - HELD_PREFIX);
                 }
             }
-            case "/revalidate" -> {
+            case "/revalidate", "/revalidate-png" -> {
                 // Always stale; the validator answers a conditional request with 304, as origins do.
                 String validator = exchange.getRequestHeaders().getFirst("If-None-Match");
                 ifNoneMatch.add(String.valueOf(validator));
                 h.set("ETag", "\"v1\"");
                 h.set("Cache-Control", "max-age=0");
+                if (path.equals("/revalidate-png")) h.set("Content-Type", "image/png");
                 if (validator != null) {
-                    h.remove("Content-Type");
+                    if (path.equals("/revalidate")) h.remove("Content-Type");
                     exchange.sendResponseHeaders(304, -1);
                     exchange.close();
                     return;
@@ -645,6 +646,91 @@ class ResponseCompressorTest {
         HttpResponse<byte[]> none = get(client, url, null);
         assertNull(header(none, "Content-Encoding"));
         assertEquals("\"v1\"", header(none, "ETag"), "the plain variant keeps the strong ETag");
+    }
+
+    @Test
+    void aRevalidatedPlainCachedResponseKeepsItsStrongETag() throws Exception {
+        HttpServer origin = origin();
+        HttpProxyServer proxy = TestBootstrap.bootstrap().withPort(0)
+                .withHttpCache(org.microproxy.cache.HttpCache.builder()
+                        .store(new org.microproxy.cache.MemoryCacheStore(8 << 20)).build())
+                .plusFiltersSource(ResponseCompressor.create())
+                .start();
+        closeables.add(proxy::abort);
+        HttpClient client = TestSupport.client(proxy);
+        String url = TestSupport.url(origin, "/revalidate-png");
+
+        // A type the compressor leaves alone: the client that allows gzip gets the plain body.
+        HttpResponse<byte[]> first = get(client, url, "gzip");
+        assertNull(header(first, "Content-Encoding"));
+        assertEquals("\"v1\"", header(first, "ETag"));
+        assertTrue(header(first, "Cache-Status").endsWith("stored"), header(first, "Cache-Status"));
+        for (int i = 0; i < 2; i++) {
+            HttpResponse<byte[]> again = get(client, url, "gzip");
+            assertTrue(header(again, "Cache-Status").contains("fwd-status=304"), header(again, "Cache-Status"));
+            assertNull(header(again, "Content-Encoding"));
+            assertEquals("\"v1\"", header(again, "ETag"), "the server's own bytes keep its strong ETag");
+            assertArrayEquals(Arrays.copyOf(BIG, 4096), again.body());
+        }
+        assertEquals(List.of("null", "\"v1\"", "\"v1\""), ifNoneMatch);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"off", "min_content_length 8192", "content_types image/png"})
+    void anExchangeWithItsOwnCompressionSettingsBypassesTheCache(String override) throws Exception {
+        ResponseCompressor.PerRoute config = switch (override) {
+            case "off" -> ResponseCompressor.PerRoute.DISABLED;
+            case "min_content_length 8192" -> ResponseCompressor.PerRoute.of(8192, null);
+            default -> ResponseCompressor.PerRoute.of(null, List.of("image/png"));
+        };
+        HttpServer origin = origin();
+        java.util.concurrent.atomic.AtomicBoolean routed = new java.util.concurrent.atomic.AtomicBoolean();
+        HttpProxyServer proxy = TestBootstrap.bootstrap().withPort(0)
+                .withHttpCache(org.microproxy.cache.HttpCache.builder()
+                        .store(new org.microproxy.cache.MemoryCacheStore(8 << 20)).build())
+                .plusFiltersSource(ResponseCompressor.create())
+                .plusFiltersSource((request, flow) -> {
+                    if (routed.get()) {
+                        flow.setFilterConfig(ResponseCompressor.PerRoute.class, config);
+                    }
+                    return null;
+                })
+                .start();
+        closeables.add(proxy::abort);
+        HttpClient client = TestSupport.client(proxy);
+        String url = TestSupport.url(origin, "/revalidate");
+        byte[] plain = Arrays.copyOf(BIG, 4096);
+
+        HttpResponse<byte[]> first = get(client, url, "gzip");
+        assertEquals("gzip", header(first, "Content-Encoding"));
+        assertEquals("W/\"v1\"", header(first, "ETag"));
+        assertTrue(header(first, "Cache-Status").endsWith("stored"), header(first, "Cache-Status"));
+        // The same URL under the route's own settings, which would not compress it: the cache is
+        // neither asked nor filled, and the origin answers in full.
+        routed.set(true);
+        for (int i = 0; i < 2; i++) {
+            HttpResponse<byte[]> bypassed = get(client, url, "gzip");
+            assertEquals(200, bypassed.statusCode());
+            assertEquals("MicroProxy; fwd=bypass; detail=route-compression", header(bypassed, "Cache-Status"));
+            assertNull(header(bypassed, "Content-Encoding"));
+            assertEquals("\"v1\"", header(bypassed, "ETag"));
+            assertArrayEquals(plain, bypassed.body());
+        }
+        // A request for the cache's answer only gets none: 504, and the origin is not asked.
+        HttpResponse<byte[]> onlyCached = client.send(HttpRequest.newBuilder(URI.create(url))
+                .timeout(Duration.ofSeconds(20)).header("Accept-Encoding", "gzip")
+                .header("Cache-Control", "only-if-cached").build(), HttpResponse.BodyHandlers.ofByteArray());
+        assertEquals(504, onlyCached.statusCode());
+        assertEquals("MicroProxy; fwd=bypass; detail=only-if-cached", header(onlyCached, "Cache-Status"));
+        assertEquals(3, ifNoneMatch.size(), ifNoneMatch.toString());
+        // Back under the compressor's own settings: the stored gzip variant is revalidated as before.
+        routed.set(false);
+        HttpResponse<byte[]> again = get(client, url, "gzip");
+        assertTrue(header(again, "Cache-Status").contains("fwd-status=304"), header(again, "Cache-Status"));
+        assertEquals("gzip", header(again, "Content-Encoding"));
+        assertEquals("W/\"v1\"", header(again, "ETag"));
+        assertArrayEquals(plain, HttpBodies.decode("gzip", again.body(), 1 << 20));
+        assertEquals(List.of("null", "null", "null", "W/\"v1\""), ifNoneMatch, "the origin saw every request");
     }
 
     @ParameterizedTest

@@ -181,11 +181,18 @@ Flags change a filter from the `--config` file, keeping the rest of its settings
 ## Stats and access logs
 
 A proxy with metrics registers `ext_authz.ok`, `ext_authz.denied`, `ext_authz.error`,
-`ext_authz.failure_mode_allowed` (Envoy's names) and `ext_authz.cache_hits`; a second filter's go
+`ext_authz.failure_mode_allowed` (Envoy's names), `ext_authz.cache_hits` and
+`ext_authz.disabled_by_route` (requests a per-route config left unchecked); a second filter's go
 under `ext_authz_2`. `authz.stats()` returns the same counts. Refused requests carry the `UAEX`
 [response flag](../reference/response-flags.md) and the details `ext_authz_denied` or
 `ext_authz_error` (`DPE` and `ext_authz_invalid_request` for a request the check cannot carry),
 so `%RESPONSE_FLAGS%` and `%RESPONSE_CODE_DETAILS%` in access logs show them.
 
-Not done yet: sending the request's body to the service, and changing the check per request from a
-Starlark script.
+A script's [`filter_config`](scripting.md#per-route-filter-config) can turn the check off for a
+request (`"ext_authz": False`, or `ExternalAuthorization.PerRoute.DISABLED` from Java), as Envoy's
+per-route `disabled: true`. The request then goes to the server unchecked, as one `when` leaves out
+does. That is a hole in the authorization, as wide as the condition that opens it. Each such
+request is logged at `DEBUG` and counted in `ext_authz.disabled_by_route`. Nothing else about the
+check can be changed per route.
+
+Not done yet: sending the request's body to the service.
