@@ -1,5 +1,6 @@
 package org.microproxy;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -118,6 +119,8 @@ public final class ReverseRoutes {
         private final Pattern pathRegex;
         private final List<HeaderMatch> headers;
         private final List<WeightedCluster> clusters;
+        private final RetryPolicy retryPolicy;
+        private final Duration maxStreamDuration;
 
         private Route(RouteBuilder b) {
             this.host = b.host;
@@ -126,6 +129,8 @@ public final class ReverseRoutes {
             this.pathRegex = b.pathRegex;
             this.headers = List.copyOf(b.headers);
             this.clusters = List.copyOf(b.clusters);
+            this.retryPolicy = b.retryPolicy;
+            this.maxStreamDuration = b.maxStreamDuration;
             if (clusters.isEmpty()) throw new IllegalArgumentException("a route has no cluster: " + this);
             if (clusters.stream().allMatch(c -> c.weight() == 0)) {
                 throw new IllegalArgumentException("every cluster of a route has the weight 0: " + this);
@@ -142,6 +147,7 @@ public final class ReverseRoutes {
          *
          * <pre>{@code
          * host:api.example.com prefix:/v2 header:X-Env=canary -> api*95, api-canary*5
+         * prefix:/slow -> api retry_on:5xx,reset num_retries:2 per_try_timeout_ms:500 max_stream_duration_ms:30000
          * }</pre>
          *
          * <ul>
@@ -152,6 +158,19 @@ public final class ReverseRoutes {
          *   <li>{@code header:<name>} and {@code header:<name>=<value>}, as many as needed, for
          *       {@link RouteBuilder#header(String)} and {@link RouteBuilder#header(String, String)};
          *   <li>{@code any}, alone, for a route without conditions.
+         * </ul>
+         *
+         * <p>After the clusters, options of the route, each {@code <name>:<value>}, as Envoy's
+         * per-route settings (and a script's {@code upstream_policy}):
+         *
+         * <ul>
+         *   <li>{@code retry_on:<conditions>}, Envoy's names separated by commas, {@code
+         *       num_retries:<n>}, {@code per_try_timeout_ms:<ms>} and {@code
+         *       retriable_status_codes:<codes>}, separated by commas: any of them gives the route a
+         *       {@linkplain RouteBuilder#retryPolicy retry policy} of its own, from Envoy's defaults
+         *       for those left out;
+         *   <li>{@code max_stream_duration_ms:<ms>} for {@link RouteBuilder#maxStreamDuration}, 0
+         *       turning the limit off.
          * </ul>
          *
          * <p>A value ends at white space. One that has white space in it, or starts with a double
@@ -204,6 +223,16 @@ public final class ReverseRoutes {
             return clusters;
         }
 
+        /** {@return the route's retry policy ({@link RouteBuilder#retryPolicy}); empty for the proxy's} */
+        public Optional<RetryPolicy> retryPolicy() {
+            return Optional.ofNullable(retryPolicy);
+        }
+
+        /** {@return the route's duration limit ({@link RouteBuilder#maxStreamDuration}); empty for the protocol policy's} */
+        public Optional<Duration> maxStreamDuration() {
+            return Optional.ofNullable(maxStreamDuration);
+        }
+
         /** {@return the route's text, which {@link #parse} reads back} */
         @Override
         public String toString() {
@@ -219,12 +248,28 @@ public final class ReverseRoutes {
             for (WeightedCluster c : clusters) {
                 to.add(c.cluster().name() + (clusters.size() == 1 && c.weight() == 1 ? "" : "*" + c.weight()));
             }
-            return (parts.isEmpty() ? "any" : String.join(" ", parts)) + " -> " + String.join(", ", to);
+            StringBuilder options = new StringBuilder();
+            if (retryPolicy != null) {
+                List<String> on = retryPolicy.retryOn().stream().map(RetryPolicy.RetryOn::envoyName).toList();
+                if (!on.isEmpty()) options.append(" retry_on:").append(String.join(",", on));
+                options.append(" num_retries:").append(retryPolicy.numRetries());
+                retryPolicy.perTryTimeout().ifPresent(t -> options.append(" per_try_timeout_ms:").append(t.toMillis()));
+                if (!retryPolicy.retriableStatusCodes().isEmpty()) {
+                    options.append(" retriable_status_codes:").append(String.join(",",
+                            retryPolicy.retriableStatusCodes().stream().map(String::valueOf).toList()));
+                }
+            }
+            if (maxStreamDuration != null) options.append(" max_stream_duration_ms:").append(maxStreamDuration.toMillis());
+            return (parts.isEmpty() ? "any" : String.join(" ", parts)) + " -> " + String.join(", ", to) + options;
         }
     }
 
     /** Reads a route's text ({@link Route#parse}). */
     private static final class RouteText {
+        /** A route's options, in the order its text has them. */
+        private static final List<String> OPTIONS = List.of("retry_on", "num_retries", "per_try_timeout_ms",
+                "retriable_status_codes", "max_stream_duration_ms");
+
         private final String text;
         private int at;
 
@@ -273,8 +318,66 @@ public final class ReverseRoutes {
             if (given.contains("any") && given.size() > 1) {
                 throw new IllegalArgumentException("any stands alone, without other conditions");
             }
-            for (String to : text.substring(at).split(",", -1)) cluster(route, to.strip(), clusters);
+            // (The options start at the first word with a colon: a cluster's name has none.)
+            String rest = text.substring(at).strip();
+            String[] words = rest.isEmpty() ? new String[0] : rest.split("\\s+");
+            int first = 0;
+            while (first < words.length && words[first].indexOf(':') < 0) first++;
+            String to = String.join(" ", java.util.Arrays.copyOfRange(words, 0, first));
+            for (String c : to.split(",", -1)) cluster(route, c.strip(), clusters);
+            options(route, java.util.Arrays.copyOfRange(words, first, words.length));
             return route.build();
+        }
+
+        /** The route's options ({@link Route#parse}), each {@code <name>:<value>}. */
+        private static void options(RouteBuilder route, String[] words) {
+            Set<String> given = new HashSet<>();
+            RetryPolicy.Builder retry = null;
+            for (String word : words) {
+                int colon = word.indexOf(':');
+                String name = colon < 0 ? word : word.substring(0, colon);
+                String value = colon < 0 ? "" : word.substring(colon + 1);
+                if (colon < 0 || !OPTIONS.contains(name)) {
+                    throw new IllegalArgumentException("\"" + word + "\" is not an option (expected "
+                            + String.join(", ", OPTIONS.stream().map(o -> o + ":<value>").toList())
+                            + "; commas separate clusters, and a value has no white space)");
+                }
+                if (!given.add(name)) throw new IllegalArgumentException(name + " is given twice");
+                if (value.isEmpty()) throw new IllegalArgumentException(name + " has no value");
+                if (name.equals("max_stream_duration_ms")) {
+                    route.maxStreamDuration(Duration.ofMillis(millis(name, value)));
+                    continue;
+                }
+                if (retry == null) retry = RetryPolicy.builder();
+                switch (name) {
+                    case "retry_on" -> retry.retryOn(RetryPolicy.parseRetryOn(value));
+                    case "num_retries" -> retry.numRetries(count(name, value));
+                    case "per_try_timeout_ms" -> retry.perTryTimeout(Duration.ofMillis(millis(name, value)));
+                    case "retriable_status_codes" -> retry.retriableStatusCodes(RetryPolicy.parseStatusCodes(value));
+                    default -> throw new AssertionError(name);
+                }
+            }
+            if (retry != null) route.retryPolicy(retry.build());
+        }
+
+        /** A count, from 0 to {@link Integer#MAX_VALUE}. */
+        private static int count(String name, String value) {
+            long n = millis(name, value);
+            if (n > Integer.MAX_VALUE) {
+                throw new IllegalArgumentException(name + " is at most " + Integer.MAX_VALUE + ": " + value);
+            }
+            return (int) n;
+        }
+
+        /**
+         * A non-negative whole number: milliseconds, or a count; up to 13 digits, as {@link
+         * RouteBuilder#MAX_DURATION_MILLIS} has. Each setting checks its own range.
+         */
+        private static long millis(String name, String value) {
+            if (!value.matches("[0-9]{1,13}")) {
+                throw new IllegalArgumentException(name + " is a whole number, at least 0: \"" + value + "\"");
+            }
+            return Long.parseLong(value);
         }
 
         /** Whether the arrow is next, which is then passed; else the next condition is. */
@@ -357,8 +460,77 @@ public final class ReverseRoutes {
         private Pattern pathRegex;
         private final List<HeaderMatch> headers = new ArrayList<>();
         private final List<WeightedCluster> clusters = new ArrayList<>();
+        private RetryPolicy retryPolicy;
+        private Duration maxStreamDuration;
 
         private RouteBuilder() {}
+
+        /**
+         * Gives the requests this route takes a retry policy of their own, instead of the proxy's
+         * ({@link HttpProxyServerBootstrap#withRetryPolicy}), as Envoy's per-route {@code
+         * retry_policy}: it replaces the proxy's whole, except that a policy without a {@link
+         * RetryPolicy#budget() budget} keeps the proxy policy's. A filter's or script's choice
+         * for the request ({@link HttpFilters#retryPolicy()}) comes first. Retries stay in the
+         * cluster the request drew. The route's text ({@link Route#toString()}) has its {@code
+         * retry_on}, {@code num_retries}, {@code per_try_timeout} and {@code
+         * retriable_status_codes} only: its backoff, budget, {@code retry_non_idempotent} and
+         * {@code max_replay_bytes} are not written, and a route read from text has the defaults.
+         *
+         * @param policy the policy
+         * @return this builder
+         * @throws IllegalArgumentException if it retries on nothing ({@link RetryPolicy#retryOn()}
+         *     empty), or its per-try timeout is not whole milliseconds, as the route's text has it,
+         *     or is over {@value #MAX_DURATION_MILLIS} ms
+         */
+        public RouteBuilder retryPolicy(RetryPolicy policy) {
+            Objects.requireNonNull(policy, "policy");
+            if (policy.retryOn().isEmpty()) {
+                throw new IllegalArgumentException("a route's retry policy has no retry_on: it would replace the"
+                        + " proxy's with one that retries nothing; to retry nothing on the route, give retry_on"
+                        + " with num_retries 0");
+            }
+            if (policy.perTryTimeout().isPresent() && policy.perTryTimeout().get().getNano() % 1_000_000 != 0) {
+                throw new IllegalArgumentException("a route's per_try_timeout is in whole milliseconds: "
+                        + policy.perTryTimeout().get());
+            }
+            if (policy.perTryTimeout().isPresent()
+                    && policy.perTryTimeout().get().compareTo(Duration.ofMillis(MAX_DURATION_MILLIS)) > 0) {
+                throw new IllegalArgumentException("a route's per_try_timeout is at most " + MAX_DURATION_MILLIS + " ms: "
+                        + policy.perTryTimeout().get());
+            }
+            this.retryPolicy = policy;
+            return this;
+        }
+
+        /** The longest {@link #maxStreamDuration}: as long as a time in nanoseconds can be. */
+        public static final long MAX_DURATION_MILLIS = Long.MAX_VALUE / 1_000_000;
+
+        /**
+         * Limits how long the exchanges this route takes may last, from the request's first byte
+         * to the response's last, instead of what the {@link ProtocolPolicy} of the client's
+         * protocol says ({@link ProtocolPolicy#maxStreamDuration()}), as Envoy's per-route {@code
+         * max_stream_duration}. A filter's or script's limit for the exchange ({@link
+         * HttpFilters#maxStreamDuration()}) comes first. The limit counts from the request's
+         * start, though it is known only once the request is routed.
+         *
+         * @param limit the limit, in whole milliseconds; {@link Duration#ZERO} turns it off for
+         *     these exchanges
+         * @return this builder
+         * @throws IllegalArgumentException if it is negative, not whole milliseconds, or over {@value
+         *     #MAX_DURATION_MILLIS} ms
+         */
+        public RouteBuilder maxStreamDuration(Duration limit) {
+            Objects.requireNonNull(limit, "limit");
+            if (limit.isNegative()) throw new IllegalArgumentException("max_stream_duration is negative: " + limit);
+            if (limit.getNano() % 1_000_000 != 0) {
+                throw new IllegalArgumentException("max_stream_duration is in whole milliseconds: " + limit);
+            }
+            if (limit.compareTo(Duration.ofMillis(MAX_DURATION_MILLIS)) > 0) {
+                throw new IllegalArgumentException("max_stream_duration is at most " + MAX_DURATION_MILLIS + " ms: " + limit);
+            }
+            this.maxStreamDuration = limit;
+            return this;
+        }
 
         /**
          * Matches one host: the request's {@code Host} (HTTP/2 and HTTP/3 {@code :authority}),
@@ -445,6 +617,11 @@ public final class ReverseRoutes {
          *
          * <p>A client can send any header. Where a filter alone should decide, it must also remove
          * or overwrite the client's.
+         *
+         * <p>A request whose body the proxy read whole first (for a retry policy, or for the
+         * filters) is sent with a {@code Content-Length} and no {@code Expect} or {@code
+         * Transfer-Encoding}; the routes still match those fields as the client sent them, unless
+         * a filter set one of them otherwise.
          *
          * @param name the header's name, other than {@code Host}
          * @param value the value, without white space around it

@@ -81,6 +81,11 @@ final class ClusterBalancer {
         return cluster.name();
     }
 
+    /** {@return the cluster, for its own settings} */
+    UpstreamCluster cluster() {
+        return cluster;
+    }
+
     /** The endpoints as {@code host:port}: the group outlier detection's {@code max_ejection_percent} is of. */
     List<String> hostsAndPorts() {
         return hostsAndPorts;

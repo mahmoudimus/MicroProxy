@@ -171,8 +171,8 @@ gets `400`, so one request costs a bounded time; still, prefer prefixes, and pos
 
 Requests in progress are this proxy's own, WebSockets included until they close.
 
-- **Retries.** A request the [retry policy](upstream-resilience.md) sends again goes to an endpoint it has not
-  tried, if one is in service, in the same cluster. Without a retry policy, a failed
+- **Retries.** A request the [retry policy](upstream-resilience.md), its route's or the proxy's, sends
+  again goes to an endpoint it has not tried, if one is in service, in the same cluster. Without a retry policy, a failed
   connection is the request's failure (`502`): it does not move on by itself.
 - **Outlier detection.** An ejected endpoint is passed over; with all of them ejected the request
   gets `503` with the `UH` flag. `max_ejection_percent` is of the cluster's endpoints: at
@@ -200,7 +200,10 @@ Each `--reverse-cluster` (`reverse_cluster.<name>`) gives one cluster, and each 
 has a port, and an IPv6 address is in brackets (`[fd00::2]:8080`). The policy is `round_robin`,
 `least_request` or `random`. The property has the name in its key, `reverse_cluster.<name>`, and the
 rest as its value. The names `direct`, `cache`, `replay`, `chained_proxy` and `other` are the
-proxy's own stats clusters and are refused, in any case and with `.` for `_`.
+proxy's own stats clusters and are refused, in any case and with `.` for `_`. After the endpoints,
+`connect_timeout_ms:<ms>` gives the cluster's endpoints their own connect timeout, instead of
+`--connect-timeout`'s (Envoy's cluster `connect_timeout`); a filter's
+`proxyToServerConnectTimeout()` still comes first.
 
 **A route** is its conditions, ` -> `, and its clusters with their weights, separated by commas:
 
@@ -213,6 +216,36 @@ proxy's own stats clusters and are refused, in any case and with `.` for `_`.
 | `header:X-Env=canary`, `header:X-Env` | `header("X-Env", "canary")`, `header("X-Env")` |
 | `any`, alone | none: every request |
 
+- After the clusters, a route may have settings of its own, as Envoy's per-route ones:
+
+  | text | the Java setting |
+  |---|---|
+  | `retry_on:5xx,reset`, `num_retries:2`, `per_try_timeout_ms:500`, `retriable_status_codes:409,429` | `retryPolicy(...)` |
+  | `max_stream_duration_ms:30000`, `0` for no limit | `maxStreamDuration(...)` |
+
+  A route's retry settings need `retry_on`: the others alone would give it a policy that retries
+  nothing (for no retries on the route, `retry_on` with `num_retries:0`). They give the route a
+  retry policy of its own, with Envoy's defaults for the ones left out, which replaces the proxy's
+  (`--retry-on` and the rest) for its requests; only the proxy policy's `--retry-budget` carries
+  over to a route policy without one. The duration limit replaces the client protocol's
+  `max_stream_duration` for the route's exchanges and still counts from the request's start, over a
+  body read ahead too. A request a `clientToProxyRequest` filter sends from a route with a limit to
+  one without, or to an absolute URI off the routes, has the protocol's limit again. Both settings'
+  milliseconds go up to 9223372036854. A route built in Java may have a policy with a
+  backoff, a budget, `retry_non_idempotent` or `max_replay_bytes`: its text, as the admin config
+  dump shows it, does not have those. A filter's or script's `retryPolicy()` and
+  `maxStreamDuration()` for a request come before the route's. A body is read ahead, for the route's
+  policy to send it again, only on a route with one, chosen by the request as it arrives: a
+  `clientToProxyRequest` filter that sends it to another route leaves the body read or streamed as
+  the first route said, and a streamed body is not sent again; with `num_retries:0` it is never read
+  ahead. A body read whole for it, or for the filters
+  (`getMaximumRequestBufferSizeInBytes`), is sent with its `Content-Length`, without `Expect` or
+  `Transfer-Encoding` (the proxy answered `100 Continue` itself); the routes still match those
+  fields as the client sent them, unless a filter set one of them to something else. A request the
+  routes would refuse (`400`, above) is not read ahead, so it gets its answer without sending its
+  body. A duration limit that comes during a retry's backoff ends the wait and the exchange (`408`):
+  no attempt follows it. Example: `'prefix:/slow -> api retry_on:5xx num_retries:2
+  max_stream_duration_ms:60000'`.
 - White space separates the conditions and surrounds the arrow. A value that has white space in it,
   or starts with a double quote, goes in double quotes, with the double quotes in it doubled:
   `header:X-Note="say ""hi"" -> now"`. Commas, `=`, `->` and backslashes mean nothing in a value and
