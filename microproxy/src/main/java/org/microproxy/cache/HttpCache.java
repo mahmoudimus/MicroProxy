@@ -69,6 +69,12 @@ import org.microproxy.http.HttpVersion;
  *       whatever their age and directives; anything not stored gets {@code 504}.
  * </ul>
  *
+ * <p>An exchange given a per-route compression config ({@link
+ * org.microproxy.extras.ResponseCompressor.PerRoute}, as a script's {@code filter_config} gives one)
+ * neither looks up nor stores: entries are made only under the compressor's own settings, which its
+ * handling of a {@code 304} assumes. Its response carries {@code Cache-Status: MicroProxy;
+ * fwd=bypass; detail=route-compression}.
+ *
  * <p>A response fetched by an exchange with a {@linkplain org.microproxy.HttpFilters#destinationAllowance()
  * destination allowance} is never stored: it may come from a server other clients must not reach. Such
  * an exchange can still be answered with what the others stored.
@@ -82,6 +88,8 @@ import org.microproxy.http.HttpVersion;
  * responses as they leave the other filters.
  */
 public final class HttpCache implements HttpFiltersSource {
+
+    private static final System.Logger LOG = System.getLogger(HttpCache.class.getName());
 
     /** Statuses cacheable by default, so a heuristic lifetime may apply (RFC 9110 section 15.1). */
     static final Set<Integer> HEURISTIC_STATUSES = Set.of(200, 203, 204, 206, 300, 301, 308, 404, 405, 410, 414, 501);
@@ -312,6 +320,8 @@ public final class HttpCache implements HttpFiltersSource {
         private boolean answered;
         private boolean sawServerResponse;
         private long requestTime;
+        /** Set when the exchange has a per-route compression config: it neither looks up nor stores. */
+        private boolean bypassed;
 
         Filters(FlowContext ctx) {
             this.ctx = ctx;
@@ -335,8 +345,22 @@ public final class HttpCache implements HttpFiltersSource {
             if ((!get && !head) || req.headers().contains("Range")) {
                 return offline ? answer(gatewayTimeout("offline mode: only cached GET requests are served"), "fwd=bypass; detail=offline") : null;
             }
-            cacheable = get;
             requestCc = CacheControl.of(req.headers(), true);
+            if (compressionOverridden()) {
+                // Entries are made only under the compressor's own settings: a stored variant and
+                // the 304s that revalidate it are then described alike.
+                LOG.log(System.Logger.Level.DEBUG, () -> "not caching " + key
+                        + ": the exchange has a per-route compression config");
+                bypassed = true;
+                head = false;
+                if (offline) {
+                    return answer(gatewayTimeout("offline mode: not cached under a per-route compression config"),
+                            "fwd=bypass; detail=offline");
+                }
+                return requestCc.has("only-if-cached") ? answer(gatewayTimeout("not cached under a per-route "
+                        + "compression config"), "fwd=bypass; detail=only-if-cached") : null;
+            }
+            cacheable = get;
             CachedResponse stored = select(store.get(key), req);
             if (stored != null && shared && req.headers().contains("Authorization")
                     && !allowsAuthorized(stored.cacheControl())) {
@@ -405,6 +429,7 @@ public final class HttpCache implements HttpFiltersSource {
                 if (status < 400) invalidate(res);
                 return httpObject;
             }
+            if (bypassed) return tag(res, "fwd=bypass; detail=route-compression");
             if (!cacheable && !head) return httpObject;
             if (status == 304 && candidate != null && validatorsAdded) {
                 CachedResponse updated = candidate.revalidated(res.headers(), requestTime, now);
@@ -452,6 +477,15 @@ public final class HttpCache implements HttpFiltersSource {
             answered = true;
             tag(response, status);
             return response;
+        }
+
+        /**
+         * Whether the exchange has a per-route compression config ({@link
+         * org.microproxy.extras.ResponseCompressor.PerRoute}): off, or other settings than the
+         * compressor's own.
+         */
+        private boolean compressionOverridden() {
+            return ctx != null && ctx.filterConfig(org.microproxy.extras.ResponseCompressor.PerRoute.class).isPresent();
         }
 
         /** Whether the stored response may be used for a request with {@code Authorization}. */

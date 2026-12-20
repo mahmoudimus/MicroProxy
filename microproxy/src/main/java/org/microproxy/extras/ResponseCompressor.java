@@ -99,6 +99,11 @@ import org.microproxy.thirdparty.jaybrotli.config.EncoderOptions;
  * the server sends goes on to the client at once, decodable up to there. A response that a filter
  * buffered ({@link org.microproxy.http.FullHttpResponse}) is compressed whole.
  *
+ * <p>A filter or script may give an exchange a {@link PerRoute} config ({@link
+ * FlowContext#setFilterConfig}), as Envoy's per-route compressor config: its minimum length and
+ * media types replace the compressor's for that exchange, the settings it leaves out stay the
+ * compressor's; {@link PerRoute#DISABLED} leaves the response as it is, without {@code Vary}.
+ *
  * <p>Put the compressor last among the filters: filters after it see compressed bodies. Its
  * filters implement {@link SelectiveFilters}, so only the responses it compresses lose the
  * proxy's raw-relay fast path. With metrics on, a proxy registers its stats under {@code
@@ -170,6 +175,7 @@ public final class ResponseCompressor implements HttpFiltersSource, StatsSource 
     private final List<String> contentTypes;
     private final Set<String> exactTypes;
     private final List<String> typePrefixes;
+    private final Settings settings;
     private final int compressionLevel;
     private final int brotliQuality;
     private final int brotliWindowBits;
@@ -193,6 +199,7 @@ public final class ResponseCompressor implements HttpFiltersSource, StatsSource 
         }
         exactTypes = Set.copyOf(exact);
         typePrefixes = List.copyOf(prefixes);
+        settings = new Settings(minContentLength, exactTypes, typePrefixes);
         compressionLevel = b.compressionLevel;
         brotliQuality = b.brotliQuality;
         brotliWindowBits = b.brotliWindowBits;
@@ -315,7 +322,7 @@ public final class ResponseCompressor implements HttpFiltersSource, StatsSource 
         // Read now, before other filters can change what the server is told the client accepts.
         List<String> accepted = originalRequest.headers().getAllElements(HttpHeaderNames.ACCEPT_ENCODING);
         boolean acceptHeader = originalRequest.headers().contains(HttpHeaderNames.ACCEPT_ENCODING);
-        return new Exchange(choose(accepted, codings), acceptHeader);
+        return new Exchange(choose(accepted, codings), acceptHeader, flowContext);
     }
 
     /**
@@ -381,12 +388,30 @@ public final class ResponseCompressor implements HttpFiltersSource, StatsSource 
     }
 
     /** Why a response is not compressed, or null when it may be. */
-    private String ineligible(HttpResponse response, long length) {
+    private static String ineligible(HttpResponse response, long length, Settings settings) {
         int code = response.status().code();
         if (!hasBody(code)) return "no body";
         if (code == 206) return "partial content";
         if (length == 0) return "empty";
-        return unsuitable(response, length, false);
+        return unsuitable(response, length, false, settings);
+    }
+
+    /** The settings an exchange is compressed by: the compressor's, or a {@link PerRoute} config's over them. */
+    private record Settings(int minContentLength, Set<String> exactTypes, List<String> typePrefixes) {
+
+        /** {@code types} split into exact types and the prefixes of the {@code type/*} ones. */
+        static Settings of(int minContentLength, List<String> types) {
+            Set<String> exact = new LinkedHashSet<>();
+            List<String> prefixes = new java.util.ArrayList<>();
+            for (String type : types) {
+                if (type.endsWith("/*")) {
+                    prefixes.add(type.substring(0, type.length() - 1));
+                } else {
+                    exact.add(type);
+                }
+            }
+            return new Settings(minContentLength, Set.copyOf(exact), List.copyOf(prefixes));
+        }
     }
 
     /**
@@ -394,7 +419,7 @@ public final class ResponseCompressor implements HttpFiltersSource, StatsSource 
      * or null when it may be; {@code untypedPasses} lets a response without {@code Content-Type}
      * pass, as a {@code 304} usually is.
      */
-    private String unsuitable(HttpResponse response, long length, boolean untypedPasses) {
+    private static String unsuitable(HttpResponse response, long length, boolean untypedPasses, Settings settings) {
         HttpHeaders headers = response.headers();
         for (String coding : headers.getAllElements(HttpHeaderNames.CONTENT_ENCODING)) {
             if (!coding.equalsIgnoreCase("identity")) return "already encoded";
@@ -405,10 +430,12 @@ public final class ResponseCompressor implements HttpFiltersSource, StatsSource 
         for (String directive : headers.getAllElements("Cache-Control")) {
             if (directive.strip().equalsIgnoreCase("no-transform")) return "no-transform";
         }
-        if (length >= 0 && length < minContentLength) return "content length too small";
+        if (length >= 0 && length < settings.minContentLength()) return "content length too small";
         if (untypedPasses && !headers.contains(HttpHeaderNames.CONTENT_TYPE)) return null;
         String type = HttpBodies.mediaType(response);
-        if (!exactTypes.contains(type) && typePrefixes.stream().noneMatch(type::startsWith)) return "content type";
+        if (!settings.exactTypes().contains(type) && settings.typePrefixes().stream().noneMatch(type::startsWith)) {
+            return "content type";
+        }
         return null;
     }
 
@@ -487,10 +514,36 @@ public final class ResponseCompressor implements HttpFiltersSource, StatsSource 
         /** Set once the response is being compressed piece by piece. */
         private BodyEncoder encoder;
         private Counters counts;
+        private final FlowContext flow;
+        /** The settings the response is judged by, once known; null for a {@link PerRoute#DISABLED} exchange. */
+        private Settings judgedBy;
+        private boolean judged;
 
-        Exchange(String coding, boolean acceptHeader) {
+        Exchange(String coding, boolean acceptHeader, FlowContext flow) {
             this.coding = coding;
             this.acceptHeader = acceptHeader;
+            this.flow = flow;
+        }
+
+        /**
+         * The settings for this exchange: the compressor's, or its per-route config's over them;
+         * null when that config turns compression off. Read with the response, once the
+         * exchange's filters are made.
+         */
+        private Settings settings() {
+            if (judged) return judgedBy;
+            judged = true;
+            PerRoute route = flow == null ? null : flow.filterConfig(PerRoute.class).orElse(null);
+            if (route == PerRoute.DISABLED) {
+                judgedBy = null;
+            } else if (route == null) {
+                judgedBy = settings;
+            } else {
+                Settings types = route.contentTypes == null ? settings : Settings.of(0, route.contentTypes);
+                judgedBy = new Settings(route.minContentLength != null ? route.minContentLength : minContentLength,
+                        types.exactTypes(), types.typePrefixes());
+            }
+            return judgedBy;
         }
 
         /**
@@ -501,7 +554,8 @@ public final class ResponseCompressor implements HttpFiltersSource, StatsSource 
          */
         @Override
         public int responseBufferSizeInBytes(HttpResponse response) {
-            held = coding != null && declaredLength(response) < 0 && ineligible(response, -1) == null;
+            Settings st = settings();
+            held = st != null && coding != null && declaredLength(response) < 0 && ineligible(response, -1, st) == null;
             return held ? 1 : 0;
         }
 
@@ -527,6 +581,8 @@ public final class ResponseCompressor implements HttpFiltersSource, StatsSource 
                 encoder.end();
                 encoder = null;
             }
+            Settings st = settings();
+            if (st == null) return response;
             boolean full = response instanceof FullHttpMessage;
             long length = full ? ((FullHttpMessage) response).content().length : declaredLength(response);
             // Held whole: the origin declared no length, so no minimum applies to what arrived.
@@ -536,14 +592,14 @@ public final class ResponseCompressor implements HttpFiltersSource, StatsSource 
             int code = response.status().code();
             // Envoy's rules: too small whenever Content-Length is below the minimum; no Accept-Encoding
             // counted only for responses with a body that are long enough to compress.
-            boolean tooSmall = declared >= 0 && declared < minContentLength;
+            boolean tooSmall = declared >= 0 && declared < st.minContentLength();
             if (tooSmall) contentLengthTooSmall.increment();
             if (!acceptHeader && !tooSmall && hasBody(code) && length != 0) noAcceptHeader.increment();
-            String why = heldWhole && length == 0 ? "empty" : ineligible(response, declared);
+            String why = heldWhole && length == 0 ? "empty" : ineligible(response, declared, st);
             if (why != null) {
                 if (coding != null) {
                     counters.get(coding).notCompressed.increment();
-                    if (code == 304 && unsuitable(response, declaredLength(response), true) == null) {
+                    if (code == 304 && unsuitable(response, declaredLength(response), true, st) == null) {
                         // What it revalidates may be a response compressed here, whose ETag was
                         // weakened: a cache merging this 304 must not get the strong one back.
                         describeCompressed(response.headers());
@@ -767,6 +823,63 @@ public final class ResponseCompressor implements HttpFiltersSource, StatsSource 
         @Override
         public void end() {
             // Heap only: nothing to release.
+        }
+    }
+
+    /**
+     * A per-route compressor config for an exchange ({@link FlowContext#setFilterConfig}), as
+     * Envoy's {@code CompressorPerRoute}: a minimum length and media types that replace the
+     * compressor's for the exchange (a setting left out stays the compressor's), or {@link
+     * #DISABLED}. The codings and the encoders' settings stay the compressor's.
+     */
+    public static final class PerRoute {
+        /** Leaves the exchange's response as it is. */
+        public static final PerRoute DISABLED = new PerRoute(null, null);
+
+        final Integer minContentLength;
+        final List<String> contentTypes;
+
+        private PerRoute(Integer minContentLength, List<String> contentTypes) {
+            this.minContentLength = minContentLength;
+            this.contentTypes = contentTypes;
+        }
+
+        /**
+         * A per-route config of the settings given, as {@link Builder#minContentLength} and
+         * {@link Builder#contentTypes} take them.
+         *
+         * @param minContentLength the smallest {@code Content-Length} compressed, or null for the compressor's
+         * @param contentTypes the media types compressed, or null for the compressor's
+         * @return the config
+         * @throws IllegalArgumentException as the builder's methods do
+         */
+        public static PerRoute of(Integer minContentLength, Collection<String> contentTypes) {
+            Builder b = builder();
+            if (minContentLength != null) b.minContentLength(minContentLength);
+            if (contentTypes != null) b.contentTypes(contentTypes);
+            return new PerRoute(minContentLength, contentTypes == null ? null : List.copyOf(b.contentTypes));
+        }
+
+        /** {@return whether this is {@link #DISABLED}} */
+        public boolean disabled() {
+            return this == DISABLED;
+        }
+
+        /** {@return the minimum length it sets, or empty for the compressor's} */
+        public java.util.OptionalInt minContentLength() {
+            return minContentLength == null ? java.util.OptionalInt.empty() : java.util.OptionalInt.of(minContentLength);
+        }
+
+        /** {@return the media types it sets, or empty for the compressor's} */
+        public java.util.Optional<List<String>> contentTypes() {
+            return java.util.Optional.ofNullable(contentTypes);
+        }
+
+        @Override
+        public String toString() {
+            if (this == DISABLED) return "disabled";
+            return "min_content_length=" + (minContentLength == null ? "default" : minContentLength)
+                    + ",content_types=" + (contentTypes == null ? "default" : String.join(";", contentTypes));
         }
     }
 

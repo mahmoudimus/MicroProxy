@@ -2568,11 +2568,20 @@ final class ClientConnection implements Runnable {
         HttpFilters filters = NOOP;
         if (server.filtersSource.getClass() != HttpFiltersSourceAdapter.class) {
             HttpRequest original = copy(request);
+            ex.flow.openFilterConfigs();
+            RouteTable routes = server.routes;
+            // The route as the request arrived, for the filters (a script's filter_config), looked for when asked.
+            if (routes != null) {
+                HttpRequest arrived = copy(request);
+                ex.flow.arrivingRoute(() -> routes.arriving(arrived));
+            }
             filters = server.filtersSource.filterRequest(original, ex.flow);
             // Built filters that a source (such as a lambda) returned as they are still get the
             // per-exchange state their logger needs; bound ones return themselves.
             if (filters instanceof HttpFiltersBuilder.Built built) filters = built.filterRequest(original, ex.flow);
         }
+        // The filters read their per-route configs from now on: none is set after this.
+        ex.flow.fixFilterConfigs();
         ex.filters = filters != null ? filters : NOOP;
         java.time.Duration streamIdle = ex.filters.streamIdleTimeout();
         if (streamIdle != null) streamIdleTimeout(channel, streamIdle);
@@ -8552,10 +8561,12 @@ final class ClientConnection implements Runnable {
         HttpFilters filters = NOOP;
         if (server.filtersSource.getClass() != HttpFiltersSourceAdapter.class) {
             HttpRequest original = copy(connect);
+            flowContext.openFilterConfigs();
             filters = server.filtersSource.filterRequest(original, flowContext);
             if (filters instanceof HttpFiltersBuilder.Built built) filters = built.filterRequest(original, flowContext);
             if (filters == null) filters = NOOP;
         }
+        flowContext.fixFilterConfigs();
         quicFilters = filters;
         if (filters.clientToProxyRequest(connect) != null) {
             return new QuicDecision(QuicVerdict.DROP, "a filter answered its CONNECT");

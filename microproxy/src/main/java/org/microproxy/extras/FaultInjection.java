@@ -49,6 +49,10 @@ import org.microproxy.stats.StatsSource;
  *
  * <ol>
  *   <li>Requests for which {@link Builder#when when} is false are left alone.
+ *   <li>A filter or script may give an exchange a {@link PerRoute} config ({@link
+ *       FlowContext#setFilterConfig}), as Envoy's per-route fault config: its delay and abort
+ *       replace the filter's, whatever {@code when} says; {@link PerRoute#DISABLED} injects none.
+ *       Header control and the limit on active faults stay the filter's.
  *   <li>The delay is drawn first, then the abort, each with its own percentage. A request can be
  *       both delayed and aborted: it is answered once the delay has passed, with both flags.
  *   <li>A {@code CONNECT} is never aborted with a 2xx status, which would tell the client its
@@ -195,7 +199,7 @@ public final class FaultInjection implements HttpFiltersSource, StatsSource {
 
     @Override
     public HttpFilters filterRequest(HttpRequest originalRequest, FlowContext flowContext) {
-        if (!headerControl && !delayConfigured() && !abortConfigured()) return null;
+        // (Even with nothing configured: a per-route config, set while the filters are made, may add faults.)
         return new Exchange(flowContext);
     }
 
@@ -322,7 +326,10 @@ public final class FaultInjection implements HttpFiltersSource, StatsSource {
         public HttpResponse clientToProxyRequest(HttpObject httpObject) {
             if (!(httpObject instanceof HttpRequest request) || seen) return null;
             seen = true;
-            if (when != null) {
+            PerRoute route = flow == null ? null : flow.filterConfig(PerRoute.class).orElse(null);
+            if (route == PerRoute.DISABLED) return null;
+            if (route == null && !headerControl && !delayConfigured() && !abortConfigured()) return null;
+            if (route == null && when != null) {
                 try {
                     if (!when.test(request, flow)) return null;
                 } catch (RuntimeException e) {
@@ -333,8 +340,13 @@ public final class FaultInjection implements HttpFiltersSource, StatsSource {
             // The configured faults are drawn first, as without header control; the headers'
             // faults are drawn after them and can only add to them.
             boolean connect = HttpMethod.CONNECT.equals(request.method());
-            Duration wait = delayConfigured() && draw(delayPercent) ? delay : Duration.ZERO;
-            int status = abortConfigured() && abortable(abortStatus, connect) && draw(abortPercent) ? abortStatus : 0;
+            double delayShare = route != null ? route.delayPercent : delayPercent;
+            Duration delayBy = route != null ? route.delay : delay;
+            double abortShare = route != null ? route.abortPercent : abortPercent;
+            int abortWith = route != null ? route.abortStatus : abortStatus;
+            Duration wait = delayShare > 0 && !delayBy.isZero() && draw(delayShare) ? delayBy : Duration.ZERO;
+            int status = abortShare > 0 && abortWith != 0 && abortable(abortWith, connect) && draw(abortShare)
+                    ? abortWith : 0;
             if (headerControl) {
                 long millis = headerNumber(request, DELAY_REQUEST);
                 if (millis > 0 && draw(headerPercent(request, DELAY_REQUEST_PERCENTAGE))) {
@@ -389,6 +401,77 @@ public final class FaultInjection implements HttpFiltersSource, StatsSource {
 
         private void release() {
             if (holding.compareAndSet(true, false)) active.decrementAndGet();
+        }
+    }
+
+    /**
+     * A per-route fault config for an exchange ({@link FlowContext#setFilterConfig}), as Envoy's
+     * per-route {@code HTTPFault}: its delay and abort replace the filter's, and a fault it leaves
+     * out is not injected; the filter's {@link Builder#when} does not apply to it. {@link
+     * #DISABLED} injects no fault, not even by header control.
+     */
+    public static final class PerRoute {
+        /** No fault for the exchange. */
+        public static final PerRoute DISABLED = new PerRoute(0, Duration.ZERO, 0, 0);
+
+        final double delayPercent;
+        final Duration delay;
+        final double abortPercent;
+        final int abortStatus;
+
+        private PerRoute(double delayPercent, Duration delay, double abortPercent, int abortStatus) {
+            this.delayPercent = delayPercent;
+            this.delay = delay;
+            this.abortPercent = abortPercent;
+            this.abortStatus = abortStatus;
+        }
+
+        /**
+         * A per-route config of {@code delay} and {@code abort}, in the forms of {@code --fault-delay}
+         * ({@code <percent>:<millis>}) and {@code --fault-abort} ({@code <percent>:<status>}).
+         *
+         * @param delay the delay, or null for none
+         * @param abort the abort, or null for none
+         * @return the config
+         * @throws IllegalArgumentException if a spec is malformed or out of range
+         */
+        public static PerRoute of(String delay, String abort) {
+            Builder b = builder();
+            if (delay != null) b.delay(delay);
+            if (abort != null) b.abort(abort);
+            return new PerRoute(b.delayPercent, b.delay, b.abortPercent, b.abortStatus);
+        }
+
+        /** {@return whether this is {@link #DISABLED}} */
+        public boolean disabled() {
+            return this == DISABLED;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof PerRoute p && p.delayPercent == delayPercent && p.delay.equals(delay)
+                    && p.abortPercent == abortPercent && p.abortStatus == abortStatus
+                    && (p == DISABLED) == (this == DISABLED);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(delayPercent, delay, abortPercent, abortStatus);
+        }
+
+        /** {@return {@code delay=<percent>:<millis>,abort=<percent>:<status>}, the faults it has, or {@code disabled}} */
+        @Override
+        public String toString() {
+            if (this == DISABLED) return "disabled";
+            StringBuilder sb = new StringBuilder();
+            if (delayPercent > 0 && !delay.isZero()) {
+                sb.append("delay=").append(delayPercent).append(':').append(delay.toMillis());
+            }
+            if (abortPercent > 0 && abortStatus != 0) {
+                if (!sb.isEmpty()) sb.append(',');
+                sb.append("abort=").append(abortPercent).append(':').append(abortStatus);
+            }
+            return sb.isEmpty() ? "none" : sb.toString();
         }
     }
 

@@ -29,7 +29,10 @@ MicroProxy.bootstrap().plusFiltersSource(limiter).start();
   client's IP address without one), `byHeader(name)` (the header's value; requests without it are
   not limited), or any `(request, flow) -> String`. A `null` key leaves the request unlimited.
 - **Scope:** `when((request, flow) -> ...)` limits only the requests it accepts, as a per-route
-  limit does in Envoy; the others are not counted. Use one limiter per route for different limits.
+  limit does in Envoy; the others are not counted. For different limits on different routes, give
+  each route a [per-route config](scripting.md#per-route-filter-config) from a script's
+  `filter_config` (or `LocalRateLimiter.PerRoute` from Java), with buckets of its own, or use one
+  limiter per route.
 - **Over the limit:** the answer is `429 Too Many Requests` (`status(int)` changes it, 4xx or 5xx)
   with the body `local_rate_limited`, the `RL` [response flag](../reference/response-flags.md)
   and `local_rate_limited` in the response code details.

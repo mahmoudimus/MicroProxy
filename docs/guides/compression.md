@@ -95,7 +95,8 @@ and the same headers are removed, so that a cache that merges the `304` into its
 compressed response keeps the weak `ETag`. A `304` rarely says what it revalidates, so this
 happens unless its own headers rule compression out: `no-transform`, a `Content-Encoding`, a
 `Content-Length` below the minimum, or a `Content-Type` that is not listed. Envoy passes the `304`
-unchanged.
+unchanged. This is judged by the compressor's own settings, so the proxy's [cache](caching.md) is
+not used by an exchange given compression settings of its own by a script's `filter_config`.
 
 ## Streaming
 
@@ -131,6 +132,13 @@ is compressed whole, and its `Content-Length` is set to the compressed size.
 
 `Deflater` has no window setting, so gzip and deflate always use zlib's 32 KiB window. Envoy's
 gzip compressor defaults to a 4 KiB window (`window_bits` 12).
+
+A request may have its own `minContentLength` and `contentTypes`, as Envoy's `CompressorPerRoute`
+does. They come from a script's [`filter_config`](scripting.md#per-route-filter-config)
+(`"compression": {"min_content_length": 1024}`) or from `ResponseCompressor.PerRoute` in Java, and
+the settings left out stay the compressor's. `False` (`PerRoute.DISABLED`) leaves that request's
+response as it is, without `Vary`. The codings and the encoders' settings are the compressor's
+alone.
 
 ## Order among the filters
 

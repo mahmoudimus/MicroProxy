@@ -374,6 +374,7 @@ final class AdminConfigDump {
         }
         boot.put("mitm", mitm);
         boot.put("filters", filters(server.filtersSource));
+        boot.put("filter_configs", filterConfigs(server.filtersSource));
         List<String> trackers = new ArrayList<>();
         for (ActivityTracker t : b.activityTrackers) trackers.add(t.getClass().getName());
         boot.put("activity_trackers", trackers);
@@ -527,6 +528,27 @@ final class AdminConfigDump {
         List<String> names = new ArrayList<>();
         addFilters(source, names);
         return names;
+    }
+
+    /**
+     * The settings of the filters sources that give some ({@link org.microproxy.ConfigDumpSource}),
+     * in the order of {@link #filters}: each one's class name as {@code filter}, then its settings.
+     */
+    private static List<Map<String, Object>> filterConfigs(HttpFiltersSource source) {
+        List<Map<String, Object>> configs = new ArrayList<>();
+        addFilterConfigs(source, configs);
+        return configs;
+    }
+
+    private static void addFilterConfigs(HttpFiltersSource source, List<Map<String, Object>> configs) {
+        if (source instanceof HttpFiltersChain chain) {
+            for (HttpFiltersSource s : chain.sources()) addFilterConfigs(s, configs);
+        } else if (source instanceof org.microproxy.ConfigDumpSource dumped) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("filter", source.getClass().getName());
+            m.putAll(dumped.configDump());
+            configs.add(m);
+        }
     }
 
     private static void addFilters(HttpFiltersSource source, List<String> names) {

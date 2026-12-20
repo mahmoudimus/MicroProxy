@@ -154,6 +154,29 @@ final class RouteTable {
         return match < 0 ? Early.NONE : new Early(routes.get(match), false);
     }
 
+    /**
+     * The route {@code request} takes as it is now, as {@link #early} looks for it but whatever the
+     * routes' settings: none for no route, a {@code CONNECT}, or one the routes refuse, which is
+     * marked refused.
+     */
+    Arrival arriving(HttpRequest request) {
+        if (ProxyUtils.isCONNECT(request)) return Arrival.NONE;
+        int match = decide(request, request.uri());
+        if (match == REFUSED) return Arrival.REFUSED;
+        return match < 0 ? Arrival.NONE : new Arrival(routes.get(match), false);
+    }
+
+    /**
+     * What {@link #arriving} finds.
+     *
+     * @param route the route; null for none
+     * @param refused whether the routes refuse the request
+     */
+    record Arrival(Route route, boolean refused) {
+        static final Arrival NONE = new Arrival(null, false);
+        static final Arrival REFUSED = new Arrival(null, true);
+    }
+
     /** What {@link #decide} gives for a request {@link #route} refuses. */
     private static final int REFUSED = -2;
 

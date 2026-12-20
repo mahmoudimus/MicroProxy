@@ -141,6 +141,15 @@ import org.microproxy.thirdparty.starlark.eval.Tuple;
  *       HttpFilters#maxStreamDuration()}) and {@code stream_idle_timeout_ms} ({@link
  *       HttpFilters#streamIdleTimeout()}). A dict with another key or a value of the wrong kind
  *       fails the hook.
+ *   <li>{@code filter_config(req, ctx)}: once per exchange, while its filters are made (before
+ *       {@code on_request} and before every filter sees the request; never again for a retry),
+ *       per-route configs for the extras filters, as Envoy's {@code typed_per_filter_config}:
+ *       {@code None}, or a dict from {@code local_rate_limit}, {@code fault}, {@code compression},
+ *       {@code mirror} and {@code ext_authz} to {@code None} (the filter's own config), {@code
+ *       False} (off for the exchange) or the filter's settings (see {@link ScriptFilterConfig}).
+ *       {@code req} is read-only, as the client sent it; {@code ctx.route} is the reverse route
+ *       it matches. A failing call, or a dict it cannot read, sets nothing and answers {@code
+ *       500}.
  *   <li>{@code on_frame(frame, ctx)}: for each HTTP/2 and HTTP/3 frame, in each direction, when
  *       this object's {@link #frameInterceptor()} is installed ({@code withFrameInterceptor}): live
  *       where the proxy speaks the protocol, and for HTTP/3 frames run through an {@link
@@ -192,11 +201,13 @@ import org.microproxy.thirdparty.starlark.eval.Tuple;
  * <p>A failing hook is logged and answered with {@code 500}; a failing {@code allow_mitm} or
  * {@code on_client_hello} declines interception, a failing {@code upstream} rejects the request with {@code 502}, and a
  * failing {@code on_failure} leaves the answer to the responder or the default, and a failing
- * {@code upstream_policy} the proxy's policy and limits. When
+ * {@code upstream_policy} the proxy's policy and limits. A failing {@code filter_config} sets no
+ * filter config and is answered with {@code 500}. When
  * the script is a file it is re-read when it changes (checked at most once a second); a version
  * that does not compile is logged and the previous one stays in use.
  */
-public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManager, ProxyAuthenticator {
+public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManager, ProxyAuthenticator,
+        org.microproxy.ConfigDumpSource {
 
     private static final System.Logger LOG = System.getLogger(ScriptedProxy.class.getName());
     private static final long RELOAD_CHECK_NANOS = TimeUnit.SECONDS.toNanos(1);
@@ -211,6 +222,11 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
     private final StatsRegistry stats;
     private final String statsName;
     private final ScriptCallObserver observer;
+    /**
+     * Whether {@code filter_config} sees paths a server may read as other ones ({@link
+     * Builder#allowAmbiguousPathsInFilterConfig}).
+     */
+    private final boolean allowAmbiguousPaths;
     private final ReentrantLock reloadLock = new ReentrantLock();
     private volatile StarlarkScript script;
     private volatile FileTime loadedModified;
@@ -227,6 +243,7 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
         this.stats = b.stats;
         this.statsName = b.statsName;
         this.observer = b.observer;
+        this.allowAmbiguousPaths = b.allowAmbiguousPaths;
         this.script = script;
         this.loadedModified = modified;
         this.lastCheck = System.nanoTime();
@@ -267,11 +284,30 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
         private StatsRegistry stats;
         private String statsName;
         private ScriptCallObserver observer;
+        private boolean allowAmbiguousPaths;
 
         private Builder(Path path, String source, String name) {
             this.path = path;
             this.source = source;
             this.name = name;
+        }
+
+        /**
+         * Lets {@code filter_config} see a request whose path a server may read as another one:
+         * one with {@code %2F}, {@code %5C}, a backslash, an empty segment ({@code //}) or a
+         * {@code ;}, such as {@code /app;jsessionid=X}. By default (false) such a request is
+         * answered {@code 400} without calling the hook, when the script defines it. When allowed,
+         * the hook sees the path normalized as routes see it, once, and a server may still read
+         * the path it gets otherwise: a choice made by path ({@code "ext_authz": False} for {@code
+         * /health/}) may then apply to another one ({@code /health//../admin} is {@code /admin} to
+         * a server that merges slashes).
+         *
+         * @param allow whether to give the hook such requests
+         * @return this builder
+         */
+        public Builder allowAmbiguousPathsInFilterConfig(boolean allow) {
+            this.allowAmbiguousPaths = allow;
+            return this;
         }
 
         /**
@@ -442,6 +478,21 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
         return script;
     }
 
+    /**
+     * {@inheritDoc}
+     *
+     * <p>{@code script}, the script's name, and {@code filter_config_hook}, whether the version in
+     * use defines {@code filter_config}: the configs it chooses are per request, and not dumped.
+     */
+    @Override
+    public java.util.Map<String, Object> configDump() {
+        StarlarkScript s = script();
+        java.util.Map<String, Object> dump = new java.util.LinkedHashMap<>();
+        dump.put("script", s.name());
+        dump.put("filter_config_hook", s.defines("filter_config"));
+        return dump;
+    }
+
     // ---------------------------------------------------------------------------------------
     // HttpFiltersSource
     // ---------------------------------------------------------------------------------------
@@ -450,14 +501,18 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
     public HttpFilters filterRequest(HttpRequest originalRequest, FlowContext flowContext) {
         StarlarkScript s = script();
         if (s.defines("on_websocket_frame") || s.defines("on_websocket_message")) {
-            return new WebSocketScriptFilters(s, originalRequest, flowContext);
+            WebSocketScriptFilters filters = new WebSocketScriptFilters(s, originalRequest, flowContext);
+            filters.chooseFilterConfig();
+            return filters;
         }
         if (!s.defines("on_request") && !s.defines("on_response") && !s.defines("allow_mitm")
                 && !s.defines("on_client_hello") && !s.defines("buffer_request") && !s.defines("on_failure")
-                && !s.defines("authenticate") && !s.defines("upstream_policy")) {
+                && !s.defines("authenticate") && !s.defines("upstream_policy") && !s.defines("filter_config")) {
             return null;
         }
-        return new ScriptFilters(s, originalRequest, flowContext);
+        ScriptFilters filters = new ScriptFilters(s, originalRequest, flowContext);
+        filters.chooseFilterConfig();
+        return filters;
     }
 
     /**
@@ -557,6 +612,14 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
         private ScriptRequest req;
         /** What {@code upstream_policy} chose, once asked. */
         private ScriptUpstreamPolicy upstreamPolicy;
+        /** Set when {@code filter_config} failed: the request is answered {@code 500}. */
+        private boolean filterConfigFailed;
+        /**
+         * Set when the request's path is one a server may read as another ({@link
+         * ScriptFilterConfig#ambiguous}) and the hook is not to see it: the request is answered
+         * {@code 400}.
+         */
+        private boolean filterConfigAmbiguous;
 
         ScriptFilters(StarlarkScript s, HttpRequest original, FlowContext flow) {
             this.s = s;
@@ -580,9 +643,50 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
             return 0;
         }
 
+        /**
+         * Calls {@code filter_config} once for the exchange, while its filters are made (before
+         * any filter's {@code clientToProxyRequest}), and gives the exchange the per-route configs
+         * it chose. A failure, a timeout or a result that is not a valid choice gives none of them
+         * and has the request answered {@code 500}: falling back to the filters' own configs could
+         * loosen a limit or a check the script meant to set.
+         *
+         * <p>The hook sees the request's path normalized as routes see it ({@link
+         * ScriptFilterConfig#normalizedTarget}). A path a server may read as another one ({@link
+         * ScriptFilterConfig#ambiguous}) is not given to it, and the request is answered {@code
+         * 400}, unless the proxy allows such paths ({@link
+         * Builder#allowAmbiguousPathsInFilterConfig}). A request the reverse routes refuse is not
+         * given to the hook either: they answer it {@code 400}.
+         */
+        void chooseFilterConfig() {
+            if (!s.defines("filter_config") || flow == null || flow.reverseRouteRefused()) return;
+            HttpRequest r = original != null ? original : new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/");
+            if (!allowAmbiguousPaths && ScriptFilterConfig.ambiguous(r.uri())) {
+                filterConfigAmbiguous = true;
+                LOG.log(Level.DEBUG, () -> s.name() + ": a server may read the path of " + r.uri()
+                        + " as another one; answering the request 400 without calling filter_config");
+                return;
+            }
+            String uri = ScriptFilterConfig.normalizedTarget(r.uri());
+            HttpRequest seen = uri.equals(r.uri()) ? r
+                    : new DefaultHttpRequest(r.protocolVersion(), r.method(), uri, r.headers());
+            try {
+                ScriptFilterConfig.parse(s.call(flow, "filter_config", mu, new ScriptRequest(seen, secure, true), ctx))
+                        .applyTo(flow);
+            } catch (EvalException e) {
+                filterConfigFailed = true;
+                LOG.log(Level.WARNING, s.name() + ": filter_config failed; answering the request 500: "
+                        + e.getMessageWithStack());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                filterConfigFailed = true;
+            }
+        }
+
         @Override
         public HttpResponse clientToProxyRequest(HttpObject httpObject) {
             if (!(httpObject instanceof HttpRequest request)) return null;
+            if (filterConfigFailed) return scriptError();
+            if (filterConfigAmbiguous) return ambiguousPath();
             req = new ScriptRequest(request, secure, false, flow);
             if (s.defines("on_response")) {
                 // Keep the server from choosing a coding (dcb, ...) the script could not read.
@@ -764,6 +868,16 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
             LOG.log(Level.WARNING, s.name() + ": " + hook + " failed: " + e.getMessageWithStack());
             return scriptError();
         }
+    }
+
+    /** The answer to a request whose path a server may read as another one, not given to {@code filter_config}. */
+    private static FullHttpResponse ambiguousPath() {
+        byte[] body = "a server may read the path as another one, which makes its filter config ambiguous\n"
+                .getBytes(StandardCharsets.UTF_8);
+        FullHttpResponse response = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.BAD_REQUEST, body);
+        response.headers().set(HttpHeaderNames.CONTENT_TYPE, "text/plain; charset=utf-8");
+        HttpUtil.setContentLength(response, body.length);
+        return response;
     }
 
     private static FullHttpResponse scriptError() {

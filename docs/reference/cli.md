@@ -375,6 +375,7 @@ See [Scripting with Starlark](../guides/scripting.md), [Budgets and measurements
 |---|---|---|
 | `--script <file.star>` | drive the proxy with a Starlark script (docs/guides/scripting.md) |  |
 | `--script-no-reload` | do not re-read the script when it changes |  |
+| `--script-allow-ambiguous-paths` | give filter_config a path a server may read as another (%2F, //, ;) instead of answering 400 |  |
 | `--script-var <NAME=VALUE>` | a string constant for the script (repeatable) |  |
 | `--script-var-file <file>` | string constants for the script, from a properties file |  |
 | `--script-name <name>` | the name the script's hooks.starlark stats are tagged with |  |

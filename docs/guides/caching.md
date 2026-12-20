@@ -33,6 +33,10 @@ What it does:
   `no-store` and `only-if-cached` are honoured.
 - **Revalidation:** a stale entry with an `ETag` or `Last-Modified` is checked with a conditional
   request. A `304` refreshes the entry, and the client still gets the full response.
+- **Per-route compression:** an exchange given compression settings of its own (a script's
+  `filter_config` turning `compression` off or changing it) neither looks up nor stores, and its
+  response says `Cache-Status: MicroProxy; fwd=bypass; detail=route-compression`. Entries are made
+  only under the compressor's own settings, which its handling of a `304` relies on.
 - **Variants:** `Vary` is matched on normalized request values, and a URL may have several
   variants. `HEAD` is answered from a stored `GET`.
 - **Invalidation:** a successful `POST`, `PUT`, `DELETE`, etc. removes the URL, and same-origin
