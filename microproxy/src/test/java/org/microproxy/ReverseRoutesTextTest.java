@@ -36,6 +36,108 @@ class ReverseRoutesTextTest {
         assertEquals(expected.clusters(), actual.clusters());
         assertEquals(expected.retryPolicy(), actual.retryPolicy());
         assertEquals(expected.maxStreamDuration(), actual.maxStreamDuration());
+        assertEquals(expected.hashPolicies(), actual.hashPolicies());
+    }
+
+    // ---- balancing by hash ---------------------------------------------------------------------------
+
+    @Test
+    void aHashingClustersSettingsAreReadAndWrittenBack() {
+        for (String text : new String[] {"h=http://a.test:80 balance:ring_hash",
+            "h=http://a.test:80 balance:ring_hash minimum_ring_size:64",
+            "h=http://a.test:80 balance:ring_hash maximum_ring_size:8388608",
+            "h=http://a.test:80 balance:ring_hash minimum_ring_size:2000000 maximum_ring_size:3000000",
+            "h=http://a.test:80 balance:maglev", "h=http://a.test:80 balance:maglev maglev_table_size:251"}) {
+            UpstreamCluster c = UpstreamCluster.parse(text);
+            assertEquals(text, c.toString());
+            assertEquals(c, UpstreamCluster.parse(c.toString()));
+        }
+        UpstreamCluster ring = UpstreamCluster.parse("h=http://a.test:80 balance:ring_hash minimum_ring_size:2000000");
+        assertEquals(2000000, ring.maximumRingSize(), "the default maximum, raised to the minimum");
+        UpstreamCluster maglev = UpstreamCluster.parse("h=http://a.test:80 balance:maglev");
+        assertEquals(UpstreamCluster.DEFAULT_MAGLEV_TABLE_SIZE, maglev.maglevTableSize());
+        assertNotEquals(maglev, UpstreamCluster.parse("h=http://a.test:80 balance:maglev maglev_table_size:251"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"balance:ring_hash minimum_ring_size:0", "balance:ring_hash maximum_ring_size:8388609",
+        "balance:ring_hash minimum_ring_size:100 maximum_ring_size:99", "minimum_ring_size:64",
+        "balance:maglev minimum_ring_size:64", "balance:ring_hash maglev_table_size:251", "maglev_table_size:251",
+        "balance:maglev maglev_table_size:250", "balance:maglev maglev_table_size:1",
+        "balance:maglev maglev_table_size:5000077"})
+    void aHashingClustersMistakesAreRefused(String options) {
+        assertThrows(IllegalArgumentException.class, () -> UpstreamCluster.parse("h=http://a.test:80 " + options));
+    }
+
+    /**
+     * A static cluster has room in its ring or table for each endpoint; a strict_dns one's names may
+     * answer more addresses, which is allowed (and logged when it happens).
+     */
+    @Test
+    void aStaticHashingClusterHasRoomForEachEndpoint() {
+        String two = "h=http://a.test:80,b.test:80 ";
+        IllegalArgumentException ring = assertThrows(IllegalArgumentException.class,
+                () -> UpstreamCluster.parse(two + "balance:ring_hash minimum_ring_size:1 maximum_ring_size:1"));
+        assertTrue(ring.getMessage().contains("more than its maximum ring size (1)"), ring.getMessage());
+        IllegalArgumentException maglev = assertThrows(IllegalArgumentException.class,
+                () -> UpstreamCluster.parse("h=http://a.test:80,b.test:80,c.test:80 balance:maglev maglev_table_size:2"));
+        assertTrue(maglev.getMessage().contains("more than its Maglev table size (2)"), maglev.getMessage());
+        UpstreamCluster.parse(two + "balance:ring_hash minimum_ring_size:1 maximum_ring_size:2");
+        UpstreamCluster.parse(two + "discovery:strict_dns balance:ring_hash minimum_ring_size:1 maximum_ring_size:1");
+        UpstreamCluster.parse("h=http://a.test:80,b.test:80,c.test:80 discovery:strict_dns balance:maglev"
+                + " maglev_table_size:2");
+    }
+
+    @Test
+    void aRoutesHashPoliciesAreReadAndWrittenBack() {
+        UpstreamCluster hashing = UpstreamCluster.parse("h=http://a.test:80 balance:maglev");
+        List<UpstreamCluster> clusters = List.of(API, hashing);
+        Route route = Route.parse("prefix:/a -> h*3, api hash_policy:header=x-user;terminal"
+                + "  hash_policy:cookie=sid;ttl_ms=60000;path=/a hash_policy:source_ip", clusters);
+        assertEquals(List.of(HashPolicy.header("x-user").asTerminal(),
+                HashPolicy.cookie("sid", java.time.Duration.ofMinutes(1), "/a"), HashPolicy.sourceIp()),
+                route.hashPolicies());
+        assertEquals(2, route.clusters().size());
+        same(route, Route.parse(route.toString(), clusters));
+        assertEquals("prefix:/a -> h*3, api*1 hash_policy:header=x-user;terminal"
+                + " hash_policy:cookie=sid;ttl_ms=60000;path=/a hash_policy:source_ip", route.toString());
+        same(route, ReverseRoutes.route().pathPrefix("/a").to(hashing, 3).to(API)
+                .hashPolicy(HashPolicy.header("x-user").asTerminal())
+                .hashPolicy(HashPolicy.cookie("sid", java.time.Duration.ofMinutes(1), "/a"), HashPolicy.sourceIp())
+                .build());
+    }
+
+    @Test
+    void aRoutesHashPoliciesGoWithItsOtherSettingsInAnyOrder() {
+        UpstreamCluster hashing = UpstreamCluster.parse("h=http://a.test:80 balance:ring_hash");
+        List<UpstreamCluster> clusters = List.of(hashing);
+        Route route = Route.parse("any -> h hash_policy:header=x-user retry_on:5xx num_retries:1"
+                + " hash_policy:source_ip max_stream_duration_ms:500", clusters);
+        assertEquals(List.of(HashPolicy.header("x-user"), HashPolicy.sourceIp()), route.hashPolicies());
+        assertEquals(1, route.retryPolicy().orElseThrow().numRetries());
+        assertEquals(java.time.Duration.ofMillis(500), route.maxStreamDuration().orElseThrow());
+        assertEquals("any -> h retry_on:5xx num_retries:1 max_stream_duration_ms:500 hash_policy:header=x-user"
+                + " hash_policy:source_ip", route.toString());
+        same(route, Route.parse(route.toString(), clusters));
+        assertThrows(IllegalArgumentException.class,
+                () -> Route.parse("any -> h hash_policy:source_ip retry_on:", clusters));
+    }
+
+    @Test
+    void aRouteThatHashesNeedsAClusterThatDoes() {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> parse("any -> api, canary hash_policy:source_ip"));
+        assertTrue(e.getMessage().contains("none of its clusters balances by hash"), e.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> ReverseRoutes.route().to(API)
+                .hashPolicy(HashPolicy.sourceIp()).build());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"any -> h hash_policy:", "any -> h hash_policy:bogus", "any -> h hash_policy:source_ip extra",
+        "any -> h hash_policy:header=a b"})
+    void aRoutesHashPolicyMistakesAreRefused(String text) {
+        List<UpstreamCluster> clusters = List.of(UpstreamCluster.parse("h=http://a.test:80 balance:ring_hash"));
+        assertThrows(IllegalArgumentException.class, () -> Route.parse(text, clusters));
     }
 
     // ---- clusters ------------------------------------------------------------------------------------
@@ -151,7 +253,7 @@ class ReverseRoutesTextTest {
         "api=http://a:80,http://b:80     | the scheme is given once, before the first endpoint: \"http://b:80\"",
         "api=http://a:80 b:80            | \"b:80\" is not an option",
         "api=http://a:80 balance:        | unknown balance: \"\"",
-        "api=http://a:80 balance:hash    | unknown balance: \"hash\" (expected round_robin, least_request or random)",
+        "api=http://a:80 balance:hash    | unknown balance: \"hash\" (expected round_robin, least_request, random, ring_hash or maglev)",
         "api=http://a:80 balance:random balance:random | balance is given twice",
         "api=http://a:80 balance        | \"balance\" is not an option",
         "api=http://a:80 discovery:eds  | unknown discovery: \"eds\" (expected static or strict_dns)",

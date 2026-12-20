@@ -168,6 +168,8 @@ gets `400`, so one request costs a bounded time; still, prefer prefixes, and pos
 | `ROUND_ROBIN` (default) | each in turn, as often as its weight says, spread evenly |
 | `LEAST_REQUEST` | of two drawn at random by weight, the one with fewer requests in progress for its weight |
 | `RANDOM` | one at random by weight |
+| `RING_HASH` | by the request's hash, on a ring of points ([Balancing by hash](#balancing-by-hash)) |
+| `MAGLEV` | by the request's hash, in a Maglev table ([Balancing by hash](#balancing-by-hash)) |
 
 Requests in progress are this proxy's own, WebSockets included until they close.
 
@@ -189,6 +191,91 @@ Requests in progress are this proxy's own, WebSockets included until they close.
   whose names differ only by `.` and `_` are refused, since a dot is `_` in a stats name; with
   `--stats-per-host`, a cluster named like an endpoint's stats (`10_0_0_1_8080`), or like a chained
   proxy's (`<host>_<port>`), shares them.
+
+#### Balancing by hash
+
+A `ring_hash` or `maglev` cluster sends requests with the same hash to the same member, as Envoy's
+`RING_HASH` and `MAGLEV`; the route says what the hash is made of, with its hash policies:
+
+```java
+UpstreamCluster sessions = UpstreamCluster.builder("sessions", "http")
+        .endpoint("10.0.0.1", 8080).endpoint("10.0.0.2", 8080).endpoint("10.0.0.3", 8080)
+        .loadBalancing(UpstreamCluster.LoadBalancing.MAGLEV)
+        .build();
+ReverseRoutes.route().pathPrefix("/app").to(sessions)
+        .hashPolicy(HashPolicy.header("X-User").asTerminal(), HashPolicy.sourceIp());
+```
+
+```bash
+--reverse-cluster 'sessions=http://10.0.0.1:8080,10.0.0.2:8080,10.0.0.3:8080 balance:maglev'
+--reverse-route 'prefix:/app -> sessions hash_policy:header=X-User;terminal hash_policy:source_ip'
+```
+
+| policy | text | hashes |
+|---|---|---|
+| `HashPolicy.header(name)` | `header=<name>` | the header's values; several are sorted and joined, as Envoy does |
+| `HashPolicy.cookie(name)` | `cookie=<name>` | the cookie's value |
+| `HashPolicy.cookie(name, ttl, path)` | `cookie=<name>;ttl_ms=<ms>[;path=<path>]` | the cookie's value; a request without it is given one ([below](#a-cookie-the-proxy-gives)) |
+| `HashPolicy.sourceIp()` | `source_ip` | the client's address, as the access log and the rate limiter take it: from the PROXY protocol or trusted proxies when those are set |
+| `HashPolicy.queryParameter(name)` | `query_parameter=<name>` | the parameter's first value, as the target has it (not decoded) |
+
+- **Combining.** The policies are tried in order. Each one that finds its value hashes it (xxHash64),
+  and the hash so far is rotated left by one bit and XORed with it, as in Envoy. A policy that finds
+  no value adds nothing; an empty cookie is none, and the next cookie of its name is taken (an empty
+  header or query parameter is a value, and hashed). Once there is a hash, `;terminal`
+  (`asTerminal()`) ends the list, whether that policy found its value or one before it did (Envoy's
+  `hash_policy.cc`).
+- **No hash.** A request for which no policy finds a value goes to a member drawn at random by
+  weight, and counts in `lb_hash_random`.
+- **Routes.** A route with hash policies needs at least one cluster that balances by hash, or it is
+  refused. In a route split between clusters by weight, the policies serve only the clusters that
+  balance by hash; the others pick as they always do.
+- **Ring hash.** Each member has points on a ring by its share of the weights, the least weight at
+  least its share of `minimum_ring_size` points (1024 by default), all of them at most
+  `maximum_ring_size` (1048576 by default, up to 8388608). A point is the xxHash64 of
+  `<host>:<port>_<n>`, and a request goes to the first point at or after its hash. The points are
+  counted as Envoy counts them, but in exact integer arithmetic (Envoy's doubles can give the least
+  weight a point more than its share, or the ring one point over the maximum), and a member whose
+  share comes to no point gets one while the maximum has room for every member. A member that
+  leaves moves its own requests; the others keep theirs, but for some that land on the points
+  they gain when the least share grows. Each point takes 8 bytes (twice that while the ring is
+  built).
+- **Maglev.** Each member fills its share of a table of `maglev_table_size` entries (65537 by
+  default; a prime, at most 5000011) along its own permutation, as Envoy builds it; a request goes to
+  entry `hash mod size`. One lookup per request, and a member that leaves moves few requests of the
+  others. Each entry takes 4 bytes. Envoy advises a table at least a hundred times the members,
+  which keeps their shares within about a percent of their weights. The table is built in the
+  order Envoy's turns fill it, but by events, so that building it takes time by its size, not by
+  its size times the members.
+- **Room.** A static cluster's endpoints must fit: no more than `maximum_ring_size`, or than
+  `maglev_table_size`, or it is refused. A `strict_dns` cluster's names may answer more addresses
+  than that; then those beyond the room take no request, and a warning is logged.
+- **Members that cannot take it.** The table is built when the members change (a `strict_dns`
+  answer), not when one fails a health check or is ejected, so a request's member stays its member:
+  when it is unhealthy, ejected or already tried by a retry, the request goes to another chosen by
+  the same hash among those that can take it (weighted rendezvous hashing), and counts in
+  `lb_hash_walked`. Requests with the same hash go to the same other member, and back to theirs
+  when it returns. Envoy walks the ring or rebuilds the table instead.
+- **Stats.** `cluster.<name>.ring_hash_lb.size`, `.min_hashes_per_host` and
+  `.max_hashes_per_host` for a ring; `cluster.<name>.maglev_lb.min_entries_per_host` and
+  `.max_entries_per_host` for Maglev; and `lb_hash_random` and `lb_hash_walked` for both. The admin's
+  `/config_dump` gives the cluster's `ring_hash_lb_config` or `maglev_lb_config`.
+- **Unlike Envoy.** `maximum_ring_size` is 1048576 unless given (Envoy's is 8388608), so that a ring
+  takes at most 8 MiB by default; there is no `hash_function` choice (xxHash64 only), no
+  `use_hostname_for_hashing`, no `hash_balance_factor`, and no filter state or connection policies.
+
+##### A cookie the proxy gives
+
+With a time to live, a cookie policy gives a request that lacks the cookie a new one: 128 random
+bits, base64url-encoded. The request is hashed on it, and the server's response gets
+`Set-Cookie: <name>=<value>; Max-Age=<seconds>; Path=<path>; HttpOnly`, the path `/` unless given,
+with `; Secure` when the client's connection is TLS (HTTP/3 included). A request whose cookie is
+empty is given one too. A response that sets a cookie of that name itself gets no other, the
+server's being the one the client keeps. A route has at most one policy that gives a cookie. The client's next requests send it back and keep to the same member.
+The time is whole seconds, 1 to 2147483647. Envoy derives the value from the client's address
+instead; a random value keeps clients behind one address apart. The cookie is added after the
+filters, the last of them (`proxyToClientResponse`) included, so that none of them, the [HTTP cache](caching.md) included, sees it or keeps it for
+other clients; a response the proxy makes without a server's (an error) gets none.
 
 **DNS discovery.** By default a cluster's endpoints are fixed, and a name is looked up when a
 connection is made. With `discovery:strict_dns` (`UpstreamCluster.Discovery.STRICT_DNS`), as
@@ -332,9 +419,12 @@ Each `--reverse-cluster` (`reverse_cluster.<name>`) gives one cluster, and each 
 
 **A cluster** is `<name>=<scheme>://<host>:<port>[*<weight>][,<host>:<port>[*<weight>]...]
 [balance:<policy>] [discovery:<discovery>] [dns_refresh_ms:<ms>] [dns_family:<family>]
-[health_check:<check>] [healthy_panic_threshold:<percent>]`. The scheme
+[health_check:<check>] [healthy_panic_threshold:<percent>] [minimum_ring_size:<n>]
+[maximum_ring_size:<n>] [maglev_table_size:<prime>]`. The scheme
 is `http`, `https` or `h2c`, for all the endpoints; every endpoint has a port, and an IPv6 address
-is in brackets (`[fd00::2]:8080`). The policy is `round_robin`, `least_request` or `random`. The
+is in brackets (`[fd00::2]:8080`). The policy is `round_robin`, `least_request`, `random`,
+`ring_hash` or `maglev`; only `ring_hash` has the ring sizes and only `maglev` the table size
+([Balancing by hash](#balancing-by-hash)). The
 discovery is `static` or `strict_dns`, and only a `strict_dns` cluster has the other two ([DNS
 discovery](#several-upstreams-routes-and-clusters)). The check and the threshold are described in
 [Active health checks](#active-health-checks); the threshold needs a check. The property has the name in its key,
@@ -385,6 +475,8 @@ a filter's `proxyToServerConnectTimeout()` still comes first.
   body. A duration limit that comes during a retry's backoff ends the wait and the exchange (`408`):
   no attempt follows it. Example: `'prefix:/slow -> api retry_on:5xx num_retries:2
   max_stream_duration_ms:60000'`.
+- After the clusters too, `hash_policy:<policy>` tokens, as many as needed and in order, give the
+  route's [hash policies](#balancing-by-hash): `any -> web hash_policy:cookie=sid;ttl_ms=3600000`.
 - White space separates the conditions and surrounds the arrow. A value that has white space in it,
   or starts with a double quote, goes in double quotes, with the double quotes in it doubled:
   `header:X-Note="say ""hi"" -> now"`. Commas, `=`, `->` and backslashes mean nothing in a value and

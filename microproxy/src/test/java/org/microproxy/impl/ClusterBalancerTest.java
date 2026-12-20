@@ -2,6 +2,7 @@ package org.microproxy.impl;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -47,6 +48,117 @@ class ClusterBalancerTest {
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < n; i++) sb.append(pick(b, inService));
         return sb.toString();
+    }
+
+    private static int pickByHash(ClusterBalancer b, long hash, Predicate<String> inService, int... tried) {
+        Set<String> set = new HashSet<>();
+        for (int t : tried) set.add("e" + t + ":80");
+        try (ClusterBalancer.Lease lease = b.pick(set, inService, hash, true)) {
+            return lease.index();
+        }
+    }
+
+    /**
+     * The member a hash falls to is picked as any pick is: when healthy, or in panic (and the pick
+     * counted then), and otherwise another by the same hash.
+     */
+    /**
+     * A member the hash falls to that is out of service is asked once in a pick: the walk to another
+     * does not ask again, which could answer otherwise (a chained proxy manager is asked each time).
+     */
+    @Test
+    void theMemberAHashFallsToIsAskedOnceWhetherItIsInService() {
+        UpstreamCluster.Builder c = UpstreamCluster.builder("c", "http").loadBalancing(LoadBalancing.MAGLEV);
+        for (int i = 0; i < 4; i++) c.endpoint("e" + i, 80);
+        ClusterBalancer b = new ClusterBalancer(c.build(), bound -> 0);
+        long hash = 0x9E3779B97F4A7C15L;
+        int at = b.table().member(hash);
+        String key = "e" + at + ":80";
+        java.util.Map<String, Integer> asked = new java.util.HashMap<>();
+        // (Out of service the first time it is asked, in service after.)
+        int picked = pickByHash(b, hash, k -> asked.merge(k, 1, Integer::sum) > 1 || !k.equals(key));
+        assertNotEquals(at, picked);
+        assertEquals(1, asked.get(key), "asked " + asked);
+    }
+
+    @Test
+    void theMemberAHashFallsToIsPickedByItsHealthAsAnyIs() {
+        UpstreamCluster.Builder c = UpstreamCluster.builder("c", "http").loadBalancing(LoadBalancing.MAGLEV)
+                .healthCheck(UpstreamCluster.HealthCheck.http("/h"));
+        for (int i = 0; i < 4; i++) c.endpoint("e" + i, 80);
+        ClusterBalancer b = new ClusterBalancer(c.build(), bound -> 0);
+        long hash = 0x9E3779B97F4A7C15L;
+        int at = b.table().member(hash);
+        for (ClusterBalancer.Member m : b.members()) m.health().healthy = true;
+        assertEquals(at, pickByHash(b, hash, ALL));
+        assertEquals(0, b.panics());
+        // (Only it healthy: one of four, panic; it is picked, and the pick counted.)
+        for (ClusterBalancer.Member m : b.members()) m.health().healthy = false;
+        b.members().get(at).health().healthy = true;
+        assertEquals(at, pickByHash(b, hash, ALL));
+        assertEquals(1, b.panics());
+        // (It alone unhealthy: no panic, another by the same hash.)
+        for (ClusterBalancer.Member m : b.members()) m.health().healthy = true;
+        b.members().get(at).health().healthy = false;
+        int other = pickByHash(b, hash, ALL);
+        assertTrue(other != at, "another than " + at);
+        assertEquals(1, b.panics());
+        assertEquals(1, b.hashWalked());
+        // (It ejected: another, as by the arrays.)
+        b.members().get(at).health().healthy = true;
+        String key = "e" + at + ":80";
+        assertTrue(pickByHash(b, hash, e -> !e.equals(key)) != at);
+        assertEquals(at, pickByHash(b, hash, ALL, other), "a member tried is not where it goes while it is not");
+    }
+
+    @Test
+    void aClusterThatHashesSendsAHashToItsMemberEveryTime() {
+        for (LoadBalancing policy : new LoadBalancing[] {LoadBalancing.RING_HASH, LoadBalancing.MAGLEV}) {
+            ClusterBalancer b = balancer(policy, 1, 1, 1, 1);
+            for (long h = 0; h < 200; h++) {
+                long hash = h * 0x9E3779B97F4A7C15L;
+                int member = b.table().member(hash);
+                assertEquals(member, pickByHash(b, hash, ALL), policy + " " + h);
+                assertEquals(member, pickByHash(b, hash, ALL), policy + " " + h + " again");
+            }
+            assertEquals(0, b.hashWalked());
+            assertTrue(bounds.isEmpty(), "no draw");
+        }
+    }
+
+    @Test
+    void aHashWhoseMemberIsOutOrTriedGoesToTheSameOtherEveryTime() {
+        for (LoadBalancing policy : new LoadBalancing[] {LoadBalancing.RING_HASH, LoadBalancing.MAGLEV}) {
+            ClusterBalancer b = balancer(policy, 1, 1, 1, 1);
+            for (long h = 0; h < 200; h++) {
+                long hash = h * 0x9E3779B97F4A7C15L;
+                int member = b.table().member(hash);
+                String key = "e" + member + ":80";
+                int out = pickByHash(b, hash, e -> !e.equals(key));
+                assertTrue(out != member);
+                assertEquals(out, pickByHash(b, hash, e -> !e.equals(key)));
+                // Tried: another while there is one; the same as when out.
+                assertEquals(out, pickByHash(b, hash, ALL, member));
+                // All tried: the member again.
+                assertEquals(member, pickByHash(b, hash, ALL, 0, 1, 2, 3));
+            }
+            assertEquals(600, b.hashWalked());
+        }
+    }
+
+    @Test
+    void aRequestWithoutAHashIsDrawnAtRandomByWeight() {
+        ClusterBalancer b = balancer(LoadBalancing.MAGLEV, 1, 3);
+        numbers.add(0);
+        numbers.add(1);
+        try (ClusterBalancer.Lease lease = b.pick(Set.of(), ALL, 0, false)) {
+            assertEquals(0, lease.index());
+        }
+        try (ClusterBalancer.Lease lease = b.pick(Set.of(), ALL, 0, false)) {
+            assertEquals(1, lease.index());
+        }
+        assertEquals(List.of(4, 4), bounds);
+        assertEquals(2, b.hashRandom());
     }
 
     @Test

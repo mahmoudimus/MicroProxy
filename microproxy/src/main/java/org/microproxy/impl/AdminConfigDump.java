@@ -109,6 +109,13 @@ final class AdminConfigDump {
             m.put("name", c.name());
             m.put("scheme", c.scheme());
             m.put("load_balancing", c.loadBalancing().name().toLowerCase(java.util.Locale.ROOT));
+            if (c.loadBalancing() == org.microproxy.UpstreamCluster.LoadBalancing.RING_HASH) {
+                // (Envoy's ring_hash_lb_config, with xxHash, its default.)
+                m.put("ring_hash_lb_config", Map.of("minimum_ring_size", c.minimumRingSize(), "maximum_ring_size",
+                        c.maximumRingSize(), "hash_function", "xx_hash"));
+            } else if (c.loadBalancing() == org.microproxy.UpstreamCluster.LoadBalancing.MAGLEV) {
+                m.put("maglev_lb_config", Map.of("table_size", c.maglevTableSize()));
+            }
             m.put("discovery", c.discovery().name().toLowerCase(java.util.Locale.ROOT));
             if (c.discovery() == org.microproxy.UpstreamCluster.Discovery.STRICT_DNS) {
                 m.put("dns_refresh_ms", c.dnsRefresh().toMillis());

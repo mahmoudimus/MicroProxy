@@ -121,23 +121,50 @@ final class ClusterBalancer {
         }
     }
 
-    /** The members at one time, and round robin's credit of each: replaced whole. */
+    /**
+     * The members at one time, round robin's credit of each, and, in a cluster that balances by
+     * hash, their table ({@link HashTable}), built with them: replaced whole.
+     */
     private static final class Members {
         final List<Member> list;
         final List<String> keys;
         final Set<String> keySet;
         final long[] credit;
+        final int[] weights;
+        /** Null unless the cluster balances by hash and has members. */
+        final HashTable table;
 
-        Members(List<Member> list) {
+        Members(List<Member> list, UpstreamCluster cluster) {
             this.list = List.copyOf(list);
             this.keys = this.list.stream().map(Member::key).toList();
             this.keySet = Set.copyOf(keys);
             this.credit = new long[list.size()];
+            this.weights = this.list.stream().mapToInt(Member::weight).toArray();
+            this.table = this.list.isEmpty() ? null : switch (cluster.loadBalancing()) {
+                case RING_HASH -> new HashTable.Ring(keys, weights, cluster.minimumRingSize(), cluster.maximumRingSize());
+                case MAGLEV -> new HashTable.Maglev(keys, weights, cluster.maglevTableSize());
+                default -> null;
+            };
+            int room = cluster.loadBalancing() == UpstreamCluster.LoadBalancing.RING_HASH ? cluster.maximumRingSize()
+                    : cluster.maglevTableSize();
+            if (table != null && this.list.size() > room) {
+                // (A strict_dns cluster's names answering more addresses than there is room for: a static
+                // cluster with as many endpoints is refused.)
+                System.getLogger(ClusterBalancer.class.getName()).log(System.Logger.Level.WARNING, "the cluster "
+                        + cluster.name() + " has " + this.list.size() + " members, more than its "
+                        + (cluster.loadBalancing() == UpstreamCluster.LoadBalancing.RING_HASH ? "maximum ring size"
+                                : "Maglev table size") + " (" + room + "): " + (this.list.size() - room)
+                        + " or more of them take no request");
+            }
         }
     }
 
     /** Picks made while too few members were healthy for health to count. */
     private final LongAdder panics = new LongAdder();
+    /** Picks by hash for requests with no hash: drawn at random. */
+    private final LongAdder hashRandom = new LongAdder();
+    /** Picks by hash whose member could not be had, made among those that could ({@link HashTable#fallback}). */
+    private final LongAdder hashWalked = new LongAdder();
 
     /** A request's hold on its member, counted there until it is closed (once; closing again does nothing). */
     final class Lease implements AutoCloseable {
@@ -192,7 +219,7 @@ final class ClusterBalancer {
                         new AtomicInteger(), newHealth()));
             }
         }
-        this.members = new Members(list);
+        this.members = new Members(list, cluster);
     }
 
     String name() {
@@ -216,6 +243,21 @@ final class ClusterBalancer {
     /** {@return the picks made while too few members were healthy for health to count} */
     long panics() {
         return panics.sum();
+    }
+
+    /** {@return the picks by hash for requests that had none} */
+    long hashRandom() {
+        return hashRandom.sum();
+    }
+
+    /** {@return the picks by hash whose member could not be had} */
+    long hashWalked() {
+        return hashWalked.sum();
+    }
+
+    /** {@return the members' table by hash now; null without one} */
+    HashTable table() {
+        return members.table;
     }
 
     /** Whether {@code health} is a member's now. */
@@ -285,7 +327,7 @@ final class ClusterBalancer {
                 list.add(before != null ? new Member(m.mode(), m.name(), m.weight(), before.active(), before.health())
                         : new Member(m.mode(), m.name(), m.weight(), m.active(), newHealth()));
             }
-            members = new Members(list);
+            members = new Members(list, cluster);
             return true;
         } finally {
             changing.unlock();
@@ -343,9 +385,50 @@ final class ClusterBalancer {
      * @return the request's hold on it, or null when none is in service
      */
     Lease pick(Set<String> tried, Predicate<String> inService) {
+        return pick(tried, inService, 0, false);
+    }
+
+    /**
+     * Picks a member as {@link #pick(Set, Predicate)} does; in a cluster that balances by hash,
+     * the one {@code hash} falls to ({@link HashTable}) if it may be picked (and is not tried, while
+     * another is not), else the one the same hash picks among those that may ({@link
+     * HashTable#fallback}). Without a hash, one drawn at random by weight.
+     *
+     * @param hash the request's hash
+     * @param hashed whether it has one
+     */
+    Lease pick(Set<String> tried, Predicate<String> inService, long hash, boolean hashed) {
         Members m = members;
         int n = m.list.size();
         boolean checked = cluster.healthCheck() != null;
+        // (The member the fast path found out of service: not asked again, which could answer otherwise.)
+        int outOfService = -1;
+        if (hashed && m.table != null) {
+            // The member the hash falls to, when it may be had and is not tried: the usual case, with
+            // no arrays made. (Panic as below: health read once, the pick counted when it is in panic.)
+            int at = m.table.member(hash);
+            String key = m.keys.get(at);
+            if (!tried.contains(key)) {
+                boolean panicNow = false;
+                boolean healthyAt = true;
+                if (checked) {
+                    int healthy = 0;
+                    for (int i = 0; i < n; i++) {
+                        boolean h = m.list.get(i).healthy();
+                        if (h) healthy++;
+                        if (i == at) healthyAt = h;
+                    }
+                    panicNow = (long) healthy * 100 < (long) cluster.healthyPanicThreshold() * n;
+                }
+                if (healthyAt || panicNow) {
+                    if (inService.test(key)) {
+                        if (panicNow) panics.increment();
+                        return new Lease(m, at);
+                    }
+                    outOfService = at;
+                }
+            }
+        }
         boolean panic = false;
         // (Read once: a check may change a member's health meanwhile.)
         boolean[] healthyNow = new boolean[n];
@@ -364,7 +447,7 @@ final class ClusterBalancer {
         for (int i = 0; i < n; i++) {
             String key = m.keys.get(i);
             if (checked && !panic && !healthyNow[i]) continue;
-            if (!inService.test(key)) continue;
+            if (i == outOfService || !inService.test(key)) continue;
             if (tried.contains(key)) again[againCount++] = i;
             else fresh[freshCount++] = i;
         }
@@ -373,6 +456,18 @@ final class ClusterBalancer {
         if (count == 0) return null;
         // (Counted once a member is picked in panic: a request that finds none in service is not a panic pick.)
         if (panic) panics.increment();
+        if (m.table != null) {
+            if (!hashed) {
+                hashRandom.increment();
+                return new Lease(m, count == 1 ? from[0] : draw(m, from, count, -1));
+            }
+            int at = m.table.member(hash);
+            for (int i = 0; i < count; i++) {
+                if (from[i] == at) return new Lease(m, at);
+            }
+            hashWalked.increment();
+            return new Lease(m, m.table.fallback(hash, from, count, m.weights));
+        }
         return new Lease(m, count == 1 ? from[0] : switch (cluster.loadBalancing()) {
             case ROUND_ROBIN -> next(m, from, count);
             case RANDOM -> draw(m, from, count, -1);
@@ -384,6 +479,8 @@ final class ClusterBalancer {
                 Member mb = m.list.get(b);
                 yield (long) mb.active().get() * ma.weight() < (long) ma.active().get() * mb.weight() ? b : a;
             }
+            // (A cluster that balances by hash has its table: never here.)
+            case RING_HASH, MAGLEV -> draw(m, from, count, -1);
         });
     }
 

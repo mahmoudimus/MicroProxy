@@ -99,8 +99,45 @@ public final class UpstreamCluster {
          */
         LEAST_REQUEST,
         /** One drawn at random by weight. */
-        RANDOM
+        RANDOM,
+        /**
+         * By the request's hash ({@link HashPolicy}) on a ring of points, each member with as many
+         * as its weight says, as Envoy's {@code RING_HASH}: the same hash goes to the same member,
+         * and a member that leaves moves only its own requests. A request without a hash goes to a
+         * member drawn at random. A static cluster has at most its maximum ring size of endpoints;
+         * a {@code strict_dns} one whose names answer more addresses than that has some of them
+         * take no request (logged).
+         */
+        RING_HASH,
+        /**
+         * By the request's hash ({@link HashPolicy}) in a lookup table where each member has a
+         * share of the entries by its weight, as Envoy's {@code MAGLEV}: one lookup per request,
+         * and few requests move when a member leaves. A request without a hash goes to a member
+         * drawn at random. A static cluster has at most its table size of endpoints; a {@code
+         * strict_dns} one whose names answer more addresses than that has some of them take no
+         * request (logged).
+         */
+        MAGLEV;
+
+        /** {@return whether it picks by the request's hash} */
+        public boolean hashes() {
+            return this == RING_HASH || this == MAGLEV;
+        }
     }
+
+    /** A ring's least points unless told: 1024, as Envoy's {@code minimum_ring_size}. */
+    public static final int DEFAULT_MINIMUM_RING_SIZE = 1024;
+    /**
+     * A ring's most points unless told: 1048576, an eighth of Envoy's {@code maximum_ring_size}
+     * default, so that a ring takes 8 MiB at most unless given more.
+     */
+    public static final int DEFAULT_MAXIMUM_RING_SIZE = 1 << 20;
+    /** The most points a ring may be given: Envoy's 8388608 (64 MiB). */
+    public static final int MAX_RING_SIZE = 1 << 23;
+    /** Maglev's table size unless told: 65537, as Envoy. */
+    public static final int DEFAULT_MAGLEV_TABLE_SIZE = 65537;
+    /** The largest Maglev table: 5000011, as Envoy. */
+    public static final int MAX_MAGLEV_TABLE_SIZE = 5000011;
 
     /** The healthy panic threshold unless told: 50 (percent), as in Envoy. */
     public static final int DEFAULT_HEALTHY_PANIC_THRESHOLD = 50;
@@ -173,6 +210,9 @@ public final class UpstreamCluster {
     private final DnsFamily dnsFamily;
     private final HealthCheck healthCheck;
     private final int healthyPanicThreshold;
+    private final int minimumRingSize;
+    private final int maximumRingSize;
+    private final int maglevTableSize;
 
     private UpstreamCluster(Builder b) {
         if (b.endpoints.isEmpty()) throw new IllegalArgumentException("the cluster " + b.name + " has no endpoints");
@@ -204,6 +244,34 @@ public final class UpstreamCluster {
         this.healthCheck = b.healthCheck;
         this.healthyPanicThreshold = b.healthyPanicThreshold != null ? b.healthyPanicThreshold
                 : DEFAULT_HEALTHY_PANIC_THRESHOLD;
+        if (b.loadBalancing != LoadBalancing.RING_HASH && (b.minimumRingSize != null || b.maximumRingSize != null)) {
+            throw new IllegalArgumentException("the cluster " + b.name + " has a ring size, which only a cluster that"
+                    + " balances by ring_hash has");
+        }
+        if (b.loadBalancing != LoadBalancing.MAGLEV && b.maglevTableSize != null) {
+            throw new IllegalArgumentException("the cluster " + b.name + " has a Maglev table size, which only a"
+                    + " cluster that balances by maglev has");
+        }
+        this.minimumRingSize = b.minimumRingSize != null ? b.minimumRingSize : DEFAULT_MINIMUM_RING_SIZE;
+        this.maximumRingSize = b.maximumRingSize != null ? b.maximumRingSize
+                : Math.max(DEFAULT_MAXIMUM_RING_SIZE, minimumRingSize);
+        if (minimumRingSize > maximumRingSize) {
+            throw new IllegalArgumentException("the cluster " + b.name + " has a minimum ring size (" + minimumRingSize
+                    + ") over its maximum (" + maximumRingSize + ")");
+        }
+        this.maglevTableSize = b.maglevTableSize != null ? b.maglevTableSize : DEFAULT_MAGLEV_TABLE_SIZE;
+        // (Room for a point or an entry per member: a static cluster's are known. A strict_dns
+        // cluster's names may answer more addresses, which then take no request beyond the room.)
+        if (discovery == Discovery.STATIC && loadBalancing == LoadBalancing.RING_HASH
+                && maximumRingSize < endpoints.size()) {
+            throw new IllegalArgumentException("the cluster " + b.name + " has " + endpoints.size()
+                    + " endpoints, more than its maximum ring size (" + maximumRingSize + ")");
+        }
+        if (discovery == Discovery.STATIC && loadBalancing == LoadBalancing.MAGLEV
+                && maglevTableSize < endpoints.size()) {
+            throw new IllegalArgumentException("the cluster " + b.name + " has " + endpoints.size()
+                    + " endpoints, more than its Maglev table size (" + maglevTableSize + ")");
+        }
     }
 
     /**
@@ -264,7 +332,8 @@ public final class UpstreamCluster {
         if (eq < 0 || scheme < 0) {
             throw new IllegalArgumentException("expected <name>=<scheme>://<host>:<port>[*<weight>][,...]"
                     + " [balance:<policy>] [discovery:<discovery>] [dns_refresh_ms:<ms>] [dns_family:<family>]"
-                    + " [connect_timeout_ms:<ms>] [health_check:<check>] [healthy_panic_threshold:<percent>]");
+                    + " [connect_timeout_ms:<ms>] [health_check:<check>] [healthy_panic_threshold:<percent>]"
+                    + " [minimum_ring_size:<n>] [maximum_ring_size:<n>] [maglev_table_size:<n>]");
         }
         Builder b = builder(text.substring(0, eq).strip(), text.substring(eq + 1, scheme).strip());
         String[] parts = text.substring(scheme + 3).replaceAll("\\s*,\\s*", ",").split("\\s+");
@@ -277,7 +346,8 @@ public final class UpstreamCluster {
             if (!OPTIONS.contains(option) || colon < 0) {
                 throw new IllegalArgumentException("\"" + parts[i] + "\" is not an option (expected balance:<policy>,"
                         + " discovery:<discovery>, dns_refresh_ms:<ms>, dns_family:<family>, connect_timeout_ms:<ms>,"
-                        + " health_check:<check> or healthy_panic_threshold:<percent>; commas separate endpoints)");
+                        + " health_check:<check>, healthy_panic_threshold:<percent>, minimum_ring_size:<n>,"
+                        + " maximum_ring_size:<n> or maglev_table_size:<n>; commas separate endpoints)");
             }
             if (!given.add(option)) throw new IllegalArgumentException(option + " is given twice");
             switch (option) {
@@ -293,6 +363,9 @@ public final class UpstreamCluster {
                 }
                 case "health_check" -> b.healthCheck(HealthCheck.parse(value));
                 case "healthy_panic_threshold" -> b.healthyPanicThreshold(number(value, "healthy_panic_threshold"));
+                case "minimum_ring_size" -> b.ringSize(number(value, "minimum_ring_size"), b.maximumRingSize);
+                case "maximum_ring_size" -> b.ringSize(b.minimumRingSize, number(value, "maximum_ring_size"));
+                case "maglev_table_size" -> b.maglevTableSize(number(value, "maglev_table_size"));
                 default -> b.dnsFamily(parseEnum(DnsFamily.class, value, "dns_family",
                         "v4_preferred, auto, v4_only, v6_only or all"));
             }
@@ -302,7 +375,8 @@ public final class UpstreamCluster {
 
     /** The options of a cluster's text. */
     private static final Set<String> OPTIONS = Set.of("balance", "discovery", "dns_refresh_ms", "dns_family",
-            "connect_timeout_ms", "health_check", "healthy_panic_threshold");
+            "connect_timeout_ms", "health_check", "healthy_panic_threshold", "minimum_ring_size", "maximum_ring_size",
+            "maglev_table_size");
 
     private static <T extends Enum<T>> T parseEnum(Class<T> type, String name, String what, String expected) {
         for (T value : type.getEnumConstants()) {
@@ -316,7 +390,7 @@ public final class UpstreamCluster {
             if (policy.name().equalsIgnoreCase(name)) return policy;
         }
         throw new IllegalArgumentException("unknown balance: \"" + name
-                + "\" (expected round_robin, least_request or random)");
+                + "\" (expected round_robin, least_request, random, ring_hash or maglev)");
     }
 
     private static void parseEndpoint(Builder b, String text) {
@@ -343,6 +417,31 @@ public final class UpstreamCluster {
     static int number(String text, String what) {
         if (!text.matches("[0-9]{1,9}")) throw new IllegalArgumentException("invalid " + what + ": \"" + text + "\"");
         return Integer.parseInt(text);
+    }
+
+    /** Whether {@code n} is a prime, by trial division (n is at most a few million). */
+    static boolean prime(int n) {
+        if (n < 2) return false;
+        if (n % 2 == 0) return n == 2;
+        for (int d = 3; (long) d * d <= n; d += 2) {
+            if (n % d == 0) return false;
+        }
+        return true;
+    }
+
+    /** {@return a {@link LoadBalancing#RING_HASH} ring's least points} */
+    public int minimumRingSize() {
+        return minimumRingSize;
+    }
+
+    /** {@return a {@link LoadBalancing#RING_HASH} ring's most points} */
+    public int maximumRingSize() {
+        return maximumRingSize;
+    }
+
+    /** {@return a {@link LoadBalancing#MAGLEV} table's size} */
+    public int maglevTableSize() {
+        return maglevTableSize;
     }
 
     /** {@return the cluster's name} */
@@ -411,13 +510,14 @@ public final class UpstreamCluster {
                 && endpoints.equals(c.endpoints) && loadBalancing == c.loadBalancing && discovery == c.discovery
                 && dnsRefresh.equals(c.dnsRefresh) && dnsFamily == c.dnsFamily
                 && Objects.equals(connectTimeout, c.connectTimeout) && Objects.equals(healthCheck, c.healthCheck)
-                && healthyPanicThreshold == c.healthyPanicThreshold;
+                && healthyPanicThreshold == c.healthyPanicThreshold && minimumRingSize == c.minimumRingSize
+                && maximumRingSize == c.maximumRingSize && maglevTableSize == c.maglevTableSize;
     }
 
     @Override
     public int hashCode() {
         return Objects.hash(name, scheme, endpoints, loadBalancing, discovery, dnsRefresh, dnsFamily, connectTimeout,
-                healthCheck, healthyPanicThreshold);
+                healthCheck, healthyPanicThreshold, minimumRingSize, maximumRingSize, maglevTableSize);
     }
 
     /** {@return the cluster's text, which {@link #parse} reads back} */
@@ -431,6 +531,15 @@ public final class UpstreamCluster {
         }
         if (loadBalancing != LoadBalancing.ROUND_ROBIN) {
             sb.append(" balance:").append(loadBalancing.name().toLowerCase(Locale.ROOT));
+        }
+        if (loadBalancing == LoadBalancing.RING_HASH) {
+            if (minimumRingSize != DEFAULT_MINIMUM_RING_SIZE) sb.append(" minimum_ring_size:").append(minimumRingSize);
+            if (maximumRingSize != Math.max(DEFAULT_MAXIMUM_RING_SIZE, minimumRingSize)) {
+                sb.append(" maximum_ring_size:").append(maximumRingSize);
+            }
+        }
+        if (loadBalancing == LoadBalancing.MAGLEV && maglevTableSize != DEFAULT_MAGLEV_TABLE_SIZE) {
+            sb.append(" maglev_table_size:").append(maglevTableSize);
         }
         if (discovery != Discovery.STATIC) {
             sb.append(" discovery:").append(discovery.name().toLowerCase(Locale.ROOT));
@@ -1027,6 +1136,9 @@ public final class UpstreamCluster {
         private DnsFamily dnsFamily;
         private HealthCheck healthCheck;
         private Integer healthyPanicThreshold;
+        private Integer minimumRingSize;
+        private Integer maximumRingSize;
+        private Integer maglevTableSize;
 
         private Builder(String name, String scheme) {
             Objects.requireNonNull(name, "name");
@@ -1181,6 +1293,48 @@ public final class UpstreamCluster {
                 throw new IllegalArgumentException("a cluster's healthy panic threshold is 0 to 100: " + percent);
             }
             this.healthyPanicThreshold = percent;
+            return this;
+        }
+
+        /**
+         * Sets the least and most points of a {@link LoadBalancing#RING_HASH} cluster's ring ({@link
+         * #DEFAULT_MINIMUM_RING_SIZE} and {@link #DEFAULT_MAXIMUM_RING_SIZE} by default, the larger of
+         * that and the minimum). Each member has a number of points by its weight, at least one for
+         * the least weight; more points spread the requests closer to the weights, each taking 8
+         * bytes. Only with {@code ring_hash}.
+         *
+         * @param minimum the least points, 1 to {@link #MAX_RING_SIZE}; null for the default
+         * @param maximum the most, from the minimum to {@link #MAX_RING_SIZE}; null for the default
+         * @return this builder
+         * @throws IllegalArgumentException if one is out of bounds
+         */
+        public Builder ringSize(Integer minimum, Integer maximum) {
+            for (Integer size : new Integer[] {minimum, maximum}) {
+                if (size != null && (size < 1 || size > MAX_RING_SIZE)) {
+                    throw new IllegalArgumentException("a ring's size is 1 to " + MAX_RING_SIZE + ": " + size);
+                }
+            }
+            this.minimumRingSize = minimum;
+            this.maximumRingSize = maximum;
+            return this;
+        }
+
+        /**
+         * Sets the size of a {@link LoadBalancing#MAGLEV} cluster's table ({@link
+         * #DEFAULT_MAGLEV_TABLE_SIZE} by default): a prime, larger than the members by far (at least
+         * a hundred times as many entries spread the requests within about a percent of the
+         * weights). Each entry takes 4 bytes. Only with {@code maglev}.
+         *
+         * @param size a prime, at most {@link #MAX_MAGLEV_TABLE_SIZE}
+         * @return this builder
+         * @throws IllegalArgumentException if it is not a prime or is too large
+         */
+        public Builder maglevTableSize(int size) {
+            if (size < 2 || size > MAX_MAGLEV_TABLE_SIZE || !prime(size)) {
+                throw new IllegalArgumentException("a Maglev table's size is a prime up to " + MAX_MAGLEV_TABLE_SIZE
+                        + ": " + size);
+            }
+            this.maglevTableSize = size;
             return this;
         }
 

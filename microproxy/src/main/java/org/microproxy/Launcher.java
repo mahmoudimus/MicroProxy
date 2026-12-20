@@ -95,13 +95,15 @@ public final class Launcher {
               --reverse <spec>             reverse proxy to one upstream: [scheme://]host[:port]
               --reverse-cluster <cluster>  reverse proxy to several upstreams: a named group of servers,
                                            <name>=<scheme>://<host>:<port>[*<weight>][,...]
-                                           [balance:round_robin|least_request|random]
+                                           [balance:round_robin|least_request|random|ring_hash|maglev]
                                            [discovery:static|strict_dns] [dns_refresh_ms:<ms>]
                                            [dns_family:v4_preferred|auto|v4_only|v6_only|all]
                                            [connect_timeout_ms:<ms>]
                                            [health_check:type=http,path=<path>[,<setting>=<value>...]
                                             or type=tcp[,send=<hex>,receive=<hex>[;<hex>...]]]
                                            [healthy_panic_threshold:<percent>]
+                                           [minimum_ring_size:<n>] [maximum_ring_size:<n>]
+                                           [maglev_table_size:<prime>]
                                            (scheme http, https or h2c; repeatable)
               --reverse-route <route>      which requests go to which clusters: conditions, all of
                                            which must hold, then the clusters and their weights, as in
@@ -110,8 +112,11 @@ public final class Launcher {
                                            alone; a value with spaces goes in double quotes; after
                                            the clusters, the route's own retry_on:, num_retries:,
                                            per_try_timeout_ms:, retriable_status_codes: and
-                                           max_stream_duration_ms: (repeatable; the first that
-                                           matches decides)
+                                           max_stream_duration_ms:, and hash_policy:<policy> tokens
+                                           for those that balance by hash: header=<name>,
+                                           cookie=<name>[;ttl_ms=<ms>][;path=<path>], source_ip or
+                                           query_parameter=<name>, each with ;terminal last if
+                                           terminal (repeatable; the first that matches decides)
               --keep-host-header           in reverse mode, keep the client's Host
               --normalize-path             remove dot segments from request paths (/a/../b is /b)
                                            before routing, filters and scripts see them

@@ -121,6 +121,7 @@ public final class ReverseRoutes {
         private final List<WeightedCluster> clusters;
         private final RetryPolicy retryPolicy;
         private final Duration maxStreamDuration;
+        private final List<HashPolicy> hashPolicies;
 
         private Route(RouteBuilder b) {
             this.host = b.host;
@@ -131,7 +132,16 @@ public final class ReverseRoutes {
             this.clusters = List.copyOf(b.clusters);
             this.retryPolicy = b.retryPolicy;
             this.maxStreamDuration = b.maxStreamDuration;
+            this.hashPolicies = List.copyOf(b.hashPolicies);
             if (clusters.isEmpty()) throw new IllegalArgumentException("a route has no cluster: " + this);
+            if (hashPolicies.stream().filter(p -> p.cookieTtl().isPresent()).count() > 1) {
+                throw new IllegalArgumentException("a route has more than one hash policy that gives a cookie (ttl_ms):"
+                        + " a response sets one: " + this);
+            }
+            if (!hashPolicies.isEmpty() && clusters.stream().noneMatch(c -> c.cluster().loadBalancing().hashes())) {
+                throw new IllegalArgumentException("a route hashes its requests, but none of its clusters balances by"
+                        + " hash (ring_hash or maglev): " + this);
+            }
             if (clusters.stream().allMatch(c -> c.weight() == 0)) {
                 throw new IllegalArgumentException("every cluster of a route has the weight 0: " + this);
             }
@@ -170,7 +180,10 @@ public final class ReverseRoutes {
          *       {@linkplain RouteBuilder#retryPolicy retry policy} of its own, from Envoy's defaults
          *       for those left out;
          *   <li>{@code max_stream_duration_ms:<ms>} for {@link RouteBuilder#maxStreamDuration}, 0
-         *       turning the limit off.
+         *       turning the limit off;
+         *   <li>{@code hash_policy:<policy>}, as many as needed and in order, for {@link
+         *       RouteBuilder#hashPolicy} ({@link HashPolicy#parse}): {@code any -> api
+         *       hash_policy:header=x-user hash_policy:source_ip}.
          * </ul>
          *
          * <p>A value ends at white space. One that has white space in it, or starts with a double
@@ -233,6 +246,11 @@ public final class ReverseRoutes {
             return Optional.ofNullable(maxStreamDuration);
         }
 
+        /** {@return what its requests are hashed on, in order, unmodifiable; empty for nothing} */
+        public List<HashPolicy> hashPolicies() {
+            return hashPolicies;
+        }
+
         /** {@return the route's text, which {@link #parse} reads back} */
         @Override
         public String toString() {
@@ -260,6 +278,7 @@ public final class ReverseRoutes {
                 }
             }
             if (maxStreamDuration != null) options.append(" max_stream_duration_ms:").append(maxStreamDuration.toMillis());
+            for (HashPolicy p : hashPolicies) options.append(" hash_policy:").append(p);
             return (parts.isEmpty() ? "any" : String.join(" ", parts)) + " -> " + String.join(", ", to) + options;
         }
     }
@@ -268,7 +287,7 @@ public final class ReverseRoutes {
     private static final class RouteText {
         /** A route's options, in the order its text has them. */
         private static final List<String> OPTIONS = List.of("retry_on", "num_retries", "per_try_timeout_ms",
-                "retriable_status_codes", "max_stream_duration_ms");
+                "retriable_status_codes", "max_stream_duration_ms", "hash_policy");
 
         private final String text;
         private int at;
@@ -342,8 +361,13 @@ public final class ReverseRoutes {
                             + String.join(", ", OPTIONS.stream().map(o -> o + ":<value>").toList())
                             + "; commas separate clusters, and a value has no white space)");
                 }
-                if (!given.add(name)) throw new IllegalArgumentException(name + " is given twice");
                 if (value.isEmpty()) throw new IllegalArgumentException(name + " has no value");
+                if (name.equals("hash_policy")) {
+                    // (As many as needed, in order.)
+                    route.hashPolicy(HashPolicy.parse(value));
+                    continue;
+                }
+                if (!given.add(name)) throw new IllegalArgumentException(name + " is given twice");
                 if (name.equals("max_stream_duration_ms")) {
                     route.maxStreamDuration(Duration.ofMillis(millis(name, value)));
                     continue;
@@ -462,6 +486,7 @@ public final class ReverseRoutes {
         private final List<WeightedCluster> clusters = new ArrayList<>();
         private RetryPolicy retryPolicy;
         private Duration maxStreamDuration;
+        private final List<HashPolicy> hashPolicies = new ArrayList<>();
 
         private RouteBuilder() {}
 
@@ -660,11 +685,24 @@ public final class ReverseRoutes {
         }
 
         /**
+         * Hashes the requests that match on {@code policies}, after those given before, for those of
+         * the route's clusters that balance by hash ({@link UpstreamCluster.LoadBalancing#hashes()});
+         * the others pick as they do anyway.
+         *
+         * @param policies the policies, in order
+         * @return this builder
+         */
+        public RouteBuilder hashPolicy(HashPolicy... policies) {
+            for (HashPolicy p : policies) hashPolicies.add(Objects.requireNonNull(p, "policy"));
+            return this;
+        }
+
+        /**
          * Builds the route.
          *
          * @return the route
          * @throws IllegalArgumentException if it has no cluster, only clusters of weight 0, or one
-         *     twice
+         *     twice, or hash policies but no cluster that balances by hash
          */
         public Route build() {
             return new Route(this);
