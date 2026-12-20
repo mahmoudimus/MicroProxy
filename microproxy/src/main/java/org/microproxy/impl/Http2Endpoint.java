@@ -68,6 +68,17 @@ abstract class Http2Endpoint {
 
     // Guarded by writeLock.
     final ReentrantLock writeLock = new ReentrantLock();
+    /**
+     * How many write locks the calling thread holds, HTTP/2 connections' {@link #writeLock}s and
+     * their streams' tunnel outputs', for tests ({@link Tls#TEST_HOOKS}): no tracker may run under
+     * one ({@link #held}).
+     */
+    static final ThreadLocal<int[]> WRITE_LOCKS_HELD = ThreadLocal.withInitial(() -> new int[1]);
+
+    /** The calling thread took ({@code 1}) or let go ({@code -1}) of a write lock ({@link #WRITE_LOCKS_HELD}). */
+    static void held(int change) {
+        if (Tls.TEST_HOOKS) WRITE_LOCKS_HELD.get()[0] += change;
+    }
     FrameWriter writer;
     HpackEncoder encoder;
     boolean writesFailed;
@@ -221,9 +232,15 @@ abstract class Http2Endpoint {
     }
 
     /** Writes intercepted frames other than DATA: HEADERS are encoded here. Holds {@link #writeLock}. */
-    final void writeFrames(List<Http2Frame> out) throws IOException {
+    final void writeFrames(Stream s, List<Http2Frame> out) throws IOException {
         for (Http2Frame f : out) {
-            if (f instanceof Http2Frame.Headers h) {
+            if (f instanceof Http2Frame.Unknown) {
+                // An extension frame an interceptor added is the connection's, as a peer's is: what
+                // was written before it is the stream's.
+                written(s);
+                writer.writeFrame(Http2Frames.toCodec(f));
+                written(null);
+            } else if (f instanceof Http2Frame.Headers h) {
                 writer.writeHeaders(h.streamId(), encoder.encode(Http2Frames.codecFields(h.fields())), h.endStream());
             } else {
                 writer.writeFrame(Http2Frames.toCodec(f));
@@ -267,7 +284,7 @@ abstract class Http2Endpoint {
 
     private void write(Stream s, FrameWrite action, boolean flush, boolean opening) throws IOException {
         boolean failed = false;
-        writeLock.lock();
+        lockWrites();
         try {
             if (writesFailed || closed) throw writeFailure(new IOException("HTTP/2 connection closed"));
             // (Reset since its write began, by the peer or here: its RST_STREAM may still be on its way.)
@@ -287,11 +304,27 @@ abstract class Http2Endpoint {
                 written(s);
             }
         } finally {
-            writeLock.unlock();
-            // (Not while an outer write holds it still: that one reports once it lets it go.)
-            if (!writeLock.isHeldByCurrentThread()) afterWrite();
+            unlockWrites();
             if (failed) writeFailed();
         }
+    }
+
+    /**
+     * Takes {@link #writeLock} to write: no tracker runs on this thread until {@link #unlockWrites}
+     * (an outer write's lock, of this connection or of one this one's bytes go through, held on).
+     */
+    final void lockWrites() {
+        writeLock.lock();
+        TrackedBytes.deferDrains();
+        held(1);
+    }
+
+    /** Lets {@link #writeLock} go, and reports what was written, unless a lock is held on still. */
+    final void unlockWrites() {
+        held(-1);
+        writeLock.unlock();
+        TrackedBytes.resumeDrains();
+        afterWrite();
     }
 
     /** Writes a header block for stream {@code s}. */
@@ -304,7 +337,7 @@ abstract class Http2Endpoint {
         // The interceptor's frames end the stream where the original did (Http2Frames.withEndStream).
         List<Http2Frame> out = sent(s, new Http2Frame.Headers(s.id, Http2Frames.fields(fields), endStream));
         if (endStream) endingStream(s);
-        write(s, () -> writeFrames(out), true);
+        write(s, () -> writeFrames(s, out), true);
     }
 
     /**
@@ -327,7 +360,8 @@ abstract class Http2Endpoint {
                     if (d.data().length > 0 || d.endStream()) writeDataFrames(s, d.data(), 0, d.data().length, d.endStream(), flush);
                 } else {
                     if (f instanceof Http2Frame.Headers h && h.endStream()) endingStream(s);
-                    write(s, () -> writeFrames(List.of(f)), flush || f instanceof Http2Frame.Headers);
+                    write(s, () -> writeFrames(s, List.of(f)),
+                            flush || f instanceof Http2Frame.Headers);
                 }
             }
             off += n;
@@ -430,7 +464,7 @@ abstract class Http2Endpoint {
         List<Http2Frame> out = frames == null || s != null && s.rstWritten ? null
                 : sent(s, new Http2Frame.RstStream(id, code.code() & 0xffffffffL));
         boolean failed = false;
-        writeLock.lock();
+        lockWrites();
         try {
             if (s != null) {
                 if (s.rstWritten) return;
@@ -443,7 +477,7 @@ abstract class Http2Endpoint {
                 if (out == null) {
                     writer.writeRstStream(id, code);
                 } else {
-                    writeFrames(out);
+                    writeFrames(null, out);
                 }
                 writer.flush();
             } catch (IOException e) {
@@ -456,9 +490,7 @@ abstract class Http2Endpoint {
                 written(null);
             }
         } finally {
-            writeLock.unlock();
-            // (Not while an outer write holds it still: that one reports once it lets it go.)
-            if (!writeLock.isHeldByCurrentThread()) afterWrite();
+            unlockWrites();
             if (failed) writeFailed();
         }
     }
@@ -528,7 +560,7 @@ abstract class Http2Endpoint {
             if (out == null) {
                 writer.writeSettings(values);
             } else {
-                writeFrames(out);
+                writeFrames(null, out);
             }
             if (connectionIncrement > 0) writer.writeWindowUpdate(0, connectionIncrement);
         }, true);
@@ -560,7 +592,7 @@ abstract class Http2Endpoint {
                 if (out == null) {
                     writer.writeGoAway(lastStreamId, code, debugData);
                 } else {
-                    writeFrames(out);
+                    writeFrames(null, out);
                 }
             }, true);
         } catch (IOException e) {

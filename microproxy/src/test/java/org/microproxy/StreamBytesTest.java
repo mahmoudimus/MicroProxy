@@ -121,10 +121,86 @@ class StreamBytesTest {
         }
         assertEquals(tap.up.connection() + late, recorder.connection(true), "received on the connection");
         assertEquals(tap.down.connection(), recorder.connection(false), "sent on the connection");
-        assertEquals(List.of(), recorder.afterEnd(), "bytes of a stream after its flowEnded");
+        TestSupport.eventually("the connection's end", () -> recorder.disconnectedCount() == 1);
+        assertEquals(List.of(), recorder.afterEnd(), "bytes of a stream after its flowEnded, or of the connection after its end");
         // (Each stream authenticated on its own: the connection's bytes, an ended stream's late ones
         // included, are no one's, not the last user's accepted.)
         assertEquals(Set.of("null"), recorder.connectionUsers());
+    }
+
+    /**
+     * A stream's opening HEADERS are its own even when its exchange ends before the frame that
+     * opened it has been acted on to the end: they are counted before it starts.
+     */
+    @Test
+    @Timeout(60)
+    void anOpeningHeadersIsItsStreamsWhenItsExchangeEndsFirst() throws Exception {
+        Recorder recorder = new Recorder();
+        HttpProxyServer proxy = proxies.start(authenticating(recorder));
+        AtomicBoolean once = new AtomicBoolean();
+        // (The reading thread waits, once stream 1 is open, until its exchange has ended.)
+        TrackedBytesProbe.onDispatched(id -> {
+            if (id != 1 || !once.compareAndSet(false, true)) return;
+            try {
+                recorder.awaitEnded(1);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        Tap tap = Tap.client(proxy.getListenAddress());
+        try (H2TestClient c = H2TestClient.cleartextOver(tap, authority).handshake()) {
+            c.get(1, "/opening", "proxy-authorization", basic("alice"));
+            assertEquals(200, c.response(1).status());
+            recorder.awaitEnded(1);
+            c.ping(7);
+            c.awaitFrame(f -> f instanceof io.github.mahmoudimus.http2.Frame.Ping p && p.ack());
+            tap.inject(frame(0x7, 0, 0, new byte[8]));
+            tap.drain();
+        } finally {
+            TrackedBytesProbe.onDispatched(null);
+        }
+        long[] totals = {tap.up.total(), tap.down.total()};
+        TestSupport.eventually("every byte reported",
+                () -> recorder.total(true) == totals[0] && recorder.total(false) == totals[1]);
+        assertEquals(tap.up.stream(1), recorder.stream(1, true), "received on stream 1, its HEADERS included");
+        assertEquals(tap.up.connection(), recorder.connection(true), "received on the connection");
+        assertEquals(List.of(), recorder.afterEnd(), "bytes of a stream after its flowEnded");
+    }
+
+    /**
+     * Extension frames a frame interceptor adds after a stream's HEADERS or DATA are the
+     * connection's, as the extension frames a peer sends are: the stream's bytes are its own frames.
+     */
+    @Test
+    void extensionFramesAnInterceptorAddsAreTheConnections() throws Exception {
+        Recorder recorder = new Recorder();
+        org.microproxy.frames.FrameInterceptor adding = (f, d, ctx) -> {
+            if (d == org.microproxy.frames.FrameDirection.TO_CLIENT
+                    && (f instanceof org.microproxy.frames.Http2Frame.Headers || f instanceof org.microproxy.frames.Http2Frame.Data)) {
+                int stream = ((org.microproxy.frames.Http2Frame) f).streamId();
+                ctx.send(new org.microproxy.frames.Http2Frame.Unknown(0xee, 0, 0, new byte[11]));
+                ctx.send(new org.microproxy.frames.Http2Frame.Unknown(0xef, 0, stream, new byte[5]));
+            }
+            return f;
+        };
+        HttpProxyServer proxy = proxies.start(authenticating(recorder).withFrameInterceptor(adding));
+        Tap tap = Tap.client(proxy.getListenAddress());
+        try (H2TestClient c = H2TestClient.cleartextOver(tap, authority).handshake()) {
+            c.headers(1, c.request("POST", "/ext", "proxy-authorization", basic("alice")), false);
+            c.data(1, "body".getBytes(StandardCharsets.UTF_8), true);
+            assertEquals(200, c.response(1).status());
+            recorder.awaitEnded(1);
+            c.ping(9);
+            c.awaitFrame(f -> f instanceof io.github.mahmoudimus.http2.Frame.Ping p && p.ack());
+            tap.inject(frame(0x7, 0, 0, new byte[8]));
+            tap.drain();
+        }
+        long[] totals = {tap.up.total(), tap.down.total()};
+        TestSupport.eventually("every byte reported",
+                () -> recorder.total(true) == totals[0] && recorder.total(false) == totals[1]);
+        assertTrue(tap.down.connection() > 0);
+        assertEquals(tap.down.stream(1), recorder.stream(1, false), "sent on stream 1: its own frames");
+        assertEquals(tap.down.connection(), recorder.connection(false), "sent on the connection, the extension frames included");
     }
 
     /** A TLS connection to the proxy's listener that negotiated {@code h2}. */
@@ -374,6 +450,227 @@ class StreamBytesTest {
         }
     }
 
+    /**
+     * A tracker that blocks in one stream's callback until another stream has ended holds up
+     * neither: the other stream's end waits for no report of the first one's.
+     */
+    @Test
+    @Timeout(30)
+    void aTrackerThatWaitsForAnotherStreamsEndHoldsUpNeither() throws Exception {
+        CountDownLatch blocked = new CountDownLatch(1);
+        CountDownLatch otherEnded = new CountDownLatch(1);
+        AtomicBoolean once = new AtomicBoolean();
+        ActivityTracker waiting = new ActivityTracker() {
+            @Override
+            public void bytesSentToClient(FlowContext flow, int n) {
+                if (flow.getStreamId() == 1 && once.compareAndSet(false, true)) {
+                    blocked.countDown();
+                    try {
+                        otherEnded.await();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+            }
+
+            @Override
+            public void flowEnded(FlowRecord record) {
+                if (record.context().getStreamId() == 3) otherEnded.countDown();
+            }
+        };
+        HttpProxyServer proxy = proxies.start(
+                TestBootstrap.bootstrap().withHttp2Cleartext(true).plusActivityTracker(waiting));
+        try (H2TestClient c = H2TestClient.cleartext(proxy.getListenAddress(), authority).handshake()) {
+            c.get(1, "/one");
+            assertTrue(blocked.await(20, TimeUnit.SECONDS), "the tracker blocked");
+            c.get(3, "/three");
+            assertEquals(200, c.response(3).status());
+            assertTrue(otherEnded.await(20, TimeUnit.SECONDS), "stream 3 ended");
+            assertEquals(200, c.response(1).status());
+        } finally {
+            otherEnded.countDown();
+        }
+    }
+
+    /** The HEADERS of a stream refused are the connection's, reported before the RST_STREAM that refuses it. */
+    @Test
+    void aRefusedStreamsHeadersAreReportedBeforeItsReset() throws Exception {
+        Recorder recorder = new Recorder();
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withHttp2Cleartext(true)
+                .withHttp2Options(Http2Options.builder().maxConcurrentStreams(1).build()).plusActivityTracker(recorder));
+        Tap tap = Tap.client(proxy.getListenAddress());
+        try (H2TestClient c = H2TestClient.cleartextOver(tap, authority).handshake()) {
+            // (Stream 1 stays open, waiting for its body: the one stream allowed.)
+            c.headers(1, c.request("POST", "/open"), false);
+            // (Everything the proxy sent so far read, up to its answer to a PING.)
+            c.ping(7);
+            c.awaitFrame(f -> f instanceof io.github.mahmoudimus.http2.Frame.Ping p && p.ack());
+            TestSupport.eventually("the connection's bytes so far reported",
+                    () -> recorder.connection(true) == tap.up.connection() && recorder.connection(false) == tap.down.connection());
+            int from = recorder.connectionEventCount();
+            c.get(3, "/refused");
+            assertEquals(ErrorCode.REFUSED_STREAM, c.awaitReset(3).error());
+            TestSupport.eventually("the refusal reported",
+                    () -> recorder.connection(true) == tap.up.connection() + tap.up.stream(3)
+                            && recorder.connection(false) == tap.down.connection() + tap.down.stream(3));
+            List<String> events = recorder.connectionEventsFrom(from);
+            assertEquals("in", events.getFirst(), "the connection's reports after stream 3's HEADERS: " + events);
+            assertTrue(events.contains("out"), "the RST_STREAM reported: " + events);
+            c.data(1, new byte[0], true);
+            assertEquals(200, c.response(1).status());
+        }
+    }
+
+    /**
+     * The HEADERS of a stream reset for a stream error before it opened (one that depends on
+     * itself) are the connection's, reported before the RST_STREAM.
+     */
+    @Test
+    void aStreamResetBeforeItOpenedHasItsHeadersReportedBeforeTheReset() throws Exception {
+        Recorder recorder = new Recorder();
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withHttp2Cleartext(true).plusActivityTracker(recorder));
+        Tap tap = Tap.client(proxy.getListenAddress());
+        try (H2TestClient c = H2TestClient.cleartextOver(tap, authority).handshake()) {
+            c.ping(7);
+            c.awaitFrame(f -> f instanceof io.github.mahmoudimus.http2.Frame.Ping p && p.ack());
+            TestSupport.eventually("the connection's bytes so far reported",
+                    () -> recorder.connection(true) == tap.up.connection() && recorder.connection(false) == tap.down.connection());
+            int from = recorder.connectionEventCount();
+            // HEADERS on stream 3, PRIORITY on itself: :method GET, :scheme http, :path /, and
+            // :authority as a literal not indexed (the client's HPACK table stays as it is).
+            byte[] value = authority.getBytes(StandardCharsets.US_ASCII);
+            byte[] block = new byte[3 + 2 + value.length];
+            block[0] = (byte) 0x82;
+            block[1] = (byte) 0x86;
+            block[2] = (byte) 0x84;
+            block[3] = 0x01;
+            block[4] = (byte) value.length;
+            System.arraycopy(value, 0, block, 5, value.length);
+            byte[] payload = new byte[5 + block.length];
+            payload[3] = 3;
+            payload[4] = 15;
+            System.arraycopy(block, 0, payload, 5, block.length);
+            tap.inject(frame(0x1, 0x25, 3, payload));
+            assertEquals(ErrorCode.PROTOCOL_ERROR, c.awaitReset(3).error());
+            TestSupport.eventually("the reset reported",
+                    () -> recorder.connection(true) == tap.up.connection() + tap.up.stream(3)
+                            && recorder.connection(false) == tap.down.connection() + tap.down.stream(3));
+            List<String> events = recorder.connectionEventsFrom(from);
+            assertEquals("in", events.getFirst(), "the connection's reports after stream 3's HEADERS: " + events);
+        }
+    }
+
+    /**
+     * HEADERS on a stream the client reset are the connection's, reported before the RST_STREAM
+     * that answers them.
+     */
+    @Test
+    void headersAfterTheClientResetAStreamAreReportedBeforeTheAnswer() throws Exception {
+        Recorder recorder = new Recorder();
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withHttp2Cleartext(true).withMetrics(true)
+                .plusActivityTracker(recorder));
+        Tap tap = Tap.client(proxy.getListenAddress());
+        try (H2TestClient c = H2TestClient.cleartextOver(tap, authority).handshake()) {
+            c.headers(1, c.request("POST", "/open"), false);
+            // (Stream 1 open: the proxy has acted on its HEADERS before it answers this.)
+            c.ping(6);
+            c.awaitFrame(f -> f instanceof io.github.mahmoudimus.http2.Frame.Ping p && p.ack() && p.opaqueData() == 6);
+            c.rst(1, ErrorCode.CANCEL);
+            // (Stream 1 gone from the connection: HEADERS on it now open nothing.)
+            TestSupport.eventually("stream 1 closed", () -> ((org.microproxy.stats.Gauge) proxy.getStats()
+                    .get("http2.downstream.streams_active")).value() == 0);
+            c.ping(7);
+            c.awaitFrame(f -> f instanceof io.github.mahmoudimus.http2.Frame.Ping p && p.ack() && p.opaqueData() == 7);
+            TestSupport.eventually("the connection's bytes so far reported",
+                    () -> recorder.connection(true) == tap.up.connection() && recorder.connection(false) == tap.down.connection());
+            int from = recorder.connectionEventCount();
+            c.headers(1, c.request("POST", "/late"), true);
+            assertEquals(ErrorCode.STREAM_CLOSED, c.awaitReset(1).error());
+            TestSupport.eventually("the HEADERS and the answer reported", () -> {
+                List<String> events = recorder.connectionEventsFrom(from);
+                return events.contains("in") && events.contains("out");
+            });
+            List<String> events = recorder.connectionEventsFrom(from);
+            assertEquals("in", events.getFirst(), "the connection's reports after the late HEADERS: " + events);
+        }
+    }
+
+    /**
+     * The HEADERS of a stream refused because the connection is going away (its last stream
+     * taken) are the connection's, reported before the RST_STREAM that refuses it.
+     */
+    @Test
+    void aStreamRefusedAsTheConnectionGoesAwayHasItsHeadersReportedBeforeItsReset() throws Exception {
+        Recorder recorder = new Recorder();
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withHttp2Cleartext(true)
+                .withMaxRequestsPerConnection(1).plusActivityTracker(recorder));
+        Tap tap = Tap.client(proxy.getListenAddress());
+        try (H2TestClient c = H2TestClient.cleartextOver(tap, authority).handshake()) {
+            // (Stream 1, the last, stays open waiting for its body, so the connection stays.)
+            c.headers(1, c.request("POST", "/open"), false);
+            assertEquals(1, c.awaitGoAway().lastStreamId());
+            c.ping(7);
+            c.awaitFrame(f -> f instanceof io.github.mahmoudimus.http2.Frame.Ping p && p.ack());
+            TestSupport.eventually("the connection's bytes so far reported",
+                    () -> recorder.connection(true) == tap.up.connection() && recorder.connection(false) == tap.down.connection());
+            int from = recorder.connectionEventCount();
+            c.get(3, "/refused");
+            assertEquals(ErrorCode.REFUSED_STREAM, c.awaitReset(3).error());
+            TestSupport.eventually("the refusal reported",
+                    () -> recorder.connection(true) == tap.up.connection() + tap.up.stream(3)
+                            && recorder.connection(false) == tap.down.connection() + tap.down.stream(3));
+            List<String> events = recorder.connectionEventsFrom(from);
+            assertEquals("in", events.getFirst(), "the connection's reports after stream 3's HEADERS: " + events);
+            c.data(1, new byte[0], true);
+            assertEquals(200, c.response(1).status());
+        }
+    }
+
+    /** A stream answered 431 reports the head it read, then the response, all before its flowEnded. */
+    @Test
+    void aStreamAnswered431ReportsItsHeadThenItsResponse() throws Exception {
+        Recorder recorder = new Recorder();
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withHttp2Cleartext(true)
+                .withMaxHeadersCount(3).plusActivityTracker(recorder));
+        try (H2TestClient c = H2TestClient.cleartext(proxy.getListenAddress(), authority).handshake()) {
+            c.get(1, "/many", "x-a", "1", "x-b", "2", "x-c", "3", "x-d", "4");
+            assertEquals(431, c.response(1).status());
+            recorder.awaitEnded(1);
+        }
+        assertEquals(List.of("in", "out"), recorder.streamEvents(1).stream().distinct().toList(),
+                "stream 1's head, then its response");
+        assertEquals("in", recorder.streamEvents(1).getFirst());
+        assertEquals(List.of(), recorder.afterEnd(), "bytes of stream 1 after its flowEnded");
+    }
+
+    /** An HTTP/3 stream answered 431 reports the head it read, then the response, all before its flowEnded. */
+    @Test
+    void anHttp3StreamAnswered431ReportsItsHeadThenItsResponse() throws Exception {
+        Recorder recorder = new Recorder();
+        org.microproxy.tls.SelfSignedSslContextSource tls = new org.microproxy.tls.SelfSignedSslContextSource();
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withSslContextSource(tls).withHttp3(true)
+                .withMaxHeadersCount(3).plusActivityTracker(recorder));
+        H3TestClient.Options options = new H3TestClient.Options();
+        options.authority = authority;
+        InetSocketAddress address = new InetSocketAddress(TestSupport.LOOPBACK, proxy.getListenAddress().getPort());
+        int id;
+        try (H3TestClient client = H3TestClient.connect(address, "localhost", tls.getCertificate(), options)) {
+            List<io.github.mahmoudimus.http3.HeaderField> head = new ArrayList<>(List.of(
+                    new io.github.mahmoudimus.http3.HeaderField(":method", "GET"),
+                    new io.github.mahmoudimus.http3.HeaderField(":scheme", "http"),
+                    new io.github.mahmoudimus.http3.HeaderField(":authority", authority),
+                    new io.github.mahmoudimus.http3.HeaderField(":path", "/many")));
+            for (String n : List.of("x-a", "x-b", "x-c", "x-d")) head.add(new io.github.mahmoudimus.http3.HeaderField(n, "1"));
+            var stream = client.send(head, true);
+            id = (int) stream.id();
+            assertEquals(431, client.readResponse(stream).status());
+            recorder.awaitEnded(id);
+        }
+        assertEquals(List.of("in", "out"), recorder.streamEvents(id).stream().distinct().toList(),
+                "the stream's head, then its response");
+        assertEquals(List.of(), recorder.afterEnd(), "bytes of the stream after its flowEnded");
+    }
+
     @Test
     void anHttp3ClientsReceivedBytesAreEachStreamsUsers() throws Exception {
         Recorder recorder = new Recorder();
@@ -458,10 +755,31 @@ class StreamBytesTest {
         private final Set<String> connectionUsers = new java.util.HashSet<>();
         private final Set<Integer> ended = new java.util.HashSet<>();
         private final List<String> afterEnd = new ArrayList<>();
+        private final Set<FlowContext> disconnected = Collections.newSetFromMap(new IdentityHashMap<>());
+        /** The connections' reports in order, "in" or "out", and each stream's. */
+        private final List<String> connectionEvents = new ArrayList<>();
+        private final Map<Integer, List<String>> streamEvents = new HashMap<>();
 
         @Override
         public synchronized void clientConnected(FlowContext flow) {
             connections.add(flow);
+        }
+
+        @Override
+        public synchronized void clientDisconnected(FlowContext flow, javax.net.ssl.SSLSession session) {
+            disconnected.add(flow);
+        }
+
+        synchronized int connectionEventCount() {
+            return connectionEvents.size();
+        }
+
+        synchronized List<String> connectionEventsFrom(int from) {
+            return List.copyOf(connectionEvents.subList(from, connectionEvents.size()));
+        }
+
+        synchronized List<String> streamEvents(int id) {
+            return List.copyOf(streamEvents.getOrDefault(id, List.of()));
         }
 
         @Override
@@ -477,12 +795,15 @@ class StreamBytesTest {
         private synchronized void add(FlowContext flow, boolean received, int n) {
             int i = received ? 0 : 1;
             if (connections.contains(flow)) {
+                connectionEvents.add(received ? "in" : "out");
+                if (disconnected.contains(flow)) afterEnd.add((received ? "received " : "sent ") + n + " after clientDisconnected");
                 connectionBytes[i] += n;
                 ClientDetails details = flow.getClientDetails();
                 connectionUsers.add(details == null ? "(none)" : String.valueOf(details.getUserName()));
                 return;
             }
             int id = flow.getStreamId();
+            streamEvents.computeIfAbsent(id, k -> new ArrayList<>()).add(received ? "in" : "out");
             if (ended.contains(id)) afterEnd.add((received ? "received " : "sent ") + n + " on stream " + id);
             streams.computeIfAbsent(id, k -> new long[2])[i] += n;
             ClientDetails details = flow.getClientDetails();
@@ -523,6 +844,10 @@ class StreamBytesTest {
 
         synchronized List<String> afterEnd() {
             return List.copyOf(afterEnd);
+        }
+
+        synchronized int disconnectedCount() {
+            return disconnected.size();
         }
 
         synchronized Set<String> connectionUsers() {

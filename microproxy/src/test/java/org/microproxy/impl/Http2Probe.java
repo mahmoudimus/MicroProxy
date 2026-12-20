@@ -7,6 +7,11 @@ public final class Http2Probe {
 
     private Http2Probe() {}
 
+    /** How many HTTP/2 connections' write locks the calling thread holds (with test hooks on). */
+    public static int writeLocksHeld() {
+        return Http2Endpoint.WRITE_LOCKS_HELD.get()[0];
+    }
+
     /** How many streams the proxy's HTTP/2 connections to servers have reserved or open now. */
     public static int streams(HttpProxyServer proxy) {
         Http2Origins origins = ((DefaultHttpProxyServer) proxy).http2Origins;

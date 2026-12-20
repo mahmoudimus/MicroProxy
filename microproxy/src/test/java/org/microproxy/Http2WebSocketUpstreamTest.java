@@ -109,6 +109,68 @@ class Http2WebSocketUpstreamTest {
         assertEquals(1, origin.accepts.get(), "WebSocket must reuse the session's HTTP/2 origin connection");
     }
 
+    /** A WebSocket's bytes to an HTTP/2 origin are reported with no write lock held. */
+    @Test
+    void aWebSocketsBytesToTheOriginAreReportedWithNoWriteLockHeld() throws Exception {
+        H2TestOrigin.Options options = new H2TestOrigin.Options();
+        options.enableConnectProtocol = true;
+        origin = new H2TestOrigin(Http2UpstreamTest.originContext(), options, s -> {
+            s.respond(200, false);
+            InputStream in = s.input();
+            while (true) {
+                WebSocketFrame frame = WebSocketTestSupport.readFrame(in);
+                s.data(frame.toWire(false), false);
+                if (frame.isClose()) {
+                    s.readBody();
+                    s.data(new byte[0], true);
+                    return;
+                }
+            }
+        });
+        List<String> underALock = new CopyOnWriteArrayList<>();
+        java.util.concurrent.atomic.AtomicLong sent = new java.util.concurrent.atomic.AtomicLong();
+        java.util.concurrent.CountDownLatch ended = new java.util.concurrent.CountDownLatch(1);
+        ActivityTracker checking = new ActivityTracker() {
+            @Override
+            public void bytesSentToServer(FullFlowContext flowContext, int numberOfBytes) {
+                int held = org.microproxy.impl.Http2Probe.writeLocksHeld();
+                if (held != 0) underALock.add("sent " + numberOfBytes + " under " + held);
+                sent.addAndGet(numberOfBytes);
+            }
+
+            @Override
+            public void flowEnded(FlowRecord record) {
+                if (record.request() != null && record.request().uri().contains("/chat")) ended.countDown();
+            }
+        };
+        proxy = Http2UpstreamTest.mitm().withHttp2(true).plusActivityTracker(checking).start();
+        String authority = "localhost:" + origin.port();
+        try (Socket raw = new Socket(proxy.getListenAddress().getAddress(), proxy.getListenAddress().getPort())) {
+            raw.setSoTimeout(10_000);
+            TestSupport.write(raw.getOutputStream(), "CONNECT " + authority + " HTTP/1.1\r\nHost: " + authority + "\r\n\r\n");
+            assertTrue(TestSupport.readUntil(raw.getInputStream(), "\r\n\r\n").startsWith("HTTP/1.1 200"));
+            try (SSLSocket tls = (SSLSocket) Http2UpstreamTest.proxyCa.clientContext().getSocketFactory()
+                    .createSocket(raw, "localhost", origin.port(), true)) {
+                tls.setSoTimeout(10_000);
+                tls.startHandshake();
+                TestSupport.write(tls.getOutputStream(), "GET /chat HTTP/1.1\r\nHost: " + authority
+                        + "\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n"
+                        + "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n");
+                String response = TestSupport.readUntil(tls.getInputStream(), "\r\n\r\n");
+                assertTrue(response.startsWith("HTTP/1.1 101"), response);
+                String text = "x".repeat(40_000);
+                WebSocketTestSupport.sendFromClient(tls.getOutputStream(), WebSocketFrame.text(text));
+                assertEquals(text, WebSocketTestSupport.readFrame(tls.getInputStream()).payloadAsText());
+                WebSocketTestSupport.sendFromClient(tls.getOutputStream(), WebSocketFrame.close(1000, "bye"));
+                assertTrue(WebSocketTestSupport.readFrame(tls.getInputStream()).isClose());
+            }
+        }
+        // (Its stream's end, the END_STREAM the close sends included, is reported by then.)
+        assertTrue(ended.await(30, java.util.concurrent.TimeUnit.SECONDS), "the WebSocket's flowEnded");
+        assertTrue(sent.get() > 40_000, "sent to the origin");
+        assertEquals(List.of(), underALock);
+    }
+
     @Test
     void resetAndOrdinaryRequestsLeaveTheSharedOriginConnectionAlive() throws Exception {
         H2TestOrigin.Options options = new H2TestOrigin.Options();

@@ -325,12 +325,12 @@ final class Http2UpstreamStream extends ServerConnection implements StreamSocket
             @Override
             public void write(byte[] bytes, int off, int len) throws IOException {
                 if (len == 0) return;
-                tunnelOutput.lock();
+                lockOutput();
                 try {
                     if (!connection.sending(state)) throw new SocketException("the stream's output has ended");
                     writeData(bytes, off, len);
                 } finally {
-                    tunnelOutput.unlock();
+                    unlockOutput();
                 }
             }
 
@@ -349,12 +349,27 @@ final class Http2UpstreamStream extends ServerConnection implements StreamSocket
     /** Ends the tunnel's output with END_STREAM, unless it has ended. */
     @Override
     public void endTunnelOutput() throws IOException {
-        tunnelOutput.lock();
+        lockOutput();
         try {
             if (connection.sending(state)) writeEnd(new HttpHeaders());
         } finally {
-            tunnelOutput.unlock();
+            unlockOutput();
         }
+    }
+
+    /** Takes the tunnel output's lock: the bytes written under it are reported once it is let go. */
+    private void lockOutput() {
+        tunnelOutput.lock();
+        TrackedBytes.deferDrains();
+        Http2Endpoint.held(1);
+    }
+
+    /** Lets the tunnel output's lock go, and reports what was written under it. */
+    private void unlockOutput() {
+        Http2Endpoint.held(-1);
+        tunnelOutput.unlock();
+        TrackedBytes.resumeDrains();
+        connection.afterWrite();
     }
 
     /**
@@ -384,12 +399,15 @@ final class Http2UpstreamStream extends ServerConnection implements StreamSocket
     @Override
     public void closeTunnel() {
         if (tunnelOutput.tryLock()) {
+            // (As lockOutput: the END_STREAM is reported once the lock is let go.)
+            TrackedBytes.deferDrains();
+            Http2Endpoint.held(1);
             try {
                 if (connection.sending(state)) writeEnd(new HttpHeaders());
             } catch (IOException e) {
                 // reset below
             } finally {
-                tunnelOutput.unlock();
+                unlockOutput();
             }
         }
         close();

@@ -8,6 +8,20 @@ import org.microproxy.http.HttpResponse;
 /**
  * Observes proxy activity, e.g. for metrics or access logs. Callbacks run on the connection's
  * virtual thread and should be quick; every method has a no-op default.
+ *
+ * <p>Over HTTP/2 and HTTP/3 the byte callbacks run on a thread of the connection: its reader, a
+ * stream's thread, or the thread that ends or settles the stream. (A count made while another
+ * thread reports the same stream is reported by that thread; counts held until a stream's user is
+ * known are reported by the thread that settles it.) No connection or stream I/O or state lock is
+ * held while they run, and one stream's byte reports are serialised. A stream's end ({@link
+ * #flowEnded}) waits for a byte report of that stream in progress, so a byte callback must never
+ * wait for the same flow's {@code flowEnded}, nor for any event of another flow of the connection.
+ * A {@code CONNECT} tunnel's or session's stream is the exception: its bytes are its own until the
+ * stream ends, after its {@code CONNECT}'s {@code flowEnded}, which does not wait for them. A
+ * relay that writes through a stream under a lock of its own (a WebSocket's or a TCP session's
+ * output) may still hold that one. Bytes a writer still holds as the connection closes (a write in
+ * progress then) may be reported after {@link
+ * #clientDisconnected} or {@link #serverDisconnected}.
  */
 public interface ActivityTracker {
 
@@ -134,9 +148,10 @@ public interface ActivityTracker {
      *
      * <p>To an HTTP/2 or HTTP/3 client, bytes are reported against a stream or the connection as
      * {@link #bytesReceivedFromClient} says: over HTTP/2 a stream's HEADERS and DATA frames are
-     * its, and SETTINGS, PING, GOAWAY, WINDOW_UPDATE and the RST_STREAM the proxy sends are the
-     * connection's. A byte is counted when the frame writer accepts it, before it is flushed to
-     * the socket: when the connection fails, the last ones counted may not have reached it.
+     * its, and SETTINGS, PING, GOAWAY, WINDOW_UPDATE, the RST_STREAM the proxy sends and the
+     * extension frames a {@link org.microproxy.frames.FrameInterceptor} adds are the connection's.
+     * A byte is counted when the frame writer accepts it, before it is flushed to the socket: when
+     * the connection fails, the last ones counted may not have reached it.
      *
      * @param flowContext the client connection or exchange context
      * @param numberOfBytes the number of bytes transferred

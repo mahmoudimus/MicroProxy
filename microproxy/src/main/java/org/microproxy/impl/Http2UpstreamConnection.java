@@ -1252,7 +1252,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
      * @throws Unprocessed if the connection can take no new stream: nothing was sent
      */
     void open(StreamState s, List<HeaderField> fields, boolean endStream) throws IOException {
-        writeLock.lock();
+        lockWrites();
         try {
             if (writesFailed || closed) throw new Unprocessed("the HTTP/2 connection to the server closed");
             stateLock.lock();
@@ -1281,7 +1281,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
                 } else {
                     // Under writeLock, so that ids reach the server in order whatever the interceptor does.
                     List<Http2Frame> out = sent(s, new Http2Frame.Headers(s.id, Http2Frames.fields(wire), endStream));
-                    writeOpening(s, () -> writeFrames(out));
+                    writeOpening(s, () -> writeFrames(s, out));
                 }
             } catch (java.net.SocketException e) {
                 // The write that reset the connection: the peer's reset, as the reader would see it.
@@ -1290,8 +1290,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
                 throw e;
             }
         } finally {
-            writeLock.unlock();
-            afterWrite();
+            unlockWrites();
         }
     }
 

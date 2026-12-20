@@ -5,7 +5,10 @@ import java.io.FilterOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.util.IdentityHashMap;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.locks.ReentrantLock;
 import org.microproxy.FlowContext;
@@ -15,18 +18,25 @@ import org.microproxy.FlowContext;
  * connection, an HTTP/2 connection to a server), counted for the activity trackers frame by frame
  * and reported against the flow each belongs to: a stream's ({@link Account}) or the connection's.
  *
- * <p>A count is added where it is made, under whatever lock its connection holds then, to the
- * flow's pending total for its direction, and reported by {@link #drain} once that lock is
- * released: no tracker runs under a connection's lock. What is pending is one total per flow and
- * direction, so it takes room for the flows with bytes not yet reported, not for the frames. One
- * thread reports at a time; a thread that finds another reporting leaves what it added to that
- * one, or to the next drain. A drain reports what was pending when it started, and once more what
- * was added meanwhile: it does not keep reporting for as long as other threads add. What is left
- * is reported by the next drain: the next count on the connection, a stream's {@link
- * Account#end}, which waits for a drain in progress, or {@link #close}. A total larger than
- * {@link Integer#MAX_VALUE} is reported in several calls.
+ * <p>The thread that moved the bytes reports them: the connection's reader what it read (before it
+ * acts on the frame, so that a reply is reported after what it answers), a stream's thread what it
+ * wrote. A count made under a lock of the connection (a write's) is kept for the calling thread,
+ * one total per flow and direction, and reported by its {@link #drain} once it holds none of them
+ * ({@link #deferDrains}), so that no tracker runs under such a lock; nothing is kept past that, and
+ * nothing is kept for another thread. A total larger than {@link Integer#MAX_VALUE} is reported in
+ * several calls.
+ *
+ * <p>A stream's bytes are reported one report at a time, and before its exchange ends ({@link
+ * Account#end}), so a byte reported after the end is the connection's. A thread with bytes of a
+ * stream being reported on another thread hands them to that one, which reports them next, and
+ * goes on: the connection's reader is never held up by a tracker that blocks on a stream's thread.
+ * The end waits for a report in progress. A tracker's callback must therefore be quick, and must
+ * never wait for an event of the flow it is told of (its {@code flowEnded}, say) or of another
+ * flow of the connection.
  */
 final class TrackedBytes {
+
+    private static final System.Logger LOG = System.getLogger(TrackedBytes.class.getName());
 
     /** How a count is reported: {@code received} from the peer, or sent to it. */
     interface Sink {
@@ -35,20 +45,54 @@ final class TrackedBytes {
 
     /**
      * How many of the connections' own locks (a SETTINGS or GOAWAY being written, a stream's tunnel
-     * output) the thread holds: while it holds one, its drains leave what is pending to the drain
+     * output) the thread holds: while it holds one, its drains leave what it counted to the drain
      * after it lets them go ({@link #deferDrains}).
      */
     private static final ThreadLocal<int[]> DEFERRED = ThreadLocal.withInitial(() -> new int[1]);
 
+    /**
+     * What the calling thread counted and has not reported, in the order the flows were first
+     * counted: by account for a stream's bytes, else by connection and flow.
+     */
+    private static final ThreadLocal<Map<Object, Pending>> PENDING = ThreadLocal.withInitial(LinkedHashMap::new);
+
     private final FlowContext connection;
     private final Sink sink;
-    /** Each flow's bytes not yet reported: received, then sent. Guarded by {@link #pendingLock}. */
-    private Map<FlowContext, long[]> pending = new IdentityHashMap<>();
-    private final Object pendingLock = new Object();
-    /** Held while counts are reported: one drain at a time. */
-    private final ReentrantLock draining = new ReentrantLock();
-    /** The connection has closed: a drain reports until nothing is pending. */
-    private volatile boolean closed;
+
+    /** Run by a thread done reporting a stream's bytes, before it lets the stream go, with {@link Tls#TEST_HOOKS}. */
+    static volatile Runnable beforeLettingGo;
+
+    /** A flow's bytes the thread has not reported, received and sent. */
+    private static final class Pending {
+        final TrackedBytes tracked;
+        final FlowContext flow;
+        /** The stream whose bytes they are, or null for a flow with no account (the connection's). */
+        final Account account;
+        long received;
+        long sent;
+        /** Whether the first of them were sent: those are reported first. */
+        final boolean sentFirst;
+
+        Pending(TrackedBytes tracked, FlowContext flow, Account account, boolean sentFirst) {
+            this.tracked = tracked;
+            this.flow = flow;
+            this.account = account;
+            this.sentFirst = sentFirst;
+        }
+    }
+
+    /** The key of a flow with no account: its connection's bytes, and the flow. */
+    private record Key(TrackedBytes tracked, FlowContext flow) {
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof Key k && k.tracked == tracked && k.flow == flow;
+        }
+
+        @Override
+        public int hashCode() {
+            return System.identityHashCode(tracked) * 31 + System.identityHashCode(flow);
+        }
+    }
 
     /**
      * @param connection the connection's flow, which bytes of no stream are reported against
@@ -64,23 +108,29 @@ final class TrackedBytes {
         return connection;
     }
 
-    /** Adds {@code n} bytes of the connection's own (frames of no stream). */
+    /** Adds {@code n} bytes of the connection's own (frames of no stream), for the calling thread to report. */
     void connection(boolean received, long n) {
         queue(connection, received, n);
     }
 
-    /** Adds {@code n} bytes of {@code flow}, whose user is known for as long as it carries them. */
+    /** Adds {@code n} bytes of {@code flow}, whose user is known, for the calling thread to report. */
     void queue(FlowContext flow, boolean received, long n) {
+        add(new Key(this, flow), flow, null, received, n);
+    }
+
+    private void add(Object key, FlowContext flow, Account account, boolean received, long n) {
         if (n <= 0) return;
-        synchronized (pendingLock) {
-            pending.computeIfAbsent(flow, f -> new long[2])[received ? 0 : 1] += n;
+        Pending p = PENDING.get().computeIfAbsent(key, k -> new Pending(this, flow, account, !received));
+        if (received) {
+            p.received += n;
+        } else {
+            p.sent += n;
         }
     }
 
-    private boolean pending() {
-        synchronized (pendingLock) {
-            return !pending.isEmpty();
-        }
+    /** {@return whether the calling thread has counts it has not reported, for the tests} */
+    static boolean pendingOnThisThread() {
+        return !PENDING.get().isEmpty();
     }
 
     /** An account of the bytes of the stream whose flow is {@code flow}, whose user is not known yet. */
@@ -96,34 +146,52 @@ final class TrackedBytes {
     }
 
     /**
-     * Reports what is pending, unless another thread is reporting already: at most twice, what was
-     * pending when it started and what was added meanwhile (until nothing is, once the connection
-     * has closed). Called with no lock of the connection held.
+     * Reports what the calling thread counted, of every connection, unless it holds a lock of a
+     * connection's ({@link #deferDrains}): the drain after it lets that go reports it.
      */
     void drain() {
+        drainThread();
+    }
+
+    /** {@link #drain}, for a thread that holds no tracker's bytes in hand. */
+    static void drainThread() {
         if (DEFERRED.get()[0] > 0) return;
-        for (int round = 0; (round < 2 || closed) && pending() && draining.tryLock(); round++) {
-            try {
-                report();
-            } finally {
-                draining.unlock();
+        Map<Object, Pending> pending = PENDING.get();
+        while (!pending.isEmpty()) {
+            // (Taken out before it is reported: a tracker that throws loses that count, and leaves nothing behind.)
+            List<Pending> now = new ArrayList<>(pending.values());
+            pending.clear();
+            for (Pending p : now) {
+                try {
+                    p.tracked.report(p);
+                } catch (RuntimeException e) {
+                    LOG.log(System.Logger.Level.WARNING, "an activity tracker failed on a byte count", e);
+                }
             }
         }
     }
 
     /**
-     * Reports what is pending, waiting for a drain in progress: everything added before is reported
-     * when it returns.
+     * Reports {@code p}: a stream's through its account (by the thread reporting the stream's
+     * bytes, if another is), against the connection once the stream has ended.
      */
-    void drainAll() {
-        draining.lock();
-        try {
-            report();
-        } finally {
-            draining.unlock();
+    private void report(Pending p) {
+        if (p.account == null) {
+            reportBoth(p.flow, p.received, p.sent, p.sentFirst);
+        } else {
+            p.account.handOver(p.received, p.sent, p.sentFirst);
+            p.account.flush();
         }
-        // (What another thread added while this one reported, and left to it.)
-        drain();
+    }
+
+    private void reportBoth(FlowContext flow, long received, long sent, boolean sentFirst) {
+        if (sentFirst) {
+            report(flow, false, sent);
+            report(flow, true, received);
+        } else {
+            report(flow, true, received);
+            report(flow, false, sent);
+        }
     }
 
     /**
@@ -140,23 +208,14 @@ final class TrackedBytes {
         DEFERRED.get()[0]--;
     }
 
-    /** The connection has closed: reports what is pending, now or by the drain in progress. */
+    /**
+     * The connection has closed: the closing thread reports what it counted. It does not wait for
+     * other threads: bytes a writer still holds as the connection closes (a write in progress then)
+     * may be reported after the connection's end ({@code clientDisconnected} or {@code
+     * serverDisconnected}).
+     */
     void close() {
-        closed = true;
-        drain();
-    }
-
-    private void report() {
-        Map<FlowContext, long[]> taken;
-        synchronized (pendingLock) {
-            if (pending.isEmpty()) return;
-            taken = pending;
-            pending = new IdentityHashMap<>();
-        }
-        for (Map.Entry<FlowContext, long[]> e : taken.entrySet()) {
-            report(e.getKey(), true, e.getValue()[0]);
-            report(e.getKey(), false, e.getValue()[1]);
-        }
+        drainThread();
     }
 
     private void report(FlowContext flow, boolean received, long n) {
@@ -172,56 +231,133 @@ final class TrackedBytes {
      */
     final class Account {
         private final FlowContext flow;
+        /** Held for the counts, the held bytes and those handed over only, never while a tracker runs. */
+        private final Object state = new Object();
+        /**
+         * Held while a tracker is told of the stream's bytes, and to end it: nothing is taken under
+         * it but {@link #state}. Only {@link #end} waits for it.
+         */
+        private final ReentrantLock reporting = new ReentrantLock();
+        /** Counts to report, each received, sent, and whether sent first (1). Guarded by {@link #state}. */
+        private final ArrayDeque<long[]> handedOver = new ArrayDeque<>();
         private long heldReceived;
         private long heldSent;
         private boolean settled;
+        /** Counts from now on are the connection's. Guarded by {@link #state}. */
         private boolean ended;
+        /** Reports from now on are the connection's. Guarded by {@link #reporting}. */
+        private boolean reportedEnded;
 
         private Account(FlowContext flow) {
             this.flow = flow;
         }
 
-        /** Adds {@code n} bytes of the stream's. */
-        synchronized void count(boolean received, long n) {
-            if (n <= 0) return;
-            if (ended) {
-                queue(connection, received, n);
-            } else if (settled) {
-                queue(flow, received, n);
-            } else if (received) {
-                heldReceived += n;
-            } else {
-                heldSent += n;
-            }
+        /** The stream's flow. */
+        FlowContext flow() {
+            return flow;
         }
 
-        /** The stream's user is known: what it held is reported against its flow, and what follows as it comes. */
-        void settle() {
-            synchronized (this) {
-                if (settled) return;
-                release();
+        /** Adds {@code n} bytes of the stream's, for the calling thread to report (held until its user is known). */
+        void count(boolean received, long n) {
+            if (n <= 0) return;
+            synchronized (state) {
+                if (ended) {
+                    queue(connection, received, n);
+                } else if (settled) {
+                    add(this, flow, this, received, n);
+                } else if (received) {
+                    heldReceived += n;
+                } else {
+                    heldSent += n;
+                }
             }
-            drain();
         }
 
         /**
-         * The stream's exchange has ended: what it holds or added is reported before this returns,
-         * so before its {@code flowEnded}, and later bytes are the connection's. Called with no lock
-         * of the connection held.
+         * The stream's user is known: what it held is reported against its flow by the calling
+         * thread, received before sent, and what follows as it comes.
+         */
+        void settle() {
+            synchronized (state) {
+                if (settled) return;
+                release();
+            }
+            drainThread();
+        }
+
+        /**
+         * The stream's exchange has ended: what it held, and what the calling thread counted, is
+         * reported before this returns, so before its {@code flowEnded}, and later bytes are the
+         * connection's. Waits only for a report of the stream's bytes in progress on another thread.
+         * Called with no lock of the connection held.
          */
         void end() {
-            synchronized (this) {
+            synchronized (state) {
                 if (ended) return;
                 if (!settled) release();
                 ended = true;
             }
-            drainAll();
+            drainThread();
+            reporting.lock();
+            try {
+                reportHandedOver();
+                reportedEnded = true;
+                Runnable hook = beforeLettingGo;
+                if (Tls.TEST_HOOKS && hook != null) hook.run();
+            } finally {
+                reporting.unlock();
+            }
+            // (Handed over as the lock was let go: reported, the connection's now, as flush does.)
+            flush();
+        }
+
+        /** Adds counts for the thread reporting the stream's bytes (whichever it is) to report. */
+        private void handOver(long received, long sent, boolean sentFirst) {
+            synchronized (state) {
+                handedOver.add(new long[] {received, sent, sentFirst ? 1 : 0});
+            }
+        }
+
+        /**
+         * Reports what was handed over, unless another thread is reporting the stream's bytes:
+         * that one reports it before it stops, so this one waits for nothing.
+         */
+        private void flush() {
+            while (reporting.tryLock()) {
+                try {
+                    reportHandedOver();
+                    Runnable hook = beforeLettingGo;
+                    if (Tls.TEST_HOOKS && hook != null) hook.run();
+                } finally {
+                    reporting.unlock();
+                }
+                // (Handed over as the lock was let go, by a thread that found it held: reported here.)
+                synchronized (state) {
+                    if (handedOver.isEmpty()) return;
+                }
+            }
+        }
+
+        /** With {@link #reporting} held. */
+        private void reportHandedOver() {
+            while (true) {
+                long[] next;
+                synchronized (state) {
+                    next = handedOver.poll();
+                }
+                if (next == null) return;
+                try {
+                    reportBoth(reportedEnded ? connection : flow, next[0], next[1], next[2] == 1);
+                } catch (RuntimeException e) {
+                    LOG.log(System.Logger.Level.WARNING, "an activity tracker failed on a byte count", e);
+                }
+            }
         }
 
         private void release() {
             settled = true;
-            queue(flow, true, heldReceived);
-            queue(flow, false, heldSent);
+            add(this, flow, this, true, heldReceived);
+            add(this, flow, this, false, heldSent);
             heldReceived = 0;
             heldSent = 0;
         }

@@ -380,6 +380,7 @@ final class Http3Connection extends Http3Endpoint {
         Http3StreamReader reader = new Http3StreamReader(this, s, false,
                 account == null ? null : n -> {
                     account.count(true, n);
+                    // (The stream's reading thread reports what it read.)
                     tracked.drain();
                 },
                 () -> clientReset(channel[0]), () -> udpFlowEnded(id));
@@ -400,7 +401,14 @@ final class Http3Connection extends Http3Endpoint {
         String name = server.name + "-h3-" + connectionFlow.getConnectionId() + "-" + id;
         try {
             reader.start(name + "-in");
-            Thread.ofVirtual().name(name).start(() -> runStream(stream));
+            Thread.ofVirtual().name(name).start(() -> {
+                try {
+                    runStream(stream);
+                } finally {
+                    // (Nothing the stream's thread counted is left for a later drain on it.)
+                    if (tracked != null) TrackedBytes.drainThread();
+                }
+            });
         } catch (RuntimeException | OutOfMemoryError e) {
             finishStream(stream);
             throw e;
@@ -521,6 +529,8 @@ final class Http3Connection extends Http3Endpoint {
                 stats.tooEarly.inc();
                 FullHttpResponse tooEarly = ProxyUtils.createFullHttpResponse(HttpVersion.HTTP_1_1,
                         HttpResponseStatus.valueOf(425), "Too Early");
+                // (The request's bytes are reported before the answer's.)
+                s.flowContext().settleBytes();
                 s.writeComplete(tooEarly, true);
                 client.recordAnswered(s.flowContext(), org.microproxy.FlowRecord.Kind.HTTP3, http1, tooEarly);
                 return null;
@@ -539,6 +549,8 @@ final class Http3Connection extends Http3Endpoint {
             LOG.log(Level.DEBUG, s.logPrefix() + "421 for " + request.authority() + ": this connection reaches " + target);
             FullHttpResponse response = ProxyUtils.createFullHttpResponse(HttpVersion.HTTP_1_1,
                     HttpResponseStatus.valueOf(421), "Misdirected Request");
+            // (The request's bytes are reported before the answer's.)
+            s.flowContext().settleBytes();
             s.writeComplete(response, !ProxyUtils.isHEAD(http1));
             return null;
         }
@@ -587,6 +599,8 @@ final class Http3Connection extends Http3Endpoint {
         s.flowContext().setResponseCodeDetails(details);
         FullHttpResponse response = ProxyUtils.createFullHttpResponse(HttpVersion.HTTP_1_1,
                 HttpResponseStatus.REQUEST_HEADER_FIELDS_TOO_LARGE, withText ? "Request Header Fields Too Large" : null);
+        // (The request's bytes are reported before the answer's.)
+        s.flowContext().settleBytes();
         s.writeComplete(response, true);
         client.recordAnswered(s.flowContext(), org.microproxy.FlowRecord.Kind.HTTP3, null, response);
     }
