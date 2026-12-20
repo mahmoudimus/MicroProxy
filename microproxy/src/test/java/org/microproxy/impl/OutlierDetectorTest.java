@@ -120,6 +120,40 @@ class OutlierDetectorTest {
     }
 
     @Test
+    void theLongestTimesAddUpWithoutWrapping() {
+        // The longest time the builder takes: three of them still fit in a long of nanoseconds.
+        Duration longest = Duration.ofNanos(Long.MAX_VALUE / 4);
+        OutlierDetector d = detector(OutlierDetection.builder().maxEjectionPercent(100)
+                .baseEjectionTime(Duration.ofSeconds(30)).maxEjectionTime(longest).build());
+        fail(d, a, 500, 5, route);
+        assertEquals(30, ejectedForSeconds(d));
+        fail(d, a, 500, 5, route);
+        assertEquals(60, ejectedForSeconds(d));
+
+        // An interval as long: a sweep keeps a count still in its interval.
+        OutlierDetector e = detector(OutlierDetection.builder().maxEjectionPercent(100).interval(longest)
+                .baseEjectionTime(longest).maxEjectionTime(longest).build());
+        fail(e, a, 500, 4, route);
+        for (int i = 0; i < 1100; i++) e.result(null, "host" + i + ":80", 500, null);
+        fail(e, a, 500, 1, route);
+        assertTrue(e.ejected(a, HOST), "the four failures before the sweep counted");
+        now.addAndGet(TimeUnit.DAYS.toNanos(365 * 70));
+        assertTrue(e.ejected(a, HOST), "ejected for the longest time");
+    }
+
+    @Test
+    void anEjectionTimesItsCountSaturates() {
+        assertEquals(30, OutlierDetector.times(10, 3));
+        assertEquals(Long.MAX_VALUE, OutlierDetector.times(Long.MAX_VALUE / 4, 5));
+        assertEquals(Long.MAX_VALUE, OutlierDetector.times(Long.MAX_VALUE, 2));
+        assertEquals(0, OutlierDetector.times(Long.MAX_VALUE, 0));
+        // A count past an int's range stays a count: it neither wraps negative nor escapes saturation.
+        long past = (long) Integer.MAX_VALUE + 1;
+        assertEquals(10 * past, OutlierDetector.times(10, past));
+        assertEquals(Long.MAX_VALUE, OutlierDetector.times(Long.MAX_VALUE / 4, past));
+    }
+
+    @Test
     void theEjectionCountWearsOffOneForEachIntervalInService() {
         OutlierDetector d = detector(OutlierDetection.builder().maxEjectionPercent(100)
                 .baseEjectionTime(Duration.ofSeconds(10)).interval(Duration.ofSeconds(10)).build());

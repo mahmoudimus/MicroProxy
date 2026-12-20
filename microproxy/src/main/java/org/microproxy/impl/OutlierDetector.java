@@ -8,6 +8,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.atomic.AtomicLongArray;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiFunction;
 import java.util.function.LongSupplier;
@@ -42,6 +43,14 @@ import org.microproxy.OutlierDetection;
  * are kept, a new upstream's failure first drops the servers that have a failure count and nothing
  * more (their counts start afresh); when the ejected and backed-off ones still fill the room, new
  * upstreams go uncounted until some wear off, looked at again once an {@code interval} has passed.
+ *
+ * <p>Success rate and failure percentage judge an upstream within a group ({@link Group}): a
+ * cluster's endpoints, or the routes a chained proxy manager gave a request. A group counts each
+ * member's requests and failures over the current {@code interval}; the first result after the
+ * interval ends judges it, once, under the group's own lock (taken only to close the window), and
+ * starts the next. The judging is outside any other lock and takes time in the group's size.
+ * Statistics are by group, ejections by upstream: an upstream judged an outlier in one group is
+ * ejected from all of them. At most {@link #MAX_GROUPS} groups are counted at once.
  */
 final class OutlierDetector {
 
@@ -50,7 +59,9 @@ final class OutlierDetector {
     /** Why an upstream was ejected, with Envoy's name for it in stats. */
     enum Type {
         CONSECUTIVE_5XX("consecutive_5xx"),
-        CONSECUTIVE_GATEWAY_FAILURE("consecutive_gateway_failure");
+        CONSECUTIVE_GATEWAY_FAILURE("consecutive_gateway_failure"),
+        SUCCESS_RATE("success_rate"),
+        FAILURE_PERCENTAGE("failure_percentage");
 
         final String statName;
 
@@ -84,6 +95,9 @@ final class OutlierDetector {
     /** The most upstreams kept at once. */
     static final int MAX_UPSTREAMS = 16_384;
 
+    /** The most groups counted at once ({@link Group}). */
+    static final int MAX_GROUPS = 4096;
+
     private final OutlierDetection config;
     private final long baseNanos;
     private final long maxNanos;
@@ -93,6 +107,10 @@ final class OutlierDetector {
     /** The counters of an upstream's cluster. */
     private final BiFunction<ChainedProxy, String, Counters> counters;
     private final Map<String, Upstream> upstreams = new ConcurrentHashMap<>();
+    /** The groups counted now, by a cluster's endpoints or the keys of a request's routes. */
+    private final Map<List<String>, Group> groups = new ConcurrentHashMap<>();
+    /** The fewest members a group must have to be counted: fewer can never be judged. */
+    private final int groupMinimum;
     /** The keys of the upstreams ejected now (or until next asked about): what {@link #active} counts. */
     private final Set<String> ejected = ConcurrentHashMap.newKeySet();
     /** Taken to decide an ejection, so that two at once cannot both pass {@code max_ejection_percent}. */
@@ -103,6 +121,11 @@ final class OutlierDetector {
     /** Whether the last look for room found little ({@link #room}): the next waits for {@link #fullUntil}. */
     private volatile boolean full;
     private volatile long fullUntil;
+    /** Whether the last look for room for a group found none ({@link #roomForGroup}): the next waits. */
+    private volatile boolean groupsFull;
+    private volatile long groupsFullUntil;
+    /** How many times the groups were looked over for room, for tests. */
+    private volatile int prunes;
     /** The time, in nanoseconds; tests replace it ({@link #clock(LongSupplier)}). */
     private volatile LongSupplier clock = System::nanoTime;
 
@@ -119,8 +142,13 @@ final class OutlierDetector {
         this.baseNanos = config.baseEjectionTime().toNanos();
         this.maxNanos = config.maxEjectionTime().toNanos();
         this.intervalNanos = config.interval().toNanos();
+        if (intervalNanos <= 0 || baseNanos <= 0 || maxNanos <= 0) {
+            // (The builder refuses them: an interval of 0 would divide by 0 in refresh.)
+            throw new IllegalArgumentException("outlier detection's times must be positive: " + config);
+        }
         this.clusterName = clusterName;
         this.counters = counters;
+        this.groupMinimum = Math.max(1, Math.min(config.successRateMinimumHosts(), config.failurePercentageMinimumHosts()));
     }
 
     OutlierDetection config() {
@@ -207,9 +235,85 @@ final class OutlierDetector {
      */
     void result(ChainedProxy proxy, String hostAndPort, int status, Supplier<List<ChainedProxy>> route,
             List<String> endpoints) {
+        result(proxy, hostAndPort, status, route, endpoints, null);
+    }
+
+    /**
+     * The chained proxies a request's routes give, as a group of upstreams judged next to each
+     * other ({@link #routeGroup}): their keys sorted, which name the group, and the proxies with
+     * their keys and stand-ins, in the routes' order. A stand-in has only the address the proxy
+     * gave, taken with its key: a detection, which may come as a connection is held, finds the
+     * proxy's cluster stats by it, and asks the proxy nothing.
+     */
+    record RouteGroup(List<String> id, List<ChainedProxy> proxies, List<String> keys, List<ChainedProxy> standIns) {
+
+        /** The key taken with {@code proxy}, this very object, or null when it is not one of them. */
+        String keyOf(ChainedProxy proxy) {
+            for (int i = 0; i < proxies.size(); i++) {
+                if (proxies.get(i) == proxy) return keys.get(i);
+            }
+            return null;
+        }
+    }
+
+    /**
+     * The group of the chained proxies among {@code given}, a request's routes, made once for
+     * them and kept with the request. The direct connection is left out: it is another upstream
+     * for each destination, and would make a group of each. The keys are in order, so a manager
+     * that gives the routes in turns still makes one group. Null when there is none: no routes,
+     * too few proxies to judge, or a proxy whose address could not be had (its getter threw),
+     * whose results are then counted in no group.
+     */
+    RouteGroup routeGroup(List<ChainedProxy> given) {
+        if (given == null) return null;
+        List<ChainedProxy> proxies = new ArrayList<>(given.size());
+        for (ChainedProxy candidate : given) {
+            if (!direct(candidate)) proxies.add(candidate);
+        }
+        if (proxies.size() < groupMinimum) return null;
+        List<String> keys = new ArrayList<>(proxies.size());
+        List<ChainedProxy> standIns = new ArrayList<>(proxies.size());
+        try {
+            // (A chained proxy's key is its address, whatever the destination.)
+            for (ChainedProxy candidate : proxies) {
+                keys.add(key(candidate, ""));
+                java.net.InetSocketAddress address = candidate.getChainedProxyAddress();
+                standIns.add(() -> address);
+            }
+        } catch (RuntimeException e) {
+            LOG.log(System.Logger.Level.DEBUG, "outlier detection: a route's chained proxy address failed; its "
+                    + "results are counted in no group", e);
+            return null;
+        }
+        List<String> sorted = new ArrayList<>(keys);
+        sorted.sort(null);
+        return new RouteGroup(List.copyOf(sorted), List.copyOf(proxies), List.copyOf(keys), List.copyOf(standIns));
+    }
+
+    /**
+     * Counts a result as {@link #result(ChainedProxy, String, int, Supplier, List)} does, and in
+     * the group the upstream is one of for success rate and failure percentage: {@code endpoints}
+     * when it went straight to one of them, else {@code given}, the group of the routes a
+     * chained proxy manager gave the request ({@link #routeGroup}; null for none).
+     */
+    void result(ChainedProxy proxy, String hostAndPort, int status, Supplier<List<ChainedProxy>> route,
+            List<String> endpoints, RouteGroup given) {
+        result(proxy, hostAndPort, status, route, endpoints, given, null);
+    }
+
+    /**
+     * Counts a result as {@link #result(ChainedProxy, String, int, Supplier, List, RouteGroup)}
+     * does, for an attempt on a connection to {@code proxy} made through another spelling of it,
+     * under {@code carrierKey} ({@link #key}; null for none): not in the group while that key is
+     * ejected, as for a result counted on the connection.
+     */
+    void result(ChainedProxy proxy, String hostAndPort, int status, Supplier<List<ChainedProxy>> route,
+            List<String> endpoints, RouteGroup given, String carrierKey) {
         ChainedProxy via = direct(proxy) ? null : proxy;
-        count(key(via, hostAndPort), via == null, hostAndPort, () -> clusterName.apply(via, hostAndPort),
-                () -> counters.apply(via, hostAndPort), status, route, endpoints);
+        String key = key(via, hostAndPort);
+        count(key, via == null, hostAndPort, () -> clusterName.apply(via, hostAndPort),
+                () -> counters.apply(via, hostAndPort), status, route, endpoints, given, key,
+                carrierKey != null ? carrierKey : key);
     }
 
     /**
@@ -220,12 +324,38 @@ final class OutlierDetector {
      */
     void result(String key, String hostAndPort, String name, Counters stats, int status,
             Supplier<List<ChainedProxy>> route, List<String> endpoints) {
-        count(key, key.startsWith(DIRECT_KEY), hostAndPort, () -> name, () -> stats, status, route, endpoints);
+        result(key, hostAndPort, name, stats, status, route, endpoints, null);
+    }
+
+    /**
+     * Counts a result as {@link #result(String, String, String, Counters, int, Supplier, List,
+     * RouteGroup, String)} does, in the group under {@code key}.
+     */
+    void result(String key, String hostAndPort, String name, Counters stats, int status,
+            Supplier<List<ChainedProxy>> route, List<String> endpoints, RouteGroup given) {
+        result(key, hostAndPort, name, stats, status, route, endpoints, given, key);
+    }
+
+    /**
+     * Counts a result as {@link #result(String, String, String, Counters, int, Supplier, List)}
+     * does, and in the group of {@code endpoints} or {@code given}, as {@link
+     * #result(ChainedProxy, String, int, Supplier, List, RouteGroup)} does: there under {@code
+     * groupKey}, the key the group has the upstream under. That is {@code key} but for a connection
+     * made through another spelling of the route it was taken for ({@code localhost:3128} for
+     * {@code 127.0.0.1:3128}): the route's key then ({@link RouteGroup#keyOf}), so that it counts
+     * once, as that member.
+     */
+    void result(String key, String hostAndPort, String name, Counters stats, int status,
+            Supplier<List<ChainedProxy>> route, List<String> endpoints, RouteGroup given, String groupKey) {
+        count(key, key.startsWith(DIRECT_KEY), hostAndPort, () -> name, () -> stats, status, route, endpoints, given,
+                groupKey, key);
     }
 
     private void count(String key, boolean direct, String hostAndPort, Supplier<String> name,
-            Supplier<Counters> stats, int status, Supplier<List<ChainedProxy>> route, List<String> endpoints) {
+            Supplier<Counters> stats, int status, Supplier<List<ChainedProxy>> route, List<String> endpoints,
+            RouteGroup given, String groupKey, String own) {
         long now = clock.getAsLong();
+        countInGroup(direct, hostAndPort, own, groupKey, status >= 500 && status <= 599, now, endpoints, given);
         if (status < 500 || status > 599) {
             upstreams.computeIfPresent(key, (k, u) -> {
                 refresh(k, u, now);
@@ -274,12 +404,22 @@ final class OutlierDetector {
      */
     private void detected(String key, String hostAndPort, Supplier<String> name, Supplier<Counters> counted, Type type,
             Supplier<List<ChainedProxy>> route, List<String> endpoints) {
+        detected(key, hostAndPort, name, counted, type, route, endpoints, null);
+    }
+
+    /**
+     * As {@link #detected(String, String, Supplier, Supplier, Type, Supplier, List)}, with {@code
+     * max_ejection_percent} of {@code members}, upstreams' keys, when not null: a group's.
+     */
+    private void detected(String key, String hostAndPort, Supplier<String> name, Supplier<Counters> counted, Type type,
+            Supplier<List<ChainedProxy>> route, List<String> endpoints, List<String> members) {
         Counters stats = counted.get();
         // The request's routes, as the upstreams that may not all be ejected: Envoy's cluster.
         // (Asked for before the lock: it may call the chained proxy manager.)
         Set<String> group = new HashSet<>();
         group.add(key);
         for (String endpoint : endpoints) group.add(key(null, endpoint));
+        if (members != null) group.addAll(members);
         List<ChainedProxy> routes = route == null || !endpoints.isEmpty() ? null : route.get();
         if (routes != null) {
             for (ChainedProxy candidate : routes) group.add(key(candidate, hostAndPort));
@@ -299,16 +439,20 @@ final class OutlierDetector {
                 stats.overflow();
                 return;
             }
-            int enforcing = type == Type.CONSECUTIVE_5XX ? config.enforcingConsecutive5xx()
-                    : config.enforcingConsecutiveGatewayFailure();
+            int enforcing = switch (type) {
+                case CONSECUTIVE_5XX -> config.enforcingConsecutive5xx();
+                case CONSECUTIVE_GATEWAY_FAILURE -> config.enforcingConsecutiveGatewayFailure();
+                case SUCCESS_RATE -> config.enforcingSuccessRate();
+                case FAILURE_PERCENTAGE -> config.enforcingFailurePercentage();
+            };
             if (enforcing < 100 && (enforcing <= 0 || ThreadLocalRandom.current().nextInt(100) >= enforcing)) return;
             long[] until = new long[1];
             upstreams.compute(key, (k, u) -> {
                 if (u == null) u = new Upstream(name.get());
                 refresh(k, u, now);
                 // Envoy's backoff: one more ejection, as long as the time it multiplies is under the cap.
-                if (u.ejections * baseNanos < maxNanos + baseNanos) u.ejections++;
-                long time = Math.min(baseNanos * u.ejections, maxNanos);
+                if (times(baseNanos, u.ejections) < maxNanos + baseNanos) u.ejections++;
+                long time = Math.min(times(baseNanos, u.ejections), maxNanos);
                 // (Never 0, which means not ejected.)
                 u.ejectedUntil = now + time == 0 ? 1 : now + time;
                 u.consecutive5xx = 0;
@@ -327,6 +471,169 @@ final class OutlierDetector {
         } finally {
             ejecting.unlock();
         }
+    }
+
+    /**
+     * Counts a result of the upstream under {@code key} in its group ({@link Group}), first
+     * judging the group's last interval if it is over. Not while the upstream is ejected, as in
+     * Envoy: under {@code key}, or under {@code own}, the key of the connection the result came on
+     * when it was made through another spelling of the route; not for a group too small to be
+     * judged, or when {@link #MAX_GROUPS} are counted.
+     */
+    private void countInGroup(boolean direct, String hostAndPort, String own, String key, boolean failure, long now,
+            List<String> endpoints, RouteGroup given) {
+        List<String> id;
+        if (direct) {
+            if (endpoints.size() < groupMinimum) return;
+            id = endpoints;
+        } else {
+            if (given == null) return;
+            id = given.id();
+        }
+        if (ejected.contains(key) && isEjected(key, now)) return;
+        if (!own.equals(key) && ejected.contains(own) && isEjected(own, now)) return;
+        Group group = groups.get(id);
+        if (group == null) {
+            if (groups.size() >= MAX_GROUPS && !roomForGroup(now)) return;
+            group = groups.computeIfAbsent(id, k -> direct ? Group.ofEndpoints(endpoints, now)
+                    : Group.ofRoutes(given, hostAndPort, now));
+        }
+        Integer member = group.index.get(key);
+        if (member == null) return;
+        judge(group, now);
+        // (A result that comes in as another thread ends the interval may count in either: one
+        // request either way, which the comparison does not need to be exact about.)
+        group.requests.incrementAndGet(member);
+        if (failure) group.failures.incrementAndGet(member);
+    }
+
+    /**
+     * Judges {@code group}'s interval if it is over, once: the counts are taken and the next
+     * interval starts under the group's lock, then compared outside it. An interval judged an
+     * interval or more after its end is dropped instead.
+     */
+    void judge(Group group, long now) {
+        if (now - group.windowStart < intervalNanos) return;
+        int n = group.keys.length;
+        long[] requests = new long[n];
+        long[] failures = new long[n];
+        group.judging.lock();
+        try {
+            long start = group.windowStart;
+            if (now - start < intervalNanos) return;
+            for (int i = 0; i < n; i++) {
+                requests[i] = group.requests.getAndSet(i, 0);
+                failures[i] = group.failures.getAndSet(i, 0);
+            }
+            // (After the counts are taken: a result that sees the new interval counts in it.)
+            group.windowStart = now;
+            if (now - start >= 2 * intervalNanos) return;
+            group.judged++;
+        } finally {
+            group.judging.unlock();
+        }
+        for (int i : successRateOutliers(requests, failures)) detected(group, i, Type.SUCCESS_RATE);
+        for (int i : failurePercentageOutliers(requests, failures)) detected(group, i, Type.FAILURE_PERCENTAGE);
+    }
+
+    /**
+     * A detection of {@code type} for {@code group}'s {@code member}, judged next to the group's
+     * members ({@code max_ejection_percent} is of them). One member's failure (its stats, its
+     * chained proxy's code) is logged, and leaves the others' detections be.
+     */
+    private void detected(Group group, int member, Type type) {
+        String key = group.keys[member];
+        ChainedProxy via = group.vias[member];
+        String host = group.hosts[member];
+        try {
+            detected(key, host, () -> clusterName.apply(via, host), () -> counters.apply(via, host), type, null,
+                    List.of(), group.memberKeys);
+        } catch (RuntimeException e) {
+            LOG.log(System.Logger.Level.WARNING, "outlier detection: a " + type.statName + " detection failed", e);
+        }
+    }
+
+    /**
+     * The members whose success rate is below the mean of those with {@code
+     * success_rate_request_volume} requests or more, less {@code success_rate_stdev_factor}
+     * thousandths of their standard deviation, when there are {@code success_rate_minimum_hosts}
+     * of them.
+     */
+    List<Integer> successRateOutliers(long[] requests, long[] failures) {
+        int counted = 0;
+        double sum = 0;
+        double[] rate = new double[requests.length];
+        for (int i = 0; i < requests.length; i++) {
+            if (requests[i] < config.successRateRequestVolume() || requests[i] == 0) continue;
+            rate[i] = 100.0 * (requests[i] - failures[i]) / requests[i];
+            sum += rate[i];
+            counted++;
+        }
+        if (counted == 0 || counted < config.successRateMinimumHosts()) return List.of();
+        double mean = sum / counted;
+        double squares = 0;
+        for (int i = 0; i < requests.length; i++) {
+            if (requests[i] < config.successRateRequestVolume() || requests[i] == 0) continue;
+            squares += (rate[i] - mean) * (rate[i] - mean);
+        }
+        double threshold = mean - config.successRateStdevFactor() / 1000.0 * Math.sqrt(squares / counted);
+        List<Integer> outliers = new ArrayList<>();
+        for (int i = 0; i < requests.length; i++) {
+            if (requests[i] >= config.successRateRequestVolume() && requests[i] > 0 && rate[i] < threshold) {
+                outliers.add(i);
+            }
+        }
+        return outliers;
+    }
+
+    /**
+     * The members with {@code failure_percentage_request_volume} requests or more whose failures
+     * are {@code failure_percentage_threshold} percent of them or more, when there are {@code
+     * failure_percentage_minimum_hosts} members with that many requests.
+     */
+    List<Integer> failurePercentageOutliers(long[] requests, long[] failures) {
+        int counted = 0;
+        for (long r : requests) {
+            if (r >= config.failurePercentageRequestVolume() && r > 0) counted++;
+        }
+        if (counted == 0 || counted < config.failurePercentageMinimumHosts()) return List.of();
+        List<Integer> outliers = new ArrayList<>();
+        for (int i = 0; i < requests.length; i++) {
+            if (requests[i] >= config.failurePercentageRequestVolume() && requests[i] > 0
+                    && 100.0 * failures[i] / requests[i] >= config.failurePercentageThreshold()) {
+                outliers.add(i);
+            }
+        }
+        return outliers;
+    }
+
+    /**
+     * Makes room for one more group when {@link #MAX_GROUPS} are counted: drops those whose last
+     * interval ended an interval or more ago. Returns whether there is room. When there is none,
+     * the next look waits an {@code interval}, so that a full map does not cost a look at every
+     * result.
+     */
+    private boolean roomForGroup(long now) {
+        if (groupsFull && now - groupsFullUntil < 0) return groups.size() < MAX_GROUPS;
+        groups.values().removeIf(g -> now - g.windowStart >= 2 * intervalNanos);
+        prunes++;
+        groupsFull = groups.size() >= MAX_GROUPS;
+        groupsFullUntil = now + intervalNanos;
+        return !groupsFull;
+    }
+
+    /** How many groups are counted, and how many times they were looked over for room, for tests. */
+    int groups() {
+        return groups.size();
+    }
+
+    int prunes() {
+        return prunes;
+    }
+
+    /** The group counted for {@code id} ({@link #count}), for tests; null for none. */
+    Group group(List<String> id) {
+        return groups.get(id);
     }
 
     /** Whether the upstream under {@code key} is ejected at {@code now}, ending an ejection whose time is up. */
@@ -358,7 +665,7 @@ final class OutlierDetector {
         if (u.ejectedUntil == 0 && u.ejections > 0) {
             long intervals = (now - u.unejectedAt) / intervalNanos;
             if (intervals > 0) {
-                int worn = (int) Math.min(u.ejections, intervals);
+                long worn = Math.min(u.ejections, intervals);
                 u.ejections -= worn;
                 u.unejectedAt += worn * intervalNanos;
             }
@@ -429,6 +736,11 @@ final class OutlierDetector {
         return proxy == null || proxy == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION;
     }
 
+    /** {@code nanos} times {@code n}, or {@link Long#MAX_VALUE} past it. */
+    static long times(long nanos, long n) {
+        return n > 0 && nanos > Long.MAX_VALUE / n ? Long.MAX_VALUE : nanos * n;
+    }
+
     /** The upstream's key, as {@link UpstreamCircuitBreakers} keys it. */
     static String key(ChainedProxy proxy, String hostAndPort) {
         if (direct(proxy)) return DIRECT_KEY + hostAndPort.toLowerCase(java.util.Locale.ROOT);
@@ -440,6 +752,79 @@ final class OutlierDetector {
     private static final String DIRECT_KEY = "host|";
     private static final String PROXY_KEY = "proxy|";
 
+    /**
+     * Upstreams judged next to each other by success rate and failure percentage: a cluster's
+     * endpoints, or the routes a chained proxy manager gave a request, Envoy's cluster. It counts
+     * each member's requests and failures over the interval that started at {@link #windowStart}.
+     */
+    static final class Group {
+        /** The members' keys ({@link #key}). */
+        final String[] keys;
+        /**
+         * The members' chained proxies' stand-ins ({@link RouteGroup#standIns}; null for a server's),
+         * and the {@code host:port} each was counted for.
+         */
+        final ChainedProxy[] vias;
+        final String[] hosts;
+        final Map<String, Integer> index = new java.util.HashMap<>();
+        /** The members' keys, what {@code max_ejection_percent} is of. */
+        final List<String> memberKeys;
+        final AtomicLongArray requests;
+        final AtomicLongArray failures;
+        /** Taken to close an interval ({@link #judge}). */
+        final ReentrantLock judging = new ReentrantLock();
+        volatile long windowStart;
+        /** How many intervals have been judged, for tests; under {@link #judging}. */
+        int judged;
+
+        private Group(String[] keys, long now) {
+            int size = keys.length;
+            this.keys = keys;
+            this.memberKeys = List.of(keys);
+            this.vias = new ChainedProxy[size];
+            this.hosts = new String[size];
+            this.requests = new AtomicLongArray(size);
+            this.failures = new AtomicLongArray(size);
+            this.windowStart = now;
+        }
+
+        static Group ofEndpoints(List<String> endpoints, long now) {
+            List<String> copy = List.copyOf(endpoints);
+            String[] keys = new String[copy.size()];
+            for (int i = 0; i < keys.length; i++) keys[i] = key(null, copy.get(i));
+            Group g = new Group(keys, now);
+            for (int i = 0; i < copy.size(); i++) {
+                g.hosts[i] = copy.get(i);
+                g.index.putIfAbsent(g.keys[i], i);
+            }
+            return g;
+        }
+
+        /**
+         * The group of {@code given}'s chained proxies, under the keys taken with them ({@link
+         * RouteGroup#keys()}): no chained proxy's code runs here.
+         */
+        static Group ofRoutes(RouteGroup given, String hostAndPort, long now) {
+            Group g = new Group(given.keys().toArray(new String[0]), now);
+            for (int i = 0; i < g.keys.length; i++) {
+                g.vias[i] = given.standIns().get(i);
+                g.hosts[i] = hostAndPort;
+                g.index.putIfAbsent(g.keys[i], i);
+            }
+            return g;
+        }
+
+        /** {@return the intervals judged so far} */
+        int judged() {
+            judging.lock();
+            try {
+                return judged;
+            } finally {
+                judging.unlock();
+            }
+        }
+    }
+
     /** What is known of one upstream; guarded by its map entry ({@link ConcurrentHashMap#compute}). */
     private static final class Upstream {
         final String cluster;
@@ -448,7 +833,7 @@ final class OutlierDetector {
         /** When its ejection ends ({@link System#nanoTime()} clock), or 0 while it is in service. */
         long ejectedUntil;
         /** How many times it has been ejected, less what has worn off: what multiplies the next ejection time. */
-        int ejections;
+        long ejections;
         /** Since when the ejection count has been wearing off. */
         long unejectedAt;
         long lastSeen;

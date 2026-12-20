@@ -93,6 +93,14 @@ final class AdminConfigDump {
         m.put("max_ejection_time", duration(d.maxEjectionTime()));
         m.put("max_ejection_percent", d.maxEjectionPercent());
         m.put("always_eject_one_host", d.alwaysEjectOneHost());
+        m.put("success_rate_minimum_hosts", d.successRateMinimumHosts());
+        m.put("success_rate_request_volume", d.successRateRequestVolume());
+        m.put("success_rate_stdev_factor", d.successRateStdevFactor());
+        m.put("enforcing_success_rate", d.enforcingSuccessRate());
+        m.put("failure_percentage_threshold", d.failurePercentageThreshold());
+        m.put("failure_percentage_minimum_hosts", d.failurePercentageMinimumHosts());
+        m.put("failure_percentage_request_volume", d.failurePercentageRequestVolume());
+        m.put("enforcing_failure_percentage", d.enforcingFailurePercentage());
         return m;
     }
 

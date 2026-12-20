@@ -7,8 +7,8 @@ import java.util.Objects;
 /**
  * Envoy's outlier detection for the proxy's upstreams, by consecutive failures: an upstream that
  * fails {@link #consecutive5xx()} times in a row is ejected, taken out of the routes for a while,
- * and returns once its ejection time is over. Success-rate and failure-percentage detection are not
- * implemented.
+ * and returns once its ejection time is over; and by success rate and failure percentage, comparing
+ * the upstreams of a group over each {@link #interval()}.
  *
  * <p>An upstream is what the {@linkplain CircuitBreakers circuit breakers} count against: a
  * chained proxy (by its address) for what goes through one, and a destination {@code host:port}
@@ -40,8 +40,26 @@ import java.util.Objects;
  * request's routes may be ejected at once: the chained proxies (and the direct connection) a
  * {@link ChainedProxyManager} offers for it, or the one server it goes straight to.
  *
+ * <p><b>Success rate and failure percentage.</b> These judge an upstream next to the others of
+ * its group, Envoy's cluster: the endpoints of a reverse proxy's {@linkplain UpstreamCluster
+ * cluster}, or the routes a {@link ChainedProxyManager} offers. A request that goes straight to
+ * the one server it names has no group, and only the consecutive counts apply to it. Over each
+ * {@link #interval()}, an upstream of a group counts its requests and their failures (as above:
+ * a {@code 5xx}, a failed connection, a reset or a timeout). At the interval's end, the upstreams
+ * with {@link #successRateRequestVolume()} requests or more are compared when there are at least
+ * {@link #successRateMinimumHosts()} of them: one whose success rate is below the mean less
+ * {@link #successRateStdevFactor()} thousandths of the standard deviation is an outlier.
+ * Likewise one with {@link #failurePercentageRequestVolume()} requests or more whose failures
+ * are {@link #failurePercentageThreshold()} percent of them or more, when there are at least
+ * {@link #failurePercentageMinimumHosts()} such upstreams. An upstream listed by two groups is
+ * counted in each apart. Unlike Envoy, which looks on a timer, an interval is judged when the
+ * group's first result after it comes in, and dropped if that comes an interval or more later.
+ *
  * <p>The defaults are Envoy's: {@code consecutive_5xx} 5, enforced 100%; {@code
- * consecutive_gateway_failure} 5, enforced 0% (detected and counted, never ejecting); a base
+ * consecutive_gateway_failure} 5, enforced 0% (detected and counted, never ejecting); success
+ * rate on groups of 5 upstreams with 100 requests in an interval, 1.9 standard deviations below
+ * the mean, enforced 100%; failure percentage of 85% on groups of 5 upstreams with 50 requests,
+ * enforced 0%; a base
  * ejection time of 30 s, at most 300 s; at most 10% of the routes ejected, so that a route of fewer
  * than ten upstreams ejects none unless {@link #maxEjectionPercent()} is raised or {@link
  * #alwaysEjectOneHost()} is set. Outlier detection is off unless set with {@link
@@ -80,6 +98,14 @@ public final class OutlierDetection {
     private final Duration interval;
     private final int maxEjectionPercent;
     private final boolean alwaysEjectOneHost;
+    private final int successRateMinimumHosts;
+    private final int successRateRequestVolume;
+    private final int successRateStdevFactor;
+    private final int enforcingSuccessRate;
+    private final int failurePercentageThreshold;
+    private final int failurePercentageMinimumHosts;
+    private final int failurePercentageRequestVolume;
+    private final int enforcingFailurePercentage;
 
     private OutlierDetection(Builder b) {
         this.consecutive5xx = b.consecutive5xx;
@@ -101,6 +127,14 @@ public final class OutlierDetection {
         this.interval = b.interval;
         this.maxEjectionPercent = b.maxEjectionPercent;
         this.alwaysEjectOneHost = b.alwaysEjectOneHost;
+        this.successRateMinimumHosts = b.successRateMinimumHosts;
+        this.successRateRequestVolume = b.successRateRequestVolume;
+        this.successRateStdevFactor = b.successRateStdevFactor;
+        this.enforcingSuccessRate = b.enforcingSuccessRate;
+        this.failurePercentageThreshold = b.failurePercentageThreshold;
+        this.failurePercentageMinimumHosts = b.failurePercentageMinimumHosts;
+        this.failurePercentageRequestVolume = b.failurePercentageRequestVolume;
+        this.enforcingFailurePercentage = b.enforcingFailurePercentage;
     }
 
     /**
@@ -137,6 +171,14 @@ public final class OutlierDetection {
         b.interval = interval;
         b.maxEjectionPercent = maxEjectionPercent;
         b.alwaysEjectOneHost = alwaysEjectOneHost;
+        b.successRateMinimumHosts = successRateMinimumHosts;
+        b.successRateRequestVolume = successRateRequestVolume;
+        b.successRateStdevFactor = successRateStdevFactor;
+        b.enforcingSuccessRate = enforcingSuccessRate;
+        b.failurePercentageThreshold = failurePercentageThreshold;
+        b.failurePercentageMinimumHosts = failurePercentageMinimumHosts;
+        b.failurePercentageRequestVolume = failurePercentageRequestVolume;
+        b.enforcingFailurePercentage = enforcingFailurePercentage;
         return b;
     }
 
@@ -231,13 +273,101 @@ public final class OutlierDetection {
     }
 
     /**
+     * {@code success_rate_minimum_hosts}: how many upstreams of a group must each have {@link
+     * #successRateRequestVolume()} requests in an {@link #interval()} for success-rate detection to
+     * look at the group.
+     *
+     * @return 5 by default
+     */
+    public int successRateMinimumHosts() {
+        return successRateMinimumHosts;
+    }
+
+    /**
+     * {@code success_rate_request_volume}: how many requests an upstream must have in an {@link
+     * #interval()} for its success rate to count.
+     *
+     * @return 100 by default
+     */
+    public int successRateRequestVolume() {
+        return successRateRequestVolume;
+    }
+
+    /**
+     * {@code success_rate_stdev_factor}: how far below the group's mean success rate, in
+     * thousandths of its standard deviation, an upstream's must be to be an outlier: 1900 for 1.9
+     * standard deviations.
+     *
+     * @return 1900 by default
+     */
+    public int successRateStdevFactor() {
+        return successRateStdevFactor;
+    }
+
+    /**
+     * {@code enforcing_success_rate}: the chance, in percent, that a success-rate detection ejects
+     * the upstream.
+     *
+     * @return 100 by default
+     */
+    public int enforcingSuccessRate() {
+        return enforcingSuccessRate;
+    }
+
+    /**
+     * {@code failure_percentage_threshold}: the share of failed requests, in percent, at or above
+     * which an upstream is an outlier by failure percentage.
+     *
+     * @return 85 by default
+     */
+    public int failurePercentageThreshold() {
+        return failurePercentageThreshold;
+    }
+
+    /**
+     * {@code failure_percentage_minimum_hosts}: how many upstreams of a group must each have {@link
+     * #failurePercentageRequestVolume()} requests in an {@link #interval()} for failure-percentage
+     * detection to look at the group.
+     *
+     * @return 5 by default
+     */
+    public int failurePercentageMinimumHosts() {
+        return failurePercentageMinimumHosts;
+    }
+
+    /**
+     * {@code failure_percentage_request_volume}: how many requests an upstream must have in an
+     * {@link #interval()} for its failure percentage to count.
+     *
+     * @return 50 by default
+     */
+    public int failurePercentageRequestVolume() {
+        return failurePercentageRequestVolume;
+    }
+
+    /**
+     * {@code enforcing_failure_percentage}: the chance, in percent, that a failure-percentage
+     * detection ejects the upstream; 0 (the default) counts detections without ejecting.
+     *
+     * @return 0 by default
+     */
+    public int enforcingFailurePercentage() {
+        return enforcingFailurePercentage;
+    }
+
+    /**
      * Reads settings as {@code --outlier-detection} and the {@code outlier_detection} property
      * take them: {@code default} (or nothing) for {@link #defaults()}, or {@code name=value} pairs
      * separated by commas, each changing a default: {@code consecutive_5xx}, {@code
      * consecutive_gateway_failure}, {@code enforcing_consecutive_5xx}, {@code
      * enforcing_consecutive_gateway_failure}, {@code max_ejection_percent} (numbers), {@code
-     * base_ejection_time}, {@code max_ejection_time}, {@code interval} (milliseconds) and {@code
-     * always_eject_one_host} ({@code true} or {@code false}).
+     * base_ejection_time}, {@code max_ejection_time}, {@code interval} (milliseconds), {@code
+     * always_eject_one_host} ({@code true} or {@code false}), and the success-rate and
+     * failure-percentage settings, numbers: {@code success_rate_minimum_hosts}, {@code
+     * success_rate_request_volume}, {@code success_rate_stdev_factor}, {@code
+     * enforcing_success_rate}, {@code failure_percentage_threshold}, {@code
+     * failure_percentage_minimum_hosts}, {@code failure_percentage_request_volume} and {@code
+     * enforcing_failure_percentage}.
      *
      * @param spec the settings
      * @return the settings read
@@ -270,10 +400,21 @@ public final class OutlierDetection {
                     }
                     b.alwaysEjectOneHost(Boolean.parseBoolean(value));
                 }
+                case "success_rate_minimum_hosts" -> b.successRateMinimumHosts(number(name, value));
+                case "success_rate_request_volume" -> b.successRateRequestVolume(number(name, value));
+                case "success_rate_stdev_factor" -> b.successRateStdevFactor(number(name, value));
+                case "enforcing_success_rate" -> b.enforcingSuccessRate(number(name, value));
+                case "failure_percentage_threshold" -> b.failurePercentageThreshold(number(name, value));
+                case "failure_percentage_minimum_hosts" -> b.failurePercentageMinimumHosts(number(name, value));
+                case "failure_percentage_request_volume" -> b.failurePercentageRequestVolume(number(name, value));
+                case "enforcing_failure_percentage" -> b.enforcingFailurePercentage(number(name, value));
                 default -> throw new IllegalArgumentException("unknown outlier detection setting: " + name
                         + " (consecutive_5xx, consecutive_gateway_failure, enforcing_consecutive_5xx,"
                         + " enforcing_consecutive_gateway_failure, base_ejection_time, max_ejection_time, interval,"
-                        + " max_ejection_percent, always_eject_one_host)");
+                        + " max_ejection_percent, always_eject_one_host, success_rate_minimum_hosts,"
+                        + " success_rate_request_volume, success_rate_stdev_factor, enforcing_success_rate,"
+                        + " failure_percentage_threshold, failure_percentage_minimum_hosts,"
+                        + " failure_percentage_request_volume, enforcing_failure_percentage)");
             }
         }
         return b.build();
@@ -300,7 +441,15 @@ public final class OutlierDetection {
                 + ",enforcing_consecutive_5xx=" + enforcingConsecutive5xx + ",enforcing_consecutive_gateway_failure="
                 + enforcingConsecutiveGatewayFailure + ",base_ejection_time=" + baseEjectionTime.toMillis()
                 + ",max_ejection_time=" + maxEjectionTime.toMillis() + ",interval=" + interval.toMillis()
-                + ",max_ejection_percent=" + maxEjectionPercent + ",always_eject_one_host=" + alwaysEjectOneHost;
+                + ",max_ejection_percent=" + maxEjectionPercent + ",always_eject_one_host=" + alwaysEjectOneHost
+                + ",success_rate_minimum_hosts=" + successRateMinimumHosts
+                + ",success_rate_request_volume=" + successRateRequestVolume
+                + ",success_rate_stdev_factor=" + successRateStdevFactor
+                + ",enforcing_success_rate=" + enforcingSuccessRate
+                + ",failure_percentage_threshold=" + failurePercentageThreshold
+                + ",failure_percentage_minimum_hosts=" + failurePercentageMinimumHosts
+                + ",failure_percentage_request_volume=" + failurePercentageRequestVolume
+                + ",enforcing_failure_percentage=" + enforcingFailurePercentage;
     }
 
     @Override
@@ -311,14 +460,24 @@ public final class OutlierDetection {
                 && enforcingConsecutiveGatewayFailure == d.enforcingConsecutiveGatewayFailure
                 && baseEjectionTime.equals(d.baseEjectionTime) && maxEjectionTime.equals(d.maxEjectionTime)
                 && interval.equals(d.interval) && maxEjectionPercent == d.maxEjectionPercent
-                && alwaysEjectOneHost == d.alwaysEjectOneHost;
+                && alwaysEjectOneHost == d.alwaysEjectOneHost
+                && successRateMinimumHosts == d.successRateMinimumHosts
+                && successRateRequestVolume == d.successRateRequestVolume
+                && successRateStdevFactor == d.successRateStdevFactor
+                && enforcingSuccessRate == d.enforcingSuccessRate
+                && failurePercentageThreshold == d.failurePercentageThreshold
+                && failurePercentageMinimumHosts == d.failurePercentageMinimumHosts
+                && failurePercentageRequestVolume == d.failurePercentageRequestVolume
+                && enforcingFailurePercentage == d.enforcingFailurePercentage;
     }
 
     @Override
     public int hashCode() {
         return Objects.hash(consecutive5xx, consecutiveGatewayFailure, enforcingConsecutive5xx,
                 enforcingConsecutiveGatewayFailure, baseEjectionTime, maxEjectionTime, interval, maxEjectionPercent,
-                alwaysEjectOneHost);
+                alwaysEjectOneHost, successRateMinimumHosts, successRateRequestVolume, successRateStdevFactor,
+                enforcingSuccessRate, failurePercentageThreshold, failurePercentageMinimumHosts,
+                failurePercentageRequestVolume, enforcingFailurePercentage);
     }
 
     /** {@return the settings, such as {@code OutlierDetection[consecutive_5xx=5, ...]}} */
@@ -339,6 +498,14 @@ public final class OutlierDetection {
         private Duration interval = DEFAULT_INTERVAL;
         private int maxEjectionPercent = DEFAULT_MAX_EJECTION_PERCENT;
         private boolean alwaysEjectOneHost;
+        private int successRateMinimumHosts = 5;
+        private int successRateRequestVolume = 100;
+        private int successRateStdevFactor = 1900;
+        private int enforcingSuccessRate = 100;
+        private int failurePercentageThreshold = 85;
+        private int failurePercentageMinimumHosts = 5;
+        private int failurePercentageRequestVolume = 50;
+        private int enforcingFailurePercentage = 0;
 
         private Builder() {}
 
@@ -417,9 +584,9 @@ public final class OutlierDetection {
         /**
          * {@link OutlierDetection#interval()}.
          *
-         * @param time a positive time
+         * @param time a positive time, at most {@code Long.MAX_VALUE} nanoseconds
          * @return this builder
-         * @throws IllegalArgumentException if not positive
+         * @throws IllegalArgumentException if not positive, or longer
          */
         public Builder interval(Duration time) {
             this.interval = positive("interval", time);
@@ -450,6 +617,102 @@ public final class OutlierDetection {
         }
 
         /**
+         * {@link OutlierDetection#successRateMinimumHosts()}.
+         *
+         * @param value at least 0
+         * @return this builder
+         * @throws IllegalArgumentException if negative
+         */
+        public Builder successRateMinimumHosts(int value) {
+            this.successRateMinimumHosts = atLeastZero("success_rate_minimum_hosts", value);
+            return this;
+        }
+
+        /**
+         * {@link OutlierDetection#successRateRequestVolume()}.
+         *
+         * @param value at least 0
+         * @return this builder
+         * @throws IllegalArgumentException if negative
+         */
+        public Builder successRateRequestVolume(int value) {
+            this.successRateRequestVolume = atLeastZero("success_rate_request_volume", value);
+            return this;
+        }
+
+        /**
+         * {@link OutlierDetection#successRateStdevFactor()}.
+         *
+         * @param value at least 0
+         * @return this builder
+         * @throws IllegalArgumentException if negative
+         */
+        public Builder successRateStdevFactor(int value) {
+            this.successRateStdevFactor = atLeastZero("success_rate_stdev_factor", value);
+            return this;
+        }
+
+        /**
+         * {@link OutlierDetection#enforcingSuccessRate()}.
+         *
+         * @param percent 0 to 100
+         * @return this builder
+         * @throws IllegalArgumentException if out of range
+         */
+        public Builder enforcingSuccessRate(int percent) {
+            this.enforcingSuccessRate = percent("enforcing_success_rate", percent);
+            return this;
+        }
+
+        /**
+         * {@link OutlierDetection#failurePercentageThreshold()}.
+         *
+         * @param percent 0 to 100
+         * @return this builder
+         * @throws IllegalArgumentException if out of range
+         */
+        public Builder failurePercentageThreshold(int percent) {
+            this.failurePercentageThreshold = percent("failure_percentage_threshold", percent);
+            return this;
+        }
+
+        /**
+         * {@link OutlierDetection#failurePercentageMinimumHosts()}.
+         *
+         * @param value at least 0
+         * @return this builder
+         * @throws IllegalArgumentException if negative
+         */
+        public Builder failurePercentageMinimumHosts(int value) {
+            this.failurePercentageMinimumHosts = atLeastZero("failure_percentage_minimum_hosts", value);
+            return this;
+        }
+
+        /**
+         * {@link OutlierDetection#failurePercentageRequestVolume()}.
+         *
+         * @param value at least 0
+         * @return this builder
+         * @throws IllegalArgumentException if negative
+         */
+        public Builder failurePercentageRequestVolume(int value) {
+            this.failurePercentageRequestVolume = atLeastZero("failure_percentage_request_volume", value);
+            return this;
+        }
+
+        /**
+         * {@link OutlierDetection#enforcingFailurePercentage()}.
+         *
+         * @param percent 0 to 100
+         * @return this builder
+         * @throws IllegalArgumentException if out of range
+         */
+        public Builder enforcingFailurePercentage(int percent) {
+            this.enforcingFailurePercentage = percent("enforcing_failure_percentage", percent);
+            return this;
+        }
+
+        /**
          * The settings as configured.
          *
          * @return the settings
@@ -469,10 +732,20 @@ public final class OutlierDetection {
             return value;
         }
 
+        /**
+         * The longest time, about 73 years: a quarter of the longest time in nanoseconds, so that
+         * the detector may add three of them (an ejection's cap and its base, an interval to
+         * another) without going past it.
+         */
+        static final Duration LONGEST = Duration.ofNanos(Long.MAX_VALUE / 4);
+
         private static Duration positive(String name, Duration time) {
             Objects.requireNonNull(time, name);
             if (time.isNegative() || time.isZero()) {
-                throw new IllegalArgumentException(name + " must be positive: " + time.toMillis() + " ms");
+                throw new IllegalArgumentException(name + " must be positive: " + time);
+            }
+            if (time.compareTo(LONGEST) > 0) {
+                throw new IllegalArgumentException(name + " is at most " + LONGEST.toMillis() + " ms: " + time);
             }
             return time;
         }

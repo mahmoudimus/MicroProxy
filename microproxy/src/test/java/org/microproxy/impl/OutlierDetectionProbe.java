@@ -28,6 +28,18 @@ public final class OutlierDetectionProbe {
         ((DefaultHttpProxyServer) proxy).outlierDetector.result(via, hostAndPort, status, () -> route);
     }
 
+    /**
+     * How many results outlier detection has counted for {@code member}, one of {@code routes}, in
+     * the group of those routes this interval (0 without such a group).
+     */
+    public static long groupRequests(HttpProxyServer proxy, java.util.List<ChainedProxy> routes, ChainedProxy member) {
+        OutlierDetector d = ((DefaultHttpProxyServer) proxy).outlierDetector;
+        OutlierDetector.RouteGroup given = d.routeGroup(routes);
+        OutlierDetector.Group group = given == null ? null : d.group(given.id());
+        Integer index = group == null ? null : group.index.get(given.keyOf(member));
+        return index == null ? 0 : group.requests.get(index);
+    }
+
     /** Whether the proxy has outlier detection at all. */
     public static boolean enabled(HttpProxyServer proxy) {
         return ((DefaultHttpProxyServer) proxy).outlierDetector != null;
