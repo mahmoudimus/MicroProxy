@@ -408,6 +408,93 @@ class ReverseRoutesTest {
     }
 
     @Test
+    void anEndpointFarBelowItsClustersSuccessRateIsEjected() throws Exception {
+        Origin[] five = {new Origin("a"), new Origin("b"), new Origin("c"), new Origin("d"), new Origin("e")};
+        five[0].status.set(500);
+        AtomicLong now = new AtomicLong(1_000_000_000L);
+        HttpProxyServer proxy = start(MicroProxy.bootstrap().withOutlierDetection(OutlierDetection.builder()
+                .consecutive5xx(0).maxEjectionPercent(100).successRateRequestVolume(2).build()),
+                route().to(cluster("five", five)));
+        OutlierDetectionProbe.clock(proxy, now::get);
+        for (int i = 0; i < 20; i++) exchange(proxy, "/", "h");
+        for (Origin o : five) assertTrue(o.seen.size() >= 2, "each endpoint has the volume");
+        assertFalse(OutlierDetectionProbe.ejected(proxy, null, five[0].address()), "judged at the interval's end");
+        now.addAndGet(java.util.concurrent.TimeUnit.SECONDS.toNanos(10));
+        // (This request's result ends the interval.)
+        exchange(proxy, "/", "h");
+        assertTrue(OutlierDetectionProbe.ejected(proxy, null, five[0].address()));
+        assertEquals(1, value(stats, "cluster.direct.outlier_detection.ejections_enforced_success_rate"));
+        assertEquals(1, value(stats, "cluster.direct.outlier_detection.ejections_detected_success_rate"));
+        int seen = five[0].seen.size();
+        for (int i = 0; i < 8; i++) assertEquals(200, status(exchange(proxy, "/", "h")));
+        assertEquals(seen, five[0].seen.size(), "passed over");
+    }
+
+    /** An IPv6 endpoint's results count under the name its cluster has for it, {@code [::1]:<port>}. */
+    @Test
+    void anIpv6EndpointFarBelowItsClustersSuccessRateIsEjected() throws Exception {
+        UpstreamCluster.Builder five = UpstreamCluster.builder("five", "http");
+        int failing = 0;
+        for (int i = 0; i < 5; i++) {
+            HttpServer server = HttpServer.create(new InetSocketAddress(java.net.InetAddress.getByName("::1"), 0), 0);
+            server.createContext("/", TestSupport.fixed(i == 0 ? 500 : 200, "v6"));
+            server.start();
+            closeables.add(() -> server.stop(0));
+            five.endpoint("::1", server.getAddress().getPort());
+            if (i == 0) failing = server.getAddress().getPort();
+        }
+        AtomicLong now = new AtomicLong(1_000_000_000L);
+        HttpProxyServer proxy = start(MicroProxy.bootstrap().withOutlierDetection(OutlierDetection.builder()
+                .consecutive5xx(0).maxEjectionPercent(100).successRateRequestVolume(2).build()),
+                route().to(five.build()));
+        OutlierDetectionProbe.clock(proxy, now::get);
+        int failures = 0;
+        for (int i = 0; i < 20; i++) {
+            if (status(exchange(proxy, "/", "h")) == 500) failures++;
+        }
+        assertEquals(4, failures, "round robin: one in five to the failing endpoint");
+        now.addAndGet(java.util.concurrent.TimeUnit.SECONDS.toNanos(10));
+        exchange(proxy, "/", "h");
+        assertTrue(OutlierDetectionProbe.ejected(proxy, null, "[::1]:" + failing));
+        for (int i = 0; i < 8; i++) assertEquals(200, status(exchange(proxy, "/", "h")));
+    }
+
+    @Test
+    void aRequestTheBreakerRefusedCountsNeitherWayForFailurePercentage() throws Exception {
+        Origin full = new Origin("full");
+        Origin fine = new Origin("fine");
+        Origin failing = new Origin("failing");
+        failing.status.set(500);
+        AtomicLong now = new AtomicLong(1_000_000_000L);
+        OutlierDetection byFailures = OutlierDetection.builder().consecutive5xx(0).maxEjectionPercent(100)
+                .successRateRequestVolume(1_000_000).failurePercentageMinimumHosts(1).failurePercentageRequestVolume(1)
+                .failurePercentageThreshold(50).enforcingFailurePercentage(100).build();
+        // The endpoint full admits no request at all: every one routed to it is refused by its breaker.
+        HttpProxyServer proxy = start(MicroProxy.bootstrap().withOutlierDetection(byFailures)
+                        .withCircuitBreakers(CircuitBreakers.unlimited().forHost(full.address(),
+                                new CircuitBreakers.Thresholds(1024, 1024, 0, 3))),
+                route().pathPrefix("/a").to(cluster("ab", full, fine)), route().to(cluster("c", failing)));
+        OutlierDetectionProbe.clock(proxy, now::get);
+        int refused = 0;
+        for (int i = 0; i < 6; i++) {
+            if (status(exchange(proxy, "/a", "h")) == 503) refused++;
+        }
+        assertEquals(500, status(exchange(proxy, "/c", "h")));
+        assertTrue(refused > 0 && value(stats, "cluster.ab.upstream_rq_pending_overflow") > 0, "refused: " + refused);
+        assertEquals(0, full.seen.size());
+        now.addAndGet(java.util.concurrent.TimeUnit.SECONDS.toNanos(10));
+        // Results that end the interval of each group: fine's and failing's.
+        int fineSeen = fine.seen.size();
+        for (int i = 0; i < 4 && fine.seen.size() == fineSeen; i++) exchange(proxy, "/a", "h");
+        assertTrue(fine.seen.size() > fineSeen);
+        exchange(proxy, "/c", "h");
+        // failing, the only outlier: full's refusals were neither failures nor successes of its own.
+        assertTrue(OutlierDetectionProbe.ejected(proxy, null, failing.address()));
+        assertFalse(OutlierDetectionProbe.ejected(proxy, null, full.address()));
+        assertEquals(1, value(stats, "cluster.direct.outlier_detection.ejections_detected_failure_percentage"));
+    }
+
+    @Test
     void anEjectedEndpointIsPassedOverAndNoneLeftIs503() throws Exception {
         Origin a = new Origin("a");
         Origin b = new Origin("b");

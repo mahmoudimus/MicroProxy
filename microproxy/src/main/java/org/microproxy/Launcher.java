@@ -421,7 +421,8 @@ public final class Launcher {
                                            progress, always <min> (default 3); default (Envoy's
                                            20,3), or off (the default); over it, no retry (UO)
               --outlier-detection <spec>   Envoy's outlier detection: eject an upstream (chained
-                                           proxy or server) after consecutive failures:
+                                           proxy or server) after consecutive failures, or by
+                                           its group's success rate or failure percentage:
                                            consecutive_5xx=N,base_ejection_time=ms,
                                            max_ejection_percent=N,... (one left out: Envoy's
                                            default), default, or off (the default); an ejected

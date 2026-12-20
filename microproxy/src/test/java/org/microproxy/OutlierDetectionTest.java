@@ -122,6 +122,154 @@ class OutlierDetectionTest {
     }
 
     @Test
+    void aChainedProxyFarBelowItsRoutesSuccessRateIsEjected() {
+        HttpServer origin = server(new AtomicInteger(200), new AtomicInteger(), "origin");
+        List<ChainedProxy> five = new ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            HttpServer server = server(new AtomicInteger(i == 0 ? 502 : 200), new AtomicInteger(), "P" + i);
+            five.add(ChainTestSupport.http(address(server)));
+        }
+        // The five in turns: each request's first route is the next one.
+        AtomicInteger turn = new AtomicInteger();
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap()
+                .withChainProxyManager((request, queue, details) -> {
+                    int first = turn.getAndIncrement();
+                    for (int i = 0; i < 5; i++) queue.add(five.get((first + i) % 5));
+                })
+                .withOutlierDetection(OutlierDetection.builder().consecutive5xx(0).consecutiveGatewayFailure(0)
+                        .maxEjectionPercent(100).successRateRequestVolume(2).build()));
+        String target = url(origin, "/");
+        String hostAndPort = "127.0.0.1:" + origin.getAddress().getPort();
+        for (int i = 0; i < 10; i++) fresh(proxy, target);
+        assertFalse(OutlierDetectionProbe.ejected(proxy, five.get(0), hostAndPort));
+        now.addAndGet(TimeUnit.SECONDS.toNanos(10));
+        // (This request's result ends the interval.)
+        fresh(proxy, target);
+        assertTrue(OutlierDetectionProbe.ejected(proxy, five.get(0), hostAndPort));
+        for (int i = 1; i < 5; i++) assertFalse(OutlierDetectionProbe.ejected(proxy, five.get(i), hostAndPort));
+    }
+
+    /**
+     * A group's ejection, judged as a request's result is counted on the connection it holds,
+     * asks none of the chained proxies for anything: their stats are found by the addresses taken
+     * with the routes (here through the proxy's own stats, not a stand-in).
+     */
+    @Test
+    void aGroupsEjectionAsksTheChainedProxiesNothingWhileAConnectionIsHeld() {
+        HttpServer origin = server(new AtomicInteger(200), new AtomicInteger(), "origin");
+        AtomicInteger askedWhileHeld = new AtomicInteger();
+        List<HttpServer> upstreams = new ArrayList<>();
+        List<ChainedProxy> five = new ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            HttpServer server = server(new AtomicInteger(i == 0 ? 502 : 200), new AtomicInteger(), "P" + i);
+            upstreams.add(server);
+            InetSocketAddress address = address(server);
+            five.add(() -> {
+                if (calledFrom("outlierResult")) askedWhileHeld.incrementAndGet();
+                return address;
+            });
+        }
+        AtomicInteger turn = new AtomicInteger();
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap()
+                .withChainProxyManager((request, queue, details) -> {
+                    int first = turn.getAndIncrement();
+                    for (int i = 0; i < 5; i++) queue.add(five.get((first + i) % 5));
+                })
+                .withOutlierDetection(OutlierDetection.builder().consecutive5xx(0).consecutiveGatewayFailure(0)
+                        .maxEjectionPercent(100).successRateRequestVolume(2).build()));
+        String target = url(origin, "/");
+        String hostAndPort = "127.0.0.1:" + origin.getAddress().getPort();
+        for (int i = 0; i < 10; i++) fresh(proxy, target);
+        now.addAndGet(TimeUnit.SECONDS.toNanos(10));
+        fresh(proxy, target);
+        assertTrue(OutlierDetectionProbe.ejected(proxy, five.get(0), hostAndPort));
+        assertEquals(1, value(stats, outliers(upstreams.get(0)) + "ejections_enforced_success_rate"));
+        assertEquals(0, askedWhileHeld.get(), "a chained proxy asked while a connection was held");
+    }
+
+    /**
+     * A pooled connection made through {@code localhost}, leased for the same proxy given as
+     * {@code 127.0.0.1} among four others, counts in that route's group as that member, once: the
+     * group ejects it by failure percentage alone.
+     */
+    @Test
+    void aPooledConnectionMadeThroughAnotherSpellingCountsInItsRoutesGroup() throws Exception {
+        AtomicInteger aHits = new AtomicInteger();
+        HttpServer a = server(new AtomicInteger(502), aHits, "A");
+        HttpServer origin = server(new AtomicInteger(200), new AtomicInteger(), "origin");
+        ChainedProxy byName = ChainTestSupport.http(new InetSocketAddress(
+                java.net.InetAddress.getByAddress("localhost", new byte[] {127, 0, 0, 1}), a.getAddress().getPort()));
+        ChainedProxy byNumber = ChainTestSupport.http(address(a));
+        List<ChainedProxy> routes = new ArrayList<>(List.of(byNumber));
+        for (int i = 0; i < 4; i++) {
+            routes.add(ChainTestSupport.http(address(server(new AtomicInteger(200), new AtomicInteger(), "P" + i))));
+        }
+        AtomicInteger requests = new AtomicInteger();
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withSharedServerConnectionPool(true)
+                .withChainProxyManager((request, queue, details) -> {
+                    if (requests.getAndIncrement() == 0) {
+                        queue.add(byName);
+                    } else {
+                        queue.addAll(routes);
+                    }
+                })
+                .withOutlierDetection(OutlierDetection.builder().consecutive5xx(0).consecutiveGatewayFailure(0)
+                        .maxEjectionPercent(100).successRateRequestVolume(1_000_000).failurePercentageMinimumHosts(1)
+                        .failurePercentageRequestVolume(2).failurePercentageThreshold(50).enforcingFailurePercentage(100)
+                        .build()));
+        String target = url(origin, "/");
+        String hostAndPort = "127.0.0.1:" + origin.getAddress().getPort();
+        // The connection made through localhost, then taken from the pool for 127.0.0.1.
+        for (int i = 0; i < 4; i++) assertEquals("A", fresh(proxy, target).body());
+        now.addAndGet(TimeUnit.SECONDS.toNanos(10));
+        // (This request's result ends the interval.)
+        assertEquals("A", fresh(proxy, target).body());
+        assertTrue(OutlierDetectionProbe.ejected(proxy, byNumber, hostAndPort));
+        assertEquals(1, value(stats, outliers(a) + "ejections_enforced_failure_percentage"));
+        assertTrue(fresh(proxy, target).body().startsWith("P"), "the next request passes A over");
+        assertEquals(5, aHits.get());
+    }
+
+    private static boolean calledFrom(String method) {
+        return java.util.Arrays.stream(Thread.currentThread().getStackTrace())
+                .anyMatch(f -> f.getClassName().endsWith("ClientConnection") && f.getMethodName().equals(method));
+    }
+
+    /** A route whose connection fails counts that failure in the group of the routes it was given. */
+    @Test
+    void aChainedProxyThatCannotBeReachedIsJudgedNextToItsRoutes() throws Exception {
+        HttpServer origin = server(new AtomicInteger(200), new AtomicInteger(), "origin");
+        int closed;
+        try (java.net.ServerSocket s = new java.net.ServerSocket(0, 1, TestSupport.LOOPBACK)) {
+            closed = s.getLocalPort();
+        }
+        List<ChainedProxy> five = new ArrayList<>();
+        five.add(ChainTestSupport.http(new java.net.InetSocketAddress(TestSupport.LOOPBACK, closed)));
+        for (int i = 1; i < 5; i++) {
+            HttpServer server = server(new AtomicInteger(200), new AtomicInteger(), "P" + i);
+            five.add(ChainTestSupport.http(address(server)));
+        }
+        // The five in turns: each request's first route is the next one; the unreachable one fails over.
+        AtomicInteger turn = new AtomicInteger();
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap()
+                .withChainProxyManager((request, queue, details) -> {
+                    int first = turn.getAndIncrement();
+                    for (int i = 0; i < 5; i++) queue.add(five.get((first + i) % 5));
+                })
+                .withOutlierDetection(OutlierDetection.builder().consecutive5xx(0).consecutiveGatewayFailure(0)
+                        .maxEjectionPercent(100).successRateRequestVolume(2).build()));
+        String target = url(origin, "/");
+        String hostAndPort = "127.0.0.1:" + origin.getAddress().getPort();
+        for (int i = 0; i < 10; i++) fresh(proxy, target);
+        assertFalse(OutlierDetectionProbe.ejected(proxy, five.get(0), hostAndPort));
+        now.addAndGet(TimeUnit.SECONDS.toNanos(10));
+        // (This request's result ends the interval.)
+        fresh(proxy, target);
+        assertTrue(OutlierDetectionProbe.ejected(proxy, five.get(0), hostAndPort), "by its connect failures");
+        for (int i = 1; i < 5; i++) assertFalse(OutlierDetectionProbe.ejected(proxy, five.get(i), hostAndPort));
+    }
+
+    @Test
     void aChainedProxyFailingFiveTimesInARowIsEjectedPassedOverAndBackedOff() {
         AtomicInteger aStatus = new AtomicInteger(502);
         AtomicInteger aHits = new AtomicInteger();
@@ -558,6 +706,14 @@ class OutlierDetectionTest {
         assertThrows(IllegalArgumentException.class, () -> OutlierDetection.parse("enforcing_consecutive_5xx=101"));
         assertThrows(IllegalArgumentException.class, () -> OutlierDetection.parse("base_ejection_time=0"));
         assertThrows(IllegalArgumentException.class, () -> OutlierDetection.parse("interval=0"));
+        // (No longer than a quarter of a time in nanoseconds, about 73 years: the detector adds them.)
+        assertThrows(IllegalArgumentException.class,
+                () -> OutlierDetection.builder().interval(Duration.ofSeconds(Long.MAX_VALUE)));
+        IllegalArgumentException tooLong = assertThrows(IllegalArgumentException.class,
+                () -> OutlierDetection.builder().baseEjectionTime(Duration.ofNanos(Long.MAX_VALUE / 4).plusNanos(1)));
+        assertTrue(tooLong.getMessage().contains("at most 2305843009213 ms"), tooLong.getMessage());
+        OutlierDetection.builder().interval(Duration.ofNanos(Long.MAX_VALUE / 4));
+        assertThrows(IllegalArgumentException.class, () -> OutlierDetection.builder().interval(Duration.ofNanos(-1)));
         assertThrows(IllegalArgumentException.class, () -> OutlierDetection.parse("always_eject_one_host=yes"));
         assertThrows(NullPointerException.class, () -> OutlierDetection.builder().baseEjectionTime(null));
     }

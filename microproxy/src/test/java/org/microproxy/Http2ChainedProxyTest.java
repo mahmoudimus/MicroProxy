@@ -478,6 +478,54 @@ class Http2ChainedProxyTest {
         assertEquals(1, value(stats, cluster(chained) + ".upstream_cx_http2_total"));
     }
 
+    /**
+     * HTTP/2 with the server inside a tunnel made on a connection to the chained proxy that was
+     * made through another spelling of it ({@code localhost.} for {@code localhost}): the result
+     * counts in the group of the request's routes, as the route it was taken for.
+     */
+    @Test
+    void http2ToTheServerThroughAnotherSpellingOfTheProxyCountsInTheRoutesGroup() throws Exception {
+        H2TestOrigin h2 = new H2TestOrigin(originCa.serverContext("localhost", "127.0.0.1"), Http2UpstreamTest::echo);
+        closeables.add(h2);
+        Received received = new Received();
+        int port = h2cProxy(received).getListenAddress().getPort();
+        byte[] loopback = {127, 0, 0, 1};
+        ChainedProxy dotted = chained(new InetSocketAddress(java.net.InetAddress.getByAddress("localhost.", loopback), port),
+                true, false, null, null);
+        ChainedProxy plain = chained(new InetSocketAddress(java.net.InetAddress.getByAddress("localhost", loopback), port),
+                true, false, null, null);
+        List<ChainedProxy> routes = new ArrayList<>(List.of(plain));
+        // (Never used: the first route answers.)
+        for (int i = 1; i < 5; i++) routes.add(chained(new InetSocketAddress("127.0.0.1", i), true, false, null, null));
+        java.util.concurrent.atomic.AtomicInteger asked = new java.util.concurrent.atomic.AtomicInteger();
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withProxyAlias("micro")
+                .withChainProxyManager((request, queue, details) -> {
+                    if (asked.getAndIncrement() == 0) {
+                        queue.add(dotted);
+                    } else {
+                        queue.addAll(routes);
+                    }
+                })
+                .withHttp2Upstream(true)
+                .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
+                .withOutlierDetection(OutlierDetection.builder().build())
+                .withStats(stats));
+
+        try (TlsOriginationTest.Http1 client = new TlsOriginationTest.Http1(proxy)) {
+            // The connection to the chained proxy is made through localhost.; then another server
+            // name, so a new tunnel, on it, for the routes that give localhost.
+            for (String authority : List.of("localhost:" + h2.port(), "127.0.0.1:" + h2.port())) {
+                TlsOriginationTest.Http1.Response r = client.send("GET", "https://" + authority + "/", null);
+                assertEquals(200, r.status());
+            }
+        }
+        assertEquals(List.of("CONNECT localhost:" + h2.port(), "CONNECT 127.0.0.1:" + h2.port()), received.lines());
+        assertEquals(1, received.connections().size(), "both tunnels on one connection to the chained proxy");
+        assertEquals(2, h2.accepts.get());
+        assertEquals(1, org.microproxy.impl.OutlierDetectionProbe.groupRequests(proxy, routes, plain),
+                "counted as the route it was taken for");
+    }
+
     @Test
     void aTlsChainedProxyChoosingH2CarriesStreams() throws Exception {
         Received received = new Received();
@@ -656,6 +704,48 @@ class Http2ChainedProxyTest {
         assertEquals(4, goingAway.connections.get());
         assertEquals(List.of("GET " + url(origin, "/retried"), "CONNECT 127.0.0.1:" + echo.port()), received.lines());
         assertEquals(2, value(stats, cluster(goingAway.address()) + ".failover"));
+    }
+
+    /**
+     * A proxy that left as many streams unprocessed as it may is reported (its {@code
+     * connectionFailed}, the failure, outlier detection) once its last stream is closed: no
+     * accessor of it is called while the stream holds its breaker slot.
+     */
+    @Test
+    void anExhaustedProxyIsReportedOnceItsStreamIsClosed() throws Exception {
+        GoingAwayProxy goingAway = new GoingAwayProxy();
+        closeables.add(goingAway);
+        InetSocketAddress at = goingAway.address();
+        // (One connection at a time: the breaker is open while the stream holds its slot.)
+        String cxOpen = cluster(at) + ".circuit_breakers.default.cx_open";
+        List<Long> seen = new CopyOnWriteArrayList<>();
+        ChainedProxy p = new ChainedProxyAdapter() {
+            @Override
+            public InetSocketAddress getChainedProxyAddress() {
+                if (java.util.Arrays.stream(Thread.currentThread().getStackTrace())
+                        .anyMatch(f -> f.getMethodName().equals("exhaustedNow"))) {
+                    seen.add(value(stats, cxOpen));
+                }
+                return at;
+            }
+
+            @Override
+            public boolean http2() {
+                return true;
+            }
+        };
+        Received received = new Received();
+        HttpProxyServer next = h2cProxy(received);
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withProxyAlias("micro")
+                .withChainProxyManager(always(p, h2c(next)))
+                .withCircuitBreakers(CircuitBreakers.unlimited().forChainedProxy(at.getHostString() + ":" + at.getPort(),
+                        new CircuitBreakers.Thresholds(1, 1024, 1024, 3)))
+                .withStats(stats).plusActivityTracker(flows));
+
+        assertEquals(200, get(client(proxy), url(origin, "/retried")).statusCode());
+        assertEquals(2, goingAway.streams.get());
+        assertTrue(!seen.isEmpty(), "the exhausted proxy was reported");
+        assertTrue(seen.stream().allMatch(open -> open == 0), "asked while its stream held a slot: " + seen);
     }
 
     /** So it is for a manager that gives new objects for the same proxies at each call. */
