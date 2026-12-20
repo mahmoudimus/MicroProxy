@@ -268,6 +268,12 @@ class ChainedProxyPerRequestTest {
         return tls;
     }
 
+    /** Waits until the shared pool holds one idle connection: the last exchange gave it back. */
+    private static void awaitPooled(HttpProxyServer proxy) {
+        TestSupport.eventually("one idle connection pooled",
+                () -> proxy.getServerConnectionPoolMetrics().idleConnections() == 1);
+    }
+
     /** The stat of the connections open to the chained proxy at {@code address}. */
     private static String cluster(InetSocketAddress address) {
         return "cluster." + org.microproxy.stats.TagExtractor.sanitize(address.getHostString() + "_" + address.getPort())
@@ -598,8 +604,7 @@ class ChainedProxyPerRequestTest {
             body(client.getInputStream());
         }
         // (The client is gone: its connection to the proxy is the pool's.)
-        String idle = cluster(at);
-        MetricsAssertions.awaitValue(stats, idle, 1);
+        awaitPooled(proxy);
         ways.use().set(1);
         try (Socket client = ChainTestSupport.open(proxy.getListenAddress())) {
             TestSupport.write(client.getOutputStream(), request);
@@ -644,6 +649,8 @@ class ChainedProxyPerRequestTest {
         String request = "GET http://" + authority + "/ HTTP/1.1\r\nHost: " + authority + "\r\n\r\n";
         String total = cluster(at).replace("upstream_cx_active", "upstream_cx_total");
         for (int i = 0; i < 3; i++) {
+            // (The last client's connection is pooled once its exchange gives it back, after the response.)
+            if (i > 0) awaitPooled(proxy);
             armed.set(i == 1);
             try (Socket client = ChainTestSupport.open(proxy.getListenAddress())) {
                 client.setSoTimeout(30_000);
@@ -685,6 +692,8 @@ class ChainedProxyPerRequestTest {
         String request = "GET http://" + authority + "/ HTTP/1.1\r\nHost: " + authority + "\r\n\r\n";
         for (int i = 0; i < 2; i++) {
             if (i == 1) {
+                // (Pooled once the first client's exchange gives it back, then ejected.)
+                awaitPooled(proxy);
                 org.microproxy.impl.OutlierDetectionProbe.result(proxy, wayA, authority, 500, List.of(wayA));
                 assertTrue(org.microproxy.impl.OutlierDetectionProbe.ejected(proxy, wayA, authority), "A ejected");
                 assertFalse(org.microproxy.impl.OutlierDetectionProbe.ejected(proxy, wayB, authority), "B not");
@@ -770,6 +779,8 @@ class ChainedProxyPerRequestTest {
         String authority = "127.0.0.1:" + origin.getAddress().getPort();
         String request = "GET http://" + authority + "/ HTTP/1.1\r\nHost: " + authority + "\r\n\r\n";
         for (int i = 0; i < 2; i++) {
+            // (The last client's connection is pooled once its exchange gives it back, after the response.)
+            if (i > 0) awaitPooled(proxy);
             second.set(i == 1);
             try (Socket client = ChainTestSupport.open(proxy.getListenAddress())) {
                 client.setSoTimeout(30_000);
@@ -908,6 +919,8 @@ class ChainedProxyPerRequestTest {
         String request = "GET http://" + authority + "/ HTTP/1.1\r\nHost: " + authority + "\r\n\r\n";
         String total = cluster(at).replace("upstream_cx_active", "upstream_cx_total");
         for (int i = 0; i < 2; i++) {
+            // (The last client's connection is pooled once its exchange gives it back, after the response.)
+            if (i > 0) awaitPooled(proxy);
             useSteady.set(i == 1);
             try (Socket client = ChainTestSupport.open(proxy.getListenAddress())) {
                 TestSupport.write(client.getOutputStream(), request);
