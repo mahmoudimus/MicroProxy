@@ -548,6 +548,44 @@ class HopRetryTest {
                 .anyMatch(f -> f.getClassName().endsWith("ClientConnection") && f.getMethodName().equals(method));
     }
 
+    /**
+     * The session's tunnel, made through a proxy spelled one way ({@code localhost}) and taken by a
+     * forwarded CONNECT the manager routes through the same proxy spelled another ({@code
+     * 127.0.0.1}): outlier detection judges one upstream, so that at 50% it is the one of one that
+     * may not go, not one of two.
+     */
+    @Test
+    void aSessionsTunnelTakenForAnotherSpellingOfItsProxyIsOneUpstreamInTheEjectionPercent() throws Exception {
+        // The client's own proxy: refuses the CONNECTs forwarded to it.
+        TestSupport.RawServer target = TestSupport.rawServer(s -> {
+            if (!TestSupport.readUntil(s.getInputStream(), "\r\n\r\n").startsWith("CONNECT ")) return;
+            TestSupport.write(s.getOutputStream(), "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n");
+        });
+        closeables.add(target);
+        try (ChainTestSupport.RecordingConnectProxy a = new ChainTestSupport.RecordingConnectProxy()) {
+            int port = a.address().getPort();
+            InetAddress loopback = InetAddress.getByAddress("localhost", new byte[] {127, 0, 0, 1});
+            ChainedProxy wayA = filtering(new InetSocketAddress(loopback, port), false, r -> {});
+            ChainedProxy wayB = filtering(new InetSocketAddress("127.0.0.1", port), false, r -> {});
+            AtomicInteger use = new AtomicInteger();
+            org.microproxy.stats.StatsRegistry stats = org.microproxy.stats.StatsRegistry.create();
+            HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withStats(stats)
+                    .withChainProxyManager((request, queue, details) -> queue.add(use.get() == 0 ? wayA : wayB))
+                    .withOutlierDetection(OutlierDetection.builder().consecutive5xx(1).maxEjectionPercent(50).build())
+                    .withManInTheMiddle(new CertificateAuthorityMitmManager(Http2ChainedProxyTest.proxyCa,
+                            Http2ChainedProxyTest.originCa.clientContext())));
+            try (Socket client = ChainTestSupport.open(proxy.getListenAddress())) {
+                assertEquals(200, ChainTestSupport.status(ChainTestSupport.connect(client, "127.0.0.1:" + target.port())));
+                use.set(1);
+                TestSupport.write(client.getOutputStream(), "CONNECT inner.test:80 HTTP/1.1\r\nHost: inner.test:80\r\n\r\n");
+                assertEquals(502, ChainTestSupport.status(TestSupport.readUntil(client.getInputStream(), "\r\n\r\n")));
+            }
+            MetricsAssertions.awaitValue(stats, "cluster.localhost_" + port + ".outlier_detection.ejections_overflow", 1);
+            org.junit.jupiter.api.Assertions.assertFalse(
+                    org.microproxy.impl.OutlierDetectionProbe.ejected(proxy, wayA, "127.0.0.1:" + target.port()), "A ejected");
+        }
+    }
+
     /** The client's own proxy: records each CONNECT and its X-Way, answers it, then every request on the tunnel. */
     private TestSupport.RawServer connectAnsweringProxy(List<String> connects) {
         TestSupport.RawServer target = TestSupport.rawServer(s -> {

@@ -473,6 +473,39 @@ final class Http2UpstreamConnection extends Http2Endpoint {
      * known before the first stream), then starts reading frames on a thread of its own.
      */
     void start() throws IOException {
+        try {
+            startUp();
+        } catch (IOException | RuntimeException | Error e) {
+            // However starting fails, an Error too (a frame interceptor's on the first SETTINGS or
+            // on the GOAWAY, a timer or thread that could not start): the connection closes, its
+            // carrier and its timers with it. What fails meanwhile is kept with the failure; an
+            // Error, the GOAWAY's, is thrown in its place, with it.
+            Throwable failure = e;
+            try {
+                if (e instanceof Http2Exception h2) writeGoAway(0, h2.errorCode(), h2.getMessage());
+            } catch (Error goAway) {
+                goAway.addSuppressed(e);
+                failure = goAway;
+            } catch (RuntimeException goAway) {
+                e.addSuppressed(goAway);
+            }
+            // (Not a throwable to itself: one instance may be thrown twice, a preallocated one say.)
+            try {
+                close(e instanceof IOException io ? io : new IOException(e));
+            } catch (RuntimeException | Error closing) {
+                if (closing != failure) failure.addSuppressed(closing);
+            }
+            try {
+                closeTracked();
+            } catch (RuntimeException | Error closing) {
+                if (closing != failure) failure.addSuppressed(closing);
+            }
+            if (failure instanceof Error error) throw error;
+            throw e;
+        }
+    }
+
+    private void startUp() throws IOException {
         Socket socket = carrier.socket;
         // Raw socket streams, throttled like the carrier's; the carrier's own reader and writer,
         // which nothing has used yet, are left alone. Bytes are counted per stream, by frame. A
@@ -529,27 +562,20 @@ final class Http2UpstreamConnection extends Http2Endpoint {
         } finally {
             stateLock.unlock();
         }
-        try {
-            if (profile != null) {
-                writePreface(true, profile.settings(), connectionIncrement);
-            } else {
-                writePreface(true, ours, connectionIncrement);
-            }
-            int idle = server.idleTimeoutMillis();
-            socket.setSoTimeout(idle > 0 ? idle : (int) options.settingsAckTimeout().toMillis());
-            Frame first = reader.readFrame();
-            if (!(first instanceof Frame.Settings settings) || settings.ack()) {
-                throw Http2Exception.connectionError(ErrorCode.PROTOCOL_ERROR, "the server preface must be SETTINGS");
-            }
-            countRead(first);
-            onFrame(settings);
-            socket.setSoTimeout(0);
-        } catch (IOException | RuntimeException e) {
-            if (e instanceof Http2Exception h2) writeGoAway(0, h2.errorCode(), h2.getMessage());
-            close(e instanceof IOException io ? io : new IOException(e));
-            closeTracked();
-            throw e;
+        if (profile != null) {
+            writePreface(true, profile.settings(), connectionIncrement);
+        } else {
+            writePreface(true, ours, connectionIncrement);
         }
+        int idle = server.idleTimeoutMillis();
+        socket.setSoTimeout(idle > 0 ? idle : (int) options.settingsAckTimeout().toMillis());
+        Frame first = reader.readFrame();
+        if (!(first instanceof Frame.Settings settings) || settings.ack()) {
+            throw Http2Exception.connectionError(ErrorCode.PROTOCOL_ERROR, "the server preface must be SETTINGS");
+        }
+        countRead(first);
+        onFrame(settings);
+        socket.setSoTimeout(0);
         LOG.log(Level.DEBUG, logPrefix + "HTTP/2 to the " + peer()
                 + (socket instanceof SSLSocket ? " (ALPN h2)" : " (prior knowledge)") + ", at most "
                 + describe(peerSettings.maxConcurrentStreams()) + " streams");
@@ -1825,7 +1851,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
      * reported.
      */
     private void closeTracked() {
-        if (tracked == null) return;
+        if (tracked == null || countedOut == null) return;
         count(null, connectionFlow, true, countedIn.take());
         // (Under writeLock, as written() reads and moves countedOutReported.)
         writeLock.lock();

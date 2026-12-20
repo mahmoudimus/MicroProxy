@@ -702,6 +702,113 @@ class ChainedProxyPerRequestTest {
     }
 
     /**
+     * A pooled connection made through a proxy spelled one way (A) and taken for the same proxy
+     * spelled another way (B): outlier detection judges one upstream, A, so that at 50% it is the
+     * one of one that may not go, not one of two.
+     */
+    @Test
+    void aPooledConnectionTakenForAnotherSpellingOfItsProxyIsOneUpstreamInTheEjectionPercent() throws Exception {
+        oneUpstreamInTheEjectionPercent("once");
+    }
+
+    /**
+     * As {@link #aPooledConnectionTakenForAnotherSpellingOfItsProxyIsOneUpstreamInTheEjectionPercent},
+     * the manager offering that other spelling twice, as two objects: still one upstream.
+     */
+    @Test
+    void twoObjectsOfTheOtherSpellingAreStillOneUpstreamInTheEjectionPercent() throws Exception {
+        oneUpstreamInTheEjectionPercent("twice");
+    }
+
+    /**
+     * As {@link #aPooledConnectionTakenForAnotherSpellingOfItsProxyIsOneUpstreamInTheEjectionPercent},
+     * the manager offering besides another proxy under that spelling, at another address: two
+     * upstreams, so that at 50% the one that failed may go.
+     */
+    @Test
+    void anotherAddressUnderTheOtherSpellingIsAnotherUpstreamInTheEjectionPercent() throws Exception {
+        oneUpstreamInTheEjectionPercent("address");
+    }
+
+    /**
+     * As {@link #aPooledConnectionTakenForAnotherSpellingOfItsProxyIsOneUpstreamInTheEjectionPercent},
+     * the other spelling offered twice, the second object with other credentials: one upstream
+     * still, as outlier detection tells upstreams apart by address.
+     */
+    @Test
+    void theOtherSpellingWithOtherCredentialsIsStillOneUpstreamInTheEjectionPercent() throws Exception {
+        oneUpstreamInTheEjectionPercent("user");
+    }
+
+    /** With the other spelling: once, twice (two objects), with another address under it, or with another user. */
+    private void oneUpstreamInTheEjectionPercent(String mode) throws Exception {
+        boolean twice = !mode.equals("address");
+        HttpServer origin = TestSupport.origin(TestSupport.fixed(500, "no"));
+        closeables.add(() -> origin.stop(0));
+        HttpProxyServer forwarding = proxies.start(TestBootstrap.bootstrap());
+        int port = forwarding.getListenAddress().getPort();
+        java.net.InetAddress loopback = java.net.InetAddress.getByAddress("localhost", new byte[] {127, 0, 0, 1});
+        InetSocketAddress atA = new InetSocketAddress(loopback, port);
+        InetSocketAddress atB = new InetSocketAddress("127.0.0.1", port);
+        boolean users = mode.equals("user");
+        ChainedProxy wayA = users ? withUser(atA, "a") : ChainTestSupport.http(atA);
+        ChainedProxy wayB = users ? withUser(atB, "a") : ChainTestSupport.http(atB);
+        // (Never connected to: the first route has a connection.)
+        ChainedProxy wayB2 = users ? withUser(atB, "b") : twice ? ChainTestSupport.http(atB)
+                : ChainTestSupport.http(new InetSocketAddress(
+                        java.net.InetAddress.getByAddress("127.0.0.1", new byte[] {127, 0, 0, 2}), port));
+        java.util.concurrent.atomic.AtomicBoolean second = new java.util.concurrent.atomic.AtomicBoolean();
+        org.microproxy.stats.StatsRegistry stats = org.microproxy.stats.StatsRegistry.create();
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withStats(stats)
+                .withSharedServerConnectionPool(true)
+                .withChainProxyManager((request, queue, details) -> {
+                    queue.add(second.get() ? wayB : wayA);
+                    if (second.get() && !mode.equals("once")) queue.add(wayB2);
+                })
+                .withOutlierDetection(org.microproxy.OutlierDetection.builder().consecutive5xx(1)
+                        .maxEjectionPercent(50).build()));
+        String authority = "127.0.0.1:" + origin.getAddress().getPort();
+        String request = "GET http://" + authority + "/ HTTP/1.1\r\nHost: " + authority + "\r\n\r\n";
+        for (int i = 0; i < 2; i++) {
+            second.set(i == 1);
+            try (Socket client = ChainTestSupport.open(proxy.getListenAddress())) {
+                client.setSoTimeout(30_000);
+                TestSupport.write(client.getOutputStream(), request);
+                String head = TestSupport.readUntil(client.getInputStream(), "\r\n\r\n");
+                assertEquals(500, ChainTestSupport.status(head), head);
+            }
+        }
+        String overflow = cluster(atA).replace("upstream_cx_active", "outlier_detection.ejections_overflow");
+        // Both through A's one connection, both detected, and neither ejected.
+        assertEquals(1, MetricsAssertions.value(stats, cluster(atA).replace("upstream_cx_active", "upstream_cx_total")));
+        assertEquals(0, MetricsAssertions.value(stats, cluster(atB).replace("upstream_cx_active", "upstream_cx_total")));
+        // (With another upstream offered, the second detection may eject A: one of two.)
+        assertEquals(twice ? 2 : 1, MetricsAssertions.value(stats, overflow), stats.metrics().stream()
+                .filter(m -> m.name().contains("outlier") || m.name().contains("cx_total")).map(Object::toString).toList().toString());
+        assertEquals(!twice, org.microproxy.impl.OutlierDetectionProbe.ejected(proxy, wayA, authority));
+    }
+
+    /** An HTTP chained proxy at {@code address} that authenticates as {@code user}. */
+    private static ChainedProxy withUser(InetSocketAddress address, String user) {
+        return new org.microproxy.ChainedProxyAdapter() {
+            @Override
+            public InetSocketAddress getChainedProxyAddress() {
+                return address;
+            }
+
+            @Override
+            public String getUsername() {
+                return user;
+            }
+
+            @Override
+            public String getPassword() {
+                return user + "-pw";
+            }
+        };
+    }
+
+    /**
      * Only the getters a connection uses are read: a SOCKS4 proxy's {@code http2()}, and an
      * anonymous HTTP proxy's {@code getPassword()}, are not.
      */

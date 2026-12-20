@@ -167,6 +167,41 @@ class ForwardedTunnelTest {
         return closing(TestSupport.rawServer(handler));
     }
 
+    /**
+     * The HTTP/2 connection to an HTTPS proxy of the client's, made through a chained proxy spelled
+     * one way ({@code localhost}) and taken for a tunnel the manager routes through the same proxy
+     * spelled another ({@code 127.0.0.1}): outlier detection judges one upstream, so that at 50% it
+     * is the one of one that may not go, not one of two.
+     */
+    @org.junit.jupiter.api.Test
+    void aConnectionToTheClientsProxyTakenForAnotherSpellingOfTheWayIsOneUpstreamInTheEjectionPercent()
+            throws Exception {
+        ChainTestSupport.RecordingConnectProxy chain = closing(new ChainTestSupport.RecordingConnectProxy());
+        int port = chain.address().getPort();
+        InetAddress loopback = InetAddress.getByAddress("localhost", new byte[] {127, 0, 0, 1});
+        ChainedProxy wayA = ChainTestSupport.http(new InetSocketAddress(loopback, port));
+        ChainedProxy wayB = ChainTestSupport.http(new InetSocketAddress("127.0.0.1", port));
+        java.util.concurrent.atomic.AtomicBoolean second = new java.util.concurrent.atomic.AtomicBoolean();
+        org.microproxy.stats.StatsRegistry stats = org.microproxy.stats.StatsRegistry.create();
+        start(Way.H2_CLIENT_H2_PROXY, microProxy().withStats(stats)
+                .withChainProxyManager((request, queue, details) -> queue.add(second.get() ? wayB : wayA))
+                .withOutlierDetection(OutlierDetection.builder().consecutive5xx(1).maxEjectionPercent(50).build()));
+        // Nothing listens there: the client's proxy answers each tunnel 502.
+        Socket refusing = closing(TestSupport.refusingPort());
+        String nowhere = "127.0.0.1:" + refusing.getLocalPort();
+        // (By a name the chained proxy resolves.)
+        String corpAt = "localhost:" + corp.getListenAddress().getPort();
+        H2StreamClient client = closing(H2StreamClient.intercepted(proxy.getListenAddress(), corpAt,
+                proxyCa.clientContext()));
+        for (int i = 0; i < 2; i++) {
+            second.set(i == 1);
+            assertEquals(502, client.open(H2StreamClient.connect(nowhere), false).status());
+        }
+        MetricsAssertions.awaitValue(stats, "cluster.localhost_" + port + ".outlier_detection.ejections_overflow", 2);
+        org.junit.jupiter.api.Assertions.assertFalse(
+                org.microproxy.impl.OutlierDetectionProbe.ejected(proxy, wayA, corpAt), "A ejected");
+    }
+
     /** A raw TCP server that echoes what it reads until the client half-closes, then closes. */
     private TestSupport.RawServer echoServer() {
         return rawServer(s -> s.getInputStream().transferTo(s.getOutputStream()));

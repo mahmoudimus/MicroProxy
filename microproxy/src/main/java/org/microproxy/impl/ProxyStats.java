@@ -221,6 +221,16 @@ final class ProxyStats {
     }
 
     /**
+     * {@code stats}, a cluster's looked up before (a connection's, say), as they are now: if LRU
+     * has evicted them since ({@link StatsRegistry.Overflow#LRU}), those under the same name now,
+     * registered again, so that what is counted in them is seen. Only the name recorded then is
+     * used: no chained proxy's getter runs.
+     */
+    ClusterStats current(ClusterStats stats) {
+        return stats.evicted ? clusters.get(stats.name, stats.kind) : stats;
+    }
+
+    /**
      * Registers the gauges and counters read from elsewhere: {@code server.*}, the shared pool's
      * ({@code connection_pool.*}), the cache's ({@code cache.*}) and those of every {@link
      * StatsSource} found among {@code filters}, such as the concurrency limiters' ({@code
@@ -677,6 +687,8 @@ final class ProxyStats {
         volatile String kind;
         /** When it was last handed out, for {@link StatsRegistry.Overflow#LRU}. */
         volatile long lastUsed = System.nanoTime();
+        /** Whether LRU has evicted it: its metrics are no longer registered ({@link ProxyStats#current}). */
+        volatile boolean evicted;
         private final List<String> names = new ArrayList<>();
         private final StatsRegistry registry;
 
@@ -959,7 +971,10 @@ final class ProxyStats {
                 if (ROUTES.equals(c.kind)) continue;
                 if (oldest == null || c.lastUsed - oldest.lastUsed < 0) oldest = c;
             }
-            if (oldest != null && clusters.remove(oldest.name, oldest)) oldest.unregister();
+            if (oldest != null && clusters.remove(oldest.name, oldest)) {
+                oldest.evicted = true;
+                oldest.unregister();
+            }
         }
 
         /** The clusters with stats of their own now, and {@code other} once used, sorted by name. */

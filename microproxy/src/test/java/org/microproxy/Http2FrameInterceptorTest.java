@@ -385,6 +385,84 @@ class Http2FrameInterceptorTest {
     }
 
     @Test
+    void anInterceptorThatThrowsAnErrorOnTheServersFirstSettingsLeavesNothingHeld() throws Exception {
+        java.util.concurrent.atomic.AtomicBoolean thrown = new java.util.concurrent.atomic.AtomicBoolean();
+        behaviour = (f, d, c) -> {
+            if (f instanceof Http2Frame.Settings s && !s.ack() && d == FrameDirection.FROM_SERVER
+                    && thrown.compareAndSet(false, true)) {
+                throw new AssertionError("interceptor bug");
+            }
+            return f;
+        };
+        origin = new H2TestOrigin(Http2UpstreamTest.originContext(), new H2TestOrigin.Options(), this::echoBody);
+        // One connection to the origin at most: one the failure kept would leave none for the next.
+        int all = CircuitBreakers.UNLIMITED;
+        // (Connections shared between clients: the one the request makes is claimed while it is made.)
+        proxy = Http2UpstreamTest.mitm().withHttp2(true).withFrameInterceptor(recorder)
+                .withSharedServerConnectionPool(true).withPoolSharedMitmConnections(true)
+                .withCircuitBreakers(CircuitBreakers.of(new CircuitBreakers.Thresholds(1, all, all, all))).start();
+        HttpRequest request = HttpRequest.newBuilder(URI.create(origin.url("/echo"))).timeout(Duration.ofSeconds(30))
+                .POST(HttpRequest.BodyPublishers.ofString("again")).build();
+        try {
+            HttpResponse<String> failed = Http2ProxyTest.h2Client(proxy, Http2UpstreamTest.proxyCa.clientContext())
+                    .send(request, HttpResponse.BodyHandlers.ofString());
+            assertTrue(failed.statusCode() >= 500, "status " + failed.statusCode());
+        } catch (IOException expected) {
+            // (The client's stream may be reset instead.)
+        }
+        assertTrue(thrown.get());
+        TestSupport.eventually("no claim to make the connection left",
+                () -> org.microproxy.impl.Http2OriginsProbe.claims(proxy) == 0);
+        // The connection the interceptor failed on is closed, its slot given back, and its making
+        // no longer claimed: the next request makes another.
+        HttpResponse<String> next = Http2ProxyTest.h2Client(proxy, Http2UpstreamTest.proxyCa.clientContext())
+                .send(request, HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, next.statusCode());
+        assertEquals("echo:again", next.body());
+        assertEquals(2, origin.accepts.get());
+    }
+
+    /**
+     * {@link #anInterceptorThatThrowsAnErrorOnTheServersFirstSettingsLeavesNothingHeld} for a
+     * request that makes its connection itself: an HTTP/2 server with prior knowledge behind a
+     * reverse proxy, whose making the request claims.
+     */
+    @Test
+    void anErrorOnTheFirstSettingsOfAConnectionARequestMadeEndsItsClaim() throws Exception {
+        java.util.concurrent.atomic.AtomicBoolean thrown = new java.util.concurrent.atomic.AtomicBoolean();
+        behaviour = (f, d, c) -> {
+            if (f instanceof Http2Frame.Settings s && !s.ack() && d == FrameDirection.FROM_SERVER
+                    && thrown.compareAndSet(false, true)) {
+                throw new AssertionError("interceptor bug");
+            }
+            return f;
+        };
+        H2TestOrigin.Options options = new H2TestOrigin.Options();
+        options.cleartext = true;
+        origin = new H2TestOrigin(null, options, this::echoBody);
+        int all = CircuitBreakers.UNLIMITED;
+        proxy = TestBootstrap.bootstrap().withPort(0).withReverseProxy("h2c://127.0.0.1:" + origin.port())
+                .withFrameInterceptor(recorder)
+                .withCircuitBreakers(CircuitBreakers.of(new CircuitBreakers.Thresholds(1, all, all, all))).start();
+        HttpRequest request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + proxy.getListenAddress().getPort()
+                        + "/echo")).timeout(Duration.ofSeconds(30)).POST(HttpRequest.BodyPublishers.ofString("again")).build();
+        try {
+            HttpResponse<String> failed = java.net.http.HttpClient.newHttpClient().send(request,
+                    HttpResponse.BodyHandlers.ofString());
+            assertTrue(failed.statusCode() >= 500, "status " + failed.statusCode());
+        } catch (IOException expected) {
+            // (Or the connection to the proxy closes.)
+        }
+        assertTrue(thrown.get());
+        TestSupport.eventually("no claim to make the connection left",
+                () -> org.microproxy.impl.Http2OriginsProbe.claims(proxy) == 0);
+        HttpResponse<String> next = java.net.http.HttpClient.newHttpClient().send(request,
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, next.statusCode());
+        assertEquals("echo:again", next.body());
+    }
+
+    @Test
     void stricterSettingsFromTheServerAreHonoured() throws Exception {
         behaviour = (f, d, c) -> f instanceof Http2Frame.Settings s && !s.ack() && d == FrameDirection.FROM_SERVER
                 ? s.withValue(Http2Frame.SETTINGS_MAX_CONCURRENT_STREAMS, 1) : f;

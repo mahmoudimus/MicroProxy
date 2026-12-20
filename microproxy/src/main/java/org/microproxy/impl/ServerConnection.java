@@ -134,9 +134,9 @@ class ServerConnection {
     volatile SSLContext tlsContext;
 
     /**
-     * The cluster whose stats count this connection's requests (a stream's is its connection's,
-     * or its own server's when coalesced onto a connection made for another); no-ops until it is
-     * known, and without metrics.
+     * The cluster whose stats count this connection's requests (an HTTP/2 stream straight to a
+     * server, its server's own, coalesced or not; an HTTP/2 stream through a chained proxy, and an
+     * HTTP/3 stream, its connection's); no-ops until it is known, and without metrics.
      */
     ProxyStats.ClusterStats cluster = ProxyStats.ClusterStats.NOOP;
     /**

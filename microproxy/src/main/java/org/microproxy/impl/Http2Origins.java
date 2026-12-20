@@ -429,14 +429,18 @@ final class Http2Origins {
      */
     ServerConnection adopt(ServerConnection carrier, Key lookupKey, Key key, Object owner, ClientFlowContext flow,
             String hostAndPort, String log, boolean headRequest) throws IOException {
-        Http2UpstreamConnection c = new Http2UpstreamConnection(server, this, carrier, key, owner);
-        // The carrier now belongs to the HTTP/2 connection, not to a client or the pool's idle list.
-        carrier.onDetach = null;
-        carrier.perRequestLease = false;
+        Http2UpstreamConnection c = null;
         try {
+            c = new Http2UpstreamConnection(server, this, carrier, key, owner);
+            // The carrier now belongs to the HTTP/2 connection, not to a client or the pool's idle list.
+            carrier.onDetach = null;
+            carrier.perRequestLease = false;
             c.start();
-        } catch (IOException | RuntimeException e) {
+        } catch (IOException | RuntimeException | Error e) {
+            // However it fails, an Error too: no exchange waits for the connection, and the carrier
+            // (which start closes) is closed, so that what it holds is given back.
             connectFailed(lookupKey);
+            if (c == null) carrier.close();
             throw e;
         }
         ServerConnection first = null;
@@ -593,6 +597,16 @@ final class Http2Origins {
             awaitingClient.remove(key);
         }
         changed.signalAll();
+    }
+
+    /** How many keys' connections are being made now (claimed, {@link #release}), for tests. */
+    int claims() {
+        lock.lock();
+        try {
+            return connecting.size();
+        } finally {
+            lock.unlock();
+        }
     }
 
     /** Forgets a connection that takes no new streams (GOAWAY, closed, idle). */
