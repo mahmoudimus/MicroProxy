@@ -367,6 +367,9 @@ final class Http2UpstreamConnection extends Http2Endpoint {
         if (!carrier.overHttp2Stream()) carrier.cluster.cxHttp2.inc();
         this.maxHeaderListSize = options.maxHeaderListSize() > 0 ? options.maxHeaderListSize()
                 : server.limits.maxHeaderSize() + server.limits.maxInitialLineLength();
+        // (Last, once nothing here can fail: its carrier is told disconnected once the connection's last
+        // bytes are reported, by start or the reading thread; see closeTracked.)
+        carrier.disconnectsLater = true;
     }
 
     @Override
@@ -500,6 +503,12 @@ final class Http2UpstreamConnection extends Http2Endpoint {
             } catch (RuntimeException | Error closing) {
                 if (closing != failure) failure.addSuppressed(closing);
             }
+            // (Last: after the connection's bytes are reported.)
+            try {
+                carrier.fireDisconnected();
+            } catch (RuntimeException | Error closing) {
+                if (closing != failure) failure.addSuppressed(closing);
+            }
             if (failure instanceof Error error) throw error;
             throw e;
         }
@@ -613,8 +622,18 @@ final class Http2UpstreamConnection extends Http2Endpoint {
             LOG.log(Level.WARNING, logPrefix + "unexpected error on the HTTP/2 connection to the server", e);
             failure = new IOException(e);
         } finally {
-            close(peerEnded(failure != null ? failure : new EOFException("the server closed the HTTP/2 connection")));
-            closeTracked();
+            // (However the close ends, a chained proxy's disconnected() that throws say, the bytes are
+            // reported and then the trackers told.)
+            try {
+                close(peerEnded(failure != null ? failure : new EOFException("the server closed the HTTP/2 connection")));
+            } finally {
+                try {
+                    closeTracked();
+                } finally {
+                    // (Last: after the connection's bytes are reported.)
+                    carrier.fireDisconnected();
+                }
+            }
         }
     }
 

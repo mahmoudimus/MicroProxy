@@ -208,6 +208,43 @@ class StatsListenerTest {
         }
     }
 
+    /**
+     * A start that fails (the stats listener's port, or the proxy's, taken) on an interrupted
+     * thread leaves it interrupted: stopping the admin listener that had started does not take
+     * the interrupt.
+     */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"stats port taken", "proxy port taken", "upstream is itself"})
+    void aStartThatFailsKeepsTheInterrupt(String failure) throws Exception {
+        int free;
+        try (ServerSocket socket = new ServerSocket(0, 1, TestSupport.LOOPBACK)) {
+            free = socket.getLocalPort();
+        }
+        try (ServerSocket taken = new ServerSocket(0, 50, TestSupport.LOOPBACK)) {
+            HttpProxyServerBootstrap b = TestBootstrap.bootstrap()
+                    .withAdmin(new InetSocketAddress(TestSupport.LOOPBACK, 0));
+            b = switch (failure) {
+                case "stats port taken" ->
+                    b.withPort(0).withStatsListener(new InetSocketAddress(TestSupport.LOOPBACK, taken.getLocalPort()));
+                case "proxy port taken" -> b.withAddress(new InetSocketAddress(TestSupport.LOOPBACK, taken.getLocalPort()));
+                default -> b.withPort(free).withAllowLocalOnly(true).withReverseProxy("http://127.0.0.1:" + free);
+            };
+            HttpProxyServerBootstrap bootstrap = b;
+            java.util.concurrent.atomic.AtomicReference<String> outcome = new java.util.concurrent.atomic.AtomicReference<>();
+            Thread starting = Thread.ofPlatform().start(() -> {
+                Thread.currentThread().interrupt();
+                try {
+                    bootstrap.start().abort();
+                    outcome.set("started");
+                } catch (RuntimeException e) {
+                    outcome.set(Thread.interrupted() ? "failed, still interrupted" : "failed: " + e);
+                }
+            });
+            starting.join();
+            assertEquals("failed, still interrupted", outcome.get());
+        }
+    }
+
     @Test
     void stoppingClosesIt() throws Exception {
         proxy = withStats().start();
