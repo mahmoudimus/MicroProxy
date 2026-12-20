@@ -345,10 +345,11 @@ fail takes no requests until they pass again, as in Envoy's active health checki
 ```bash
 --reverse-cluster 'web=http://10.0.0.1:8080,10.0.0.2:8080 health_check:type=http,path=/healthz,expected_statuses=200-299'
 --reverse-cluster 'cache=http://10.0.0.5:6379 health_check:type=tcp,send=50494e470d0a,receive=2b504f4e47'
+--reverse-cluster 'api=h2c://10.0.0.7:50051 health_check:type=grpc,service_name=pkg.v1.Orders'
 ```
 
-The check is `type=http` or `type=tcp` first, then settings separated by commas, with no white
-space:
+The check is `type=http`, `type=tcp` or `type=grpc` first, then settings separated by commas, with
+no white space. A `grpc` check needs a cluster whose members speak HTTP/2: `h2c` or `https`.
 
 | setting | meaning | default |
 |---|---|---|
@@ -362,6 +363,8 @@ space:
 | `unhealthy_threshold` | the failures in a row that make a healthy member unhealthy, 1 to 1000 | 3 |
 | `healthy_threshold` | the passes in a row that make an unhealthy member healthy, 1 to 1000 | 2 |
 | `uneject` | whether a passing check ends the member's [outlier ejection](upstream-resilience.md#outlier-detection), `true` or `false` | `true` |
+| `service_name` | the service a gRPC check asks about, 1 to 1024 visible ASCII characters with no `,` | the empty name: the whole server |
+| `authority` | a gRPC check's `:authority` | the member's (its name for a `strict_dns` member) |
 | `sni` | an `https` cluster's checks' TLS server name, and the name the certificate is checked against | the member's: its name for a `strict_dns` member, else its host |
 
 - **Starting.** Every member is checked once before the proxy takes requests, for at most five
@@ -391,6 +394,30 @@ space:
   bounds the connection and the answer, not a name lookup (an endpoint given by name in a `static`
   cluster, a chained proxy's name): the JDK's lookup cannot be cut short, and a member whose check
   waits on a resolver that hangs skips its checks until it answers.
+- **gRPC checks.** A `grpc` check calls `grpc.health.v1.Health/Check` over a new HTTP/2
+  connection each time: with prior knowledge to an `h2c` cluster, and over TLS offering ALPN `h2`
+  alone to an `https` one, whose server must choose it. The request is `POST`, with
+  `content-type: application/grpc`, `te: trailers` and `User-Agent: MicroProxy-health-check`, and
+  its message is `HealthCheckRequest` naming `service_name`. It passes only on `:status` 200, a
+  `content-type` of `application/grpc` (with any `+` suffix or parameters), one `grpc-status` in
+  the trailers, exactly `0` (in the head only when it ends the stream, a trailers-only answer),
+  and one uncompressed `HealthCheckResponse` whose status is `SERVING`. `NOT_SERVING`,
+  `SERVICE_UNKNOWN` and `UNKNOWN` (or no status) fail it, and the failure names the status; so does
+  any other `grpc-status`, such as `12` (`UNIMPLEMENTED`) from a server without the health service,
+  whose failure is `grpc-status <n>` and the `grpc-message`; and so does a `grpc-status` 0 with a
+  `grpc-status-details-bin` that is not empty, in the head or the trailers: the details of an
+  error there is not. A `content-type` with a `,` outside a quoted string (two values in one
+  field) is not gRPC's. A reset stream, a `GOAWAY` that leaves
+  the call out, answers without trailers or with more than one message, a `grpc-status` given
+  twice, in a head the trailers follow or in an interim one, or not in digits (`+0`), more than
+  one `content-type`, a head or trailers HTTP/2
+  calls malformed (a second `:status`, a pseudo-header in trailers), DATA other than its
+  `content-length`, a server whose first frame is not its SETTINGS, and DATA past the 65,535-byte
+  window the check never opens further (padding counts) fail it as a network failure does. It
+  answers the server's PINGs. It reads at most 16 KiB of messages, 256 KiB of frames in all
+  (frames of unknown types included) and 64 KiB of each field block, and no frame once its
+  timeout has passed. Its HTTP/2 needs the `http2-codec` module: without it on the class path, a
+  cluster with a gRPC check keeps the proxy from starting.
 - **Names.** A check goes to the member as it is when the check starts: when another `strict_dns`
   name comes to answer a member's address, the address keeps its health and its checks carry that
   name.
@@ -410,7 +437,8 @@ space:
   as `\u` and four hex digits); `/config_dump` gives the check.
 - **Unlike Envoy.** A check opens a new connection each time, where Envoy keeps one
   (`reuse_connection`); status ranges include both ends, where Envoy's exclude the end; and the
-  settings are fewer: no gRPC check, no `no_traffic_interval`, no event log.
+  settings are fewer: no `no_traffic_interval`, no event log. A gRPC check needs no HTTP/2 setting
+  of the cluster's: its `h2c` or `https` scheme is enough.
 
 ### Writing clusters and routes
 

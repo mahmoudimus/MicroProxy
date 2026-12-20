@@ -99,7 +99,14 @@ class UpstreamClusterHealthCheckTest {
                 base.withExpectedStatuses(List.of(new StatusRange(200, 204))), base.withInterval(Duration.ofSeconds(6)),
                 base.withTimeout(Duration.ofMillis(900)), base.withUnhealthyThreshold(4), base.withHealthyThreshold(3),
                 base.withUneject(false), base.withSni("api.test"), HealthCheck.tcp().withSend(new byte[] {1}),
-                HealthCheck.tcp().withReceive(List.of(new byte[] {1})));
+                HealthCheck.tcp().withReceive(List.of(new byte[] {1})), HealthCheck.grpc());
+        HealthCheck grpc = HealthCheck.grpc();
+        for (HealthCheck o : List.of(grpc.withServiceName("a"), grpc.withAuthority("a"), grpc.withSni("a.test"))) {
+            assertNotEquals(grpc, o, o.toString());
+            assertNotEquals(grpc.hashCode(), o.hashCode(), o.toString());
+        }
+        assertEquals(grpc.withServiceName("a").withAuthority("b"), grpc.withServiceName("a").withAuthority("b"));
+        assertNotEquals(grpc.withServiceName("a"), grpc.withAuthority("a"));
         for (HealthCheck o : others) assertNotEquals(base, o, o.toString());
         assertNotEquals(HealthCheck.tcp().withSend(new byte[] {1}), HealthCheck.tcp().withSend(new byte[] {2}));
         assertNotEquals(HealthCheck.tcp().withReceive(List.of(new byte[] {1})),
@@ -115,7 +122,18 @@ class UpstreamClusterHealthCheckTest {
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
         "type=udp|unknown health check type",
-        "path=/h|starts with type=http or type=tcp",
+        "path=/h|starts with type=http, type=tcp or type=grpc",
+        "type=grpc,path=/h|only an HTTP health check has a path",
+        "type=tcp,path=/h|only an HTTP health check has a path",
+        "type=grpc,host=a|only an HTTP health check has a host",
+        "type=grpc,send=00|only a TCP health check has a payload to send",
+        "type=grpc,expected_statuses=200|only an HTTP health check has expected statuses",
+        "type=http,path=/h,service_name=a|only a gRPC health check has a service name",
+        "type=tcp,authority=a|only a gRPC health check has an authority",
+        "type=grpc,service_name=|service name is 1 to 1024",
+        "type=grpc,service_name=a b|is not an option",
+        "type=grpc,authority=a/b|not a health check's authority",
+        "type=grpc,authority=|not a health check's authority",
         "type=http|has a path=",
         "type=http,path=h|starts with /",
         "type=http,path=/a b|is not an option",
@@ -191,6 +209,40 @@ class UpstreamClusterHealthCheckTest {
         IllegalArgumentException plain = assertThrows(IllegalArgumentException.class,
                 () -> UpstreamCluster.parse(ENDPOINTS + " health_check:type=http,path=/h,sni=api.test"));
         assertTrue(plain.getMessage().contains("only an https cluster's has"), plain.getMessage());
+    }
+
+    /**
+     * A gRPC check asks about a service, the whole server by default, with an authority, the
+     * member's by default; only of a cluster whose members speak HTTP/2, h2c or https.
+     */
+    @Test
+    void aGrpcCheckNamesItsServiceAndAuthority() {
+        HealthCheck plain = HealthCheck.grpc();
+        assertEquals(HealthCheck.Type.GRPC, plain.type());
+        assertNull(plain.serviceName());
+        assertNull(plain.authority());
+        assertNull(plain.path());
+        assertEquals(List.of(), plain.expectedStatuses());
+        assertEquals("type=grpc", plain.toString());
+        String text = "web=h2c://10.0.0.1:50051 health_check:type=grpc,service_name=pkg.v1.Service,"
+                + "authority=api.test:443,interval_ms=2000";
+        UpstreamCluster cluster = UpstreamCluster.parse(text);
+        HealthCheck c = cluster.healthCheck();
+        assertEquals("pkg.v1.Service", c.serviceName());
+        assertEquals("api.test:443", c.authority());
+        assertEquals(text, cluster.toString());
+        assertEquals(cluster, UpstreamCluster.parse(cluster.toString()));
+        UpstreamCluster https = UpstreamCluster.parse("web=https://10.0.0.1:443 health_check:type=GRPC,sni=api.test");
+        assertEquals("type=grpc,sni=api.test", https.healthCheck().toString());
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> UpstreamCluster.parse(ENDPOINTS + " health_check:type=grpc"));
+        assertTrue(e.getMessage().contains("needs HTTP/2: an h2c or https cluster's"), e.getMessage());
+        HealthCheck.grpc().withServiceName("s".repeat(HealthCheck.MAX_SERVICE_NAME));
+        assertThrows(IllegalArgumentException.class,
+                () -> HealthCheck.grpc().withServiceName("s".repeat(HealthCheck.MAX_SERVICE_NAME + 1)));
+        assertThrows(IllegalArgumentException.class, () -> HealthCheck.grpc().withServiceName("a,b"));
+        assertThrows(IllegalArgumentException.class, () -> HealthCheck.grpc().withServiceName("caf\u00e9"));
+        assertThrows(IllegalArgumentException.class, () -> HealthCheck.grpc().withAuthority("a b"));
     }
 
     @Test
