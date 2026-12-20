@@ -33,6 +33,8 @@ class ReverseRoutesTextTest {
         assertEquals(expected.pathRegex().map(Pattern::pattern), actual.pathRegex().map(Pattern::pattern));
         assertEquals(expected.headers(), actual.headers());
         assertEquals(expected.clusters(), actual.clusters());
+        assertEquals(expected.retryPolicy(), actual.retryPolicy());
+        assertEquals(expected.maxStreamDuration(), actual.maxStreamDuration());
     }
 
     // ---- clusters ------------------------------------------------------------------------------------
@@ -146,7 +148,79 @@ class ReverseRoutesTextTest {
                 .clusters().size());
     }
 
+    @Test
+    void aClustersConnectTimeoutIsWrittenAndReadBack() {
+        UpstreamCluster timed = UpstreamCluster.builder("api", "http").endpoint("a.test", 80)
+                .connectTimeout(java.time.Duration.ofMillis(250)).build();
+        assertEquals(java.util.Optional.of(java.time.Duration.ofMillis(250)), timed.connectTimeout());
+        assertEquals("api=http://a.test:80 connect_timeout_ms:250", timed.toString());
+        assertEquals(timed, UpstreamCluster.parse("api=http://a.test:80 connect_timeout_ms:250 balance:round_robin"));
+        assertEquals(timed, UpstreamCluster.parse(timed.toString()));
+        assertTrue(!timed.equals(API) && timed.hashCode() != UpstreamCluster.parse("api=http://a.test:80").hashCode());
+        assertEquals(java.util.Optional.empty(), API.connectTimeout());
+        refused(() -> UpstreamCluster.parse("api=http://a.test:80 connect_timeout_ms:0"), "the cluster", "connect_timeout");
+        refused(() -> UpstreamCluster.parse("api=http://a.test:80 connect_timeout_ms:1s"), "the cluster",
+                "whole number of milliseconds");
+        refused(() -> UpstreamCluster.parse("api=http://a.test:80 connect_timeout_ms:1 connect_timeout_ms:2"),
+                "the cluster", "given twice");
+        refused(() -> UpstreamCluster.parse("api=http://a.test:80 timeout:1"), "the cluster",
+                "connect_timeout_ms:<ms>");
+    }
+
     // ---- routes --------------------------------------------------------------------------------------
+
+    @Test
+    void aRoutesOwnSettingsAreReadFromItsText() {
+        Route r = parse("prefix:/slow -> api*3, canary retry_on:5xx,reset num_retries:2 per_try_timeout_ms:500"
+                + " retriable_status_codes:409,429 max_stream_duration_ms:30000");
+        assertEquals(List.of(new ReverseRoutes.WeightedCluster(API, 3), new ReverseRoutes.WeightedCluster(CANARY, 1)),
+                r.clusters());
+        RetryPolicy policy = RetryPolicy.builder().retryOn(RetryPolicy.RetryOn.FIVE_XX, RetryPolicy.RetryOn.RESET)
+                .numRetries(2).perTryTimeout(java.time.Duration.ofMillis(500)).retriableStatusCodes(409, 429).build();
+        assertEquals(java.util.Optional.of(policy), r.retryPolicy());
+        assertEquals(java.util.Optional.of(java.time.Duration.ofSeconds(30)), r.maxStreamDuration());
+        // One retry option is a policy of its own, with Envoy's defaults for the rest.
+        assertEquals(java.util.Optional.of(RetryPolicy.builder().retryOn(RetryPolicy.RetryOn.RESET).numRetries(3).build()),
+                parse("any -> api retry_on:reset num_retries:3").retryPolicy());
+        assertEquals(java.util.Optional.empty(), parse("any -> api max_stream_duration_ms:0").retryPolicy());
+        assertEquals(java.util.Optional.of(java.time.Duration.ZERO), parse("any -> api max_stream_duration_ms:0")
+                .maxStreamDuration());
+        assertEquals(java.util.Optional.empty(), parse("any -> api").retryPolicy());
+        assertEquals(java.util.Optional.empty(), parse("any -> api").maxStreamDuration());
+
+        String text = r.toString();
+        assertEquals("prefix:/slow -> api*3, canary*1 retry_on:reset,5xx num_retries:2 per_try_timeout_ms:500"
+                + " retriable_status_codes:409,429 max_stream_duration_ms:30000", text);
+        same(r, parse(text));
+        Route three = parse("any -> api retry_on:reset num_retries:3");
+        same(three, parse(three.toString()));
+    }
+
+    @Test
+    void aRoutesBadSettingsAreNamed() {
+        refused(() -> parse("any -> api timeout:5"), "the route", "\"timeout:5\" is not an option");
+        refused(() -> parse("any -> api num_retries:1 num_retries:2"), "the route", "num_retries is given twice");
+        refused(() -> parse("any -> api num_retries:-1"), "the route", "a whole number, at least 0");
+        refused(() -> parse("any -> api per_try_timeout_ms:"), "the route", "per_try_timeout_ms has no value");
+        refused(() -> parse("any -> api retry_on:sometimes"), "the route", "sometimes");
+        refused(() -> parse("any -> num_retries:1"), "the route", "cluster's name is missing");
+        refused(() -> parse("any -> api,"), "the route", "cluster's name is missing");
+        refused(() -> parse("any -> api retry_on:5xx, reset"), "the route", "\"reset\" is not an option");
+        refused(() -> parse("any -> api retry_on:5xx stray"), "the route", "\"stray\" is not an option");
+        refused(() -> parse("any -> api retry_on:5xx num_retries:99999999999"), "the route",
+                "num_retries is at most 2147483647");
+        refused(() -> parse("any -> api num_retries:2"), "the route", "has no retry_on");
+        refused(() -> parse("any -> api per_try_timeout_ms:100 retriable_status_codes:409"), "the route",
+                "has no retry_on");
+        assertThrows(IllegalArgumentException.class, () -> route().retryPolicy(RetryPolicy.builder().numRetries(1).build()));
+        assertThrows(IllegalArgumentException.class, () -> route().maxStreamDuration(java.time.Duration.ofNanos(500)));
+        assertThrows(IllegalArgumentException.class, () -> route().maxStreamDuration(java.time.Duration.ofNanos(1_500_000)));
+        assertThrows(IllegalArgumentException.class, () -> UpstreamCluster.builder("api", "http")
+                .connectTimeout(java.time.Duration.ofNanos(999_999)));
+        assertThrows(IllegalArgumentException.class, () -> UpstreamCluster.builder("api", "http")
+                .connectTimeout(java.time.Duration.ofNanos(1_500_000)));
+        assertThrows(IllegalArgumentException.class, () -> route().maxStreamDuration(java.time.Duration.ofMillis(-1)));
+    }
 
     @Test
     void aRouteIsReadFromItsText() {

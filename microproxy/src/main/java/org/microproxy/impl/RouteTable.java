@@ -32,11 +32,23 @@ final class RouteTable {
      * The request goes to {@code cluster}.
      *
      * @param cluster the cluster drawn from the route's
+     * @param route the route that matched, for its own settings
      */
-    record Matched(ClusterBalancer cluster) implements Decision {}
+    record Matched(ClusterBalancer cluster, Route route) implements Decision {}
 
     /** No route matched: {@code 502}. */
     record NoRoute() implements Decision {}
+
+    /**
+     * What {@link #early} found.
+     *
+     * @param route the route the request takes as it is, null for none (or none looked for)
+     * @param refused whether {@link #route} would refuse it as it is ({@code 400})
+     */
+    record Early(Route route, boolean refused) {
+        static final Early NONE = new Early(null, false);
+        static final Early REFUSED = new Early(null, true);
+    }
 
     /**
      * The request is refused ({@code 400}).
@@ -60,10 +72,13 @@ final class RouteTable {
     private final List<List<ClusterBalancer>> clusters = new ArrayList<>();
     private final boolean pathRoutes;
     private final ClusterBalancer.Random random;
+    /** Whether a route has settings of its own: a retry policy or a duration limit. */
+    private final boolean ownSettings;
 
     RouteTable(ReverseRoutes options, ClusterBalancer.Random random) {
         this.routes = options.routes();
         this.random = random;
+        this.ownSettings = routes.stream().anyMatch(r -> r.retryPolicy().isPresent() || r.maxStreamDuration().isPresent());
         Map<UpstreamCluster, ClusterBalancer> balancers = new HashMap<>();
         boolean paths = false;
         for (Route route : routes) {
@@ -75,6 +90,44 @@ final class RouteTable {
             paths |= route.path().isPresent() || route.pathPrefix().isPresent() || route.pathRegex().isPresent();
         }
         this.pathRoutes = paths;
+    }
+
+    /**
+     * The route {@code request} takes as it is now, without routing it: its target stays and no
+     * cluster is drawn; for its settings ({@link Route#retryPolicy()}, {@link
+     * Route#maxStreamDuration()}), and whether {@link #route} would refuse it, by the same
+     * decision. Nothing is looked for when no route has settings and {@code retries} is false, or
+     * for a {@code CONNECT}. Its body is read for replay or by the filters ahead of the {@code
+     * clientToProxyRequest} filters, which see it in full, and so ahead of {@link #route}, which
+     * sees the request as they leave it.
+     *
+     * @param retries whether a retry policy other than the routes' may apply to it
+     */
+    Early early(HttpRequest request, boolean retries) {
+        if (!(ownSettings || retries) || ProxyUtils.isCONNECT(request)) return Early.NONE;
+        int match = decide(request, request.uri());
+        if (match == REFUSED) return Early.REFUSED;
+        return match < 0 ? Early.NONE : new Early(routes.get(match), false);
+    }
+
+    /** What {@link #decide} gives for a request {@link #route} refuses. */
+    private static final int REFUSED = -2;
+
+    /**
+     * The index of the route {@code request} with the target {@code uri} takes, -1 for none, or
+     * {@link #REFUSED}: as {@link #route} decides, without changing the request.
+     */
+    private int decide(HttpRequest request, String uri) {
+        if (ProxyUtils.pathRefusal(request) != null || TunnelRouter.ambiguousHost(request)) return REFUSED;
+        String host = TunnelRouter.host(request.headers().get(HttpHeaderNames.HOST));
+        RoutePath path = pathRoutes ? RoutePath.of(uri) : null;
+        try {
+            int match = match(request, host, path == null ? null : path.path());
+            if (path != null && path.lenient() != null && match != match(request, host, path.lenient())) return REFUSED;
+            return match;
+        } catch (TooCostly | StackOverflowError e) {
+            return REFUSED;
+        }
     }
 
     /** The cluster named {@code name}; null for none. */
@@ -111,7 +164,7 @@ final class RouteTable {
             String target = path.path() + path.query();
             if (!target.equals(uri)) request.setUri(target);
         }
-        return new Matched(draw(routes.get(match).clusters(), clusters.get(match)));
+        return new Matched(draw(routes.get(match).clusters(), clusters.get(match)), routes.get(match));
     }
 
     /** The index of the first route that matches, or -1. */

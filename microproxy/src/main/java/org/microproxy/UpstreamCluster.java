@@ -107,6 +107,7 @@ public final class UpstreamCluster {
     private final String scheme;
     private final List<Endpoint> endpoints;
     private final LoadBalancing loadBalancing;
+    private final java.time.Duration connectTimeout;
 
     private UpstreamCluster(Builder b) {
         if (b.endpoints.isEmpty()) throw new IllegalArgumentException("the cluster " + b.name + " has no endpoints");
@@ -114,6 +115,7 @@ public final class UpstreamCluster {
         this.scheme = b.scheme;
         this.endpoints = List.copyOf(b.endpoints);
         this.loadBalancing = b.loadBalancing;
+        this.connectTimeout = b.connectTimeout;
     }
 
     /**
@@ -170,10 +172,22 @@ public final class UpstreamCluster {
         String[] parts = text.substring(scheme + 3).replaceAll("\\s*,\\s*", ",").split("\\s+");
         for (String endpoint : parts[0].split(",", -1)) parseEndpoint(b, endpoint);
         boolean balanced = false;
+        boolean timed = false;
         for (int i = 1; i < parts.length; i++) {
+            if (parts[i].startsWith("connect_timeout_ms:")) {
+                if (timed) throw new IllegalArgumentException("connect_timeout_ms is given twice");
+                timed = true;
+                String ms = parts[i].substring("connect_timeout_ms:".length());
+                if (!ms.matches("[0-9]{1,10}")) {
+                    throw new IllegalArgumentException("connect_timeout_ms is a whole number of milliseconds: \""
+                            + ms + "\"");
+                }
+                b.connectTimeout(java.time.Duration.ofMillis(Long.parseLong(ms)));
+                continue;
+            }
             if (!parts[i].startsWith("balance:")) {
-                throw new IllegalArgumentException("\"" + parts[i] + "\" is not an option (expected balance:<policy>;"
-                        + " commas separate endpoints)");
+                throw new IllegalArgumentException("\"" + parts[i] + "\" is not an option (expected balance:<policy> or"
+                        + " connect_timeout_ms:<ms>; commas separate endpoints)");
             }
             if (balanced) throw new IllegalArgumentException("balance is given twice");
             balanced = true;
@@ -236,15 +250,24 @@ public final class UpstreamCluster {
         return loadBalancing;
     }
 
+    /**
+     * {@return the time a connection to one of its endpoints may take ({@link
+     * Builder#connectTimeout}); empty for the proxy's}
+     */
+    public java.util.Optional<java.time.Duration> connectTimeout() {
+        return java.util.Optional.ofNullable(connectTimeout);
+    }
+
     @Override
     public boolean equals(Object o) {
         return o instanceof UpstreamCluster c && name.equals(c.name) && scheme.equals(c.scheme)
-                && endpoints.equals(c.endpoints) && loadBalancing == c.loadBalancing;
+                && endpoints.equals(c.endpoints) && loadBalancing == c.loadBalancing
+                && Objects.equals(connectTimeout, c.connectTimeout);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(name, scheme, endpoints, loadBalancing);
+        return Objects.hash(name, scheme, endpoints, loadBalancing, connectTimeout);
     }
 
     /** {@return the cluster's text, which {@link #parse} reads back} */
@@ -259,6 +282,7 @@ public final class UpstreamCluster {
         if (loadBalancing != LoadBalancing.ROUND_ROBIN) {
             sb.append(" balance:").append(loadBalancing.name().toLowerCase(Locale.ROOT));
         }
+        if (connectTimeout != null) sb.append(" connect_timeout_ms:").append(connectTimeout.toMillis());
         return sb.toString();
     }
 
@@ -269,6 +293,7 @@ public final class UpstreamCluster {
         private final List<Endpoint> endpoints = new ArrayList<>();
         private final Set<String> added = new HashSet<>();
         private LoadBalancing loadBalancing = LoadBalancing.ROUND_ROBIN;
+        private java.time.Duration connectTimeout;
 
         private Builder(String name, String scheme) {
             Objects.requireNonNull(name, "name");
@@ -329,6 +354,26 @@ public final class UpstreamCluster {
          */
         public Builder loadBalancing(LoadBalancing loadBalancing) {
             this.loadBalancing = Objects.requireNonNull(loadBalancing, "loadBalancing");
+            return this;
+        }
+
+        /**
+         * Sets the time a connection to one of the cluster's endpoints may take, TLS handshake
+         * excluded, instead of the proxy's ({@link HttpProxyServerBootstrap#withConnectTimeout}),
+         * as Envoy's cluster {@code connect_timeout}. A filter's choice for the request ({@link
+         * HttpFilters#proxyToServerConnectTimeout()}) comes first.
+         *
+         * @param timeout the timeout, positive, in whole milliseconds
+         * @return this builder
+         * @throws IllegalArgumentException if it is not positive, or not whole milliseconds
+         */
+        public Builder connectTimeout(java.time.Duration timeout) {
+            Objects.requireNonNull(timeout, "timeout");
+            if (!timeout.isPositive() || timeout.toMillis() > Integer.MAX_VALUE || timeout.toNanos() % 1_000_000 != 0) {
+                throw new IllegalArgumentException("connect_timeout is 1 ms to " + Integer.MAX_VALUE
+                        + " ms, in whole milliseconds: " + timeout);
+            }
+            this.connectTimeout = timeout;
             return this;
         }
 

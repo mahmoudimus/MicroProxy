@@ -43,6 +43,7 @@ class ChainedProxyBackoffTest {
     private final List<AutoCloseable> closeables = new ArrayList<>();
     private DefaultHttpProxyServer proxy;
     private final AtomicReference<FlowTimings> timings = new AtomicReference<>();
+    private final AtomicReference<java.util.Set<org.microproxy.ResponseFlag>> flags = new AtomicReference<>();
 
     @AfterEach
     void tearDown() throws Exception {
@@ -65,6 +66,7 @@ class ChainedProxyBackoffTest {
                     @Override
                     public void responseCompleted(FlowContext ctx, HttpResponse response) {
                         timings.set(ctx.timings());
+                        flags.set(ctx.responseFlags());
                     }
                 })
                 .start();
@@ -443,6 +445,153 @@ class ChainedProxyBackoffTest {
         }
         assertTrue(ended.await(30, TimeUnit.SECONDS), "the client leaving ended the wait");
         TestSupport.eventually("every circuit breaker slot back", () -> proxy.circuitBreakers.upstreams() == 0);
+    }
+
+    /**
+     * The exchange's duration limit, come during the wait before the next candidate, ends it
+     * ({@code 408}) without that candidate being tried: the wait lasted what the limit left.
+     */
+    @Test
+    void aDurationLimitDuringTheBackoffEndsTheExchangeWithoutTryingTheNextCandidate() throws Exception {
+        TestSupport.RawServer second = TestSupport.rawServer(s -> {});
+        closeables.add(second);
+        AtomicInteger tried = new AtomicInteger();
+        ChainedProxy next = new ChainedProxy() {
+            @Override
+            public InetSocketAddress getChainedProxyAddress() {
+                return second.address();
+            }
+
+            @Override
+            public void connectionSucceeded() {
+                tried.incrementAndGet();
+            }
+
+            @Override
+            public void connectionFailed(Throwable cause) {
+                tried.incrementAndGet();
+            }
+        };
+        // A ten-minute wait, without a budget to shorten it: only the limit ends it in time.
+        start(TestBootstrap.bootstrap().withMaxStreamDuration(Duration.ofMillis(300))
+                        .withChainedProxyRetryBackoff(RetryBackoff.fixed(Duration.ofMinutes(10)).unbudgeted()),
+                refused(), next);
+        assertEquals(408, timedGet(origin())[0]);
+        assertEquals(0, tried.get(), "the next candidate was not tried after the limit");
+    }
+
+    /**
+     * Attempts the duration limit cut short did not use up the retries: the exchange is not
+     * flagged {@code URX}, though more than one failed.
+     */
+    @Test
+    void attemptsTheDurationLimitCutShortAreNoRetryLimitExceeded() throws Exception {
+        TestSupport.RawServer third = TestSupport.rawServer(s -> {});
+        closeables.add(third);
+        start(TestBootstrap.bootstrap().withMaxStreamDuration(Duration.ofSeconds(1))
+                        .withChainedProxyRetryBackoff(RetryBackoff.fixed(Duration.ofMinutes(10)).unbudgeted()),
+                refused(), refused(), third::address);
+        // The first wait is skipped; the second lasts until the limit.
+        List<Long> waits = new CopyOnWriteArrayList<>();
+        proxy.backoffSleeper = nanos -> {
+            waits.add(nanos);
+            if (waits.size() == 1) return;
+            long until = System.nanoTime() + nanos;
+            for (long left = nanos; left > 0; left = until - System.nanoTime()) {
+                java.util.concurrent.locks.LockSupport.parkNanos(left);
+            }
+        };
+        assertEquals(408, timedGet(origin())[0]);
+        TestSupport.eventually("the exchange's flags", () -> flags.get() != null);
+        assertEquals(2, waits.size(), waits.toString());
+        assertTrue(!flags.get().contains(org.microproxy.ResponseFlag.UPSTREAM_RETRY_LIMIT_EXCEEDED), flags.toString());
+        assertTrue(flags.get().contains(org.microproxy.ResponseFlag.DURATION_TIMEOUT), flags.toString());
+    }
+
+    /**
+     * With a retry policy that retries connect failures and has none left, the duration limit that
+     * ends the attempts in a backoff answers the exchange: flagged {@code DT}, not {@code URX}, and
+     * no retry counted exhausted.
+     */
+    @Test
+    void aDurationLimitDuringTheBackoffIsNoRetryExhaustion() throws Exception {
+        TestSupport.RawServer second = TestSupport.rawServer(s -> {});
+        closeables.add(second);
+        org.microproxy.stats.StatsRegistry stats = org.microproxy.stats.StatsRegistry.create();
+        start(TestBootstrap.bootstrap().withStats(stats).withMaxStreamDuration(Duration.ofMillis(300))
+                        .withRetryPolicy(org.microproxy.RetryPolicy.builder()
+                                .retryOn(org.microproxy.RetryPolicy.RetryOn.CONNECT_FAILURE).numRetries(0).build())
+                        .withChainedProxyRetryBackoff(RetryBackoff.fixed(Duration.ofMinutes(10)).unbudgeted()),
+                refused(), second::address);
+        assertEquals(408, timedGet(origin())[0]);
+        TestSupport.eventually("the exchange's flags", () -> flags.get() != null);
+        assertTrue(flags.get().contains(org.microproxy.ResponseFlag.DURATION_TIMEOUT), flags.toString());
+        assertTrue(!flags.get().contains(org.microproxy.ResponseFlag.UPSTREAM_RETRY_LIMIT_EXCEEDED), flags.toString());
+        long exhausted = stats.metrics().stream().filter(m -> m.name().endsWith(".upstream_rq_retry_limit_exceeded"))
+                .mapToLong(m -> org.microproxy.MetricsAssertions.value(stats, m.name())).sum();
+        assertEquals(0, exhausted, "no retry counted exhausted");
+        // (The candidate the limit cut off took over from nothing.)
+        long failovers = stats.metrics().stream().filter(m -> m.name().endsWith(".failover"))
+                .mapToLong(m -> org.microproxy.MetricsAssertions.value(stats, m.name())).sum();
+        assertEquals(0, failovers, "no failover");
+    }
+
+    /**
+     * A duration limit that comes before the first attempt (the manager took that long) ends the
+     * exchange without one: no retry is judged, counted or taken, nor a failover.
+     */
+    @Test
+    void aDurationLimitBeforeTheFirstAttemptIsNoRetry() throws Exception {
+        TestSupport.RawServer first = TestSupport.rawServer(s -> {});
+        closeables.add(first);
+        org.microproxy.stats.StatsRegistry stats = org.microproxy.stats.StatsRegistry.create();
+        AtomicInteger tried = new AtomicInteger();
+        ChainedProxy only = new ChainedProxy() {
+            @Override
+            public InetSocketAddress getChainedProxyAddress() {
+                return first.address();
+            }
+
+            @Override
+            public void connectionSucceeded() {
+                tried.incrementAndGet();
+            }
+
+            @Override
+            public void connectionFailed(Throwable cause) {
+                tried.incrementAndGet();
+            }
+        };
+        proxy = (DefaultHttpProxyServer) TestBootstrap.bootstrap().withPort(0).withStats(stats)
+                .withMaxStreamDuration(Duration.ofMillis(200))
+                .withRetryPolicy(org.microproxy.RetryPolicy.builder()
+                        .retryOn(org.microproxy.RetryPolicy.RetryOn.CONNECT_FAILURE).numRetries(2).build())
+                .withChainProxyManager((request, queue, details) -> {
+                    // (Past the limit, whatever the clock's grain: it is up before any attempt.)
+                    long until = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(400);
+                    for (long left = until - System.nanoTime(); left > 0; left = until - System.nanoTime()) {
+                        java.util.concurrent.locks.LockSupport.parkNanos(left);
+                    }
+                    queue.add(only);
+                })
+                .plusActivityTracker(new ActivityTrackerAdapter() {
+                    @Override
+                    public void responseCompleted(FlowContext ctx, HttpResponse response) {
+                        flags.set(ctx.responseFlags());
+                    }
+                })
+                .start();
+        assertEquals(408, timedGet(origin())[0]);
+        TestSupport.eventually("the exchange's flags", () -> flags.get() != null);
+        assertTrue(flags.get().contains(org.microproxy.ResponseFlag.DURATION_TIMEOUT), flags.toString());
+        assertTrue(!flags.get().contains(org.microproxy.ResponseFlag.UPSTREAM_RETRY_LIMIT_EXCEEDED), flags.toString());
+        assertEquals(0, tried.get(), "no attempt");
+        for (String counter : List.of(".upstream_rq_retry", ".upstream_rq_retry_limit_exceeded", ".failover")) {
+            long n = stats.metrics().stream().filter(m -> m.name().endsWith(counter))
+                    .mapToLong(m -> org.microproxy.MetricsAssertions.value(stats, m.name())).sum();
+            assertEquals(0, n, counter + ": " + stats.metrics());
+        }
+        assertEquals(0, proxy.circuitBreakers.upstreams(), "no retry slot held");
     }
 
     @Test

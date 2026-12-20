@@ -507,8 +507,10 @@ final class Http1ClientChannel implements ClientChannel {
                 long remaining = deadline - System.nanoTime();
                 if (remaining <= 0) return;
                 if (in.buffered() > 0) {
-                    Thread.sleep(Math.max(1, TimeUnit.NANOSECONDS.toMillis(remaining)));
-                    return;
+                    // (What the client sent next is read already: there is nothing to watch, only
+                    // the deadline to wait for, all of it.)
+                    TimeUnit.NANOSECONDS.sleep(remaining);
+                    continue;
                 }
                 client.setSoTimeout((int) Math.max(1, Math.min(Integer.MAX_VALUE,
                         TimeUnit.NANOSECONDS.toMillis(remaining + 999_999))));

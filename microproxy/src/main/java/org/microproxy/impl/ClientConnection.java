@@ -854,9 +854,23 @@ final class ClientConnection implements Runnable {
         UpstreamCircuitBreakers.Slot retrySlot;
         /**
          * The retry policy for this exchange: its filters' ({@link HttpFilters#retryPolicy()}), else
-         * the server's; null for none. Resolved once the filters are made ({@link #retryPolicy}).
+         * its route's ({@link #routeSettings}), else the server's; null for none. Resolved once the
+         * filters are made ({@link #retryPolicy}), and again once the request is routed.
          */
         org.microproxy.RetryPolicy retryPolicy;
+        /** Whether the filters chose the retry policy, which no route's replaces. */
+        boolean ownRetryPolicy;
+        /** Whether the filters chose the duration limit, which no route's replaces. */
+        boolean ownMaxDuration;
+        /** The route the request takes as it comes ({@link RouteTable#early}), before its filters: null for none. */
+        org.microproxy.ReverseRoutes.Route earlyRoute;
+        /** Whether the routes would refuse the request as it comes ({@link RouteTable#early}): its body is not read ahead for replay. */
+        boolean earlyRefused;
+        /**
+         * The request's framing fields ({@link RouteFraming}) as the client sent them and as the
+         * body's read ahead left them; null when the read ahead changed none.
+         */
+        RouteFraming framing;
         /** The retry policy's state for this exchange ({@link Retries#forRequest}); null when no policy applies to it. */
         Retries retries;
         /** An interim ({@code 1xx}) response has been relayed to the client: no retry may follow it. */
@@ -945,6 +959,20 @@ final class ClientConnection implements Runnable {
          * timer has yet to run. Asked before anything else is made of a failure or timeout, so one
          * exchange is never counted under two.
          */
+        /**
+         * How long the exchange's duration limit leaves it, in nanoseconds: {@link Long#MAX_VALUE}
+         * without one, or once its response has started.
+         */
+        long durationLeft() {
+            durationLock.lock();
+            try {
+                if (durationNanos <= 0 || durationDisarmed || responseStarted) return Long.MAX_VALUE;
+                return Math.max(0, durationNanos - (System.nanoTime() - durationStart));
+            } finally {
+                durationLock.unlock();
+            }
+        }
+
         boolean durationUp() {
             ServerConnection taken = null;
             durationLock.lock();
@@ -2519,6 +2547,7 @@ final class ClientConnection implements Runnable {
         java.time.Duration streamIdle = ex.filters.streamIdleTimeout();
         if (streamIdle != null) streamIdleTimeout(channel, streamIdle);
         java.time.Duration maxDuration = ex.filters.maxStreamDuration();
+        ex.ownMaxDuration = maxDuration != null;
         requestStarted(ex);
         try {
             // Inside the try, whose finally disarms it: nothing that fails can leave it scheduled.
@@ -2729,9 +2758,11 @@ final class ClientConnection implements Runnable {
             // A timer already running for the previous limit no longer acts.
             arming = ++ex.durationArming;
             ex.durationNanos = nanos;
-            if (ex.durationExceeded && !ex.durationHandled && ex.durationUpstream == null && !ex.responseStarted) {
+            if (ex.durationExceeded && !ex.durationHandled && ex.durationUpstream == null && !ex.responseStarted
+                    && (nanos <= 0 || System.nanoTime() - ex.durationStart < nanos)) {
                 // The previous limit expired while the filters were being made: the timer found
-                // nothing to abort (no server connection, no response yet), so the new one decides.
+                // nothing to abort (no server connection, no response yet), so the new one decides,
+                // unless it has passed too.
                 ex.durationExceeded = false;
             }
         } finally {
@@ -3276,7 +3307,17 @@ final class ClientConnection implements Runnable {
     /** Handles a request whose filters have been created. Returns whether the client connection stays open. */
     private boolean handleFilteredRequest(Exchange ex) throws IOException {
         ex.retryPolicy = retryPolicy(ex);
+        // The route the request takes as it comes, for its body read ahead (replayBytes): its
+        // duration limit counts over that read already.
+        RouteTable.Early early = server.routes == null ? RouteTable.Early.NONE
+                : server.routes.early(ex.request, ex.retryPolicy != null);
+        ex.earlyRoute = early.route();
+        ex.earlyRefused = early.refused();
+        if (ex.earlyRoute != null && !ex.ownMaxDuration && ex.earlyRoute.maxStreamDuration().isPresent()) {
+            armDuration(ex, ex.earlyRoute.maxStreamDuration().get());
+        }
         HttpRequest request = ex.request;
+        List<List<String>> sent = server.routes == null ? null : RouteFraming.of(request.headers());
         int maxBuffer = server.filtersSource.getMaximumRequestBufferSizeInBytes();
         if (maxBuffer <= 0 && !ProxyUtils.isCONNECT(request)) {
             maxBuffer = ex.filters.requestBufferSizeInBytes(request);
@@ -3288,11 +3329,13 @@ final class ClientConnection implements Runnable {
             }
             ex.request = full;
         }
-        if (ex.retryPolicy != null && !(ex.request instanceof FullHttpRequest) && ex.body.hasBody()
-                && ex.channel.tunnelProtocol() == null && Retries.mayRetry(ex.retryPolicy, ex.request)) {
+        int replayBytes = replayBytes(ex);
+        if (replayBytes >= 0 && !(ex.request instanceof FullHttpRequest) && ex.body.hasBody()
+                && ex.channel.tunnelProtocol() == null) {
             // The retry policy may send the request again, which needs its body at hand.
-            if (!readForReplay(ex, ex.retryPolicy.maxReplayBytes())) return false;
+            if (!readForReplay(ex, replayBytes)) return false;
         }
+        if (sent != null) ex.framing = RouteFraming.after(sent, ex.request.headers());
 
         boolean asterisk = ex.request.uri().equals("*");
         HttpResponse shortCircuit = requestHook(ex.filters, ex.request, false);
@@ -3373,6 +3416,8 @@ final class ClientConnection implements Runnable {
                         server.reverseProxy.h2c());
             }
         }
+        // (Off the routes from here: a filter's absolute URI, or an intercepted session's.)
+        offRoutes(ex);
 
         if (mitmHostAndPort == null
                 && !server.allowRequestsToOriginServer
@@ -3613,8 +3658,19 @@ final class ClientConnection implements Runnable {
      */
     private boolean proxyToCluster(Exchange ex) throws IOException {
         ClusterBalancer cluster;
-        switch (server.routes.route(ex.request)) {
-            case RouteTable.Matched m -> cluster = m.cluster();
+        RouteTable.Decision decision;
+        // (On the framing fields the client sent, where the filters kept those the read ahead made.)
+        List<String> restore = ex.framing == null ? List.of() : ex.framing.asSent(ex.request.headers());
+        try {
+            decision = server.routes.route(ex.request);
+        } finally {
+            if (ex.framing != null) ex.framing.restore(ex.request.headers(), restore);
+        }
+        switch (decision) {
+            case RouteTable.Matched m -> {
+                cluster = m.cluster();
+                routeSettings(ex, m.route());
+            }
             case RouteTable.NoRoute n -> {
                 return respondFailure(ex, new ProxyFailure.NoRoute(null), false);
             }
@@ -3639,6 +3695,56 @@ final class ClientConnection implements Runnable {
             return proxyRequest(ex, endpoint.hostAndPort(), endpoint.tls(), endpoint.h2c());
         } finally {
             ex.clusterTarget = null;
+        }
+    }
+
+    /**
+     * How much of {@code ex}'s body to keep to send it again ({@link
+     * org.microproxy.RetryPolicy#maxReplayBytes()}), by the policy that will apply to it: its
+     * filters', else its route's, else the server's; -1 when that one will not retry it (or allows
+     * no retries). The route
+     * is the one the request takes as it comes ({@link RouteTable#early}): a {@code
+     * clientToProxyRequest} filter that sends it to another route leaves its body read or not
+     * as this one said, and a body not read is not sent again.
+     */
+    private int replayBytes(Exchange ex) {
+        // (A request the routes refuse gets its 400 without waiting for its body.)
+        if (ex.earlyRefused) return -1;
+        org.microproxy.RetryPolicy policy = ex.retryPolicy;
+        if (!ex.ownRetryPolicy && ex.earlyRoute != null && ex.earlyRoute.retryPolicy().isPresent()) {
+            policy = ex.earlyRoute.retryPolicy().get();
+        }
+        // (A policy of no retries, as a route's num_retries:0, sends nothing again: its body streams.)
+        return Retries.mayRetry(policy, ex.request) && policy.numRetries() > 0 ? policy.maxReplayBytes() : -1;
+    }
+
+    /**
+     * Applies what the route {@code ex}'s request took sets for it, where its filters chose
+     * nothing: its retry policy (keeping the server policy's budget when it has none, as a
+     * filter's does) and its duration limit, which counts from the request's start. A route
+     * without a limit, taken after a filter moved the request off the route it first matched
+     * ({@link Exchange#earlyRoute}), which had one, has the protocol's limit back.
+     */
+    private void routeSettings(Exchange ex, org.microproxy.ReverseRoutes.Route route) {
+        if (!ex.ownRetryPolicy && route.retryPolicy().isPresent()) {
+            ex.retryPolicy = withServerBudget(route.retryPolicy().get());
+        }
+        if (!ex.ownMaxDuration && route.maxStreamDuration().isPresent()) {
+            armDuration(ex, route.maxStreamDuration().get());
+        } else if (!ex.ownMaxDuration && ex.earlyRoute != null && ex.earlyRoute != route
+                && ex.earlyRoute.maxStreamDuration().isPresent()) {
+            armDuration(ex, ex.policy.maxStreamDuration());
+        }
+    }
+
+    /**
+     * {@code ex}'s request goes elsewhere than the routes (a filter's absolute URI, an intercepted
+     * session's server): the route it first matched ({@link Exchange#earlyRoute}) sets nothing for
+     * it, and the protocol's duration limit holds again where that route had one of its own.
+     */
+    private void offRoutes(Exchange ex) {
+        if (!ex.ownMaxDuration && ex.earlyRoute != null && ex.earlyRoute.maxStreamDuration().isPresent()) {
+            armDuration(ex, ex.policy.maxStreamDuration());
         }
     }
 
@@ -4088,6 +4194,8 @@ final class ClientConnection implements Runnable {
                     ex.channel.close();
                     return false;
                 }
+                // The duration limit came during the wait: no attempt after it.
+                if (ex.durationUp() && !ex.durationHandled) return durationReachedUnsent(ex);
                 if (ex.clusterTarget != null) {
                     if (!moveToNextEndpoint(ex)) {
                         return respondFailure(ex, new ProxyFailure.NoHealthyUpstream(
@@ -4217,6 +4325,9 @@ final class ClientConnection implements Runnable {
                         return false;
                     } catch (IOException e) {
                         LOG.log(Level.DEBUG, ex.log + "unable to connect to " + hostAndPort + ": " + unwrap(e));
+                        // The duration limit ended the attempts (in a backoff, say): no retry is
+                        // judged, nor counted exhausted, after it.
+                        if (ex.durationUp() && !ex.durationHandled) return durationReachedUnsent(ex);
                         ProxyFailure failure = connectFailure(hostAndPort, e);
                         if (ex.retries != null && (failure instanceof ProxyFailure.ConnectFailed
                                 || failure instanceof ProxyFailure.TlsFailed)
@@ -4796,6 +4907,8 @@ final class ClientConnection implements Runnable {
     private void awaitRetry(Exchange ex, String hostAndPort) throws IOException {
         ex.flow.upstreamStatus(0);
         long wait = ex.retries.nextWaitNanos(server.backoffRandom, backoffBudgetNanos(ex, ex.retries.policy().backoff()));
+        // (No longer than the exchange's duration limit leaves it: the attempt after would be refused.)
+        wait = Math.min(wait, ex.durationLeft());
         if (wait <= 0) return;
         if (LOG.isLoggable(Level.DEBUG)) {
             LOG.log(Level.DEBUG, ex.log + "waiting " + TimeUnit.NANOSECONDS.toMillis(wait) + " ms before retrying "
@@ -9259,6 +9372,8 @@ final class ClientConnection implements Runnable {
         ProxyStats.ClusterStats failedCluster = null;
         ChainedProxy handedOver = ex.exhaustedFrom;
         ex.exhaustedFrom = null;
+        // Whether the duration limit ended the attempts: the retries were not used up.
+        boolean durationCut = false;
         if (handedOver != null) {
             // One taken out of the route ({@link #withoutExhausted}): the first tried takes over from it.
             connecting = true;
@@ -9309,8 +9424,6 @@ final class ClientConnection implements Runnable {
             // (the client left), in a tracer, dialing or in a hook.
             boolean slotHeld = false;
             try {
-            // The last attempt failed and this one takes over from it.
-            if (failedCluster != null) failedCluster.failover.inc();
             try {
                 if (failures > 0 && ex.backoff == null) {
                     ex.backoff = retryBackoff(ex);
@@ -9319,6 +9432,14 @@ final class ClientConnection implements Runnable {
                 if (failures > 0 && ex.backoffBudget > 0) {
                     ex.backoffBudget -= backOff(ex, ex.backoff, failures, ex.backoffBudget, hostAndPort, proxy);
                 }
+                // The duration limit came (during the wait, or before): no attempt after it. The
+                // failure before it ends the exchange, which answers it 408 (respondFailure).
+                if (ex.durationUp()) {
+                    durationCut = true;
+                    break;
+                }
+                // The last attempt failed and this one takes over from it (not one the limit cut off).
+                if (failedCluster != null) failedCluster.failover.inc();
                 ex.attempt = null;
                 if (ex.trace != FlowTrace.NONE) {
                     ex.trace.attemptStarted(hostAndPort, proxy, mode == Mode.TLS);
@@ -9388,7 +9509,7 @@ final class ClientConnection implements Runnable {
         if (connecting && !ex.redialing) {
             connectionFailed(ex);
         }
-        if (failures > 1) {
+        if (failures > 1 && !durationCut) {
             // Every candidate was tried, with backoff between them: the retries are exhausted.
             ex.flow.addResponseFlag(ResponseFlag.UPSTREAM_RETRY_LIMIT_EXCEEDED);
         }
@@ -9730,6 +9851,11 @@ final class ClientConnection implements Runnable {
             } catch (RuntimeException e) {
                 LOG.log(Level.WARNING, ex.log + "proxyToServerConnectTimeout threw; using the server's", e);
             }
+            if (own == null || !own.isPositive()) {
+                // The cluster's own, for a request routed to one ({@code connect_timeout_ms}).
+                ClusterTarget target = ex.clusterTarget;
+                own = target == null ? null : target.cluster().cluster().connectTimeout().orElse(null);
+            }
             ex.connectTimeoutMillis = own != null && own.isPositive()
                     ? (int) Math.max(1, Math.min(Integer.MAX_VALUE, own.toMillis()))
                     : Math.max(0, server.getConnectTimeout());
@@ -9767,10 +9893,19 @@ final class ClientConnection implements Runnable {
         } catch (RuntimeException e) {
             LOG.log(Level.WARNING, ex.log + "retryPolicy threw; using the server's", e);
         }
-        if (own != null) {
-            policy = own.budget().isEmpty() && policy != null && policy.budget().isPresent()
-                    ? own.toBuilder().budget(policy.budget().get()).build() : own;
-        }
+        ex.ownRetryPolicy = own != null;
+        return own != null ? withServerBudget(own) : counted(policy);
+    }
+
+    /** {@code own}, with the server policy's retry budget when it has none of its own; counted ({@link #counted}). */
+    private org.microproxy.RetryPolicy withServerBudget(org.microproxy.RetryPolicy own) {
+        org.microproxy.RetryPolicy policy = server.retryPolicy;
+        return counted(own.budget().isEmpty() && policy != null && policy.budget().isPresent()
+                ? own.toBuilder().budget(policy.budget().get()).build() : own);
+    }
+
+    /** {@code policy}; one with a budget has the circuit breakers count requests from now on. */
+    private org.microproxy.RetryPolicy counted(org.microproxy.RetryPolicy policy) {
         if (policy != null && policy.budget().isPresent()) server.circuitBreakers.countRequests();
         return policy;
     }
@@ -9799,7 +9934,7 @@ final class ClientConnection implements Runnable {
     private long backOff(Exchange ex, RetryBackoff backoff, int failures, long budget, String hostAndPort,
             ChainedProxy next) throws IOException {
         java.util.random.RandomGenerator random = server.backoffRandom;
-        long wait = Math.min(budget,
+        long wait = Math.min(Math.min(budget, ex.durationLeft()),
                 (random == null ? backoff.delay(failures) : backoff.delay(failures, random)).toNanos());
         if (wait <= 0) return 0;
         if (LOG.isLoggable(Level.DEBUG)) {
@@ -11081,12 +11216,12 @@ final class ClientConnection implements Runnable {
      */
     private boolean respondFailure(Exchange ex, ProxyFailure failure, boolean rewriteHeaders) throws IOException {
         // The failure is the timer's doing (it closed the server connection), or came after it expired.
+        if (ex.durationUp() && !ex.durationHandled) return durationReachedUnsent(ex);
         // (A proxy reported failed that nothing took over from: the exchange's connection failed.)
         handOver(ex, null, false);
         // The exchange goes no further upstream: what it holds of the circuit breakers goes back
         // before the filters and the client hear of the failure (a refusal's slots too).
         releaseUpstreamSlots(ex);
-        if (ex.durationUp() && !ex.durationHandled) return durationReached(ex, null);
         ex.flow.failure(failure);
         HttpResponse response = ex.filters.proxyToServerFailure(failure);
         ResponseSource source = response != null ? ResponseSource.FILTER : ResponseSource.PROXY;
@@ -11109,6 +11244,18 @@ final class ClientConnection implements Runnable {
         }
         ex.socksFailure = failure;
         return respondDirect(ex, response, rewriteHeaders, source);
+    }
+
+    /**
+     * Ends {@code ex}, which has no server connection in use, at its duration limit ({@link
+     * #durationReached}) as {@link #respondFailure} ends it at any other failure: a proxy reported
+     * failed that nothing took over from fails the exchange's connection, and what the exchange
+     * holds of the circuit breakers goes back, first.
+     */
+    private boolean durationReachedUnsent(Exchange ex) {
+        handOver(ex, null, false);
+        releaseUpstreamSlots(ex);
+        return durationReached(ex, null);
     }
 
     /**
