@@ -229,6 +229,10 @@ public final class UpstreamCluster {
             throw new IllegalArgumentException("the cluster " + b.name + "'s health check has a TLS server name (sni),"
                     + " which only an https cluster's has");
         }
+        if (b.healthCheck != null && b.healthCheck.type() == HealthCheck.Type.GRPC && b.scheme.equals("http")) {
+            throw new IllegalArgumentException("the cluster " + b.name + "'s health check is a gRPC one, which needs"
+                    + " HTTP/2: an h2c or https cluster's");
+        }
         if (b.discovery != Discovery.STRICT_DNS && (b.dnsRefresh != null || b.dnsFamily != null)) {
             throw new IllegalArgumentException("the cluster " + b.name + " has a DNS refresh interval or family,"
                     + " which only a cluster with discovery strict_dns has");
@@ -568,7 +572,10 @@ public final class UpstreamCluster {
      * of the {@linkplain #expectedStatuses() expected statuses}; it follows no redirect. A {@link
      * Type#TCP} check passes when the connection opens (and, for an {@code https} cluster, its TLS
      * handshake ends) and, if it has a {@linkplain #send() payload to send}, the answer holds each
-     * {@linkplain #receive() block to receive}, in order.
+     * {@linkplain #receive() block to receive}, in order. A {@link Type#GRPC} check of an {@code
+     * h2c} or {@code https} cluster calls {@code grpc.health.v1.Health/Check} over HTTP/2 for its
+     * {@linkplain #serviceName() service} and passes only on {@code SERVING} with {@code
+     * grpc-status} 0.
      *
      * <pre>{@code
      * HealthCheck.http("/healthz").withExpectedStatuses(List.of(new StatusRange(200, 299)))
@@ -585,7 +592,9 @@ public final class UpstreamCluster {
             /** {@code GET} a path; pass on an expected status. */
             HTTP,
             /** Open a connection; send a payload and match the answer, if given. */
-            TCP
+            TCP,
+            /** Call {@code grpc.health.v1.Health/Check} over HTTP/2; pass on {@code SERVING}. */
+            GRPC
         }
 
         /**
@@ -645,10 +654,16 @@ public final class UpstreamCluster {
         /** The most bytes a TCP check sends, and receives blocks of (all together). */
         public static final int MAX_PAYLOAD = 4096;
 
+        /** The longest service name a gRPC check asks about. */
+        public static final int MAX_SERVICE_NAME = 1024;
+
         private static final List<StatusRange> OK = List.of(new StatusRange(200, 200));
         // (Visible ASCII but ',', which separates a check's settings in its text.)
         private static final Pattern PATH = Pattern.compile("/[\\x21-\\x2b\\x2d-\\x7e]{0,2047}");
         private static final Pattern HOST_HEADER = Pattern.compile("[A-Za-z0-9._~:\\[\\]-]{1,255}");
+        // (Visible ASCII but ',', as a path: what a gRPC service's full name is made of, and more.)
+        private static final Pattern SERVICE_NAME =
+                Pattern.compile("[\\x21-\\x2b\\x2d-\\x7e]{1," + MAX_SERVICE_NAME + "}");
 
         private final Type type;
         private final String path;
@@ -662,10 +677,12 @@ public final class UpstreamCluster {
         private final List<byte[]> receive;
         private final boolean uneject;
         private final String sni;
+        private final String serviceName;
+        private final String authority;
 
         private HealthCheck(Type type, String path, String host, List<StatusRange> expectedStatuses, Duration interval,
                 Duration timeout, int unhealthyThreshold, int healthyThreshold, byte[] send, List<byte[]> receive,
-                boolean uneject, String sni) {
+                boolean uneject, String sni, String serviceName, String authority) {
             this.type = type;
             this.path = path;
             this.host = host;
@@ -678,6 +695,8 @@ public final class UpstreamCluster {
             this.receive = receive;
             this.uneject = uneject;
             this.sni = sni;
+            this.serviceName = serviceName;
+            this.authority = authority;
         }
 
         /**
@@ -697,19 +716,31 @@ public final class UpstreamCluster {
                         + " ASCII characters, with no ',' (%2C instead): \"" + path + "\"");
             }
             return new HealthCheck(Type.HTTP, path, null, OK, DEFAULT_INTERVAL, DEFAULT_TIMEOUT,
-                    DEFAULT_UNHEALTHY_THRESHOLD, DEFAULT_HEALTHY_THRESHOLD, null, List.of(), true, null);
+                    DEFAULT_UNHEALTHY_THRESHOLD, DEFAULT_HEALTHY_THRESHOLD, null, List.of(), true, null, null, null);
         }
 
         /** {@return a TCP check, with the defaults: it passes when the connection opens} */
         public static HealthCheck tcp() {
             return new HealthCheck(Type.TCP, null, null, List.of(), DEFAULT_INTERVAL, DEFAULT_TIMEOUT,
-                    DEFAULT_UNHEALTHY_THRESHOLD, DEFAULT_HEALTHY_THRESHOLD, null, List.of(), true, null);
+                    DEFAULT_UNHEALTHY_THRESHOLD, DEFAULT_HEALTHY_THRESHOLD, null, List.of(), true, null, null, null);
+        }
+
+        /**
+         * A gRPC check, with the defaults: it asks about the whole server (the empty service name)
+         * with the member's {@code :authority}. Only for an {@code h2c} or {@code https} cluster,
+         * whose members speak HTTP/2.
+         *
+         * @return the check
+         */
+        public static HealthCheck grpc() {
+            return new HealthCheck(Type.GRPC, null, null, List.of(), DEFAULT_INTERVAL, DEFAULT_TIMEOUT,
+                    DEFAULT_UNHEALTHY_THRESHOLD, DEFAULT_HEALTHY_THRESHOLD, null, List.of(), true, null, null, null);
         }
 
         private HealthCheck with(String host, List<StatusRange> expected, Duration interval, Duration timeout,
                 int unhealthy, int healthy, byte[] send, List<byte[]> receive, boolean uneject) {
             return new HealthCheck(type, path, host, expected, interval, timeout, unhealthy, healthy, send, receive,
-                    uneject, sni);
+                    uneject, sni, serviceName, authority);
         }
 
         private void onlyHttp(String what) {
@@ -718,6 +749,59 @@ public final class UpstreamCluster {
 
         private void onlyTcp(String what) {
             if (type != Type.TCP) throw new IllegalArgumentException("only a TCP health check has " + what);
+        }
+
+        private void onlyGrpc(String what) {
+            if (type != Type.GRPC) throw new IllegalArgumentException("only a gRPC health check has " + what);
+        }
+
+        /**
+         * The service a gRPC check asks about, as {@code HealthCheckRequest.service} carries it (by
+         * default the empty name, which asks about the whole server): Envoy's {@code service_name}.
+         *
+         * @param serviceName the name, 1 to {@link #MAX_SERVICE_NAME} visible ASCII characters but
+         *     {@code ,} (which separates a check's settings in its text)
+         * @return the check with it
+         * @throws IllegalArgumentException if this is no gRPC check, or the name is not one
+         */
+        public HealthCheck withServiceName(String serviceName) {
+            onlyGrpc("a service name");
+            Objects.requireNonNull(serviceName, "serviceName");
+            if (!SERVICE_NAME.matcher(serviceName).matches()) {
+                throw new IllegalArgumentException("a gRPC health check's service name is 1 to " + MAX_SERVICE_NAME
+                        + " visible ASCII characters, with no ',': \"" + serviceName + "\"");
+            }
+            return new HealthCheck(type, path, host, expectedStatuses, interval, timeout, unhealthyThreshold,
+                    healthyThreshold, send, receive, uneject, sni, serviceName, authority);
+        }
+
+        /**
+         * The {@code :authority} a gRPC check's calls carry (by default the member's: the
+         * endpoint's {@code host:port}, its name for a member a name was looked up to): Envoy's
+         * {@code authority}.
+         *
+         * @param authority the authority, a host name or address and perhaps a port
+         * @return the check with it
+         * @throws IllegalArgumentException if this is no gRPC check, or the authority is not one
+         */
+        public HealthCheck withAuthority(String authority) {
+            onlyGrpc("an authority");
+            Objects.requireNonNull(authority, "authority");
+            if (!HOST_HEADER.matcher(authority).matches()) {
+                throw new IllegalArgumentException("not a health check's authority: \"" + authority + "\"");
+            }
+            return new HealthCheck(type, path, host, expectedStatuses, interval, timeout, unhealthyThreshold,
+                    healthyThreshold, send, receive, uneject, sni, serviceName, authority);
+        }
+
+        /** {@return the service a gRPC check asks about; null for the whole server (the empty name)} */
+        public String serviceName() {
+            return serviceName;
+        }
+
+        /** {@return the {@code :authority} a gRPC check's calls carry; null for the member's} */
+        public String authority() {
+            return authority;
         }
 
         /**
@@ -893,7 +977,7 @@ public final class UpstreamCluster {
             Objects.requireNonNull(sni, "sni");
             String name = org.microproxy.TlsServerIdentity.of(sni).serverName();
             return new HealthCheck(type, path, host, expectedStatuses, interval, timeout, unhealthyThreshold,
-                    healthyThreshold, send, receive, uneject, name);
+                    healthyThreshold, send, receive, uneject, name, serviceName, authority);
         }
 
         /** {@return the TLS server name a check of an {@code https} member sends; null for the member's} */
@@ -986,6 +1070,7 @@ public final class UpstreamCluster {
          *     [,interval_ms=<ms>][,timeout_ms=<ms>][,unhealthy_threshold=<n>][,healthy_threshold=<n>]
          *     [,uneject=true|false][,sni=<name>]
          * type=tcp[,send=<hex>][,receive=<hex>[;<hex>...]][,interval_ms=<ms>]...[,sni=<name>]
+         * type=grpc[,service_name=<name>][,authority=<authority>][,interval_ms=<ms>]...[,sni=<name>]
          * }</pre>
          *
          * @param text the check's text
@@ -995,7 +1080,8 @@ public final class UpstreamCluster {
         public static HealthCheck parse(String text) {
             String[] pairs = text.split(",", -1);
             if (!pairs[0].startsWith("type=")) {
-                throw new IllegalArgumentException("a health check starts with type=http or type=tcp: \"" + text + "\"");
+                throw new IllegalArgumentException("a health check starts with type=http, type=tcp or type=grpc: \""
+                        + text + "\"");
             }
             Map<String, String> given = new LinkedHashMap<>();
             for (int i = 1; i < pairs.length; i++) {
@@ -1016,14 +1102,21 @@ public final class UpstreamCluster {
                 check = http(path);
             } else if (type.equalsIgnoreCase("tcp")) {
                 check = tcp();
+            } else if (type.equalsIgnoreCase("grpc")) {
+                check = grpc();
             } else {
-                throw new IllegalArgumentException("unknown health check type: \"" + type + "\" (expected http or tcp)");
+                throw new IllegalArgumentException("unknown health check type: \"" + type
+                        + "\" (expected http, tcp or grpc)");
             }
             for (Map.Entry<String, String> e : given.entrySet()) {
                 String v = e.getValue();
                 check = switch (e.getKey()) {
                     case "host" -> check.withHost(v);
                     case "sni" -> check.withSni(v);
+                    // (An HTTP check's path was taken above.)
+                    case "path" -> throw new IllegalArgumentException("only an HTTP health check has a path");
+                    case "service_name" -> check.withServiceName(v);
+                    case "authority" -> check.withAuthority(v);
                     case "expected_statuses" -> check.withExpectedStatuses(statuses(v));
                     case "interval_ms" -> check.withInterval(Duration.ofMillis(number(v, "interval_ms")));
                     case "timeout_ms" -> check.withTimeout(Duration.ofMillis(number(v, "timeout_ms")));
@@ -1043,7 +1136,8 @@ public final class UpstreamCluster {
                     }
                     default -> throw new IllegalArgumentException("\"" + e.getKey() + "\" is not a health check's"
                             + " setting (expected path, host, expected_statuses, interval_ms, timeout_ms,"
-                            + " unhealthy_threshold, healthy_threshold, send, receive, uneject or sni)");
+                            + " unhealthy_threshold, healthy_threshold, send, receive, uneject, sni, service_name or"
+                            + " authority)");
                 };
             }
             return check;
@@ -1080,6 +1174,8 @@ public final class UpstreamCluster {
                     }
                 }
             }
+            if (serviceName != null) sb.append(",service_name=").append(serviceName);
+            if (authority != null) sb.append(",authority=").append(authority);
             if (send != null) sb.append(",send=").append(HexFormat.of().formatHex(send));
             if (!receive.isEmpty()) {
                 sb.append(",receive=");
@@ -1109,13 +1205,14 @@ public final class UpstreamCluster {
                     && expectedStatuses.equals(c.expectedStatuses) && interval.equals(c.interval)
                     && timeout.equals(c.timeout) && unhealthyThreshold == c.unhealthyThreshold
                     && healthyThreshold == c.healthyThreshold && Arrays.equals(send, c.send) && uneject == c.uneject
-                    && Objects.equals(sni, c.sni);
+                    && Objects.equals(sni, c.sni) && Objects.equals(serviceName, c.serviceName)
+                    && Objects.equals(authority, c.authority);
         }
 
         @Override
         public int hashCode() {
             int h = Objects.hash(type, path, host, expectedStatuses, interval, timeout, unhealthyThreshold,
-                    healthyThreshold, uneject, sni);
+                    healthyThreshold, uneject, sni, serviceName, authority);
             h = 31 * h + Arrays.hashCode(send);
             for (byte[] block : receive) h = 31 * h + Arrays.hashCode(block);
             return h;
@@ -1344,7 +1441,8 @@ public final class UpstreamCluster {
          * @return the cluster
          * @throws IllegalArgumentException if it has no endpoints, a DNS refresh interval or family
          *     without {@link Discovery#STRICT_DNS}, a health check whose timeout is longer than its
-         *     interval, or a healthy panic threshold without a health check
+         *     interval, a gRPC health check of an {@code http} cluster, or a healthy panic threshold
+         *     without a health check
          */
         public UpstreamCluster build() {
             return new UpstreamCluster(this);

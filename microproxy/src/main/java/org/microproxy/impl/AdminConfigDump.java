@@ -137,6 +137,8 @@ final class AdminConfigDump {
                 if (check.path() != null) h.put("path", check.path());
                 if (check.host() != null) h.put("host", check.host());
                 if (check.sni() != null) h.put("sni", check.sni());
+                if (check.serviceName() != null) h.put("service_name", check.serviceName());
+                if (check.authority() != null) h.put("authority", check.authority());
                 if (!check.expectedStatuses().isEmpty()) {
                     h.put("expected_statuses", check.expectedStatuses().stream().map(Object::toString).toList());
                 }

@@ -53,7 +53,8 @@ import org.microproxy.http.HttpVersion;
  * with a check: its request is made here, from what the check names.
  *
  * <p>What a check reads is bounded: an HTTP check reads the status line (and those of interim
- * answers), never the body; a TCP check at most {@link #MAX_RECEIVE} bytes; and all of it within
+ * answers), never the body; a TCP check at most {@link #MAX_RECEIVE} bytes; a gRPC check at most
+ * {@link #MAX_GRPC_MESSAGE} bytes of message and {@link #MAX_GRPC_READ} in all; and all of it within
  * the check's deadline, by its sockets' timeouts. A name it resolves (an endpoint given by name in
  * a static cluster, a chained proxy's) is not bounded by it: the JDK's lookup cannot be cut short,
  * and a check waits for a resolver that hangs, keeping its member's next checks skipped.
@@ -68,6 +69,18 @@ final class HealthProbes {
 
     /** The most bytes of answer heads an HTTP/1 check reads (interim answers' included). */
     static final int MAX_HEAD = 64 * 1024;
+
+    /**
+     * The most bytes of DATA a gRPC check reads on its stream: its one message with its 5-byte
+     * prefix. Below HTTP/2's initial window, so the check never grants the server more.
+     */
+    static final int MAX_GRPC_MESSAGE = 16 * 1024;
+
+    /** The most bytes of frames, their headers included, a gRPC check reads in all. */
+    static final int MAX_GRPC_READ = 256 * 1024;
+
+    /** The path of the gRPC health service's {@code Check}. */
+    static final String GRPC_CHECK_PATH = "/grpc.health.v1.Health/Check";
 
     private HealthProbes() {}
 
@@ -130,14 +143,14 @@ final class HealthProbes {
     static int http(DefaultHttpProxyServer server, Dial dial, String path, String host, long deadline)
             throws IOException {
         String hostHeader = host != null ? host : dial.named().hostHeader();
-        List<ChainedProxy> route = route(server, hostHeader, path);
+        List<ChainedProxy> route = route(server, HttpMethod.GET, hostHeader, path);
         if (route.isEmpty()) throw new ConnectException("the chained proxy manager offers no route to " + dial.connect());
         IOException last = null;
         for (ChainedProxy candidate : route) {
             ChainedProxy proxy = candidate == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION ? null : candidate;
             Socket socket;
             try {
-                socket = open(server, dial, proxy, deadline, false);
+                socket = open(server, dial, proxy, deadline, false, false);
             } catch (SocketTimeoutException e) {
                 throw e;
             } catch (IOException e) {
@@ -164,14 +177,14 @@ final class HealthProbes {
      */
     static String tcp(DefaultHttpProxyServer server, Dial dial, byte[] send, List<byte[]> receive, long deadline)
             throws IOException {
-        List<ChainedProxy> route = route(server, dial.named().hostHeader(), "/");
+        List<ChainedProxy> route = route(server, HttpMethod.GET, dial.named().hostHeader(), "/");
         if (route.isEmpty()) throw new ConnectException("the chained proxy manager offers no route to " + dial.connect());
         IOException last = null;
         for (ChainedProxy candidate : route) {
             ChainedProxy proxy = candidate == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION ? null : candidate;
             Socket socket;
             try {
-                socket = open(server, dial, proxy, deadline, true);
+                socket = open(server, dial, proxy, deadline, true, false);
             } catch (SocketTimeoutException e) {
                 throw e;
             } catch (IOException e) {
@@ -185,6 +198,51 @@ final class HealthProbes {
                     out.flush();
                 }
                 return receive.isEmpty() ? null : receive(socket, receive, deadline);
+            } finally {
+                Tls.closeQuietly(socket);
+            }
+        }
+        throw last;
+    }
+
+    /**
+     * A gRPC check: {@code grpc.health.v1.Health/Check} for {@code serviceName} (the whole server
+     * when null) over HTTP/2, on a connection as a TCP check's (a tunnel through any chained
+     * proxy): with prior knowledge to an {@code h2c} server, else after TLS, offering ALPN {@code h2}
+     * alone, which the server must choose. {@code :authority} is {@code authority}, else the named
+     * server's.
+     *
+     * @return null if the server answered {@code SERVING} with {@code grpc-status} 0, else what it
+     *     answered instead
+     * @throws IOException if there was no connection, or no well-formed answer within the bounds
+     */
+    static String grpc(DefaultHttpProxyServer server, Dial dial, String serviceName, String authority, long deadline)
+            throws IOException {
+        if (!dial.connect().tls() && !dial.connect().h2c()) {
+            throw new IllegalArgumentException("a gRPC health check needs HTTP/2: " + dial.connect());
+        }
+        String host = authority != null ? authority : dial.named().hostHeader();
+        List<ChainedProxy> route = route(server, HttpMethod.POST, host, GRPC_CHECK_PATH);
+        if (route.isEmpty()) throw new ConnectException("the chained proxy manager offers no route to " + dial.connect());
+        IOException last = null;
+        for (ChainedProxy candidate : route) {
+            ChainedProxy proxy = candidate == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION ? null : candidate;
+            Socket socket;
+            try {
+                socket = open(server, dial, proxy, deadline, true, true);
+            } catch (SocketTimeoutException e) {
+                throw e;
+            } catch (IOException e) {
+                last = e;
+                continue;
+            }
+            try {
+                // (Over TLS with the member: an h2c member's socket may be a TLS chained proxy's, whose ALPN is not its.)
+                if (dial.connect().tls() && socket instanceof SSLSocket tls
+                        && !"h2".equals(tls.getApplicationProtocol())) {
+                    throw new IOException("the server did not choose HTTP/2 (ALPN h2) for a gRPC health check");
+                }
+                return GrpcHealth.check(socket, host, dial.connect().tls() ? "https" : "http", serviceName, deadline);
             } finally {
                 Tls.closeQuietly(socket);
             }
@@ -228,10 +286,11 @@ final class HealthProbes {
         return -1;
     }
 
-    /** The routes the chained proxy manager gives a {@code GET path} with {@code Host: hostHeader}; direct without one. */
-    private static List<ChainedProxy> route(DefaultHttpProxyServer server, String hostHeader, String path) {
+    /** The routes the chained proxy manager gives a {@code method path} with {@code Host: hostHeader}; direct without one. */
+    private static List<ChainedProxy> route(DefaultHttpProxyServer server, HttpMethod method, String hostHeader,
+            String path) {
         if (server.chainProxyManager == null) return List.of(ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION);
-        HttpRequest request = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, path);
+        HttpRequest request = new DefaultHttpRequest(HttpVersion.HTTP_1_1, method, path);
         request.headers().set(HttpHeaderNames.HOST, hostHeader);
         request.headers().set(HttpHeaderNames.USER_AGENT, USER_AGENT);
         Queue<ChainedProxy> queue = new ArrayDeque<>();
@@ -244,19 +303,19 @@ final class HealthProbes {
      * A connection to the server, directly or through {@code proxy}: past the proxy's TLS, its
      * {@code CONNECT} or SOCKS handshake, the PROXY header, and the TLS with an {@code https}
      * server, if any; or, through an HTTP proxy to an {@code http} server and unless {@code
-     * tunnel}, to the proxy itself. A failure here is the route's, which the next one takes over
-     * from.
+     * tunnel}, to the proxy itself. With {@code h2Only}, TLS offers ALPN {@code h2} alone. A failure
+     * here is the route's, which the next one takes over from.
      */
     private static Socket open(DefaultHttpProxyServer server, Dial dial, ChainedProxy proxy, long deadline,
-            boolean tunnel) throws IOException {
+            boolean tunnel, boolean h2Only) throws IOException {
         // (The server is the operator's own: exempt in this scope, on this thread, for it alone.)
         try (DestinationGuard.Scope own = dial.scope().get()) {
-            return openIn(server, dial, proxy, deadline, tunnel);
+            return openIn(server, dial, proxy, deadline, tunnel, h2Only);
         }
     }
 
     private static Socket openIn(DefaultHttpProxyServer server, Dial dial, ChainedProxy proxy, long deadline,
-            boolean tunnel) throws IOException {
+            boolean tunnel, boolean h2Only) throws IOException {
         ReverseProxyMode target = dial.connect();
         InetSocketAddress remote;
         if (proxy == null) {
@@ -315,7 +374,7 @@ final class HealthProbes {
                 out.write(ProxyProtocol.encodeV1((InetSocketAddress) plain.getLocalSocketAddress(), remote));
                 out.flush();
             }
-            if (target.tls()) active = serverTls(server, dial, active, deadline);
+            if (target.tls()) active = serverTls(server, dial, active, deadline, h2Only);
             return active;
         } catch (IOException | RuntimeException e) {
             Tls.closeQuietly(plain);
@@ -329,11 +388,12 @@ final class HealthProbes {
      * org.microproxy.MitmManager#configureServerSocket(SSLSocket)}: a check has no client's flow);
      * the dial's identity, else the named server's name, as SNI (unless SNI cannot carry it) and as
      * the name the certificate is checked against; offering ALPN {@code h2} and {@code http/1.1}
-     * when HTTP/2 to servers is on, and nothing otherwise.
+     * when HTTP/2 to servers is on, and nothing otherwise; {@code h2} alone with {@code h2Only}.
      */
-    private static SSLSocket serverTls(DefaultHttpProxyServer server, Dial dial, Socket socket, long deadline)
-            throws IOException {
-        String[] alpn = server.http2Origins != null ? new String[] {"h2", "http/1.1"} : null;
+    private static SSLSocket serverTls(DefaultHttpProxyServer server, Dial dial, Socket socket, long deadline,
+            boolean h2Only) throws IOException {
+        String[] alpn = h2Only ? new String[] {"h2"}
+                : server.http2Origins != null ? new String[] {"h2", "http/1.1"} : null;
         String[] names = tlsNames(dial);
         String serverName = names[0];
         String verifyHost = names[1];

@@ -358,6 +358,37 @@ class HealthProbesTest {
         assertTrue(new String(hellos.getFirst(), StandardCharsets.ISO_8859_1).contains("other.test"), "its SNI");
     }
 
+    /**
+     * A gRPC check of an https member offers ALPN h2 alone, whatever the proxy offers servers
+     * otherwise, and fails when the server does not choose it (here, chooses none).
+     */
+    @Test
+    void aGrpcCheckOverTlsOffersH2AloneAndNeedsIt() throws Exception {
+        org.microproxy.tls.CertificateAuthority ca = org.microproxy.tls.CertificateAuthority.generate("Check CA");
+        javax.net.ssl.SSLContext context = ca.serverContext("localhost", "127.0.0.1");
+        List<List<String>> offered = new CopyOnWriteArrayList<>();
+        TestSupport.RawServer s = raw(socket -> {
+            javax.net.ssl.SSLSocket tls = (javax.net.ssl.SSLSocket) context.getSocketFactory()
+                    .createSocket(socket, null, socket.getPort(), true);
+            tls.setUseClientMode(false);
+            tls.setHandshakeApplicationProtocolSelector((engine, protocols) -> {
+                offered.add(List.copyOf(protocols));
+                return "";
+            });
+            tls.startHandshake();
+            done.await();
+        });
+        HttpProxyServer started = TestBootstrap.bootstrap().withPort(0).withManInTheMiddle(
+                new org.microproxy.tls.CertificateAuthorityMitmManager(ca, ca.clientContext())).start();
+        closing.add(started::abort);
+        DefaultHttpProxyServer server = (DefaultHttpProxyServer) started;
+        HealthProbes.Dial dial = HealthProbes.Dial.of(server, new ReverseProxyMode("https", "127.0.0.1", s.port()))
+                .withIdentity(org.microproxy.TlsServerIdentity.of("localhost"));
+        IOException e = assertThrows(IOException.class, () -> HealthProbes.grpc(server, dial, null, null, in30s()));
+        assertTrue(e.getMessage().contains("did not choose HTTP/2"), e.getMessage());
+        assertEquals(List.of(List.of("h2")), offered);
+    }
+
     /** Reads a request's head: its lines, without the empty one. */
     private static List<String> readHead(Socket socket) throws IOException {
         BufferedReader in = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII));

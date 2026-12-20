@@ -651,6 +651,9 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         if (check.type() == org.microproxy.UpstreamCluster.HealthCheck.Type.TCP) {
             return HealthProbes.tcp(this, dial, check.send(), check.receive(), deadline);
         }
+        if (check.type() == org.microproxy.UpstreamCluster.HealthCheck.Type.GRPC) {
+            return HealthProbes.grpc(this, dial, check.serviceName(), check.authority(), deadline);
+        }
         int status = HealthProbes.http(this, dial, check.path(), check.host(), deadline);
         return check.expects(status) ? null : "status " + status;
     }
@@ -703,6 +706,14 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                     + " the URL: one cluster's response could answer a request for another");
         }
         for (org.microproxy.UpstreamCluster cluster : b.reverseRoutes.clusters()) {
+            org.microproxy.UpstreamCluster.HealthCheck check = cluster.healthCheck();
+            if (check != null && check.type() == org.microproxy.UpstreamCluster.HealthCheck.Type.GRPC
+                    && !Http2Support.available()) {
+                throw new IllegalStateException("the cluster " + cluster.name() + " (" + RouteSettings.CLUSTER_NAMES
+                        + ") has a gRPC health check, which speaks HTTP/2 and needs the http2-codec module"
+                        + " (io.github.mahmoudimus:http2-codec) on the class path; add its jar to the class path or"
+                        + " use the microproxy-starlark -all jar, which bundles it");
+            }
             if (!cluster.scheme().equals("h2c") || b.offersHttp2Upstream()) continue;
             throw new IllegalStateException("the h2c cluster " + cluster.name() + " (" + RouteSettings.CLUSTER_NAMES + ") " + (Http2Support.available()
                     ? "is spoken to in HTTP/2 only, so HTTP/2 to servers (withHttp2Upstream, --http2-upstream,"

@@ -14,6 +14,10 @@ The service interop.Interop, with generic handlers on raw bytes, so no generated
 * Hold (server streaming): sends "started", then blocks until the call ends, as the client's
   cancellation does.
 
+Also grpc.health.v1.Health/Check (unary), hand-encoded too: SERVING for the whole server ("") and
+interop.Interop, NOT_SERVING for interop.Down, and NOT_FOUND for any other service, as grpcio's
+health servicer answers; it prints "CALL Health <service>".
+
 Also envoy.service.auth.v3.Authorization/Check (unary), hand-encoded too: a request whose "authorization"
 is "Bearer good" is allowed, with the header x-user set and authorization removed; with another, denied
 with 401; without one, the call fails with UNAVAILABLE.
@@ -175,6 +179,39 @@ def hold(request, context):
         report(True)
 
 
+def read_varint(message, i):
+    value, shift = 0, 0
+    while True:
+        b = message[i]
+        i += 1
+        value |= (b & 0x7F) << shift
+        shift += 7
+        if not b & 0x80:
+            return value, i
+
+
+def health(request, context):
+    """grpc.health.v1.HealthCheckRequest{service = 1} in, HealthCheckResponse{status = 1} out."""
+    service, i = "", 0
+    while i < len(request):
+        tag, i = read_varint(request, i)
+        if tag & 7 == 2:
+            n, i = read_varint(request, i)
+            if tag >> 3 == 1:
+                service = request[i:i + n].decode()
+            i += n
+        elif tag & 7 == 0:
+            _, i = read_varint(request, i)
+        else:
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT, "wire type %d" % (tag & 7))
+    emit("CALL Health " + service)
+    if service in ("", "interop.Interop"):
+        return field(1, 1)
+    if service == "interop.Down":
+        return field(1, 2)
+    context.abort(grpc.StatusCode.NOT_FOUND, "unknown service")
+
+
 def header_option(name, value):
     """envoy.config.core.v3.HeaderValueOption{header: {key, value}}."""
     return field(1, field(1, name) + field(2, value))
@@ -216,7 +253,9 @@ def main():
         ("grpc.max_receive_message_length", MAX_MESSAGE)])
     server.add_generic_rpc_handlers((grpc.method_handlers_generic_handler("interop.Interop", handlers),
         grpc.method_handlers_generic_handler("envoy.service.auth.v3.Authorization",
-            {"Check": grpc.unary_unary_rpc_method_handler(check)})))
+            {"Check": grpc.unary_unary_rpc_method_handler(check)}),
+        grpc.method_handlers_generic_handler("grpc.health.v1.Health",
+            {"Check": grpc.unary_unary_rpc_method_handler(health)})))
     if args.insecure:
         port = server.add_insecure_port("127.0.0.1:0")
     else:

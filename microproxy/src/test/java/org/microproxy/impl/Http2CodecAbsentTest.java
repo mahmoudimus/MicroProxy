@@ -130,6 +130,31 @@ class Http2CodecAbsentTest {
         assertTrue(missing.getMessage().contains("http2-codec"), missing.toString());
     }
 
+    /**
+     * A cluster's gRPC health check speaks HTTP/2: without the codec, the proxy does not start,
+     * where it would otherwise start and fail every check with an error no check records.
+     */
+    @Test
+    void aGrpcHealthCheckNeedsTheCodec() throws Exception {
+        Class<?> clusterType = load("org.microproxy.UpstreamCluster");
+        Class<?> routesType = load("org.microproxy.ReverseRoutes");
+        Class<?> builderType = load("org.microproxy.ReverseRoutes$RouteBuilder");
+        Method parse = clusterType.getMethod("parse", String.class);
+        Object proxyCa = load("org.microproxy.tls.CertificateAuthority").getMethod("generate", String.class)
+                .invoke(null, "Codec-Absent Proxy CA");
+        Class<?> bootstrapType = load("org.microproxy.HttpProxyServerBootstrap");
+        Object b = bootstrap(proxyCa);
+        Object cluster = parse.invoke(null, "api=https://127.0.0.1:1 health_check:type=grpc,interval_ms=3600000");
+        Object route = builderType.getMethod("to", clusterType).invoke(routesType.getMethod("route").invoke(null), cluster);
+        Object array = java.lang.reflect.Array.newInstance(builderType, 1);
+        java.lang.reflect.Array.set(array, 0, route);
+        Object routes = routesType.getMethod("of", array.getClass()).invoke(null, array);
+        bootstrapType.getMethod("withReverseRoutes", routesType).invoke(b, routes);
+        Throwable refused = assertThrows(InvocationTargetException.class, () -> start(b)).getCause();
+        assertTrue(refused instanceof IllegalStateException && refused.getMessage().contains("gRPC health check")
+                && refused.getMessage().contains("http2-codec"), refused.toString());
+    }
+
     /** Without {@code zstd-decoder}, which is not there either, the other codings are still decompressed. */
     @Test
     void requestsAreDecompressedWithoutTheZstdModule() throws Exception {
