@@ -226,7 +226,10 @@ class SharedConnectionPoolTest {
             proxy = bootstrap().withSharedServerConnectionPool(true).start();
             for (int i = 0; i < 3; i++) {
                 assertEquals("ok", get(client(proxy), "http://127.0.0.1:" + closing.port() + "/").body());
-                Thread.sleep(50);
+                // (Given back once its response is written, which may be after the client read it:
+                // idle in the pool for the next request, or closed already as the server left.)
+                TestSupport.eventually("the connection given back",
+                        () -> proxy.getServerConnectionPoolMetrics().activeConnections() == 0);
             }
         }
     }
@@ -270,10 +273,9 @@ class SharedConnectionPoolTest {
                     assertEquals(200, get(c, url(secure, "/s" + i)).statusCode());
                     assertEquals(200, get(c, url(secure, "/t" + i)).statusCode());
                 }
-                // Let the proxy notice the client closed and return the connection.
-                for (int wait = 0; wait < 50 && proxy.getServerConnectionPoolMetrics().idleConnections() == 0; wait++) {
-                    Thread.sleep(20);
-                }
+                // The proxy notices the client closed and returns the connection.
+                TestSupport.eventually("the connection idle in the pool",
+                        () -> proxy.getServerConnectionPoolMetrics().idleConnections() == 1);
             }
             assertEquals(1, serverConnections.get());
         } finally {
