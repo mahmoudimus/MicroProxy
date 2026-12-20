@@ -676,6 +676,12 @@ final class AdminServer {
             };
             statsByCluster.computeIfAbsent(name.substring(8, dot), k -> new TreeMap<>()).put(name.substring(dot + 1), value);
         }
+        // (A strict DNS cluster is listed once: with its stats, under its stats' name, if it has any.)
+        Map<String, ClusterDns.Target> dnsByName = new java.util.HashMap<>();
+        ClusterDns dns = server.clusterDns;
+        if (dns != null) {
+            for (ClusterDns.Target t : dns.targets()) dnsByName.put(TagExtractor.sanitize(t.cluster.name()), t);
+        }
         List<Map<String, Object>> list = new ArrayList<>();
         for (ProxyStats.Cluster c : server.stats.clusters()) {
             Map<String, Object> stats = statsByCluster.getOrDefault(c.name(), Map.of());
@@ -704,20 +710,60 @@ final class AdminServer {
                     m.put("connection_pool", p);
                 }
             }
-            org.microproxy.CircuitBreakers.Thresholds thresholds = breakerThresholds(c);
-            if (thresholds != null) {
-                Map<String, Object> t = new LinkedHashMap<>();
-                t.put("priority", "DEFAULT");
-                t.put("max_connections", thresholds.maxConnections());
-                t.put("max_pending_requests", thresholds.maxPendingRequests());
-                t.put("max_requests", thresholds.maxRequests());
-                t.put("max_retries", thresholds.maxRetries());
-                m.put("circuit_breakers", Map.of("thresholds", List.of(t)));
-            }
+            breakers(m, breakerThresholds(c));
+            ClusterDns.Target t = ProxyStats.ROUTES.equals(c.kind()) ? dnsByName.remove(c.name()) : null;
+            if (t != null) discovery(m, t);
             m.put("stats", stats);
             list.add(m);
         }
+        // (Those with no stats: the stats are off.)
+        for (ClusterDns.Target t : dnsByName.values()) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("name", TagExtractor.sanitize(t.cluster.name()));
+            m.put("type", ProxyStats.ROUTES);
+            m.put("health_flags", "healthy");
+            breakers(m, routeThresholds(TagExtractor.sanitize(t.cluster.name())));
+            discovery(m, t);
+            m.put("stats", Map.of());
+            list.add(m);
+        }
         return list;
+    }
+
+    /** The circuit breaker {@code thresholds} in a cluster's entry {@code m}; none if null. */
+    private static void breakers(Map<String, Object> m, org.microproxy.CircuitBreakers.Thresholds thresholds) {
+        if (thresholds == null) return;
+        Map<String, Object> t = new LinkedHashMap<>();
+        t.put("priority", "DEFAULT");
+        t.put("max_connections", thresholds.maxConnections());
+        t.put("max_pending_requests", thresholds.maxPendingRequests());
+        t.put("max_requests", thresholds.maxRequests());
+        t.put("max_retries", thresholds.maxRetries());
+        m.put("circuit_breakers", Map.of("thresholds", List.of(t)));
+    }
+
+    /** A strict DNS cluster's discovery, members and last lookup failure, in its entry {@code m}. */
+    private static void discovery(Map<String, Object> m, ClusterDns.Target t) {
+        m.put("discovery", "strict_dns");
+        List<Object> hosts = new ArrayList<>();
+        for (ClusterBalancer.Member member : t.balancer.members()) {
+            Map<String, Object> h = new LinkedHashMap<>();
+            h.put("address", member.key());
+            h.put("hostname", member.name() != null ? member.name() : member.mode().host());
+            h.put("weight", member.weight());
+            hosts.add(h);
+        }
+        m.put("host_statuses", hosts);
+        if (t.lastError() != null) m.put("last_error", t.lastError());
+    }
+
+    /** A route cluster's own thresholds, as a whole, by its {@code name} as its stats have it; else the default. */
+    private org.microproxy.CircuitBreakers.Thresholds routeThresholds(String name) {
+        org.microproxy.CircuitBreakers breakers = server.circuitBreakers.config();
+        for (Map.Entry<String, org.microproxy.CircuitBreakers.Thresholds> e : breakers.clusters().entrySet()) {
+            if (TagExtractor.sanitize(e.getKey()).equalsIgnoreCase(name)) return e.getValue();
+        }
+        return breakers.thresholds();
     }
 
     /**
@@ -727,13 +773,7 @@ final class AdminServer {
      */
     private org.microproxy.CircuitBreakers.Thresholds breakerThresholds(ProxyStats.Cluster c) {
         org.microproxy.CircuitBreakers breakers = server.circuitBreakers.config();
-        if (c.kind().equals(ProxyStats.ROUTES)) {
-            // (A route cluster's own, as a whole, by its name as its stats have it.)
-            for (Map.Entry<String, org.microproxy.CircuitBreakers.Thresholds> e : breakers.clusters().entrySet()) {
-                if (TagExtractor.sanitize(e.getKey()).equalsIgnoreCase(c.name())) return e.getValue();
-            }
-            return breakers.thresholds();
-        }
+        if (c.kind().equals(ProxyStats.ROUTES)) return routeThresholds(c.name());
         Map<String, org.microproxy.CircuitBreakers.Thresholds> own = switch (c.kind()) {
             case ProxyStats.CACHE, ProxyStats.REPLAY -> null;
             case ProxyStats.HOST -> breakers.hosts();
@@ -773,6 +813,7 @@ final class AdminServer {
         for (Map<String, Object> c : list) {
             String name = (String) c.get("name");
             sb.append(name).append("::type::").append(c.get("type")).append('\n');
+            if (c.get("discovery") != null) sb.append(name).append("::discovery::").append(c.get("discovery")).append('\n');
             sb.append(name).append("::health_flags::").append(c.get("health_flags")).append('\n');
             if (c.get("circuit_breakers") instanceof Map<?, ?> breakers
                     && breakers.get("thresholds") instanceof List<?> thresholds) {
@@ -784,6 +825,16 @@ final class AdminServer {
                     });
                 }
             }
+            if (c.get("host_statuses") instanceof List<?> hosts) {
+                for (Object h : hosts) {
+                    Map<?, ?> host = (Map<?, ?>) h;
+                    sb.append(name).append("::").append(host.get("address")).append("::hostname::")
+                            .append(host.get("hostname")).append('\n');
+                    sb.append(name).append("::").append(host.get("address")).append("::weight::")
+                            .append(host.get("weight")).append('\n');
+                }
+            }
+            if (c.get("last_error") != null) sb.append(name).append("::last_error::").append(c.get("last_error")).append('\n');
             if (c.get("connection_pool") instanceof Map<?, ?> pool) {
                 pool.forEach((k, v) -> sb.append(name).append("::connection_pool::").append(k).append("::").append(v)
                         .append('\n'));

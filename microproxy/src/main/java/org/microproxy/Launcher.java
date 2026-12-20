@@ -96,6 +96,8 @@ public final class Launcher {
               --reverse-cluster <cluster>  reverse proxy to several upstreams: a named group of servers,
                                            <name>=<scheme>://<host>:<port>[*<weight>][,...]
                                            [balance:round_robin|least_request|random]
+                                           [discovery:static|strict_dns] [dns_refresh_ms:<ms>]
+                                           [dns_family:v4_preferred|auto|v4_only|v6_only|all]
                                            [connect_timeout_ms:<ms>] (scheme http, https or h2c;
                                            repeatable)
               --reverse-route <route>      which requests go to which clusters: conditions, all of

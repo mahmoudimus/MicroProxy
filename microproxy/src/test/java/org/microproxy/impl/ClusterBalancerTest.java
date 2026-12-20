@@ -5,7 +5,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.BitSet;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.Deque;
 import java.util.List;
 import java.util.function.Predicate;
@@ -32,8 +33,8 @@ class ClusterBalancerTest {
     }
 
     private static int pick(ClusterBalancer b, Predicate<String> inService, int... tried) {
-        BitSet set = new BitSet();
-        for (int t : tried) set.set(t);
+        Set<String> set = new HashSet<>();
+        for (int t : tried) set.add("e" + t + ":80");
         try (ClusterBalancer.Lease lease = b.pick(set, inService)) {
             return lease.index();
         }
@@ -68,7 +69,7 @@ class ClusterBalancerTest {
     void anEndpointOutOfServiceIsPassedOver() {
         ClusterBalancer b = balancer(LoadBalancing.ROUND_ROBIN, 1, 1, 1);
         assertEquals("0202", picks(b, 4, e -> !e.equals("e1:80")));
-        assertNull(b.pick(new BitSet(), e -> false), "none in service");
+        assertNull(b.pick(Set.of(), e -> false), "none in service");
     }
 
     @Test
@@ -97,7 +98,7 @@ class ClusterBalancerTest {
     void leastRequestTakesTheLessBusyOfTwoDrawn() {
         ClusterBalancer b = balancer(LoadBalancing.LEAST_REQUEST, 1, 1, 1);
         numbers.addAll(List.of(0, 0));
-        ClusterBalancer.Lease held = b.pick(new BitSet(), ALL);
+        ClusterBalancer.Lease held = b.pick(Set.of(), ALL);
         assertEquals(0, held.index(), "idle both: the first drawn");
         assertEquals(1, b.active(0));
         // Draws 0 (busy) and then, of the other two, 1 (idle).
@@ -116,13 +117,13 @@ class ClusterBalancerTest {
     void leastRequestWeighsTheRequestsInProgress() {
         ClusterBalancer b = balancer(LoadBalancing.LEAST_REQUEST, 1, 3);
         Predicate<String> second = e -> e.equals("e1:80");
-        ClusterBalancer.Lease one = b.pick(new BitSet(), second);
-        ClusterBalancer.Lease two = b.pick(new BitSet(), second);
-        ClusterBalancer.Lease other = b.pick(new BitSet(), e -> e.equals("e0:80"));
+        ClusterBalancer.Lease one = b.pick(Set.of(), second);
+        ClusterBalancer.Lease two = b.pick(Set.of(), second);
+        ClusterBalancer.Lease other = b.pick(Set.of(), e -> e.equals("e0:80"));
         // Two for a weight of 3 is less than one for a weight of 1.
         numbers.addAll(List.of(0, 0));
         assertEquals(1, pick(b, ALL));
-        ClusterBalancer.Lease three = b.pick(new BitSet(), second);
+        ClusterBalancer.Lease three = b.pick(Set.of(), second);
         // Three for 3 is as much as one for 1: the first drawn.
         numbers.addAll(List.of(0, 0));
         assertEquals(0, pick(b, ALL));

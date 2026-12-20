@@ -162,6 +162,13 @@ class ServerConnection {
      * max_requests_per_connection}. Only the thread of the exchange that has the connection counts.
      */
     volatile int requests;
+    /**
+     * For a connection to a strict DNS cluster's member: whether its {@code host:port} is any
+     * cluster's member still; once it is not, the connection is retired ({@link #retireIfDue}).
+     * Null for any other connection.
+     */
+    volatile java.util.function.Predicate<String> stillMember;
+
     /** The upstream limits retired the connection: it is closed, never reused ({@link #retireIfDue}). */
     private final AtomicBoolean retired = new AtomicBoolean();
     /**
@@ -700,6 +707,27 @@ class ServerConnection {
     }
 
     /**
+     * The address the connection goes to left its cluster ({@link ClusterDns}): it is never used
+     * again for another request. If it is still {@code owner}'s (or no client's) and no exchange
+     * has it, it is no one's from now on, and the caller closes it, whoever else forgets it; if
+     * one has it, that exchange closes it as it ends ({@link #finish}, {@link #retireIfDue}); if
+     * another has it (given up to the pool meanwhile), that one decides.
+     *
+     * @return whether the caller closes it now
+     */
+    boolean leaveCluster(Object owner) {
+        idleLock.lock();
+        try {
+            retired.set(true);
+            if (inExchange || this.owner != null && this.owner != owner) return false;
+            this.owner = GIVEN_UP;
+            return true;
+        } finally {
+            idleLock.unlock();
+        }
+    }
+
+    /**
      * {@code owner} gives the connection up (its client closes, or the connection goes back to the
      * pool): it is no one's from now on, until the pool hands it out ({@link #handedOut}). If no
      * exchange has it, the caller pools or closes it; if one has it, that exchange closes it as it
@@ -842,7 +870,14 @@ class ServerConnection {
      */
     boolean retireIfDue(UpstreamConnectionLimits limits) {
         if (retired.get()) return true;
-        if (multiplexed() || http2 || !limits.any()) return false;
+        if (multiplexed() || http2) return false;
+        java.util.function.Predicate<String> member = stillMember;
+        if (member != null && !member.test(hostAndPort)) {
+            // (Its member left every cluster: see ClientConnection#leftClusters.)
+            retired.set(true);
+            return true;
+        }
+        if (!limits.any()) return false;
         UpstreamConnectionLimits.Reason reason = limits.due(requests, openedAt, System.nanoTime());
         if (reason == null) return false;
         if (retired.compareAndSet(false, true)) {

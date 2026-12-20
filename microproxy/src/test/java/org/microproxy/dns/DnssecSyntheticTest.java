@@ -187,6 +187,97 @@ class DnssecSyntheticTest {
     }
 
     @Test
+    void lookupAllAsksForBothFamiliesWhereLookupStopsAtIpv4() throws Exception {
+        DnssecHostResolver resolver = SignedZones.resolver();
+        assertEquals(List.of("192.0.2.5"), addresses(resolver.lookup("dual.test")));
+        DnssecHostResolver.Resolution all = resolver.lookupAll("dual.test");
+        assertEquals(List.of("192.0.2.5", "2001:db8:0:0:0:0:0:5"), addresses(all));
+        assertTrue(all.secure());
+        // (Cached apart: the one-family answer is not the other lookup's, either way round.)
+        assertEquals(List.of("192.0.2.5"), addresses(resolver.lookup("dual.test")));
+        assertEquals(List.of("192.0.2.4"), addresses(resolver.lookupAll("v4.test")));
+        assertTrue(resolver.lookupAll("v4.test").secure());
+        DnssecHostResolver.Resolution v6 = resolver.lookupAll("v6.test");
+        assertEquals(List.of("2001:db8:0:0:0:0:0:6"), addresses(v6));
+        assertTrue(v6.secure());
+        assertEquals(List.of("2001:db8:0:0:0:0:0:6"), addresses(resolver.lookup("v6.test")));
+        assertThrows(UnknownHostException.class, () -> SignedZones.resolver().lookupAll("missing.test"));
+    }
+
+    @Test
+    void aLookupOfOneFamilyAsksOnlyForItsRecords() throws Exception {
+        DnssecHostResolver resolver = SignedZones.resolver();
+        // (partial.test's IPv6 query fails, bogus6.test's IPv6 answer is forged: never asked here.)
+        DnssecHostResolver.Resolution v4 = resolver.lookup("partial.test", DnssecHostResolver.Families.IPV4);
+        assertEquals(List.of("192.0.2.7"), addresses(v4));
+        assertTrue(v4.secure());
+        assertEquals(List.of("192.0.2.8"), addresses(resolver.lookup("bogus6.test", DnssecHostResolver.Families.IPV4)));
+        assertEquals(List.of("192.0.2.8"), addresses(resolver.lookup("bogus6.test")));
+        DnssecHostResolver.Resolution v6 = resolver.lookup("partial6.test", DnssecHostResolver.Families.IPV6);
+        assertEquals(List.of("2001:db8:0:0:0:0:0:7"), addresses(v6));
+        assertTrue(v6.secure());
+        assertThrows(UnknownHostException.class, () -> resolver.lookup("v4.test", DnssecHostResolver.Families.IPV6));
+        assertThrows(UnknownHostException.class, () -> resolver.lookup("partial.test", DnssecHostResolver.Families.IPV6));
+        assertThrows(UnknownHostException.class, () -> resolver.lookup("partial6.test", DnssecHostResolver.Families.IPV4));
+    }
+
+    @Test
+    void bothFamiliesTakeOneFamilysAnswerWhenTheOtherQueryFailsButNeverABogusOne() throws Exception {
+        java.util.Map<String, byte[]> responses = SignedZones.responses();
+        DnssecHostResolver resolver = SignedZones.resolver(responses);
+        DnssecHostResolver.Resolution v4 = resolver.lookupAll("partial.test");
+        assertEquals(List.of("192.0.2.7"), addresses(v4));
+        assertFalse(v4.secure(), "an answer missing for IPv6 is not proven absent");
+        DnssecHostResolver.Resolution v6 = resolver.lookup("partial6.test", DnssecHostResolver.Families.BOTH);
+        assertEquals(List.of("2001:db8:0:0:0:0:0:7"), addresses(v6));
+        assertFalse(v6.secure());
+        assertThrows(DnssecValidationException.class, () -> resolver.lookupAll("bogus6.test"));
+        // Not kept: once the IPv6 query answers, both families are there.
+        SignedZones.putAaaa(responses, "partial.test.", 7);
+        DnssecHostResolver.Resolution both = resolver.lookupAll("partial.test");
+        assertEquals(List.of("192.0.2.7", "2001:db8:0:0:0:0:0:7"), addresses(both));
+        assertTrue(both.secure());
+        // A name neither of whose queries answers fails.
+        assertThrows(UnknownHostException.class, () -> resolver.lookupAll("nowhere.test"));
+    }
+
+    @Test
+    void twoFamiliesAreSecureOnlyIfBothAnswersAreAndTheShortestTtlCounts() {
+        List<DnsRecord> v4Records = List.of(a("x.test.", 192, 0, 2, 1));
+        // (The record's type does not matter to the combination.)
+        List<DnsRecord> v6Records = List.of(a("x.test.", 192, 0, 2, 2));
+        DnssecValidator.Answer v4 = new DnssecValidator.Answer(v4Records, true, 300);
+        DnssecValidator.Answer v4Insecure = new DnssecValidator.Answer(v4Records, false, 300);
+        DnssecValidator.Answer v6 = new DnssecValidator.Answer(v6Records, true, 120);
+        DnssecValidator.Answer v6Insecure = new DnssecValidator.Answer(v6Records, false, 120);
+        DnssecValidator.Answer noneProven = new DnssecValidator.Answer(List.of(), true, 60);
+        DnssecValidator.Answer noneUnproven = new DnssecValidator.Answer(List.of(), false, 60);
+        assertTrue(DnssecHostResolver.secure(v4, v6, true));
+        assertFalse(DnssecHostResolver.secure(v4, v6Insecure, true), "an unvalidated IPv6 answer");
+        assertFalse(DnssecHostResolver.secure(v4Insecure, v6, true), "an unvalidated IPv4 answer");
+        assertTrue(DnssecHostResolver.secure(v4, noneProven, true));
+        assertFalse(DnssecHostResolver.secure(v4, noneUnproven, true), "an unproven absence of IPv6 addresses");
+        assertFalse(DnssecHostResolver.secure(noneUnproven, v6, true), "an unproven absence of IPv4 addresses");
+        // lookup: the IPv4 answer alone, or the IPv6 one asked for after an empty IPv4 one.
+        assertTrue(DnssecHostResolver.secure(v4, null, false));
+        assertFalse(DnssecHostResolver.secure(null, v6Insecure, false), "IPv6 alone");
+        assertTrue(DnssecHostResolver.secure(null, v6, false));
+        assertEquals(120, DnssecHostResolver.ttl(null, v6));
+        assertFalse(DnssecHostResolver.secure(v4Insecure, null, false));
+        assertTrue(DnssecHostResolver.secure(noneUnproven, v6, false));
+        assertFalse(DnssecHostResolver.secure(noneProven, v6Insecure, false));
+        assertEquals(120, DnssecHostResolver.ttl(v4, v6));
+        assertEquals(100, DnssecHostResolver.ttl(new DnssecValidator.Answer(v4Records, true, 100), v6));
+        assertEquals(300, DnssecHostResolver.ttl(v4, noneProven), "an empty answer's TTL says nothing");
+        assertEquals(120, DnssecHostResolver.ttl(noneProven, v6));
+        assertEquals(300, DnssecHostResolver.ttl(v4, null));
+    }
+
+    private static List<String> addresses(DnssecHostResolver.Resolution r) {
+        return r.addresses().stream().map(java.net.InetAddress::getHostAddress).toList();
+    }
+
+    @Test
     void nonexistentNamesAndLiteralsResolveSensibly() throws Exception {
         UnknownHostException e = assertThrows(UnknownHostException.class, () -> resolver().lookup("missing.test"));
         assertFalse(e instanceof DnssecValidationException);

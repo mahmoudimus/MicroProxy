@@ -37,7 +37,9 @@ record UpstreamConnectionLimits(int maxRequests, long maxDurationNanos, long dra
         /** It carried {@link #maxRequests} requests ({@code upstream_cx_max_requests}). */
         MAX_REQUESTS("max requests per connection"),
         /** It lived {@link #maxDurationNanos} ({@code upstream_cx_max_duration_reached}). */
-        MAX_DURATION("max connection duration");
+        MAX_DURATION("max connection duration"),
+        /** Its server's address left the cluster's DNS answer: counted by the cluster's discovery, not here. */
+        REMOVED("its address left the cluster");
 
         private final String description;
 
@@ -47,7 +49,11 @@ record UpstreamConnectionLimits(int maxRequests, long maxDurationNanos, long dra
 
         /** Counts a connection retired for this reason in {@code cluster}. */
         void count(ProxyStats.ClusterStats cluster) {
-            (this == MAX_REQUESTS ? cluster.cxMaxRequests : cluster.cxMaxDurationReached).inc();
+            switch (this) {
+                case MAX_REQUESTS -> cluster.cxMaxRequests.inc();
+                case MAX_DURATION -> cluster.cxMaxDurationReached.inc();
+                case REMOVED -> {}
+            }
         }
 
         @Override

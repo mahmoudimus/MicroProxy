@@ -92,6 +92,8 @@ final class SharedConnectionPool {
                 ArrayDeque<ServerConnection> candidates = idle.get(poolKey);
                 while (candidates != null && !candidates.isEmpty()) {
                     ServerConnection c = candidates.pollFirst();
+                    // (No key is kept without idle connections: addresses come and go.)
+                    if (candidates.isEmpty()) idle.remove(poolKey);
                     idleSince.remove(c);
                     if (c.isOpen() && !c.take(limits)) {
                         // Past its upstream max_connection_duration while it was idle.
@@ -219,6 +221,39 @@ final class SharedConnectionPool {
                 removeIdle(connection);
                 forget(connection);
             }
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * {@code hostsAndPorts} left their clusters: their idle connections are taken out of the pool
+     * now, and the returned action closes them. Those in use are not kept when they are given back
+     * ({@link ServerConnection#stillMember}).
+     */
+    Runnable retiring(ClusterDns.Gone hostsAndPorts) {
+        if (hostsAndPorts.isEmpty()) return () -> {};
+        List<ServerConnection> toClose = new ArrayList<>();
+        lock.lock();
+        try {
+            for (ServerConnection c : List.copyOf(idleSince.keySet())) {
+                if (hostsAndPorts.of(c.hostAndPort, c.poolKey, c.key)) {
+                    removeIdle(c);
+                    forget(c);
+                    toClose.add(c);
+                }
+            }
+        } finally {
+            lock.unlock();
+        }
+        return () -> ServerConnection.forEachOnItsOwn(toClose, ServerConnection::close);
+    }
+
+    /** How many keys have idle connections (for tests): none is kept with none. */
+    int idleKeys() {
+        lock.lock();
+        try {
+            return idle.size();
         } finally {
             lock.unlock();
         }

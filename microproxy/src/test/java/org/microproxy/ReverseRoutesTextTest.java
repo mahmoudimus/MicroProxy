@@ -1,6 +1,7 @@
 package org.microproxy;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.microproxy.ReverseRoutes.route;
@@ -62,6 +63,55 @@ class ReverseRoutesTextTest {
                 .endpoint("::1", 80, 2).endpoint("b", 81).loadBalancing(LoadBalancing.RANDOM).build().toString());
     }
 
+    @Test
+    void aStrictDnsClusterIsReadAndWrittenBack() {
+        UpstreamCluster web = UpstreamCluster.builder("web", "https").endpoint("web.test", 8443)
+                .endpoint("b.test", 8443, 2).discovery(UpstreamCluster.Discovery.STRICT_DNS)
+                .dnsRefresh(java.time.Duration.ofSeconds(10)).dnsFamily(UpstreamCluster.DnsFamily.ALL).build();
+        assertEquals(web, UpstreamCluster.parse(
+                "web=https://web.test:8443, b.test:8443*2 discovery:STRICT_DNS dns_refresh_ms:10000 dns_family:All"));
+        assertEquals("web=https://web.test:8443,b.test:8443*2 discovery:strict_dns dns_refresh_ms:10000 dns_family:all",
+                web.toString());
+        // (The defaults are not written: 5 seconds, v4_preferred.)
+        UpstreamCluster plain = UpstreamCluster.parse("w=http://a.test:80 discovery:strict_dns dns_refresh_ms:5000"
+                + " dns_family:v4_preferred");
+        assertEquals("w=http://a.test:80 discovery:strict_dns", plain.toString());
+        assertEquals(java.time.Duration.ofSeconds(5), plain.dnsRefresh());
+        assertEquals(UpstreamCluster.DnsFamily.V4_PREFERRED, plain.dnsFamily());
+        assertEquals(UpstreamCluster.Discovery.STATIC, UpstreamCluster.parse("s=http://a.test:80").discovery());
+        assertEquals("s=http://a.test:80", UpstreamCluster.parse("s=http://a.test:80 discovery:static").toString());
+        for (UpstreamCluster.DnsFamily family : UpstreamCluster.DnsFamily.values()) {
+            for (long ms : new long[] {500, 5000, 86_400_000}) {
+                UpstreamCluster c = UpstreamCluster.builder("c", "h2c").endpoint("x.test", 1)
+                        .discovery(UpstreamCluster.Discovery.STRICT_DNS).dnsRefresh(java.time.Duration.ofMillis(ms))
+                        .dnsFamily(family).build();
+                assertEquals(c, UpstreamCluster.parse(c.toString()), c.toString());
+            }
+        }
+        assertNotEquals(web, UpstreamCluster.builder("web", "https").endpoint("web.test", 8443)
+                .endpoint("b.test", 8443, 2).build(), "the discovery is part of the cluster");
+        java.util.function.Supplier<UpstreamCluster.Builder> same = () -> UpstreamCluster.builder("web", "https")
+                .endpoint("web.test", 8443).endpoint("b.test", 8443, 2).discovery(UpstreamCluster.Discovery.STRICT_DNS);
+        assertEquals(web, same.get().dnsRefresh(java.time.Duration.ofSeconds(10)).dnsFamily(UpstreamCluster.DnsFamily.ALL)
+                .build());
+        assertEquals(web.hashCode(), same.get().dnsRefresh(java.time.Duration.ofSeconds(10))
+                .dnsFamily(UpstreamCluster.DnsFamily.ALL).build().hashCode());
+        assertNotEquals(web, same.get().dnsRefresh(java.time.Duration.ofSeconds(11))
+                .dnsFamily(UpstreamCluster.DnsFamily.ALL).build(), "and its refresh interval");
+        assertNotEquals(web, same.get().dnsRefresh(java.time.Duration.ofSeconds(10))
+                .dnsFamily(UpstreamCluster.DnsFamily.AUTO).build(), "and its family");
+    }
+
+    @Test
+    void aRefreshIntervalIsWholeMilliseconds() {
+        UpstreamCluster.Builder b = UpstreamCluster.builder("c", "http").endpoint("x.test", 1)
+                .discovery(UpstreamCluster.Discovery.STRICT_DNS);
+        refused(() -> b.dnsRefresh(java.time.Duration.ofNanos(500_000_001)), "", "a cluster's DNS refresh interval"
+                + " is in whole milliseconds");
+        refused(() -> b.dnsRefresh(java.time.Duration.ofMillis(499)), "", "500 ms to 24 hours: 499 ms");
+        refused(() -> b.dnsRefresh(java.time.Duration.ofHours(24).plusMillis(1)), "", "500 ms to 24 hours");
+    }
+
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
         "''                              | expected <name>=<scheme>://",
@@ -103,6 +153,16 @@ class ReverseRoutesTextTest {
         "api=http://a:80 balance:        | unknown balance: \"\"",
         "api=http://a:80 balance:hash    | unknown balance: \"hash\" (expected round_robin, least_request or random)",
         "api=http://a:80 balance:random balance:random | balance is given twice",
+        "api=http://a:80 balance        | \"balance\" is not an option",
+        "api=http://a:80 discovery:eds  | unknown discovery: \"eds\" (expected static or strict_dns)",
+        "api=http://a:80 discovery:strict_dns discovery:static | discovery is given twice",
+        "api=http://a:80 dns_refresh_ms:1000 | the cluster api has a DNS refresh interval or family, which only a cluster with discovery strict_dns has",
+        "api=http://a:80 discovery:static dns_family:all | the cluster api has a DNS refresh interval or family",
+        "api=http://a:80 discovery:strict_dns dns_refresh_ms:499 | a cluster's DNS refresh interval is 500 ms to 24 hours: 499 ms",
+        "api=http://a:80 discovery:strict_dns dns_refresh_ms:86400001 | a cluster's DNS refresh interval is 500 ms to 24 hours: 86400001 ms",
+        "api=http://a:80 discovery:strict_dns dns_refresh_ms:1.5 | invalid dns_refresh_ms: \"1.5\"",
+        "api=http://a:80 discovery:strict_dns dns_refresh_ms:-5 | invalid dns_refresh_ms: \"-5\"",
+        "api=http://a:80 discovery:strict_dns dns_family:v5 | unknown dns_family: \"v5\" (expected v4_preferred, auto, v4_only, v6_only or all)",
     })
     void aClustersMistakesAreNamed(String text, String problem) {
         refused(() -> UpstreamCluster.parse(text), "the cluster \"" + text + "\": ", problem);

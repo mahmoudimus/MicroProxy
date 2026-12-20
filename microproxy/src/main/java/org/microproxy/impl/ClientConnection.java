@@ -1786,6 +1786,28 @@ final class ClientConnection implements Runnable {
         }
     }
 
+    /**
+     * {@code hostsAndPorts} left their clusters (or their names left those addresses): this client's
+     * connections to them that no exchange has are given up now, and the returned action closes them; the others close as their
+     * exchanges end.
+     */
+    Runnable leftClusters(ClusterDns.Gone hostsAndPorts) {
+        List<ServerConnection> leaving = new ArrayList<>();
+        for (ServerConnection c : List.copyOf(serverConnections.values())) {
+            if (!hostsAndPorts.of(c.hostAndPort, c.key)) continue;
+            if (!c.leaveCluster(this)) continue;
+            serverConnections.remove(c.key, c);
+            leaving.add(c);
+        }
+        // (An HTTP/2 or HTTP/3 client's streams keep theirs apart.)
+        StreamServerConnections streams = streamConnections;
+        Runnable theirs = streams != null ? streams.leftClusters(hostsAndPorts) : () -> {};
+        return () -> {
+            ServerConnection.forEachOnItsOwn(leaving, ServerConnection::close);
+            theirs.run();
+        };
+    }
+
     /** Gives up the server connections of the session served now (not its streams'). */
     private void releaseSessionConnections() {
         ServerConnection.forEachOnItsOwn(List.copyOf(serverConnections.values()), c -> {
@@ -3695,7 +3717,8 @@ final class ClientConnection implements Runnable {
                 LOG.log(Level.DEBUG, ex.log + "routed to " + endpoint.hostAndPort() + " of the cluster " + cluster.name());
             }
             if (!server.keepHostHeader || !ex.request.headers().contains(HttpHeaderNames.HOST)) {
-                ex.request.headers().set(HttpHeaderNames.HOST, endpoint.hostHeader());
+                // (A member a name was looked up to is asked for by that name.)
+                ex.request.headers().set(HttpHeaderNames.HOST, target.member().named().hostHeader());
                 ex.clusterHostSupplied = true;
             }
             return proxyRequest(ex, endpoint.hostAndPort(), endpoint.tls(), endpoint.h2c());
@@ -3754,6 +3777,19 @@ final class ClientConnection implements Runnable {
         }
     }
 
+    /**
+     * Marks {@code conn}, made for the exchange's member of a strict DNS cluster, so that it is not
+     * kept or pooled once that {@code host:port} is no cluster's member ({@link
+     * ServerConnection#stillMember}): one made as the member left, after the connections to it
+     * were closed ({@link #leftClusters}), is closed as its exchange ends.
+     */
+    private void member(Exchange ex, ServerConnection conn) {
+        ClusterTarget target = ex.clusterTarget;
+        if (target != null && target.cluster().cluster().discovery() == org.microproxy.UpstreamCluster.Discovery.STRICT_DNS) {
+            conn.stillMember = server::clusterMember;
+        }
+    }
+
     /** What failures call a cluster none of whose endpoints can be named. */
     private static String clusterName(ClusterBalancer cluster) {
         return "cluster:" + cluster.name();
@@ -3784,13 +3820,17 @@ final class ClientConnection implements Runnable {
     private boolean moveToNextEndpoint(Exchange ex) {
         ClusterTarget target = ex.clusterTarget;
         org.microproxy.ReverseProxyMode before = target.endpoint();
+        // (A member a name was looked up to is asked for by that name: its Host is the name's.)
+        String beforeHost = target.member().named().hostHeader();
+        String beforeName = target.member().name();
         if (!target.next(hostAndPort -> endpointInService(ex, hostAndPort))) return false;
         org.microproxy.ReverseProxyMode endpoint = target.endpoint();
-        if (endpoint.equals(before)) return true;
+        // (The same address, which another name answers now, is asked for by that name.)
+        if (endpoint.equals(before) && java.util.Objects.equals(target.member().name(), beforeName)) return true;
         // (The proxy's own Host for the endpoint, unless a filter changed it; never the client's kept one.)
         if ((!server.keepHostHeader || ex.clusterHostSupplied)
-                && before.hostHeader().equals(ex.request.headers().get(HttpHeaderNames.HOST))) {
-            ex.request.headers().set(HttpHeaderNames.HOST, endpoint.hostHeader());
+                && beforeHost.equals(ex.request.headers().get(HttpHeaderNames.HOST))) {
+            ex.request.headers().set(HttpHeaderNames.HOST, target.member().named().hostHeader());
         }
         if (ProxyUtils.isAbsoluteUri(ex.request.uri())) toEndpointForm(ex, false);
         if (LOG.isLoggable(Level.DEBUG)) {
@@ -4191,6 +4231,12 @@ final class ClientConnection implements Runnable {
         boolean retrying = false;
         // The stream a relay's tunnel left unprocessed: the request goes again, on another tunnel if it can.
         ServerConnection unprocessed = null;
+        // The request goes again to another endpoint of its cluster: after a retry's backoff, or
+        // at once when its member left the cluster since it was picked.
+        boolean reselect = false;
+        // The last attempt found its connection stale: is its member still there? (Asked once the
+        // connection has closed, which may take the time a lookup needs to change the members.)
+        boolean staleRetry = false;
         for (int attempt = 0; ; attempt++) {
             if (retrying) {
                 retrying = false;
@@ -4208,13 +4254,29 @@ final class ClientConnection implements Runnable {
                 }
                 // The duration limit came during the wait: no attempt after it.
                 if (ex.durationUp() && !ex.durationHandled) return durationReachedUnsent(ex);
+                reselect = true;
+            }
+            if (staleRetry) {
+                staleRetry = false;
+                // (Its member left the cluster since it was picked, or as the stale connection closed:
+                // another one, not the address that left.)
+                if (ex.clusterTarget != null && ex.clusterTarget.memberLeft()) reselect = true;
+            }
+            if (reselect) {
+                reselect = false;
                 if (ex.clusterTarget != null) {
+                    String nameBefore = ex.clusterTarget.member().name();
                     if (!moveToNextEndpoint(ex)) {
                         return respondFailure(ex, new ProxyFailure.NoHealthyUpstream(
                                 clusterName(ex.clusterTarget.cluster())), false);
                     }
                     String next = ex.clusterTarget.endpoint().hostAndPort();
-                    if (!next.equals(hostAndPort)) {
+                    // (The same address as another name's is another server: its TLS identity is that name.)
+                    boolean renamed = !java.util.Objects.equals(ex.clusterTarget.member().name(), nameBefore);
+                    if (!next.equals(hostAndPort) || renamed) {
+                        ex.tlsIdentityFor = null;
+                        // (The chained proxy lookup was for the other name's request: asked again.)
+                        if (renamed) ex.looked = false;
                         // Everything that depends on the server's address is of the new endpoint from here
                         // on. (Its cluster has one scheme: the mode, and what it allows, stay.)
                         hostAndPort = next;
@@ -4469,6 +4531,7 @@ final class ClientConnection implements Runnable {
                     } else {
                         LOG.log(Level.DEBUG, ex.log + "retrying on a new connection after stale " + conn);
                         conn.closedByServer = true;
+                        staleRetry = true;
                         if (ex.body instanceof ReplayableBody kept) {
                             // The body goes again from its start; a user already sending it needs no 100 (Continue).
                             if (kept.started()) ex.request.headers().remove(HttpHeaderNames.EXPECT);
@@ -7988,6 +8051,7 @@ final class ClientConnection implements Runnable {
                 hostAndPort, hop.chained, identity, true, carrier,
                 in, out, tunnel.remoteAddress, serverContext, server.trackers);
         holder[0] = conn;
+        member(ex, conn);
         conn.transport = tunnel instanceof Http2UpstreamStream ? carrier : tunnel.transport;
         conn.through = tunnel;
         conn.cluster = tunnel.cluster;
@@ -10319,6 +10383,7 @@ final class ClientConnection implements Runnable {
             holder[0] = new ServerConnection(mode + "|" + hostAndPort, hostAndPort, proxy, identity, mode != Mode.PLAIN,
                     active, reader, output, remote, serverContext, server.trackers);
             ServerConnection created = holder[0];
+            member(ex, created);
             created.outlierKey = OutlierDetector.key(seen, hostAndPort);
             created.outlierCluster = server.stats.cluster(seen, hostAndPort);
             created.transport = plain;
@@ -10684,6 +10749,7 @@ final class ClientConnection implements Runnable {
                     output,
                     stream.remoteAddress, new FullFlowContext(ex.flow, hostAndPort, proxy, stream.remoteAddress,
                             serverSession(holder)), server.trackers);
+            member(ex, conn);
             holder[0] = conn;
             conn.outlierKey = stream.outlierKey;
             conn.outlierCluster = stream.outlierCluster;
@@ -10819,7 +10885,8 @@ final class ClientConnection implements Runnable {
     /**
      * The TLS identity the filters chose for {@code ex}'s connections to {@code hostAndPort}
      * ({@link HttpFilters#proxyToServerTlsIdentity}), or null for the default: asked once per
-     * exchange and server.
+     * exchange and server, and again when a retry goes to the same address under another member's
+     * name (which resets {@link Exchange#tlsIdentityFor}).
      */
     private TlsServerIdentity tlsIdentity(Exchange ex, String hostAndPort) {
         if (!hostAndPort.equals(ex.tlsIdentityFor)) {
@@ -10829,10 +10896,32 @@ final class ClientConnection implements Runnable {
             } catch (RuntimeException e) {
                 LOG.log(Level.WARNING, ex.log + "proxyToServerTlsIdentity threw; using the default identity", e);
             }
+            if (identity == null) identity = memberIdentity(ex, hostAndPort);
             ex.tlsIdentity = identity;
             ex.tlsIdentityFor = hostAndPort;
         }
         return ex.tlsIdentity;
+    }
+
+    /**
+     * The identity of a strict DNS cluster's member, an address its endpoint's name was looked up
+     * to, when {@code hostAndPort} is the member {@code ex} is routed to: the name, as SNI and for
+     * the certificate (only for the certificate when SNI cannot carry it); null for any other.
+     */
+    private static TlsServerIdentity memberIdentity(Exchange ex, String hostAndPort) {
+        ClusterTarget target = ex.clusterTarget;
+        ClusterBalancer.Member member = target == null ? null : target.member();
+        if (member == null || member.name() == null || !member.key().equals(hostAndPort)) return null;
+        return memberIdentity(member.name());
+    }
+
+    /** The TLS identity of a member looked up by {@code name}: the name, as SNI if SNI can carry it. */
+    static TlsServerIdentity memberIdentity(String name) {
+        try {
+            return new TlsServerIdentity(name, null);
+        } catch (IllegalArgumentException e) {
+            return new TlsServerIdentity(null, name);
+        }
     }
 
     /**
@@ -10843,7 +10932,12 @@ final class ClientConnection implements Runnable {
     private String tlsIdentityKey(Exchange ex, Mode mode, String hostAndPort) {
         if (mode != Mode.TLS) return "";
         TlsServerIdentity identity = tlsIdentity(ex, hostAndPort);
-        return identity == null ? "" : "|sni=" + identity.serverName() + "|verify=" + identity.verificationHost();
+        return identity == null ? "" : identityKey(identity);
+    }
+
+    /** What a connection's keys carry of the TLS identity it was made with ({@link #tlsIdentityKey}). */
+    static String identityKey(TlsServerIdentity identity) {
+        return "|sni=" + identity.serverName() + "|verify=" + identity.verificationHost();
     }
 
     /**
