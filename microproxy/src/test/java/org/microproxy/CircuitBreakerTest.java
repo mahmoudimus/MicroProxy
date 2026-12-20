@@ -49,6 +49,8 @@ class CircuitBreakerTest {
 
     private final CountDownLatch gate = new CountDownLatch(1);
     private final AtomicInteger arrived = new AtomicInteger();
+    /** The request targets the origins got, as their request lines had them. */
+    private final List<String> targets = new java.util.concurrent.CopyOnWriteArrayList<>();
     private final List<HttpClient> clients = new ArrayList<>();
     private final RecordedFlows flows = new RecordedFlows();
     private final StatsRegistry stats = StatsRegistry.create();
@@ -58,8 +60,14 @@ class CircuitBreakerTest {
 
     @BeforeEach
     void setUp() {
-        // /slow/... waits at the origin until the gate opens; anything else is answered at once.
-        origin = TestSupport.origin(exchange -> {
+        origin = TestSupport.origin(slowOrHandled());
+        other = TestSupport.origin(TestSupport.fixed(200, "other"));
+    }
+
+    /** /slow/... waits at the origin until the gate opens; anything else is answered at once. */
+    private com.sun.net.httpserver.HttpHandler slowOrHandled() {
+        return exchange -> {
+            targets.add(exchange.getRequestURI().toString());
             if (exchange.getRequestURI().getPath().startsWith("/slow")) {
                 arrived.incrementAndGet();
                 try {
@@ -69,8 +77,7 @@ class CircuitBreakerTest {
                 }
             }
             TestSupport.fixed(200, "ok").handle(exchange);
-        });
-        other = TestSupport.origin(TestSupport.fixed(200, "other"));
+        };
     }
 
     @AfterEach
@@ -214,6 +221,350 @@ class CircuitBreakerTest {
         }
         eventually("the kept connection released", () -> CircuitBreakerProbe.connections(proxy, target) == 0);
         assertEquals(200, send(proxy, url(origin, "/four")).statusCode());
+    }
+
+    /**
+     * A kept-alive connection that the server's breaker refuses after the hook (another request
+     * took the server's one place meanwhile) leaves the request to the next candidate of its route,
+     * as a request with no connection at hand goes: the chained proxy, which has room. The refusal
+     * is counted once.
+     */
+    @Test
+    void aKeptConnectionTheServersBreakerRefusesLeavesTheRequestToTheNextCandidate() throws Exception {
+        HttpProxyServer chained = proxies.start(TestBootstrap.bootstrap());
+        ChainedProxy next = ChainTestSupport.http(new InetSocketAddress("127.0.0.1", chained.getListenAddress().getPort()));
+        int port = origin.getAddress().getPort();
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap()
+                .withChainProxyManager((request, queue, details) -> {
+                    queue.add(ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION);
+                    queue.add(next);
+                })
+                .withCircuitBreakers(CircuitBreakers.unlimited()
+                        .forHost("127.0.0.1:" + port, new Thresholds(1024, 1024, 1, 3))));
+        try (java.net.Socket client = new java.net.Socket(TestSupport.LOOPBACK, proxy.getListenAddress().getPort())) {
+            client.setSoTimeout(20_000);
+            java.io.OutputStream out = client.getOutputStream();
+            java.io.InputStream in = client.getInputStream();
+            String target = "http://127.0.0.1:" + port;
+            out.write(("GET " + target + "/first HTTP/1.1\r\nHost: 127.0.0.1:" + port + "\r\n\r\n")
+                    .getBytes(java.nio.charset.StandardCharsets.ISO_8859_1));
+            out.flush();
+            String first = response(in);
+            assertTrue(first.startsWith("HTTP/1.1 200"), first);
+            // The server's one request, on another client connection.
+            CompletableFuture<HttpResponse<String>> held = sendAsync(proxy, url(origin, "/slow/1"));
+            eventually("the held request at the origin", () -> arrived.get() == 1);
+            out.write(("GET " + target + "/second HTTP/1.1\r\nHost: 127.0.0.1:" + port + "\r\n\r\n")
+                    .getBytes(java.nio.charset.StandardCharsets.ISO_8859_1));
+            out.flush();
+            String second = response(in);
+            assertTrue(second.startsWith("HTTP/1.1 200"), second);
+            gate.countDown();
+            assertEquals(200, held.get(30, TimeUnit.SECONDS).statusCode());
+        }
+        assertEquals(1, value(stats, "cluster.direct.upstream_rq_pending_overflow"));
+    }
+
+    /** Sends a GET for {@code path} on a kept-alive connection to the proxy. */
+    private static void request(java.io.OutputStream out, int port, String path) throws IOException {
+        out.write(("GET http://127.0.0.1:" + port + path + " HTTP/1.1\r\nHost: 127.0.0.1:" + port + "\r\n\r\n")
+                .getBytes(StandardCharsets.ISO_8859_1));
+        out.flush();
+    }
+
+    /**
+     * A kept-alive connection to a candidate after the route's first, which the server's breaker
+     * refuses: the refusal is counted, and the request goes to the route's other candidates, the
+     * refused one left out.
+     */
+    @Test
+    void aKeptConnectionRefusedAsALaterCandidateIsCountedAndLeftOut() throws Exception {
+        HttpProxyServer chained = proxies.start(TestBootstrap.bootstrap());
+        ChainedProxy next = ChainTestSupport.http(new InetSocketAddress("127.0.0.1", chained.getListenAddress().getPort()));
+        int port = origin.getAddress().getPort();
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap()
+                .withChainProxyManager((request, queue, details) -> {
+                    boolean second = request.uri().endsWith("/second");
+                    if (second) queue.add(next);
+                    queue.add(ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION);
+                    if (!second) queue.add(next);
+                })
+                .withCircuitBreakers(CircuitBreakers.unlimited()
+                        .forHost("127.0.0.1:" + port, new Thresholds(1024, 1024, 1, 3))));
+        try (Socket client = new Socket(TestSupport.LOOPBACK, proxy.getListenAddress().getPort())) {
+            client.setSoTimeout(20_000);
+            request(client.getOutputStream(), port, "/first");
+            String first = response(client.getInputStream());
+            assertTrue(first.startsWith("HTTP/1.1 200"), first);
+            // The server's one request, on another client connection.
+            CompletableFuture<HttpResponse<String>> held = sendAsync(proxy, url(origin, "/slow/1"));
+            eventually("the held request at the origin", () -> arrived.get() == 1);
+            request(client.getOutputStream(), port, "/second");
+            String second = response(client.getInputStream());
+            assertTrue(second.startsWith("HTTP/1.1 200"), second);
+            gate.countDown();
+            assertEquals(200, held.get(30, TimeUnit.SECONDS).statusCode());
+        }
+        assertEquals(1, value(stats, "cluster.direct.upstream_rq_pending_overflow"));
+    }
+
+    /**
+     * An intercepted session's pooled connection that the server's breaker refuses goes back to
+     * the shared pool for the route's next candidate: at the per-host limit, that candidate's lease
+     * takes its place rather than waiting for one and failing.
+     */
+    @Test
+    void aSessionsPooledConnectionTheBreakerRefusesGoesBackToThePoolForTheNextCandidate() throws Exception {
+        org.microproxy.tls.CertificateAuthority originCa =
+                org.microproxy.tls.CertificateAuthority.generate("Breaker Origin CA");
+        org.microproxy.tls.CertificateAuthority proxyCa =
+                org.microproxy.tls.CertificateAuthority.generate("Breaker Proxy CA");
+        com.sun.net.httpserver.HttpsServer secure =
+                TestSupport.httpsOrigin(originCa.serverContext("127.0.0.1"), slowOrHandled());
+        try {
+            HttpProxyServer chained = proxies.start(TestBootstrap.bootstrap());
+            ChainedProxy next = ChainTestSupport.http(
+                    new InetSocketAddress("127.0.0.1", chained.getListenAddress().getPort()));
+            int port = secure.getAddress().getPort();
+            HttpProxyServer proxy = start(TestBootstrap.bootstrap().withSharedServerConnectionPool(true)
+                    .withPoolSharedMitmConnections(true).withMaxConnectionsPerHost(2)
+                    .withManInTheMiddle(
+                            new org.microproxy.tls.CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
+                    .withChainProxyManager((request, queue, details) -> {
+                        queue.add(ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION);
+                        queue.add(next);
+                    })
+                    .withCircuitBreakers(CircuitBreakers.unlimited()
+                            .forHost("127.0.0.1:" + port, new Thresholds(1024, 1024, 1, 3))));
+            String base = "https://127.0.0.1:" + port;
+            try (HttpClient session = TestSupport.client(proxy, proxyCa.clientContext());
+                    HttpClient other = TestSupport.client(proxy, proxyCa.clientContext())) {
+                assertEquals(200, session.send(HttpRequest.newBuilder(URI.create(base + "/first")).build(),
+                        HttpResponse.BodyHandlers.ofString()).statusCode());
+                // The server's one request, in another session: the per-host limit's second connection.
+                CompletableFuture<HttpResponse<String>> held = other.sendAsync(
+                        HttpRequest.newBuilder(URI.create(base + "/slow/1")).build(), HttpResponse.BodyHandlers.ofString());
+                eventually("the held request at the origin", () -> arrived.get() == 1);
+                HttpResponse<String> second = session.send(HttpRequest.newBuilder(URI.create(base + "/second")).build(),
+                        HttpResponse.BodyHandlers.ofString());
+                assertEquals(200, second.statusCode(), second.body());
+                gate.countDown();
+                assertEquals(200, held.get(30, TimeUnit.SECONDS).statusCode());
+            }
+        } finally {
+            secure.stop(0);
+        }
+    }
+
+    /**
+     * A kept-alive connection the server's breaker refuses, and a route whose other candidate is a
+     * chained HTTP/2 proxy that leaves every stream unprocessed: that proxy gets as many streams as
+     * a route without the connection at hand gives it, no more.
+     */
+    @Test
+    void aRefusedKeptConnectionGivesAnHttp2ProxyNoExtraUnprocessedStream() throws Exception {
+        try (Http2ChainedProxyTest.GoingAwayProxy goingAway = new Http2ChainedProxyTest.GoingAwayProxy()) {
+            ChainedProxy p = new ChainedProxyAdapter() {
+                @Override
+                public InetSocketAddress getChainedProxyAddress() {
+                    return goingAway.address();
+                }
+
+                @Override
+                public boolean http2() {
+                    return true;
+                }
+            };
+            int port = origin.getAddress().getPort();
+            HttpProxyServer proxy = start(TestBootstrap.bootstrap()
+                    .withChainProxyManager((request, queue, details) -> {
+                        queue.add(ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION);
+                        queue.add(p);
+                    })
+                    .withCircuitBreakers(CircuitBreakers.unlimited()
+                            .forHost("127.0.0.1:" + port, new Thresholds(1024, 1024, 1, 3))));
+            try (Socket client = new Socket(TestSupport.LOOPBACK, proxy.getListenAddress().getPort())) {
+                client.setSoTimeout(20_000);
+                request(client.getOutputStream(), port, "/first");
+                String first = response(client.getInputStream());
+                assertTrue(first.startsWith("HTTP/1.1 200"), first);
+                CompletableFuture<HttpResponse<String>> held = sendAsync(proxy, url(origin, "/slow/1"));
+                eventually("the held request at the origin", () -> arrived.get() == 1);
+                request(client.getOutputStream(), port, "/second");
+                String second = TestSupport.readUntil(client.getInputStream(), "\r\n\r\n");
+                assertTrue(second.startsWith("HTTP/1.1 503"), second);
+                gate.countDown();
+                assertEquals(200, held.get(30, TimeUnit.SECONDS).statusCode());
+            }
+            assertEquals(2, goingAway.streams.get());
+        }
+    }
+
+    /**
+     * A kept-alive connection through an HTTP chained proxy that the proxy's breaker refuses, and a
+     * route of [that proxy, DIRECT]: the request goes to the server, in origin-form.
+     */
+    @Test
+    void aRefusedKeptConnectionThroughAProxyLeavesTheServerAnOriginFormRequest() throws Exception {
+        HttpProxyServer chained = proxies.start(TestBootstrap.bootstrap());
+        int chainedPort = chained.getListenAddress().getPort();
+        ChainedProxy a = ChainTestSupport.http(new InetSocketAddress("127.0.0.1", chainedPort));
+        int port = origin.getAddress().getPort();
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap()
+                .withChainProxyManager((request, queue, details) -> {
+                    queue.add(a);
+                    queue.add(ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION);
+                })
+                .withCircuitBreakers(CircuitBreakers.unlimited()
+                        .forChainedProxy("127.0.0.1:" + chainedPort, new Thresholds(1024, 1024, 1, 3))));
+        secondAfterTheProxysOneRequest(proxy, port);
+        assertEquals("/second", targets.get(targets.size() - 1), targets.toString());
+        assertEquals(1, value(stats, "cluster.127_0_0_1_" + chainedPort + ".upstream_rq_pending_overflow"));
+    }
+
+    /**
+     * As {@link #aRefusedKeptConnectionThroughAProxyLeavesTheServerAnOriginFormRequest}, the route
+     * giving that proxy twice, as two objects: it is one upstream, left out once refused, and its
+     * refusal is counted once.
+     */
+    @Test
+    void aRefusedKeptConnectionsProxyGivenTwiceIsLeftOutAsOne() throws Exception {
+        HttpProxyServer chained = proxies.start(TestBootstrap.bootstrap());
+        int chainedPort = chained.getListenAddress().getPort();
+        ChainedProxy a = ChainTestSupport.http(new InetSocketAddress("127.0.0.1", chainedPort));
+        ChainedProxy alsoA = ChainTestSupport.http(new InetSocketAddress("127.0.0.1", chainedPort));
+        int port = origin.getAddress().getPort();
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap()
+                .withChainProxyManager((request, queue, details) -> {
+                    queue.add(a);
+                    queue.add(alsoA);
+                    queue.add(ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION);
+                })
+                .withCircuitBreakers(CircuitBreakers.unlimited()
+                        .forChainedProxy("127.0.0.1:" + chainedPort, new Thresholds(1024, 1024, 1, 3))));
+        secondAfterTheProxysOneRequest(proxy, port);
+        assertEquals("/second", targets.get(targets.size() - 1), targets.toString());
+        assertEquals(1, value(stats, "cluster.127_0_0_1_" + chainedPort + ".upstream_rq_pending_overflow"));
+    }
+
+    /**
+     * As {@link #aRefusedKeptConnectionsProxyGivenTwiceIsLeftOutAsOne}, the second object giving
+     * other credentials: another route to the proxy, but the same breaker, so it is left out too and
+     * the refusal counted once.
+     */
+    @Test
+    void aRefusedKeptConnectionsProxyUnderOtherCredentialsIsLeftOutAsOne() throws Exception {
+        HttpProxyServer chained = proxies.start(TestBootstrap.bootstrap());
+        int chainedPort = chained.getListenAddress().getPort();
+        InetSocketAddress at = new InetSocketAddress("127.0.0.1", chainedPort);
+        ChainedProxy a = ChainTestSupport.http(at);
+        ChainedProxy asAnother = new ChainedProxyAdapter() {
+            @Override
+            public InetSocketAddress getChainedProxyAddress() {
+                return at;
+            }
+
+            @Override
+            public String getUsername() {
+                return "another";
+            }
+
+            @Override
+            public String getPassword() {
+                return "secret";
+            }
+        };
+        int port = origin.getAddress().getPort();
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap()
+                .withChainProxyManager((request, queue, details) -> {
+                    queue.add(a);
+                    queue.add(asAnother);
+                    queue.add(ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION);
+                })
+                .withCircuitBreakers(CircuitBreakers.unlimited()
+                        .forChainedProxy("127.0.0.1:" + chainedPort, new Thresholds(1024, 1024, 1, 3))));
+        secondAfterTheProxysOneRequest(proxy, port);
+        assertEquals("/second", targets.get(targets.size() - 1), targets.toString());
+        assertEquals(1, value(stats, "cluster.127_0_0_1_" + chainedPort + ".upstream_rq_pending_overflow"));
+    }
+
+    /**
+     * A kept-alive connection through a chained proxy spelled one way, refused by that spelling's
+     * breaker, and a route that gives the proxy spelled another way, whose breaker has room: the
+     * other spelling is another upstream to the breakers, kept, and takes the request.
+     */
+    @Test
+    void aRefusedKeptConnectionsProxySpelledAnotherWayWithRoomTakesTheRequest() throws Exception {
+        HttpProxyServer chained = proxies.start(TestBootstrap.bootstrap());
+        int chainedPort = chained.getListenAddress().getPort();
+        ChainedProxy a = ChainTestSupport.http(new InetSocketAddress("127.0.0.1", chainedPort));
+        ChainedProxy spelledOtherwise = ChainTestSupport.http(new InetSocketAddress(
+                java.net.InetAddress.getByAddress("localhost", new byte[] {127, 0, 0, 1}), chainedPort));
+        int port = origin.getAddress().getPort();
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap()
+                .withChainProxyManager((request, queue, details) -> {
+                    queue.add(a);
+                    queue.add(spelledOtherwise);
+                })
+                .withCircuitBreakers(CircuitBreakers.unlimited()
+                        .forChainedProxy("127.0.0.1:" + chainedPort, new Thresholds(1024, 1024, 1, 3))));
+        secondAfterTheProxysOneRequest(proxy, port);
+        assertEquals(1, value(stats, "cluster.127_0_0_1_" + chainedPort + ".upstream_rq_pending_overflow"));
+    }
+
+    /**
+     * A kept-alive connection to the server that the server's breaker refuses, and a route of
+     * [DIRECT, HTTP chained proxy]: the request goes to the proxy in absolute-form.
+     */
+    @Test
+    void aRefusedKeptConnectionToTheServerLeavesTheProxyAnAbsoluteFormRequest() throws Exception {
+        List<String> atProxy = new java.util.concurrent.CopyOnWriteArrayList<>();
+        HttpProxyServer chained = proxies.start(TestBootstrap.bootstrap()
+                .plusActivityTracker(new ActivityTrackerAdapter() {
+                    @Override
+                    public void requestReceivedFromClient(FlowContext context, org.microproxy.http.HttpRequest request) {
+                        atProxy.add(request.uri());
+                    }
+                }));
+        ChainedProxy next = ChainTestSupport.http(new InetSocketAddress("127.0.0.1", chained.getListenAddress().getPort()));
+        int port = origin.getAddress().getPort();
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap()
+                .withChainProxyManager((request, queue, details) -> {
+                    queue.add(ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION);
+                    queue.add(next);
+                })
+                .withCircuitBreakers(CircuitBreakers.unlimited()
+                        .forHost("127.0.0.1:" + port, new Thresholds(1024, 1024, 1, 3))));
+        secondAfterTheProxysOneRequest(proxy, port);
+        assertEquals(List.of("http://127.0.0.1:" + port + "/second"), atProxy);
+    }
+
+    /**
+     * Sends /first on a kept-alive connection, then, while a request on another connection holds
+     * the first candidate's one place (/slow/1), /second on the same connection: both get 200.
+     */
+    private void secondAfterTheProxysOneRequest(HttpProxyServer proxy, int port) throws Exception {
+        try (Socket client = new Socket(TestSupport.LOOPBACK, proxy.getListenAddress().getPort())) {
+            client.setSoTimeout(20_000);
+            request(client.getOutputStream(), port, "/first");
+            String first = response(client.getInputStream());
+            assertTrue(first.startsWith("HTTP/1.1 200"), first);
+            CompletableFuture<HttpResponse<String>> held = sendAsync(proxy, url(origin, "/slow/1"));
+            eventually("the held request at the origin", () -> arrived.get() == 1);
+            request(client.getOutputStream(), port, "/second");
+            String second = response(client.getInputStream());
+            assertTrue(second.startsWith("HTTP/1.1 200"), second);
+            gate.countDown();
+            assertEquals(200, held.get(30, TimeUnit.SECONDS).statusCode());
+        }
+    }
+
+    /** One response read off a kept-alive connection: its head, then the body its Content-Length gives. */
+    private static String response(java.io.InputStream in) throws java.io.IOException {
+        String head = TestSupport.readUntil(in, "\r\n\r\n");
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("(?i)\r\ncontent-length: *(\\d+)").matcher(head);
+        assertTrue(m.find(), head);
+        return head + new String(in.readNBytes(Integer.parseInt(m.group(1))), java.nio.charset.StandardCharsets.ISO_8859_1);
     }
 
     @Test

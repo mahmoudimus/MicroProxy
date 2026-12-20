@@ -369,6 +369,46 @@ final class ByteReader {
         return true;
     }
 
+    /**
+     * Reads what the stream gives next into the buffer, after what is buffered, consuming nothing:
+     * one read, of the room left below {@code cap} buffered bytes. The buffer grows past the pool's
+     * size up to {@code cap} when it needs to.
+     *
+     * @return the bytes read; -1 if the stream ended; 0 if the read timed out (a socket read
+     *     timeout), or {@code cap} bytes are buffered already
+     */
+    int readMore(int cap) throws IOException {
+        int available = limit - pos;
+        if (available >= cap) return 0;
+        if (buf == null) {
+            buf = pool.take();
+            pos = 0;
+            limit = 0;
+        }
+        if (limit == buf.length) {
+            if (pos > 0) {
+                System.arraycopy(buf, pos, buf, 0, available);
+            } else {
+                // Larger than a pooled buffer: this array is not the pool's, and give() ignores it.
+                byte[] larger = new byte[Math.min(cap, buf.length * 2)];
+                System.arraycopy(buf, 0, larger, 0, available);
+                pool.give(buf);
+                buf = larger;
+            }
+            pos = 0;
+            limit = available;
+        }
+        int n;
+        try {
+            n = in.read(buf, limit, Math.min(buf.length - limit, cap - available));
+        } catch (SocketTimeoutException e) {
+            return 0;
+        }
+        if (n < 0) return -1;
+        limit += n;
+        return n;
+    }
+
     /** A copy of the bytes buffered and not yet consumed; nothing is consumed. */
     byte[] peekBuffered() {
         return buf == null ? new byte[0] : Arrays.copyOfRange(buf, pos, limit);

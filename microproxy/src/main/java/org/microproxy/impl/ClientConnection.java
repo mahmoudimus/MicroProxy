@@ -4203,10 +4203,17 @@ final class ClientConnection implements Runnable {
 
         // A connection at hand decides the upstream; otherwise the route does, as it is tried (admitRoute).
         if (conn != null) {
-            // (The HTTP/3 stream taken early is only the first of the route's candidates.)
+            // The connection at hand is only the first of the route's candidates when there are
+            // others to go to instead: the HTTP/3 stream taken early, or a retained connection
+            // (kept alive, a session's, a stream-owned one) whose route has more than its own. Not
+            // a pinned plain session's, whose requests reach its target through its own tunnel, nor
+            // one through a hop.
             boolean early = conn == earlyHttp3;
+            boolean firstOfMany = early || route != null && route.size() > 1 && !throughTunnel && via == null;
             UpstreamCircuitBreakers.Resource full;
             try {
+                // (The HTTP/3 stream taken early is the route's first candidate's, which admitRoute
+                // charges again and counts: its refusal is not counted here.)
                 full = chargeUpstream(ex, conn.chainedProxy, hostAndPort, false, true, !early);
             } catch (RuntimeException | Error e) {
                 // (A chained proxy's getter threw: the request is not sent on the connection.)
@@ -4214,13 +4221,47 @@ final class ClientConnection implements Runnable {
                 throw e;
             }
             if (full != null) {
-                // (Nothing was sent on it: an HTTP/3 stream is cancelled.)
-                giveBack(conn);
+                // (Read before anything else is charged: a cluster's breaker refuses every candidate.)
+                boolean clusterFull = ex.clusterFull;
+                // The candidate the connection was taken for.
+                ChainedProxy refused = ex.routeMatchedOn == conn ? ex.routeMatched : null;
+                ChainedProxy refusedVia = conn.chainedProxy;
+                // (Nothing was sent on it: an HTTP/3 stream is cancelled; a retained connection is
+                // given back idle, to the shared pool if it was leased from it.)
+                if (early) {
+                    giveBack(conn);
+                } else {
+                    giveBackForTheRoute(ex, conn);
+                }
                 conn = null;
-                if (!early) return respondFailure(ex, new ProxyFailure.NoConnectionAvailable(hostAndPort), false);
-                // The request goes the way of the route's candidates, as over TCP: admitRoute counts
-                // the refusal, and answers it if no other candidate admits it (nor any when it is
-                // the cluster's breaker that is open).
+                if (!firstOfMany || !early && (clusterFull || refused == null)) {
+                    return respondFailure(ex, new ProxyFailure.NoConnectionAvailable(hostAndPort), false);
+                }
+                // The request goes the way of the route's candidates, as one with no connection at
+                // hand does, the route offered as such (what bounds and tells apart chained HTTP/2
+                // proxies' unprocessed streams): admitRoute counts a refusal, and answers it if no
+                // other candidate admits it (nor any when it is the cluster's breaker that is
+                // open). A retained connection's candidate, refused and counted, is left out, and
+                // every other the same breaker would refuse. (The URI follows the connection the
+                // request then takes, as it does for every attempt.)
+                if (route != null) {
+                    offered(ex, route);
+                    route = withoutExhausted(ex, route, hostAndPort);
+                    if (route == null) return exhaustedEverywhere(ex, hostAndPort);
+                    if (!early) {
+                        String refusedKey = breakerKey(refusedVia, hostAndPort);
+                        List<ChainedProxy> others = new ArrayList<>(route.size());
+                        for (ChainedProxy candidate : route) {
+                            if (candidate == refused) continue;
+                            if (refusedKey != null && refusedKey.equals(breakerKey(candidate, hostAndPort))) continue;
+                            others.add(candidate);
+                        }
+                        if (others.isEmpty()) {
+                            return respondFailure(ex, new ProxyFailure.NoConnectionAvailable(hostAndPort), false);
+                        }
+                        route = others;
+                    }
+                }
             }
         }
         boolean replayable = ex.bodyReplayable();
@@ -8650,6 +8691,37 @@ final class ClientConnection implements Runnable {
      * Gives up {@code conn}, the connection at hand for a request that is not sent on it after all
      * (null for none): a stream ends, and a stream's idle connection of the client's goes back to it.
      */
+    /**
+     * Gives back a retained connection at hand that the request does not take, for the route's
+     * other candidates: as {@link #giveBack} does, but one leased from the shared pool goes back to
+     * the pool, where another candidate's lease may take its place at the pool's limits.
+     */
+    private void giveBackForTheRoute(Exchange ex, ServerConnection conn) {
+        if (conn.pool == null || conn.multiplexed() || conn.hasUnsolicitedInput()) {
+            giveBack(conn);
+            return;
+        }
+        // Forgotten first, then finished, as giveUpTaken does: never idle among the client's, where
+        // another of its streams could take it while it goes to the pool. (If the client's teardown
+        // forgot it first, the teardown gave it up.)
+        StreamServerConnections streams = streamConnections;
+        boolean owned = ex.channel.multiplexed() ? streams != null && streams.remove(conn)
+                : serverConnections.remove(conn.key, conn);
+        if (owned) giveUpTaken(conn);
+    }
+
+    /**
+     * The upstream the circuit breakers count {@code proxy}'s use of to {@code hostAndPort} under
+     * ({@link UpstreamCircuitBreakers#upstreamKey}), or null if its getters throw.
+     */
+    private static String breakerKey(ChainedProxy proxy, String hostAndPort) {
+        try {
+            return UpstreamCircuitBreakers.upstreamKey(proxy, hostAndPort);
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
     private void giveBack(ServerConnection conn) {
         // (A session's connection the client's teardown gave up while the exchange had it was closed then.)
         if (conn == null) return;
