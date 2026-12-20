@@ -355,7 +355,9 @@ class DestinationAllowanceProxyTest {
             assertEquals(4, allowed.size(), lines.all().toString());
         }
         assertEquals(3, origin.requests.get());
-        assertEquals(4, origin.accepts.get());
+        // (The tunnel's connection is counted as the origin's accept thread takes it, which may be
+        // after the proxy answered the CONNECT: the handshake completes before the accept returns.)
+        TestSupport.eventually("the tunnel's connection accepted", () -> origin.accepts.get() == 4);
     }
 
     // ---------------------------------------------------------------------------------------
