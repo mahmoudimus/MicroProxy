@@ -1,6 +1,7 @@
 package org.microproxy;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 import java.net.Socket;
 import java.util.ArrayList;
@@ -24,8 +25,10 @@ class RequestTargetRewritesTest {
     private final List<AutoCloseable> closeables = new ArrayList<>();
     private final List<String> upstreamSaw = new CopyOnWriteArrayList<>();
     private final List<String> elsewhereSaw = new CopyOnWriteArrayList<>();
-    private final TestSupport.RawServer upstream = server(upstreamSaw);
-    private final TestSupport.RawServer elsewhere = server(elsewhereSaw);
+    /** The TLS handshakes the upstream was sent, which are no requests: one for each connection that began with one. */
+    private final List<String> upstreamTls = new CopyOnWriteArrayList<>();
+    private final TestSupport.RawServer upstream = server(upstreamSaw, upstreamTls);
+    private final TestSupport.RawServer elsewhere = server(elsewhereSaw, new CopyOnWriteArrayList<>());
 
     @AfterEach
     void tearDown() throws Exception {
@@ -33,10 +36,23 @@ class RequestTargetRewritesTest {
         for (AutoCloseable c : closeables) c.close();
     }
 
-    private TestSupport.RawServer server(List<String> lines) {
+    /**
+     * A plain HTTP/1.1 origin that records each request line in {@code lines}. A connection that
+     * begins with a TLS handshake record is no request: it is noted in {@code tls} and closed at
+     * once, before the proxy can answer its client.
+     */
+    private TestSupport.RawServer server(List<String> lines, List<String> tls) {
         TestSupport.RawServer raw = TestSupport.rawServer(s -> {
+            java.io.PushbackInputStream in = new java.io.PushbackInputStream(s.getInputStream(), 1);
+            int first = in.read();
+            if (first < 0) return;
+            if (first == 0x16) {
+                tls.add("handshake");
+                return;
+            }
+            in.unread(first);
             while (true) {
-                String head = TestSupport.readUntil(s.getInputStream(), "\r\n\r\n");
+                String head = TestSupport.readUntil(in, "\r\n\r\n");
                 if (head.isEmpty()) return;
                 lines.add(head.substring(0, head.indexOf("\r\n")));
                 TestSupport.write(s.getOutputStream(), "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
@@ -215,6 +231,8 @@ class RequestTargetRewritesTest {
                         + upstream.port() + "/")));
         status(keeping, "GET /y", "127.0.0.1");
         assertEquals(List.of(), upstreamSaw);
+        // (The https:// request went to the upstream's port as another server: TLS, which it does not speak.)
+        assertFalse(upstreamTls.isEmpty(), "no TLS handshake reached the upstream");
     }
 
     /** Two different Host fields are refused before a filter keeps one of them. */
