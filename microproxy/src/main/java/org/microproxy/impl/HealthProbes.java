@@ -1,0 +1,589 @@
+package org.microproxy.impl;
+
+import io.github.mahmoudimus.http2.ErrorCode;
+import io.github.mahmoudimus.http2.Frame;
+import io.github.mahmoudimus.http2.FrameReader;
+import io.github.mahmoudimus.http2.FrameWriter;
+import io.github.mahmoudimus.http2.HeaderField;
+import io.github.mahmoudimus.http2.HpackDecoder;
+import io.github.mahmoudimus.http2.HpackEncoder;
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.ConnectException;
+import java.net.InetSocketAddress;
+import java.net.Proxy;
+import java.net.Socket;
+import java.net.SocketTimeoutException;
+import java.nio.charset.StandardCharsets;
+import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Base64;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Queue;
+import java.util.function.Supplier;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLParameters;
+import javax.net.ssl.SSLSocket;
+import org.microproxy.ChainedProxy;
+import org.microproxy.ChainedProxyAdapter;
+import org.microproxy.ChainedProxyType;
+import org.microproxy.ClientDetails;
+import org.microproxy.ReverseProxyMode;
+import org.microproxy.TlsServerIdentity;
+import org.microproxy.http.DefaultHttpRequest;
+import org.microproxy.http.HttpHeaderNames;
+import org.microproxy.http.HttpMethod;
+import org.microproxy.http.HttpRequest;
+import org.microproxy.http.HttpVersion;
+
+/**
+ * The health checks' connections and exchanges: an agent's of its target ({@link BackendHealth}),
+ * and a cluster's of its members ({@link ClusterHealth}). Each check goes the way the proxy's own
+ * requests to that server go: by the chained proxy manager's route for it (tried in order, a
+ * connection that fails falling over to the next, as a request's does), else directly; with the
+ * PROXY header where requests send one; with TLS as requests have it. Nothing of any client's goes
+ * with a check: its request is made here, from what the check names.
+ *
+ * <p>What a check reads is bounded: an HTTP check reads the status line (and those of interim
+ * answers), never the body; a TCP check at most {@link #MAX_RECEIVE} bytes; and all of it within
+ * the check's deadline, by its sockets' timeouts. A name it resolves (an endpoint given by name in
+ * a static cluster, a chained proxy's) is not bounded by it: the JDK's lookup cannot be cut short,
+ * and a check waits for a resolver that hangs, keeping its member's next checks skipped.
+ */
+final class HealthProbes {
+
+    /** The {@code User-Agent} of the checks. */
+    static final String USER_AGENT = "MicroProxy-health-check";
+
+    /** The most bytes a TCP check reads, looking for what it expects. */
+    static final int MAX_RECEIVE = 64 * 1024;
+
+    /** The most bytes of answer heads an HTTP/1 check reads (interim answers' included). */
+    static final int MAX_HEAD = 64 * 1024;
+
+    private HealthProbes() {}
+
+    /**
+     * Where a check goes.
+     *
+     * @param connect where its connection goes
+     * @param named what its requests name: the {@code Host}, the TLS server name and the name the
+     *     certificate is checked against (the name of a member a name was looked up to)
+     * @param scope the scope the connection is judged in, as the operator's own destination
+     * @param identity the TLS server name and the name the certificate is checked against, over
+     *     those {@code named} gives; null for those
+     */
+    record Dial(ReverseProxyMode connect, ReverseProxyMode named, Supplier<DestinationGuard.Scope> scope,
+            TlsServerIdentity identity) {
+
+        Dial {
+            Objects.requireNonNull(connect, "connect");
+            Objects.requireNonNull(named, "named");
+            Objects.requireNonNull(scope, "scope");
+        }
+
+        /** Without an identity of its own: {@code named}'s. */
+        Dial(ReverseProxyMode connect, ReverseProxyMode named, Supplier<DestinationGuard.Scope> scope) {
+            this(connect, named, scope, null);
+        }
+
+        /** {@return this, with {@code identity} for its TLS} */
+        Dial withIdentity(TlsServerIdentity identity) {
+            return new Dial(connect, named, scope, identity);
+        }
+
+        /** To {@code target}, the operator's own destination. */
+        static Dial of(DefaultHttpProxyServer server, ReverseProxyMode target) {
+            return new Dial(target, target, () -> server.destinations.operator(target.host(), target.port()));
+        }
+
+        /** To a cluster's member, as its requests go ({@link ClusterTarget}). */
+        static Dial of(DefaultHttpProxyServer server, ClusterBalancer.Member member) {
+            ReverseProxyMode mode = member.mode();
+            if (member.name() == null) return of(server, mode);
+            // (A member a name was looked up to has its requests' TLS identity: the name.)
+            return new Dial(mode, member.named(),
+                    () -> server.destinations.member(member.name(), mode.host(), mode.port()),
+                    ClientConnection.memberIdentity(member.name()));
+        }
+    }
+
+    /**
+     * {@code GET path} with the {@code Host} {@code host} (the named server's when null), and the
+     * status of the answer; no body is read, and no redirect followed. Then: HTTP/2 with prior
+     * knowledge to an {@code h2c} server; TLS to an {@code https} one (the MITM manager's context
+     * for servers, else the JVM's default), offering ALPN {@code h2} and {@code http/1.1} when
+     * HTTP/2 to servers is on (none otherwise) and speaking whichever the server chose; and
+     * HTTP/1.1 otherwise. Through an HTTP chained proxy, an {@code http} server gets the request
+     * in absolute form and the others a tunnel ({@code CONNECT}); through a SOCKS one, a tunnel.
+     *
+     * @param deadline when the check must be done, on {@link System#nanoTime}'s clock
+     */
+    static int http(DefaultHttpProxyServer server, Dial dial, String path, String host, long deadline)
+            throws IOException {
+        String hostHeader = host != null ? host : dial.named().hostHeader();
+        List<ChainedProxy> route = route(server, hostHeader, path);
+        if (route.isEmpty()) throw new ConnectException("the chained proxy manager offers no route to " + dial.connect());
+        IOException last = null;
+        for (ChainedProxy candidate : route) {
+            ChainedProxy proxy = candidate == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION ? null : candidate;
+            Socket socket;
+            try {
+                socket = open(server, dial, proxy, deadline, false);
+            } catch (SocketTimeoutException e) {
+                throw e;
+            } catch (IOException e) {
+                // The route failed: the next one, as a request's attempt fails over.
+                last = e;
+                continue;
+            }
+            try {
+                return exchange(dial, path, hostHeader, proxy, socket);
+            } finally {
+                Tls.closeQuietly(socket);
+            }
+        }
+        throw last;
+    }
+
+    /**
+     * A TCP check: a connection to the server (a tunnel through any chained proxy), past its TLS
+     * for an {@code https} one; then, if given, {@code send} sent and the answer read until it
+     * holds each of {@code receive}, in order, at most {@link #MAX_RECEIVE} bytes of it.
+     *
+     * @return null if it passed, else what the answer lacked
+     * @throws IOException if there was no connection, or the answer was cut short
+     */
+    static String tcp(DefaultHttpProxyServer server, Dial dial, byte[] send, List<byte[]> receive, long deadline)
+            throws IOException {
+        List<ChainedProxy> route = route(server, dial.named().hostHeader(), "/");
+        if (route.isEmpty()) throw new ConnectException("the chained proxy manager offers no route to " + dial.connect());
+        IOException last = null;
+        for (ChainedProxy candidate : route) {
+            ChainedProxy proxy = candidate == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION ? null : candidate;
+            Socket socket;
+            try {
+                socket = open(server, dial, proxy, deadline, true);
+            } catch (SocketTimeoutException e) {
+                throw e;
+            } catch (IOException e) {
+                last = e;
+                continue;
+            }
+            try {
+                if (send != null) {
+                    OutputStream out = socket.getOutputStream();
+                    out.write(send);
+                    out.flush();
+                }
+                return receive.isEmpty() ? null : receive(socket, receive, deadline);
+            } finally {
+                Tls.closeQuietly(socket);
+            }
+        }
+        throw last;
+    }
+
+    /** Reads until the answer holds each block in order; null if it does, else why not. */
+    private static String receive(Socket socket, List<byte[]> blocks, long deadline) throws IOException {
+        InputStream in = socket.getInputStream();
+        byte[] answer = new byte[MAX_RECEIVE];
+        int length = 0;
+        while (length < answer.length) {
+            socket.setSoTimeout(remainingMillis(deadline));
+            int n = in.read(answer, length, answer.length - length);
+            if (n < 0) {
+                return "the server closed the connection before its answer held what was expected (" + length
+                        + " bytes)";
+            }
+            length += n;
+            if (holds(answer, length, blocks)) return null;
+        }
+        return "the first " + MAX_RECEIVE + " bytes of the answer did not hold what was expected";
+    }
+
+    /** Whether the first {@code length} bytes of {@code answer} hold each block, each after the one before. */
+    static boolean holds(byte[] answer, int length, List<byte[]> blocks) {
+        int from = 0;
+        for (byte[] block : blocks) {
+            int at = indexOf(answer, from, length, block);
+            if (at < 0) return false;
+            from = at + block.length;
+        }
+        return true;
+    }
+
+    private static int indexOf(byte[] in, int from, int to, byte[] block) {
+        for (int i = from; i + block.length <= to; i++) {
+            if (Arrays.equals(in, i, i + block.length, block, 0, block.length)) return i;
+        }
+        return -1;
+    }
+
+    /** The routes the chained proxy manager gives a {@code GET path} with {@code Host: hostHeader}; direct without one. */
+    private static List<ChainedProxy> route(DefaultHttpProxyServer server, String hostHeader, String path) {
+        if (server.chainProxyManager == null) return List.of(ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION);
+        HttpRequest request = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, path);
+        request.headers().set(HttpHeaderNames.HOST, hostHeader);
+        request.headers().set(HttpHeaderNames.USER_AGENT, USER_AGENT);
+        Queue<ChainedProxy> queue = new ArrayDeque<>();
+        // (No client's details: a check is the proxy's own.)
+        server.chainProxyManager.lookupChainedProxies(request, queue, new ClientDetails());
+        return new ArrayList<>(queue);
+    }
+
+    /**
+     * A connection to the server, directly or through {@code proxy}: past the proxy's TLS, its
+     * {@code CONNECT} or SOCKS handshake, the PROXY header, and the TLS with an {@code https}
+     * server, if any; or, through an HTTP proxy to an {@code http} server and unless {@code
+     * tunnel}, to the proxy itself. A failure here is the route's, which the next one takes over
+     * from.
+     */
+    private static Socket open(DefaultHttpProxyServer server, Dial dial, ChainedProxy proxy, long deadline,
+            boolean tunnel) throws IOException {
+        // (The server is the operator's own: exempt in this scope, on this thread, for it alone.)
+        try (DestinationGuard.Scope own = dial.scope().get()) {
+            return openIn(server, dial, proxy, deadline, tunnel);
+        }
+    }
+
+    private static Socket openIn(DefaultHttpProxyServer server, Dial dial, ChainedProxy proxy, long deadline,
+            boolean tunnel) throws IOException {
+        ReverseProxyMode target = dial.connect();
+        InetSocketAddress remote;
+        if (proxy == null) {
+            remote = server.serverResolver.resolve(target.host(), target.port());
+        } else {
+            // The chained proxy resolves the server: its name and literal are judged here.
+            server.destinations.checkDestination(target.hostAndPort(), true);
+            remote = proxy.getChainedProxyAddress();
+            if (remote == null) throw new ConnectException("chained proxy has no address");
+            remote = server.resolveChainedProxy(remote);
+        }
+        Socket plain = new Socket(Proxy.NO_PROXY);
+        try {
+            InetSocketAddress local = proxy != null && proxy.getLocalAddress() != null ? proxy.getLocalAddress()
+                    : server.localAddress;
+            if (local != null) plain.bind(local);
+            if (proxy == null) server.destinations.verifyConnect(remote, target.host());
+            plain.connect(remote, remainingMillis(deadline));
+            plain.setTcpNoDelay(true);
+            plain.setSoTimeout(remainingMillis(deadline));
+            Socket active = plain;
+            if (proxy != null && proxy.requiresEncryption()) {
+                SSLContext context = proxy.getSslContext();
+                if (context == null) {
+                    throw new ConnectException("chained proxy requires encryption but has no SSLContext");
+                }
+                active = Tls.clientHandshake(context, plain, remote.getHostString(), remote.getPort(), false,
+                        server.tlsProtocols, s -> proxy.configure(s, true), remaining(deadline),
+                        new TlsLog.Peer(logPrefix(server), "chained proxy", remote.getHostString()));
+                active.setSoTimeout(remainingMillis(deadline));
+            }
+            ChainedProxyType type = proxy == null ? null : proxy.getChainedProxyType();
+            if (type == ChainedProxyType.SOCKS4) {
+                Socks.connect4(active.getInputStream(), active.getOutputStream(), target.host(), target.port(),
+                        proxy.getUsername());
+            } else if (type == ChainedProxyType.SOCKS5) {
+                Socks.connect5(active.getInputStream(), active.getOutputStream(), target.host(), target.port(),
+                        proxy.getUsername(), proxy.getPassword());
+            } else if (type == ChainedProxyType.HTTP) {
+                // A plain http server's request goes to the proxy itself, in absolute form.
+                if (plainHttp(target) && !tunnel) return active;
+                HttpRequest connect = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.CONNECT,
+                        target.hostAndPort());
+                connect.headers().set(HttpHeaderNames.HOST, target.hostAndPort());
+                proxyAuthorization(connect, proxy);
+                new HttpCodec.HttpWriter(new BufferedOutputStream(active.getOutputStream(), 1024))
+                        .writeHead(connect, false);
+                int status = TunnelDialer.readConnectResponse(active.getInputStream());
+                if (status / 100 != 2) {
+                    throw new ConnectException("chained proxy " + remote + " answered CONNECT with status " + status);
+                }
+            }
+            if (server.sendProxyProtocol && (proxy == null || type == ChainedProxyType.HTTP)) {
+                OutputStream out = active.getOutputStream();
+                // From the check's address to the connection's far end, as connectVia names a request's.
+                out.write(ProxyProtocol.encodeV1((InetSocketAddress) plain.getLocalSocketAddress(), remote));
+                out.flush();
+            }
+            if (target.tls()) active = serverTls(server, dial, active, deadline);
+            return active;
+        } catch (IOException | RuntimeException e) {
+            Tls.closeQuietly(plain);
+            throw e;
+        }
+    }
+
+    /**
+     * TLS with the server over {@code socket}, as requests have it: the MITM manager's context for
+     * servers, else the JVM's default, and its socket settings ({@link
+     * org.microproxy.MitmManager#configureServerSocket(SSLSocket)}: a check has no client's flow);
+     * the dial's identity, else the named server's name, as SNI (unless SNI cannot carry it) and as
+     * the name the certificate is checked against; offering ALPN {@code h2} and {@code http/1.1}
+     * when HTTP/2 to servers is on, and nothing otherwise.
+     */
+    private static SSLSocket serverTls(DefaultHttpProxyServer server, Dial dial, Socket socket, long deadline)
+            throws IOException {
+        String[] alpn = server.http2Origins != null ? new String[] {"h2", "http/1.1"} : null;
+        String[] names = tlsNames(dial);
+        String serverName = names[0];
+        String verifyHost = names[1];
+        org.microproxy.MitmManager manager = server.mitmManager;
+        SSLSocket tls = Tls.clientHandshake(tlsContext(server, dial.connect()), socket, verifyHost,
+                dial.connect().port(), serverName, true, server.tlsProtocols, s -> {
+                    if (alpn != null) {
+                        SSLParameters params = s.getSSLParameters();
+                        params.setApplicationProtocols(alpn);
+                        s.setSSLParameters(params);
+                    }
+                    if (manager != null) manager.configureServerSocket(s);
+                }, remaining(deadline), new TlsLog.Peer(logPrefix(server), "server", verifyHost));
+        tls.setSoTimeout(remainingMillis(deadline));
+        return tls;
+    }
+
+    /**
+     * The TLS server name a check sends and the name it checks the certificate against, as a
+     * request's are picked ({@code ClientConnection.serverTls}): the dial's identity's, each
+     * defaulting to the named server's name, the second to the first.
+     */
+    static String[] tlsNames(Dial dial) {
+        String name = dial.named().host();
+        TlsServerIdentity identity = dial.identity();
+        String serverName = identity != null && identity.serverName() != null ? identity.serverName() : name;
+        String verifyHost = identity != null && identity.verificationHost() != null ? identity.verificationHost()
+                : serverName;
+        return new String[] {serverName, verifyHost};
+    }
+
+    /** Sends {@code GET path} on {@code socket}, open to the server (or an HTTP proxy, see {@link #open}). */
+    private static int exchange(Dial dial, String path, String hostHeader, ChainedProxy proxy, Socket socket)
+            throws IOException {
+        ReverseProxyMode target = dial.connect();
+        if (proxy != null && proxy.getChainedProxyType() == ChainedProxyType.HTTP && plainHttp(target)) {
+            // (The absolute form names where the connection goes, as a request's does.)
+            HttpRequest get = request(hostHeader, "http://" + target.hostHeader() + path);
+            proxyAuthorization(get, proxy);
+            return http1(socket, get);
+        }
+        if (target.h2c()) return h2(socket, hostHeader, path, "http");
+        if (socket instanceof SSLSocket tls && "h2".equals(tls.getApplicationProtocol())) {
+            return h2(socket, hostHeader, path, "https");
+        }
+        return http1(socket, request(hostHeader, path));
+    }
+
+    /** A check's {@code GET} of {@code uri} with {@code Host: hostHeader}, over HTTP/1.1, and nothing else. */
+    private static HttpRequest request(String hostHeader, String uri) {
+        HttpRequest get = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, uri);
+        get.headers().set(HttpHeaderNames.HOST, hostHeader);
+        get.headers().set(HttpHeaderNames.USER_AGENT, USER_AGENT);
+        get.headers().set("Accept", "*/*");
+        get.headers().set(HttpHeaderNames.CONNECTION, "close");
+        return get;
+    }
+
+    /** {@code get} over HTTP/1.1 on {@code socket}; the status of the answer. */
+    static int http1(Socket socket, HttpRequest get) throws IOException {
+        new HttpCodec.HttpWriter(new BufferedOutputStream(socket.getOutputStream(), 1024)).writeHead(get, false);
+        InputStream in = new BufferedInputStream(socket.getInputStream(), 1024);
+        int[] budget = {MAX_HEAD};
+        while (true) {
+            String line = readLine(in, budget);
+            // "HTTP/1.x NNN reason": an interim 1xx answer is followed by the final one.
+            if (!line.startsWith("HTTP/1.") || line.length() < 12 || !digit(line.charAt(7)) || line.charAt(8) != ' ') {
+                throw new IOException("not an HTTP/1 answer");
+            }
+            int status;
+            try {
+                status = Integer.parseInt(line.substring(9, 12));
+            } catch (NumberFormatException e) {
+                throw new IOException("not an HTTP/1 status line");
+            }
+            if (status < 100 || line.length() > 12 && line.charAt(12) != ' ' || !reasonPhrase(line, 13)) {
+                throw new IOException("not an HTTP/1 status line");
+            }
+            // (The whole head, through its blank line and within the budget, before its status counts.)
+            String field;
+            boolean afterField = false;
+            while (!(field = readLine(in, budget)).isEmpty()) {
+                // (A folded line goes on the field before it, as the proxy reads a response's: RFC 9112
+                // section 5.2's obs-fold, which a server may still send.)
+                boolean folded = field.charAt(0) == ' ' || field.charAt(0) == '\t';
+                if (folded ? !afterField || !fieldValue(field, 0) : !fieldLine(field)) {
+                    throw new IOException("not an HTTP/1 header field line");
+                }
+                afterField = true;
+            }
+            if (status >= 200 || status == 101) return status;
+        }
+    }
+
+    /**
+     * Whether {@code line} is a header field line: a name of token characters, a colon, and a value
+     * of visible characters, spaces and tabs (RFC 9112 section 5; no line folding, no control
+     * characters).
+     */
+    static boolean fieldLine(String line) {
+        int colon = line.indexOf(':');
+        if (colon <= 0) return false;
+        for (int i = 0; i < colon; i++) {
+            char c = line.charAt(i);
+            if (c <= 0x20 || c >= 0x7f || "\"(),/:;<=>?@[\\]{}".indexOf(c) >= 0) return false;
+        }
+        return fieldValue(line, colon + 1);
+    }
+
+    /** Whether {@code line} from {@code from} is of a field's value: VCHAR, obs-text, SP and HTAB. */
+    private static boolean fieldValue(String line, int from) {
+        for (int i = from; i < line.length(); i++) {
+            char c = line.charAt(i);
+            if (c != '\t' && (c < 0x20 || c == 0x7f)) return false;
+        }
+        return true;
+    }
+
+    /** Whether {@code line} from {@code from} is a reason phrase: HTAB, SP, VCHAR and obs-text (RFC 9112 section 4). */
+    private static boolean reasonPhrase(String line, int from) {
+        return fieldValue(line, from);
+    }
+
+    private static boolean digit(char c) {
+        return c >= '0' && c <= '9';
+    }
+
+    /** A line without its CRLF, its LF included in what is left of {@code budget[0]} bytes. */
+    private static String readLine(InputStream in, int[] budget) throws IOException {
+        StringBuilder sb = new StringBuilder();
+        int c;
+        while ((c = in.read()) >= 0) {
+            if (--budget[0] < 0) throw new IOException("the answer's head is longer than " + MAX_HEAD + " bytes");
+            if (c == '\n') {
+                int n = sb.length();
+                return n > 0 && sb.charAt(n - 1) == '\r' ? sb.substring(0, n - 1) : sb.toString();
+            }
+            sb.append((char) c);
+        }
+        throw new IOException("the server closed the connection before it answered");
+    }
+
+    /**
+     * {@code GET path} over HTTP/2 on {@code socket}: with prior knowledge ({@code scheme} {@code
+     * http}), or after TLS chose {@code h2} ({@code https}); the status of the answer. Frames are
+     * read one at a time, no larger than HTTP/2's default largest, until the answer's head.
+     */
+    static int h2(Socket socket, String authority, String path, String scheme) throws IOException {
+        OutputStream os = new BufferedOutputStream(socket.getOutputStream(), 4096);
+        FrameWriter writer = new FrameWriter(os);
+        FrameReader reader = new FrameReader(new BufferedInputStream(socket.getInputStream(), 16_384));
+        HpackDecoder decoder = new HpackDecoder();
+        writer.writeClientPreface();
+        writer.writeSettings(Map.of());
+        byte[] block = new HpackEncoder().encode(List.of(new HeaderField(":method", "GET"),
+                new HeaderField(":scheme", scheme), new HeaderField(":authority", authority),
+                new HeaderField(":path", path), new HeaderField("user-agent", USER_AGENT)));
+        writer.writeHeaders(1, block, true);
+        writer.flush();
+        try {
+            while (true) {
+                Frame frame = reader.readFrame();
+                if (frame == null) throw new IOException("the server closed the connection before it answered");
+                switch (frame) {
+                    case Frame.Settings s when !s.ack() -> {
+                        writer.writeSettingsAck();
+                        writer.flush();
+                    }
+                    case Frame.Headers h when h.streamId() == 1 -> {
+                        int status = status(decoder.decode(1, h.fieldBlock()));
+                        if (status >= 200) return status;
+                    }
+                    case Frame.RstStream r when r.streamId() == 1 ->
+                        throw new IOException("the server reset the stream (" + ErrorCode.forCode(r.errorCode()) + ")");
+                    case Frame.GoAway g -> throw new IOException("the server sent GOAWAY ("
+                            + ErrorCode.forCode(g.errorCode()) + ")");
+                    default -> {
+                        // nothing to do
+                    }
+                }
+            }
+        } finally {
+            try {
+                writer.writeGoAway(0, ErrorCode.NO_ERROR, new byte[0]);
+                writer.flush();
+            } catch (IOException e) {
+                // closing anyway
+            }
+        }
+    }
+
+    private static int status(List<HeaderField> fields) throws IOException {
+        for (HeaderField f : fields) {
+            if (f.name().equals(":status")) {
+                try {
+                    return Integer.parseInt(f.value());
+                } catch (NumberFormatException e) {
+                    throw new IOException("a malformed :status");
+                }
+            }
+        }
+        throw new IOException("an answer without :status");
+    }
+
+    /** Whether {@code target} is a plain {@code http} one (neither TLS nor {@code h2c}). */
+    private static boolean plainHttp(ReverseProxyMode target) {
+        return !target.tls() && !target.h2c();
+    }
+
+    /** Adds {@code proxy}'s credentials to {@code request}, and lets the proxy filter it, as a request to it gets. */
+    private static void proxyAuthorization(HttpRequest request, ChainedProxy proxy) {
+        if (proxy.getUsername() != null && proxy.getPassword() != null) {
+            String credentials = proxy.getUsername() + ":" + proxy.getPassword();
+            request.headers().set(HttpHeaderNames.PROXY_AUTHORIZATION,
+                    "Basic " + Base64.getEncoder().encodeToString(credentials.getBytes(StandardCharsets.UTF_8)));
+        }
+        proxy.filterRequest(request);
+    }
+
+    private static String logPrefix(DefaultHttpProxyServer server) {
+        return "[" + server.name + " health] ";
+    }
+
+    private static Duration remaining(long deadline) {
+        return Duration.ofNanos(Math.max(1, deadline - System.nanoTime()));
+    }
+
+    static int remainingMillis(long deadline) throws SocketTimeoutException {
+        return remainingMillis(deadline, System.nanoTime());
+    }
+
+    /**
+     * The milliseconds from {@code now} to {@code deadline}, rounded up: a socket timeout of 0 would
+     * be none, and less than a millisecond left is still time.
+     *
+     * @throws SocketTimeoutException if the deadline has passed
+     */
+    static int remainingMillis(long deadline, long now) throws SocketTimeoutException {
+        long nanos = deadline - now;
+        if (nanos <= 0) throw new SocketTimeoutException("health check timed out");
+        long millis = nanos / 1_000_000 + (nanos % 1_000_000 == 0 ? 0 : 1);
+        return (int) Math.min(Integer.MAX_VALUE, millis);
+    }
+
+    private static SSLContext tlsContext(DefaultHttpProxyServer server, ReverseProxyMode target) throws IOException {
+        try {
+            return server.mitmManager != null ? server.mitmManager.serverSslContext(target.host(), target.port())
+                    : SSLContext.getDefault();
+        } catch (NoSuchAlgorithmException e) {
+            throw new IOException("default TLS context unavailable", e);
+        }
+    }
+}

@@ -6,7 +6,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.LongAdder;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Predicate;
 import org.microproxy.ReverseProxyMode;
@@ -21,6 +23,10 @@ import org.microproxy.UpstreamCluster;
  * UpstreamCluster.Discovery#STRICT_DNS} cluster's addresses, none until its names are first
  * looked up, and replaced by each lookup that answers another set ({@link #replace}) with one
  * volatile write. A request holds the member it leased whatever replaces it.
+ *
+ * <p>In a cluster with a {@linkplain UpstreamCluster#healthCheck() health check}, only the healthy
+ * members are picked ({@link Health}), unless fewer than the {@linkplain
+ * UpstreamCluster#healthyPanicThreshold() panic threshold} are: then health is ignored.
  */
 final class ClusterBalancer {
 
@@ -42,12 +48,24 @@ final class ClusterBalancer {
      *     it was given
      * @param weight its share
      * @param active the requests in progress to it, kept across snapshots
+     * @param health what its health checks found, kept across snapshots; null in a cluster without
+     *     checks
      */
-    record Member(ReverseProxyMode mode, String name, int weight, AtomicInteger active) {
+    record Member(ReverseProxyMode mode, String name, int weight, AtomicInteger active, Health health) {
 
         Member {
             Objects.requireNonNull(mode, "mode");
             Objects.requireNonNull(active, "active");
+        }
+
+        /** A member without health (given one by the balancer whose cluster has checks). */
+        Member(ReverseProxyMode mode, String name, int weight, AtomicInteger active) {
+            this(mode, name, weight, active, null);
+        }
+
+        /** Whether it may be picked, by its health alone. */
+        boolean healthy() {
+            return health == null || health.healthy;
         }
 
         /** {@return its {@code host:port}: what it is known by (circuit breakers, outlier detection, stats, the pool)} */
@@ -66,6 +84,43 @@ final class ClusterBalancer {
         }
     }
 
+    /**
+     * A member's health, as its active health checks find it ({@link ClusterHealth}). It starts
+     * unhealthy and pending, until its first check.
+     */
+    static final class Health {
+        /** Whether it takes requests. */
+        volatile boolean healthy;
+        /** Not yet checked. */
+        volatile boolean pending = true;
+        /** Why its last check failed; null if it passed. */
+        volatile String lastFailure;
+        /** Failed checks in a row while healthy, passed ones while not: the check in progress's alone. */
+        int failures;
+        int passes;
+        /** A check is in progress. */
+        final AtomicBoolean checking = new AtomicBoolean();
+        /** Its checks have been started. */
+        final AtomicBoolean scheduled = new AtomicBoolean();
+        /** Counted down when its first check ends, or cannot start ({@link ClusterHealth#start} waits for it). */
+        final java.util.concurrent.CountDownLatch firstDone = new java.util.concurrent.CountDownLatch(1);
+        /** It is no member's any more: its checks end ({@link ClusterHealth#joined}). */
+        volatile boolean retired;
+        /** The thread of its check in progress (or waiting for room), interrupted when it is retired; null for none. */
+        volatile Thread thread;
+        /** Its next check, cancelled when it is retired; null before the first is scheduled. */
+        volatile java.util.concurrent.ScheduledFuture<?> next;
+
+        /**
+         * Envoy's {@code health_flags} for it: {@code healthy}, {@code /failed_active_hc}, with
+         * {@code /pending_active_hc} before its first check.
+         */
+        String flags() {
+            if (healthy) return "healthy";
+            return pending ? "/failed_active_hc/pending_active_hc" : "/failed_active_hc";
+        }
+    }
+
     /** The members at one time, and round robin's credit of each: replaced whole. */
     private static final class Members {
         final List<Member> list;
@@ -80,6 +135,9 @@ final class ClusterBalancer {
             this.credit = new long[list.size()];
         }
     }
+
+    /** Picks made while too few members were healthy for health to count. */
+    private final LongAdder panics = new LongAdder();
 
     /** A request's hold on its member, counted there until it is closed (once; closing again does nothing). */
     final class Lease implements AutoCloseable {
@@ -121,6 +179,8 @@ final class ClusterBalancer {
     private final ReentrantLock turn = new ReentrantLock();
     /** Read once per pick, written once per change. */
     private volatile Members members;
+    /** Held while the members change ({@link #replace}), and while a check's verdict is acted on ({@link #whileMember}). */
+    private final ReentrantLock changing = new ReentrantLock();
 
     ClusterBalancer(UpstreamCluster cluster, Random random) {
         this.cluster = cluster;
@@ -129,7 +189,7 @@ final class ClusterBalancer {
         if (cluster.discovery() == UpstreamCluster.Discovery.STATIC) {
             for (UpstreamCluster.Endpoint e : cluster.endpoints()) {
                 list.add(new Member(new ReverseProxyMode(cluster.scheme(), e.host(), e.port()), null, e.weight(),
-                        new AtomicInteger()));
+                        new AtomicInteger(), newHealth()));
             }
         }
         this.members = new Members(list);
@@ -137,6 +197,42 @@ final class ClusterBalancer {
 
     String name() {
         return cluster.name();
+    }
+
+    /** A new member's health: pending, in a cluster with checks; none otherwise. */
+    private Health newHealth() {
+        return cluster.healthCheck() == null ? null : new Health();
+    }
+
+    /** {@return how many members are healthy now} */
+    int healthy() {
+        int n = 0;
+        for (Member m : members.list) {
+            if (m.healthy()) n++;
+        }
+        return n;
+    }
+
+    /** {@return the picks made while too few members were healthy for health to count} */
+    long panics() {
+        return panics.sum();
+    }
+
+    /** Whether {@code health} is a member's now. */
+    boolean hasHealth(Health health) {
+        return member(health) != null;
+    }
+
+    /**
+     * The member whose health {@code health} is now; null if none's. A strict DNS cluster's address
+     * that another name answers now keeps its health, under that name.
+     */
+    Member member(Health health) {
+        if (health == null) return null;
+        for (Member m : members.list) {
+            if (m.health() == health) return m;
+        }
+        return null;
     }
 
     /** {@return the cluster, for its own settings} */
@@ -166,44 +262,108 @@ final class ClusterBalancer {
 
     /**
      * Makes {@code next} the members, unless they are the same as now (in the same order): a
-     * member that stays keeps its count of requests in progress.
+     * member that stays keeps its count of requests in progress, and its health; a new one, in a
+     * cluster with checks, is pending until its first check.
      *
      * @param next the members, whose counts are replaced
      * @return whether they changed
      */
     boolean replace(List<Member> next) {
-        Members now = members;
-        if (now.list.size() == next.size()) {
-            boolean same = true;
-            for (int i = 0; i < next.size() && same; i++) same = now.list.get(i).same(next.get(i));
-            if (same) return false;
+        changing.lock();
+        try {
+            Members now = members;
+            if (now.list.size() == next.size()) {
+                boolean same = true;
+                for (int i = 0; i < next.size() && same; i++) same = now.list.get(i).same(next.get(i));
+                if (same) return false;
+            }
+            Map<String, Member> was = new HashMap<>();
+            for (Member m : now.list) was.put(m.key(), m);
+            List<Member> list = new ArrayList<>(next.size());
+            for (Member m : next) {
+                Member before = was.get(m.key());
+                list.add(before != null ? new Member(m.mode(), m.name(), m.weight(), before.active(), before.health())
+                        : new Member(m.mode(), m.name(), m.weight(), m.active(), newHealth()));
+            }
+            members = new Members(list);
+            return true;
+        } finally {
+            changing.unlock();
         }
-        Map<String, AtomicInteger> counts = new HashMap<>();
-        for (Member m : now.list) counts.put(m.key(), m.active());
-        List<Member> list = new ArrayList<>(next.size());
-        for (Member m : next) {
-            AtomicInteger active = counts.get(m.key());
-            list.add(active == null ? m : new Member(m.mode(), m.name(), m.weight(), active));
-        }
-        members = new Members(list);
-        return true;
     }
 
     /**
-     * Picks a member among those {@code inService} accepts (by {@code host:port}), and of them one
-     * not in {@code tried} (by {@code host:port}) if there is one.
+     * Runs {@code action} with the member whose health {@code health} is, if one's is, and with the
+     * members kept as they are until it returns: what a check found is acted on for the member it
+     * checked, not for another that came to have its address since.
+     *
+     * @return whether it ran
+     */
+    boolean whileMember(Health health, java.util.function.Consumer<Member> action) {
+        changing.lock();
+        try {
+            Member m = member(health);
+            if (m == null) return false;
+            action.accept(m);
+            return true;
+        } finally {
+            changing.unlock();
+        }
+    }
+
+    /**
+     * Whether {@code member} may be picked now by its health: it is one of the members, and the
+     * cluster has no checks, the member is healthy, or the cluster is in panic (counted by {@link
+     * #pick} alone).
+     */
+    boolean eligible(Member member) {
+        Members m = members;
+        Member now = null;
+        for (Member candidate : m.list) {
+            if (candidate.key().equals(member.key()) && Objects.equals(candidate.name(), member.name())) {
+                now = candidate;
+                break;
+            }
+        }
+        if (now == null) return false;
+        if (cluster.healthCheck() == null || now.healthy()) return true;
+        int healthy = 0;
+        for (Member candidate : m.list) {
+            if (candidate.healthy()) healthy++;
+        }
+        return (long) healthy * 100 < (long) cluster.healthyPanicThreshold() * m.list.size();
+    }
+
+    /**
+     * Picks a member among the healthy ones (all of them, in panic) that {@code inService} accepts
+     * (by {@code host:port}), and of them one not in {@code tried} (by {@code host:port}) if there
+     * is one. In panic, when fewer than the cluster's healthy panic threshold of its members are
+     * healthy, health is ignored; the pick is counted ({@link #panics}).
      *
      * @return the request's hold on it, or null when none is in service
      */
     Lease pick(Set<String> tried, Predicate<String> inService) {
         Members m = members;
         int n = m.list.size();
+        boolean checked = cluster.healthCheck() != null;
+        boolean panic = false;
+        // (Read once: a check may change a member's health meanwhile.)
+        boolean[] healthyNow = new boolean[n];
+        if (checked && n > 0) {
+            int healthy = 0;
+            for (int i = 0; i < n; i++) {
+                healthyNow[i] = m.list.get(i).healthy();
+                if (healthyNow[i]) healthy++;
+            }
+            panic = (long) healthy * 100 < (long) cluster.healthyPanicThreshold() * n;
+        }
         int[] fresh = new int[n];
         int[] again = new int[n];
         int freshCount = 0;
         int againCount = 0;
         for (int i = 0; i < n; i++) {
             String key = m.keys.get(i);
+            if (checked && !panic && !healthyNow[i]) continue;
             if (!inService.test(key)) continue;
             if (tried.contains(key)) again[againCount++] = i;
             else fresh[freshCount++] = i;
@@ -211,6 +371,8 @@ final class ClusterBalancer {
         int[] from = freshCount > 0 ? fresh : again;
         int count = freshCount > 0 ? freshCount : againCount;
         if (count == 0) return null;
+        // (Counted once a member is picked in panic: a request that finds none in service is not a panic pick.)
+        if (panic) panics.increment();
         return new Lease(m, count == 1 ? from[0] : switch (cluster.loadBalancing()) {
             case ROUND_ROBIN -> next(m, from, count);
             case RANDOM -> draw(m, from, count, -1);

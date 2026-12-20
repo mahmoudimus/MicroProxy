@@ -104,6 +104,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     final RouteTable routes;
     /** The lookups of the strict DNS clusters among {@link #routes}; null for none. */
     final ClusterDns clusterDns;
+    /** The active health checks of the clusters among {@link #routes} that have one; null for none. */
+    final ClusterHealth clusterHealth;
     /** The relay's options ({@code withRelay}); null when the proxy is no relay. */
     final RelayOptions relay;
     /** The agent's options ({@code withAgent}); null when the proxy is no agent. */
@@ -482,6 +484,11 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         this.clusterDns = routes == null ? null : ClusterDns.of(routes.balancers(),
                 b.clusterLookup != null ? b.clusterLookup : ClusterDns.lookupOf(b.serverResolver),
                 this::admitsMember, this::leftClusters);
+        this.clusterHealth = routes == null ? null : ClusterHealth.of(routes.balancers(),
+                (cluster, member, check, deadline) -> checkMember(member, check, deadline), hostAndPort -> {
+                    if (outlierDetector != null) outlierDetector.uneject(hostAndPort);
+                });
+        if (clusterDns != null && clusterHealth != null) clusterDns.onChange(clusterHealth::joined);
         if (b.agent != null && b.agent.target() != null) {
             destinations.operatorConfigured(b.agent.target().host(), b.agent.target().port());
         }
@@ -631,6 +638,21 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             }
         }
         return () -> ServerConnection.forEachOnItsOwn(closing, Runnable::run);
+    }
+
+    /**
+     * One active health check of a cluster's member ({@link ClusterHealth}), sent the way its
+     * requests go ({@link HealthProbes}): null if it passed, else why not.
+     */
+    private String checkMember(ClusterBalancer.Member member, org.microproxy.UpstreamCluster.HealthCheck check,
+            long deadline) throws IOException {
+        HealthProbes.Dial dial = HealthProbes.Dial.of(this, member);
+        if (check.sni() != null) dial = dial.withIdentity(org.microproxy.TlsServerIdentity.of(check.sni()));
+        if (check.type() == org.microproxy.UpstreamCluster.HealthCheck.Type.TCP) {
+            return HealthProbes.tcp(this, dial, check.send(), check.receive(), deadline);
+        }
+        int status = HealthProbes.http(this, dial, check.path(), check.host(), deadline);
+        return check.expects(status) ? null : "status " + status;
     }
 
     /** Whether {@code hostAndPort} is a member of any of the routes' clusters now. */
@@ -987,9 +1009,17 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             failedToStart(this::abort);
             throw e;
         }
-        // Before the proxy accepts (and after it binds, so that an answer that is the proxy itself is no member).
-        if (clusterDns != null) clusterDns.start();
-        goLive();
+        try {
+            // Before the proxy accepts (and after it binds, so that an answer that is the proxy itself is no member).
+            if (clusterDns != null) clusterDns.start();
+            // (After the first lookups: their members are checked too.)
+            if (clusterHealth != null) clusterHealth.start();
+            goLive();
+        } catch (RuntimeException | Error e) {
+            // (Nothing left half started: the listeners, and whatever accepts on them, are closed.)
+            failedToStart(this::abort);
+            throw e;
+        }
         return started;
     }
 
@@ -1052,6 +1082,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         stats.registerServer(this, config.httpCache, filtersSource);
         overload.registerStats(stats.registry);
         if (clusterDns != null && stats.enabled) clusterDns.register(stats.registry);
+        if (clusterHealth != null && stats.enabled) clusterHealth.register(stats.registry);
         if (http3) {
             if (http3Options.altSvc() && reverseProxy != null) {
                 // (A forward proxy's responses are its servers': their Alt-Svc is theirs to give.)
@@ -1091,6 +1122,10 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         // event loops did; all per-connection work happens on (daemon) virtual threads.
         overload.onTimeoutsScaled(() -> connections.forEach(ClientConnection::idleTimeoutScaled));
         overload.start();
+        // (Its HTTP/3 listener takes connections from now on too: bound before, it held them. First,
+        // so that a failure to start it comes before the TCP listener serves.)
+        Http3Listener h3 = http3Listener;
+        if (h3 != null) h3.startAccepting();
         acceptor = Thread.ofPlatform().name(name + "-acceptor").daemon(false).start(this::acceptLoop);
         state.compareAndSet(ServerState.INITIALIZING, ServerState.LIVE);
         LOG.log(Level.INFO, "{0} listening on {1}", name, boundAddress);
@@ -1300,6 +1335,12 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     public InetSocketAddress getTransparentQuicAddress() {
         TransparentQuicListener listener = transparentQuicListener;
         return listener == null ? null : listener.localAddress();
+    }
+
+    /** Whether the HTTP/3 listener takes connections (for tests); false without one. */
+    boolean http3Accepting() {
+        Http3Listener listener = http3Listener;
+        return listener != null && listener.accepting();
     }
 
     /** The UDP address of the HTTP/3 listener, or null without one. */
@@ -1611,6 +1652,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         if (!stopping.compareAndSet(false, true)) return;
         closeListeners();
         if (clusterDns != null) clusterDns.close();
+        if (clusterHealth != null) clusterHealth.close();
         toDraining();
         // A drain in progress ends here: this takes over.
         stopBegun.countDown();

@@ -229,6 +229,8 @@ final class ClusterDns implements AutoCloseable {
     private final Lookup lookup;
     private final Admission admission;
     private final Retirer retirer;
+    /** Told of each cluster whose members changed, after the change ({@link #onChange}). */
+    private volatile java.util.function.Consumer<ClusterBalancer> listener = b -> { };
     /** Taken by the lookups only, never by a request: one change of members is made at a time. */
     private final ReentrantLock changes = new ReentrantLock();
     private final ScheduledExecutorService timer;
@@ -305,6 +307,14 @@ final class ClusterDns implements AutoCloseable {
 
     List<Target> targets() {
         return targets;
+    }
+
+    /**
+     * Has {@code listener} told of each cluster whose members change from now on, after the
+     * change (its new members' health checks start).
+     */
+    void onChange(java.util.function.Consumer<ClusterBalancer> listener) {
+        this.listener = java.util.Objects.requireNonNull(listener, "listener");
     }
 
     /** The lookups of the cluster named {@code name}; null for none. */
@@ -498,6 +508,7 @@ final class ClusterDns implements AutoCloseable {
             // (Chosen now, by identity: a connection another cluster makes to one of them once it
             // takes it on is not one of these.)
             if (!gone.isEmpty()) retire = retirer.retiring(gone);
+            listener.accept(t.balancer);
         } finally {
             changes.unlock();
         }

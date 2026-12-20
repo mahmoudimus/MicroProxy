@@ -250,17 +250,94 @@ addresses gets three times the share of a name with one.
   the lookup is not judged again while its name keeps answering it, so it is counted and logged
   once; the check at the connect is made every time.
 
+#### Active health checks
+
+A cluster with `health_check:` has its members checked every interval, and a member whose checks
+fail takes no requests until they pass again, as in Envoy's active health checking:
+
+```bash
+--reverse-cluster 'web=http://10.0.0.1:8080,10.0.0.2:8080 health_check:type=http,path=/healthz,expected_statuses=200-299'
+--reverse-cluster 'cache=http://10.0.0.5:6379 health_check:type=tcp,send=50494e470d0a,receive=2b504f4e47'
+```
+
+The check is `type=http` or `type=tcp` first, then settings separated by commas, with no white
+space:
+
+| setting | meaning | default |
+|---|---|---|
+| `path` | an HTTP check's path and query, from `/`, with no `,` (write `%2C`); required | |
+| `host` | an HTTP check's `Host` | the member's (its name for a `strict_dns` member) |
+| `expected_statuses` | the statuses that pass, ranges or single statuses separated by `;`, each range including both ends (`200-299;304`); at most 16 | `200` |
+| `send` | a TCP check's bytes to send once connected, in hexadecimal | nothing |
+| `receive` | the blocks of bytes a TCP check's answer must hold, in that order, in hexadecimal, separated by `;` | none: the connection is enough |
+| `interval_ms` | the time between a member's checks, 100 to 3600000 | 5000 |
+| `timeout_ms` | how long a check waits for its answer, at most the interval | 1000 |
+| `unhealthy_threshold` | the failures in a row that make a healthy member unhealthy, 1 to 1000 | 3 |
+| `healthy_threshold` | the passes in a row that make an unhealthy member healthy, 1 to 1000 | 2 |
+| `uneject` | whether a passing check ends the member's [outlier ejection](upstream-resilience.md#outlier-detection), `true` or `false` | `true` |
+| `sni` | an `https` cluster's checks' TLS server name, and the name the certificate is checked against | the member's: its name for a `strict_dns` member, else its host |
+
+- **Starting.** Every member is checked once before the proxy takes requests, for at most five
+  seconds in all; then every interval, the first at a random point within it, and each wait up to
+  a tenth longer at random. A member not checked yet takes no requests, and one pass makes it
+  healthy; after a failed first check it needs `healthy_threshold` passes. The HTTP/3 listener,
+  like the TCP one, takes connections only once that first round is over; a member a lookup puts
+  in place of another meanwhile is waited for too, within the same time. A member a `strict_dns`
+  name adds is checked at once; one that leaves has its check in progress interrupted (or no
+  longer waiting for room) and no more checks, and a check of it that ends anyway changes nothing,
+  its ejection included.
+- **What a check sends.** An HTTP check is `GET <path>` over a new connection each time, as
+  HTTP/1.1, or HTTP/2 to an `h2c` cluster and to an `https` one whose server takes it; over TLS for
+  `https`, with the member's name as the TLS server name and as the name its certificate is checked
+  against (or `sni`), and with the MITM manager's `configureServerSocket(SSLSocket)` settings. It
+  carries only `Host`, `User-Agent: MicroProxy-health-check`, `Accept`, and over HTTP/1.1
+  `Connection: close`. It follows no redirect and reads no body. Over HTTP/1.1 it reads the
+  answer's whole head, through its blank line, before the status counts: heads longer than 64 KiB
+  in all (with each line's CRLF), a version other than `HTTP/1.0` to `HTTP/1.9`, a control
+  character in the reason phrase, or a malformed status or field line, fail it. A folded field
+  line (obs-fold) goes on the field before it, as the proxy reads a response's head. A check passes only within its timeout:
+  an answer that comes after it is a failure. A TCP check of an `https` cluster sends and reads past the TLS handshake, and
+  reads at most 64 KiB of the answer. Checks go the way requests go (through a chained proxy if
+  there is one), are judged by the destination policy as the operator's own upstream, and use no
+  client's credentials, which belong to client traffic only. At most 64 checks run at once; a member
+  whose check is still running when the next is due skips it, and the skip is counted. The timeout
+  bounds the connection and the answer, not a name lookup (an endpoint given by name in a `static`
+  cluster, a chained proxy's name): the JDK's lookup cannot be cut short, and a member whose check
+  waits on a resolver that hangs skips its checks until it answers.
+- **Names.** A check goes to the member as it is when the check starts: when another `strict_dns`
+  name comes to answer a member's address, the address keeps its health and its checks carry that
+  name.
+- **Panic.** When fewer than `healthy_panic_threshold` percent of a cluster's members are healthy
+  (50 by default, 0 to 100), health is set aside and every member not ejected takes requests, as
+  in Envoy; each such pick counts in `lb_healthy_panic` (a request that finds no member in
+  service is no pick). With `healthy_panic_threshold:0` a cluster with no healthy member answers
+  `503`. A request sent again because its kept connection turned out to be closed goes to another
+  member if its own has become unhealthy since it was picked, as if it had left, unless the
+  cluster is in panic.
+- **Stats.** `cluster.<name>.health_check.attempt`, `.success`, `.failure`, `.network_failure`
+  (no connection or no answer in time) and `.skipped` count checks; `health_check.healthy` and
+  `membership_healthy` give the healthy members, `membership_total` all of them. The admin's
+  `/clusters` gives each member's `health_flags` (`healthy`, `/failed_active_hc`, and
+  `/pending_active_hc` before its first check) and `last_health_check_failure`, which the text
+  form writes on one line (a line break as `\n`, a backslash as `\\`, other control characters
+  as `\u` and four hex digits); `/config_dump` gives the check.
+- **Unlike Envoy.** A check opens a new connection each time, where Envoy keeps one
+  (`reuse_connection`); status ranges include both ends, where Envoy's exclude the end; and the
+  settings are fewer: no gRPC check, no `no_traffic_interval`, no event log.
+
 ### Writing clusters and routes
 
 Each `--reverse-cluster` (`reverse_cluster.<name>`) gives one cluster, and each `--reverse-route`
 (`reverse_route.<n>`) one route.
 
 **A cluster** is `<name>=<scheme>://<host>:<port>[*<weight>][,<host>:<port>[*<weight>]...]
-[balance:<policy>] [discovery:<discovery>] [dns_refresh_ms:<ms>] [dns_family:<family>]`. The scheme
+[balance:<policy>] [discovery:<discovery>] [dns_refresh_ms:<ms>] [dns_family:<family>]
+[health_check:<check>] [healthy_panic_threshold:<percent>]`. The scheme
 is `http`, `https` or `h2c`, for all the endpoints; every endpoint has a port, and an IPv6 address
 is in brackets (`[fd00::2]:8080`). The policy is `round_robin`, `least_request` or `random`. The
 discovery is `static` or `strict_dns`, and only a `strict_dns` cluster has the other two ([DNS
-discovery](#several-upstreams-routes-and-clusters)). The property has the name in its key,
+discovery](#several-upstreams-routes-and-clusters)). The check and the threshold are described in
+[Active health checks](#active-health-checks); the threshold needs a check. The property has the name in its key,
 `reverse_cluster.<name>`, and the rest as its value. The names `direct`, `cache`, `replay`,
 `chained_proxy` and `other` are the proxy's own stats clusters and are refused, in any case and
 with `.` for `_`. After the endpoints, `connect_timeout_ms:<ms>` gives the cluster's endpoints

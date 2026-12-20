@@ -1,9 +1,14 @@
 package org.microproxy;
 
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -34,6 +39,11 @@ import java.util.regex.Pattern;
  * name with one. A member is an upstream of its own by its {@code address:port}; the requests to
  * it still carry the endpoint's name (as the {@code Host} header, the TLS server name and the name
  * the certificate is checked against).
+ *
+ * <p>With a {@linkplain #healthCheck() health check}, each member is checked every interval and
+ * takes requests only while it is healthy; but when fewer than the {@linkplain
+ * #healthyPanicThreshold() panic threshold} of the members are, health is ignored and every
+ * member takes requests (Envoy's panic mode).
  *
  * <p>A cluster has a text form too ({@link #parse}), which {@link #toString} writes.
  *
@@ -91,6 +101,9 @@ public final class UpstreamCluster {
         /** One drawn at random by weight. */
         RANDOM
     }
+
+    /** The healthy panic threshold unless told: 50 (percent), as in Envoy. */
+    public static final int DEFAULT_HEALTHY_PANIC_THRESHOLD = 50;
 
     /** The largest weight of an endpoint, and of a cluster in a route. */
     public static final int MAX_WEIGHT = 1_000_000;
@@ -158,9 +171,24 @@ public final class UpstreamCluster {
     private final Discovery discovery;
     private final java.time.Duration dnsRefresh;
     private final DnsFamily dnsFamily;
+    private final HealthCheck healthCheck;
+    private final int healthyPanicThreshold;
 
     private UpstreamCluster(Builder b) {
         if (b.endpoints.isEmpty()) throw new IllegalArgumentException("the cluster " + b.name + " has no endpoints");
+        if (b.healthCheck != null && b.healthCheck.timeout().compareTo(b.healthCheck.interval()) > 0) {
+            throw new IllegalArgumentException("the health check of the cluster " + b.name + " has a timeout ("
+                    + b.healthCheck.timeout().toMillis() + " ms) longer than its interval ("
+                    + b.healthCheck.interval().toMillis() + " ms)");
+        }
+        if (b.healthCheck == null && b.healthyPanicThreshold != null) {
+            throw new IllegalArgumentException("the cluster " + b.name + " has a healthy panic threshold, which only a"
+                    + " cluster with a health check has");
+        }
+        if (b.healthCheck != null && b.healthCheck.sni() != null && !b.scheme.equals("https")) {
+            throw new IllegalArgumentException("the cluster " + b.name + "'s health check has a TLS server name (sni),"
+                    + " which only an https cluster's has");
+        }
         if (b.discovery != Discovery.STRICT_DNS && (b.dnsRefresh != null || b.dnsFamily != null)) {
             throw new IllegalArgumentException("the cluster " + b.name + " has a DNS refresh interval or family,"
                     + " which only a cluster with discovery strict_dns has");
@@ -173,6 +201,9 @@ public final class UpstreamCluster {
         this.discovery = b.discovery;
         this.dnsRefresh = b.dnsRefresh != null ? b.dnsRefresh : DEFAULT_DNS_REFRESH;
         this.dnsFamily = b.dnsFamily != null ? b.dnsFamily : DnsFamily.V4_PREFERRED;
+        this.healthCheck = b.healthCheck;
+        this.healthyPanicThreshold = b.healthyPanicThreshold != null ? b.healthyPanicThreshold
+                : DEFAULT_HEALTHY_PANIC_THRESHOLD;
     }
 
     /**
@@ -196,6 +227,7 @@ public final class UpstreamCluster {
      * <pre>{@code
      * <name>=<scheme>://<host>:<port>[*<weight>][,<host>:<port>[*<weight>]...] [balance:<policy>]
      *     [discovery:<discovery>] [dns_refresh_ms:<milliseconds>] [dns_family:<family>]
+     *     [health_check:<check>] [healthy_panic_threshold:<percent>]
      * }</pre>
      *
      * <p>An IPv6 address is in brackets. The weight is 1 unless given. The policy is {@code
@@ -203,11 +235,14 @@ public final class UpstreamCluster {
      * static} (the default) or {@code strict_dns} ({@link Discovery}); a {@code strict_dns}
      * cluster may give its refresh interval, in whole milliseconds, and its family: {@code
      * v4_preferred} (the default), {@code auto}, {@code v4_only}, {@code v6_only} or {@code all}
-     * ({@link DnsFamily}). White space may surround the {@code =} and the commas. For example:
+     * ({@link DnsFamily}). The check is a {@link HealthCheck}'s text ({@link HealthCheck#parse}),
+     * without white space, and the panic threshold 0 to 100 ({@link #healthyPanicThreshold}).
+     * White space may surround the {@code =} and the commas between endpoints. For example:
      *
      * <pre>{@code
      * api=http://10.0.0.1:8080*3,[fd00::2]:8080 balance:least_request
      * web=https://web.internal:8443 discovery:strict_dns dns_refresh_ms:10000
+     * db=http://10.0.0.5:8080,10.0.0.6:8080 health_check:type=http,path=/healthz,expected_statuses=200-299
      * }</pre>
      *
      * @param text the cluster's text
@@ -229,7 +264,7 @@ public final class UpstreamCluster {
         if (eq < 0 || scheme < 0) {
             throw new IllegalArgumentException("expected <name>=<scheme>://<host>:<port>[*<weight>][,...]"
                     + " [balance:<policy>] [discovery:<discovery>] [dns_refresh_ms:<ms>] [dns_family:<family>]"
-                    + " [connect_timeout_ms:<ms>]");
+                    + " [connect_timeout_ms:<ms>] [health_check:<check>] [healthy_panic_threshold:<percent>]");
         }
         Builder b = builder(text.substring(0, eq).strip(), text.substring(eq + 1, scheme).strip());
         String[] parts = text.substring(scheme + 3).replaceAll("\\s*,\\s*", ",").split("\\s+");
@@ -241,8 +276,8 @@ public final class UpstreamCluster {
             String value = colon < 0 ? "" : parts[i].substring(colon + 1);
             if (!OPTIONS.contains(option) || colon < 0) {
                 throw new IllegalArgumentException("\"" + parts[i] + "\" is not an option (expected balance:<policy>,"
-                        + " discovery:<discovery>, dns_refresh_ms:<ms>, dns_family:<family> or connect_timeout_ms:<ms>;"
-                        + " commas separate endpoints)");
+                        + " discovery:<discovery>, dns_refresh_ms:<ms>, dns_family:<family>, connect_timeout_ms:<ms>,"
+                        + " health_check:<check> or healthy_panic_threshold:<percent>; commas separate endpoints)");
             }
             if (!given.add(option)) throw new IllegalArgumentException(option + " is given twice");
             switch (option) {
@@ -256,6 +291,8 @@ public final class UpstreamCluster {
                     }
                     b.connectTimeout(java.time.Duration.ofMillis(Long.parseLong(value)));
                 }
+                case "health_check" -> b.healthCheck(HealthCheck.parse(value));
+                case "healthy_panic_threshold" -> b.healthyPanicThreshold(number(value, "healthy_panic_threshold"));
                 default -> b.dnsFamily(parseEnum(DnsFamily.class, value, "dns_family",
                         "v4_preferred, auto, v4_only, v6_only or all"));
             }
@@ -265,7 +302,7 @@ public final class UpstreamCluster {
 
     /** The options of a cluster's text. */
     private static final Set<String> OPTIONS = Set.of("balance", "discovery", "dns_refresh_ms", "dns_family",
-            "connect_timeout_ms");
+            "connect_timeout_ms", "health_check", "healthy_panic_threshold");
 
     private static <T extends Enum<T>> T parseEnum(Class<T> type, String name, String what, String expected) {
         for (T value : type.getEnumConstants()) {
@@ -354,17 +391,33 @@ public final class UpstreamCluster {
         return dnsFamily;
     }
 
+    /** {@return the active health check of its members; null for none, and then every member is healthy} */
+    public HealthCheck healthCheck() {
+        return healthCheck;
+    }
+
+    /**
+     * {@return the percentage of its members that must be healthy for health to count: below it,
+     * every member takes requests whatever its health (outlier ejection still applies). 0 turns
+     * panic off; {@link #DEFAULT_HEALTHY_PANIC_THRESHOLD} unless given}
+     */
+    public int healthyPanicThreshold() {
+        return healthyPanicThreshold;
+    }
+
     @Override
     public boolean equals(Object o) {
         return o instanceof UpstreamCluster c && name.equals(c.name) && scheme.equals(c.scheme)
                 && endpoints.equals(c.endpoints) && loadBalancing == c.loadBalancing && discovery == c.discovery
                 && dnsRefresh.equals(c.dnsRefresh) && dnsFamily == c.dnsFamily
-                && Objects.equals(connectTimeout, c.connectTimeout);
+                && Objects.equals(connectTimeout, c.connectTimeout) && Objects.equals(healthCheck, c.healthCheck)
+                && healthyPanicThreshold == c.healthyPanicThreshold;
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(name, scheme, endpoints, loadBalancing, discovery, dnsRefresh, dnsFamily, connectTimeout);
+        return Objects.hash(name, scheme, endpoints, loadBalancing, discovery, dnsRefresh, dnsFamily, connectTimeout,
+                healthCheck, healthyPanicThreshold);
     }
 
     /** {@return the cluster's text, which {@link #parse} reads back} */
@@ -387,8 +440,579 @@ public final class UpstreamCluster {
             }
         }
         if (connectTimeout != null) sb.append(" connect_timeout_ms:").append(connectTimeout.toMillis());
+        if (healthCheck != null) {
+            sb.append(" health_check:").append(healthCheck);
+            if (healthyPanicThreshold != DEFAULT_HEALTHY_PANIC_THRESHOLD) {
+                sb.append(" healthy_panic_threshold:").append(healthyPanicThreshold);
+            }
+        }
         return sb.toString();
     }
+
+    /**
+     * An active health check of a cluster's members, as Envoy's {@code health_checks}: every
+     * {@linkplain #interval() interval} the proxy checks each member on a connection of its own,
+     * and a member that fails {@linkplain #unhealthyThreshold() enough} checks in a row takes no
+     * requests until it passes {@linkplain #healthyThreshold() enough} again.
+     *
+     * <p>An {@link Type#HTTP} check sends {@code GET} {@linkplain #path() path} and passes on one
+     * of the {@linkplain #expectedStatuses() expected statuses}; it follows no redirect. A {@link
+     * Type#TCP} check passes when the connection opens (and, for an {@code https} cluster, its TLS
+     * handshake ends) and, if it has a {@linkplain #send() payload to send}, the answer holds each
+     * {@linkplain #receive() block to receive}, in order.
+     *
+     * <pre>{@code
+     * HealthCheck.http("/healthz").withExpectedStatuses(List.of(new StatusRange(200, 299)))
+     *         .withInterval(Duration.ofSeconds(2)).withUnhealthyThreshold(2)
+     * }</pre>
+     *
+     * <p>A text form too ({@link #parse}), which {@link #toString} writes. Immutable and
+     * thread-safe.
+     */
+    public static final class HealthCheck {
+
+        /** What a check does. */
+        public enum Type {
+            /** {@code GET} a path; pass on an expected status. */
+            HTTP,
+            /** Open a connection; send a payload and match the answer, if given. */
+            TCP
+        }
+
+        /**
+         * Statuses from {@code from} to {@code to}, both included (where Envoy's ranges leave their
+         * end out).
+         *
+         * @param from the first, 100 to 599
+         * @param to the last, {@code from} to 599
+         */
+        public record StatusRange(int from, int to) {
+            /**
+             * Checks the bounds.
+             *
+             * @param from the first status
+             * @param to the last status
+             * @throws IllegalArgumentException if they are not statuses, or out of order
+             */
+            public StatusRange {
+                if (from < 100 || to > 599 || from > to) {
+                    throw new IllegalArgumentException("a range of statuses is from 100 to 599, in order: " + from
+                            + "-" + to);
+                }
+            }
+
+            /** {@return whether {@code status} is in the range} */
+            public boolean contains(int status) {
+                return status >= from && status <= to;
+            }
+
+            @Override
+            public String toString() {
+                return from == to ? Integer.toString(from) : from + "-" + to;
+            }
+        }
+
+        /** How often each member is checked unless told: 5 seconds. */
+        public static final Duration DEFAULT_INTERVAL = Duration.ofSeconds(5);
+
+        /** The shortest interval. */
+        public static final Duration MIN_INTERVAL = Duration.ofMillis(100);
+
+        /** The longest interval. */
+        public static final Duration MAX_INTERVAL = Duration.ofHours(1);
+
+        /** How long a check may take unless told: 1 second. */
+        public static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(1);
+
+        /** Failed checks in a row that make a member unhealthy unless told: 3. */
+        public static final int DEFAULT_UNHEALTHY_THRESHOLD = 3;
+
+        /** Passed checks in a row that make an unhealthy member healthy again unless told: 2. */
+        public static final int DEFAULT_HEALTHY_THRESHOLD = 2;
+
+        /** The largest threshold. */
+        public static final int MAX_THRESHOLD = 1000;
+
+        /** The most bytes a TCP check sends, and receives blocks of (all together). */
+        public static final int MAX_PAYLOAD = 4096;
+
+        private static final List<StatusRange> OK = List.of(new StatusRange(200, 200));
+        // (Visible ASCII but ',', which separates a check's settings in its text.)
+        private static final Pattern PATH = Pattern.compile("/[\\x21-\\x2b\\x2d-\\x7e]{0,2047}");
+        private static final Pattern HOST_HEADER = Pattern.compile("[A-Za-z0-9._~:\\[\\]-]{1,255}");
+
+        private final Type type;
+        private final String path;
+        private final String host;
+        private final List<StatusRange> expectedStatuses;
+        private final Duration interval;
+        private final Duration timeout;
+        private final int unhealthyThreshold;
+        private final int healthyThreshold;
+        private final byte[] send;
+        private final List<byte[]> receive;
+        private final boolean uneject;
+        private final String sni;
+
+        private HealthCheck(Type type, String path, String host, List<StatusRange> expectedStatuses, Duration interval,
+                Duration timeout, int unhealthyThreshold, int healthyThreshold, byte[] send, List<byte[]> receive,
+                boolean uneject, String sni) {
+            this.type = type;
+            this.path = path;
+            this.host = host;
+            this.expectedStatuses = expectedStatuses;
+            this.interval = interval;
+            this.timeout = timeout;
+            this.unhealthyThreshold = unhealthyThreshold;
+            this.healthyThreshold = healthyThreshold;
+            this.send = send;
+            this.receive = receive;
+            this.uneject = uneject;
+            this.sni = sni;
+        }
+
+        /**
+         * An HTTP check of {@code path}, with the defaults: status 200 expected, every {@link
+         * #DEFAULT_INTERVAL}, and so on.
+         *
+         * @param path the path, with its query if any: starting with {@code /}, of visible ASCII
+         *     but {@code ,} (which separates a check's settings in its text: {@code %2C} in a path),
+         *     at most 2048 characters
+         * @return the check
+         * @throws IllegalArgumentException if the path is not one
+         */
+        public static HealthCheck http(String path) {
+            Objects.requireNonNull(path, "path");
+            if (!PATH.matcher(path).matches()) {
+                throw new IllegalArgumentException("a health check's path starts with / and is at most 2048 visible"
+                        + " ASCII characters, with no ',' (%2C instead): \"" + path + "\"");
+            }
+            return new HealthCheck(Type.HTTP, path, null, OK, DEFAULT_INTERVAL, DEFAULT_TIMEOUT,
+                    DEFAULT_UNHEALTHY_THRESHOLD, DEFAULT_HEALTHY_THRESHOLD, null, List.of(), true, null);
+        }
+
+        /** {@return a TCP check, with the defaults: it passes when the connection opens} */
+        public static HealthCheck tcp() {
+            return new HealthCheck(Type.TCP, null, null, List.of(), DEFAULT_INTERVAL, DEFAULT_TIMEOUT,
+                    DEFAULT_UNHEALTHY_THRESHOLD, DEFAULT_HEALTHY_THRESHOLD, null, List.of(), true, null);
+        }
+
+        private HealthCheck with(String host, List<StatusRange> expected, Duration interval, Duration timeout,
+                int unhealthy, int healthy, byte[] send, List<byte[]> receive, boolean uneject) {
+            return new HealthCheck(type, path, host, expected, interval, timeout, unhealthy, healthy, send, receive,
+                    uneject, sni);
+        }
+
+        private void onlyHttp(String what) {
+            if (type != Type.HTTP) throw new IllegalArgumentException("only an HTTP health check has " + what);
+        }
+
+        private void onlyTcp(String what) {
+            if (type != Type.TCP) throw new IllegalArgumentException("only a TCP health check has " + what);
+        }
+
+        /**
+         * The {@code Host} an HTTP check's requests carry (by default, the member's: the endpoint's
+         * {@code host:port}, its name for a member a name was looked up to).
+         *
+         * @param host the {@code Host}, a host name or address and perhaps a port
+         * @return the check with it
+         * @throws IllegalArgumentException if this is no HTTP check, or the {@code Host} is not one
+         */
+        public HealthCheck withHost(String host) {
+            onlyHttp("a host");
+            Objects.requireNonNull(host, "host");
+            if (!HOST_HEADER.matcher(host).matches()) {
+                throw new IllegalArgumentException("not a health check's host: \"" + host + "\"");
+            }
+            return with(host, expectedStatuses, interval, timeout, unhealthyThreshold, healthyThreshold, send,
+                    receive, uneject);
+        }
+
+        /**
+         * The statuses an HTTP check passes on (200 alone by default).
+         *
+         * @param ranges the ranges, at least one and at most 16
+         * @return the check with them
+         * @throws IllegalArgumentException if this is no HTTP check, or there are none or too many
+         */
+        public HealthCheck withExpectedStatuses(List<StatusRange> ranges) {
+            onlyHttp("expected statuses");
+            List<StatusRange> copy = List.copyOf(ranges);
+            if (copy.isEmpty() || copy.size() > 16) {
+                throw new IllegalArgumentException("a health check expects 1 to 16 ranges of statuses: " + copy.size());
+            }
+            return with(host, copy, interval, timeout, unhealthyThreshold, healthyThreshold, send, receive, uneject);
+        }
+
+        /**
+         * How often each member is checked ({@link #DEFAULT_INTERVAL} by default). Each wait is up
+         * to a tenth longer, at random, so that members and proxies are not checked all at once.
+         *
+         * @param interval the interval: whole milliseconds, from {@link #MIN_INTERVAL} to {@link
+         *     #MAX_INTERVAL}, and no shorter than the timeout (checked when the cluster is built)
+         * @return the check with it
+         * @throws IllegalArgumentException if it is out of bounds or not whole milliseconds
+         */
+        public HealthCheck withInterval(Duration interval) {
+            Objects.requireNonNull(interval, "interval");
+            wholeMillis(interval, "interval");
+            if (interval.compareTo(MIN_INTERVAL) < 0 || interval.compareTo(MAX_INTERVAL) > 0) {
+                throw new IllegalArgumentException("a health check's interval is " + MIN_INTERVAL.toMillis()
+                        + " ms to " + MAX_INTERVAL.toHours() + " hour: " + interval.toMillis() + " ms");
+            }
+            return with(host, expectedStatuses, interval, timeout, unhealthyThreshold, healthyThreshold, send,
+                    receive, uneject);
+        }
+
+        /**
+         * How long a check may take, from the start of its connection to its verdict ({@link
+         * #DEFAULT_TIMEOUT} by default): a check that takes longer fails.
+         *
+         * @param timeout the timeout: whole milliseconds, at least 1, and no longer than the
+         *     interval (checked when the cluster is built)
+         * @return the check with it
+         * @throws IllegalArgumentException if it is not positive or not whole milliseconds
+         */
+        public HealthCheck withTimeout(Duration timeout) {
+            Objects.requireNonNull(timeout, "timeout");
+            wholeMillis(timeout, "timeout");
+            if (timeout.toMillis() < 1 || timeout.compareTo(MAX_INTERVAL) > 0) {
+                throw new IllegalArgumentException("a health check's timeout is 1 ms to " + MAX_INTERVAL.toHours()
+                        + " hour: " + timeout);
+            }
+            return with(host, expectedStatuses, interval, timeout, unhealthyThreshold, healthyThreshold, send,
+                    receive, uneject);
+        }
+
+        /**
+         * Failed checks in a row that make a healthy member unhealthy ({@link
+         * #DEFAULT_UNHEALTHY_THRESHOLD} by default).
+         *
+         * @param threshold 1 to {@link #MAX_THRESHOLD}
+         * @return the check with it
+         * @throws IllegalArgumentException if it is out of bounds
+         */
+        public HealthCheck withUnhealthyThreshold(int threshold) {
+            threshold(threshold, "unhealthy");
+            return with(host, expectedStatuses, interval, timeout, threshold, healthyThreshold, send, receive,
+                    uneject);
+        }
+
+        /**
+         * Passed checks in a row that make an unhealthy member healthy again ({@link
+         * #DEFAULT_HEALTHY_THRESHOLD} by default). A member not yet checked needs one.
+         *
+         * @param threshold 1 to {@link #MAX_THRESHOLD}
+         * @return the check with it
+         * @throws IllegalArgumentException if it is out of bounds
+         */
+        public HealthCheck withHealthyThreshold(int threshold) {
+            threshold(threshold, "healthy");
+            return with(host, expectedStatuses, interval, timeout, unhealthyThreshold, threshold, send, receive,
+                    uneject);
+        }
+
+        /**
+         * What a TCP check sends once its connection opens (nothing by default).
+         *
+         * @param payload the bytes, 1 to {@link #MAX_PAYLOAD} of them
+         * @return the check with them
+         * @throws IllegalArgumentException if this is no TCP check, or there are none or too many
+         */
+        public HealthCheck withSend(byte[] payload) {
+            onlyTcp("a payload to send");
+            if (payload.length == 0 || payload.length > MAX_PAYLOAD) {
+                throw new IllegalArgumentException("a health check sends 1 to " + MAX_PAYLOAD + " bytes: "
+                        + payload.length);
+            }
+            return with(host, expectedStatuses, interval, timeout, unhealthyThreshold, healthyThreshold,
+                    payload.clone(), receive, uneject);
+        }
+
+        /**
+         * What a TCP check's answer must hold, each block after the one before though not right
+         * after it, as Envoy matches them (nothing by default: the connection opening is enough).
+         * The check reads at most 64 KiB of answer.
+         *
+         * @param blocks the blocks, none empty, at most {@link #MAX_PAYLOAD} bytes together
+         * @return the check with them
+         * @throws IllegalArgumentException if this is no TCP check, or a block is empty, or they are
+         *     too long
+         */
+        public HealthCheck withReceive(List<byte[]> blocks) {
+            onlyTcp("blocks to receive");
+            List<byte[]> copy = new ArrayList<>();
+            int total = 0;
+            for (byte[] block : blocks) {
+                if (block.length == 0) throw new IllegalArgumentException("a health check's block to receive is empty");
+                total += block.length;
+                copy.add(block.clone());
+            }
+            if (total > MAX_PAYLOAD) {
+                throw new IllegalArgumentException("a health check receives at most " + MAX_PAYLOAD + " bytes: "
+                        + total);
+            }
+            return with(host, expectedStatuses, interval, timeout, unhealthyThreshold, healthyThreshold, send,
+                    List.copyOf(copy), uneject);
+        }
+
+        /**
+         * Whether a check that passes ends the member's outlier ejection, if it is ejected (Envoy's
+         * {@code successful_active_health_check_uneject_host}; true by default).
+         *
+         * @param uneject whether it does
+         * @return the check with it
+         */
+        public HealthCheck withUneject(boolean uneject) {
+            return with(host, expectedStatuses, interval, timeout, unhealthyThreshold, healthyThreshold, send,
+                    receive, uneject);
+        }
+
+        /**
+         * The TLS server name a check of an {@code https} member sends, and the name it checks the
+         * certificate against (by default the member's: its name for a member a name was looked up
+         * to, else its host). For members whose certificate is for a name the check does not
+         * otherwise know, as {@link org.microproxy.HttpFilters#proxyToServerTlsIdentity} gives
+         * requests theirs.
+         *
+         * @param sni the host name, as SNI carries it
+         * @return the check with it
+         * @throws IllegalArgumentException if it is not a host name SNI can carry
+         */
+        public HealthCheck withSni(String sni) {
+            Objects.requireNonNull(sni, "sni");
+            String name = org.microproxy.TlsServerIdentity.of(sni).serverName();
+            return new HealthCheck(type, path, host, expectedStatuses, interval, timeout, unhealthyThreshold,
+                    healthyThreshold, send, receive, uneject, name);
+        }
+
+        /** {@return the TLS server name a check of an {@code https} member sends; null for the member's} */
+        public String sni() {
+            return sni;
+        }
+
+        private static void wholeMillis(Duration d, String what) {
+            if (d.isNegative() || d.getNano() % 1_000_000 != 0) {
+                throw new IllegalArgumentException("a health check's " + what + " is in whole milliseconds: " + d);
+            }
+        }
+
+        private static void threshold(int threshold, String what) {
+            if (threshold < 1 || threshold > MAX_THRESHOLD) {
+                throw new IllegalArgumentException("a health check's " + what + " threshold is 1 to " + MAX_THRESHOLD
+                        + ": " + threshold);
+            }
+        }
+
+        /** {@return what the check does} */
+        public Type type() {
+            return type;
+        }
+
+        /** {@return the path an HTTP check gets; null for a TCP check} */
+        public String path() {
+            return path;
+        }
+
+        /** {@return the {@code Host} an HTTP check's requests carry; null for the member's} */
+        public String host() {
+            return host;
+        }
+
+        /** {@return the statuses an HTTP check passes on; none for a TCP check} */
+        public List<StatusRange> expectedStatuses() {
+            return expectedStatuses;
+        }
+
+        /** {@return whether an HTTP check passes on {@code status}} */
+        public boolean expects(int status) {
+            for (StatusRange r : expectedStatuses) {
+                if (r.contains(status)) return true;
+            }
+            return false;
+        }
+
+        /** {@return how often each member is checked, give or take a tenth for jitter} */
+        public Duration interval() {
+            return interval;
+        }
+
+        /** {@return how long a check may take} */
+        public Duration timeout() {
+            return timeout;
+        }
+
+        /** {@return failed checks in a row that make a healthy member unhealthy} */
+        public int unhealthyThreshold() {
+            return unhealthyThreshold;
+        }
+
+        /** {@return passed checks in a row that make an unhealthy member healthy} */
+        public int healthyThreshold() {
+            return healthyThreshold;
+        }
+
+        /** {@return what a TCP check sends, a copy; null for nothing} */
+        public byte[] send() {
+            return send == null ? null : send.clone();
+        }
+
+        /** {@return what a TCP check's answer must hold, copies; none for nothing} */
+        public List<byte[]> receive() {
+            return receive.stream().map(byte[]::clone).toList();
+        }
+
+        /** {@return whether a check that passes ends the member's outlier ejection} */
+        public boolean uneject() {
+            return uneject;
+        }
+
+        /**
+         * A check from its text, as the {@code health_check:} option of a cluster's text gives it:
+         * {@code key=value} pairs separated by commas, {@code type} first.
+         *
+         * <pre>{@code
+         * type=http,path=<path>[,host=<host>][,expected_statuses=<status>[-<status>][;...]]
+         *     [,interval_ms=<ms>][,timeout_ms=<ms>][,unhealthy_threshold=<n>][,healthy_threshold=<n>]
+         *     [,uneject=true|false][,sni=<name>]
+         * type=tcp[,send=<hex>][,receive=<hex>[;<hex>...]][,interval_ms=<ms>]...[,sni=<name>]
+         * }</pre>
+         *
+         * @param text the check's text
+         * @return the check
+         * @throws IllegalArgumentException if the text is not a check's
+         */
+        public static HealthCheck parse(String text) {
+            String[] pairs = text.split(",", -1);
+            if (!pairs[0].startsWith("type=")) {
+                throw new IllegalArgumentException("a health check starts with type=http or type=tcp: \"" + text + "\"");
+            }
+            Map<String, String> given = new LinkedHashMap<>();
+            for (int i = 1; i < pairs.length; i++) {
+                int eq = pairs[i].indexOf('=');
+                if (eq <= 0) {
+                    throw new IllegalArgumentException("a health check's setting is key=value: \"" + pairs[i] + "\"");
+                }
+                String key = pairs[i].substring(0, eq);
+                if (given.put(key, pairs[i].substring(eq + 1)) != null) {
+                    throw new IllegalArgumentException("the health check's " + key + " is given twice");
+                }
+            }
+            String type = pairs[0].substring(5);
+            HealthCheck check;
+            if (type.equalsIgnoreCase("http")) {
+                String path = given.remove("path");
+                if (path == null) throw new IllegalArgumentException("an HTTP health check has a path=");
+                check = http(path);
+            } else if (type.equalsIgnoreCase("tcp")) {
+                check = tcp();
+            } else {
+                throw new IllegalArgumentException("unknown health check type: \"" + type + "\" (expected http or tcp)");
+            }
+            for (Map.Entry<String, String> e : given.entrySet()) {
+                String v = e.getValue();
+                check = switch (e.getKey()) {
+                    case "host" -> check.withHost(v);
+                    case "sni" -> check.withSni(v);
+                    case "expected_statuses" -> check.withExpectedStatuses(statuses(v));
+                    case "interval_ms" -> check.withInterval(Duration.ofMillis(number(v, "interval_ms")));
+                    case "timeout_ms" -> check.withTimeout(Duration.ofMillis(number(v, "timeout_ms")));
+                    case "unhealthy_threshold" -> check.withUnhealthyThreshold(number(v, "unhealthy_threshold"));
+                    case "healthy_threshold" -> check.withHealthyThreshold(number(v, "healthy_threshold"));
+                    case "send" -> check.withSend(hex(v));
+                    case "receive" -> {
+                        List<byte[]> blocks = new ArrayList<>();
+                        for (String block : v.split(";", -1)) blocks.add(hex(block));
+                        yield check.withReceive(blocks);
+                    }
+                    case "uneject" -> {
+                        if (!v.equals("true") && !v.equals("false")) {
+                            throw new IllegalArgumentException("uneject is true or false: \"" + v + "\"");
+                        }
+                        yield check.withUneject(Boolean.parseBoolean(v));
+                    }
+                    default -> throw new IllegalArgumentException("\"" + e.getKey() + "\" is not a health check's"
+                            + " setting (expected path, host, expected_statuses, interval_ms, timeout_ms,"
+                            + " unhealthy_threshold, healthy_threshold, send, receive, uneject or sni)");
+                };
+            }
+            return check;
+        }
+
+        private static List<StatusRange> statuses(String text) {
+            List<StatusRange> ranges = new ArrayList<>();
+            for (String range : text.split(";", -1)) {
+                int dash = range.indexOf('-');
+                int from = number(dash < 0 ? range : range.substring(0, dash), "status");
+                ranges.add(new StatusRange(from, dash < 0 ? from : number(range.substring(dash + 1), "status")));
+            }
+            return ranges;
+        }
+
+        private static byte[] hex(String text) {
+            if (text.isEmpty() || text.length() % 2 != 0 || !text.matches("[0-9A-Fa-f]+")) {
+                throw new IllegalArgumentException("not hexadecimal bytes: \"" + text + "\"");
+            }
+            return HexFormat.of().parseHex(text);
+        }
+
+        /** {@return the check's text, which {@link #parse} reads back} */
+        @Override
+        public String toString() {
+            StringBuilder sb = new StringBuilder("type=").append(type.name().toLowerCase(Locale.ROOT));
+            if (type == Type.HTTP) {
+                sb.append(",path=").append(path);
+                if (host != null) sb.append(",host=").append(host);
+                if (!expectedStatuses.equals(OK)) {
+                    sb.append(",expected_statuses=");
+                    for (int i = 0; i < expectedStatuses.size(); i++) {
+                        sb.append(i == 0 ? "" : ";").append(expectedStatuses.get(i));
+                    }
+                }
+            }
+            if (send != null) sb.append(",send=").append(HexFormat.of().formatHex(send));
+            if (!receive.isEmpty()) {
+                sb.append(",receive=");
+                for (int i = 0; i < receive.size(); i++) {
+                    sb.append(i == 0 ? "" : ";").append(HexFormat.of().formatHex(receive.get(i)));
+                }
+            }
+            if (!interval.equals(DEFAULT_INTERVAL)) sb.append(",interval_ms=").append(interval.toMillis());
+            if (!timeout.equals(DEFAULT_TIMEOUT)) sb.append(",timeout_ms=").append(timeout.toMillis());
+            if (unhealthyThreshold != DEFAULT_UNHEALTHY_THRESHOLD) {
+                sb.append(",unhealthy_threshold=").append(unhealthyThreshold);
+            }
+            if (healthyThreshold != DEFAULT_HEALTHY_THRESHOLD) sb.append(",healthy_threshold=").append(healthyThreshold);
+            if (!uneject) sb.append(",uneject=false");
+            if (sni != null) sb.append(",sni=").append(sni);
+            return sb.toString();
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (!(o instanceof HealthCheck c)) return false;
+            if (receive.size() != c.receive.size()) return false;
+            for (int i = 0; i < receive.size(); i++) {
+                if (!Arrays.equals(receive.get(i), c.receive.get(i))) return false;
+            }
+            return type == c.type && Objects.equals(path, c.path) && Objects.equals(host, c.host)
+                    && expectedStatuses.equals(c.expectedStatuses) && interval.equals(c.interval)
+                    && timeout.equals(c.timeout) && unhealthyThreshold == c.unhealthyThreshold
+                    && healthyThreshold == c.healthyThreshold && Arrays.equals(send, c.send) && uneject == c.uneject
+                    && Objects.equals(sni, c.sni);
+        }
+
+        @Override
+        public int hashCode() {
+            int h = Objects.hash(type, path, host, expectedStatuses, interval, timeout, unhealthyThreshold,
+                    healthyThreshold, uneject, sni);
+            h = 31 * h + Arrays.hashCode(send);
+            for (byte[] block : receive) h = 31 * h + Arrays.hashCode(block);
+            return h;
+        }
+    }
+
 
     /** Builds an {@link UpstreamCluster}. */
     public static final class Builder {
@@ -401,6 +1025,8 @@ public final class UpstreamCluster {
         private Discovery discovery = Discovery.STATIC;
         private java.time.Duration dnsRefresh;
         private DnsFamily dnsFamily;
+        private HealthCheck healthCheck;
+        private Integer healthyPanicThreshold;
 
         private Builder(String name, String scheme) {
             Objects.requireNonNull(name, "name");
@@ -531,11 +1157,40 @@ public final class UpstreamCluster {
         }
 
         /**
+         * Sets the active health check of the cluster's members (none by default: every member is
+         * healthy).
+         *
+         * @param check the check
+         * @return this builder
+         */
+        public Builder healthCheck(HealthCheck check) {
+            this.healthCheck = Objects.requireNonNull(check, "check");
+            return this;
+        }
+
+        /**
+         * Sets the percentage of the members that must be healthy for health to count ({@link
+         * #DEFAULT_HEALTHY_PANIC_THRESHOLD} by default); 0 turns panic off. Only with a health check.
+         *
+         * @param percent 0 to 100
+         * @return this builder
+         * @throws IllegalArgumentException if it is out of bounds
+         */
+        public Builder healthyPanicThreshold(int percent) {
+            if (percent < 0 || percent > 100) {
+                throw new IllegalArgumentException("a cluster's healthy panic threshold is 0 to 100: " + percent);
+            }
+            this.healthyPanicThreshold = percent;
+            return this;
+        }
+
+        /**
          * Builds the cluster.
          *
          * @return the cluster
-         * @throws IllegalArgumentException if it has no endpoints, or a DNS refresh interval or
-         *     family without {@link Discovery#STRICT_DNS}
+         * @throws IllegalArgumentException if it has no endpoints, a DNS refresh interval or family
+         *     without {@link Discovery#STRICT_DNS}, a health check whose timeout is longer than its
+         *     interval, or a healthy panic threshold without a health check
          */
         public UpstreamCluster build() {
             return new UpstreamCluster(this);

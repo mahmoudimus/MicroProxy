@@ -46,11 +46,28 @@ final class Http3Listener implements AutoCloseable {
     private Http3Listener(DefaultHttpProxyServer server, QuicServer quic) {
         this.server = server;
         this.quic = quic;
-        this.acceptor = Thread.ofVirtual().name(server.name + "-h3-acceptor").start(this::acceptLoop);
+        // (Started once the proxy goes live, as its TCP listener's acceptor is: see startAccepting.)
+        this.acceptor = Thread.ofVirtual().name(server.name + "-h3-acceptor").unstarted(this::acceptLoop);
     }
 
     /**
-     * Binds the listener and starts accepting connections.
+     * Starts taking the connections, once everything the proxy waits for before it accepts has
+     * started (the clusters' first lookups and health checks among them): until then they wait,
+     * as on a TCP listener's backlog.
+     */
+    void startAccepting() {
+        synchronized (acceptor) {
+            if (acceptor.getState() == Thread.State.NEW) acceptor.start();
+        }
+    }
+
+    /** {@return whether it takes connections: it has started to, and has not stopped} */
+    boolean accepting() {
+        return acceptor.isAlive();
+    }
+
+    /**
+     * Binds the listener; it accepts connections once {@link #startAccepting} is called.
      *
      * @param keys the certificate to present for a server name (null when the client sent none)
      * @throws IOException if the UDP port cannot be bound
