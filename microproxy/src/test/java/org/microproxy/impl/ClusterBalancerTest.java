@@ -1,7 +1,10 @@
 package org.microproxy.impl;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -52,6 +55,99 @@ class ClusterBalancerTest {
         for (int i = 0; i < 2_200; i++) b.endpoint("e" + i, 80, UpstreamCluster.MAX_WEIGHT);
         assertEquals(2_199, pick(new ClusterBalancer(b.build(), bound -> bound - 1), ALL));
         assertEquals(1_100, pick(new ClusterBalancer(b.build(), bound -> bound / 2), ALL));
+    }
+
+    /** A cluster of checked members, healthy as {@code healthy} says, with the panic threshold {@code panic} (null: the default). */
+    private static ClusterBalancer checked(Integer panic, boolean... healthy) {
+        UpstreamCluster.Builder b = UpstreamCluster.builder("c", "http")
+                .healthCheck(UpstreamCluster.HealthCheck.http("/h"));
+        if (panic != null) b.healthyPanicThreshold(panic);
+        for (int i = 0; i < healthy.length; i++) b.endpoint("e" + i, 80);
+        ClusterBalancer balancer = new ClusterBalancer(b.build(), bound -> 0);
+        for (int i = 0; i < healthy.length; i++) balancer.members().get(i).health().healthy = healthy[i];
+        return balancer;
+    }
+
+    @Test
+    void onlyHealthyMembersArePicked() {
+        ClusterBalancer b = checked(null, true, false, true);
+        assertEquals("020202", picks(b, 6, ALL));
+        assertEquals(0, b.panics());
+        assertEquals(2, b.healthy());
+        assertEquals("2", picks(b, 1, e -> !e.equals("e0:80")), "nor one ejected");
+    }
+
+    @Test
+    void belowThePanicThresholdHealthIsIgnored() {
+        // One of three is 33%, below the default 50: every member is picked, and the picks counted.
+        ClusterBalancer b = checked(null, false, true, false);
+        assertEquals("012012", picks(b, 6, ALL));
+        assertEquals(6, b.panics());
+        assertNull(b.pick(Set.of(), e -> false), "outlier ejection still counts in panic");
+        assertEquals(6, b.panics(), "a request that finds no member in service is no panic pick");
+        // Two of four is 50%, not below it.
+        ClusterBalancer half = checked(null, true, false, true, false);
+        assertEquals("0202", picks(half, 4, ALL));
+        assertEquals(0, half.panics());
+        // Above a threshold of 60, two of three healthy is enough; at 70 it is panic.
+        assertEquals("0202", picks(checked(60, true, false, true), 4, ALL));
+        assertEquals("0120", picks(checked(70, true, false, true), 4, ALL));
+    }
+
+    /**
+     * Whether a member picked may still be picked, as a stale connection's retry asks: one of the
+     * members, and healthy unless in panic.
+     */
+    @Test
+    void aMemberIsEligibleWhileThereAndHealthyOrInPanic() {
+        ClusterBalancer b = checked(null, true, false, true);
+        assertTrue(b.eligible(b.members().get(0)));
+        assertFalse(b.eligible(b.members().get(1)), "unhealthy");
+        // (One of three healthy: panic, every member is.)
+        b.members().get(2).health().healthy = false;
+        assertTrue(b.eligible(b.members().get(1)), "in panic");
+        assertEquals(0, b.panics(), "asking is not picking");
+        ClusterBalancer.Member gone = new ClusterBalancer.Member(
+                new org.microproxy.ReverseProxyMode("http", "e9", 80), null, 1, new java.util.concurrent.atomic.AtomicInteger());
+        assertFalse(b.eligible(gone), "no member");
+        ClusterBalancer unchecked = new ClusterBalancer(UpstreamCluster.builder("u", "http").endpoint("e0", 80).build(),
+                bound -> 0);
+        assertTrue(unchecked.eligible(unchecked.members().getFirst()));
+    }
+
+    @Test
+    void aPanicThresholdOfZeroNeverPanics() {
+        ClusterBalancer b = checked(0, false, false, false);
+        assertNull(b.pick(Set.of(), ALL), "no healthy member: none is picked");
+        assertEquals(0, b.panics());
+        assertEquals("2", picks(checked(0, false, false, true), 1, ALL));
+    }
+
+    @Test
+    void healthCarriesAcrossSnapshotsAndANewMemberIsPending() {
+        ClusterBalancer b = new ClusterBalancer(UpstreamCluster.parse(
+                "c=http://web.test:80 discovery:strict_dns health_check:type=tcp"), bound -> 0);
+        org.microproxy.ReverseProxyMode one = new org.microproxy.ReverseProxyMode("http", "10.0.0.1", 80);
+        org.microproxy.ReverseProxyMode two = new org.microproxy.ReverseProxyMode("http", "10.0.0.2", 80);
+        b.replace(List.of(new ClusterBalancer.Member(one, "web.test", 1, new java.util.concurrent.atomic.AtomicInteger())));
+        ClusterBalancer.Health health = b.members().getFirst().health();
+        assertTrue(health.pending);
+        health.healthy = true;
+        b.replace(List.of(new ClusterBalancer.Member(one, "web.test", 2, new java.util.concurrent.atomic.AtomicInteger()),
+                new ClusterBalancer.Member(two, "web.test", 2, new java.util.concurrent.atomic.AtomicInteger())));
+        assertSame(health, b.members().getFirst().health(), "the member that stays keeps its health");
+        assertTrue(b.members().get(1).health().pending);
+        assertFalse(b.members().get(1).health().healthy);
+        assertTrue(b.hasHealth(health));
+        assertFalse(b.hasHealth(new ClusterBalancer.Health()));
+    }
+
+    @Test
+    void aClusterWithoutChecksHasNoHealth() {
+        ClusterBalancer b = balancer(LoadBalancing.ROUND_ROBIN, 1, 1);
+        assertNull(b.members().getFirst().health());
+        assertEquals(2, b.healthy());
+        assertEquals("0101", picks(b, 4, ALL));
     }
 
     @Test

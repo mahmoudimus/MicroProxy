@@ -82,6 +82,30 @@ class OutlierDetectorTest {
     }
 
     @Test
+    void unejectEndsAServersEjectionAndItsCountsStartAfresh() {
+        OutlierDetector d = detector(OutlierDetection.builder().maxEjectionPercent(100).consecutive5xx(2)
+                .baseEjectionTime(Duration.ofSeconds(10)).build());
+        assertFalse(d.uneject(HOST), "not ejected: nothing to end");
+        fail(d, null, 500, 2, () -> List.of(ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION));
+        assertTrue(d.ejected(null, HOST));
+        assertTrue(d.uneject(HOST));
+        assertFalse(d.ejected(null, HOST));
+        assertEquals(0, d.active("direct"));
+        fail(d, null, 500, 1, () -> List.of(ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION));
+        assertFalse(d.ejected(null, HOST), "the count started afresh: one failure is not two");
+        fail(d, null, 500, 1, () -> List.of(ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION));
+        assertTrue(d.ejected(null, HOST));
+        // The second ejection lasts twice as long: the count of ejections stayed.
+        now.addAndGet(15 * SECOND);
+        assertTrue(d.ejected(null, HOST));
+        // A chained proxy's ejection is not a server's.
+        fail(d, a, 500, 5, route);
+        assertTrue(d.ejected(a, HOST));
+        assertFalse(d.uneject("127.0.0.1:3128"));
+        assertTrue(d.ejected(a, HOST));
+    }
+
+    @Test
     void theEjectionTimeGrowsWithEachEjectionUpToTheCap() {
         OutlierDetector d = detector(OutlierDetection.builder().maxEjectionPercent(100)
                 .baseEjectionTime(Duration.ofSeconds(10)).maxEjectionTime(Duration.ofSeconds(25)).build());

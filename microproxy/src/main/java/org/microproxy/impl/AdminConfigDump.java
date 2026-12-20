@@ -114,6 +114,29 @@ final class AdminConfigDump {
                 m.put("dns_refresh_ms", c.dnsRefresh().toMillis());
                 m.put("dns_family", c.dnsFamily().name().toLowerCase(java.util.Locale.ROOT));
             }
+            org.microproxy.UpstreamCluster.HealthCheck check = c.healthCheck();
+            if (check != null) {
+                // (Envoy's names, in milliseconds where Envoy's are durations.)
+                Map<String, Object> h = new LinkedHashMap<>();
+                h.put("type", check.type().name().toLowerCase(java.util.Locale.ROOT));
+                if (check.path() != null) h.put("path", check.path());
+                if (check.host() != null) h.put("host", check.host());
+                if (check.sni() != null) h.put("sni", check.sni());
+                if (!check.expectedStatuses().isEmpty()) {
+                    h.put("expected_statuses", check.expectedStatuses().stream().map(Object::toString).toList());
+                }
+                if (check.send() != null) h.put("send", java.util.HexFormat.of().formatHex(check.send()));
+                if (!check.receive().isEmpty()) {
+                    h.put("receive", check.receive().stream().map(java.util.HexFormat.of()::formatHex).toList());
+                }
+                h.put("interval_ms", check.interval().toMillis());
+                h.put("timeout_ms", check.timeout().toMillis());
+                h.put("unhealthy_threshold", check.unhealthyThreshold());
+                h.put("healthy_threshold", check.healthyThreshold());
+                h.put("successful_active_health_check_uneject_host", check.uneject());
+                m.put("health_check", h);
+                m.put("healthy_panic_threshold", c.healthyPanicThreshold());
+            }
             List<Object> endpoints = new java.util.ArrayList<>();
             for (org.microproxy.UpstreamCluster.Endpoint e : c.endpoints()) {
                 Map<String, Object> endpoint = new LinkedHashMap<>();

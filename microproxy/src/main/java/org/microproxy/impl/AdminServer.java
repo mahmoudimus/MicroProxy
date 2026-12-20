@@ -676,11 +676,17 @@ final class AdminServer {
             };
             statsByCluster.computeIfAbsent(name.substring(8, dot), k -> new TreeMap<>()).put(name.substring(dot + 1), value);
         }
-        // (A strict DNS cluster is listed once: with its stats, under its stats' name, if it has any.)
-        Map<String, ClusterDns.Target> dnsByName = new java.util.HashMap<>();
+        // (A route cluster whose members change (strict DNS) or are checked is listed once, with its
+        // members: with its stats, under its stats' name, if it has any.)
+        Map<String, ClusterBalancer> listed = new java.util.LinkedHashMap<>();
         ClusterDns dns = server.clusterDns;
+        if (server.routes != null) {
+            for (ClusterBalancer b : server.routes.balancers()) {
+                if (b.cluster().healthCheck() != null) listed.put(TagExtractor.sanitize(b.cluster().name()), b);
+            }
+        }
         if (dns != null) {
-            for (ClusterDns.Target t : dns.targets()) dnsByName.put(TagExtractor.sanitize(t.cluster.name()), t);
+            for (ClusterDns.Target t : dns.targets()) listed.put(TagExtractor.sanitize(t.cluster.name()), t.balancer);
         }
         List<Map<String, Object>> list = new ArrayList<>();
         for (ProxyStats.Cluster c : server.stats.clusters()) {
@@ -694,7 +700,7 @@ final class AdminServer {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("name", c.name());
             m.put("type", c.kind());
-            // The proxy runs no active health checks: every cluster is taken for healthy.
+            // (A cluster's own health is not tracked, only its members': it is taken for healthy.)
             m.put("health_flags", "healthy");
             if (c.kind().equals(ProxyStats.DIRECT)) {
                 PoolMetrics pool = server.getServerConnectionPoolMetrics();
@@ -711,19 +717,20 @@ final class AdminServer {
                 }
             }
             breakers(m, breakerThresholds(c));
-            ClusterDns.Target t = ProxyStats.ROUTES.equals(c.kind()) ? dnsByName.remove(c.name()) : null;
-            if (t != null) discovery(m, t);
+            ClusterBalancer b = ProxyStats.ROUTES.equals(c.kind()) ? listed.remove(c.name()) : null;
+            if (b != null) members(m, b);
             m.put("stats", stats);
             list.add(m);
         }
         // (Those with no stats: the stats are off.)
-        for (ClusterDns.Target t : dnsByName.values()) {
+        for (ClusterBalancer b : listed.values()) {
+            String name = TagExtractor.sanitize(b.cluster().name());
             Map<String, Object> m = new LinkedHashMap<>();
-            m.put("name", TagExtractor.sanitize(t.cluster.name()));
+            m.put("name", name);
             m.put("type", ProxyStats.ROUTES);
             m.put("health_flags", "healthy");
-            breakers(m, routeThresholds(TagExtractor.sanitize(t.cluster.name())));
-            discovery(m, t);
+            breakers(m, routeThresholds(name));
+            members(m, b);
             m.put("stats", Map.of());
             list.add(m);
         }
@@ -742,19 +749,29 @@ final class AdminServer {
         m.put("circuit_breakers", Map.of("thresholds", List.of(t)));
     }
 
-    /** A strict DNS cluster's discovery, members and last lookup failure, in its entry {@code m}. */
-    private static void discovery(Map<String, Object> m, ClusterDns.Target t) {
-        m.put("discovery", "strict_dns");
+    /**
+     * A route cluster's members, in its entry {@code m}, with their health when it is checked; and a
+     * strict DNS cluster's discovery and last lookup failure.
+     */
+    private void members(Map<String, Object> m, ClusterBalancer b) {
+        ClusterDns.Target t = server.clusterDns == null ? null : server.clusterDns.target(b.cluster().name());
+        if (t != null) m.put("discovery", "strict_dns");
         List<Object> hosts = new ArrayList<>();
-        for (ClusterBalancer.Member member : t.balancer.members()) {
+        for (ClusterBalancer.Member member : b.members()) {
             Map<String, Object> h = new LinkedHashMap<>();
             h.put("address", member.key());
             h.put("hostname", member.name() != null ? member.name() : member.mode().host());
             h.put("weight", member.weight());
+            ClusterBalancer.Health health = member.health();
+            if (health != null) {
+                h.put("health_flags", health.flags());
+                String failure = health.lastFailure;
+                if (failure != null) h.put("last_health_check_failure", failure);
+            }
             hosts.add(h);
         }
         m.put("host_statuses", hosts);
-        if (t.lastError() != null) m.put("last_error", t.lastError());
+        if (t != null && t.lastError() != null) m.put("last_error", t.lastError());
     }
 
     /** A route cluster's own thresholds, as a whole, by its {@code name} as its stats have it; else the default. */
@@ -806,6 +823,33 @@ final class AdminServer {
         return h;
     }
 
+    /**
+     * {@code s} on one line of the text output: a backslash and the control characters (a line
+     * break among them) written as escapes ({@code \\}, {@code \n}, {@code \r}, {@code \t}, and a
+     * backslash, {@code u} and four hex digits for the others), since what a server or a resolver
+     * answered may be in it.
+     */
+    static String oneLine(String s) {
+        StringBuilder sb = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '\\' -> sb.append("\\\\");
+                case '\n' -> sb.append("\\n");
+                case '\r' -> sb.append("\\r");
+                case '\t' -> sb.append("\\t");
+                default -> {
+                    if (Character.isISOControl(c) || c == '\u2028' || c == '\u2029') {
+                        sb.append(String.format("\\u%04x", (int) c));
+                    } else {
+                        sb.append(c);
+                    }
+                }
+            }
+        }
+        return sb.toString();
+    }
+
     private Reply clusters(Map<String, String> params) {
         List<Map<String, Object>> list = clusterList();
         if ("json".equals(params.get("format"))) return Reply.json(Map.of("cluster_statuses", list));
@@ -832,9 +876,19 @@ final class AdminServer {
                             .append(host.get("hostname")).append('\n');
                     sb.append(name).append("::").append(host.get("address")).append("::weight::")
                             .append(host.get("weight")).append('\n');
+                    if (host.get("health_flags") != null) {
+                        sb.append(name).append("::").append(host.get("address")).append("::health_flags::")
+                                .append(host.get("health_flags")).append('\n');
+                    }
+                    if (host.get("last_health_check_failure") != null) {
+                        sb.append(name).append("::").append(host.get("address")).append("::last_health_check_failure::")
+                                .append(oneLine(String.valueOf(host.get("last_health_check_failure")))).append('\n');
+                    }
                 }
             }
-            if (c.get("last_error") != null) sb.append(name).append("::last_error::").append(c.get("last_error")).append('\n');
+            if (c.get("last_error") != null) {
+                sb.append(name).append("::last_error::").append(oneLine(String.valueOf(c.get("last_error")))).append('\n');
+            }
             if (c.get("connection_pool") instanceof Map<?, ?> pool) {
                 pool.forEach((k, v) -> sb.append(name).append("::connection_pool::").append(k).append("::").append(v)
                         .append('\n'));

@@ -144,6 +144,36 @@ class ReverseRoutesDnsTest {
         return value(stats, "cluster.web.upstream_cx_active");
     }
 
+    /**
+     * Through a chained proxy, a connection to a member is kept and used again: what it is judged
+     * a member by is the member's {@code host:port}, not the proxy's.
+     */
+    @Test
+    void aConnectionThroughAChainedProxyToAMemberIsUsedAgain() throws Exception {
+        Origin[] origins = twoOrigins(null);
+        int port = origins[0].server.getAddress().getPort();
+        answer("web.test", V4);
+        java.util.concurrent.atomic.AtomicInteger connections = new java.util.concurrent.atomic.AtomicInteger();
+        HttpProxyServer chained = proxies.start(TestBootstrap.bootstrap().plusActivityTracker(new ActivityTrackerAdapter() {
+            @Override
+            public void clientConnected(FlowContext flow) {
+                connections.incrementAndGet();
+            }
+        }));
+        HttpProxyServer proxy = start(bootstrap().withChainProxyManager(
+                ChainTestSupport.always(ChainTestSupport.http(chained.getListenAddress())))
+                .withDestinationPolicy(TestBootstrap.policy()), cluster("http", port));
+        java.net.http.HttpClient keeping = keepingClient();
+        assertEquals("v4", get(keeping, proxy, "/"));
+        assertEquals("v4", get(keeping, proxy, "/again"));
+        assertEquals(1, connections.get(), "one connection to the chained proxy, used again");
+        // The member leaves: the connection through the proxy to it is not used again.
+        answer("web.test", V6);
+        ClusterDnsProbe.refresh(proxy, "web");
+        assertEquals("v6", get(keeping, proxy, "/"));
+        assertEquals(2, connections.get());
+    }
+
     @Test
     void everyAddressOfTheNameGetsRequestsAndTheyCarryTheName() throws Exception {
         Origin[] origins = twoOrigins(null);

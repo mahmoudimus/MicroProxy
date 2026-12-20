@@ -4299,9 +4299,10 @@ final class ClientConnection implements Runnable {
             }
             if (staleRetry) {
                 staleRetry = false;
-                // (Its member left the cluster since it was picked, or as the stale connection closed:
-                // another one, not the address that left.)
-                if (ex.clusterTarget != null && ex.clusterTarget.memberLeft()) reselect = true;
+                // (Its member left the cluster since it was picked, or as the stale connection closed,
+                // or its checks found it unhealthy meanwhile: another one, not the address that left or
+                // failed, unless the cluster is in panic.)
+                if (ex.clusterTarget != null && !ex.clusterTarget.memberEligible()) reselect = true;
             }
             if (reselect) {
                 reselect = false;

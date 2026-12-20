@@ -144,6 +144,33 @@ final class OutlierDetector {
     }
 
     /**
+     * Ends the ejection of the server {@code hostAndPort}, reached directly, if it is ejected: an
+     * active health check of it passed (Envoy's {@code successful_active_health_check_uneject_host}).
+     * Its failure counts start afresh; its count of ejections wears off as after any ejection.
+     *
+     * @return whether it was ejected
+     */
+    boolean uneject(String hostAndPort) {
+        String key = key(null, hostAndPort);
+        if (!ejected.contains(key)) return false;
+        long now = clock.getAsLong();
+        boolean[] out = new boolean[1];
+        upstreams.computeIfPresent(key, (k, u) -> {
+            refresh(k, u, now);
+            if (u.ejectedUntil != 0) {
+                u.unejectedAt = now;
+                u.ejectedUntil = 0;
+                u.consecutive5xx = 0;
+                u.consecutiveGatewayFailure = 0;
+                ejected.remove(k);
+                out[0] = true;
+            }
+            return u;
+        });
+        return out[0];
+    }
+
+    /**
      * {@code route} without the upstreams ejected now: {@code route} itself when none is, null
      * when every one is.
      */

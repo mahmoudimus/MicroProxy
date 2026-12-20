@@ -41,16 +41,12 @@ final class ClusterTarget implements AutoCloseable {
     }
 
     /**
-     * Whether the member picked last is none of the cluster's now: its address left, or it is now
-     * another name's ({@link ClusterDns}).
+     * Whether the member picked last may still be picked: it is one of the cluster's now (its address
+     * did not leave, nor is it now another name's, {@link ClusterDns}), and healthy if the cluster's
+     * checks count now ({@link ClusterBalancer#eligible}).
      */
-    boolean memberLeft() {
-        if (lease == null) return false;
-        ClusterBalancer.Member picked = lease.member();
-        for (ClusterBalancer.Member now : cluster.members()) {
-            if (now.key().equals(picked.key()) && java.util.Objects.equals(now.name(), picked.name())) return false;
-        }
-        return true;
+    boolean memberEligible() {
+        return lease == null || cluster.eligible(lease.member());
     }
 
     /**

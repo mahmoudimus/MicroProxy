@@ -98,8 +98,11 @@ public final class Launcher {
                                            [balance:round_robin|least_request|random]
                                            [discovery:static|strict_dns] [dns_refresh_ms:<ms>]
                                            [dns_family:v4_preferred|auto|v4_only|v6_only|all]
-                                           [connect_timeout_ms:<ms>] (scheme http, https or h2c;
-                                           repeatable)
+                                           [connect_timeout_ms:<ms>]
+                                           [health_check:type=http,path=<path>[,<setting>=<value>...]
+                                            or type=tcp[,send=<hex>,receive=<hex>[;<hex>...]]]
+                                           [healthy_panic_threshold:<percent>]
+                                           (scheme http, https or h2c; repeatable)
               --reverse-route <route>      which requests go to which clusters: conditions, all of
                                            which must hold, then the clusters and their weights, as in
                                            'host:a.example prefix:/api -> api*95, canary*5'; host:,
