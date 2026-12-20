@@ -310,6 +310,8 @@ class TlsOriginationTest {
      */
     private static final class HoldFirst implements HttpFiltersSource {
         final CountDownLatch otherSent = new CountDownLatch(1);
+        /** Counted down once {@link #held} is set: the first exchange's hold has ended. */
+        final CountDownLatch holdEnded = new CountDownLatch(1);
         final int buffer;
         final boolean pieces;
         final boolean abortLast;
@@ -326,7 +328,18 @@ class TlsOriginationTest {
                 held = otherSent.await(10, TimeUnit.SECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
+            } finally {
+                holdEnded.countDown();
             }
+        }
+
+        /**
+         * Whether the first exchange was held until another request was sent. Its hold may end
+         * after the client has read every response: waits for that.
+         */
+        boolean held() throws InterruptedException {
+            assertTrue(holdEnded.await(30, TimeUnit.SECONDS), "the first exchange's hold ended");
+            return held;
         }
 
         @Override
@@ -417,7 +430,7 @@ class TlsOriginationTest {
             assertEquals(200, second.status());
             assertEquals("/second", echoedUri(second.text()));
         }
-        assertTrue(gate.held, "the first exchange was held until the second request was sent");
+        assertTrue(gate.held(), "the first exchange was held until the second request was sent");
         assertEquals(List.of(authority), connected, "the second stream took the connection the first left");
     }
 
@@ -440,7 +453,7 @@ class TlsOriginationTest {
                 assertEquals("/next/" + stream, echoedUri(next.text()));
             }
         }
-        assertTrue(gate.held, "the first exchange was held until the second request was sent");
+        assertTrue(gate.held(), "the first exchange was held until the second request was sent");
         assertEquals(List.of(authority), connected, "every stream took the connection the first left");
     }
 
