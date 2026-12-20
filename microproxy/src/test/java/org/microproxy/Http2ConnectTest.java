@@ -487,6 +487,57 @@ class Http2ConnectTest {
         }
     }
 
+    /**
+     * The intercepted session's writes go through the outer connection's stream: neither
+     * connection's tracker runs while a write lock of either is held.
+     */
+    @Test
+    void noTrackerRunsUnderAWriteLockOfAnHttp2SessionInsideAnHttp2Stream() throws Exception {
+        java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
+        List<String> underALock = new CopyOnWriteArrayList<>();
+        ActivityTracker tracker = new ActivityTracker() {
+            private void check(String what) {
+                calls.incrementAndGet();
+                int held = org.microproxy.impl.Http2Probe.writeLocksHeld();
+                if (held != 0) underALock.add(what + " under " + held);
+            }
+
+            @Override
+            public void bytesReceivedFromClient(FlowContext flowContext, int numberOfBytes) {
+                check("received from the client");
+            }
+
+            @Override
+            public void bytesSentToClient(FlowContext flowContext, int numberOfBytes) {
+                check("sent to the client");
+            }
+
+            @Override
+            public void bytesSentToServer(FullFlowContext flowContext, int numberOfBytes) {
+                check("sent to the server");
+            }
+
+            @Override
+            public void bytesReceivedFromServer(FullFlowContext flowContext, int numberOfBytes) {
+                check("received from the server");
+            }
+        };
+        HttpsServer origin = httpsOrigin();
+        proxy = tlsListener().withManInTheMiddle(mitmManager()).plusActivityTracker(tracker).start();
+        String target = "localhost:" + origin.getAddress().getPort();
+        try (H2StreamClient outer = tls("unused:1")) {
+            H2StreamClient.Stream tunnel = outer.open(H2StreamClient.connect(target), false);
+            assertEquals(200, tunnel.status());
+            SSLSocket tls = tlsOver(tunnel, origin.getAddress().getPort(), "h2");
+            try (H2TestClient inner = H2TestClient.over(tls, target).handshake()) {
+                inner.get(1, "/nested");
+                assertEquals(200, inner.response(1).status());
+            }
+        }
+        assertTrue(calls.get() > 0, "the tracker saw bytes");
+        assertEquals(List.of(), underALock);
+    }
+
     @Test
     void anInterceptedConnectStreamWithAnHttp11ClientInsideOnTheTlsListener() throws Exception {
         HttpsServer origin = httpsOrigin();

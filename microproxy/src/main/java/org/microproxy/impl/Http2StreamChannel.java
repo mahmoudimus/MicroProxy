@@ -447,10 +447,12 @@ final class Http2StreamChannel extends Http2Endpoint.Stream implements ClientCha
     private void lockOutput() {
         tunnelOutput.lock();
         TrackedBytes.deferDrains();
+        Http2Endpoint.held(1);
     }
 
     /** Lets the tunnel output's lock go, and reports what was written under it. */
     private void unlockOutput() {
+        Http2Endpoint.held(-1);
         tunnelOutput.unlock();
         TrackedBytes.resumeDrains();
         connection.afterWrite();
@@ -484,6 +486,7 @@ final class Http2StreamChannel extends Http2Endpoint.Stream implements ClientCha
             return;
         }
         TrackedBytes.deferDrains();
+        Http2Endpoint.held(1);
         try {
             if (!responseEnded) sendData(Http2Endpoint.EMPTY, 0, 0, true, true);
         } catch (IOException e) {
@@ -609,6 +612,7 @@ final class Http2StreamChannel extends Http2Endpoint.Stream implements ClientCha
         try {
             if (clean && tunnelOutput.tryLock(FLOW_END_WAIT_MILLIS, TimeUnit.MILLISECONDS)) {
                 TrackedBytes.deferDrains();
+                Http2Endpoint.held(1);
                 try {
                     if (!responseEnded) sendData(Http2Endpoint.EMPTY, 0, 0, true, true);
                     ended = true;

@@ -85,17 +85,23 @@ final class Http3UpstreamStream extends ServerConnection {
         this.id = stream.id();
         this.headRequest = headRequest;
         this.logPrefix = logPrefix;
-        Trackers trackers = connection.server.trackers;
+        // The stream's bytes are its exchange's, and end with its record, before its flowEnded; the
+        // writer's are reported once its lock is let go (TrackedBytes).
+        TrackedBytes tracked = connection.tracked;
+        TrackedBytes.Account account = tracked == null ? null : tracked.settledAccount(flowContext);
+        if (account != null && flowContext.getClientContext() instanceof ClientFlowContext flow) flow.upstreamBytes(account);
         this.reader = new Http3StreamReader(connection, stream, true,
-                trackers.isEmpty() ? null : n -> {
+                account == null ? null : n -> {
                     if (this.flowContext.getClientContext() instanceof ClientFlowContext flow) flow.addUpstreamReceived(n);
-                    trackers.fire(t -> t.bytesReceivedFromServer(this.flowContext, n));
+                    account.count(true, n);
+                    tracked.drain();
                 }, null);
         this.writer = new Http3MessageWriter(connection, stream, false,
-                trackers.isEmpty() ? null : n -> {
+                account == null ? null : n -> {
                     if (this.flowContext.getClientContext() instanceof ClientFlowContext flow) flow.addUpstreamSent(n);
-                    trackers.fire(t -> t.bytesSentToServer(this.flowContext, n));
+                    account.count(false, n);
                 });
+        if (tracked != null) writer.afterWrite = tracked::drain;
         reader.headRequest = headRequest;
         reader.flow = flowContext;
         writer.flow = flowContext;

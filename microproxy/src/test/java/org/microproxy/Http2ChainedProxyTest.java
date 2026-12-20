@@ -321,6 +321,33 @@ class Http2ChainedProxyTest {
         assertEquals("HTTP/2", record.upstreamProtocol());
     }
 
+    /** A tunnel's bytes to the chained proxy are reported with no write lock held. */
+    @Test
+    void aTunnelsBytesAreReportedWithNoWriteLockHeld() throws Exception {
+        List<String> underALock = new CopyOnWriteArrayList<>();
+        java.util.concurrent.atomic.AtomicLong sent = new java.util.concurrent.atomic.AtomicLong();
+        ActivityTracker checking = new ActivityTracker() {
+            @Override
+            public void bytesSentToServer(FullFlowContext flowContext, int numberOfBytes) {
+                int held = org.microproxy.impl.Http2Probe.writeLocksHeld();
+                if (held != 0) underALock.add("sent " + numberOfBytes + " under " + held);
+                sent.addAndGet(numberOfBytes);
+            }
+        };
+        HttpProxyServer chained = h2cProxy(new Received());
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withProxyAlias("micro")
+                .withChainProxyManager(always(h2c(chained))).plusActivityTracker(checking));
+        TestSupport.RawServer echo = echoServer();
+        byte[] payload = H2TestOrigin.bytes(100_000, 5);
+        Socket t = tunnel(proxy, "127.0.0.1:" + echo.port());
+        t.getOutputStream().write(payload);
+        t.getOutputStream().flush();
+        t.shutdownOutput();
+        assertArrayEquals(payload, t.getInputStream().readAllBytes());
+        assertTrue(sent.get() > payload.length, "sent to the chained proxy");
+        assertEquals(List.of(), underALock);
+    }
+
     @Test
     void megabytesFlowBothWaysUnderFlowControl() throws Exception {
         HttpProxyServer chained = h2cProxy(new Received());

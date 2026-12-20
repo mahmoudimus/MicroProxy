@@ -162,6 +162,49 @@ class Http3UpstreamTest {
         }
     }
 
+    /**
+     * The bytes a request's HTTP/3 stream sends are reported with no writer's lock held, each the
+     * exchange's, before its flowEnded.
+     */
+    @Test
+    void anHttp3RequestsBytesAreReportedWithNoWritersLockHeld() throws Exception {
+        List<String> underALock = new java.util.concurrent.CopyOnWriteArrayList<>();
+        java.util.concurrent.atomic.AtomicLong sent = new java.util.concurrent.atomic.AtomicLong();
+        java.util.concurrent.atomic.AtomicLong received = new java.util.concurrent.atomic.AtomicLong();
+        java.util.concurrent.CountDownLatch ended = new java.util.concurrent.CountDownLatch(1);
+        List<String> afterEnd = new java.util.concurrent.CopyOnWriteArrayList<>();
+        ActivityTracker tracker = new ActivityTracker() {
+            @Override
+            public void bytesSentToServer(FullFlowContext flowContext, int numberOfBytes) {
+                if (org.microproxy.impl.Http3Probe.writerLocksHeld() != 0) underALock.add("sent " + numberOfBytes);
+                if (ended.getCount() == 0) afterEnd.add("sent " + numberOfBytes);
+                sent.addAndGet(numberOfBytes);
+            }
+
+            @Override
+            public void bytesReceivedFromServer(FullFlowContext flowContext, int numberOfBytes) {
+                if (org.microproxy.impl.Http3Probe.writerLocksHeld() != 0) underALock.add("received " + numberOfBytes);
+                if (ended.getCount() == 0) afterEnd.add("received " + numberOfBytes);
+                received.addAndGet(numberOfBytes);
+            }
+
+            @Override
+            public void flowEnded(FlowRecord record) {
+                if (record.request() != null && record.request().uri().contains("/hello")) ended.countDown();
+            }
+        };
+        var origin = TestSupport.onSamePort(() -> tcpOrigin(TestSupport.fixed(200, "over tcp")), this::h3Origin);
+        HttpsServer tcp = origin.tcp();
+        proxy = mitmProxy().withHttp3UpstreamHosts("^localhost:").plusActivityTracker(tracker).start();
+        HttpResponse<String> r = TestSupport.get(client(), TestSupport.localhostUrl(tcp, "/hello"));
+        assertEquals("hello over h3", r.body());
+        assertTrue(ended.await(30, TimeUnit.SECONDS), "the exchange's flowEnded");
+        assertTrue(sent.get() > 0, "sent to the server");
+        assertTrue(received.get() > 0, "received from the server");
+        assertEquals(List.of(), underALock);
+        assertEquals(List.of(), afterEnd);
+    }
+
     @Test
     void forcedHostsGoOverHttp3WithoutAltSvc() throws Exception {
         // The HTTP/3 origin on the UDP port with the HTTPS origin's number.

@@ -48,8 +48,9 @@ or flow. Use this page to build your own logging or metrics; the [access log](ac
   stream's bytes against the stream's context, with its own user, and the rest against the
   connection's. A stream's are its HEADERS (with their CONTINUATIONs) and DATA frames, and the
   client's RST_STREAM for it; over HTTP/3, every byte of its request stream. The connection's are
-  the preface, SETTINGS, PING, GOAWAY, WINDOW_UPDATE, PRIORITY and extension frames, the RST_STREAM
-  the proxy sends, bytes that are no frame, and frames of a stream whose exchange has ended. A
+  the preface, SETTINGS, PING, GOAWAY, WINDOW_UPDATE, PRIORITY and extension frames (those a frame
+  interceptor adds included), the RST_STREAM the proxy sends, bytes that are no frame, and frames of
+  a stream whose exchange has ended. A
   stream's bytes that arrive before it is authenticated are reported once its user is known, and all
   of a stream's are reported before its `flowEnded`, so a tracker that totals per user there has
   them. A stream that carries a tunnel or an intercepted session (a `CONNECT`) reports its bytes,
@@ -61,8 +62,23 @@ or flow. Use this page to build your own logging or metrics; the [access log](ac
   exchange's frames against its server context, the connection's own (a frame cut short or that
   failed to decode included) against a context of the connection's, with its server and no client
   or user, so that none is reported on an exchange's context after its `flowEnded`.
-  The callbacks run with none of the connection's locks held. Counts not yet reported add up, so one
-  call may carry several frames' bytes.
+  The callbacks run on a thread of the connection, never with a connection or stream I/O or state
+  lock held: the connection's reader for what it read (before it acts on the frame) and for the
+  frames it writes itself, a stream's thread for what it wrote, and the thread that ends or settles
+  a stream for counts held until then (until its user is known, say). Counts are reported in the order they were
+  made, a frame received before the reply it caused (a PING before its ACK); those of a flow and
+  direction made one after another add up, so one call may carry several frames' bytes. One
+  stream's bytes are reported one call at a time: bytes of a stream whose report is in progress on
+  another thread are handed to that thread, which reports them next, so the reader is not held up
+  by a tracker that blocks on a stream's thread. A stream's end waits for a report of its own bytes
+  in progress, never for another flow's. A `CONNECT` tunnel's or session's stream is the exception:
+  its bytes are its own until the stream ends, after its `CONNECT`'s `flowEnded`, which does not
+  wait for them. A tracker must therefore not block for long on the
+  reader's reports, and must never wait in a byte callback for an event of the same flow (its
+  `flowEnded`) or of another flow of the connection. A relay that writes through a stream under an output lock of its own (a
+  WebSocket's or a TCP session's) may still hold that one when the callback runs. Bytes a writer
+  still holds as the connection closes (a write in progress then) may be reported after
+  `clientDisconnected` or `serverDisconnected`.
 - **Transparent QUIC:** each flow of the [transparent QUIC](../guides/transparent-mode.md#transparent-quic) listener is a
   client connection of its own (`clientConnected` ... `clientDisconnected`, with
   `ctx.isTransparentQuic()` true), whose made-up `CONNECT` is reported as a request.

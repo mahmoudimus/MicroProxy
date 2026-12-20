@@ -49,6 +49,11 @@ final class Http3MessageWriter {
     volatile FlowContext flow;
     /** Run after each write, with {@link #lock} released: reports the bytes counted (TrackedBytes). */
     volatile Runnable afterWrite;
+    /**
+     * How many HTTP/3 message writers' locks the calling thread holds, for tests ({@link
+     * Tls#TEST_HOOKS}): no tracker may run under one.
+     */
+    static final ThreadLocal<int[]> LOCKS_HELD = ThreadLocal.withInitial(() -> new int[1]);
 
     Http3MessageWriter(Http3Endpoint endpoint, QuicStream stream, boolean response, IntConsumer onBytes) {
         this.endpoint = endpoint;
@@ -72,7 +77,7 @@ final class Http3MessageWriter {
 
     /** Writes a header section (the head, an interim response's, or trailers), ending the stream after it if {@code end}. */
     void headers(List<HeaderField> fields, boolean end) throws IOException {
-        lock.lock();
+        take();
         try {
             checkOpen();
             if (endpoint.frames == null) {
@@ -83,14 +88,14 @@ final class Http3MessageWriter {
             }
             if (end) finish();
         } finally {
-            lock.unlock();
+            letGo();
             written();
         }
     }
 
     /** Writes body bytes as DATA, ending the stream after them if {@code end}. */
     void data(byte[] data, int off, int len, boolean end) throws IOException {
-        lock.lock();
+        take();
         try {
             checkOpen();
             if (endpoint.frames == null) {
@@ -104,18 +109,18 @@ final class Http3MessageWriter {
             }
             if (end) finish();
         } finally {
-            lock.unlock();
+            letGo();
             written();
         }
     }
 
     /** Ends the message (the stream's FIN), unless it has ended. */
     void end() throws IOException {
-        lock.lock();
+        take();
         try {
             if (!ended) finish();
         } finally {
-            lock.unlock();
+            letGo();
             written();
         }
     }
@@ -125,7 +130,7 @@ final class Http3MessageWriter {
      * write is, else by resetting the stream with {@code code}.
      */
     void endOrReset(Http3ErrorCode code) {
-        if (!lock.tryLock()) {
+        if (!tryTake()) {
             reset(code);
             return;
         }
@@ -134,9 +139,25 @@ final class Http3MessageWriter {
         } catch (IOException e) {
             reset(code);
         } finally {
-            lock.unlock();
+            letGo();
             written();
         }
+    }
+
+    private void take() {
+        lock.lock();
+        if (Tls.TEST_HOOKS) LOCKS_HELD.get()[0]++;
+    }
+
+    private boolean tryTake() {
+        if (!lock.tryLock()) return false;
+        if (Tls.TEST_HOOKS) LOCKS_HELD.get()[0]++;
+        return true;
+    }
+
+    private void letGo() {
+        if (Tls.TEST_HOOKS) LOCKS_HELD.get()[0]--;
+        lock.unlock();
     }
 
     /** Reports what the write counted, with {@link #lock} released ({@link #afterWrite}). */

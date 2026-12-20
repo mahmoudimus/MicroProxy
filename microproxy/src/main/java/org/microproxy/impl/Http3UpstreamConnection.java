@@ -61,6 +61,12 @@ final class Http3UpstreamConnection extends Http3Endpoint {
     /** The proxy closed the connection ({@link #shutdown}), rather than the server or the transport. */
     private volatile boolean closedLocally;
 
+    /**
+     * The streams' bytes, each its exchange's until the exchange's record (TrackedBytes), reported
+     * with no writer's lock held; null without trackers.
+     */
+    final TrackedBytes tracked;
+
     /** When the connection was made ({@link System#nanoTime()}), for the upstream max_connection_duration. */
     private final long openedAt = System.nanoTime();
 
@@ -94,6 +100,17 @@ final class Http3UpstreamConnection extends Http3Endpoint {
         this.hostAndPort = hostAndPort;
         this.remote = quic.remoteAddress();
         this.origin = new Http3Frames.Origin(-1, null, hostAndPort);
+        if (server.trackers.isEmpty()) {
+            tracked = null;
+        } else {
+            // (Bytes of a stream after its exchange's record are no exchange's: a context of the
+            // connection's, with its server, and no client or user.)
+            org.microproxy.FlowContext noClient = new org.microproxy.FlowContext(0, () -> null, () -> null, new org.microproxy.ClientDetails());
+            FullFlowContext connectionFlow = new FullFlowContext(noClient, hostAndPort, null, remote);
+            tracked = new TrackedBytes(connectionFlow, (flow, inbound, n) -> server.trackers.fire(inbound
+                    ? t -> t.bytesReceivedFromServer((FullFlowContext) flow, n)
+                    : t -> t.bytesSentToServer((FullFlowContext) flow, n)));
+        }
         // (As a TCP connection's: in the cluster whose request opened it.)
         this.cluster = server.stats.cluster(null, hostAndPort, routed);
     }

@@ -60,6 +60,8 @@ class Http2UpstreamWriteFailureTest {
         final java.io.ByteArrayOutputStream written = new java.io.ByteArrayOutputStream();
         volatile Runnable beforeWrite = () -> {};
         volatile SocketException writeFailure;
+        /** Once set, what is written past this many bytes in all fails with {@link #writeFailure}. */
+        volatile int failPast = -1;
 
         FakeSocket() {
             input.add(EMPTY_SETTINGS);
@@ -128,9 +130,11 @@ class Http2UpstreamWriteFailureTest {
                 public void write(byte[] bytes, int off, int len) throws IOException {
                     beforeWrite.run();
                     SocketException failure = writeFailure;
-                    if (failure != null) throw failure;
                     synchronized (written) {
-                        written.write(bytes, off, len);
+                        int room = failPast < 0 ? len : Math.max(0, Math.min(len, failPast - written.size()));
+                        if (failPast < 0 && failure != null) throw failure;
+                        written.write(bytes, off, room);
+                        if (room < len) throw failure;
                     }
                 }
             };
@@ -177,6 +181,48 @@ class Http2UpstreamWriteFailureTest {
         assertNotNull(stream);
         return assertThrows(IOException.class, () -> connection.open(stream, List.of(
                 new HeaderField(":method", "CONNECT"), new HeaderField(":authority", "origin.test:443")), false));
+    }
+
+    /**
+     * A request's HEADERS whose write fails part way through the frame leave nothing counted on the
+     * writing thread: all that was counted for the stream is reported, before the failure is thrown.
+     */
+    private final org.microproxy.FullFlowContext exchange = new org.microproxy.FullFlowContext(
+            new org.microproxy.FlowContext(1, () -> null, () -> null, new org.microproxy.ClientDetails()),
+            "origin.test:80", null, new InetSocketAddress("127.0.0.1", 80), () -> null);
+
+    @Test
+    void aWriteThatFailsMidFrameLeavesNothingOnTheThread() throws Exception {
+        java.util.concurrent.atomic.AtomicLong sent = new java.util.concurrent.atomic.AtomicLong();
+        java.util.Set<Thread> reporting = java.util.concurrent.ConcurrentHashMap.newKeySet();
+        FakeSocket socket = start(TestBootstrap.bootstrap().plusActivityTracker(new org.microproxy.ActivityTracker() {
+            @Override
+            public void bytesSentToServer(org.microproxy.FullFlowContext flow, int n) {
+                if (flow != exchange) return;
+                sent.addAndGet(n);
+                reporting.add(Thread.currentThread());
+            }
+        }));
+        org.microproxy.TestSupport.eventually("the preface written", () -> {
+            synchronized (socket.written) {
+                return socket.written.size() > 0;
+            }
+        });
+        int before;
+        synchronized (socket.written) {
+            before = socket.written.size();
+        }
+        socket.writeFailure = new SocketException("Broken pipe");
+        // (Into the HEADERS frame: its 9-byte header and some of its block.)
+        socket.failPast = before + 12;
+        Http2UpstreamConnection.StreamState stream = connection.reserve(false, "[test] ", exchange);
+        assertNotNull(stream);
+        assertThrows(IOException.class, () -> connection.open(stream, List.of(new HeaderField(":method", "GET"),
+                new HeaderField(":scheme", "http"), new HeaderField(":authority", "origin.test"),
+                new HeaderField(":path", "/a-path-long-enough-for-several-bytes")), true));
+        assertFalse(TrackedBytes.pendingOnThisThread(), "nothing left on the writing thread");
+        assertTrue(sent.get() > 0, "the stream's HEADERS reported");
+        assertEquals(java.util.Set.of(Thread.currentThread()), reporting, "by the writing thread");
     }
 
     @Test
