@@ -399,6 +399,15 @@ final class UpstreamCircuitBreakers {
         return upstreams.size();
     }
 
+    /**
+     * What the breakers count {@code proxy}'s use of as one upstream ({@code
+     * FALLBACK_TO_DIRECT_CONNECTION} or null for none) to {@code hostAndPort}: two candidates whose
+     * keys are equal are refused alike.
+     */
+    static String upstreamKey(ChainedProxy proxy, String hostAndPort) {
+        return key(proxy == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION ? null : proxy, hostAndPort);
+    }
+
     private static String key(ChainedProxy proxy, String hostAndPort) {
         if (proxy == null) return "host|" + hostAndPort.toLowerCase(Locale.ROOT);
         String address = proxyAddress(proxy);

@@ -491,12 +491,18 @@ final class Http1ClientChannel implements ClientChannel {
         return !closeAfterResponse && ProxyUtils.isClientKeepAlive(request);
     }
 
+    /** The most bytes of what the client sends next kept while a wait watches for it leaving. */
+    static final int MAX_KEPT_WHILE_WAITING = 64 * 1024;
+
     /**
      * {@inheritDoc}
      *
-     * <p>Bytes the client sends meanwhile (a request body, a pipelined request) stay buffered for
-     * later; once some have arrived, the close can no longer be seen and the rest of the wait is a
-     * plain sleep.
+     * <p>Bytes the client sends meanwhile (a request body, a pipelined request) are read and stay
+     * buffered for later, after those read before, so that the client's close or reset is still
+     * seen. Once {@link #MAX_KEPT_WHILE_WAITING} bytes are buffered, no more are read, and the rest
+     * of the wait is a plain sleep. So it is for a TLS client once its next bytes are read: a read
+     * of one TLS record may take several reads of the socket, each given the whole timeout, which
+     * would hold the wait past its deadline.
      */
     @Override
     public void awaitUnlessClientLeaves(long deadline) throws IOException {
@@ -506,14 +512,19 @@ final class Http1ClientChannel implements ClientChannel {
             while (true) {
                 long remaining = deadline - System.nanoTime();
                 if (remaining <= 0) return;
-                if (in.buffered() > 0) {
-                    // (What the client sent next is read already: there is nothing to watch, only
-                    // the deadline to wait for, all of it.)
-                    TimeUnit.NANOSECONDS.sleep(remaining);
-                    continue;
-                }
                 client.setSoTimeout((int) Math.max(1, Math.min(Integer.MAX_VALUE,
                         TimeUnit.NANOSECONDS.toMillis(remaining + 999_999))));
+                if (in.buffered() > 0) {
+                    // What the client sent next (a pipelined request, a body) is read already: what
+                    // it sends meanwhile is read after it, and kept, so that its end can be seen.
+                    // Past the most kept, or over TLS, the rest of the wait is a plain sleep.
+                    if (in.buffered() >= MAX_KEPT_WHILE_WAITING || client instanceof javax.net.ssl.SSLSocket) {
+                        TimeUnit.NANOSECONDS.sleep(remaining);
+                    } else if (in.readMore(MAX_KEPT_WHILE_WAITING) < 0) {
+                        throw new ClientConnection.ClientFailure(new EOFException("client disconnected while waiting to retry"));
+                    }
+                    continue;
+                }
                 if (in.awaitData() && in.buffered() == 0) {
                     throw new ClientConnection.ClientFailure(new EOFException("client disconnected while waiting to retry"));
                 }

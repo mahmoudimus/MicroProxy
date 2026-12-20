@@ -576,7 +576,7 @@ class Http2ChainedProxyTest {
      * An h2c "proxy" that answers each HEADERS with GOAWAY (last stream 0, NO_ERROR): it processes
      * nothing. Counts the streams it was sent.
      */
-    private static final class GoingAwayProxy implements AutoCloseable {
+    static final class GoingAwayProxy implements AutoCloseable {
         final AtomicInteger streams = new AtomicInteger();
         final AtomicInteger connections = new AtomicInteger();
         private final TestSupport.RawServer server;
