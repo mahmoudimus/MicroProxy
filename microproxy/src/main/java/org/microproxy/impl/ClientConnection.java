@@ -819,6 +819,8 @@ final class ClientConnection implements Runnable {
          */
         ChainedProxy routeMatched;
         ServerConnection routeMatchedOn;
+        /** The {@code Set-Cookie} the server's response gets for a cookie a hash policy made ({@link RequestHash}); null for none. */
+        String hashCookie;
         /** What the access log calls this exchange, or the tunnel or flow it opens. */
         FlowRecord.Kind kind;
         /** The request as the client sent it, for the access log; null without trackers. */
@@ -3686,6 +3688,7 @@ final class ClientConnection implements Runnable {
      */
     private boolean proxyToCluster(Exchange ex) throws IOException {
         ClusterBalancer cluster;
+        List<org.microproxy.HashPolicy> hashPolicies;
         RouteTable.Decision decision;
         // (On the framing fields the client sent, where the filters kept those the read ahead made.)
         List<String> restore = ex.framing == null ? List.of() : ex.framing.asSent(ex.request.headers());
@@ -3698,6 +3701,7 @@ final class ClientConnection implements Runnable {
             case RouteTable.Matched m -> {
                 cluster = m.cluster();
                 routeSettings(ex, m.route());
+                hashPolicies = m.route().hashPolicies();
             }
             case RouteTable.NoRoute n -> {
                 return respondFailure(ex, new ProxyFailure.NoRoute(null), false);
@@ -3706,8 +3710,15 @@ final class ClientConnection implements Runnable {
                 return respondFailure(ex, new ProxyFailure.BadRequest(r.reason()), true);
             }
         }
+        // A cluster that balances by hash picks by the request's (its route's policies'); others ignore them.
+        RequestHash hash = cluster.cluster().loadBalancing().hashes()
+                ? RequestHash.of(hashPolicies, ex.request, ex.flow.getClientAddress(),
+                        // (HTTP/3 is always TLS, without an SSLSession.)
+                        ex.flow.getClientSslSession() != null || ex.channel instanceof Http3StreamChannel)
+                : RequestHash.NONE;
+        ex.hashCookie = hash.setCookie();
         // Closed however the exchange ends: the endpoint's count of requests in progress is right on every path.
-        try (ClusterTarget target = new ClusterTarget(cluster, server.destinations)) {
+        try (ClusterTarget target = new ClusterTarget(cluster, server.destinations, hash)) {
             if (!target.next(hostAndPort -> endpointInService(ex, hostAndPort))) {
                 return respondFailure(ex, new ProxyFailure.NoHealthyUpstream(clusterName(cluster)), false);
             }
@@ -3724,6 +3735,7 @@ final class ClientConnection implements Runnable {
             return proxyRequest(ex, endpoint.hostAndPort(), endpoint.tls(), endpoint.h2c());
         } finally {
             ex.clusterTarget = null;
+            ex.hashCookie = null;
         }
     }
 
@@ -5968,9 +5980,19 @@ final class ClientConnection implements Runnable {
         }
 
         HttpObject toClient = responseHook(filters, res, true);
-        if (!(toClient instanceof HttpResponse finalResponse)) {
+        if (!(toClient instanceof HttpResponse hooked)) {
             return abort(ex, conn);
         }
+        // (Where the response came from is judged by what the filters gave: a copy below is still theirs.)
+        HttpResponse provenance = hooked;
+        // The cookie a hash policy made for the request, so that the client's next ones hash alike:
+        // after the filters, the last included, so that none of them (the cache) keeps it for other
+        // clients; and not when the response sets a cookie of that name itself, the server's being
+        // the one the client keeps. On a copy: a filter (the cache among them) may give the response
+        // it returns to other clients too.
+        HttpResponse finalResponse = ex.hashCookie == null
+                || RequestHash.sets(hooked.headers().getAll("Set-Cookie"), RequestHash.name(ex.hashCookie)) ? hooked
+                : withHeaders(hooked, hooked.headers().copy().add("Set-Cookie", ex.hashCookie));
         if (finalResponse instanceof FullHttpMessage && body != null) {
             // Replaced by a complete response here too: the server's body must not follow it.
             serverKeepAlive &= drain(body);
@@ -5983,7 +6005,7 @@ final class ClientConnection implements Runnable {
             boolean rejectionBody = Framing.responseMayHaveBody(finalResponse, request.method());
             writeToClient(() -> ex.channel.writeComplete(finalResponse, rejectionBody));
             countFull(ex, finalResponse, rejectionBody);
-            ResponseSource rejectedSource = source(ResponseSource.SERVER, head, upstreamStatus, finalResponse);
+            ResponseSource rejectedSource = source(ResponseSource.SERVER, head, upstreamStatus, provenance);
             sent(ex, finalResponse, rejectedSource);
             completed(ex, finalResponse, rejectedSource);
             ex.channel.serverConnectionDone(conn);
@@ -6007,7 +6029,7 @@ final class ClientConnection implements Runnable {
             releaseBeforeEnd(ex, conn, keepAlive);
         }
         writeToClient(() -> ex.channel.writeHead(finalResponse, writeBody, bodyFollows));
-        ResponseSource source = source(ResponseSource.SERVER, head, upstreamStatus, finalResponse);
+        ResponseSource source = source(ResponseSource.SERVER, head, upstreamStatus, provenance);
         sent(ex, finalResponse, source);
 
         if (body == null && writeBody) {
@@ -11538,6 +11560,17 @@ final class ClientConnection implements Runnable {
      * {@code madeStatus}, from {@code source}): a cache answer, a replayed response, a filter's
      * replacement or status change, or {@code made} as it was.
      */
+    /** A copy of {@code response} with {@code headers}: its status, version, body and trailers. */
+    static HttpResponse withHeaders(HttpResponse response, HttpHeaders headers) {
+        if (response instanceof FullHttpResponse full) {
+            DefaultFullHttpResponse copy = new DefaultFullHttpResponse(full.protocolVersion(), full.status(), headers,
+                    full.content());
+            copy.trailingHeaders().set(full.trailingHeaders());
+            return copy;
+        }
+        return new DefaultHttpResponse(response.protocolVersion(), response.status(), headers);
+    }
+
     private static ResponseSource source(ResponseSource source, HttpObject made, int madeStatus, HttpResponse sent) {
         if (sent instanceof HttpCache.Answer) {
             return ResponseSource.CACHE;

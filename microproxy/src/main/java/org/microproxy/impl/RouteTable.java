@@ -96,6 +96,42 @@ final class RouteTable {
     }
 
     /** {@return the routes' clusters, each once} */
+    /**
+     * Registers the stats of each cluster that balances by hash: {@code
+     * cluster.<name>.ring_hash_lb.size}, {@code min_hashes_per_host} and {@code
+     * max_hashes_per_host} for a ring, {@code cluster.<name>.maglev_lb.min_entries_per_host} and
+     * {@code max_entries_per_host} for Maglev (Envoy's), and the counters {@code lb_hash_random}
+     * (requests without a hash) and {@code lb_hash_walked} (requests whose member could not be had).
+     */
+    void register(org.microproxy.stats.StatsRegistry registry) {
+        for (ClusterBalancer b : balancers) {
+            UpstreamCluster.LoadBalancing lb = b.cluster().loadBalancing();
+            if (!lb.hashes()) continue;
+            String p = "cluster." + org.microproxy.stats.TagExtractor.sanitize(b.name()) + ".";
+            if (lb == UpstreamCluster.LoadBalancing.RING_HASH) {
+                registry.gauge(p + "ring_hash_lb.size", "Points on the cluster's ring", () -> size(b));
+                registry.gauge(p + "ring_hash_lb.min_hashes_per_host", "The fewest points a member has",
+                        () -> b.table() == null ? 0 : b.table().min());
+                registry.gauge(p + "ring_hash_lb.max_hashes_per_host", "The most points a member has",
+                        () -> b.table() == null ? 0 : b.table().max());
+            } else {
+                registry.gauge(p + "maglev_lb.min_entries_per_host", "The fewest table entries a member has",
+                        () -> b.table() == null ? 0 : b.table().min());
+                registry.gauge(p + "maglev_lb.max_entries_per_host", "The most table entries a member has",
+                        () -> b.table() == null ? 0 : b.table().max());
+            }
+            registry.counter(p + "lb_hash_random", "Requests with no hash, sent to a member drawn at random",
+                    b::hashRandom);
+            registry.counter(p + "lb_hash_walked",
+                    "Requests whose member by hash could not be had, sent to another by the same hash", b::hashWalked);
+        }
+    }
+
+    private static long size(ClusterBalancer b) {
+        HashTable t = b.table();
+        return t == null ? 0 : t.size();
+    }
+
     List<ClusterBalancer> balancers() {
         return balancers;
     }

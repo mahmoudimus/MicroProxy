@@ -1083,6 +1083,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         overload.registerStats(stats.registry);
         if (clusterDns != null && stats.enabled) clusterDns.register(stats.registry);
         if (clusterHealth != null && stats.enabled) clusterHealth.register(stats.registry);
+        if (routes != null && stats.enabled) routes.register(stats.registry);
         if (http3) {
             if (http3Options.altSvc() && reverseProxy != null) {
                 // (A forward proxy's responses are its servers': their Alt-Svc is theirs to give.)

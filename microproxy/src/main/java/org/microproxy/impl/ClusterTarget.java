@@ -16,14 +16,21 @@ final class ClusterTarget implements AutoCloseable {
 
     private final ClusterBalancer cluster;
     private final DestinationGuard destinations;
+    /** The request's hash, for a cluster that balances by hash. */
+    private final RequestHash hash;
     /** The members tried, by {@code host:port}: the members may change between tries. */
     private final Set<String> tried = new HashSet<>();
     private ClusterBalancer.Lease lease;
     private DestinationGuard.Scope scope = DestinationGuard.Scope.NONE;
 
     ClusterTarget(ClusterBalancer cluster, DestinationGuard destinations) {
+        this(cluster, destinations, RequestHash.NONE);
+    }
+
+    ClusterTarget(ClusterBalancer cluster, DestinationGuard destinations, RequestHash hash) {
         this.cluster = cluster;
         this.destinations = destinations;
+        this.hash = hash;
     }
 
     ClusterBalancer cluster() {
@@ -58,7 +65,8 @@ final class ClusterTarget implements AutoCloseable {
     boolean next(Predicate<String> inService) {
         // (Left first, so that its own request does not count against an endpoint picked again.)
         close();
-        lease = cluster.pick(tried, inService);
+        // (A retry goes by the same hash, to another member where there is one.)
+        lease = cluster.pick(tried, inService, hash.hash(), hash.present());
         if (lease == null) return false;
         ClusterBalancer.Member member = lease.member();
         tried.add(member.key());
