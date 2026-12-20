@@ -51,7 +51,7 @@
     "quic/src/main/java/io/github/mahmoudimus/quic/tls/TlsClientConnection.java": "03c3add7e2bf392fad9cffdef4fb4dd3e05e3762d3a2e9f99ed4b5592782c529",
     "quic/src/main/java/io/github/mahmoudimus/quic/tls/Tls12CipherSuite.java": "899a9f1a198649bea3015f930cb706e7225445213cec1969816aa1b9b46ed79c",
     "microproxy/src/main/java/org/microproxy/dns/DnssecValidator.java": "e612489bc8a9c232777eea5b422d2090251937b238af8b8cfa31d92cf3bb0a98",
-    "microproxy/src/main/java/org/microproxy/dns/DnssecHostResolver.java": "1b888b6e27a2d16c8540b1379b3fbe443af8dbd941e879b6fd7142490a4cc22a",
+    "microproxy/src/main/java/org/microproxy/dns/DnssecHostResolver.java": "e1ea2809c51e97bb8eab29f7b4347db0dbd5504c5b1f12167bfc8749e66015bc",
     "microproxy/src/main/java/org/microproxy/dns/BoundedExpiringCache.java": "32b2647d8113cd7c855d561e3c7a8dd599588615476070154df88626b05915bb",
     "quic/src/test/java/io/github/mahmoudimus/quic/FormalCryptoModelTest.java": "3ca224fc402c4a4414e6e688483205a866a6167bc6bddc0a7f5f18ffde412dcc",
     "quic/src/test/java/io/github/mahmoudimus/quic/tls/FormalRecordModelTest.java": "84aae4765f0e47378f5b3b57c697971d153bdaeedbae75a240ae259b9177a161",

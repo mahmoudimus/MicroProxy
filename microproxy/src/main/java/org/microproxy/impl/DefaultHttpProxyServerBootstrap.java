@@ -131,6 +131,11 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     Duration tlsHandshakeTimeout = Duration.ofSeconds(10);
     boolean littleProxyCompatibility;
     HostResolver serverResolver = new DefaultHostResolver();
+    /**
+     * How strict DNS clusters look their names up; null for the server resolver's way ({@link
+     * ClusterDns#lookupOf}). For tests.
+     */
+    ClusterDns.Lookup clusterLookup;
     /** Which destinations may be connected to: internal ones are denied unless the operator allows them. */
     DestinationPolicy destinationPolicy = DestinationPolicy.denyInternal();
     final List<ActivityTracker> activityTrackers = new ArrayList<>();
@@ -297,6 +302,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         c.tlsHandshakeTimeout = tlsHandshakeTimeout;
         c.littleProxyCompatibility = littleProxyCompatibility;
         c.serverResolver = serverResolver;
+        c.clusterLookup = clusterLookup;
         c.destinationPolicy = destinationPolicy;
         c.activityTrackers.addAll(activityTrackers);
         c.readThrottleBytesPerSecond = readThrottleBytesPerSecond;

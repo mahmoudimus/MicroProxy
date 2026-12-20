@@ -18,6 +18,8 @@ import java.util.concurrent.ConcurrentLinkedDeque;
  */
 final class StreamServerConnections {
 
+    private static final System.Logger LOG = System.getLogger(StreamServerConnections.class.getName());
+
     /** Every connection owned: in use by a stream, or idle. */
     private final Set<ServerConnection> owned = ConcurrentHashMap.newKeySet();
     /** Idle connections per key, most recently used first. */
@@ -40,12 +42,25 @@ final class StreamServerConnections {
     ServerConnection take(String key) {
         ConcurrentLinkedDeque<ServerConnection> deque = idle.get(key);
         if (deque == null) return null;
-        ServerConnection c;
-        while ((c = deque.pollFirst()) != null) {
-            if (c.isOpen()) return c;
-            owned.remove(c);
+        try {
+            ServerConnection c;
+            while ((c = deque.pollFirst()) != null) {
+                if (c.isOpen()) return c;
+                owned.remove(c);
+            }
+            return null;
+        } finally {
+            dropIfEmpty(key);
         }
-        return null;
+    }
+
+    /**
+     * Forgets the idle connections of {@code key} if there are none left: addresses come and go
+     * (strict DNS clusters), and no key is kept without connections. Under the map's lock for the
+     * key, as every addition is ({@link #release}): none is added to a list forgotten.
+     */
+    private void dropIfEmpty(String key) {
+        idle.computeIfPresent(key, (k, deque) -> deque.isEmpty() ? null : deque);
     }
 
     /**
@@ -68,12 +83,22 @@ final class StreamServerConnections {
             // Closed (and forgotten) meanwhile.
             return;
         }
-        ConcurrentLinkedDeque<ServerConnection> deque = idle.computeIfAbsent(c.key, k -> new ConcurrentLinkedDeque<>());
-        if (deque.size() >= maxIdlePerKey) {
-            if (owned.remove(c)) giveUp(c, owner);
-            return;
-        }
-        deque.addFirst(c);
+        Runnable hook = releasing;
+        if (Tls.TEST_HOOKS && hook != null) hook.run();
+        boolean[] full = new boolean[1];
+        // (Owned still, looked at under the key's update, which a removal takes too: one that
+        // forgot it meanwhile has it out of the deque after, or this sees it gone.)
+        idle.compute(c.key, (k, deque) -> {
+            if (!owned.contains(c)) return deque == null || deque.isEmpty() ? null : deque;
+            if (deque == null) deque = new ConcurrentLinkedDeque<>();
+            if (deque.size() >= maxIdlePerKey) {
+                full[0] = true;
+            } else {
+                deque.addFirst(c);
+            }
+            return deque.isEmpty() ? null : deque;
+        });
+        if (full[0] && owned.remove(c)) giveUp(c, owner);
     }
 
     /**
@@ -84,9 +109,16 @@ final class StreamServerConnections {
      */
     boolean remove(ServerConnection c) {
         if (!owned.remove(c)) return false;
-        ConcurrentLinkedDeque<ServerConnection> deque = idle.get(c.key);
-        if (deque != null) deque.remove(c);
+        forgetIdle(c);
         return true;
+    }
+
+    /** Takes {@code c}, forgotten, out of its key's idle connections, under the key's update ({@link #release}). */
+    private void forgetIdle(ServerConnection c) {
+        idle.computeIfPresent(c.key, (k, deque) -> {
+            deque.remove(c);
+            return deque.isEmpty() ? null : deque;
+        });
     }
 
     /**
@@ -98,10 +130,43 @@ final class StreamServerConnections {
         ServerConnection.forEachOnItsOwn(List.copyOf(owned), c -> {
             // Given back to the pool since the copy was made: perhaps another client's by now.
             if (!owned.remove(c)) return;
-            ConcurrentLinkedDeque<ServerConnection> deque = idle.get(c.key);
-            if (deque != null) deque.remove(c);
+            forgetIdle(c);
             giveUp(c, owner);
         });
+    }
+
+    /**
+     * {@code hostsAndPorts} left their clusters: the idle connections to them are given up now, and
+     * the returned action closes them; those in use close as their exchanges end ({@link
+     * ServerConnection#leaveCluster}).
+     */
+    Runnable leftClusters(ClusterDns.Gone hostsAndPorts) {
+        List<ServerConnection> closing = new java.util.ArrayList<>();
+        for (ServerConnection c : List.copyOf(owned)) {
+            if (!hostsAndPorts.of(c.hostAndPort, c.key)) continue;
+            // (Given up by this, it is this one's to close, whoever forgets it.)
+            if (!c.leaveCluster(owner)) continue;
+            leaving(c);
+            remove(c);
+            closing.add(c);
+        }
+        return () -> ServerConnection.forEachOnItsOwn(closing, ServerConnection::close);
+    }
+
+    /** Run by {@link #release} once it found the connection owned, with {@link Tls#TEST_HOOKS}. */
+    static volatile Runnable releasing;
+
+    /** Told of each connection {@link #leftClusters} has given up, before it forgets it, with {@link Tls#TEST_HOOKS}. */
+    static volatile java.util.function.Consumer<ServerConnection> leaving;
+
+    private static void leaving(ServerConnection c) {
+        java.util.function.Consumer<ServerConnection> hook = leaving;
+        if (Tls.TEST_HOOKS && hook != null) hook.accept(c);
+    }
+
+    /** How many keys have idle connections (for tests): none is kept with none. */
+    int idleKeys() {
+        return idle.size();
     }
 
     /** Connections owned now, idle or in use (for tests). */

@@ -104,6 +104,54 @@ public final class DnssecHostResolver implements HostResolver {
      * @return the resolved addresses and their DNSSEC security state
      */
     public Resolution lookup(String host) throws UnknownHostException {
+        return resolve(host, null);
+    }
+
+    /** Which address records a lookup asks for ({@link #lookup(String, Families)}). */
+    public enum Families {
+        /** {@code A} records only. */
+        IPV4,
+        /** {@code AAAA} records only. */
+        IPV6,
+        /** Both. */
+        BOTH
+    }
+
+    /**
+     * Resolves {@code host} to all its addresses: its IPv4 ({@code A}) and its IPv6 ({@code AAAA})
+     * ones both, where {@link #lookup(String)} asks for the IPv6 ones only when there are no IPv4
+     * ones. As {@link #lookup(String, Families)} with {@link Families#BOTH}.
+     *
+     * @param host the destination host name
+     * @return the addresses, IPv4 first, and their DNSSEC security state
+     * @throws DnssecValidationException if either answer is bogus, or unsigned under {@link
+     *     Policy#REQUIRE_SECURE}
+     * @throws UnknownHostException if the name has no address or DNS cannot be reached
+     */
+    public Resolution lookupAll(String host) throws UnknownHostException {
+        return resolve(host, Families.BOTH);
+    }
+
+    /**
+     * Resolves {@code host} to its addresses of {@code families}. With {@link Families#BOTH} the
+     * answer is secure only if both are; and when one family's query fails for want of an answer
+     * (a timeout, a server failure) while the other's has addresses, the other's are the answer,
+     * taken for insecure and not cached. A bogus answer of either fails the lookup.
+     *
+     * @param host the destination host name
+     * @param families the records asked for
+     * @return the addresses, IPv4 first, and their DNSSEC security state
+     * @throws DnssecValidationException if an answer is bogus, or unsigned under {@link
+     *     Policy#REQUIRE_SECURE}
+     * @throws UnknownHostException if the name has no address of those families, or DNS cannot be
+     *     reached
+     */
+    public Resolution lookup(String host, Families families) throws UnknownHostException {
+        return resolve(host, Objects.requireNonNull(families, "families"));
+    }
+
+    /** {@code families} null: {@code A}, and {@code AAAA} only if there is no {@code A}. */
+    private Resolution resolve(String host, Families families) throws UnknownHostException {
         Objects.requireNonNull(host, "host");
         String normalized = host.toLowerCase(Locale.ROOT);
         if (normalized.endsWith(".")) normalized = normalized.substring(0, normalized.length() - 1);
@@ -113,7 +161,9 @@ public final class DnssecHostResolver implements HostResolver {
         if (normalized.equals("localhost") || normalized.endsWith(".localhost")) {
             return new Resolution(List.of(InetAddress.getLoopbackAddress()), true);
         }
-        Resolution cached = cache.get(normalized);
+        // (Kept apart, under a key no name can be: one family's answer is not another lookup's.)
+        String cacheKey = families == null ? normalized : normalized + " " + families;
+        Resolution cached = cache.get(cacheKey);
         if (cached != null) {
             return checkPolicy(host, cached);
         }
@@ -125,20 +175,59 @@ public final class DnssecHostResolver implements HostResolver {
         }
         try {
             DnssecValidator.WorkBudget budget = validator.newBudget();
-            DnssecValidator.Answer answer = validator.lookup(name, DnsRecord.A, budget);
-            if (answer.records().isEmpty()) {
-                answer = validator.lookup(name, DnsRecord.AAAA, budget);
+            boolean both = families == Families.BOTH;
+            DnssecValidator.Answer answer = null;
+            IOException v4Failed = null;
+            if (families != Families.IPV6) {
+                try {
+                    answer = validator.lookup(name, DnsRecord.A, budget);
+                } catch (DnssecValidationException e) {
+                    throw e;
+                } catch (IOException e) {
+                    if (!both) throw e;
+                    v4Failed = e;
+                }
+            }
+            DnssecValidator.Answer v6 = null;
+            IOException v6Failed = null;
+            if (families == null ? answer.records().isEmpty() : families != Families.IPV4) {
+                try {
+                    v6 = validator.lookup(name, DnsRecord.AAAA, budget);
+                } catch (DnssecValidationException e) {
+                    throw e;
+                } catch (IOException e) {
+                    if (!both) throw e;
+                    v6Failed = e;
+                }
+            }
+            // (One family of both failed: the other's addresses, if any, taken for insecure.)
+            boolean partial = v4Failed != null || v6Failed != null;
+            if (partial) {
+                DnssecValidator.Answer other = v4Failed != null ? v6 : answer;
+                if (other == null || other.records().isEmpty()) throw v4Failed != null ? v4Failed : v6Failed;
+                DnssecValidator.Answer none = new DnssecValidator.Answer(List.of(), false, 0);
+                if (v4Failed != null) answer = none;
+                else v6 = none;
             }
             List<InetAddress> addresses = new ArrayList<>();
-            for (DnsRecord r : answer.records()) {
-                addresses.add(r.address());
+            if (answer != null) {
+                for (DnsRecord r : answer.records()) {
+                    addresses.add(r.address());
+                }
+            }
+            if (v6 != null) {
+                for (DnsRecord r : v6.records()) {
+                    addresses.add(r.address());
+                }
             }
             if (addresses.isEmpty()) {
                 throw new UnknownHostException(host);
             }
-            Resolution resolution = new Resolution(List.copyOf(addresses), answer.secure());
-            long ttlMillis = Math.clamp(answer.ttlSeconds(), 0L, 3600L) * 1000;
-            cache.put(normalized, resolution, clock.millis() + ttlMillis);
+            Resolution resolution = new Resolution(List.copyOf(addresses), secure(answer, v6, both));
+            if (!partial) {
+                long ttlMillis = Math.clamp(ttl(answer, v6), 0L, 3600L) * 1000;
+                cache.put(cacheKey, resolution, clock.millis() + ttlMillis);
+            }
             return checkPolicy(host, resolution);
         } catch (UnknownHostException e) {
             throw e;
@@ -147,6 +236,26 @@ public final class DnssecHostResolver implements HostResolver {
             failure.initCause(e);
             throw failure;
         }
+    }
+
+    /**
+     * Whether a lookup's answers are secure: with both families asked for ({@link #lookupAll}),
+     * only if both are, the proof that one has no records included; with one family asked for
+     * (the other null), as its answer is; with the IPv6 one asked for only after an empty IPv4
+     * one, as that IPv6 answer is.
+     */
+    static boolean secure(DnssecValidator.Answer v4, DnssecValidator.Answer v6, boolean both) {
+        if (v4 == null) return v6.secure();
+        if (v6 == null) return v4.secure();
+        return both ? v4.secure() && v6.secure() : v6.secure();
+    }
+
+    /** How long a lookup's answers are kept: the shortest TTL of those with records (an empty one's says nothing of the other). */
+    static long ttl(DnssecValidator.Answer v4, DnssecValidator.Answer v6) {
+        if (v4 == null) return v6.ttlSeconds();
+        if (v6 == null || v6.records().isEmpty()) return v4.ttlSeconds();
+        if (v4.records().isEmpty()) return v6.ttlSeconds();
+        return Math.min(v4.ttlSeconds(), v6.ttlSeconds());
     }
 
     private Resolution checkPolicy(String host, Resolution resolution) throws DnssecValidationException {

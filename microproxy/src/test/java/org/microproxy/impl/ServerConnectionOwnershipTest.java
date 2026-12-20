@@ -269,6 +269,123 @@ class ServerConnectionOwnershipTest {
         assertEquals(0, streams.size());
     }
 
+    /**
+     * A stream's idle connection whose member left its cluster, given up by the retirement as the
+     * client's teardown gives up the client's connections: the retirement closes it, and nothing
+     * keeps it.
+     */
+    @Test
+    void aStreamsIdleConnectionRetiredAsTheTeardownRunsIsClosed() throws IOException {
+        StreamServerConnections streams = new StreamServerConnections(clientA, 2);
+        ServerConnection c = leased();
+        c.key = "k";
+        c.ownForExchange(clientA);
+        streams.add(c);
+        assertEquals(Finish.KEPT, c.finish(clientA, UpstreamConnectionLimits.NONE, true));
+        streams.release(c);
+        // (The teardown runs once the retirement has given the connection up, before it forgets it.)
+        StreamServerConnections.leaving = left -> streams.releaseAll();
+        try {
+            streams.leftClusters(ClusterDns.Gone.addresses(java.util.Set.of("a.test:443"))).run();
+        } finally {
+            StreamServerConnections.leaving = null;
+        }
+        assertFalse(c.isOpen(), "closed by the retirement");
+        assertEquals(0, streams.size());
+    }
+
+    /**
+     * A client that gave its connection back to the pool, which another client has by now, does
+     * not have it leave its cluster: the retirement leaves it to the one that has it.
+     */
+    @Test
+    void aStaleOwnerCannotRetireAConnectionAnotherClientHas() throws IOException {
+        ServerConnection c = leased();
+        c.own(clientA);
+        assertEquals(GiveUp.IDLE, teardown(c, clientA));
+        assertSame(c, pool.acquire(POOL_KEY, HOST_KEY, 0, clientB));
+        // (Kept by that client, idle between its exchanges.)
+        assertEquals(Finish.KEPT, c.finish(clientB, UpstreamConnectionLimits.NONE, true));
+        assertFalse(c.leaveCluster(clientA), "another client's");
+        assertTrue(c.isOpen());
+        assertEquals(Claim.CLAIMED, c.claim(clientB), "still that client's");
+    }
+
+    /** The last idle connection of a key taken from the pool takes the key with it. */
+    @Test
+    void thePoolKeepsNoKeyWithoutIdleConnections() throws IOException {
+        ServerConnection c = leased();
+        c.own(clientA);
+        assertEquals(GiveUp.IDLE, teardown(c, clientA));
+        assertEquals(1, pool.idleKeys());
+        assertSame(c, pool.acquire(POOL_KEY, HOST_KEY, 0, OWNER));
+        assertEquals(0, pool.idleKeys());
+    }
+
+    /** A stream's last idle connection of a key, taken or forgotten, takes the key with it. */
+    @Test
+    void aClientsStreamsKeepNoKeyWithoutIdleConnections() throws IOException {
+        StreamServerConnections streams = new StreamServerConnections(clientA, 2);
+        ServerConnection c = leased();
+        c.key = "k";
+        c.ownForExchange(clientA);
+        streams.add(c);
+        assertEquals(Finish.KEPT, c.finish(clientA, UpstreamConnectionLimits.NONE, true));
+        streams.release(c);
+        assertEquals(1, streams.idleKeys());
+        assertSame(c, streams.take("k"));
+        assertEquals(0, streams.idleKeys(), "taken");
+        streams.release(c);
+        assertTrue(streams.remove(c));
+        assertEquals(0, streams.idleKeys(), "forgotten");
+    }
+
+    /**
+     * A stream's exchange gives its connection back as the connection's member leaves its cluster,
+     * which forgets and closes it: it is not kept idle after, nor its key.
+     */
+    @Test
+    void aConnectionForgottenAsItIsReleasedIsNotKeptIdle() throws IOException {
+        StreamServerConnections streams = new StreamServerConnections(clientA, 2);
+        ServerConnection c = leased();
+        c.key = "k";
+        c.ownForExchange(clientA);
+        streams.add(c);
+        assertEquals(Finish.KEPT, c.finish(clientA, UpstreamConnectionLimits.NONE, true));
+        StreamServerConnections.releasing = () -> {
+            StreamServerConnections.releasing = null;
+            streams.leftClusters(ClusterDns.Gone.addresses(java.util.Set.of(c.hostAndPort))).run();
+        };
+        try {
+            streams.release(c);
+        } finally {
+            StreamServerConnections.releasing = null;
+        }
+        assertFalse(c.isOpen(), "closed as its member left");
+        assertEquals(0, streams.idleKeys(), "a closed connection kept idle, and its key");
+        assertNull(streams.take("k"));
+    }
+
+    /**
+     * An idle pooled connection made with a name's TLS identity is retired when the name leaves its
+     * address, which another name keeps; one made with the other name's is kept.
+     */
+    @Test
+    void thePoolRetiresTheConnectionsOfANameThatLeftItsAddress() throws IOException {
+        ServerConnection gone = leased();
+        ServerConnection kept = leased();
+        String identity = ClientConnection.identityKey(ClientConnection.memberIdentity("a.test"));
+        String other = ClientConnection.identityKey(ClientConnection.memberIdentity("b.test"));
+        pool.register(gone, POOL_KEY + identity, HOST_KEY);
+        pool.register(kept, POOL_KEY + other, HOST_KEY);
+        pool.release(gone);
+        pool.release(kept);
+        pool.retiring(new ClusterDns.Gone(java.util.Set.of(),
+                java.util.Map.of("a.test:443", java.util.Set.of("a.test")))).run();
+        assertFalse(gone.isOpen(), "a.test's, retired");
+        assertTrue(kept.isOpen(), "b.test's, kept");
+    }
+
     /** A tunnel holds its connection: the teardown then closes it rather than pool it. */
     @Test
     void aTunnelsConnectionIsNeverPooled() throws IOException {

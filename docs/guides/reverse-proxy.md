@@ -190,20 +190,82 @@ Requests in progress are this proxy's own, WebSockets included until they close.
   `--stats-per-host`, a cluster named like an endpoint's stats (`10_0_0_1_8080`), or like a chained
   proxy's (`<host>_<port>`), shares them.
 
+**DNS discovery.** By default a cluster's endpoints are fixed, and a name is looked up when a
+connection is made. With `discovery:strict_dns` (`UpstreamCluster.Discovery.STRICT_DNS`), as
+Envoy's `STRICT_DNS`, the proxy looks each name up in the background, and every address it answers
+is a member of the cluster, on the endpoint's port and with the endpoint's weight: a name with three
+addresses gets three times the share of a name with one.
+
+```bash
+--reverse-cluster 'web=https://web.internal:8443,backup.internal:8443 discovery:strict_dns dns_refresh_ms:10000'
+```
+
+- **Refresh.** The names are looked up every `dns_refresh_ms` (5000 by default, 500 to 86400000),
+  each wait up to a tenth longer at random. The interval is fixed: the answers' TTLs are not read,
+  and the resolver's cache (the JDK's `networkaddress.cache.ttl`, 30 seconds by default, or the
+  [DNSSEC resolver](dnssec.md)'s, which follows the TTLs) may answer from what it has. The DNSSEC
+  resolver is asked for the records the family uses: the `A` ones for `v4_only`, the `AAAA` ones
+  for `v6_only`, and both for the others. When both are asked for and one query gets no answer (a
+  timeout, a server failure) while the other has addresses, those are taken, as insecure and not
+  cached; a bogus answer of either still fails the lookup. Lookups run on at most
+  four threads of their own, never on a request's, and a cluster has at most one in progress.
+- **Families.** `dns_family` is `v4_preferred` (the default: the IPv4 addresses if there are any,
+  else the IPv6 ones), `auto` (the reverse, Envoy's default), `v4_only`, `v6_only` or `all`. The
+  default differs from Envoy's so that a host whose names have IPv6 addresses it has no route to
+  does not get members it cannot reach.
+- **Members.** A member is known by its `address:port` to circuit breakers, outlier detection,
+  stats and the connection pool, but its requests carry the endpoint's name: as the `Host`, as the
+  TLS server name, and as the name the certificate is checked against; a retry on another member
+  carries that member's name. An address two names answer is one member, with their weights added
+  and the first name's. A cluster takes at most 256 members, the lowest addresses.
+- **Changes.** A lookup that answers the same addresses changes nothing. A member that leaves is
+  picked no more: the requests in progress to it finish, a retry goes to the members of the time,
+  and, unless another cluster still has it, its idle connections are closed (pooled, kept for a
+  client, an HTTP/2 or HTTP/3 client's streams included, or HTTP/2 ones) and the others once they
+  are done: an HTTP/2 connection takes no new streams. So is a connection made to it as it left.
+  (HTTP/3 to servers is not used for a member: its requests carry the name as their TLS identity,
+  and `--http3-upstream` is used only without one.)
+  What outlier detection knows of it stays until it expires.
+  A name that leaves an address another name keeps (in any cluster) takes its connections there
+  with it: they were made with its TLS identity. Names are compared as TLS has them, in lower case
+  and without a trailing dot.
+  Two cases are not covered. A connection whose handshake ends after the sweep for a name that
+  just left its address is kept until normal cleanup closes it, which for a connection a client
+  owns can be the client's lifetime unless a maximum lifetime is set: that late check looks at the
+  address only. And a static route to the same address with the same TLS name as a departing
+  member can have its connections retired with the member's (idle ones close at once, in-use ones
+  when their exchange ends), which costs it a reconnect.
+- **Failures.** A name that fails, or answers no address of the family, keeps what it answered
+  last, and is looked up again after one second, then two, doubling up to the refresh interval.
+  The proxy starts once the first lookups end, or after five seconds; a cluster whose names have
+  not answered yet has no members, and its requests get `503` with the `UH` flag until they do.
+  `cluster.<name>.update_attempt`, `update_success`, `update_failure` and `update_no_rebuild` count
+  the lookups, `cluster.<name>.membership_total` is the members, and `/clusters` lists them with
+  the last failure, in the cluster's one entry (`<name>::discovery::strict_dns`).
+- **Destination policy.** Each address is judged when it is looked up and again when a connection
+  is made, as an address of the operator's own upstream: internal addresses are allowed, instance
+  metadata addresses are not, and, unlike the name the operator wrote, the
+  [denylist](../security.md#which-servers-clients-can-reach-ssrf) applies to the addresses it
+  answers. An address that is the proxy's own listener is no member either. An address refused at
+  the lookup is not judged again while its name keeps answering it, so it is counted and logged
+  once; the check at the connect is made every time.
+
 ### Writing clusters and routes
 
 Each `--reverse-cluster` (`reverse_cluster.<name>`) gives one cluster, and each `--reverse-route`
 (`reverse_route.<n>`) one route.
 
 **A cluster** is `<name>=<scheme>://<host>:<port>[*<weight>][,<host>:<port>[*<weight>]...]
-[balance:<policy>]`. The scheme is `http`, `https` or `h2c`, for all the endpoints; every endpoint
-has a port, and an IPv6 address is in brackets (`[fd00::2]:8080`). The policy is `round_robin`,
-`least_request` or `random`. The property has the name in its key, `reverse_cluster.<name>`, and the
-rest as its value. The names `direct`, `cache`, `replay`, `chained_proxy` and `other` are the
-proxy's own stats clusters and are refused, in any case and with `.` for `_`. After the endpoints,
-`connect_timeout_ms:<ms>` gives the cluster's endpoints their own connect timeout, instead of
-`--connect-timeout`'s (Envoy's cluster `connect_timeout`); a filter's
-`proxyToServerConnectTimeout()` still comes first.
+[balance:<policy>] [discovery:<discovery>] [dns_refresh_ms:<ms>] [dns_family:<family>]`. The scheme
+is `http`, `https` or `h2c`, for all the endpoints; every endpoint has a port, and an IPv6 address
+is in brackets (`[fd00::2]:8080`). The policy is `round_robin`, `least_request` or `random`. The
+discovery is `static` or `strict_dns`, and only a `strict_dns` cluster has the other two ([DNS
+discovery](#several-upstreams-routes-and-clusters)). The property has the name in its key,
+`reverse_cluster.<name>`, and the rest as its value. The names `direct`, `cache`, `replay`,
+`chained_proxy` and `other` are the proxy's own stats clusters and are refused, in any case and
+with `.` for `_`. After the endpoints, `connect_timeout_ms:<ms>` gives the cluster's endpoints
+their own connect timeout, instead of `--connect-timeout`'s (Envoy's cluster `connect_timeout`);
+a filter's `proxyToServerConnectTimeout()` still comes first.
 
 **A route** is its conditions, ` -> `, and its clusters with their weights, separated by commas:
 
@@ -274,14 +336,15 @@ a response from one of a route's clusters answers for all of them.
 
 ## The upstream is allowed, anything else is judged
 
-The upstream you configure is your own choice, so it needs no `--allow-internal`: a reverse proxy
-to `http://127.0.0.1:8080` or `http://backend.internal:8080` works under the proxy's default
+The upstream you configure is your own choice, so it needs no `--allow-internal`: a reverse proxy to
+`http://127.0.0.1:8080` or `http://backend.internal:8080` works under the proxy's default
 [destination policy](../security.md#which-servers-clients-can-reach-ssrf), which denies internal
-destinations. Exactly the configured `host:port` is allowed (a name, at any address it resolves
-to, except those of instance metadata), and so is each endpoint of a route's clusters. A request a filter or script sends to another destination,
-such as another port on loopback or `169.254.169.254`, is judged by the whole policy and gets
-`403`. An upstream that is the proxy's own listener or admin address is refused: it fails at
-startup when the listen port is given, else every request gets `403`.
+destinations. Exactly the configured `host:port` is allowed (a name, at any address it resolves to,
+except those of instance metadata), and so is each endpoint of a route's clusters (the addresses a
+`strict_dns` cluster's names answer too, but for the denylist). A request a filter or script sends
+to another destination, such as another port on loopback or `169.254.169.254`, is judged by the
+whole policy and gets `403`. An upstream that is the proxy's own listener or admin address is
+refused: it fails at startup when the listen port is given, else every request gets `403`.
 
 ## Path normalization
 
