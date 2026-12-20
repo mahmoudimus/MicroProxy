@@ -38,7 +38,7 @@ class Http2UpstreamStartTest {
     }
 
     /** A server's socket: what it has sent is {@code input}; with {@code broken}, it has no input stream. */
-    private static final class FakeSocket extends Socket {
+    private static class FakeSocket extends Socket {
         final byte[] input;
         final boolean broken;
         final ByteArrayOutputStream written = new ByteArrayOutputStream();
@@ -164,6 +164,206 @@ class Http2UpstreamStartTest {
         assertTrue(connection.isClosed(), "the connection");
         assertTrue(socket.isClosed(), "its carrier");
         assertEquals(ping.length, received.get(), "the server's bytes, reported");
+    }
+
+    /**
+     * A first SETTINGS whose write fails, on a carrier whose close then fails too, fails with the
+     * write's failure, the close's kept with it.
+     */
+    @Test
+    void aFailedFirstWriteKeepsItsFailureWhenTheCloseFails() throws Exception {
+        FakeSocket socket = new FakeSocket(new byte[0], false) {
+            @Override
+            public OutputStream getOutputStream() {
+                return new OutputStream() {
+                    @Override
+                    public void write(int b) throws IOException {
+                        throw new IOException("the write failed");
+                    }
+
+                    @Override
+                    public void write(byte[] b, int off, int len) throws IOException {
+                        throw new IOException("the write failed");
+                    }
+                };
+            }
+        };
+        org.microproxy.ChainedProxy throwing = new org.microproxy.ChainedProxyAdapter() {
+            @Override
+            public InetSocketAddress getChainedProxyAddress() {
+                return new InetSocketAddress("127.0.0.1", 3128);
+            }
+
+            @Override
+            public void disconnected() {
+                throw new IllegalStateException("disconnected failed");
+            }
+        };
+        server = TestBootstrap.bootstrap().withHttp2Upstream(true).withPort(0).start();
+        DefaultHttpProxyServer impl = (DefaultHttpProxyServer) server;
+        ServerConnection carrier = new ServerConnection("k", "server.test:443", throwing, false, socket, null, null,
+                new InetSocketAddress("127.0.0.1", 443), null, impl.trackers);
+        Http2UpstreamConnection connection = new Http2UpstreamConnection(impl, impl.http2Origins, carrier,
+                new Http2Origins.Key("test", "server.test:443"), null);
+        IOException e = assertThrows(IOException.class, connection::start);
+        assertTrue(String.valueOf(e.getMessage()).contains("the write failed")
+                || e.getCause() != null && "the write failed".equals(e.getCause().getMessage()), String.valueOf(e));
+        assertTrue(java.util.Arrays.stream(e.getSuppressed()).anyMatch(s -> "disconnected failed".equals(s.getMessage())),
+                java.util.Arrays.toString(e.getSuppressed()));
+        assertTrue(connection.isClosed(), "the connection");
+        assertTrue(socket.isClosed(), "its carrier");
+    }
+
+    /**
+     * The server's last bytes are reported before it is told disconnected: {@code serverDisconnected}
+     * is the connection's last event.
+     */
+    @Test
+    void theLastBytesAreReportedBeforeTheServerIsDisconnected() throws Exception {
+        byte[] ping = {0, 0, 8, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+        FakeSocket socket = new FakeSocket(ping, false);
+        java.util.List<String> events = new java.util.concurrent.CopyOnWriteArrayList<>();
+        server = TestBootstrap.bootstrap().withHttp2Upstream(true).withPort(0)
+                .plusActivityTracker(new org.microproxy.ActivityTracker() {
+                    @Override
+                    public void bytesReceivedFromServer(org.microproxy.FullFlowContext flow, int n) {
+                        events.add("received " + n);
+                    }
+
+                    @Override
+                    public void serverDisconnected(org.microproxy.FullFlowContext flow, InetSocketAddress address) {
+                        events.add("disconnected");
+                    }
+                }).start();
+        DefaultHttpProxyServer impl = (DefaultHttpProxyServer) server;
+        ServerConnection carrier = new ServerConnection("k", "server.test:443", null, false, socket, null, null,
+                new InetSocketAddress("127.0.0.1", 443), null, impl.trackers);
+        Http2UpstreamConnection connection = new Http2UpstreamConnection(impl, impl.http2Origins, carrier,
+                new Http2Origins.Key("test", "server.test:443"), null);
+        assertThrows(IOException.class, connection::start);
+        assertEquals(java.util.List.of("received " + ping.length, "disconnected"), events);
+    }
+
+    /**
+     * A started connection that the server ends (its SETTINGS, then the end of the stream): the
+     * reading thread reports the server's bytes, then tells the trackers it is disconnected, once.
+     */
+    @Test
+    void aConnectionTheServerEndsReportsItsBytesThenIsDisconnected() throws Exception {
+        byte[] settings = {0, 0, 0, 4, 0, 0, 0, 0, 0};
+        FakeSocket socket = new FakeSocket(settings, false);
+        java.util.List<String> events = new java.util.concurrent.CopyOnWriteArrayList<>();
+        server = TestBootstrap.bootstrap().withHttp2Upstream(true).withPort(0)
+                .plusActivityTracker(new org.microproxy.ActivityTracker() {
+                    @Override
+                    public void bytesReceivedFromServer(org.microproxy.FullFlowContext flow, int n) {
+                        events.add("received " + n);
+                    }
+
+                    @Override
+                    public void serverDisconnected(org.microproxy.FullFlowContext flow, InetSocketAddress address) {
+                        events.add("disconnected");
+                    }
+                }).start();
+        DefaultHttpProxyServer impl = (DefaultHttpProxyServer) server;
+        ServerConnection carrier = new ServerConnection("k", "server.test:443", null, false, socket, null, null,
+                new InetSocketAddress("127.0.0.1", 443), null, impl.trackers);
+        Http2UpstreamConnection connection = new Http2UpstreamConnection(impl, impl.http2Origins, carrier,
+                new Http2Origins.Key("test", "server.test:443"), null);
+        connection.start();
+        org.microproxy.TestSupport.eventually("told disconnected", () -> events.contains("disconnected"));
+        assertEquals(java.util.List.of("received " + settings.length, "disconnected"), events);
+        assertTrue(connection.isClosed(), "the connection");
+        assertTrue(socket.isClosed(), "its carrier");
+    }
+
+    /**
+     * A started connection over a chained proxy whose {@code disconnected()} throws, which the
+     * server ends: its bytes are still reported and the trackers told it is disconnected.
+     */
+    @Test
+    void aConnectionWhoseCloseFailsAsTheServerEndsItIsStillDisconnected() throws Exception {
+        byte[] settings = {0, 0, 0, 4, 0, 0, 0, 0, 0};
+        FakeSocket socket = new FakeSocket(settings, false);
+        java.util.List<String> events = new java.util.concurrent.CopyOnWriteArrayList<>();
+        org.microproxy.ChainedProxy throwing = new org.microproxy.ChainedProxyAdapter() {
+            @Override
+            public InetSocketAddress getChainedProxyAddress() {
+                return new InetSocketAddress("127.0.0.1", 3128);
+            }
+
+            @Override
+            public void disconnected() {
+                throw new IllegalStateException("disconnected failed");
+            }
+        };
+        server = TestBootstrap.bootstrap().withHttp2Upstream(true).withPort(0)
+                .plusActivityTracker(new org.microproxy.ActivityTracker() {
+                    @Override
+                    public void bytesReceivedFromServer(org.microproxy.FullFlowContext flow, int n) {
+                        events.add("received " + n);
+                    }
+
+                    @Override
+                    public void serverDisconnected(org.microproxy.FullFlowContext flow, InetSocketAddress address) {
+                        events.add("disconnected");
+                    }
+                }).start();
+        DefaultHttpProxyServer impl = (DefaultHttpProxyServer) server;
+        ServerConnection carrier = new ServerConnection("k", "server.test:443", throwing, false, socket, null, null,
+                new InetSocketAddress("127.0.0.1", 443), null, impl.trackers);
+        Http2UpstreamConnection connection = new Http2UpstreamConnection(impl, impl.http2Origins, carrier,
+                new Http2Origins.Key("test", "server.test:443"), null);
+        connection.start();
+        org.microproxy.TestSupport.eventually("told disconnected", () -> events.contains("disconnected"));
+        assertEquals(java.util.List.of("received " + settings.length, "disconnected"), events);
+    }
+
+    /**
+     * A first write that fails on a carrier whose close then throws an Error fails with that Error,
+     * the write's failure kept with it: an Error is not set aside under an IOException.
+     */
+    @Test
+    void aFailedFirstWriteWhoseCloseThrowsAnErrorThrowsTheError() throws Exception {
+        FakeSocket socket = new FakeSocket(new byte[0], false) {
+            @Override
+            public OutputStream getOutputStream() {
+                return new OutputStream() {
+                    @Override
+                    public void write(int b) throws IOException {
+                        throw new IOException("the write failed");
+                    }
+
+                    @Override
+                    public void write(byte[] b, int off, int len) throws IOException {
+                        throw new IOException("the write failed");
+                    }
+                };
+            }
+        };
+        org.microproxy.ChainedProxy throwing = new org.microproxy.ChainedProxyAdapter() {
+            @Override
+            public InetSocketAddress getChainedProxyAddress() {
+                return new InetSocketAddress("127.0.0.1", 3128);
+            }
+
+            @Override
+            public void disconnected() {
+                throw new AssertionError("disconnected failed");
+            }
+        };
+        server = TestBootstrap.bootstrap().withHttp2Upstream(true).withPort(0).start();
+        DefaultHttpProxyServer impl = (DefaultHttpProxyServer) server;
+        ServerConnection carrier = new ServerConnection("k", "server.test:443", throwing, false, socket, null, null,
+                new InetSocketAddress("127.0.0.1", 443), null, impl.trackers);
+        Http2UpstreamConnection connection = new Http2UpstreamConnection(impl, impl.http2Origins, carrier,
+                new Http2Origins.Key("test", "server.test:443"), null);
+        AssertionError e = assertThrows(AssertionError.class, connection::start);
+        assertEquals("disconnected failed", e.getMessage());
+        assertTrue(java.util.Arrays.stream(e.getSuppressed()).anyMatch(s -> s instanceof IOException),
+                java.util.Arrays.toString(e.getSuppressed()));
+        assertTrue(connection.isClosed(), "the connection");
+        assertTrue(socket.isClosed(), "its carrier");
     }
 
     /**

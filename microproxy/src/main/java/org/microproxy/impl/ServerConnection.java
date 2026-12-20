@@ -958,10 +958,7 @@ class ServerConnection {
         failed = step(failed, () -> {
             if (connectedWith != null) connectedWith.disconnected();
         });
-        failed = step(failed, () -> {
-            FullFlowContext ctx = flowContext;
-            trackers.fire(t -> t.serverDisconnected(ctx, remoteAddress));
-        });
+        if (!disconnectsLater) failed = step(failed, this::fireDisconnected);
         failed = step(failed, () -> {
             ServerConnection tunnel = through;
             if (tunnel != null) tunnel.close();
@@ -970,13 +967,29 @@ class ServerConnection {
         if (failed instanceof Error e) throw e;
     }
 
+    /**
+     * Whether {@link #close} leaves telling the trackers it is disconnected to {@link
+     * #fireDisconnected}: an HTTP/2 connection's carrier, whose last bytes are reported after it closes.
+     */
+    volatile boolean disconnectsLater;
+
+    private final AtomicBoolean disconnectedFired = new AtomicBoolean();
+
+    /** Tells the trackers the server is disconnected, once. */
+    void fireDisconnected() {
+        if (!disconnectedFired.compareAndSet(false, true)) return;
+        FullFlowContext ctx = flowContext;
+        trackers.fire(t -> t.serverDisconnected(ctx, remoteAddress));
+    }
+
     /** Runs {@code action}, keeping {@code failed} (the first failure), or its own if it is the first. */
     private static Throwable step(Throwable failed, Runnable action) {
         try {
             action.run();
         } catch (RuntimeException | Error e) {
             if (failed == null) return e;
-            failed.addSuppressed(e);
+            // (One instance thrown twice, by a chained proxy and a tracker say, is not a failure to itself.)
+            if (failed != e) failed.addSuppressed(e);
         }
         return failed;
     }

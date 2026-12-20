@@ -915,8 +915,10 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
 
     HttpProxyServer start() {
         if (tunnel == null && (config.relay != null || config.agent != null)) {
-            if (pool != null) pool.closeAll();
-            state.set(ServerState.STOPPED);
+            failedToStart(() -> {
+                if (pool != null) pool.closeAll();
+                state.set(ServerState.STOPPED);
+            });
             throw new UnsupportedOperationException(config.relay != null
                     ? "the relay (withRelay) takes its agents on a tunnel port of its own (RelayOptions.Builder.tunnelPort,"
                             + " --tunnel-port, tunnel_port), or on the proxy's listener when asked to"
@@ -929,8 +931,10 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             try {
                 AdminServer.requireTokenOffLoopback(config.adminAddress, config.adminToken, config.adminInsecure);
             } catch (IllegalStateException e) {
-                if (pool != null) pool.closeAll();
-                state.set(ServerState.STOPPED);
+                failedToStart(() -> {
+                    if (pool != null) pool.closeAll();
+                    state.set(ServerState.STOPPED);
+                });
                 throw e;
             }
         }
@@ -940,7 +944,9 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             try {
                 admin = AdminServer.start(this, config.adminAddress, config.adminToken);
             } catch (IOException e) {
-                if (pool != null) pool.closeAll();
+                failedToStart(() -> {
+                    if (pool != null) pool.closeAll();
+                });
                 throw new UncheckedIOException("unable to bind the admin listener " + config.adminAddress, e);
             }
             LOG.log(Level.INFO, "{0} admin listening on {1}", name, admin.address());
@@ -954,9 +960,11 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             try {
                 statsListener = AdminServer.startStats(this, config.statsAddress, config.statsPaths);
             } catch (IOException e) {
-                stopAdmin();
-                state.set(ServerState.STOPPED);
-                if (pool != null) pool.closeAll();
+                failedToStart(() -> {
+                    stopAdmin();
+                    state.set(ServerState.STOPPED);
+                    if (pool != null) pool.closeAll();
+                });
                 throw new UncheckedIOException("unable to bind the stats listener " + config.statsAddress, e);
             }
             LOG.log(Level.INFO, "{0} stats listening on {1}", name, statsListener.address());
@@ -965,21 +973,38 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         try {
             started = bind();
         } catch (RuntimeException e) {
-            stopAdmin();
-            state.set(ServerState.STOPPED);
+            failedToStart(() -> {
+                stopAdmin();
+                state.set(ServerState.STOPPED);
+                if (pool != null) pool.closeAll();
+            });
             throw e;
         }
         try {
             // Before the proxy is ready and accepts: a relay is not ready without its tunnel port.
             startTunnel();
         } catch (RuntimeException | Error e) {
-            abort();
+            failedToStart(this::abort);
             throw e;
         }
         // Before the proxy accepts (and after it binds, so that an answer that is the proxy itself is no member).
         if (clusterDns != null) clusterDns.start();
         goLive();
         return started;
+    }
+
+    /**
+     * Undoes what a start that failed had started, with {@code stop}: an interrupt the thread had,
+     * the failure's cause or not, is still its own after (stopping an admin listener, the JDK's
+     * {@code HttpServer.stop}, would take it).
+     */
+    private static void failedToStart(Runnable stop) {
+        boolean interrupted = Thread.interrupted();
+        try {
+            stop.run();
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
+        }
     }
 
     /**
@@ -994,14 +1019,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         // before the HTTP/3 listener, which accepts connections as soon as it is bound
         executor = Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name(name + "-conn-", 0).factory());
         lifetimes = new ConnectionLifetimes(name);
-        try {
-            destinations.refuseConfiguredSelf(java.util.Arrays.asList(requested, config.adminAddress, config.statsAddress));
-        } catch (IllegalStateException e) {
-            stopAdmin();
-            state.set(ServerState.STOPPED);
-            if (pool != null) pool.closeAll();
-            throw e;
-        }
+        // (A failure here is undone by start, which stops what had started.)
+        destinations.refuseConfiguredSelf(java.util.Arrays.asList(requested, config.adminAddress, config.statsAddress));
         for (int attempt = 1; ; attempt++) {
             try {
                 serverSocket = new ServerSocket();
@@ -1011,7 +1030,6 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             } catch (IOException e) {
                 Tls.closeQuietly(serverSocket);
                 executor.shutdownNow();
-                if (pool != null) pool.closeAll();
                 throw new UncheckedIOException("unable to bind " + requested, e);
             }
             boundAddress = new InetSocketAddress(serverSocket.getInetAddress(), serverSocket.getLocalPort());
@@ -1026,7 +1044,6 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                     continue; // any port was asked for: another, free on UDP too
                 }
                 executor.shutdownNow();
-                if (pool != null) pool.closeAll();
                 throw new UncheckedIOException("unable to bind the HTTP/3 listener on UDP " + boundAddress,
                         e instanceof IOException io ? io : new IOException(e));
             }
@@ -1055,7 +1072,6 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                 if (h3 != null) h3.close();
                 Tls.closeQuietly(serverSocket);
                 executor.shutdownNow();
-                if (pool != null) pool.closeAll();
                 throw new UncheckedIOException("unable to bind the transparent QUIC listener on UDP " + udp,
                         e instanceof IOException io ? io : new IOException(e));
             }

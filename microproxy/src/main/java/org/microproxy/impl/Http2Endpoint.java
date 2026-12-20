@@ -284,6 +284,7 @@ abstract class Http2Endpoint {
 
     private void write(Stream s, FrameWrite action, boolean flush, boolean opening) throws IOException {
         boolean failed = false;
+        IOException failure = null;
         lockWrites();
         try {
             if (writesFailed || closed) throw writeFailure(new IOException("HTTP/2 connection closed"));
@@ -298,14 +299,27 @@ abstract class Http2Endpoint {
                 writesFailed = true;
                 failed = true;
                 lastWriteFailure = e;
-                throw writeFailure(e);
+                failure = writeFailure(e);
+                throw failure;
             } finally {
                 writeStartedNanos = 0;
                 written(s);
             }
         } finally {
             unlockWrites();
-            if (failed) writeFailed();
+            if (failed) {
+                try {
+                    writeFailed();
+                } catch (RuntimeException closing) {
+                    // (The write's failure is the one thrown: what failed as the connection closed is kept with it.)
+                    if (failure == null) throw closing;
+                    failure.addSuppressed(closing);
+                } catch (Error closing) {
+                    // (An Error is not set aside under an IOException: it is thrown, the write's failure with it.)
+                    if (failure != null) closing.addSuppressed(failure);
+                    throw closing;
+                }
+            }
         }
     }
 

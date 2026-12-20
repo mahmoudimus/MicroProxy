@@ -68,6 +68,40 @@ class SharedConnectionPoolUnitTest {
         return c;
     }
 
+    /**
+     * One Error thrown both by the chained proxy's {@code disconnected()} and by a tracker's {@code
+     * serverDisconnected} is thrown once, and what comes after them, the tunnel it runs through, is
+     * still closed.
+     */
+    @Test
+    void oneErrorThrownTwiceAsAConnectionClosesStillClosesItsTunnel() throws IOException {
+        AssertionError shared = new AssertionError("shared");
+        org.microproxy.ChainedProxy proxy = new org.microproxy.ChainedProxyAdapter() {
+            @Override
+            public void disconnected() {
+                throw shared;
+            }
+        };
+        Trackers trackers = new Trackers();
+        trackers.add(new org.microproxy.ActivityTrackerAdapter() {
+            @Override
+            public void serverDisconnected(org.microproxy.FullFlowContext flowContext, InetSocketAddress serverAddress) {
+                throw shared;
+            }
+        });
+        Socket client = new Socket(listener.getInetAddress(), listener.getLocalPort());
+        sockets.add(client);
+        sockets.add(listener.accept());
+        ServerConnection c = new ServerConnection("k", "a.test:80", proxy, false, client,
+                new ByteReader(client.getInputStream(), 1024), client.getOutputStream(),
+                (InetSocketAddress) client.getRemoteSocketAddress(), null, trackers);
+        ServerConnection tunnel = connection();
+        c.through = tunnel;
+        org.junit.jupiter.api.Assertions.assertSame(shared, assertThrows(AssertionError.class, c::close));
+        assertEquals(0, shared.getSuppressed().length, "not a failure to itself");
+        assertTrue(tunnel.socket.isClosed(), "the tunnel it runs through, closed");
+    }
+
     /** An idle connection evicted for room whose closing throws loses the acquisition nothing. */
     @Test
     void anEvictedConnectionThatThrowsAsItClosesLeavesTheAcquisition() throws IOException {
