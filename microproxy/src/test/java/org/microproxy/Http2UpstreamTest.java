@@ -76,6 +76,88 @@ class Http2UpstreamTest {
         return origin;
     }
 
+    /**
+     * Streams to one server spelled two ways ({@code localhost}, {@code LOCALHOST}) on one shared
+     * HTTP/2 connection: each one's outlier results count in its own spelling's stats.
+     */
+    @Test
+    void outlierResultsCountInTheStatsOfTheNameTheRequestGave() throws Exception {
+        origin(s -> s.respond(500, true));
+        org.microproxy.stats.StatsRegistry stats = org.microproxy.stats.StatsRegistry.builder().perHostClusters(true).build();
+        proxy = mitm().withStats(stats).withSharedServerConnectionPool(true).withPoolSharedMitmConnections(true)
+                .withOutlierDetection(OutlierDetection.builder().consecutive5xx(1).maxEjectionPercent(0).build()).start();
+        for (String host : List.of("localhost", "LOCALHOST")) {
+            try (H2TestClient c = H2TestClient.connect(proxy.getListenAddress(), host + ":" + origin.port(),
+                    proxyCa.clientContext()).handshake()) {
+                c.headers(1, c.request("GET", "/"), true);
+                assertEquals(500, c.response(1).status());
+            }
+        }
+        assertEquals(1, origin.accepts.get(), "one connection");
+        for (String host : List.of("localhost", "LOCALHOST")) {
+            String name = "cluster." + org.microproxy.stats.TagExtractor.sanitize(host + ":" + origin.port())
+                    + ".outlier_detection.ejections_detected_consecutive_5xx";
+            MetricsAssertions.awaitValue(stats, name, 1);
+        }
+    }
+
+    /**
+     * Streams for {@code LOCALHOST} on a connection made for {@code localhost}, in a table with
+     * room for one cluster (LRU): each request counts in {@code LOCALHOST}'s stats, which stay,
+     * not given up to the connection's at each request.
+     */
+    @Test
+    void streamsForAnotherSpellingKeepTheirStatsInAFullTable() throws Exception {
+        origin(s -> s.respond(200, true));
+        org.microproxy.stats.StatsRegistry stats = org.microproxy.stats.StatsRegistry.builder().perHostClusters(true)
+                .maxClusters(1).clusterOverflow(org.microproxy.stats.StatsRegistry.Overflow.LRU).build();
+        proxy = mitm().withStats(stats).withSharedServerConnectionPool(true).withPoolSharedMitmConnections(true).start();
+        for (String host : List.of("localhost", "LOCALHOST", "LOCALHOST", "LOCALHOST")) {
+            try (H2TestClient c = H2TestClient.connect(proxy.getListenAddress(), host + ":" + origin.port(),
+                    proxyCa.clientContext()).handshake()) {
+                c.headers(1, c.request("GET", "/"), true);
+                assertEquals(200, c.response(1).status());
+            }
+        }
+        assertEquals(1, origin.accepts.get(), "one connection");
+        MetricsAssertions.awaitValue(stats, "cluster." + org.microproxy.stats.TagExtractor.sanitize(
+                "LOCALHOST:" + origin.port()) + ".upstream_rq_total", 3);
+    }
+
+    /**
+     * An HTTP/2 connection made through a chained proxy spelled one way ({@code localhost}) and
+     * taken for the same proxy spelled another ({@code 127.0.0.1}): outlier detection judges one
+     * upstream, so that at 50% it is the one of one that may not go, not one of two.
+     */
+    @Test
+    void aConnectionThroughAProxyTakenForAnotherSpellingOfItIsOneUpstreamInTheEjectionPercent() throws Exception {
+        origin(s -> s.respond(500, true));
+        HttpProxyServer forwarding = TestBootstrap.bootstrap().withPort(0).start();
+        closeables.add(forwarding::abort);
+        int port = forwarding.getListenAddress().getPort();
+        java.net.InetAddress loopback = java.net.InetAddress.getByAddress("localhost", new byte[] {127, 0, 0, 1});
+        ChainedProxy wayA = ChainTestSupport.http(new java.net.InetSocketAddress(loopback, port));
+        ChainedProxy wayB = ChainTestSupport.http(new java.net.InetSocketAddress("127.0.0.1", port));
+        java.util.concurrent.atomic.AtomicBoolean second = new java.util.concurrent.atomic.AtomicBoolean();
+        org.microproxy.stats.StatsRegistry stats = org.microproxy.stats.StatsRegistry.create();
+        proxy = mitm().withStats(stats).withSharedServerConnectionPool(true).withPoolSharedMitmConnections(true)
+                .withChainProxyManager((request, queue, details) -> queue.add(second.get() ? wayB : wayA))
+                .withOutlierDetection(OutlierDetection.builder().consecutive5xx(1).maxEjectionPercent(50).build()).start();
+        String authority = "localhost:" + origin.port();
+        for (int i = 0; i < 2; i++) {
+            second.set(i == 1);
+            try (H2TestClient c = H2TestClient.connect(proxy.getListenAddress(), authority,
+                    proxyCa.clientContext()).handshake()) {
+                c.headers(1, c.request("GET", "/"), true);
+                assertEquals(500, c.response(1).status());
+            }
+        }
+        assertEquals(1, origin.accepts.get(), "one connection, through A");
+        // Both detected, and neither ejected.
+        MetricsAssertions.awaitValue(stats, "cluster.localhost_" + port + ".outlier_detection.ejections_overflow", 2);
+        assertTrue(!org.microproxy.impl.OutlierDetectionProbe.ejected(proxy, wayA, authority), "A ejected");
+    }
+
     static HttpProxyServerBootstrap mitm() {
         return TestBootstrap.bootstrap().withPort(0).withProxyAlias("h2up")
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
