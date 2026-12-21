@@ -93,7 +93,7 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `quic/.../quic/tls/TlsSession.java` | `87c26a36…` | `5d00fac1…` | server compatible version negotiation (#116 F2); tickets and tokens per QUIC version (#116 F2 review); QUIC v2 key update label |
 | `quic/src/test/.../VersionNegotiationLoopbackTest.java` | absent | `822e47c9…` | server compatible version negotiation (#116 F2) |
 | `quic/src/test/.../ServerVersionNegotiationTest.java` | absent | `134d48aa…` | server compatible version negotiation (#116 F2); tickets and tokens per QUIC version (#116 F2 review); RFC 9369 version_information defaults and 0-RTT connectEarly coalescing (#258) |
-| `quic/src/test/resources/interop/echo_client.py` | `40482410…` | `0138872a…` | server compatible version negotiation (#116 F2); aioquic peer waits for each key update to be acknowledged |
+| `quic/src/test/resources/interop/echo_client.py` | `40482410…` | `a0938dfc…` | server compatible version negotiation (#116 F2); aioquic peer waits for each key update to be acknowledged; the peer counts a key update the server starts |
 | `quic/.../quic/tls/ServerTicket.java` | `0e3dceaa…` | `703ee73b…` | tickets and tokens per QUIC version (#116 F2 review) |
 | `quic/.../quic/token/Token.java` | `b1d6c45c…` | `ab6b8bde…` | tickets and tokens per QUIC version (#116 F2 review) |
 | `quic/.../quic/token/TokenPayload.java` | `412a218b…` | `295a5fba…` | tickets and tokens per QUIC version (#116 F2 review) |
