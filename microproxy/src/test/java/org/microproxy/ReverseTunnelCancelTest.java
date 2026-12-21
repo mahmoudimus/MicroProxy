@@ -183,6 +183,38 @@ class ReverseTunnelCancelTest {
     }
 
     /**
+     * To the relay, the agent whose tunnel is a stream of an HTTP/2 connection is a client, and it
+     * sends WINDOW_UPDATEs as it reads what users upload: the more, the smaller its window.
+     */
+    @ParameterizedTest
+    @ValueSource(ints = {65_535, 1 << 20})
+    void aTunnelOverHttp2OutlivesItsUsersUploads(int window) throws Exception {
+        int size = 8 << 20;
+        TestSupport.RawServer origin = TestSupport.rawServer(socket -> {
+            TestSupport.readUntil(socket.getInputStream(), "\r\n\r\n");
+            socket.getInputStream().skipNBytes(size);
+            TestSupport.write(socket.getOutputStream(), "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+        });
+        closing.add(origin);
+        tunnel = ReverseTunnelHarness.builder("http://127.0.0.1:" + origin.port())
+                .relay(b -> {
+                    relay(b);
+                    b.withHttp2Options(limits().maxWindowUpdates(5).build());
+                })
+                .agentOptions(o -> o.http2(true))
+                .agent(b -> b.withHttp2Options(limits().initialWindowSize(window).connectionWindowSize(window).build()))
+                .start();
+        try (Socket user = new Socket(tunnel.userAddress().getAddress(), tunnel.userAddress().getPort())) {
+            user.setSoTimeout(60_000);
+            TestSupport.write(user.getOutputStream(), "POST /all HTTP/1.1\r\nHost: " + HOST + "\r\nContent-Length: "
+                    + size + "\r\n\r\n");
+            user.getOutputStream().write(new byte[size]);
+            assertTrue(TestSupport.readUntil(user.getInputStream(), "\r\n\r\n").startsWith("HTTP/1.1 200 "));
+        }
+        assertSameTunnels(1, true);
+    }
+
+    /**
      * A cancelled request has its place among the tunnel's streams until the agent has finished its
      * exchange, so that users who cancel start no more of it at once than those who wait.
      */

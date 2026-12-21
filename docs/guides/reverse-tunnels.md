@@ -438,10 +438,9 @@ gRPC server) is spoken to in HTTP/2 only, so an agent with one does not start wi
 `withHttp2Upstream(false)`. The agent's HTTP/2 settings
 ([HTTP/2 limits](http2.md#limits)) apply to the tunnels: `maxConcurrentStreams` bounds how many requests
 the relay may send down one tunnel at a time. A cancelled request counts until the agent
-has finished its exchange. `maxRapidResets`, `maxResets`, `maxWindowUpdates` and `maxEmptyFrames` do
-not apply to what the relay's users cause (cancelled and refused requests, WINDOW_UPDATEs, empty
-trailers), since all of them share the tunnel; the relay applies those limits to each HTTP/2
-connection of its users.
+has finished its exchange. `maxRapidResets`, `maxResets` and `maxEmptyFrames` do not apply to what the
+relay's users cause (cancelled and refused requests, empty trailers), since all of them share the
+tunnel; the relay applies those limits to each HTTP/2 connection of its users.
 
 **Its own listener.** An agent still binds a listener, for local checks. Unless `withPort` or
 `withAddress` gives another, it is `127.0.0.1` on any free port, so the agent does not publish

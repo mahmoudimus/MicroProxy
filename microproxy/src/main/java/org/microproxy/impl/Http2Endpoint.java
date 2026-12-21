@@ -84,6 +84,16 @@ abstract class Http2Endpoint {
     HpackEncoder encoder;
     boolean writesFailed;
     /**
+     * The least data in a DATA frame that the peer's window cut short for {@link #dataFramesSent} to
+     * count it. A peer that opens its window by a byte at a time is not to be owed frames for each.
+     */
+    private static final int COUNTED_CUT = 1024;
+    /**
+     * DATA frames with data sent, or being sent, for which the peer may send some of its own; but not
+     * those its window cut below {@link #COUNTED_CUT}. Written under writeLock only, read by any thread.
+     */
+    volatile long dataFramesSent;
+    /**
      * What a writer is told of {@code failure}, a write that failed or found the connection closed:
      * {@code failure} itself, unless the connection's end has a reason of its own.
      */
@@ -406,12 +416,15 @@ abstract class Http2Endpoint {
             int n = reserveSendWindow(s, len);
             boolean end = endStream && n == len;
             int at = off;
+            int whole = len;
             if (end) endingStream(s);
             boolean flushed = flush || end || n < len;
             boolean[] sent = {false};
             try {
                 write(s, () -> {
                     sent[0] = true;
+                    // (Before it is written: its WINDOW_UPDATE may be read right after.)
+                    if (n > 0 && (n == whole || n >= COUNTED_CUT)) dataFramesSent++;
                     writer.writeData(s.id, data, at, n, end);
                     if (!flushed && windowUsedUp(s)) writer.flush();
                 }, flushed);

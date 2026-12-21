@@ -7,6 +7,11 @@ public final class Http2Probe {
 
     private Http2Probe() {}
 
+    /** Has the rate limits of HTTP/2 connections tell the time by {@code clock}; null for the system's. */
+    public static void rateClock(java.util.function.LongSupplier clock) {
+        Http2Connection.rateClock = clock != null ? clock : System::nanoTime;
+    }
+
     /** How many HTTP/2 connections' write locks the calling thread holds (with test hooks on). */
     public static int writeLocksHeld() {
         return Http2Endpoint.WRITE_LOCKS_HELD.get()[0];

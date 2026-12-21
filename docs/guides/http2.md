@@ -376,9 +376,10 @@ buffers of a client's request bodies, and of a server's responses.
 | CONTINUATION frames per header block | 128 | `GOAWAY ENHANCE_YOUR_CALM` | |
 | HPACK dynamic table / frame size | 4096 / 16384 bytes | `GOAWAY COMPRESSION_ERROR` / `FRAME_SIZE_ERROR` | |
 | Streams reset by the client before their response completed, or refused (Rapid Reset, CVE-2023-44487) | 100 per window | `GOAWAY ENHANCE_YOUR_CALM` | `maxRapidResets` |
-| PING / SETTINGS frames | 100 / 100 per window | `GOAWAY ENHANCE_YOUR_CALM` | `maxPings` / `maxSettings` |
+| PING frames, beyond one for each DATA frame sent ([details](#frames-that-answer-a-download)) | 100 per window | `GOAWAY ENHANCE_YOUR_CALM` | `maxPings` |
+| SETTINGS frames | 100 per window | `GOAWAY ENHANCE_YOUR_CALM` | `maxSettings` |
 | RST_STREAM and PRIORITY frames | 1000 per window | `GOAWAY ENHANCE_YOUR_CALM` | `maxResets` |
-| WINDOW_UPDATE frames | 10000 per window | `GOAWAY ENHANCE_YOUR_CALM` | `maxWindowUpdates` |
+| WINDOW_UPDATE frames, beyond 20 for each DATA frame sent ([details](#frames-that-answer-a-download)) | 10000 per window | `GOAWAY ENHANCE_YOUR_CALM` | `maxWindowUpdates` |
 | Empty DATA frames (no data, no END_STREAM) | 1000 per window | `GOAWAY ENHANCE_YOUR_CALM` | `maxEmptyFrames` |
 | Acknowledging the proxy's SETTINGS | 10 seconds | `GOAWAY SETTINGS_TIMEOUT` | `settingsAckTimeout` |
 | A connection with no open streams | `idle_connection_timeout` (70 s) | `GOAWAY NO_ERROR`, then closed | `withIdleConnectionTimeout` |
@@ -387,6 +388,16 @@ buffers of a client's request bodies, and of a server's responses.
 | A stream waiting for flow-control window, a write the client does not read | `idle_connection_timeout` | the stream is reset / the connection closed | `withIdleConnectionTimeout` |
 | Response bytes buffered per server stream | 256 KiB (its window) | the server waits for window | `initialWindowSize` |
 | A connection to a server with no streams, a server that sends nothing for a stream, a write it does not read | `idle_connection_timeout` | `GOAWAY NO_ERROR` and closed / `504` / the connection closed | `withIdleConnectionTimeout` |
+
+### Frames that answer a download
+
+A client sends WINDOW_UPDATE frames, and a gRPC client PING frames, at the rate the proxy sends it
+data. So each DATA frame the proxy sends accounts for 20 WINDOW_UPDATE frames and one PING, and
+`maxWindowUpdates` and `maxPings` apply only to those beyond that: while a download runs, a client may
+send more of them than the limits say. What is accounted for and has not come is kept for later, up to
+the limit. Two kinds of DATA frame account for nothing: an empty one, and one that the client's window
+cut to less than 1 KiB with data left to send, since a client could otherwise ask for its data byte by
+byte and send as many frames as it liked. Without DATA, the limits are what they say.
 
 Protocol violations end the connection with `GOAWAY` and the error RFC 9113 names: a bad preface,
 frames other than SETTINGS first, even or decreasing stream ids (`PROTOCOL_ERROR` /
