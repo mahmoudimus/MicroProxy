@@ -125,6 +125,9 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `quic/src/test/.../connection/HandshakeRebindTest.java` | absent | `6dea2a4b…` | server follows a client that rebinds in the handshake |
 | `quic/src/test/.../connection/IdleLimitTest.java` | absent | `09742359…` | local limit of the idle timeout |
 | `quic/src/test/resources/interop/key_updates.py` | absent | `dec7d1f7…` | aioquic peers share the key-update gate, and the client reports the updates it started |
+| `quic/.../quic/tls/FingerprintSslSocket.java` | `15b68c6c…` | `098fd0d1…` | a browser profile's TLS holds locks, not monitors, while it waits for the server |
+| `quic/.../quic/tls/TlsClientConnection.java` | `03c3add7…` | `58a568dc…` | a browser profile's TLS holds locks, not monitors, while it waits for the server |
+| `quic/src/test/.../FingerprintSslContextTest.java` | `e81ba0f4…` | `c1584b4b…` | a browser profile's TLS holds locks, not monitors, while it waits for the server |
 
 The NativeShake traces are ghost-only: `dafny-shake-source-traces` requires a fresh translation to
 equal the committed `verifiedcrypto` Java byte for byte, so no delivered class changes.

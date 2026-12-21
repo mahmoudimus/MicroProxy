@@ -273,7 +273,7 @@ public final class OverloadProbe {
             java.lang.management.ThreadInfo info = java.lang.management.ManagementFactory.getThreadMXBean()
                     .getThreadInfo(thread.threadId());
             return info != null && info.getThreadState() == Thread.State.WAITING && info.getLockInfo() != null
-                    && info.getLockInfo().getIdentityHashCode() == System.identityHashCode(overload.callbacksMonitor());
+                    && info.getLockInfo().getIdentityHashCode() == System.identityHashCode(overload.callbacksEnded());
         }
 
         public int gcListeners() {

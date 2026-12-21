@@ -64,6 +64,7 @@
         <auto-value.version>1.11.0</auto-value.version>
         <jsr305.version>3.0.2</jsr305.version>
         <errorprone.version>2.36.0</errorprone.version>
+        <pinned.threads.recording/>
     </properties>
 
     <dependencyManagement>
@@ -130,8 +131,8 @@
                     <artifactId>maven-surefire-plugin</artifactId>
                     <version>3.5.2</version>
                     <configuration>
-                        <!-- Surface virtual-thread pinning (JDK 21-23) during tests. -->
-                        <argLine>-Dmicroproxy.testHooks=true -Djdk.tracePinnedThreads=short -Djava.util.logging.config.file=${maven.multiModuleProjectDirectory}/microproxy/src/test/resources/logging.properties</argLine>
+                        <!-- pinned.threads.recording: see the profile of that name. -->
+                        <argLine>-Dmicroproxy.testHooks=true ${pinned.threads.recording} -Djava.util.logging.config.file=${maven.multiModuleProjectDirectory}/microproxy/src/test/resources/logging.properties</argLine>
                     </configuration>
                 </plugin>
                 <plugin>
@@ -203,6 +204,18 @@
     </build>
 
     <profiles>
+        <profile>
+            <!-- Records the virtual threads that wait without letting their carrier go, as one holding a monitor does
+                 before JDK 24, for scripts/ci/PinnedThreads.java to check after the tests: those that took 0.1 ms or longer.
+                 (A lock taken over at once is recorded as a wait of a few microseconds.) -->
+            <id>pinned.threads</id>
+            <activation>
+                <jdk>[21,24)</jdk>
+            </activation>
+            <properties>
+                <pinned.threads.recording>-Xlog:jfr+startup=off -XX:FlightRecorderOptions=stackdepth=1024 -XX:StartFlightRecording=settings=none,+jdk.VirtualThreadPinned#enabled=true,+jdk.VirtualThreadPinned#stackTrace=true,+jdk.VirtualThreadPinned#threshold=100us,dumponexit=true,filename=${project.build.directory}/pins-%p.jfr</pinned.threads.recording>
+            </properties>
+        </profile>
         <profile>
             <!-- QUIC Interop Runner endpoint; a development tool, not a proxy runtime dependency. -->
             <id>interop</id>

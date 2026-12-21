@@ -619,10 +619,10 @@ public final class LocalRateLimiter implements HttpFiltersSource, StatsSource, o
                     if (!b.removed) remove(b);
                 }
             }
-            if (LOG.isLoggable(Level.DEBUG)) {
-                LOG.log(Level.DEBUG, "local rate limiter tracked more than " + maxKeys
-                        + " keys; dropped the least recently used ones that were not full");
-            }
+        }
+        if (LOG.isLoggable(Level.DEBUG)) {
+            LOG.log(Level.DEBUG, "local rate limiter tracked more than " + maxKeys
+                    + " keys; dropped the least recently used ones that were not full");
         }
     }
 

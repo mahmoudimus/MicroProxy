@@ -32,6 +32,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.LongSupplier;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLParameters;
@@ -76,9 +77,11 @@ final class GrpcUnaryClient implements AutoCloseable {
     private final LongSupplier clock;
     private final long idleNanos;
 
-    /** Newest first; guarded by itself. */
+    /** (No monitor: before JDK 24 a wait under one, as in the clock given, would keep its carrier.) */
+    private final ReentrantLock idleLock = new ReentrantLock();
+    /** Newest first; guarded by {@link #idleLock}. */
     private final ArrayDeque<Connection> idle = new ArrayDeque<>();
-    /** Closes idle connections whose time is up; null while there are none. Guarded by {@link #idle}. */
+    /** Closes idle connections whose time is up; null while there are none. Guarded by {@link #idleLock}. */
     private Thread evictor;
     /** Every open TCP socket, to close those in use too. */
     private final Set<Socket> open = ConcurrentHashMap.newKeySet();
@@ -275,11 +278,14 @@ final class GrpcUnaryClient implements AutoCloseable {
     private Connection takeIdle() {
         List<Connection> old = new ArrayList<>();
         try {
-            synchronized (idle) {
+            idleLock.lock();
+            try {
                 long now = clock.getAsLong();
                 // (The oldest are at the end.)
                 while (!idle.isEmpty() && now - idle.getLast().idleSince >= idleNanos) old.add(idle.removeLast());
                 return idle.pollFirst();
+            } finally {
+                idleLock.unlock();
             }
         } finally {
             for (Connection c : old) discard(c);
@@ -292,13 +298,16 @@ final class GrpcUnaryClient implements AutoCloseable {
             while (true) {
                 long wait;
                 Connection old = null;
-                synchronized (idle) {
+                idleLock.lock();
+                try {
                     if (idle.isEmpty()) {
                         evictor = null;
                         return;
                     }
                     wait = idleNanos - (clock.getAsLong() - idle.getLast().idleSince);
                     if (wait <= 0) old = idle.removeLast();
+                } finally {
+                    idleLock.unlock();
                 }
                 if (old != null) discard(old);
                 else TimeUnit.NANOSECONDS.sleep(Math.min(wait, idleNanos));
@@ -310,21 +319,27 @@ final class GrpcUnaryClient implements AutoCloseable {
 
     private void keep(Connection connection) {
         Connection extra = connection;
-        synchronized (idle) {
+        idleLock.lock();
+        try {
             if (!closed) {
                 connection.idleSince = clock.getAsLong();
                 idle.addFirst(connection);
                 extra = idle.size() > MAX_IDLE ? idle.removeLast() : null;
                 if (evictor == null) evictor = Thread.ofVirtual().name("grpc-idle-evictor").start(this::evict);
             }
+        } finally {
+            idleLock.unlock();
         }
         if (extra != null) discard(extra);
     }
 
     /** {@return how many idle connections are kept} */
     int idleConnections() {
-        synchronized (idle) {
+        idleLock.lock();
+        try {
             return idle.size();
+        } finally {
+            idleLock.unlock();
         }
     }
 
@@ -345,10 +360,13 @@ final class GrpcUnaryClient implements AutoCloseable {
     /** Closes the connections; the calls in progress, and later ones, fail. */
     @Override
     public void close() {
-        synchronized (idle) {
+        idleLock.lock();
+        try {
             closed = true;
             idle.clear();
             if (evictor != null) evictor.interrupt();
+        } finally {
+            idleLock.unlock();
         }
         // (A connection made meanwhile sees that it is closed.)
         for (Socket s : open) {

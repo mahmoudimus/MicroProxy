@@ -121,7 +121,7 @@ final class TunnelAgent implements TunnelService {
     /** The relays that chose HTTP/1.1 though offered HTTP/2, each logged once. */
     private final Set<TunnelDialer.Relay> http1Relays = ConcurrentHashMap.newKeySet();
     /** The tunnels being served. */
-    private final Set<ClientConnection> tunnels = ConcurrentHashMap.newKeySet();
+    final Set<ClientConnection> tunnels = ConcurrentHashMap.newKeySet();
     /** The agent's {@code reverse_tunnel.<backend>.*} stats. */
     private final ProtocolStats.ReverseTunnelStats stats;
     /** The target's health checks, or null without {@link AgentOptions#healthCheck()}. */

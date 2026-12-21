@@ -131,7 +131,9 @@ final class TunnelListener implements TunnelService {
     private volatile InetSocketAddress address;
     /** Whether {@link #start} succeeded: the calls that stop do nothing otherwise. */
     private volatile boolean started;
-    /** When the tunnels close ({@link System#nanoTime}), once a stop set it; guarded by this. */
+    /** Guards the fields below. */
+    private final ReentrantLock closeLock = new ReentrantLock();
+    /** When the tunnels close ({@link System#nanoTime}), once a stop set it. */
     private long closeDeadline;
     private ScheduledFuture<?> closeTimer;
     private boolean tunnelsClosed;
@@ -265,7 +267,8 @@ final class TunnelListener implements TunnelService {
         handshaking.forEach(Door::stop);
         http2Connections.forEach(PortConnection::closeUnlessTunnels);
         long nanos = Math.max(0, drain.toNanos());
-        synchronized (this) {
+        closeLock.lock();
+        try {
             if (tunnelsClosed) return;
             long deadline = System.nanoTime() + nanos;
             if (closeTimer != null) {
@@ -279,16 +282,21 @@ final class TunnelListener implements TunnelService {
                         nanos, TimeUnit.NANOSECONDS);
                 return;
             }
+        } finally {
+            closeLock.unlock();
         }
         closeTunnels();
     }
 
     /** Closes every tunnel, once. */
     private void closeTunnels() {
-        synchronized (this) {
+        closeLock.lock();
+        try {
             if (tunnelsClosed) return;
             tunnelsClosed = true;
             if (closeTimer != null) closeTimer.cancel(false);
+        } finally {
+            closeLock.unlock();
         }
         closeCarried();
         ClientConnection.closeAll(http2Clients());
@@ -790,7 +798,8 @@ final class TunnelListener implements TunnelService {
         private final Socket plain;
         private final InetSocketAddress remote;
         private final long headMillis;
-        // Guarded by this. (The attempts' lock is taken under it.)
+        /** Guards the fields below. (The attempts' lock is taken under it.) */
+        private final ReentrantLock lock = new ReentrantLock();
         /** The connection's own attempt; null while a stream uses it, or the connection has a tunnel. */
         private Attempts.Attempt own;
         /** A stream has asked. */
@@ -821,11 +830,16 @@ final class TunnelListener implements TunnelService {
         }
 
         /** Starts the time the connection may go without a tunnel. */
-        synchronized void arm() {
-            if (over || headMillis == 0 || accepted + tunnels > 0) return;
-            disarm();
-            int current = armed;
-            deadline = Http2Endpoint.TIMERS.schedule(() -> late(current), headMillis, TimeUnit.MILLISECONDS);
+        void arm() {
+            lock.lock();
+            try {
+                if (over || headMillis == 0 || accepted + tunnels > 0) return;
+                disarm();
+                int current = armed;
+                deadline = Http2Endpoint.TIMERS.schedule(() -> late(current), headMillis, TimeUnit.MILLISECONDS);
+            } finally {
+                lock.unlock();
+            }
         }
 
         private void disarm() {
@@ -833,15 +847,25 @@ final class TunnelListener implements TunnelService {
             if (deadline != null) deadline.cancel(false);
         }
 
-        synchronized boolean armed() {
-            return deadline != null && !deadline.isDone();
+        boolean armed() {
+            lock.lock();
+            try {
+                return deadline != null && !deadline.isDone();
+            } finally {
+                lock.unlock();
+            }
         }
 
         /** The {@code timer}-th deadline is up. */
-        synchronized void late(int timer) {
-            if (timer != armed || over || accepted + tunnels > 0) return;
-            if (!asked && own != null) own.failed();
-            end();
+        void late(int timer) {
+            lock.lock();
+            try {
+                if (timer != armed || over || accepted + tunnels > 0) return;
+                if (!asked && own != null) own.failed();
+                end();
+            } finally {
+                lock.unlock();
+            }
         }
 
         /** Closes the connection without waiting for its agent; it accepts no more. */
@@ -851,56 +875,82 @@ final class TunnelListener implements TunnelService {
         }
 
         /** A stream asks: {@return its attempt, or null when its address has too many in progress} */
-        synchronized Attempts.Attempt ask() {
-            asked = true;
-            Attempts.Attempt attempt = own != null ? own : attempts.admit(remote);
-            own = null;
-            if (attempt != null) asking++;
-            return attempt;
+        Attempts.Attempt ask() {
+            lock.lock();
+            try {
+                asked = true;
+                Attempts.Attempt attempt = own != null ? own : attempts.admit(remote);
+                own = null;
+                if (attempt != null) asking++;
+                return attempt;
+            } finally {
+                lock.unlock();
+            }
         }
 
         /** A stream that asked is to be accepted: false if the connection's time was up before. */
-        synchronized boolean accepting() {
-            if (over) return false;
-            accepted++;
-            disarm();
-            return true;
+        boolean accepting() {
+            lock.lock();
+            try {
+                if (over) return false;
+                accepted++;
+                disarm();
+                return true;
+            } finally {
+                lock.unlock();
+            }
         }
 
         /** The upgrade of a stream that asked is over: its tunnel is {@code listed}, or it has none. */
-        synchronized void done(Attempts.Attempt attempt, boolean accepted, boolean listed) {
-            asking--;
-            if (accepted) this.accepted--;
-            if (listed) tunnels++;
-            if (over || tunnels > 0 || asking > 0) attempt.done();
-            else own = attempt;
-            if (closesAsStopping()) return;
-            if (accepted) arm();
+        void done(Attempts.Attempt attempt, boolean accepted, boolean listed) {
+            lock.lock();
+            try {
+                asking--;
+                if (accepted) this.accepted--;
+                if (listed) tunnels++;
+                if (over || tunnels > 0 || asking > 0) attempt.done();
+                else own = attempt;
+                if (closesAsStopping()) return;
+                if (accepted) arm();
+            } finally {
+                lock.unlock();
+            }
         }
 
         /** A tunnel that was listed has ended. */
-        synchronized void ended() {
-            tunnels--;
-            if (over || tunnels > 0 || closesAsStopping()) return;
-            if (asking == 0) {
-                own = attempts.admit(remote);
-                if (own == null) {
-                    LOG.log(Level.DEBUG, "[tunnel {0}] closed after its last tunnel: {1} upgrades of its address in progress",
-                            remote, options.maxUpgradeAttemptsPerAddress());
-                    end();
-                    return;
+        void ended() {
+            lock.lock();
+            try {
+                tunnels--;
+                if (over || tunnels > 0 || closesAsStopping()) return;
+                if (asking == 0) {
+                    own = attempts.admit(remote);
+                    if (own == null) {
+                        LOG.log(Level.DEBUG,
+                                "[tunnel {0}] closed after its last tunnel: {1} upgrades of its address in progress", remote,
+                                options.maxUpgradeAttemptsPerAddress());
+                        end();
+                        return;
+                    }
                 }
+                arm();
+            } finally {
+                lock.unlock();
             }
-            arm();
         }
 
         /**
          * The relay stops: closes the connection now, or once it has no tunnel left. One accepted
          * but not listed yet is stopped as an upgrade in progress is, unless it is listed first.
          */
-        synchronized void closeUnlessTunnels() {
-            stopping = true;
-            if (accepted + tunnels == 0) end();
+        void closeUnlessTunnels() {
+            lock.lock();
+            try {
+                stopping = true;
+                if (accepted + tunnels == 0) end();
+            } finally {
+                lock.unlock();
+            }
         }
 
         /** Closes the connection if the relay stops and it has neither a tunnel nor one accepted. */
@@ -913,11 +963,16 @@ final class TunnelListener implements TunnelService {
         }
 
         /** The connection has ended. */
-        synchronized void over() {
-            over = true;
-            disarm();
-            if (own != null) own.done();
-            own = null;
+        void over() {
+            lock.lock();
+            try {
+                over = true;
+                disarm();
+                if (own != null) own.done();
+                own = null;
+            } finally {
+                lock.unlock();
+            }
         }
     }
 

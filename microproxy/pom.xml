@@ -107,7 +107,7 @@
                             <goal>test</goal>
                         </goals>
                         <configuration>
-                            <argLine>-Dmicroproxy.testHooks=true --add-modules jdk.incubator.vector -Dmicroproxy.expectSimd=true -Djdk.tracePinnedThreads=short -Djava.util.logging.config.file=${maven.multiModuleProjectDirectory}/microproxy/src/test/resources/logging.properties</argLine>
+                            <argLine>-Dmicroproxy.testHooks=true --add-modules jdk.incubator.vector -Dmicroproxy.expectSimd=true ${pinned.threads.recording} -Djava.util.logging.config.file=${maven.multiModuleProjectDirectory}/microproxy/src/test/resources/logging.properties</argLine>
                             <includes>
                                 <include>**/SimdTest.java</include>
                                 <include>**/WebSocketFrameTest.java</include>

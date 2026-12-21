@@ -4,6 +4,7 @@ import java.time.Duration;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * The timers of the exchanges' {@code max_stream_duration} ({@link
@@ -18,6 +19,8 @@ import java.util.concurrent.TimeUnit;
 final class ExchangeDeadlines implements AutoCloseable {
 
     private final String name;
+    /** Guards the fields below. */
+    private final ReentrantLock lock = new ReentrantLock();
     private ScheduledThreadPoolExecutor scheduler;
     private boolean closed;
 
@@ -57,26 +60,41 @@ final class ExchangeDeadlines implements AutoCloseable {
     }
 
     /** How many timers wait: armed, and neither expired nor cancelled (for tests and monitoring). */
-    synchronized int scheduled() {
-        return scheduler == null ? 0 : scheduler.getQueue().size();
+    int scheduled() {
+        lock.lock();
+        try {
+            return scheduler == null ? 0 : scheduler.getQueue().size();
+        } finally {
+            lock.unlock();
+        }
     }
 
-    private synchronized ScheduledThreadPoolExecutor scheduler() {
-        if (closed) return null;
-        if (scheduler == null) {
-            ScheduledThreadPoolExecutor s = new ScheduledThreadPoolExecutor(1,
-                    Thread.ofPlatform().daemon().name(name + "-exchange-deadlines").factory());
-            s.setRemoveOnCancelPolicy(true);
-            s.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
-            scheduler = s;
+    private ScheduledThreadPoolExecutor scheduler() {
+        lock.lock();
+        try {
+            if (closed) return null;
+            if (scheduler == null) {
+                ScheduledThreadPoolExecutor s = new ScheduledThreadPoolExecutor(1,
+                        Thread.ofPlatform().daemon().name(name + "-exchange-deadlines").factory());
+                s.setRemoveOnCancelPolicy(true);
+                s.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
+                scheduler = s;
+            }
+            return scheduler;
+        } finally {
+            lock.unlock();
         }
-        return scheduler;
     }
 
     /** Stops the scheduler: timers still waiting never run. */
     @Override
-    public synchronized void close() {
-        closed = true;
-        if (scheduler != null) scheduler.shutdownNow();
+    public void close() {
+        lock.lock();
+        try {
+            closed = true;
+            if (scheduler != null) scheduler.shutdownNow();
+        } finally {
+            lock.unlock();
+        }
     }
 }

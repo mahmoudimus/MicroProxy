@@ -338,7 +338,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
      */
     final TunnelRegistry tunnels;
     /** Held for each call to {@link #tunnel}, which is never called concurrently. */
-    private final Object tunnelLock = new Object();
+    private final ReentrantLock tunnelLock = new ReentrantLock();
     /** When the proxy started ({@link System#nanoTime}), for its uptime. */
     final long startNanos = System.nanoTime();
 
@@ -849,12 +849,15 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     private void stopTunnel(Duration drain) {
         TunnelService t = tunnel;
         if (t == null) return;
-        synchronized (tunnelLock) {
+        tunnelLock.lock();
+        try {
             try {
                 t.stop(drain);
             } catch (RuntimeException e) {
                 LOG.log(Level.WARNING, "stopping the reverse tunnels failed", e);
             }
+        } finally {
+            tunnelLock.unlock();
         }
     }
 
@@ -890,12 +893,15 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     private void stopAcceptingTunnels() {
         TunnelService t = tunnel;
         if (t == null) return;
-        synchronized (tunnelLock) {
+        tunnelLock.lock();
+        try {
             try {
                 t.stopAccepting();
             } catch (RuntimeException e) {
                 LOG.log(Level.WARNING, "stopping the reverse tunnels' accepting failed", e);
             }
+        } finally {
+            tunnelLock.unlock();
         }
     }
 
@@ -903,8 +909,11 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     private void startTunnel() {
         TunnelService t = tunnel;
         if (t == null) return;
-        synchronized (tunnelLock) {
+        tunnelLock.lock();
+        try {
             t.start();
+        } finally {
+            tunnelLock.unlock();
         }
     }
 
