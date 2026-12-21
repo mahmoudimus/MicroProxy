@@ -35,7 +35,7 @@ as it did; trackers, filters, scripts (`ctx.failure`, `ctx.response_flags`,
 | a request header (or trailer) name with an underscore, refused (`400`) by `headers_with_underscores_action` `reject_request` | `DPE` | `unexpected_underscore` |
 | a [request target](../guides/forward-proxy.md#request-targets) that is no path, `http`, `https`, `ws` or `wss` URI or `OPTIONS *`, or has a `#`, refused (`400`) | `DPE` | `invalid_request_target` |
 | an HTTP/1 request with more than one `Host` field, or one holding a list (`h, h`), equal values included (RFC 9112 section 3.2), refused (`400`) before any other answer (overload, path normalization, a tunnel listener's `404` or `405`). (HTTP/2 and HTTP/3 requests with two `host` fields are malformed: a stream error.) Any comma in `Host` is refused, though the URI grammar allows one in a host name | `DPE` | `invalid_host_header` |
-| the client left before the response was complete | `DC` | `downstream_remote_disconnect` |
+| the client left before the response was complete. An HTTP/1 client that ends its output while its request waits for the server counts as gone after a second or two, unless the proxy [keeps half-closed clients](properties.md) (`half_closed_clients`) | `DC` | `downstream_remote_disconnect` |
 | the client reset its HTTP/2 or HTTP/3 stream | `DR` | `downstream_remote_reset` |
 | a `ConcurrencyLimiter` refused it | `RL` | `concurrency_limited` |
 | a `LocalRateLimiter` refused it (not in shadow mode) | `RL` | `local_rate_limited` |

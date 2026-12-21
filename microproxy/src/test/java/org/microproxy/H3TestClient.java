@@ -612,6 +612,12 @@ public final class H3TestClient implements AutoCloseable {
             rawOut.close();
         }
 
+        /** Writes {@code bytes} to the stream as they are: frames of any kind, or none. */
+        void raw(byte[] bytes) throws IOException {
+            rawOut.write(bytes);
+            rawOut.flush();
+        }
+
         /** Resets the stream both ways with {@code code}. */
         public void reset(long code) throws IOException {
             stream.stopSending(code);

@@ -169,6 +169,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     final boolean sendProxyProtocol;
     /** Whether HTTP/1.1 requests with both Transfer-Encoding and Content-Length are accepted (the latter dropped). */
     final boolean allowChunkedLength;
+    /** Whether an HTTP/1.x client that ended its output still gets its answer, however long it takes. */
+    final boolean halfClosedClients;
     final int maxWebSocketFrameBufferSize;
     final int maxWebSocketMessageSize;
     /** Shared server connection pool, or null when connections are kept per client. */
@@ -526,6 +528,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         this.trustedProxies = b.trustedProxies;
         this.trustedProxyHeader = b.trustedProxyHeader;
         this.sendProxyProtocol = b.sendProxyProtocol;
+        this.halfClosedClients = b.halfClosedClients;
         this.allowChunkedLength = b.effectivePolicy(1).allowChunkedLength().orElse(false);
         this.maxWebSocketFrameBufferSize = b.maxWebSocketFrameBufferSize;
         this.maxWebSocketMessageSize = b.maxWebSocketMessageSize;

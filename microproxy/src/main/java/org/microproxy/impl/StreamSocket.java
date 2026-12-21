@@ -50,6 +50,19 @@ final class StreamSocket extends Socket {
          */
         void cutTunnel();
 
+        /**
+         * Whether the proxy ended the stream (a reset of its own), or the connection that carries
+         * it, rather than the client. Known before reads fail for it. False where nobody asks.
+         */
+        default boolean endedByProxy() {
+            return false;
+        }
+
+        /** The response code details of the {@code drain_timeout} that ended the stream, or null. */
+        default String drained() {
+            return null;
+        }
+
         /** Names the stream in log lines. */
         String logPrefix();
     }

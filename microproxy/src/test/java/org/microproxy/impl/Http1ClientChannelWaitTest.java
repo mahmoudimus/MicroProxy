@@ -2,7 +2,9 @@ package org.microproxy.impl;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -123,13 +125,9 @@ class Http1ClientChannelWaitTest {
         }
     }
 
-    /**
-     * A TLS client's wait reads nothing more once its next bytes are read: one read of a TLS record
-     * may take several reads of the socket, each given the whole timeout, which would hold the wait
-     * past its deadline. What the client sent meanwhile is read once the wait ends, whole.
-     */
+    /** Over TLS as well: what the client sends is kept, its end ends the wait. */
     @Test
-    void aTlsClientsWaitReadsNoMoreOnceItsNextBytesAreRead() throws Exception {
+    void aTlsClientIsWatchedAfterItsNextBytesWereRead() throws Exception {
         org.microproxy.tls.CertificateAuthority ca = org.microproxy.tls.CertificateAuthority.generate("Wait CA");
         try (ServerSocket listener = new ServerSocket(0, 1, TestSupport.LOOPBACK);
                 javax.net.ssl.SSLSocket client = (javax.net.ssl.SSLSocket) ca.clientContext().getSocketFactory()
@@ -148,17 +146,18 @@ class Http1ClientChannelWaitTest {
             accepted.startHandshake();
             handshake.join();
             Http1ClientChannel channel = readAhead(client, accepted);
-            OutputStream out = client.getOutputStream();
-            out.write(SECOND);
-            out.flush();
             long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(200);
             channel.awaitUnlessClientLeaves(deadline);
             assertTrue(deadline - System.nanoTime() <= 0, "to its deadline");
-            assertEquals(FIRST.length, channel.input().buffered(), "nothing read during the wait");
+            OutputStream out = client.getOutputStream();
+            out.write(SECOND);
+            out.flush();
+            client.close();
+            assertThrows(ClientConnection.ClientFailure.class,
+                    () -> channel.awaitUnlessClientLeaves(System.nanoTime() + TimeUnit.MINUTES.toNanos(10)));
             byte[] expected = new byte[FIRST.length + SECOND.length];
             System.arraycopy(FIRST, 0, expected, 0, FIRST.length);
             System.arraycopy(SECOND, 0, expected, FIRST.length, SECOND.length);
-            assertTrue(channel.input().ensureBuffered(expected.length));
             assertArrayEquals(expected, channel.input().peekBuffered());
         }
     }
@@ -189,6 +188,184 @@ class Http1ClientChannelWaitTest {
                     "kept " + channel.input().buffered());
             client.close();
             writer.join();
+        }
+    }
+
+    /** A watch that still reads after its wait has the reader: who wants it waits. */
+    @Test
+    void theReaderIsTheWatchsUntilItsReadIsOver() throws Exception {
+        try (ServerSocket listener = new ServerSocket(0, 1, TestSupport.LOOPBACK);
+                Socket client = new Socket(TestSupport.LOOPBACK, listener.getLocalPort());
+                Socket accepted = listener.accept()) {
+            Http1ClientChannel channel = readAhead(client, accepted);
+            ClientWatch watch = channel.watch();
+            watch.beginUntil(System.nanoTime() + TimeUnit.MINUTES.toNanos(1), () -> { });
+            assertTrue(watch.reading());
+            assertNull(watch.end());
+            assertEquals(FIRST.length, channel.input().buffered());
+            assertFalse(watch.reading());
+        }
+    }
+
+    /** The idle time between requests, or before a request's body, includes what the watch's last read takes of it. */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void theIdleTimeRunsWhileTheWatchStillReads(boolean ofABody) throws Exception {
+        java.util.List<Integer> timeouts = new java.util.concurrent.CopyOnWriteArrayList<>();
+        class Accepted extends Socket {
+            Accepted() throws java.net.SocketException {
+                super((java.net.SocketImpl) null);
+            }
+
+            @Override
+            public void setSoTimeout(int millis) throws java.net.SocketException {
+                timeouts.add(millis);
+                super.setSoTimeout(millis);
+            }
+        }
+        class Listener extends ServerSocket {
+            Listener() throws java.io.IOException {
+                super(0, 1, TestSupport.LOOPBACK);
+            }
+
+            @Override
+            public Socket accept() throws java.io.IOException {
+                Socket s = new Accepted();
+                implAccept(s);
+                return s;
+            }
+        }
+        proxy = (DefaultHttpProxyServer) TestBootstrap.bootstrap().withPort(0).start();
+        try (ServerSocket listener = new Listener();
+                Socket client = new Socket(TestSupport.LOOPBACK, listener.getLocalPort());
+                Socket accepted = listener.accept()) {
+            accepted.setSoTimeout(60_000);
+            Http1ClientChannel channel = new Http1ClientChannel(proxy, accepted, null, "", () -> {});
+            channel.attach(accepted);
+            org.microproxy.http.HttpRequest post = new org.microproxy.http.DefaultHttpRequest(
+                    org.microproxy.http.HttpVersion.HTTP_1_1, org.microproxy.http.HttpMethod.POST, "/");
+            post.headers().set("Content-Length", FIRST.length);
+            MessageBody body = channel.requestBody(post);
+            ClientWatch watch = channel.watch();
+            // (Without an end it reads on, a second at a time.)
+            watch.beginUntil(System.nanoTime() + TimeUnit.MINUTES.toNanos(5), () -> { });
+            java.util.concurrent.CompletableFuture<Boolean> next = new java.util.concurrent.CompletableFuture<>();
+            Thread waiting = Thread.ofPlatform().daemon().start(() -> {
+                try {
+                    next.complete(ofABody ? body.read(new byte[100], 0, 100) == FIRST.length : channel.awaitRequest());
+                } catch (Throwable e) {
+                    next.completeExceptionally(e);
+                }
+            });
+            TestSupport.eventually("the reader waited for", () -> waiting.getState() == Thread.State.TIMED_WAITING);
+            long since = System.nanoTime();
+            TestSupport.eventually("some of the idle time over",
+                    () -> System.nanoTime() - since >= TimeUnit.MILLISECONDS.toNanos(20));
+            assertNull(watch.end());
+            TestSupport.eventually("the rest of the idle time",
+                    () -> timeouts.stream().anyMatch(t -> t > ClientWatch.TICK_MILLIS && t <= 60_000 - 20));
+            client.getOutputStream().write(FIRST);
+            assertTrue(next.get(20, TimeUnit.SECONDS));
+            assertEquals(60_000, accepted.getSoTimeout());
+        }
+    }
+
+    /**
+     * A request sent during the wait is served, however short the idle timeout, though the watch
+     * still reads; and that read is a short one.
+     */
+    @Test
+    void aRequestKeptByTheWatchIsNoIdleTime() throws Exception {
+        proxy = (DefaultHttpProxyServer) TestBootstrap.bootstrap().withPort(0).start();
+        try (ServerSocket listener = new ServerSocket(0, 1, TestSupport.LOOPBACK);
+                Socket client = new Socket(TestSupport.LOOPBACK, listener.getLocalPort());
+                Socket accepted = listener.accept()) {
+            Http1ClientChannel channel = new Http1ClientChannel(proxy, accepted, null, "", () -> {});
+            channel.attach(accepted);
+            accepted.setSoTimeout(1);
+            ClientWatch watch = channel.watch();
+            watch.beginUntil(System.nanoTime() + TimeUnit.MINUTES.toNanos(5), () -> { });
+            client.getOutputStream().write(FIRST);
+            TestSupport.eventually("a short read", () -> {
+                try {
+                    return accepted.getSoTimeout() == ClientWatch.KEPT_TICK_MILLIS;
+                } catch (java.net.SocketException e) {
+                    throw new java.io.UncheckedIOException(e);
+                }
+            });
+            assertTrue(watch.kept());
+            assertNull(watch.end());
+            assertTrue(channel.awaitRequest());
+            assertEquals(1, accepted.getSoTimeout());
+            assertArrayEquals(FIRST, channel.input().peekBuffered());
+        }
+    }
+
+    /** The proxy's own close, also one that takes the TCP connection from under TLS, is no client's leaving. */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void theProxysOwnCloseIsNotTheClientsLeaving(boolean abort) throws Exception {
+        org.microproxy.tls.CertificateAuthority ca = org.microproxy.tls.CertificateAuthority.generate("Wait CA");
+        proxy = (DefaultHttpProxyServer) TestBootstrap.bootstrap().withPort(0).start();
+        try (ServerSocket listener = new ServerSocket(0, 1, TestSupport.LOOPBACK);
+                javax.net.ssl.SSLSocket client = (javax.net.ssl.SSLSocket) ca.clientContext().getSocketFactory()
+                        .createSocket(TestSupport.LOOPBACK, listener.getLocalPort());
+                Socket raw = listener.accept();
+                javax.net.ssl.SSLSocket accepted = (javax.net.ssl.SSLSocket) ca.serverContext("127.0.0.1")
+                        .getSocketFactory().createSocket(raw, null, raw.getPort(), true)) {
+            accepted.setUseClientMode(false);
+            Thread handshake = Thread.ofVirtual().start(() -> {
+                try {
+                    client.startHandshake();
+                } catch (java.io.IOException e) {
+                    throw new java.io.UncheckedIOException(e);
+                }
+            });
+            accepted.startHandshake();
+            handshake.join();
+            Http1ClientChannel channel = new Http1ClientChannel(proxy, raw, null, "", () -> {});
+            channel.attach(accepted);
+            ClientWatch watch = channel.watch();
+            java.util.concurrent.atomic.AtomicBoolean gone = new java.util.concurrent.atomic.AtomicBoolean();
+            watch.begin(() -> true, () -> gone.set(true));
+            watch.look(System.nanoTime() + ClientWatch.AFTER_NANOS);
+            TestSupport.eventually("it reads", () -> {
+                try {
+                    return raw.getSoTimeout() == ClientWatch.TICK_MILLIS;
+                } catch (java.net.SocketException e) {
+                    throw new java.io.UncheckedIOException(e);
+                }
+            });
+            if (abort) channel.abortSocket();
+            else channel.closeSocket();
+            watch.takeBack();
+            assertNull(watch.end());
+            assertFalse(gone.get());
+        }
+    }
+
+    /** The proxy's own close ends the wait before a retry, one that has begun or begins now. */
+    @Test
+    void theProxysOwnCloseEndsTheWait() throws Exception {
+        try (ServerSocket listener = new ServerSocket(0, 1, TestSupport.LOOPBACK);
+                Socket client = new Socket(TestSupport.LOOPBACK, listener.getLocalPort());
+                Socket accepted = listener.accept()) {
+            Http1ClientChannel channel = readAhead(client, accepted);
+            channel.watch(); // (made here: the wait's thread and this one would each make one)
+            java.util.concurrent.CompletableFuture<Object> wait = new java.util.concurrent.CompletableFuture<>();
+            Thread.ofVirtual().start(() -> {
+                try {
+                    channel.awaitUnlessClientLeaves(System.nanoTime() + TimeUnit.MINUTES.toNanos(10));
+                    wait.complete("over");
+                } catch (Throwable e) {
+                    wait.complete(e);
+                }
+            });
+            TestSupport.eventually("the wait", () -> channel.watch().reading());
+            channel.closing(); // (before the socket is closed)
+            assertInstanceOf(ClientConnection.ClientFailure.class, wait.get(20, TimeUnit.SECONDS));
+            assertThrows(ClientConnection.ClientFailure.class,
+                    () -> channel.awaitUnlessClientLeaves(System.nanoTime() + TimeUnit.MINUTES.toNanos(10)));
         }
     }
 }

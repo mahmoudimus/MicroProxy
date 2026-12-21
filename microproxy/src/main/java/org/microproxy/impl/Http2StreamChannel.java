@@ -190,6 +190,28 @@ final class Http2StreamChannel extends Http2Endpoint.Stream implements ClientCha
         changed.signalAll();
     }
 
+    /** What {@link #drained()} returns, set before the stream is reset. */
+    volatile String drained;
+
+    @Override
+    public String drained() {
+        return drained;
+    }
+
+    /** {@link #markReset} by the proxy, of its own accord. */
+    void resetHere(IOException cause) {
+        endedByProxy = true;
+        markReset(cause);
+    }
+
+    /** The proxy reset the stream, or closed its connection; set before its reads fail. */
+    private volatile boolean endedByProxy;
+
+    @Override
+    public boolean endedByProxy() {
+        return endedByProxy;
+    }
+
     /** What the exchange's waits and writes fail with once the stream is reset. */
     @Override
     IOException failure() {

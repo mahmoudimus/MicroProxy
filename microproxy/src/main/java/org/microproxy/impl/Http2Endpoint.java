@@ -766,6 +766,11 @@ abstract class Http2Endpoint {
         } finally {
             writeLock.unlock();
         }
+        windowOverflowed();
+    }
+
+    /** The peer's error, not its loss, ends the connection: by default as {@link #writeFailed()} does. */
+    void windowOverflowed() {
         writeFailed();
     }
 

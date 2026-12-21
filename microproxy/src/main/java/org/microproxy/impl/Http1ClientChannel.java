@@ -10,8 +10,10 @@ import java.net.Socket;
 import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocket;
@@ -61,7 +63,12 @@ final class Http1ClientChannel implements ClientChannel {
     private volatile Socket socket;
     /** The connection under any TLS: what a lingering close reads and discards. */
     private final Socket transport;
+    /** Read only through {@link #reader()} once a request was served: a {@link ClientWatch} may have it. */
     private ByteReader in;
+    /** Notices that the client leaves while an exchange waits; null until one has. */
+    private volatile ClientWatch watch;
+    /** The proxy closes the socket ({@link #closing()}). */
+    private volatile boolean closing;
     private OutputStream out;
     private HttpCodec.HttpWriter writer;
     /**
@@ -129,6 +136,7 @@ final class Http1ClientChannel implements ClientChannel {
             os = CountingStreams.counting(os, n -> server.trackers.fire(t -> t.bytesSentToClient(flowContext, n)));
         }
         in = new ByteReader(is, server.ioBuffers).strictLineEndings().idleWaitsOn(s);
+        watch = null;
         out = new PooledOutputStream(os, server.ioBuffers);
         writer = new HttpCodec.HttpWriter(out);
     }
@@ -243,7 +251,7 @@ final class Http1ClientChannel implements ClientChannel {
      */
     SSLSocket startTls(SSLContext context, boolean needClientAuth, Consumer<SSLSocket> configurer, TlsLog.Peer peer)
             throws IOException {
-        SSLSocket tls = Tls.serverHandshake(context, socket, in.drainBuffered(), needClientAuth, server.tlsProtocols,
+        SSLSocket tls = Tls.serverHandshake(context, socket, reader().drainBuffered(), needClientAuth, server.tlsProtocols,
                 configurer, server.tlsHandshakeTimeout, peer);
         attach(tls);
         return tls;
@@ -255,6 +263,10 @@ final class Http1ClientChannel implements ClientChannel {
      * @return whether bytes arrived (false at end of stream)
      */
     boolean awaitRequest() throws IOException {
+        ClientWatch w = watch;
+        if (w != null && w.reading()) {
+            firstBytes(w, in::awaitNext, null);
+        }
         in.awaitNext();
         boolean arrived = in.buffered() > 0;
         requestHeadStartedNanos = arrived ? System.nanoTime() : 0;
@@ -279,7 +291,7 @@ final class Http1ClientChannel implements ClientChannel {
 
     /** The reader requests arrive through, for looking at bytes before deciding how to serve them. */
     ByteReader input() {
-        return in;
+        return reader();
     }
 
     /** The socket requests arrive on: the accepted one, or the TLS socket layered over it. */
@@ -295,7 +307,7 @@ final class Http1ClientChannel implements ClientChannel {
 
     /** The bytes received and not yet read: what an HTTP/2 connection taking over starts with. */
     byte[] drainBuffered() {
-        return in.drainBuffered();
+        return reader().drainBuffered();
     }
 
     /** The HTTP/2 client connection preface (RFC 9113 section 3.4). */
@@ -329,11 +341,21 @@ final class Http1ClientChannel implements ClientChannel {
 
     /** Closes the socket; {@link #close()} closes the whole client connection. */
     void closeSocket() {
+        closing();
+        // (Closing TLS 1.2 waits for a read in progress, a ClientWatch's say: not for long here.)
         Tls.closeSoon(socket);
+    }
+
+    /** The proxy is about to close the socket: a read that fails for it is not the client's leaving. */
+    void closing() {
+        closing = true;
+        ClientWatch w = watch;
+        if (w != null) w.closing();
     }
 
     /** Aborts the client connection immediately, closing the plain TCP socket first under TLS. */
     void abortSocket() {
+        closing();
         Socket s = socket;
         if (s instanceof SSLSocket && transport != null && transport != s) {
             Tls.closeQuietly(transport);
@@ -440,8 +462,45 @@ final class Http1ClientChannel implements ClientChannel {
             return true;
         }
 
+        /** Has the reader for a read of the body, whose idle time includes the wait for it. */
+        private void begin() throws IOException {
+            ClientWatch w = watch;
+            if (w == null || !w.reading()) return;
+            if (body.isDone()) {
+                w.takeBack();
+                return;
+            }
+            firstBytes(w, () -> {
+                boolean armed = arm();
+                try {
+                    in.peek(); // (under the deadline, as the body's own reads are)
+                } finally {
+                    if (armed) in.endDeadline();
+                }
+            }, this);
+        }
+
+        /** How many nanoseconds are left until the sooner deadline; {@link Long#MAX_VALUE} without one. */
+        private long left() {
+            if (requestDeadline != this) return Long.MAX_VALUE;
+            long now = System.nanoTime();
+            ReadDeadline duration = maxDuration;
+            return Math.min(timeoutNanos == 0 ? Long.MAX_VALUE : timeoutNanos - (now - startedNanos),
+                    duration == null ? Long.MAX_VALUE : duration.left(now));
+        }
+
+        /** What a read fails with that waited past {@link #left}; null if no deadline has passed (the response started). */
+        private RequestTimeoutException passed() {
+            if (left() > 0) return null;
+            long now = System.nanoTime();
+            ReadDeadline duration = maxDuration;
+            return duration != null && (timeoutNanos == 0 || duration.left(now) < timeoutNanos - (now - startedNanos))
+                    ? RequestTimeoutException.maxDuration(null) : RequestTimeoutException.wholeRequest();
+        }
+
         @Override
         public HttpContent next() throws IOException {
+            begin();
             if (!arm()) return body.next();
             try {
                 return body.next();
@@ -452,6 +511,7 @@ final class Http1ClientChannel implements ClientChannel {
 
         @Override
         public int read(byte[] dst, int off, int len) throws IOException {
+            begin();
             if (!arm()) return body.read(dst, off, len);
             try {
                 return body.read(dst, off, len);
@@ -482,7 +542,8 @@ final class Http1ClientChannel implements ClientChannel {
 
         @Override
         public boolean hasBufferedInput() {
-            return body.hasBufferedInput();
+            ClientWatch w = watch;
+            return (w == null || !w.reading()) && body.hasBufferedInput();
         }
     }
 
@@ -498,53 +559,134 @@ final class Http1ClientChannel implements ClientChannel {
      * {@inheritDoc}
      *
      * <p>Bytes the client sends meanwhile (a request body, a pipelined request) are read and stay
-     * buffered for later, after those read before, so that the client's close or reset is still
-     * seen. Once {@link #MAX_KEPT_WHILE_WAITING} bytes are buffered, no more are read, and the rest
-     * of the wait is a plain sleep. So it is for a TLS client once its next bytes are read: a read
-     * of one TLS record may take several reads of the socket, each given the whole timeout, which
-     * would hold the wait past its deadline.
+     * buffered for later, up to {@link #MAX_KEPT_WHILE_WAITING}; past that its end is not seen.
      */
     @Override
     public void awaitUnlessClientLeaves(long deadline) throws IOException {
-        Socket client = socket;
-        int original = client.getSoTimeout();
+        CountDownLatch gone = new CountDownLatch(1);
+        ClientWatch watch = watch();
+        boolean over;
+        IOException left;
         try {
-            while (true) {
-                long remaining = deadline - System.nanoTime();
-                if (remaining <= 0) return;
-                client.setSoTimeout((int) Math.max(1, Math.min(Integer.MAX_VALUE,
-                        TimeUnit.NANOSECONDS.toMillis(remaining + 999_999))));
-                if (in.buffered() > 0) {
-                    // What the client sent next (a pipelined request, a body) is read already: what
-                    // it sends meanwhile is read after it, and kept, so that its end can be seen.
-                    // Past the most kept, or over TLS, the rest of the wait is a plain sleep.
-                    if (in.buffered() >= MAX_KEPT_WHILE_WAITING || client instanceof javax.net.ssl.SSLSocket) {
-                        TimeUnit.NANOSECONDS.sleep(remaining);
-                    } else if (in.readMore(MAX_KEPT_WHILE_WAITING) < 0) {
-                        throw new ClientConnection.ClientFailure(new EOFException("client disconnected while waiting to retry"));
-                    }
-                    continue;
-                }
-                if (in.awaitData() && in.buffered() == 0) {
-                    throw new ClientConnection.ClientFailure(new EOFException("client disconnected while waiting to retry"));
-                }
-            }
+            watch.beginUntil(deadline, gone::countDown);
+            over = gone.await(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new InterruptedIOException("interrupted while waiting to retry");
-        } catch (ClientConnection.ClientFailure e) {
-            throw e;
-        } catch (IOException e) {
-            throw new ClientConnection.ClientFailure(e);
         } finally {
-            if (!client.isClosed()) {
-                try {
-                    client.setSoTimeout(original);
-                } catch (IOException ignored) {
-                    // the connection is failing anyway
-                }
-            }
+            left = watch.end();
         }
+        // (Also if the proxy closed the connection, or ended the stream it runs in: nobody waits for a retry.)
+        if (left == null && over) left = new SocketException("the client connection was closed");
+        if (left != null) throw new ClientConnection.ClientFailure(left);
+    }
+
+    /**
+     * The exchange waits for its response, until {@link #serverAnswered}: a client that leaves
+     * meanwhile ends the wait, by {@code gone} ({@link ClientWatch#begin}).
+     */
+    void awaitingServer(BooleanSupplier requestRead, Runnable gone) {
+        watch().begin(requestRead, gone);
+    }
+
+    /** That wait is over. Returns how the client left if that ended it, else null. */
+    IOException serverAnswered() {
+        return watch.end();
+    }
+
+    /** The watch of this connection's waits. */
+    ClientWatch watch() {
+        ClientWatch w = watch;
+        if (w == null) {
+            watch = w = new ClientWatch(socket, in, server.halfClosedClients);
+            if (closing) w.closing();
+        }
+        return w;
+    }
+
+    /** Reads the client's next bytes into {@link #in}, or its end. */
+    private interface Fill {
+        void run() throws IOException;
+    }
+
+    /**
+     * Waits for the client's next bytes while {@code w} may still read: that read is the start of
+     * the wait, which lasts no longer for it. Leaves them to be read, by {@code fill} if the watch
+     * read none.
+     *
+     * @param body the body they are of, whose deadline ends the wait too; null if they are of none
+     */
+    private void firstBytes(ClientWatch w, Fill fill, DeadlineBody body) throws IOException {
+        int timeout = w.readTimeout();
+        long started = System.nanoTime();
+        long left = body == null ? Long.MAX_VALUE : body.left();
+        if (left < (timeout == 0 ? Long.MAX_VALUE : TimeUnit.MILLISECONDS.toNanos(timeout))) {
+            // (Rounded up, so that the deadline has passed once this wait has.)
+            if (!w.takeBack(Math.max(1, TimeUnit.NANOSECONDS.toMillis(left) + 1))) {
+                RequestTimeoutException passed = body.passed();
+                if (passed != null) throw passed;
+                w.takeBack(); // (the response started: no deadline any more, and that read is over soon)
+            }
+        } else if (!w.takeBack(timeout) && !(w.kept() && w.takeBack(2 * ClientWatch.TICK_MILLIS))) {
+            // (With bytes of the client's kept, it is not idle: they are served once that read is over.)
+            throw new SocketTimeoutException("Read timed out (idle for " + timeout + " ms)");
+        }
+        if (timeout == 0 || in.buffered() > 0) return;
+        socket.setSoTimeout((int) Math.max(1, timeout - TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)));
+        try {
+            fill.run();
+        } finally {
+            if (!socket.isClosed()) socket.setSoTimeout(timeout);
+        }
+    }
+
+    /** The reader of the client's bytes, once a wait that ended has left it ({@link ClientWatch}). */
+    private ByteReader reader() {
+        ClientWatch w = watch;
+        if (w != null) w.takeBack();
+        return in;
+    }
+
+    /** The client's bytes from here on. Taking the stream waits for nothing; its reads do ({@link #reader}). */
+    private InputStream clientStream() {
+        InputStream stream = in.asInputStream();
+        return new InputStream() {
+            @Override
+            public int read() throws IOException {
+                reader();
+                return stream.read();
+            }
+
+            @Override
+            public int read(byte[] b, int off, int len) throws IOException {
+                reader();
+                return stream.read(b, off, len);
+            }
+
+            @Override
+            public int available() throws IOException {
+                ClientWatch w = watch;
+                return w != null && w.reading() ? 0 : stream.available();
+            }
+
+            @Override
+            public void close() throws IOException {
+                stream.close();
+            }
+        };
+    }
+
+    /** Whether a watch reads the client (for tests). */
+    boolean watched() {
+        ClientWatch w = watch;
+        return w != null && w.reading();
+    }
+
+    /** Sets how long reads of the client's bytes wait, in ms. */
+    void readTimeout(int millis) throws SocketException {
+        ClientWatch w = watch;
+        if (w != null) w.readTimeout(millis);
+        else socket.setSoTimeout(millis);
     }
 
     @Override
@@ -666,7 +808,7 @@ final class Http1ClientChannel implements ClientChannel {
     @Override
     public void relay(ServerConnection conn, WebSocketRelay webSocket, TcpSession tcp, ClientFlowContext counted,
             String name) {
-        Tunnel.relay(in.asInputStream(), out, () -> Tunnel.halfClose(socket),
+        Tunnel.relay(clientStream(), out, () -> Tunnel.halfClose(socket),
                 conn.tunnelInput(), conn.tunnelOutput(), conn::endTunnelOutput,
                 () -> { close(); conn.close(); },
                 server.getIdleConnectionTimeout(), name, logPrefix, webSocket, tcp, server.ioBuffers, counted);
@@ -689,13 +831,13 @@ final class Http1ClientChannel implements ClientChannel {
 
         @Override
         public InputStream capsules() {
-            return in.asInputStream();
+            return clientStream();
         }
 
         @Override
         public void setReadTimeout(int millis) {
             try {
-                socket.setSoTimeout(millis);
+                readTimeout(millis);
             } catch (SocketException e) {
                 // the connection is failing: the next read says so
             }
@@ -811,7 +953,10 @@ final class Http1ClientChannel implements ClientChannel {
     /** Drains unread client bytes up to {@code deadline} and closes the connection. */
     void finishLingeringClose(long deadline) {
         try {
-            discardUntilClosed(deadline);
+            ClientWatch w = watch;
+            if (w == null || w.takeBack(Math.max(1, TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())))) {
+                discardUntilClosed(deadline);
+            }
         } catch (IOException e) {
             // closing now, as without lingering
         }
