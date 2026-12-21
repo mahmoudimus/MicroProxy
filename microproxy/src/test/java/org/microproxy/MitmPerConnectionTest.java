@@ -25,7 +25,6 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import javax.net.ssl.SSLContext;
@@ -84,7 +83,7 @@ class MitmPerConnectionTest {
             presented.add(subject);
             TestSupport.fixed(200, "hello " + subject).handle(exchange);
         });
-        origin.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+        origin.setExecutor(TestSupport.exchangeThreads());
         origin.start();
         target = "127.0.0.1:" + origin.getAddress().getPort();
     }

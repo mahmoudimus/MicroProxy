@@ -26,6 +26,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.function.Supplier;
 import javax.net.ssl.SSLContext;
@@ -37,12 +38,23 @@ public final class TestSupport {
 
     private TestSupport() {}
 
+    /**
+     * The threads for the exchanges of a JDK {@link HttpServer}: a platform thread each, which ends with its
+     * exchange, so there is nothing to shut down. They must not be virtual. That server reads a request's body,
+     * and TLS, under a monitor, and until JDK 24 a virtual thread that blocks under one keeps its carrier. As many
+     * exchanges waiting for their client as there are processors would then stop every virtual thread in the JVM,
+     * those of the proxy that is to send the rest included.
+     */
+    public static Executor exchangeThreads() {
+        return Executors.newThreadPerTaskExecutor(Thread.ofPlatform().daemon().name("origin-exchange-", 0).factory());
+    }
+
     /** Starts an HTTP origin on an ephemeral loopback port. */
     public static HttpServer origin(HttpHandler handler) {
         try {
             HttpServer server = HttpServer.create(new InetSocketAddress(LOOPBACK, 0), 0);
             server.createContext("/", handler);
-            server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+            server.setExecutor(exchangeThreads());
             server.start();
             return server;
         } catch (IOException e) {
@@ -50,13 +62,6 @@ public final class TestSupport {
         }
     }
 
-    /**
-     * Starts an HTTPS origin presenting the certificate in {@code context}. Its exchanges run on
-     * platform threads: the JDK server reads TLS under a monitor, so an exchange waiting on an idle
-     * connection would pin a virtual thread's carrier, and as many idle connections as there are
-     * cores (a proxy keeping its TLS connections to a few such origins) would starve every virtual
-     * thread in the JVM, the proxy's and QUIC's included.
-     */
     /** A TCP server and a UDP endpoint on one port number, as an origin serving HTTPS and HTTP/3 together is. */
     public record SamePort<U>(HttpsServer tcp, U udp) {
     }
@@ -86,16 +91,13 @@ public final class TestSupport {
         throw last;
     }
 
+    /** Starts an HTTPS origin presenting the certificate in {@code context}, on an ephemeral loopback port. */
     public static HttpsServer httpsOrigin(SSLContext context, HttpHandler handler) {
         try {
             HttpsServer server = HttpsServer.create(new InetSocketAddress(LOOPBACK, 0), 0);
             server.setHttpsConfigurator(new HttpsConfigurator(context));
             server.createContext("/", handler);
-            server.setExecutor(Executors.newCachedThreadPool(r -> {
-                Thread t = new Thread(r, "https-origin");
-                t.setDaemon(true);
-                return t;
-            }));
+            server.setExecutor(exchangeThreads());
             server.start();
             return server;
         } catch (IOException e) {

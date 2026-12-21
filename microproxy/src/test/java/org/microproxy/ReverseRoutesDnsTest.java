@@ -21,7 +21,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -88,7 +87,7 @@ class ReverseRoutesDnsTest {
                 if (slow != null && exchange.getRequestURI().getPath().equals("/slow")) slow.handle(exchange);
                 TestSupport.fixed(200, name).handle(exchange);
             });
-            server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+            server.setExecutor(TestSupport.exchangeThreads());
             server.start();
             closeables.add(() -> server.stop(0));
         }
@@ -582,7 +581,7 @@ class ReverseRoutesDnsTest {
             hosts.add(exchange.getRequestHeaders().getFirst("Host"));
             TestSupport.fixed(503, "down").handle(exchange);
         });
-        server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+        server.setExecutor(TestSupport.exchangeThreads());
         server.start();
         closeables.add(() -> server.stop(0));
         return new Failing(server.getAddress().getPort(), hosts);
