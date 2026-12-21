@@ -354,16 +354,30 @@ class StreamBytesTest {
         }
     }
 
-    /** Sends a request in the session on stream 1, and reads its answer's head. */
+    /**
+     * Sends a request in the session on stream 1, and reads its whole answer: its body may come in a
+     * DATA frame of its own, which the next request's answer would otherwise start with.
+     */
     private void sessionRequest(H2TestClient c, String path) throws IOException {
         c.data(1, ("GET " + path + " HTTP/1.1\r\nHost: " + authority + "\r\n\r\n").getBytes(StandardCharsets.UTF_8), false);
         StringBuilder answer = new StringBuilder();
-        while (answer.indexOf("\r\n\r\n") < 0) {
+        while (answer.length() < answerLength(answer.toString())) {
             answer.append(new String(((io.github.mahmoudimus.http2.Frame.Data) c.awaitFrame(
                     f -> f instanceof io.github.mahmoudimus.http2.Frame.Data d && d.streamId() == 1)).data(),
                     StandardCharsets.ISO_8859_1));
         }
+        assertEquals(answerLength(answer.toString()), answer.length(), answer.toString());
         assertTrue(answer.toString().startsWith("HTTP/1.1 200"), answer.toString());
+    }
+
+    /** {@return the length of {@code answer} by its Content-Length, or more than any while its head is not complete} */
+    private static int answerLength(String answer) {
+        int end = answer.indexOf("\r\n\r\n");
+        if (end < 0) return Integer.MAX_VALUE;
+        java.util.regex.Matcher length = java.util.regex.Pattern.compile("(?i)\r\ncontent-length: *(\\d+)\r\n")
+                .matcher(answer.substring(0, end + 2));
+        assertTrue(length.find(), answer);
+        return end + 4 + Integer.parseInt(length.group(1));
     }
 
     /**
