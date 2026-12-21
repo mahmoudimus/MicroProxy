@@ -16,6 +16,7 @@ import io.github.mahmoudimus.http2.HeaderField;
 import io.github.mahmoudimus.http2.HpackDecoder;
 import io.github.mahmoudimus.http2.HpackEncoder;
 import io.github.mahmoudimus.http2.Http2Settings;
+import java.io.EOFException;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
@@ -34,6 +35,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.logging.Handler;
 import java.util.logging.LogRecord;
@@ -44,6 +46,8 @@ import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSocket;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.Timeout;
 import org.microproxy.http.HttpRequest;
 import org.microproxy.impl.TunnelProbe;
@@ -709,6 +713,49 @@ class ReverseTunnelHttp2Test {
         assertNothingLeft(relay);
     }
 
+    @Test
+    void streamsOfOneConnectionToTheTunnelPortThatAreAllRefusedGiveTheirPlacesBack() throws Exception {
+        CountDownLatch until = authenticating = new CountDownLatch(1);
+        closing.add(until::countDown);
+        HttpProxyServer relay = relay(options().tunnelPort(0));
+        H2TestClient c = h2(TunnelProbe.tunnelPort(relay));
+        for (int id = 1; id <= 5; id += 2) c.headers(id, connect(c, "wrong-t0ken"), false);
+        TestSupport.eventually("all being authenticated", () -> waiting.get() == 3);
+        assertEquals(3, TunnelProbe.upgradesInProgress(relay, TestSupport.LOOPBACK));
+        until.countDown();
+        for (int id = 1; id <= 5; id += 2) assertEquals(401, c.response(id).status());
+        assertNothingLeft(relay, 1); // the connection's own
+        c.close();
+        assertNothingLeft(relay);
+    }
+
+    /** A tunnel ends while another stream has its 200 only, which then fails: no tunnel is left. */
+    @Test
+    void aConnectionWhoseLastTunnelFailsAfterIts200IsTimedAgain() throws Exception {
+        HttpProxyServer relay = relay(options().tunnelPort(0), b -> b
+                .withRequestHeadTimeout(Duration.ofMinutes(10))
+                // (Longer than the test: stream 3's SETTINGS never come.)
+                .withHttp2Options(Http2Options.builder().settingsAckTimeout(Duration.ofMinutes(10)).build()));
+        H2TestClient c = h2(TunnelProbe.tunnelPort(relay));
+        c.headers(1, connect(c, TOKEN), false);
+        assertEquals(200, status(c, 1));
+        c.data(1, settings(), false);
+        assertNoneInProgress(relay);
+        c.headers(3, connect(c, TOKEN), false);
+        assertEquals(200, status(c, 3));
+        c.rst(1, ErrorCode.CANCEL);
+        TestSupport.eventually("the tunnel over", () -> TunnelProbe.agentStreams(relay) == 1);
+        assertEquals(List.of(false), TunnelProbe.headDeadlines(relay), "not while the other's SETTINGS are awaited");
+        assertEquals(1, TunnelProbe.upgradesInProgress(relay, TestSupport.LOOPBACK), "the other's");
+        c.rst(3, ErrorCode.CANCEL);
+        TestSupport.eventually("timed", () -> TunnelProbe.headDeadlines(relay).equals(List.of(true)));
+        assertNothingLeft(relay, 1);
+        TunnelProbe.headTimeout(relay);
+        assertTrue(c.closedByServer());
+        assertNothingLeft(relay);
+        assertEquals(0, TunnelProbe.failedUpgrades(relay, TestSupport.LOOPBACK), "agents asked on it");
+    }
+
     /** An agent's first bytes in its tunnel. */
     private static byte[] settings() throws IOException {
         java.io.ByteArrayOutputStream inner = new java.io.ByteArrayOutputStream();
@@ -1081,22 +1128,181 @@ class ReverseTunnelHttp2Test {
         assertEquals(0L, w.streams.get(1), "all the tunnel may hold, none of it given back");
         assertEquals(WINDOW, w.connection);
         // A user's POST on the same connection, larger than a stream's window: all of it goes through.
-        List<HeaderField> post = w.c.request("POST", "/echo");
-        w.streams.put(3, 256L * 1024);
-        w.c.headers(3, post, false);
-        w.c.writer.writeWindowUpdate(3, 4 * WINDOW);
+        post(w, 3);
+        assertEquals(0L, w.streams.get(1), "still stalled");
+    }
+
+    /** A user's POST of three windows on {@code stream}, sent as the relay's windows allow, and its answer. */
+    private static void post(Windows w, int stream) throws IOException {
+        w.streams.put(stream, 256L * 1024);
+        w.c.headers(stream, w.c.request("POST", "/echo"), false);
+        w.c.writer.writeWindowUpdate(stream, 4 * WINDOW);
         w.c.writer.writeWindowUpdate(0, 4 * WINDOW);
         int left = 3 * WINDOW;
         while (left > 0) {
-            int n = (int) Math.min(left, Math.min(w.connection, w.streams.get(3)));
-            if (n > 0) w.send(3, n);
+            int n = (int) Math.min(left, Math.min(w.connection, w.streams.get(stream)));
+            if (n > 0) w.send(stream, n);
             else w.until(f -> f instanceof Frame.WindowUpdate);
             left -= n;
         }
-        w.c.data(3, new byte[0], true);
-        while (!w.ended.contains(3)) w.until(f -> f.streamId() == 3);
-        assertEquals(200, w.answered.get(3));
-        assertEquals(0L, w.streams.get(1), "still stalled");
+        w.c.data(stream, new byte[0], true);
+        while (!w.ended.contains(stream)) w.until(f -> f.streamId() == stream);
+        assertEquals(200, w.answered.get(stream));
+    }
+
+    /** What the relay gave for a tunnel it keeps back from the data that comes once the tunnel has ended. */
+    @Test
+    void theConnectionsWindowIsAsBeforeOnceDataCameAfterATunnel() throws Exception {
+        HttpServer origin = origin();
+        HttpProxyServer relay = relay(options());
+        agent(relay, origin, userPort(relay), false);
+        Windows w = mute(userPort(relay));
+        open(w, 1);
+        connectionWindow(w, 2L * WINDOW);
+        w.c.rst(1, ErrorCode.CANCEL);
+        TestSupport.eventually("the tunnel over", () -> TunnelProbe.agentStreams(relay) == 0);
+        w.sync();
+        assertEquals(2L * WINDOW, w.connection, "nothing takes window back but data");
+        post(w, 3);
+        connectionWindow(w, WINDOW);
+        post(w, 5);
+        connectionWindow(w, WINDOW);
+    }
+
+    private static void connectionWindow(Windows w, long expected) {
+        TestSupport.eventually("a connection window of " + expected, () -> {
+            try {
+                w.sync();
+                return w.connection == expected;
+            } catch (IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+        });
+    }
+
+    /** The two ends of a tunnel over HTTP/2: the agent's, and a relay's that the test drives. */
+    private record Link(Socket agent, FrameReader reader, FrameWriter writer) {
+        /** The next DATA frame, or another that is no answer to the relay's own. */
+        Frame next() throws IOException {
+            while (true) {
+                Frame f = reader.readFrame();
+                if (!(f instanceof Frame.WindowUpdate) && !(f instanceof Frame.Settings)) return f;
+            }
+        }
+
+        /**
+         * Reads DATA into {@code all} until it holds {@code n} bytes; then nothing more may come. Asked
+         * once the writer is {@code done} with those: what it wrote is before the PING's answer.
+         */
+        void takes(java.io.ByteArrayOutputStream all, int n, BooleanSupplier done) throws IOException {
+            while (all.size() < n) all.write(((Frame.Data) next()).data());
+            assertEquals(n, all.size(), "no more than the window");
+            TestSupport.eventually("the writer waits, or has ended", done);
+            writer.writePing(false, n);
+            writer.flush();
+            assertTrue(next() instanceof Frame.Ping p && p.ack() && p.opaqueData() == n, "nothing before the PING's answer");
+        }
+    }
+
+    private Link link(int streamWindow) throws Exception {
+        CompletableFuture<SSLSocket> accepted = new CompletableFuture<>();
+        int port = fakeRelay(new CopyOnWriteArrayList<>(), accepted::complete);
+        SSLSocket tls = tls(port, "h2");
+        SSLSocket s = accepted.get(20, TimeUnit.SECONDS);
+        s.setSoTimeout(20_000);
+        FrameReader reader = new FrameReader(s.getInputStream());
+        FrameWriter writer = new FrameWriter(s.getOutputStream());
+        CompletableFuture<Socket> agent = CompletableFuture.supplyAsync(() -> {
+            try {
+                return TunnelProbe.openStream(tls, "nb", TOKEN);
+            } catch (IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+        });
+        reader.readClientPreface();
+        writer.writeSettings(Map.of(Http2Settings.ENABLE_CONNECT_PROTOCOL, 1L,
+                Http2Settings.INITIAL_WINDOW_SIZE, (long) streamWindow));
+        writer.flush();
+        Frame frame;
+        do {
+            frame = reader.readFrame();
+            if (frame == null) throw new EOFException("the agent asked for no tunnel");
+        } while (!(frame instanceof Frame.Headers));
+        writer.writeHeaders(1, new HpackEncoder().encode(List.of(new HeaderField(":status", "200"))), false);
+        writer.flush();
+        Link link = new Link(agent.get(20, TimeUnit.SECONDS), reader, writer);
+        closing.add(link.agent);
+        return link;
+    }
+
+    /** Whether {@code writer}, which writes into a tunnel, has nothing under way but the wait for window. */
+    private static boolean waitsForWindow(Thread writer) {
+        List<String> stack = java.util.Arrays.stream(writer.getStackTrace())
+                .filter(f -> f.getClassName().endsWith(".TunnelHttp2")).map(StackTraceElement::getMethodName).toList();
+        return stack.size() > 1 && stack.get(0).equals("await") && stack.get(1).equals("reserve");
+    }
+
+    /** The agent writes no more than the relay's windows allow, and goes on as soon as either is raised. */
+    @ParameterizedTest
+    @ValueSource(strings = {"stream", "SETTINGS", "connection"})
+    void theAgentWaitsForTheRelaysWindow(String which) throws Exception {
+        boolean connection = which.equals("connection");
+        Link link = link(connection ? WINDOW : 1000);
+        int first = connection ? 65_535 : 1000;
+        byte[] sent = new byte[100_000];
+        new java.util.Random(1).nextBytes(sent);
+        CompletableFuture<Void> writing = new CompletableFuture<>();
+        Thread writer = Thread.ofPlatform().daemon().start(() -> {
+            try {
+                link.agent.getOutputStream().write(sent);
+                writing.complete(null);
+            } catch (Throwable e) {
+                writing.completeExceptionally(e);
+            }
+        });
+        java.io.ByteArrayOutputStream all = new java.io.ByteArrayOutputStream();
+        link.takes(all, first, () -> waitsForWindow(writer));
+        switch (which) {
+            case "stream" -> link.writer.writeWindowUpdate(1, 500);
+            case "SETTINGS" -> link.writer.writeSettings(Map.of(Http2Settings.INITIAL_WINDOW_SIZE, 1500L));
+            default -> link.writer.writeWindowUpdate(0, 500);
+        }
+        link.writer.flush();
+        link.takes(all, first + 500, () -> waitsForWindow(writer));
+        assertFalse(writing.isDone());
+        link.writer.writeWindowUpdate(1, WINDOW);
+        link.writer.writeWindowUpdate(0, WINDOW);
+        link.writer.flush();
+        link.takes(all, sent.length, writing::isDone);
+        writing.get(20, TimeUnit.SECONDS);
+        assertArrayEquals(sent, all.toByteArray());
+    }
+
+    /** Its stream's end, once, and a GOAWAY: the relay sees a tunnel that was closed, not a lost connection. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void theAgentsCloseEndsItsStreamAndTheConnection(boolean endedBefore) throws Exception {
+        Link link = link(1000);
+        if (endedBefore) link.agent.shutdownOutput();
+        else link.agent.close();
+        assertTrue(link.next() instanceof Frame.Data d && d.streamId() == 1 && d.endStream() && d.data().length == 0);
+        if (endedBefore) link.agent.close();
+        assertTrue(link.next() instanceof Frame.GoAway g && g.error() == ErrorCode.NO_ERROR);
+        assertEquals(null, link.next(), "closed");
+    }
+
+    /** Trackers hear nothing of the tunnel port's connections, so not of one that is closed for being idle. */
+    @Test
+    void noTrackerIsToldOfAnIdleConnectionToTheTunnelPort() throws Exception {
+        List<String> seen = new CopyOnWriteArrayList<>();
+        HttpProxyServer relay = relay(options().tunnelPort(0).keepaliveInterval(Duration.ofMillis(100)), b -> b
+                .plusActivityTracker(everything(seen))
+                .withIdleConnectionTimeout(Duration.ofMillis(1500)).withRequestHeadTimeout(Duration.ZERO));
+        H2TestClient c = h2(TunnelProbe.tunnelPort(relay));
+        assertEquals(ErrorCode.NO_ERROR, c.awaitGoAway().error());
+        assertTrue(c.closedByServer());
+        TestSupport.eventually("the connection over", () -> TunnelProbe.headDeadlines(relay).isEmpty());
+        assertEquals(List.of(), seen);
     }
 
     @Test
