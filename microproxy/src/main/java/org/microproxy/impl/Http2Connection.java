@@ -107,6 +107,14 @@ final class Http2Connection extends Http2Endpoint {
     private static final String[] KINDS = {"PING", "SETTINGS", "RST_STREAM/PRIORITY", "WINDOW_UPDATE", "empty frame",
         "rapid reset"};
 
+    /**
+     * WINDOW_UPDATEs a DATA frame accounts for, Envoy's default (2 * 10): one for the stream and one
+     * for the connection, and more from clients that read a frame in pieces or tune their windows.
+     */
+    private static final int UPDATES_PER_DATA = 20;
+    /** PINGs a DATA frame accounts for: gRPC clients measure the round trip with one as data arrives. */
+    private static final int PINGS_PER_DATA = 1;
+
     private final ClientConnection client;
     private final Socket socket;
     /** Bytes the client sent before the connection was handed over (the preface, for h2c). */
@@ -133,7 +141,13 @@ final class Http2Connection extends Http2Endpoint {
     /** Guarded by writeLock. */
     private TrackedBytes.CountingOutput countedOut;
     private final int[] counts = new int[KINDS.length];
-    private long rateWindowStart = System.nanoTime();
+    /** The clock of {@link #count}'s windows; for tests to change. */
+    static volatile java.util.function.LongSupplier rateClock = System::nanoTime;
+    private long rateWindowStart = rateClock.getAsLong();
+    /** By kind, the frames that the DATA sent accounts for and that have not come ({@link #countUnearned}). */
+    private final long[] earned = new long[KINDS.length];
+    /** By kind, the {@link #dataFramesSent} that {@link #earned} has. */
+    private final long[] earnedFrom = new long[KINDS.length];
 
     // Guarded by stateLock.
     final Map<Integer, Http2StreamChannel> streams = new HashMap<>();
@@ -649,8 +663,8 @@ final class Http2Connection extends Http2Endpoint {
     private void countReceived(Frame frame) throws Http2Exception {
         switch (frame) {
             case Frame.Settings s -> count(SETTINGS);
-            case Frame.Ping p -> count(PING);
-            case Frame.WindowUpdate w -> countUsers(WINDOW_UPDATE);
+            case Frame.Ping p -> countUnearned(PING, PINGS_PER_DATA);
+            case Frame.WindowUpdate w -> countUnearned(WINDOW_UPDATE, UPDATES_PER_DATA);
             case Frame.RstStream r -> countUsers(RESET);
             case Frame.Priority p -> count(RESET);
             case Frame.Data d -> {
@@ -715,13 +729,38 @@ final class Http2Connection extends Http2Endpoint {
         }
     }
 
-    /** Counts a frame against its rate limit; over it, the connection ends with ENHANCE_YOUR_CALM. */
-    private void count(int kind) throws Http2Exception {
-        long now = System.nanoTime();
+    /**
+     * {@link #count}s a frame of a kind that answers DATA too, but only if no DATA sent accounts for
+     * it, at {@code perData} for each: such frames come at the rate a client downloads. What a long
+     * download earned is kept up to the limit, so that a flood after it is at most twice as long as
+     * one without.
+     */
+    private void countUnearned(int kind, int perData) throws Http2Exception {
+        rollRateWindow();
+        long sent = dataFramesSent;
+        earned[kind] = Math.min(limits[kind], earned[kind] + perData * (sent - earnedFrom[kind]));
+        earnedFrom[kind] = sent;
+        if (earned[kind] > 0) earned[kind]--;
+        else countInWindow(kind);
+    }
+
+    /** Begins a new rate window if the last is over: with every frame of a limited kind, counted or not. */
+    private void rollRateWindow() {
+        long now = rateClock.getAsLong();
         if (now - rateWindowStart > rateWindowNanos) {
             Arrays.fill(counts, 0);
             rateWindowStart = now;
         }
+    }
+
+    /** Counts a frame against its rate limit; over it, the connection ends with ENHANCE_YOUR_CALM. */
+    private void count(int kind) throws Http2Exception {
+        rollRateWindow();
+        countInWindow(kind);
+    }
+
+    /** {@link #count}s a frame for which {@link #rollRateWindow} has run: once a frame, or two readings of the clock differ. */
+    private void countInWindow(int kind) throws Http2Exception {
         if (++counts[kind] > limits[kind]) {
             flooded(kind).inc();
             throw Http2Exception.connectionError(ErrorCode.ENHANCE_YOUR_CALM, KINDS[kind] + " flood: more than "

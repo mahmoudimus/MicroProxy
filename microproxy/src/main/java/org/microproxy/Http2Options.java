@@ -140,9 +140,10 @@ public final class Http2Options {
     }
 
     /**
-     * PING frames per window.
+     * PING frames per window, beyond those that the DATA sent accounts for.
      *
      * @return the maximum PING frames per rate window
+     * @see Builder#maxPings(int)
      */
     public int maxPings() {
         return maxPings;
@@ -167,9 +168,10 @@ public final class Http2Options {
     }
 
     /**
-     * WINDOW_UPDATE frames per window.
+     * WINDOW_UPDATE frames per window, beyond those that the DATA sent accounts for.
      *
      * @return the maximum WINDOW_UPDATE frames per rate window
+     * @see Builder#maxWindowUpdates(int)
      */
     public int maxWindowUpdates() {
         return maxWindowUpdates;
@@ -325,7 +327,11 @@ public final class Http2Options {
         }
 
         /**
-         * PING frames per window (default 100); more is {@code GOAWAY ENHANCE_YOUR_CALM}.
+         * PING frames per window (default 100); more is {@code GOAWAY ENHANCE_YOUR_CALM}. gRPC
+         * clients send PINGs as data arrives, to measure the connection. So each DATA frame the proxy
+         * sent accounts for one, with at most {@code n} kept for later, and while a download runs the
+         * limit applies only to those beyond that. A DATA frame that is empty, or that the client's
+         * window cut to less than 1 KiB, accounts for none.
          *
          * @param n the maximum PING frames per window
          * @return this builder
@@ -359,6 +365,10 @@ public final class Http2Options {
 
         /**
          * WINDOW_UPDATE frames per window (default 10000); more is {@code GOAWAY ENHANCE_YOUR_CALM}.
+         * A client answers a download with them, so each DATA frame the proxy sent accounts for 20,
+         * with at most {@code n} kept for later, and while a download runs the limit applies only to
+         * those beyond that. A DATA frame that is empty, or that the client's window cut to less than
+         * 1 KiB, accounts for none.
          *
          * @param n the maximum WINDOW_UPDATE frames per window
          * @return this builder
