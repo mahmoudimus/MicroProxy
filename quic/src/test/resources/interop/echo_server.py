@@ -4,7 +4,8 @@ Raw QUIC streams with the ALPN "microproxy-test":
 
 * a bidirectional stream is echoed back, and finished when the client finishes it; one whose
   data is exactly b"close-me" makes the server close the connection with code 42, reason "bye";
-  one whose data is exactly b"key-update" makes the server start a key update and reply b"ok";
+  one whose data is exactly b"key-update" makes the server start a key update, once it may, and
+  then reply b"ok";
 * a unidirectional stream is hashed with SHA-256 and the digest is sent back on a new
   server-initiated unidirectional stream;
 * datagrams are echoed.
@@ -35,6 +36,8 @@ from aioquic.quic.events import (
 )
 from aioquic.tls import CipherSuite
 
+from key_updates import KeyPhases, update_keys
+
 ALPN = "microproxy-test"
 VERSIONS = {"1": QuicProtocolVersion.VERSION_1, "2": QuicProtocolVersion.VERSION_2}
 
@@ -48,10 +51,25 @@ class EchoServerProtocol(QuicConnectionProtocol):
         super().__init__(*args, **kwargs)
         self._buffers = {}
         self._hashes = {}
+        self._phases = None
+        self._key_updates = asyncio.Lock()  # one at a time
+        self._tasks = set()
+
+    async def _update_keys(self, sid):
+        """Starts a key update and answers on stream sid, with the new keys."""
+        try:
+            async with self._key_updates:
+                await update_keys(self, self._phases)
+            self._quic.send_stream_data(sid, b"ok", end_stream=True)
+            self.transmit()
+        except Exception as e:  # nobody awaits this task: the client would wait for its answer
+            print("key update: %s: %s (%s)" % (type(e).__name__, e, self._phases), file=sys.stderr, flush=True)
+            self.close(error_code=1, reason_phrase="no key update")
 
     def quic_event_received(self, event):
         quic = self._quic
         if isinstance(event, HandshakeCompleted):
+            self._phases = KeyPhases(quic)
             suite = quic.tls.key_schedule.cipher_suite
             emit("CONNECTED %s" % CipherSuite(suite).name)
             emit("RESUMED %s %s" % (event.session_resumed, event.early_data_accepted))
@@ -84,8 +102,11 @@ class EchoServerProtocol(QuicConnectionProtocol):
                     if buffered == b"close-me":
                         quic.close(error_code=42, reason_phrase="bye")
                     elif buffered == b"key-update":
-                        quic.request_key_update()
-                        quic.send_stream_data(sid, b"ok", end_stream=True)
+                        # Not here: the packet that brought this may have changed the keys, and
+                        # nothing has been sent with them yet
+                        task = asyncio.ensure_future(self._update_keys(sid))
+                        self._tasks.add(task)
+                        task.add_done_callback(self._tasks.discard)
                     else:
                         quic.send_stream_data(sid, buffered, end_stream=True)
                 else:

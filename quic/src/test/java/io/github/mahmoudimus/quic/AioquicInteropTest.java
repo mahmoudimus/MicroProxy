@@ -300,6 +300,7 @@ class AioquicInteropTest {
             String result = runClient(server.address(), "--streams", "8", "--size", "2000000", "--uni-size",
                     "3000000", "--datagrams", "5", "--key-updates", "3");
             assertEquals(Long.toString(8 * 2_000_000L + 3_000_000L), field(result, "bytes"));
+            assertEquals("3", field(result, "key_updates"), "started by aioquic: " + result);
             QuicConnection c = server.accepted.poll(10, TimeUnit.SECONDS);
             assertNotNull(c);
             System.out.println("aioquic client -> Java server: " + result + " " + c.stats());
@@ -333,6 +334,7 @@ class AioquicInteropTest {
                     "--key-updates", "3");
             assertEquals(Integer.toString(QuicVersion.V2.wireValue()), field(result, "version"));
             assertEquals(Long.toString(4 * 1_000_000L), field(result, "bytes"));
+            assertEquals("3", field(result, "key_updates"), "started by aioquic: " + result);
             QuicConnection c = server.accepted.poll(10, TimeUnit.SECONDS);
             assertNotNull(c);
             assertEquals(QuicVersion.V2, c.version());
@@ -600,17 +602,44 @@ class AioquicInteropTest {
             QuicConnection c = client.connect(py.address(), "localhost", Duration.ofSeconds(20));
             long before = c.stats().keyUpdates();
             for (int i = 0; i < 3; i++) {
-                QuicStream s = c.openBidirectionalStream();
-                try (OutputStream out = s.getOutputStream()) {
-                    out.write("key-update".getBytes(StandardCharsets.US_ASCII));
-                }
-                assertEquals("ok", new String(s.getInputStream().readAllBytes(), StandardCharsets.US_ASCII));
+                requestKeyUpdate(c);
                 byte[] d = LoopbackTest.data(i, 200_000);
                 assertArrayEquals(EchoServer.sha256().digest(d), LoopbackTest.echo(c, d));
             }
             assertTrue(c.stats().keyUpdates() >= before + 3, c.stats().toString());
             c.close();
         }
+    }
+
+    /**
+     * The request for the server's key update is the first packet of the client's own. aioquic changes
+     * its keys on receiving it, and must send a packet with them before it updates again (RFC 9001
+     * section 6.1).
+     */
+    @Test
+    void aioquicServerStartsAKeyUpdateRightAfterTheClients() throws Exception {
+        try (PythonServer py = new PythonServer();
+                QuicClient client = QuicClient.create(javaClient(null, null, QuicVersion.V1))) {
+            QuicConnection c = client.connect(py.address(), "localhost", Duration.ofSeconds(20));
+            long before = c.stats().keyUpdates();
+            for (int i = 0; i < 3; i++) {
+                LoopbackTest.pollUntil(c::updateKeys, Duration.ofSeconds(10));
+                requestKeyUpdate(c);
+                byte[] d = LoopbackTest.data(i, 200_000);
+                assertArrayEquals(EchoServer.sha256().digest(d), LoopbackTest.echo(c, d));
+            }
+            assertTrue(c.stats().keyUpdates() >= before + 6, c.stats().toString());
+            c.close();
+        }
+    }
+
+    /** Has the aioquic server start a key update, and waits for its answer, sent with the new keys. */
+    private static void requestKeyUpdate(QuicConnection c) throws Exception {
+        QuicStream s = c.openBidirectionalStream();
+        try (OutputStream out = s.getOutputStream()) {
+            out.write("key-update".getBytes(StandardCharsets.US_ASCII));
+        }
+        assertEquals("ok", new String(s.getInputStream().readAllBytes(), StandardCharsets.US_ASCII));
     }
 
     @Test
