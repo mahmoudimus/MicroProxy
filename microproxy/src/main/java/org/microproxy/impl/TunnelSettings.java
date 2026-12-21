@@ -44,6 +44,7 @@ import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.PBEKeySpec;
 import org.microproxy.AgentOptions;
 import org.microproxy.CertificateTunnelAuthenticator;
+import org.microproxy.HashPolicy;
 import org.microproxy.HttpProxyServerBootstrap;
 import org.microproxy.KeyMaterial;
 import org.microproxy.NoProxyRules;
@@ -70,10 +71,10 @@ public final class TunnelSettings {
     /** The keys only a relay takes. */
     static final List<String> RELAY_KEYS = List.of("tunnel_port", "tunnel_path", "tunnel_tokens", "tunnel_agent_ca",
             "tunnel_default_backend", "tunnel_routes", "tunnel_backends", "tunnel_user_auth", "tunnel_backend_access",
-            "tunnel_same_listener");
+            "tunnel_hash_policy", "tunnel_max_tunnels", "tunnel_max_tunnels_per_agent", "tunnel_same_listener");
     /** The keys only an agent takes. */
-    static final List<String> AGENT_KEYS = List.of("tunnel_backend", "tunnel_to", "tunnel_connections", "tunnel_token",
-            "tunnel_token_file", "tunnel_token_env", "tunnel_client_cert", "tunnel_client_key",
+    static final List<String> AGENT_KEYS = List.of("tunnel_backend", "tunnel_instance", "tunnel_to", "tunnel_connections",
+            "tunnel_token", "tunnel_token_file", "tunnel_token_env", "tunnel_client_cert", "tunnel_client_key",
             "tunnel_client_key_password", "tunnel_via", "tunnel_no_proxy", "tunnel_health_check",
             "tunnel_forward_user", "tunnel_strip_authorization", "tunnel_tcp_ports");
     /** The keys both take. */
@@ -340,6 +341,14 @@ public final class TunnelSettings {
         set(s, "tunnel_backends", names, v -> r.backends(backends(v)));
         set(s, "tunnel_user_auth", names, v -> r.userAuthenticator(loadUserAuth(Path.of(v.strip()))));
         set(s, "tunnel_backend_access", names, v -> r.backendAccess(parseBackendAccess(v)));
+        set(s, "tunnel_hash_policy", names, v -> r.backendHashPolicies(parseHashPolicies(v)));
+        set(s, "tunnel_max_tunnels", names, v -> {
+            Map<String, Integer> perBackend = new LinkedHashMap<>();
+            Integer all = parseMaxTunnels(v, perBackend);
+            if (all != null) r.maxTunnelsPerBackend(all);
+            return r.backendMaxTunnels(perBackend);
+        });
+        set(s, "tunnel_max_tunnels_per_agent", names, v -> r.maxTunnelsPerAgent(integer(v)));
         set(s, "tunnel_same_listener", names, v -> r.sameListener(bool(v)));
         set(s, "tunnel_allow_plaintext", names, v -> r.allowPlaintextForTests(bool(v)));
         if (base == null && tokens.get() == null && agentCas.get() == null) {
@@ -365,6 +374,7 @@ public final class TunnelSettings {
             }
         }
         set(s, "tunnel_backend", names, v -> a.backend(agentBackend(v)));
+        set(s, "tunnel_instance", names, v -> a.instance(v.strip()));
         set(s, "tunnel_to", names, v -> a.target(ReverseProxyMode.parse(v)));
         set(s, "tunnel_connections", names, v -> a.connections(integer(v)));
         List<String> tokens = TOKEN_KEYS.stream().filter(s::containsKey).toList();
@@ -566,6 +576,42 @@ public final class TunnelSettings {
             rules.put(name, access);
         }
         return rules;
+    }
+
+    /**
+     * Parses {@code tunnel_hash_policy}: {@code <backend>=<policy>} entries separated by white
+     * space, a backend's policies in the order given, each as a reverse proxy route's {@code
+     * hash_policy:} token has it ({@link HashPolicy#parse}).
+     */
+    static Map<String, List<HashPolicy>> parseHashPolicies(String value) {
+        Map<String, List<HashPolicy>> policies = new LinkedHashMap<>();
+        for (String entry : value.strip().split("\\s+")) {
+            if (entry.isEmpty()) continue;
+            int eq = entry.indexOf('=');
+            if (eq < 0) throw new IllegalArgumentException("expected <backend>=<policy>: \"" + entry + "\"");
+            String name = backend(entry.substring(0, eq));
+            policies.computeIfAbsent(name, k -> new ArrayList<>()).add(HashPolicy.parse(entry.substring(eq + 1)));
+        }
+        return policies;
+    }
+
+    /**
+     * Parses {@code tunnel_max_tunnels}: entries separated by white space, each {@code <n>}, the
+     * tunnels any backend may have, or {@code <backend>=<n>}, those one backend may have; a later
+     * entry for the same replaces an earlier.
+     *
+     * @param perBackend gets the backends' own limits
+     * @return the limit for any backend, or null when no entry gives one
+     */
+    static Integer parseMaxTunnels(String value, Map<String, Integer> perBackend) {
+        Integer all = null;
+        for (String entry : value.strip().split("\\s+")) {
+            if (entry.isEmpty()) continue;
+            int eq = entry.indexOf('=');
+            if (eq < 0) all = integer(entry);
+            else perBackend.put(backend(entry.substring(0, eq)), integer(entry.substring(eq + 1)));
+        }
+        return all;
     }
 
     /**

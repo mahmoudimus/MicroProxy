@@ -326,6 +326,15 @@ class TunnelAgentTest {
     }
 
     @Test
+    void anAgentNamesItsInstanceInEachUpgrade() throws Exception {
+        HttpServer origin = origin(TestSupport.echo());
+        FakeRelay relay = relay();
+        start(TestBootstrap.bootstrap().withAgent(agent(origin, relay).connections(2).instance("nb-1").build()));
+        assertEquals("nb-1", relay.next().upgrade().instance());
+        assertEquals("nb-1", relay.next().upgrade().instance());
+    }
+
+    @Test
     void aStreamFromTheRelayReachesTheTarget() throws Exception {
         HttpServer origin = origin(TestSupport.echo());
         FakeRelay relay = relay();
@@ -338,6 +347,7 @@ class TunnelAgentTest {
         assertEquals("localhost:" + relay.server.getLocalPort(), d.upgrade().host());
         assertEquals("notebooks", d.upgrade().backend());
         assertEquals(TOKEN, d.upgrade().bearerToken());
+        assertEquals(null, d.upgrade().instance(), "no instance unless one is set");
 
         H2TestClient h2 = relayClient(d);
         h2.headers(1, h2.request("POST", "/hello?x=1"), false);

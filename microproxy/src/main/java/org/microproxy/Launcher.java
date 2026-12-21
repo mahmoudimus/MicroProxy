@@ -152,9 +152,24 @@ public final class Launcher {
               --tunnel-backend-access <rules>  with --mode relay, per-backend user access rules
                                            (<backend>=public|authenticated|users:<u1>[,<u2>...]),
                                            separated by ';' or spaces (repeatable)
+              --tunnel-hash-policy <backend>=<policy>  with --mode relay, balance the backend's
+                                           requests over its agent instances by hash: header=<name>,
+                                           cookie=<name>[;ttl_ms=<ms>][;path=<path>], source_ip or
+                                           query_parameter=<name>, each [;terminal] (repeatable,
+                                           in order)
+              --tunnel-max-tunnels [<backend>=]<n>  with --mode relay, the tunnels a backend may
+                                           have, for every backend or the one named (default 1024
+                                           with a hash policy, else no limit); more upgrades are
+                                           refused 503 (repeatable)
+              --tunnel-max-tunnels-per-agent <n>  with --mode relay, the tunnels one agent identity
+                                           (credential) may have over all its backends (default no
+                                           limit); more are refused 503
               --tunnel-same-listener       with --mode relay, agents may also upgrade on the TLS
                                            listener at --tunnel-path, which users then get 404 at
               --tunnel-backend <name>      with --mode agent:, the backend the agent serves
+              --tunnel-instance <id>       with --mode agent:, a stable name for this agent instance
+                                           (1 to 64 token characters), which a relay's hash policy
+                                           keeps requests on across reconnects
               --tunnel-to <spec>           with --mode agent:, where the agent sends requests:
                                            [scheme://]host[:port] (scheme http, https or h2c)
               --tunnel-connections <n>     with --mode agent:, tunnels kept open (default 2)
@@ -879,7 +894,7 @@ public final class Launcher {
                 }
                 case "--tunnel-port", "--tunnel-path", "--tunnel-tokens", "--tunnel-agent-ca",
                         "--tunnel-default-backend", "--tunnel-user-auth",
-                        "--tunnel-backend", "--tunnel-to", "--tunnel-connections", "--tunnel-token",
+                        "--tunnel-backend", "--tunnel-instance", "--tunnel-to", "--tunnel-connections", "--tunnel-token",
                         "--tunnel-token-file", "--tunnel-token-env", "--tunnel-client-cert",
                         "--tunnel-client-key", "--tunnel-client-key-password", "--tunnel-via",
                         "--tunnel-no-proxy", "--tunnel-health-check", "--tunnel-tcp-ports" ->
@@ -888,6 +903,9 @@ public final class Launcher {
                         tunnel.add(arg.substring(2).replace('-', '_'), value(queue, arg), ",");
                 case "--tunnel-backend-access" ->
                         tunnel.add("tunnel_backend_access", value(queue, arg), ";");
+                case "--tunnel-hash-policy" -> tunnel.add("tunnel_hash_policy", value(queue, arg), " ");
+                case "--tunnel-max-tunnels" -> tunnel.add("tunnel_max_tunnels", value(queue, arg), " ");
+                case "--tunnel-max-tunnels-per-agent" -> tunnel.set("tunnel_max_tunnels_per_agent", value(queue, arg));
                 case "--tunnel-allow-plaintext" -> tunnel.set("tunnel_allow_plaintext", "true");
                 case "--tunnel-forward-user" -> tunnel.set("tunnel_forward_user", "true");
                 case "--tunnel-strip-authorization" -> tunnel.set("tunnel_strip_authorization", "true");

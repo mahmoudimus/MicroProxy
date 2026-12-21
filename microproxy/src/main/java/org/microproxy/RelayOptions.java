@@ -105,12 +105,16 @@ public final class RelayOptions {
     private final Duration keepaliveInterval;
     private final Duration pingAckTimeout;
     private final int maxUpgradeAttemptsPerAddress;
+    private final int maxTunnelsPerBackend;
+    private final int maxTunnelsPerAgent;
     private final String defaultBackend;
     private final List<X509Certificate> agentTrust;
     private final List<Route> routes;
     private final Set<String> backends;
     private final ProxyAuthenticator userAuthenticator;
     private final Map<String, Access> backendAccess;
+    private final Map<String, List<HashPolicy>> backendHashPolicies;
+    private final Map<String, Integer> backendMaxTunnels;
     private final Set<String> knownBackends;
 
     private RelayOptions(Builder b) {
@@ -123,14 +127,20 @@ public final class RelayOptions {
         keepaliveInterval = b.keepaliveInterval;
         pingAckTimeout = b.pingAckTimeout;
         maxUpgradeAttemptsPerAddress = b.maxUpgradeAttemptsPerAddress;
+        maxTunnelsPerBackend = b.maxTunnelsPerBackend;
+        maxTunnelsPerAgent = b.maxTunnelsPerAgent;
         defaultBackend = b.defaultBackend;
         agentTrust = b.agentTrust;
         routes = List.copyOf(b.routes);
         backends = b.backends;
         userAuthenticator = b.userAuthenticator;
         backendAccess = Collections.unmodifiableMap(new LinkedHashMap<>(b.backendAccess));
+        backendHashPolicies = Collections.unmodifiableMap(new LinkedHashMap<>(b.backendHashPolicies));
+        backendMaxTunnels = Collections.unmodifiableMap(new LinkedHashMap<>(b.backendMaxTunnels));
         Set<String> known = new LinkedHashSet<>(backends);
         known.addAll(backendAccess.keySet());
+        known.addAll(backendHashPolicies.keySet());
+        known.addAll(backendMaxTunnels.keySet());
         for (Route route : routes) {
             switch (route) {
                 case Route.Host r -> known.add(r.backend());
@@ -170,12 +180,16 @@ public final class RelayOptions {
         b.keepaliveInterval = keepaliveInterval;
         b.pingAckTimeout = pingAckTimeout;
         b.maxUpgradeAttemptsPerAddress = maxUpgradeAttemptsPerAddress;
+        b.maxTunnelsPerBackend = maxTunnelsPerBackend;
+        b.maxTunnelsPerAgent = maxTunnelsPerAgent;
         b.defaultBackend = defaultBackend;
         b.agentTrust = agentTrust;
         b.routes = new ArrayList<>(routes);
         b.backends = backends;
         b.userAuthenticator = userAuthenticator;
         b.backendAccess = new LinkedHashMap<>(backendAccess);
+        b.backendHashPolicies = new LinkedHashMap<>(backendHashPolicies);
+        b.backendMaxTunnels = new LinkedHashMap<>(backendMaxTunnels);
         return b;
     }
 
@@ -246,6 +260,64 @@ public final class RelayOptions {
      */
     public int maxUpgradeAttemptsPerAddress() {
         return maxUpgradeAttemptsPerAddress;
+    }
+
+    /**
+     * How many tunnels any backend may have at once, unless {@link #backendMaxTunnels()} names it
+     * ({@link #maxTunnels(String)}), or 0 (the default) for {@value #HASHED_MAX_TUNNELS} for a
+     * backend with {@linkplain #hashPolicies(String) hash policies} and no limit for one without.
+     *
+     * @return the tunnels a backend may have, or 0 for the default
+     */
+    public int maxTunnelsPerBackend() {
+        return maxTunnelsPerBackend;
+    }
+
+    /**
+     * The tunnels a backend with hash policies may have at once when no limit is set for it
+     * ({@link #maxTunnels(String)}): its ring of agents has 160 points for each member.
+     */
+    public static final int HASHED_MAX_TUNNELS = 1024;
+
+    /**
+     * The backends whose tunnels are limited otherwise than by {@link #maxTunnelsPerBackend()}
+     * ({@link BackendBuilder#maxTunnels}), in insertion order; empty by default.
+     *
+     * @return backend names to the tunnels each may have
+     */
+    public Map<String, Integer> backendMaxTunnels() {
+        return backendMaxTunnels;
+    }
+
+    /**
+     * How many tunnels {@code backend} may have at once: its own limit ({@link
+     * BackendBuilder#maxTunnels}), else {@link #maxTunnelsPerBackend()} when set, else {@value
+     * #HASHED_MAX_TUNNELS} when it has {@linkplain #hashPolicies(String) hash policies}, else no
+     * limit. The relay refuses an upgrade beyond it with {@code 503}, after authenticating it and
+     * before the {@code 101}, counting it in {@code reverse_tunnel.<backend>.cx_overflow}. The
+     * tunnels counted are those open (going away included, until they close) and those being
+     * taken over.
+     *
+     * @return the limit, or 0 for none
+     */
+    public int maxTunnels(String backend) {
+        Integer own = backendMaxTunnels.get(backend);
+        if (own != null) return own;
+        if (maxTunnelsPerBackend > 0) return maxTunnelsPerBackend;
+        return hashPolicies(backend).isEmpty() ? 0 : HASHED_MAX_TUNNELS;
+    }
+
+    /**
+     * How many tunnels one agent identity ({@link TunnelPrincipal#agentId()}: one credential, a
+     * token or a certificate) may have at once, over all its backends and instances, or 0 (the
+     * default) for no limit. The relay refuses an upgrade beyond it as beyond {@link
+     * #maxTunnels(String)}. Agents that share a credential share the limit: replicas that all use
+     * one token are one identity.
+     *
+     * @return the tunnels an agent identity may have, or 0 for no limit
+     */
+    public int maxTunnelsPerAgent() {
+        return maxTunnelsPerAgent;
     }
 
     /**
@@ -336,6 +408,30 @@ public final class RelayOptions {
     }
 
     /**
+     * The hash policies configured with {@link BackendBuilder#hashPolicies} or {@link
+     * Builder#backendHashPolicies}, by backend, in insertion order; empty by default.
+     *
+     * @return backend names to their policies, unmodifiable
+     */
+    public Map<String, List<HashPolicy>> backendHashPolicies() {
+        return backendHashPolicies;
+    }
+
+    /**
+     * How the relay balances {@code backend}'s requests over its agents: by the hash of what these
+     * policies take from each request ({@link BackendBuilder#hashPolicies}), or, empty (the
+     * default), to the agent with the fewest streams.
+     *
+     * @param backend the backend's name
+     * @return the policies, unmodifiable; empty for none
+     * @throws NullPointerException if {@code backend} is null
+     */
+    public List<HashPolicy> hashPolicies(String backend) {
+        Objects.requireNonNull(backend, "backend");
+        return backendHashPolicies.getOrDefault(backend, List.of());
+    }
+
+    /**
      * The CA certificates that agents' client certificates are verified against; empty (the
      * default) when the relay asks agents for no certificate. See {@link Builder#agentTrust}.
      *
@@ -402,11 +498,14 @@ public final class RelayOptions {
                 + ", authenticator=" + authenticator + ", allowPlaintextForTests=" + allowPlaintextForTests
                 + ", keepaliveInterval=" + keepaliveInterval + ", pingAckTimeout=" + pingAckTimeout
                 + ", maxUpgradeAttemptsPerAddress=" + maxUpgradeAttemptsPerAddress
+                + ", maxTunnelsPerBackend=" + maxTunnelsPerBackend + ", maxTunnelsPerAgent=" + maxTunnelsPerAgent
                 + ", defaultBackend=" + defaultBackend
                 + (routes.isEmpty() ? "" : ", routes=" + routes)
                 + (backends.isEmpty() ? "" : ", backends=" + backends)
                 + (userAuthenticator == null ? "" : ", userAuthenticator=" + userAuthenticator.getClass().getName())
                 + (backendAccess.isEmpty() ? "" : ", backendAccess=" + backendAccess)
+                + (backendHashPolicies.isEmpty() ? "" : ", backendHashPolicies=" + backendHashPolicies)
+                + (backendMaxTunnels.isEmpty() ? "" : ", backendMaxTunnels=" + backendMaxTunnels)
                 + (agentTrust.isEmpty() ? "" : ", agentTrust=" + agentTrust.stream()
                         .map(c -> c.getSubjectX500Principal().getName()).toList()) + "]";
     }
@@ -534,6 +633,58 @@ public final class RelayOptions {
             parent.backendAccess.put(backend, Objects.requireNonNull(access, "access"));
             return parent;
         }
+
+        /**
+         * Balances this backend's requests over its agents by hash, replacing any earlier
+         * policies for it: each request's hash is made from what {@code policies} take from it,
+         * in order, as a reverse proxy route's are ({@link HashPolicy}), and goes to the same
+         * member of a consistent-hash ring of the backend's agents while that member stays. A
+         * member is an agent instance: the tunnels of one {@link AgentOptions#instance()} of the
+         * same agent identity, kept across their reconnects, or a single tunnel whose agent named
+         * no instance. The request goes on the member's tunnel with the fewest streams; when the
+         * member has none with room, or the request has no hash (no policy found a value), on
+         * the backend's tunnel with the fewest streams, as without policies. A cookie policy
+         * with a TTL gives a request without the cookie one, in a {@code Set-Cookie} on its
+         * response. Empty (the default) balances by fewest streams alone.
+         *
+         * @param policies the policies, in order; empty for none
+         * @return the relay options builder
+         * @throws IllegalArgumentException if more than one policy gives a cookie ({@link
+         *     HashPolicy#cookie(String, Duration, String)}): a response sets one
+         * @throws NullPointerException if the list or a policy is null
+         */
+        public Builder hashPolicies(List<HashPolicy> policies) {
+            List<HashPolicy> checked = checkHashPolicies(backend, policies);
+            if (checked.isEmpty()) parent.backendHashPolicies.remove(backend);
+            else parent.backendHashPolicies.put(backend, checked);
+            return parent;
+        }
+
+        /**
+         * How many tunnels this backend may have at once, in place of {@link
+         * Builder#maxTunnelsPerBackend}.
+         *
+         * @param tunnels from 1 to {@value RelayOptions#MAX_TUNNELS}
+         * @return the relay options builder
+         * @throws IllegalArgumentException if {@code tunnels} is out of range
+         */
+        public Builder maxTunnels(int tunnels) {
+            parent.backendMaxTunnels.put(backend, checkMaxTunnels(tunnels, "maxTunnels"));
+            return parent;
+        }
+    }
+
+    /**
+     * The most tunnels a backend or an agent may be allowed: a backend's ring of agents has {@code
+     * 160} points for each, so that many keep it at most a few megabytes.
+     */
+    public static final int MAX_TUNNELS = 16384;
+
+    private static int checkMaxTunnels(int tunnels, String what) {
+        if (tunnels < 1 || tunnels > MAX_TUNNELS) {
+            throw new IllegalArgumentException(what + " must be from 1 to " + MAX_TUNNELS + ": " + tunnels);
+        }
+        return tunnels;
     }
 
     /**
@@ -871,12 +1022,16 @@ public final class RelayOptions {
         private Duration keepaliveInterval = Duration.ofSeconds(20);
         private Duration pingAckTimeout = Duration.ofSeconds(10);
         private int maxUpgradeAttemptsPerAddress = 10;
+        private int maxTunnelsPerBackend;
+        private int maxTunnelsPerAgent;
+        private Map<String, Integer> backendMaxTunnels = new LinkedHashMap<>();
         private String defaultBackend;
         private List<X509Certificate> agentTrust = List.of();
         private List<Route> routes = new ArrayList<>();
         private Set<String> backends = Set.of();
         private ProxyAuthenticator userAuthenticator;
         private Map<String, Access> backendAccess = new LinkedHashMap<>();
+        private Map<String, List<HashPolicy>> backendHashPolicies = new LinkedHashMap<>();
 
         private Builder() {}
 
@@ -1030,6 +1185,53 @@ public final class RelayOptions {
         }
 
         /**
+         * How many tunnels any backend may have at once, unless {@link BackendBuilder#maxTunnels}
+         * sets its own: an upgrade beyond that is refused with {@code 503} ({@link
+         * RelayOptions#maxTunnels(String)}). Unset, a backend with hash policies may have {@value
+         * RelayOptions#HASHED_MAX_TUNNELS} and one without any number.
+         *
+         * @param tunnels from 1 to {@value RelayOptions#MAX_TUNNELS}
+         * @return this builder
+         * @throws IllegalArgumentException if {@code tunnels} is out of range
+         */
+        public Builder maxTunnelsPerBackend(int tunnels) {
+            maxTunnelsPerBackend = checkMaxTunnels(tunnels, "maxTunnelsPerBackend");
+            return this;
+        }
+
+        /**
+         * How many tunnels one agent identity (one credential) may have at once, over all its
+         * backends; unset (the default), any number. An upgrade beyond it is refused with {@code
+         * 503} ({@link RelayOptions#maxTunnelsPerAgent()}).
+         *
+         * @param tunnels from 1 to {@value RelayOptions#MAX_TUNNELS}
+         * @return this builder
+         * @throws IllegalArgumentException if {@code tunnels} is out of range
+         */
+        public Builder maxTunnelsPerAgent(int tunnels) {
+            maxTunnelsPerAgent = checkMaxTunnels(tunnels, "maxTunnelsPerAgent");
+            return this;
+        }
+
+        /**
+         * Replaces all per-backend limits on tunnels with {@code tunnels} (see {@link
+         * BackendBuilder#maxTunnels}).
+         *
+         * @param tunnels backend names to the tunnels each may have; empty for none
+         * @return this builder
+         * @throws IllegalArgumentException if a backend name is invalid or a limit out of range
+         * @throws NullPointerException if the map, a key or a value is null
+         */
+        public Builder backendMaxTunnels(Map<String, Integer> tunnels) {
+            Objects.requireNonNull(tunnels, "tunnels");
+            Map<String, Integer> checked = new LinkedHashMap<>();
+            tunnels.forEach((b, n) -> checked.put(TunnelPrincipal.checkBackend(b, "a backend"),
+                    checkMaxTunnels(Objects.requireNonNull(n, "tunnels"), "maxTunnels")));
+            this.backendMaxTunnels = checked;
+            return this;
+        }
+
+        /**
          * The backend of user requests that routing assigns none; null (the default) answers them
          * {@code 502}.
          *
@@ -1138,6 +1340,28 @@ public final class RelayOptions {
         }
 
         /**
+         * Replaces all per-backend hash policies with {@code policies} (see {@link
+         * BackendBuilder#hashPolicies}); a backend whose list is empty has none.
+         *
+         * @param policies backend names to their policies; empty for none
+         * @return this builder
+         * @throws IllegalArgumentException if a backend name is invalid, or more than one of a
+         *     backend's policies gives a cookie
+         * @throws NullPointerException if the map, a key, a list or a policy is null
+         */
+        public Builder backendHashPolicies(Map<String, List<HashPolicy>> policies) {
+            Objects.requireNonNull(policies, "policies");
+            Map<String, List<HashPolicy>> checked = new LinkedHashMap<>();
+            policies.forEach((b, p) -> {
+                String backend = TunnelPrincipal.checkBackend(b, "a backend");
+                List<HashPolicy> list = checkHashPolicies(backend, p);
+                if (!list.isEmpty()) checked.put(backend, list);
+            });
+            this.backendHashPolicies = checked;
+            return this;
+        }
+
+        /**
          * Authenticates users after routing, for every backend whose {@linkplain
          * RelayOptions#access(String) access rule} is not {@link Access#PUBLIC}; null (the default)
          * authenticates none unless a {@code clientToProxyRequest} filter sets {@link
@@ -1233,5 +1457,15 @@ public final class RelayOptions {
             if (!d.isPositive()) throw new IllegalArgumentException(what + " must be positive: " + d);
             return d;
         }
+    }
+
+    /** A backend's policies, checked: at most one gives a cookie, as a reverse proxy route's. */
+    private static List<HashPolicy> checkHashPolicies(String backend, List<HashPolicy> policies) {
+        List<HashPolicy> checked = List.copyOf(Objects.requireNonNull(policies, "policies"));
+        if (checked.stream().filter(p -> p.cookieTtl().isPresent()).count() > 1) {
+            throw new IllegalArgumentException("the backend " + backend + " has more than one hash policy that gives a"
+                    + " cookie (ttl_ms): a response sets one");
+        }
+        return checked;
     }
 }

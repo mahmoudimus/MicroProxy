@@ -829,6 +829,8 @@ final class ClientConnection implements Runnable {
         ServerConnection routeMatchedOn;
         /** The {@code Set-Cookie} the server's response gets for a cookie a hash policy made ({@link RequestHash}); null for none. */
         String hashCookie;
+        /** A relay's request's hash by its backend's policies, which picks the agent its streams go to. */
+        RequestHash tunnelHash = RequestHash.NONE;
         /** What the access log calls this exchange, or the tunnel or flow it opens. */
         FlowRecord.Kind kind;
         /** The request as the client sent it, for the access log; null without trackers. */
@@ -1257,7 +1259,10 @@ final class ClientConnection implements Runnable {
     private volatile ProxyProtocol.Header proxyHeader;
     private volatile boolean idle = true;
     private volatile boolean closed;
-    /** The connection went to a relay's tunnels ({@link #tunnelUpgrade}): closing leaves its socket open. */
+    /**
+     * The connection is with a relay's tunnels ({@link #tunnelUpgrade}), which close its socket if
+     * they do not take it: closing this leaves the socket open.
+     */
     private volatile boolean handedOff;
     /**
      * Set once the connection has been told to go away: because the proxy drains, or because a
@@ -2302,8 +2307,16 @@ final class ClientConnection implements Runnable {
         // to the tunnel's HTTP/2, so they are refused.
         boolean pipelined = http1.input().buffered() > 0;
         if (!pipelined) http1.input().release();
-        if (tunnels.acceptUpgraded(http1.socket(), request, pipelined, clientDetails.getClientAddress(), sslSession)) {
-            handedOff = true;
+        // Handed over before the tunnels list it: a close of this connection from then on (the proxy
+        // stops) would cut a tunnel that the stop sends a GOAWAY. An upgrade in progress ends by the
+        // tunnels' stop and time limits.
+        handedOff = true;
+        boolean taken = false;
+        try {
+            taken = tunnels.acceptUpgraded(http1.socket(), request, pipelined, clientDetails.getClientAddress(),
+                    sslSession);
+        } finally {
+            handedOff = taken; // (Not taken: closed already, and again as this connection ends.)
         }
         return true;
     }
@@ -4725,7 +4738,27 @@ final class ClientConnection implements Runnable {
             // Kept, so that a stream an agent leaves unprocessed can go again with it.
             ex.body = new ReplayableBody(ex.body, TUNNEL_REPLAY_LIMIT);
         }
-        return proxyRequest(ex, TunnelRegistry.hostAndPort(backend), false);
+        // The agent instance the request's hash falls to, the same for each of its attempts; and
+        // the cookie a policy made, for the response (as a reverse proxy's cluster has them). An
+        // HTTP/2 or HTTP/3 extended CONNECT (a WebSocket), a GET here, is answered as a CONNECT is:
+        // without a cookie, so a hash that took a made one balances nothing.
+        RequestHash hash = tunnelHash(ex, backend);
+        boolean tunnel = ex.channel.tunnelProtocol() != null;
+        ex.tunnelHash = tunnel && hash.setCookie() != null ? RequestHash.NONE : hash;
+        ex.hashCookie = tunnel ? null : hash.setCookie();
+        try {
+            return proxyRequest(ex, TunnelRegistry.hostAndPort(backend), false);
+        } finally {
+            ex.tunnelHash = RequestHash.NONE;
+            ex.hashCookie = null;
+        }
+    }
+
+    /** {@return {@code ex}'s hash by {@code backend}'s policies ({@link org.microproxy.RelayOptions#hashPolicies})} */
+    private RequestHash tunnelHash(Exchange ex, String backend) {
+        return RequestHash.of(server.relay.hashPolicies(backend), ex.request, ex.flow.getClientAddress(),
+                // (HTTP/3 is always TLS, without an SSLSession.)
+                ex.flow.getClientSslSession() != null || ex.channel instanceof Http3StreamChannel);
     }
 
     /**
@@ -4743,7 +4776,7 @@ final class ClientConnection implements Runnable {
         ServerConnection avoid = unprocessed instanceof Http2UpstreamStream stream ? stream.carrier() : null;
         try {
             ServerConnection stream = tunnels.stream(ex.tunnelBackend, avoid, ex.flow, ex.log,
-                    ProxyUtils.isHEAD(ex.request), Math.max(1000, connectTimeoutMillis(ex)));
+                    ProxyUtils.isHEAD(ex.request), Math.max(1000, connectTimeoutMillis(ex)), ex.tunnelHash);
             if (stream != null) ex.flow.tunnelAgent(tunnels.agentId(stream));
             if (stream != null && LOG.isLoggable(Level.DEBUG)) {
                 LOG.log(Level.DEBUG, ex.log + "new stream on a tunnel of " + ex.tunnelBackend
@@ -4824,6 +4857,9 @@ final class ClientConnection implements Runnable {
         ServerConnection conn = null;
         ServerConnection unprocessed = null;
         String upstream = TunnelRegistry.hostAndPort(backend);
+        // By hash as a request is; a CONNECT's answer gets no cookie, so a policy's made one counts for nothing.
+        RequestHash hash = tunnelHash(ex, backend);
+        ex.tunnelHash = hash.present() && hash.setCookie() == null ? hash : RequestHash.NONE;
         for (int attempt = 0; conn == null; attempt++) {
             // The backend's circuit breakers count it as a relay's request (proxyRequest):
             // max_pending_requests while it waits for a stream, max_requests while the tunnel is

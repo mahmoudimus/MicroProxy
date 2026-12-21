@@ -111,7 +111,7 @@ final class TunnelListener implements TunnelService {
      */
     private final SSLContext agentContext;
     private final Attempts attempts = new Attempts(System::nanoTime);
-    /** Connections not yet upgraded, closed when the relay stops. */
+    /** Connections whose tunnel is not listed yet, closed when the relay stops. */
     private final Set<Socket> handshaking = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean accepting = new AtomicBoolean();
     private volatile ServerSocket serverSocket;
@@ -144,7 +144,7 @@ final class TunnelListener implements TunnelService {
         } else {
             this.agentContext = TunnelTls.relayContext(tls, options.agentTrust());
         }
-        this.registry = new TunnelRegistry(server, options.keepaliveInterval(), options.pingAckTimeout());
+        this.registry = new TunnelRegistry(server, options);
     }
 
     /** {@return the tunnels, for the relay's user requests} */
@@ -238,7 +238,7 @@ final class TunnelListener implements TunnelService {
     public void stop(Duration drain) {
         if (!started) return;
         stopAccepting();
-        // Upgrades not yet answered are not waited for.
+        // Upgrades not answered, or whose agent has not sent its SETTINGS, are not waited for.
         handshaking.forEach(Tls::closeQuietly);
         long nanos = Math.max(0, drain.toNanos());
         synchronized (this) {
@@ -391,6 +391,8 @@ final class TunnelListener implements TunnelService {
         // Whether the upgrade holds one of its address's attempts (from before the authenticator
         // is asked): counted already, unless given back.
         boolean charged = false;
+        // The place the relay's limits on tunnels gave the upgrade, until its tunnel takes it.
+        TunnelRegistry.Admission admission = null;
         try {
             if (!accepting.get()) {
                 // Only an upgrade the user listener read is answered: the tunnel port's has said nothing yet.
@@ -465,6 +467,17 @@ final class TunnelListener implements TunnelService {
                 TunnelHandshake.writeRefusal(out, refusal); // counted: it keeps its attempt
                 return false;
             }
+            admission = registry.admit(principal);
+            if (admission == null) {
+                // The relay's limit, not the agent's failure: its attempt is given back.
+                LOG.log(Level.DEBUG, logPrefix + "upgrade for backend " + head.backend() + " refused (503): the agent "
+                        + principal.agentId() + " or its backend has as many tunnels as the relay takes");
+                answered = true;
+                attempt.refund();
+                charged = false;
+                TunnelHandshake.writeRefusal(out, 503);
+                return false;
+            }
             answered = true;
             attempt.refund(); // an upgrade that succeeds does not count
             charged = false;
@@ -472,12 +485,13 @@ final class TunnelListener implements TunnelService {
             if (deadline != null && !deadline.cancel(false)) return false; // closed by the deadline meanwhile
             socket.setSoTimeout(0);
             ServerConnection carrier = carrier(socket, remote, session, principal);
-            handshaking.remove(plain);
             if (!accepting.get()) {
                 carrier.close();
                 return false;
             }
-            registry.adopt(carrier, principal, remote);
+            // A stop closes the socket while the relay waits for the agent's SETTINGS; from when
+            // the tunnel is listed, the registry closes it, with a GOAWAY and after the drain.
+            registry.adopt(carrier, principal, remote, head.instance(), admission, () -> handshaking.remove(plain));
             adopted = true;
             LOG.log(Level.INFO, "{0} tunnel for backend {1} from {2} (agent {3})", server.name, principal.backend(),
                     remote, principal.agentId());
@@ -494,6 +508,7 @@ final class TunnelListener implements TunnelService {
             attempt.done();
             handshaking.remove(plain);
             if (deadline != null) deadline.cancel(false);
+            if (admission != null) admission.release(); // (Nothing once its tunnel took it.)
             if (!adopted) {
                 Tls.closeQuietly(socket);
                 Tls.closeQuietly(plain);

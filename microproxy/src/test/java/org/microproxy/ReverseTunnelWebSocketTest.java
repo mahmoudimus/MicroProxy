@@ -2,6 +2,7 @@ package org.microproxy;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.InputStream;
@@ -112,5 +113,27 @@ class ReverseTunnelWebSocketTest {
         }
         assertEquals(List.of("websocket /h2chat"), connects);
         assertTrue(origin.upgradeRequest.startsWith("GET /h2chat HTTP/1.1\r\n"), origin.upgradeRequest);
+    }
+
+    @Test
+    void anHttp2WebSocketGetsNoCookieFromAHashPolicy() throws Exception {
+        WebSocketTestSupport.EchoServer origin = new WebSocketTestSupport.EchoServer();
+        List<String> connects = new CopyOnWriteArrayList<>();
+        tunnel = ReverseTunnelHarness.builder("http://127.0.0.1:" + origin.raw().port()).origin(origin)
+                .relayOptions(o -> o.backend(ReverseTunnelHarness.BACKEND).hashPolicies(
+                        List.of(HashPolicy.cookie("nb", java.time.Duration.ofMinutes(1), "/"))))
+                .relay(b -> b.withHttp2Cleartext(true))
+                .agent(b -> b.withFrameInterceptor(extendedConnects(connects))).start();
+
+        try (H2StreamClient client = H2StreamClient.cleartext(tunnel.userAddress(), ReverseTunnelEndToEndTest.HOST)) {
+            H2StreamClient.Stream ws = client.open(client.webSocket("/h2chat"), false);
+            assertEquals(200, ws.status());
+            assertNull(ws.header("set-cookie"), "a tunnel's answer: no cookie");
+            WebSocketTestSupport.sendFromClient(ws.out(), WebSocketFrame.text("ping over h2"));
+            assertEquals("echo:ping over h2", WebSocketTestSupport.readFrame(ws.in()).payloadAsText());
+            WebSocketTestSupport.sendFromClient(ws.out(), WebSocketFrame.close(1000, "done"));
+            assertTrue(WebSocketTestSupport.readFrame(ws.in()).isClose());
+        }
+        assertEquals(List.of("websocket /h2chat"), connects);
     }
 }

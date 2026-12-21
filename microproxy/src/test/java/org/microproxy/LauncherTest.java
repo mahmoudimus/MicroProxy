@@ -164,7 +164,8 @@ class LauncherTest {
                 "--tunnel-same-listener", "--tunnel-tcp-ports", "--tunnel-backends", "--tunnel-agent-ca",
                 "--tunnel-user-auth", "--tunnel-backend-access", "--tunnel-client-cert", "--tunnel-client-key",
                 "--tunnel-client-key-password", "--tunnel-via", "--tunnel-no-proxy", "--tunnel-health-check",
-                "--tunnel-forward-user", "--tunnel-strip-authorization", "--help")) {
+                "--tunnel-forward-user", "--tunnel-strip-authorization", "--tunnel-hash-policy", "--tunnel-instance",
+                "--tunnel-max-tunnels", "--tunnel-max-tunnels-per-agent", "--help")) {
             assertTrue(usage.contains(flag + " "), "usage lacks " + flag);
         }
         console.reset();
@@ -2148,6 +2149,96 @@ class LauncherTest {
         assertEquals("--tunnel-agent-ca is a relay's setting (--mode relay), not an agent's",
                 assertThrows(IllegalArgumentException.class, () -> parse("--mode", "agent:https://r.example",
                         "--tunnel-backend", "nb", "--tunnel-agent-ca", caFile.toString())).getMessage());
+    }
+
+    @Test
+    void relayHashPoliciesParseInOrderPerBackend(@TempDir Path dir) throws IOException {
+        String tokens = file(dir, "tunnel-tokens", "docs=t1\nnotebooks=t2\n").toString();
+        RelayOptions relay = BootstrapView.relay(parse("--mode", "relay", "--tunnel-tokens", tokens,
+                "--tunnel-hash-policy", "notebooks=cookie=nb;ttl_ms=60000;path=/nb",
+                "--tunnel-hash-policy", "docs=source_ip",
+                "--tunnel-hash-policy", "notebooks=header=x-session;terminal").bootstrap());
+        assertEquals(List.of(HashPolicy.cookie("nb", java.time.Duration.ofMinutes(1), "/nb"),
+                HashPolicy.header("x-session").asTerminal()), relay.hashPolicies("notebooks"));
+        assertEquals(List.of(HashPolicy.sourceIp()), relay.hashPolicies("docs"));
+        assertEquals(List.of(), relay.hashPolicies("other"), "none: fewest streams");
+        assertEquals(List.of("notebooks", "docs"), List.copyOf(relay.backendHashPolicies().keySet()));
+
+        java.util.Properties props = new java.util.Properties();
+        props.setProperty("mode", "relay");
+        props.setProperty("tunnel_tokens", tokens);
+        props.setProperty("tunnel_hash_policy",
+                "notebooks=cookie=nb;ttl_ms=60000;path=/nb  docs=source_ip\tnotebooks=header=x-session;terminal");
+        assertEquals(relay.backendHashPolicies(),
+                BootstrapView.relay(BootstrapView.fromProperties(props)).backendHashPolicies());
+
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> parse("--mode", "relay", "--tunnel-tokens", tokens,
+                "--tunnel-hash-policy", "notebooks")).getMessage().startsWith("--tunnel-hash-policy: "));
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> parse("--mode", "relay", "--tunnel-tokens", tokens,
+                "--tunnel-hash-policy", "notebooks=random")).getMessage().startsWith("--tunnel-hash-policy: "));
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> parse("--mode", "relay", "--tunnel-tokens", tokens,
+                "--tunnel-hash-policy", "Not_A_Backend!=source_ip")).getMessage().startsWith("--tunnel-hash-policy: "));
+        assertEquals("--tunnel-hash-policy is a relay's setting (--mode relay), not an agent's",
+                assertThrows(IllegalArgumentException.class, () -> parse("--mode", "agent:https://r.example",
+                        "--tunnel-backend", "nb", "--tunnel-hash-policy", "nb=source_ip")).getMessage());
+    }
+
+    @Test
+    void relayTunnelLimitsParse(@TempDir Path dir) throws IOException {
+        String tokens = file(dir, "tunnel-tokens", "docs=t1\nnotebooks=t2\n").toString();
+        RelayOptions relay = BootstrapView.relay(parse("--mode", "relay", "--tunnel-tokens", tokens,
+                "--tunnel-max-tunnels", "notebooks=3", "--tunnel-max-tunnels", "200",
+                "--tunnel-max-tunnels", "notebooks=4", "--tunnel-max-tunnels-per-agent", "5").bootstrap());
+        assertEquals(4, relay.maxTunnels("notebooks"), "the later entry");
+        assertEquals(200, relay.maxTunnels("docs"));
+        assertEquals(5, relay.maxTunnelsPerAgent());
+        RelayOptions defaults = BootstrapView.relay(parse("--mode", "relay", "--tunnel-tokens", tokens).bootstrap());
+        assertEquals(0, defaults.maxTunnels("docs"), "no limit without hash policies");
+        assertEquals(0, defaults.maxTunnelsPerAgent());
+
+        java.util.Properties props = new java.util.Properties();
+        props.setProperty("mode", "relay");
+        props.setProperty("tunnel_tokens", tokens);
+        props.setProperty("tunnel_max_tunnels", " notebooks=3\t200  notebooks=4 ");
+        props.setProperty("tunnel_max_tunnels_per_agent", "5");
+        RelayOptions fromProps = BootstrapView.relay(BootstrapView.fromProperties(props));
+        assertEquals(relay.backendMaxTunnels(), fromProps.backendMaxTunnels());
+        assertEquals(200, fromProps.maxTunnelsPerBackend());
+        assertEquals(5, fromProps.maxTunnelsPerAgent());
+
+        for (String bad : List.of("0", "16385", "x", "notebooks=0", "Not_A_Backend!=3")) {
+            assertTrue(assertThrows(IllegalArgumentException.class, () -> parse("--mode", "relay", "--tunnel-tokens",
+                    tokens, "--tunnel-max-tunnels", bad)).getMessage().startsWith("--tunnel-max-tunnels: "), bad);
+        }
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> parse("--mode", "relay", "--tunnel-tokens",
+                tokens, "--tunnel-max-tunnels-per-agent", "0")).getMessage()
+                .startsWith("--tunnel-max-tunnels-per-agent: "));
+        assertEquals("--tunnel-max-tunnels is a relay's setting (--mode relay), not an agent's",
+                assertThrows(IllegalArgumentException.class, () -> parse("--mode", "agent:https://r.example",
+                        "--tunnel-backend", "nb", "--tunnel-max-tunnels", "3")).getMessage());
+    }
+
+    @Test
+    void agentInstanceParses(@TempDir Path dir) throws IOException {
+        String tokens = file(dir, "tunnel-tokens", "nb=t1\n").toString();
+        AgentOptions agent = BootstrapView.agent(parse("--mode", "agent:https://r.example", "--tunnel-backend", "nb",
+                "--tunnel-instance", "nb-1.pod_7").bootstrap());
+        assertEquals("nb-1.pod_7", agent.instance());
+        assertNull(BootstrapView.agent(parse("--mode", "agent:https://r.example", "--tunnel-backend", "nb").bootstrap())
+                .instance());
+        java.util.Properties props = new java.util.Properties();
+        props.setProperty("mode", "agent:https://r.example");
+        props.setProperty("tunnel_backend", "nb");
+        props.setProperty("tunnel_instance", " nb-2 ");
+        assertEquals("nb-2", BootstrapView.agent(BootstrapView.fromProperties(props)).instance());
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> parse("--mode", "agent:https://r.example",
+                "--tunnel-backend", "nb", "--tunnel-instance", "a@b")).getMessage().startsWith("--tunnel-instance: "));
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> parse("--mode", "agent:https://r.example",
+                "--tunnel-backend", "nb", "--tunnel-instance", "i".repeat(65))).getMessage()
+                .startsWith("--tunnel-instance: "));
+        assertEquals("--tunnel-instance is an agent's setting (--mode agent:<uri>), not a relay's",
+                assertThrows(IllegalArgumentException.class, () -> parse("--mode", "relay", "--tunnel-tokens", tokens,
+                        "--tunnel-instance", "nb-1")).getMessage());
     }
 
     @Test

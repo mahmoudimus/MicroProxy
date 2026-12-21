@@ -62,8 +62,22 @@ public final class AgentOptions {
      */
     public static final String USER_HEADER = "MicroProxy-User";
 
+    /**
+     * The upgrade's field that names the agent's instance ({@link #instance()}), which the relay's
+     * affinity follows across the agent's reconnects.
+     */
+    public static final String INSTANCE_HEADER = "MicroProxy-Agent-Instance";
+
+    /** The longest {@link #instance()}: {@value} characters. */
+    public static final int MAX_INSTANCE_LENGTH = 64;
+
+    /** RFC 9110 section 5.6.2 {@code token}, 1 to {@link #MAX_INSTANCE_LENGTH} characters. */
+    private static final java.util.regex.Pattern INSTANCE =
+            java.util.regex.Pattern.compile("[!#$%&'*+.^_`|~0-9A-Za-z-]{1," + MAX_INSTANCE_LENGTH + "}");
+
     private final List<URI> relays;
     private final String backend;
+    private final String instance;
     private final ReverseProxyMode target;
     private final int connections;
     private final Supplier<String> token;
@@ -134,6 +148,7 @@ public final class AgentOptions {
     private AgentOptions(Builder b) {
         relays = b.relays;
         backend = b.backend;
+        instance = b.instance;
         target = b.target;
         connections = b.connections;
         token = b.token;
@@ -170,6 +185,7 @@ public final class AgentOptions {
         Builder b = new Builder();
         b.relays = relays;
         b.backend = backend;
+        b.instance = instance;
         b.target = target;
         b.connections = connections;
         b.token = token;
@@ -202,6 +218,29 @@ public final class AgentOptions {
     /** {@return the backend the agent serves, which it names in {@code MicroProxy-Backend}} */
     public String backend() {
         return backend;
+    }
+
+    /**
+     * The agent's instance, which it names in {@value #INSTANCE_HEADER} on each of its tunnels, or
+     * null (the default) to name none. A relay that balances a backend's requests by hash ({@link
+     * RelayOptions.BackendBuilder#hashPolicies}) takes the tunnels of one instance (of the same
+     * agent identity) as one member, kept across their reconnects: the same requests go to it
+     * again. Without one, each tunnel is a member of its own, which a reconnect replaces.
+     *
+     * @return the instance, or null
+     */
+    public String instance() {
+        return instance;
+    }
+
+    /**
+     * {@return whether {@code instance} is a valid {@link #instance()}: an RFC 9110 token of 1 to
+     * {@link #MAX_INSTANCE_LENGTH} characters}
+     *
+     * @param instance the text, or null (not valid)
+     */
+    public static boolean isInstance(String instance) {
+        return instance != null && INSTANCE.matcher(instance).matches();
     }
 
     /**
@@ -355,7 +394,8 @@ public final class AgentOptions {
 
     @Override
     public String toString() {
-        return "AgentOptions[relays=" + relays + ", backend=" + backend + ", target=" + target
+        return "AgentOptions[relays=" + relays + ", backend=" + backend
+                + (instance == null ? "" : ", instance=" + instance) + ", target=" + target
                 + ", connections=" + connections + ", token=" + (token == null ? "none" : "set")
                 + ", trust=" + (trust == null ? "default" : trust.getProtocol()) + ", backoff=" + backoff
                 + ", allowPlaintextForTests=" + allowPlaintextForTests
@@ -391,6 +431,7 @@ public final class AgentOptions {
     public static final class Builder {
         private List<URI> relays = List.of();
         private String backend;
+        private String instance;
         private ReverseProxyMode target;
         private int connections = 2;
         private Supplier<String> token;
@@ -453,6 +494,24 @@ public final class AgentOptions {
          */
         public Builder backend(String backend) {
             this.backend = TunnelPrincipal.checkBackend(backend, "backend");
+            return this;
+        }
+
+        /**
+         * The agent's instance (see {@link AgentOptions#instance()}): a name that stays the same
+         * when the agent restarts, such as its host's or pod's; null (the default) for none.
+         *
+         * @param instance an RFC 9110 token of 1 to {@value AgentOptions#MAX_INSTANCE_LENGTH}
+         *     characters, or null
+         * @return this builder
+         * @throws IllegalArgumentException if the instance is not such a token
+         */
+        public Builder instance(String instance) {
+            if (instance != null && !isInstance(instance)) {
+                throw new IllegalArgumentException("an agent's instance is 1 to " + MAX_INSTANCE_LENGTH
+                        + " token characters (RFC 9110: letters, digits and !#$%&'*+-.^_`|~)");
+            }
+            this.instance = instance;
             return this;
         }
 

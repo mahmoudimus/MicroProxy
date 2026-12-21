@@ -15,8 +15,8 @@ import org.microproxy.HttpProxyServerBootstrap;
  */
 public final class TunnelProbe {
 
-    /** An agent's upgrade request as the relay read it. */
-    public record Upgrade(String host, String backend, String bearerToken) {}
+    /** An agent's upgrade request as the relay read it; {@code instance} null when it named none. */
+    public record Upgrade(String host, String backend, String bearerToken, String instance) {}
 
     private TunnelProbe() {}
 
@@ -27,7 +27,7 @@ public final class TunnelProbe {
      */
     public static Upgrade readUpgrade(InputStream in, String path) throws IOException {
         TunnelHandshake.Head head = TunnelHandshake.readRequest(in, path, TunnelHandshake.MAX_HEAD_BYTES);
-        return new Upgrade(head.host(), head.backend(), head.bearerToken());
+        return new Upgrade(head.host(), head.backend(), head.bearerToken(), head.instance());
     }
 
     /** Writes the relay's {@code 101}. */

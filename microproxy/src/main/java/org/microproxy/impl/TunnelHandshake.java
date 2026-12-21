@@ -24,6 +24,7 @@ import org.microproxy.http.HttpResponseStatus;
  * Upgrade: microproxy-tunnel/1
  * Authorization: Bearer &lt;token&gt;
  * MicroProxy-Backend: notebooks
+ * MicroProxy-Agent-Instance: notebooks-7f9c (optional)
  * </pre>
  *
  * and the relay answers {@code 101 Switching Protocols}, after which the same connection carries
@@ -55,6 +56,9 @@ final class TunnelHandshake {
     /** The header the relay sets from the authenticated user, on streams sent down the tunnel. */
     static final String USER_HEADER = "MicroProxy-User";
 
+    /** The optional request header that names the agent's instance ({@link org.microproxy.AgentOptions#instance()}). */
+    static final String INSTANCE_HEADER = org.microproxy.AgentOptions.INSTANCE_HEADER;
+
     private static final String AUTHORIZATION = "Authorization";
 
     /** A head limit for callers without one of their own; the request above is about 200 bytes. */
@@ -78,6 +82,14 @@ final class TunnelHandshake {
      * @param headers every header of the request, in order
      */
     record Head(String host, String backend, HttpHeaders headers) {
+
+        /**
+         * {@return the agent's instance ({@link #INSTANCE_HEADER}), a valid one ({@link
+         * org.microproxy.AgentOptions#isInstance}), or null when the agent named none}
+         */
+        String instance() {
+            return headers.get(INSTANCE_HEADER);
+        }
 
         /**
          * The token of an {@code Authorization: Bearer} header, or null without one. A header in
@@ -145,6 +157,19 @@ final class TunnelHandshake {
      */
     static void writeRequest(OutputStream out, String host, String path, String backend, String token)
             throws IOException {
+        writeRequest(out, host, path, backend, token, null);
+    }
+
+    /**
+     * Writes the agent's upgrade request, naming its instance, and flushes it.
+     *
+     * @param instance the agent's instance ({@link #INSTANCE_HEADER}), or null to name none; must
+     *     satisfy {@link org.microproxy.AgentOptions#isInstance}
+     * @throws IllegalArgumentException if a field could not be sent as given
+     * @see #writeRequest(OutputStream, String, String, String, String)
+     */
+    static void writeRequest(OutputStream out, String host, String path, String backend, String token,
+            String instance) throws IOException {
         if (!isVisibleAscii(host)) throw new IllegalArgumentException("invalid tunnel host");
         if (path == null || !path.startsWith("/") || !isVisibleAscii(path)) {
             throw new IllegalArgumentException("invalid tunnel path");
@@ -153,13 +178,18 @@ final class TunnelHandshake {
         if (token != null && !TOKEN68.matcher(token).matches()) {
             throw new IllegalArgumentException("invalid bearer token");
         }
+        if (instance != null && !org.microproxy.AgentOptions.isInstance(instance)) {
+            throw new IllegalArgumentException("invalid agent instance");
+        }
         StringBuilder sb = new StringBuilder(256)
                 .append("GET ").append(path).append(" HTTP/1.1\r\n")
                 .append("Host: ").append(host).append("\r\n")
                 .append("Connection: Upgrade\r\n")
                 .append("Upgrade: ").append(UPGRADE_TOKEN).append("\r\n");
         if (token != null) sb.append("Authorization: Bearer ").append(token).append("\r\n");
-        sb.append(BACKEND_HEADER).append(": ").append(backend).append("\r\n\r\n");
+        sb.append(BACKEND_HEADER).append(": ").append(backend).append("\r\n");
+        if (instance != null) sb.append(INSTANCE_HEADER).append(": ").append(instance).append("\r\n");
+        sb.append("\r\n");
         out.write(sb.toString().getBytes(StandardCharsets.US_ASCII));
         out.flush();
     }
@@ -193,8 +223,8 @@ final class TunnelHandshake {
      * Validates an upgrade request whose head was already read, for a listener that has the bytes
      * up to and including the empty line. Checks, in order: the line format, a single {@code Host},
      * the request line (exactly {@code path}, {@code GET}, {@code HTTP/1.1}), no body, the upgrade
-     * to {@link #UPGRADE_TOKEN} with {@code Connection: upgrade}, and a single valid {@link
-     * #BACKEND_HEADER}.
+     * to {@link #UPGRADE_TOKEN} with {@code Connection: upgrade}, a single valid {@link
+     * #BACKEND_HEADER}, and at most one valid {@link #INSTANCE_HEADER}.
      *
      * @param head the request head, ending in CRLFCRLF and with nothing after it
      * @param path the upgrade path the request must name exactly
@@ -270,8 +300,8 @@ final class TunnelHandshake {
     /**
      * Validates an upgrade whose request line (a {@code GET} at the upgrade path) was checked
      * already, as {@link #parse(byte[], String)} does after the request line: the version, a
-     * single {@code Host}, no body, the upgrade, at most one {@code Authorization} and a single
-     * valid {@link #BACKEND_HEADER}.
+     * single {@code Host}, no body, the upgrade, at most one {@code Authorization}, a single
+     * valid {@link #BACKEND_HEADER}, and at most one {@link #INSTANCE_HEADER}, a valid one.
      *
      * @param version the request line's version, such as {@code HTTP/1.1}
      * @param headers the request's header fields, in order
@@ -303,6 +333,12 @@ final class TunnelHandshake {
         }
         String backend = headers.get(BACKEND_HEADER);
         if (!isBackendName(backend)) throw new HttpParseException(malformed, "invalid backend name");
+        if (headers.count(INSTANCE_HEADER) > 1) {
+            throw new HttpParseException(malformed, "more than one " + INSTANCE_HEADER);
+        }
+        if (headers.contains(INSTANCE_HEADER) && !org.microproxy.AgentOptions.isInstance(headers.get(INSTANCE_HEADER))) {
+            throw new HttpParseException(malformed, "invalid agent instance");
+        }
         return new Head(headers.get(HttpHeaderNames.HOST), backend, headers);
     }
 

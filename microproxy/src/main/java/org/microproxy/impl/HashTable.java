@@ -106,6 +106,11 @@ abstract sealed class HashTable permits HashTable.Ring, HashTable.Maglev {
                 String prefix = keys.get(i) + "_";
                 for (int c = 0; c < counts[i]; c++) {
                     long h = Xxh64.hash(bytes(prefix + perMember[i]), 0);
+                    // The point's low bits carry the member's index, in place of the hash's own. Two
+                    // points can then sort, or a request's hash fall between them, otherwise than by
+                    // their full hashes only within 2^bits of each other: for a request, a chance of
+                    // about one in 2^40 with 1024 members; or when a client sends as its value a
+                    // point's own name, which moves only its own requests.
                     made[size++] = ((h & ~mask) | i) ^ Long.MIN_VALUE;
                     perMember[i]++;
                 }

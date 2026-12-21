@@ -39,6 +39,12 @@ An agent opens a tunnel on one connection that it dials, in four steps:
     backend, a TLS client certificate that names it, or whatever the relay's `TunnelAuthenticator`
     accepts.
 
+    An agent may also send `MicroProxy-Agent-Instance: <id>`, once, to name its instance: 1 to 64
+    token characters (RFC 9110: letters, digits and ``!#$%&'*+-.^_`|~``). A relay that balances the
+    backend by hash keeps the instance's requests on it across its reconnects (see
+    [Affinity](#affinity)); other relays ignore it. A second field, or an invalid value, is a
+    `400`.
+
     After the request head the agent sends nothing more until it has read the relay's answer. A
     relay that takes agents on its user TLS listener has already read the head with that
     listener's HTTP/1.1 parser, so it refuses an upgrade with any byte after the head.
@@ -65,7 +71,7 @@ An agent opens a tunnel on one connection that it dials, in four steps:
     | `426` | On the tunnel port, the request does not carry `Upgrade: microproxy-tunnel/1` and `Connection: Upgrade`; on a user listener, it carries the `Upgrade` without `Connection: Upgrade`. |
     | `429` | The address has made too many upgrade attempts. |
     | `431` | The request head is longer than the relay accepts. |
-    | `503` | The relay cannot take a tunnel at the moment. |
+    | `503` | The relay cannot take a tunnel at the moment: it is stopping, or the backend or the agent has as many tunnels as the relay allows ([limits](#relay)). |
 
 4. **Swap roles.** On the same connection, after the `101`, the relay is the HTTP/2 client and
     the agent is the HTTP/2 server. The relay sends the connection preface and opens one stream
@@ -147,6 +153,21 @@ Unauthenticated connections are bounded in two ways:
 - **IPv6.** An IPv6 address counts for its `/64`, which one host usually has to itself, so a
   host cannot get a new limit from each of its addresses. The relay tracks up to 16,384 addresses
   at a time; past that, it forgets the one it has tracked longest.
+- **Tunnels per backend and per agent.** A relay can limit the tunnels a backend has at once
+  (`RelayOptions.Builder.maxTunnelsPerBackend`, or `backend(name).maxTunnels(n)` for one backend;
+  `--tunnel-max-tunnels [<backend>=]<n>`, property `tunnel_max_tunnels`), and those of one agent
+  identity over all its backends (`maxTunnelsPerAgent`, `--tunnel-max-tunnels-per-agent`, property
+  `tunnel_max_tunnels_per_agent`). Each limit is from 1 to 16384. Unset, a backend with
+  [hash policies](#affinity) may have 1024 tunnels, which bounds its ring, and any other backend
+  and any agent identity any number.
+  - The per-agent limit is per credential, the identity the authenticator gives: agents that share
+    a token are one identity and share the limit, and a certificate that names several backends
+    has one allowance over all of them.
+  - A tunnel counts from its upgrade being accepted until it closes: one that sent `GOAWAY` counts
+    while its streams finish.
+  - The relay refuses an upgrade beyond either limit with `503`, after authenticating it and
+    before the `101`, and counts it in `cx_overflow`. The upgrade does not count as a failed
+    attempt; the agent retries after its backoff.
 
 Each tunnel serves only the backend it was opened for, so an agent never sees another backend's
 requests. A backend may have several agents, and each new stream goes to the tunnel with the
@@ -332,6 +353,11 @@ shortest one. A refusal is logged at `WARNING`, with a hint about the token for 
 A token that the upgrade cannot carry (it must be a `token68`: letters, digits and `-._~+/`,
 optionally ending in `=`) is logged at `WARNING` as a configuration error and counts as a
 failure; nothing is dialed with it, and the next dial asks the supplier again.
+
+**Instance.** `AgentOptions.Builder.instance(id)` (`--tunnel-instance`) names the agent's
+instance in each upgrade (`MicroProxy-Agent-Instance`). A relay that balances the backend by hash
+keeps the requests that hash to the instance on it, across reconnects (see
+[Affinity](#affinity)); without one, each tunnel is a member of its own.
 
 **What fails at startup.** Besides a missing target and the listener settings below, an agent
 does not start with a backend name that has `_` (`TunnelPrincipal` allows it, but
@@ -598,6 +624,58 @@ On the command line, configure the same probe with `--tunnel-health-check` (prop
 `unhealthy=3`, `healthy=2`), or override any field with
 `--tunnel-health-check /healthz,interval=5s,timeout=2s,unhealthy=3,healthy=2` (units `ms`, `s`, `m`,
 `h`; `off` disables a config file's check).
+
+### Affinity
+
+A backend can send the same requests to the same agent: a session that keeps state in one
+process, such as a notebook kernel, stays with it. Give the relay the backend's hash policies with
+`RelayOptions.Builder.backend(name).hashPolicies(policies)`, or `--tunnel-hash-policy
+<backend>=<policy>` (repeatable, in order; property `tunnel_hash_policy`, entries separated by
+spaces). The policies are a reverse proxy route's ([Balancing by
+hash](reverse-proxy.md#balancing-by-hash)): `header=<name>`, `cookie=<name>[;ttl_ms=<ms>][;path=<path>]`,
+`source_ip` and `query_parameter=<name>`, each with `;terminal` last if terminal. At most one
+of a backend's policies may give a cookie (`ttl_ms`).
+
+```bash
+--tunnel-hash-policy 'notebooks=cookie=nb-affinity;ttl_ms=86400000'
+```
+
+Each request's hash falls to a member of a ring of the backend's agents (Envoy's ring hash, every
+member weighing the same, with 160 points each however many members there are, as ketama
+has). A member is an **agent instance**:
+
+- An agent that names its instance (`AgentOptions.Builder.instance(id)`, `--tunnel-instance <id>`,
+  property `tunnel_instance`; sent as `MicroProxy-Agent-Instance`) is one member with all its
+  tunnels, and stays the same member when they reconnect, the relay restarts, or the agent
+  restarts with the same id. Give it a name that is stable and unique among the backend's agents,
+  such as its host's or pod's. Instances are told apart by the agent's identity too: two agents
+  with different credentials never share a member, whatever they name.
+- An agent that names none is a member per tunnel, so its requests move when that tunnel
+  reconnects.
+
+The request goes on the member's tunnel with the fewest streams. When the member has no tunnel
+with room (all at their stream limit, or paused at `SETTINGS_MAX_CONCURRENT_STREAMS` 0), or the
+request has no hash (no policy found a value), it goes to the backend's tunnel with the fewest
+streams, as without policies. A paused tunnel stays a member: its requests come back once it
+takes streams again, and no other request moves. A tunnel that leaves the request unprocessed is avoided as before: the request goes
+again on another of the member's tunnels if it has one. Members join and leave the ring as their
+first tunnel connects and their last goes away (`GOAWAY`) or closes. A member that joins takes
+requests from the others, and one that leaves gives its own to them, but no request moves between
+two members that stay.
+
+Affinity is best effort: while members join or leave, a request can land on another member. The
+relay picks the member under the lock that reserves the stream; if the members changed since its
+ring was made, or the member's tunnel went away before it took the stream, it picks once more on
+the new ring, and after that goes to the tunnel with the fewest streams.
+
+A cookie policy with `ttl_ms` gives a request without the cookie a new random one, set on its
+response (`HttpOnly`, and `Secure` over TLS), unless the response sets that cookie itself. A
+`CONNECT` through the relay, and a WebSocket over HTTP/2 or HTTP/3 (an extended `CONNECT`), is
+balanced by its hash too, but never gets a cookie: a policy's made one leaves it unbalanced.
+
+The relay counts each stream of a request with a hash in `affinity_hit` (on its member) or
+`affinity_miss` (another; also when the members changed again while it picked once more), and `/tunnels`
+shows the instance each tunnel named.
 
 ## Authentication
 
@@ -922,6 +1000,8 @@ part is their kind.
 | `cx_active`, `cx_total` | relay, agent | tunnels open now, and opened |
 | `rq_active`, `rq_total` | relay | streams open now on the backend's tunnels, and user requests (and `CONNECT`s) sent down them; a request sent again, on another agent or by the retry policy, counts again |
 | `no_agent` | relay | user requests answered `503` with the `UH` flag because the backend had no agent, or only paused ones |
+| `affinity_hit`, `affinity_miss` | relay | streams of requests with a hash ([Affinity](#affinity)) on the agent instance it fell to, or on another because that one had no room |
+| `cx_overflow` | relay | upgrades refused `503` because the backend or the agent had as many tunnels as the relay allows ([Relay](#relay)) |
 | `reconnects` | agent | tunnels opened again after an earlier one closed or failed |
 
 Backends are bounded as clusters are: at most `--stats-max-clusters` (100 by default) have stats of
@@ -933,18 +1013,19 @@ The relay's admin listener lists the connected agents with `/tunnels` (`?format=
 by backend, oldest first: each agent's identity (for a token, its source and entry number, such
 as `tunnel-tokens#1`; for a certificate, its subject), the address it connected from,
 when it connected and its age in seconds, the streams open on its tunnel, the requests sent down
-it, and whether it is going away (it sent GOAWAY, or is closing):
+it, the [instance](#affinity) it named, and whether it is going away (it sent GOAWAY, or is
+closing):
 
 ```
-notebooks::tunnel-tokens#1::203.0.113.7:51234::age_seconds=3612.5::active_streams=2::requests=1840
+notebooks::tunnel-tokens#1::203.0.113.7:51234::age_seconds=3612.5::active_streams=2::requests=1840::instance=nb-1
 notebooks::tunnel-tokens#2::198.51.100.4:40112::age_seconds=12.031::active_streams=0::requests=3::going_away
 ```
 
 `/listeners` shows the tunnel port as `<name>_tunnel`, and `/config_dump` shows the relay's
 settings (`relay`: tunnel port and address, whether agents may use the user listener, path,
 authenticator by class, agents' CAs, default backend, routes, declared backends, user authenticator
-by class, per-backend access rules, keepalive) or the
-agent's (`agent`: relays, backend, target, connections, backoff, outbound proxy, health check, user
+by class, per-backend access rules and hash policies, keepalive) or the
+agent's (`agent`: relays, backend, instance, target, connections, backoff, outbound proxy, health check, user
 forwarding, `Authorization` stripping, TCP ports and host), with tokens, the agent's client key and
 proxy credentials `[redacted]`. See [Admin endpoints](../reference/admin-api.md).
 
