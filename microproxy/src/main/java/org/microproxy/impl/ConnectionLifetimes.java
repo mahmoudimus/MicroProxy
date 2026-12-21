@@ -4,6 +4,7 @@ import java.time.Duration;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * The timers of client connections' lifetime limits, one scheduler per server: when a connection's
@@ -20,6 +21,8 @@ import java.util.concurrent.TimeUnit;
 final class ConnectionLifetimes {
 
     private final String name;
+    /** Guards the fields below. */
+    private final ReentrantLock lock = new ReentrantLock();
     private ScheduledThreadPoolExecutor timer;
     private boolean closed;
 
@@ -33,27 +36,37 @@ final class ConnectionLifetimes {
      *
      * @return the timer, to cancel when the connection closes first; null once the server stopped
      */
-    synchronized ScheduledFuture<?> schedule(Runnable task, Duration delay) {
-        if (closed) return null;
-        if (timer == null) {
-            timer = new ScheduledThreadPoolExecutor(1, r -> {
-                Thread t = new Thread(r, name + "-lifetimes");
-                t.setDaemon(true);
-                return t;
-            });
-            timer.setRemoveOnCancelPolicy(true);
+    ScheduledFuture<?> schedule(Runnable task, Duration delay) {
+        lock.lock();
+        try {
+            if (closed) return null;
+            if (timer == null) {
+                timer = new ScheduledThreadPoolExecutor(1, r -> {
+                    Thread t = new Thread(r, name + "-lifetimes");
+                    t.setDaemon(true);
+                    return t;
+                });
+                timer.setRemoveOnCancelPolicy(true);
+            }
+            return timer.schedule(() -> {
+                Thread.ofVirtual().name(name + "-lifetime").start(task);
+            }, nanos(delay), TimeUnit.NANOSECONDS);
+        } finally {
+            lock.unlock();
         }
-        return timer.schedule(() -> {
-            Thread.ofVirtual().name(name + "-lifetime").start(task);
-        }, nanos(delay), TimeUnit.NANOSECONDS);
     }
 
     /** Stops the scheduler: its timers are cancelled, and no more are made. */
-    synchronized void close() {
-        closed = true;
-        if (timer == null) return;
-        for (Runnable pending : timer.shutdownNow()) {
-            if (pending instanceof ScheduledFuture<?> f) f.cancel(false);
+    void close() {
+        lock.lock();
+        try {
+            closed = true;
+            if (timer == null) return;
+            for (Runnable pending : timer.shutdownNow()) {
+                if (pending instanceof ScheduledFuture<?> f) f.cancel(false);
+            }
+        } finally {
+            lock.unlock();
         }
     }
 

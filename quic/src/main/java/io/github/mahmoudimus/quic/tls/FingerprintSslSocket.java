@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.locks.ReentrantLock;
 import javax.net.ssl.HandshakeCompletedEvent;
 import javax.net.ssl.HandshakeCompletedListener;
 import javax.net.ssl.SNIHostName;
@@ -41,6 +42,11 @@ final class FingerprintSslSocket extends SSLSocket implements FingerprintSocket 
     static final String TLS13 = "TLSv1.3";
     static final String TLS12 = "TLSv1.2";
 
+    /**
+     * Held while configuring, through the handshake, and while closing. Not a monitor: before JDK 24 a virtual
+     * thread that waits for the server holding one keeps its carrier, and a few slow servers stop all the others.
+     */
+    private final ReentrantLock lock = new ReentrantLock();
     private final FingerprintSslContext.Settings settings;
     private final Socket plain;
     private final String host;
@@ -90,9 +96,22 @@ final class FingerprintSslSocket extends SSLSocket implements FingerprintSocket 
     // --- the handshake ---
 
     @Override
-    public synchronized void startHandshake() throws IOException {
+    public void startHandshake() throws IOException {
+        Runnable completed;
+        lock.lock();
+        try {
+            completed = handshake();
+        } finally {
+            lock.unlock();
+        }
+        // (Without the lock: a listener may wait for another thread that uses the socket.)
+        if (completed != null) completed.run();
+    }
+
+    /** Does the handshake, and returns what tells its listeners; null if it was done before. */
+    private Runnable handshake() throws IOException {
         if (failure != null) throw failure;
-        if (session != null) return;
+        if (session != null) return null;
         if (closed) throw new SocketException("Socket is closed");
         if (!Arrays.asList(enabledProtocols).contains(TLS13)) {
             // a browser's hello offers TLS 1.3; TLS 1.2 alone would be another fingerprint
@@ -124,18 +143,24 @@ final class FingerprintSslSocket extends SSLSocket implements FingerprintSocket 
             throw failure;
         }
         connection = c;
-        session = new FingerprintSslSession(c, host, port);
+        FingerprintSslSession made = new FingerprintSslSession(c, host, port);
+        // (Those there are before another thread can see the session.)
+        List<HandshakeCompletedListener> told = List.copyOf(listeners);
+        session = made;
         in = new TlsInput();
         out = new TlsOutput();
-        if (!listeners.isEmpty()) {
-            HandshakeCompletedEvent event = new HandshakeCompletedEvent(this, session);
-            for (HandshakeCompletedListener l : listeners) l.handshakeCompleted(event);
-        }
+        HandshakeCompletedEvent event = new HandshakeCompletedEvent(this, made);
+        return () -> told.forEach(l -> l.handshakeCompleted(event));
     }
 
     @Override
-    public synchronized boolean echAccepted() {
-        return connection != null && connection.echAccepted();
+    public boolean echAccepted() {
+        lock.lock();
+        try {
+            return connection != null && connection.echAccepted();
+        } finally {
+            lock.unlock();
+        }
     }
 
     /** The JDK's exception, and message, for a failed handshake. */
@@ -217,18 +242,32 @@ final class FingerprintSslSocket extends SSLSocket implements FingerprintSocket 
     // --- configuration ---
 
     @Override
-    public synchronized SSLParameters getSSLParameters() {
-        SSLParameters copy = new SSLParameters(parameters.getCipherSuites(), enabledProtocols.clone());
-        copy.setServerNames(parameters.getServerNames());
-        copy.setApplicationProtocols(parameters.getApplicationProtocols());
-        copy.setEndpointIdentificationAlgorithm(parameters.getEndpointIdentificationAlgorithm());
-        copy.setUseCipherSuitesOrder(parameters.getUseCipherSuitesOrder());
-        copy.setAlgorithmConstraints(parameters.getAlgorithmConstraints());
-        return copy;
+    public SSLParameters getSSLParameters() {
+        lock.lock();
+        try {
+            SSLParameters copy = new SSLParameters(parameters.getCipherSuites(), enabledProtocols.clone());
+            copy.setServerNames(parameters.getServerNames());
+            copy.setApplicationProtocols(parameters.getApplicationProtocols());
+            copy.setEndpointIdentificationAlgorithm(parameters.getEndpointIdentificationAlgorithm());
+            copy.setUseCipherSuitesOrder(parameters.getUseCipherSuitesOrder());
+            copy.setAlgorithmConstraints(parameters.getAlgorithmConstraints());
+            return copy;
+        } finally {
+            lock.unlock();
+        }
     }
 
     @Override
-    public synchronized void setSSLParameters(SSLParameters params) {
+    public void setSSLParameters(SSLParameters params) {
+        lock.lock();
+        try {
+            configure(params);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private void configure(SSLParameters params) {
         String endpoint = params.getEndpointIdentificationAlgorithm();
         if (endpoint != null && !endpoint.isEmpty() && !"HTTPS".equalsIgnoreCase(endpoint)) {
             throw new IllegalArgumentException("Unsupported endpoint identification algorithm: " + endpoint);
@@ -263,14 +302,24 @@ final class FingerprintSslSocket extends SSLSocket implements FingerprintSocket 
     }
 
     @Override
-    public synchronized String[] getEnabledCipherSuites() {
-        return parameters.getCipherSuites();
+    public String[] getEnabledCipherSuites() {
+        lock.lock();
+        try {
+            return parameters.getCipherSuites();
+        } finally {
+            lock.unlock();
+        }
     }
 
     @Override
-    public synchronized void setEnabledCipherSuites(String[] suites) {
-        validateCipherSuites(suites);
-        parameters.setCipherSuites(suites);
+    public void setEnabledCipherSuites(String[] suites) {
+        lock.lock();
+        try {
+            validateCipherSuites(suites);
+            parameters.setCipherSuites(suites);
+        } finally {
+            lock.unlock();
+        }
     }
 
     private void validateCipherSuites(String[] suites) {
@@ -287,14 +336,24 @@ final class FingerprintSslSocket extends SSLSocket implements FingerprintSocket 
     }
 
     @Override
-    public synchronized String[] getEnabledProtocols() {
-        return enabledProtocols.clone();
+    public String[] getEnabledProtocols() {
+        lock.lock();
+        try {
+            return enabledProtocols.clone();
+        } finally {
+            lock.unlock();
+        }
     }
 
     @Override
-    public synchronized void setEnabledProtocols(String[] protocols) {
-        validateProtocols(protocols);
-        enabledProtocols = protocols.clone();
+    public void setEnabledProtocols(String[] protocols) {
+        lock.lock();
+        try {
+            validateProtocols(protocols);
+            enabledProtocols = protocols.clone();
+        } finally {
+            lock.unlock();
+        }
     }
 
     private void validateProtocols(String[] protocols) {
@@ -409,17 +468,22 @@ final class FingerprintSslSocket extends SSLSocket implements FingerprintSocket 
     // --- the socket underneath ---
 
     @Override
-    public synchronized void close() throws IOException {
-        if (closed) return;
-        closed = true;
-        if (connection != null) {
-            try {
-                connection.closeWrite();
-            } catch (IOException ignored) {
-                // closing anyway
+    public void close() throws IOException {
+        lock.lock();
+        try {
+            if (closed) return;
+            closed = true;
+            if (connection != null) {
+                try {
+                    connection.closeWrite();
+                } catch (IOException ignored) {
+                    // closing anyway
+                }
             }
+            if (autoClose) plain.close();
+        } finally {
+            lock.unlock();
         }
-        if (autoClose) plain.close();
     }
 
     private void closeQuietly() {

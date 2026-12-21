@@ -1239,7 +1239,7 @@ final class ClientConnection implements Runnable {
     /** For an agent's tunnel ({@link #limitTunnelStreams}): the stream limit to advertise; -1 for the options'. */
     private volatile int tunnelStreamLimit = -1;
     /** Serializes {@link #applyTunnelStreamLimit}, so the last call sends the latest limit. */
-    private final Object tunnelStreamLimitLock = new Object();
+    private final ReentrantLock tunnelStreamLimitLock = new ReentrantLock();
     /** For an agent's tunnel ({@link #agentTunnelName(String)}): its name on the flows of its requests; null otherwise. */
     private volatile String agentTunnelName;
     /**
@@ -1548,10 +1548,14 @@ final class ClientConnection implements Runnable {
 
     /** Hands {@link #tunnelStreamLimit} to the HTTP/2 connection, once there is one. */
     private void applyTunnelStreamLimit() {
-        synchronized (tunnelStreamLimitLock) {
+        // (No monitor: the SETTINGS may wait for a relay that reads nothing.)
+        tunnelStreamLimitLock.lock();
+        try {
             Http2Connection h2 = http2;
             int limit = tunnelStreamLimit;
             if (h2 != null && limit >= 0) h2.limitStreams(limit);
+        } finally {
+            tunnelStreamLimitLock.unlock();
         }
     }
 

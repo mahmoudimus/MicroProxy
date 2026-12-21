@@ -40,6 +40,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.locks.ReentrantLock;
 import javax.net.ssl.X509KeyManager;
 import javax.net.ssl.X509TrustManager;
 
@@ -198,7 +199,8 @@ final class TlsClientConnection {
     private int keyUpdatesReceived;
     private boolean readClosed;
     private boolean writeClosed;
-    private final Object writeLock = new Object();
+    /** Held while writing. (Not a monitor: before JDK 24 a virtual thread that waits holding one keeps its carrier.) */
+    private final ReentrantLock writeLock = new ReentrantLock();
 
     /** Where an ECH offer stands (RFC 9849 section 6.1.4). */
     private enum Ech {
@@ -1124,11 +1126,14 @@ final class TlsClientConnection {
                 throw TlsAlert.unexpectedMessage("got " + HandshakeType.name(buffered[0] & 0xff) + " after a TLS 1.2 handshake");
             }
             // a HelloRequest: renegotiation is declined with a warning (RFC 5746 section 4.5)
-            synchronized (writeLock) {
+            writeLock.lock();
+            try {
                 if (!writeClosed) {
                     records.write(TlsRecordLayer.ALERT, new byte[] {1, 100});
                     records.flush();
                 }
+            } finally {
+                writeLock.unlock();
             }
             return true;
         }
@@ -1152,9 +1157,12 @@ final class TlsClientConnection {
         records.readKeys(suite, serverApplicationSecret);
         keyUpdatesReceived++;
         if (update.requestUpdate() == 1) {
-            synchronized (writeLock) {
+            writeLock.lock();
+            try {
                 if (writeClosed) return;
                 updateWriteKeys();
+            } finally {
+                writeLock.unlock();
             }
         }
     }
@@ -1193,22 +1201,28 @@ final class TlsClientConnection {
     /** Writes application data, in records of at most 2^14 bytes, and flushes. */
     void write(byte[] data, int off, int len) throws IOException {
         if (!handshakeDone) throw new IllegalStateException("handshake not done");
-        synchronized (writeLock) {
+        writeLock.lock();
+        try {
             if (writeClosed) throw new IOException("the TLS connection is closed for writing");
             if (len > 0) {
                 records.write(TlsRecordLayer.APPLICATION_DATA, Arrays.copyOfRange(data, off, off + len), this::updateWriteKeys);
             }
             records.flush();
+        } finally {
+            writeLock.unlock();
         }
     }
 
     /** Sends close_notify, once. */
     void closeWrite() throws IOException {
-        synchronized (writeLock) {
+        writeLock.lock();
+        try {
             if (writeClosed) return;
             writeClosed = true;
             records.write(TlsRecordLayer.ALERT, new byte[] {1, TlsAlert.CLOSE_NOTIFY});
             records.flush();
+        } finally {
+            writeLock.unlock();
         }
     }
 
@@ -1246,7 +1260,8 @@ final class TlsClientConnection {
     private TlsAlertException fail(QuicException e, byte[] retryConfigs) {
         int alert = TlsAlert.fromErrorCode(e.code());
         if (alert < 0) alert = TlsAlert.INTERNAL_ERROR;
-        synchronized (writeLock) {
+        writeLock.lock();
+        try {
             if (!writeClosed) {
                 writeClosed = true;
                 try {
@@ -1256,6 +1271,8 @@ final class TlsClientConnection {
                     // the connection is going away anyway
                 }
             }
+        } finally {
+            writeLock.unlock();
         }
         readClosed = true;
         return new TlsAlertException(alert, false, e.getMessage(), e, retryConfigs);

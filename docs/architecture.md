@@ -130,7 +130,9 @@ A few rules keep this safe on JDK 21, where a virtual thread that blocks inside 
 pins its carrier thread:
 
 - Blocking code paths use `ReentrantLock` instead of `synchronized`.
-- The tests run with `-Djdk.tracePinnedThreads=short` to catch pinning.
+- On JDK 21 to 23 the tests record, with Flight Recorder, every virtual thread that waits without
+  letting its carrier go. `java scripts/ci/PinnedThreads.java`, which CI runs after them, fails if
+  MicroProxy's own code held a monitor meanwhile. (`Object.wait()` is not recorded.)
 - On JDK 24+ (JEP 491), `synchronized` no longer pins, so user filters written with
   `synchronized` are fine there too.
 

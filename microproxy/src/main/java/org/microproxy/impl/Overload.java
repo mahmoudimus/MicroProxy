@@ -96,8 +96,10 @@ final class Overload implements NotificationListener {
     /** Runs when the scale of {@code reduce_timeouts} has changed; null for nothing. */
     private volatile Runnable timeoutsScaled;
     private final CountDownLatch stopped = new CountDownLatch(1);
-    /** Callbacks that follow a garbage collection's refresh and have not ended: stop() waits for them. Guarded by itself. */
-    private final int[] callbacks = new int[1];
+    /** Callbacks that follow a garbage collection's refresh and have not ended: stop() waits for them. */
+    private int callbacks;
+    private final ReentrantLock callbacksLock = new ReentrantLock();
+    private final Condition callbacksEnded = callbacksLock.newCondition();
     private final List<NotificationEmitter> emitters = new ArrayList<>();
     private Thread timer;
 
@@ -382,8 +384,11 @@ final class Overload implements NotificationListener {
                 heapAfterGc = afterGc;
                 timeoutsChanged = measure();
                 if (timeoutsChanged) {
-                    synchronized (callbacks) {
-                        callbacks[0]++;
+                    callbacksLock.lock();
+                    try {
+                        callbacks++;
+                    } finally {
+                        callbacksLock.unlock();
                     }
                 }
             } finally {
@@ -393,8 +398,11 @@ final class Overload implements NotificationListener {
                 try {
                     timeoutsScaled();
                 } finally {
-                    synchronized (callbacks) {
-                        if (--callbacks[0] == 0) callbacks.notifyAll();
+                    callbacksLock.lock();
+                    try {
+                        if (--callbacks == 0) callbacksEnded.signalAll();
+                    } finally {
+                        callbacksLock.unlock();
                     }
                 }
             }
@@ -578,18 +586,13 @@ final class Overload implements NotificationListener {
         // Waits out a refresh a notification started before the count down, and what follows it.
         lock.lock();
         lock.unlock();
-        boolean interrupted = false;
-        synchronized (callbacks) {
-            while (callbacks[0] > 0) {
-                try {
-                    callbacks.wait();
-                } catch (InterruptedException e) {
-                    // (The server's stop comes with its interrupt restored: waited out all the same, and kept.)
-                    interrupted = true;
-                }
-            }
+        callbacksLock.lock();
+        try {
+            // (The server's stop comes with its interrupt restored: waited out all the same, and kept.)
+            while (callbacks > 0) callbacksEnded.awaitUninterruptibly();
+        } finally {
+            callbacksLock.unlock();
         }
-        if (interrupted) Thread.currentThread().interrupt();
         Thread t = timer;
         if (t != null) {
             try {
@@ -601,8 +604,8 @@ final class Overload implements NotificationListener {
     }
 
     /** {@return what stop() waits on for callbacks to end} For tests. */
-    Object callbacksMonitor() {
-        return callbacks;
+    Object callbacksEnded() {
+        return callbacksEnded;
     }
 
     /** {@return how many garbage collectors this listens to} For tests. */

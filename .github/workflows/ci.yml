@@ -73,6 +73,10 @@ jobs:
           -Dotel.interop.python=python -Dotel.interop.required=true
           -Dgrpc.interop.python=python -Dgrpc.interop.required=true
           -Dmicroproxy.dns.live=true
+      - name: Check that no virtual thread waited holding one of MicroProxy's monitors
+        # Recorded by the tests before JDK 24, where such a thread keeps its carrier.
+        if: ${{ matrix.java == '21' && !cancelled() }}
+        run: java scripts/ci/PinnedThreads.java
 
   h2spec:
     # HTTP/2 conformance (h2spec, pinned) against the proxy's h2c listener: shared with HTTP/1, and

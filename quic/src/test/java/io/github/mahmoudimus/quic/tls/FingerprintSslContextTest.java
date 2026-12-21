@@ -148,6 +148,27 @@ class FingerprintSslContextTest {
         return FingerprintSslContext.builder(BrowserProfiles.chrome156()).trustManager(trust).build();
     }
 
+    /** One that waits for another thread's use of the socket, which the handshake must not hold up. */
+    @Test
+    void aHandshakeListenerIsCalledOnceAndWithoutTheSocketsLock() throws Exception {
+        serveTls(TestCerts.CA.issue(KeyType.P256, HOST), p -> {});
+        try (SSLSocket socket = layered(chrome(pkix(TestCerts.CA.certificate)), HOST, List.of())) {
+            List<String> protocols = new java.util.concurrent.CopyOnWriteArrayList<>();
+            socket.addHandshakeCompletedListener(event -> {
+                CompletableFuture<String[]> other = CompletableFuture.supplyAsync(socket::getEnabledProtocols);
+                try {
+                    protocols.add(event.getSession().getProtocol() + " " + other.get(10, TimeUnit.SECONDS)[0]);
+                } catch (Exception e) {
+                    protocols.add(e.toString());
+                }
+            });
+            socket.startHandshake();
+            socket.startHandshake();
+            socket.getInputStream();
+            assertEquals(List.of("TLSv1.3 TLSv1.3"), protocols);
+        }
+    }
+
     @Test
     void handshakesAndCarriesDataLikeAJdkSocket() throws Exception {
         CompletableFuture<SSLSocket> accepted = serveTls(TestCerts.CA.issue(KeyType.P256, HOST), p -> {});
