@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.microproxy.TestSupport.echoedUri;
 
 import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
 import com.sun.net.httpserver.HttpsConfigurator;
 import com.sun.net.httpserver.HttpsServer;
 import io.github.mahmoudimus.http2.ErrorCode;
@@ -17,6 +18,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -24,7 +26,10 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.microproxy.http.HttpObject;
+import org.microproxy.impl.WindowProbe;
 import org.microproxy.tls.CertificateAuthority;
 import org.microproxy.tls.CertificateAuthorityMitmManager;
 
@@ -189,6 +194,99 @@ class Http2ProtocolTest {
             assertEquals(431, h2.response(1).status());
             h2.get(3, "/small");
             assertEquals("/small", echoedUri(h2.response(3).text()));
+        }
+    }
+
+    /**
+     * A frame that uses up the client's window is sent though more of the body is to be written: the
+     * client opens it for the data it gets. With a window of one byte, that is so of every frame,
+     * the last of each chunk of the server's included.
+     */
+    @Test
+    void whatUsesUpTheWindowIsSentBeforeTheProxyWaitsForMore() throws IOException {
+        int length = 20_000;
+        HttpServer plain = TestSupport.origin(exchange -> {
+            exchange.sendResponseHeaders(200, 0); // (in chunks)
+            try (var out = exchange.getResponseBody()) {
+                out.write(new byte[length]);
+            }
+        });
+        proxy = TestBootstrap.bootstrap().withPort(0).withHttp2Cleartext(true)
+                .withHttp2Options(Http2Options.builder().maxWindowUpdates(3 * length).build()).start();
+        try (H2TestClient h2 = cleartext(plain)) {
+            h2.writer.writeSettings(Map.of(Http2Settings.INITIAL_WINDOW_SIZE, 1L));
+            h2.get(1, "/body");
+            for (int got = 0; got < length; got++) {
+                assertEquals(1, dataOf(h2, 1, 1));
+                h2.writer.writeWindowUpdate(0, 1);
+                h2.writer.writeWindowUpdate(1, 1);
+                h2.writer.flush();
+            }
+        } finally {
+            plain.stop(0);
+        }
+    }
+
+    private H2TestClient cleartext(HttpServer server) throws IOException {
+        return H2TestClient.cleartext(proxy.getListenAddress(), "127.0.0.1:" + server.getAddress().getPort()).handshake();
+    }
+
+    private static int dataOf(H2TestClient h2, int id, int bytes) throws IOException {
+        int got = 0;
+        while (got < bytes) {
+            got += ((Frame.Data) h2.awaitFrame(f -> f instanceof Frame.Data d && d.streamId() == id)).data().length;
+        }
+        return got;
+    }
+
+    /**
+     * A stream that used up the connection's window, and has more to write but not yet, holds none of
+     * it back: another stream waits for more window, which comes once the client has it all. That is
+     * so whether the other began to wait after the last frame was written or before.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void whatUsesUpTheConnectionsWindowIsSentThoughItsStreamDoesNotWait(boolean waitsBefore) throws Exception {
+        CountDownLatch end = new CountDownLatch(1);
+        HttpServer heads = TestSupport.origin(exchange -> {
+            exchange.sendResponseHeaders(200, 0);
+            exchange.getResponseBody().flush();
+            try {
+                end.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        proxy = TestBootstrap.bootstrap().withPort(0).withHttp2Cleartext(true).start();
+        try (H2TestClient h2 = cleartext(heads); var threads = Executors.newVirtualThreadPerTaskExecutor()) {
+            try {
+                h2.writer.writeSettings(Map.of(Http2Settings.INITIAL_WINDOW_SIZE, 1L << 20));
+                for (int id = 1; id <= 3; id += 2) {
+                    h2.get(id, "/");
+                    int stream = id;
+                    h2.awaitFrame(f -> f instanceof Frame.Headers h && h.streamId() == stream);
+                }
+                WindowProbe windows = new WindowProbe(proxy);
+                windows.write(1, 65_435);
+                if (waitsBefore) windows.holdLastWrite();
+                var most = threads.submit(() -> windows.write(1, 100));
+                TestSupport.eventually("the connection's window used up", () -> windows.left() == 0);
+                if (!waitsBefore) most.get(30, TimeUnit.SECONDS);
+                var other = threads.submit(() -> windows.write(3, 1));
+                TestSupport.eventually("the other stream waiting", () -> windows.waiting() == 1);
+                WindowProbe.letGo();
+                most.get(30, TimeUnit.SECONDS);
+                assertEquals(65_535, dataOf(h2, 1, 65_535));
+                h2.writer.writeWindowUpdate(0, 65_535);
+                h2.writer.flush();
+                other.get(30, TimeUnit.SECONDS);
+            } finally {
+                WindowProbe.letGo(); // (else the thread that writes would never end)
+                end.countDown();
+                proxy.abort();
+            }
+        } finally {
+            heads.stop(0);
         }
     }
 

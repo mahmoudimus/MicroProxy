@@ -136,7 +136,7 @@ final class Http2Connection extends Http2Endpoint {
     private long rateWindowStart = System.nanoTime();
 
     // Guarded by stateLock.
-    private final Map<Integer, Http2StreamChannel> streams = new HashMap<>();
+    final Map<Integer, Http2StreamChannel> streams = new HashMap<>();
     /** How each recently closed stream ended: {@link #CLOSED_HERE}, {@link #RESET_BY_CLIENT} or {@link #ANSWERED}. */
     private final Map<Integer, Integer> recentlyClosed = new LinkedHashMap<>(64, 0.75f, false) {
         @Override

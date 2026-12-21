@@ -228,15 +228,18 @@ Writing frames, send flow control, SETTINGS and PING are `Http2Endpoint`'s, whic
 - **Locks.** `writeLock` serializes writing: the `FrameWriter`, the `HpackEncoder` (a header block
   is encoded and written under one hold, so blocks reach the client in encoding order) and the
   socket. `stateLock` guards the stream map, the `FlowController` windows and each stream's
-  buffered request data; it is never held while writing, and never taken while `writeLock` is
-  held. Stream threads wait on its conditions: their own for request data (and resets), the
-  connection's `windowOpened` for send window. There is no `synchronized`.
+  buffered request data. A thread that needs both takes `writeLock` first, then `stateLock`, never
+  the other way round, and nothing is written or flushed under `stateLock`. Stream threads wait on its
+  conditions: their own for request data (and resets), the connection's `windowOpened` for send
+  window. There is no `synchronized`.
 - **Flow control.** DATA from the client is debited from the windows and buffered per stream
   (an `ArrayDeque` of the frames' arrays), at most the stream's window; the stream's body reads
   (`MessageBody`) credit the windows back with WINDOW_UPDATE once half a window has been read.
   Data that will never be read (a stream that ended or was reset) is credited back to the
   connection. Response DATA waits until the stream and the connection both have window, in frames
-  of at most 16 KiB (or the client's SETTINGS_MAX_FRAME_SIZE if smaller).
+  of at most 16 KiB (or the client's SETTINGS_MAX_FRAME_SIZE if smaller). While more of the response
+  is at hand, a frame may stay in the output buffer; one that leaves nothing of either window is
+  flushed as it is written, since the client may open them only for what it got.
 - **Ending streams.** END_STREAM in both directions closes a stream; a stream whose response is
   complete while the client still sends gets `RST_STREAM NO_ERROR`, one abandoned by the exchange
   `CANCEL` or `INTERNAL_ERROR`. A client's RST_STREAM marks the stream reset (its waits and writes
@@ -423,9 +426,9 @@ other exchanges. `proxyRequest` first asks `Http2Origins.stream` for a stream; `
 - **Threads.** A virtual thread per connection reads frames (`readFrames`); exchange threads write
   their own requests and wait for their stream's response heads and data. The shared timer closes
   connections idle for the idle timeout, and ones whose writes stall.
-- **Locks.** `writeLock` and `stateLock` as in `Http2Endpoint`, with one exception: a stream gets its
-  id under `writeLock` as its HEADERS are written (`open`), taking `stateLock` briefly to register
-  it, so ids reach the server in order; `writeLock` is never taken under `stateLock`.
+- **Locks.** `writeLock` and `stateLock` as in `Http2Endpoint`. A stream gets its id under `writeLock`
+  as its HEADERS are written (`open`), taking `stateLock` briefly to register it, so ids reach the
+  server in order.
   `Http2Origins.lock` may be held while taking a connection's `stateLock` (to reserve a stream),
   never the other way round. No `synchronized`.
 - **Flow control.** A stream's response data is buffered up to its window and credited back

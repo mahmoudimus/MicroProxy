@@ -71,6 +71,8 @@ final class H2TestOrigin implements AutoCloseable {
         boolean cleartext;
         /** Answer the client's PINGs; off, they go unanswered, as from a peer that hung. */
         volatile boolean answerPings = true;
+        /** SETTINGS_INITIAL_WINDOW_SIZE; null for the default. */
+        Integer initialWindowSize;
         /** Address to bind the test listener to; loopback by default. */
         java.net.InetAddress bindAddress = TestSupport.LOOPBACK;
     }
@@ -322,6 +324,9 @@ final class H2TestOrigin implements AutoCloseable {
                 Map<Integer, Long> settings = new LinkedHashMap<>();
                 if (options.maxConcurrentStreams != Http2Settings.UNLIMITED) {
                     settings.put(Http2Settings.MAX_CONCURRENT_STREAMS, options.maxConcurrentStreams);
+                }
+                if (options.initialWindowSize != null) {
+                    settings.put(Http2Settings.INITIAL_WINDOW_SIZE, (long) options.initialWindowSize);
                 }
                 if (options.enableConnectProtocol) settings.put(Http2Settings.ENABLE_CONNECT_PROTOCOL, 1L);
                 writer.writeSettings(settings);
