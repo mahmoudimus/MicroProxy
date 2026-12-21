@@ -434,6 +434,9 @@ other exchanges. `proxyRequest` first asks `Http2Origins.stream` for a stream; `
 - **Flow control.** A stream's response data is buffered up to its window and credited back
   (`consumed`) only as the exchange reads it; the connection's window is credited back as data
   arrives, so a stalled stream holds up no other.
+- **Late frames.** HEADERS and DATA for a stream that closed are ignored, however long ago it did: a
+  server may answer a cancelled request until it reads the RST_STREAM. Those of a stream that was
+  never opened are a connection error.
 - **Failures.** `GOAWAY` stops new streams and fails those above its last stream id with
   `Unprocessed`; `REFUSED_STREAM` too. Other resets and connection errors fail their streams with
   plain `IOException`s, which the exchange logic turns into `ServerFailure`s (502, or a reset
