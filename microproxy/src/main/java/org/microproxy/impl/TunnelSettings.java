@@ -76,7 +76,7 @@ public final class TunnelSettings {
     static final List<String> AGENT_KEYS = List.of("tunnel_backend", "tunnel_instance", "tunnel_to", "tunnel_connections",
             "tunnel_token", "tunnel_token_file", "tunnel_token_env", "tunnel_client_cert", "tunnel_client_key",
             "tunnel_client_key_password", "tunnel_via", "tunnel_no_proxy", "tunnel_health_check",
-            "tunnel_forward_user", "tunnel_strip_authorization", "tunnel_tcp_ports");
+            "tunnel_http2", "tunnel_forward_user", "tunnel_strip_authorization", "tunnel_tcp_ports");
     /** The keys both take. */
     static final List<String> SHARED_KEYS = List.of("tunnel_allow_plaintext");
     /** The keys that give an agent's token: at most one in each source. */
@@ -412,6 +412,7 @@ public final class TunnelSettings {
         }
         set(s, "tunnel_health_check", names, v -> a.healthCheck(parseHealthCheck(v)));
         set(s, "tunnel_allow_plaintext", names, v -> a.allowPlaintextForTests(bool(v)));
+        set(s, "tunnel_http2", names, v -> a.http2(bool(v)));
         set(s, "tunnel_forward_user", names, v -> a.forwardUser(bool(v)));
         set(s, "tunnel_strip_authorization", names, v -> a.stripAuthorization(bool(v)));
         set(s, "tunnel_tcp_ports", names, v -> a.tcpPorts(ports(v)));

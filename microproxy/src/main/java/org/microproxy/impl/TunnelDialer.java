@@ -26,7 +26,8 @@ import org.microproxy.tls.SslContexts;
 /**
  * Opens the connections an agent's tunnels run on ({@link TunnelAgent}): TCP to a relay, then TLS
  * as a client with the agent's {@linkplain AgentOptions#trust() TLS context} (the JVM's default
- * without one), the relay's host as SNI, ALPN {@code http/1.1} and HTTPS endpoint identification,
+ * without one), the relay's host as SNI, ALPN {@code http/1.1} (with {@link AgentOptions#http2()}
+ * {@code h2} before it) and HTTPS endpoint identification,
  * so a relay must present a certificate valid for the host its URI names. With {@link
  * AgentOptions#clientKeyMaterial()} it presents that client certificate whenever the relay asks for
  * one ({@link TunnelTls#agentContext}), and checks the relay with the trust of the agent's context.
@@ -159,6 +160,8 @@ final class TunnelDialer {
     }
 
     private final SSLContext context;
+    /** What is offered to a relay in TLS (ALPN). */
+    private final String[] protocols;
     /** The outbound proxy, or null to dial every relay directly. */
     private final Via via;
     private final NoProxyRules noProxy;
@@ -198,6 +201,7 @@ final class TunnelDialer {
             trust = TunnelTls.agentContext(options.clientKeyMaterial(), relays);
         }
         this.context = trust;
+        this.protocols = options.http2() ? new String[] {"h2", "http/1.1"} : new String[] {"http/1.1"};
         this.via = options.via() == null ? null : Via.of(options.via());
         this.noProxy = options.noProxy();
         this.viaContext = via != null && via.tls() ? viaContext(options.viaTrust()) : null;
@@ -250,7 +254,7 @@ final class TunnelDialer {
             if (!relay.tls()) return carrier;
             return Tls.clientHandshake(context, carrier, relay.host(), relay.port(), true, null, s -> {
                 SSLParameters params = s.getSSLParameters();
-                params.setApplicationProtocols(new String[] {"http/1.1"});
+                params.setApplicationProtocols(protocols);
                 s.setSSLParameters(params);
             }, handshakeTimeout, new TlsLog.Peer("[tunnel " + relay + "] ", "relay", relay.host()));
         } catch (IOException | RuntimeException e) {

@@ -1230,7 +1230,7 @@ final class ClientConnection implements Runnable {
      */
     private volatile StreamServerConnections streamConnections;
     /** The HTTP/2 connection this client switched to, once it has. */
-    private volatile Http2Connection http2;
+    volatile Http2Connection http2;
     /** For an agent's tunnel ({@link #keepTunnelAlive}): when to PING the relay, and to give up on it; 0 for never. */
     private volatile long tunnelKeepaliveNanos;
     private volatile long tunnelPingAckNanos;
@@ -1696,13 +1696,13 @@ final class ClientConnection implements Runnable {
      * The {@code drain_timeout} after {@code reason} retired the connection is up and the
      * connection is still open: what it has in progress ends with {@code DT}, and it closes.
      */
-    private void drainTimedOut(Retirement reason) {
+    void drainTimedOut(Retirement reason) {
         if (closed) return;
         Http2Connection h2 = http2;
         Http3Connection h3 = http3;
         LOG.log(Level.DEBUG, logPrefix + "drain_timeout after " + reason + ": closing");
         if (h2 != null) {
-            h2.drainTimedOut(reason.details);
+            if (h2.drainTimedOut(reason.details)) return; // (its agents' tunnels go on)
         } else if (h3 != null) {
             h3.drainTimedOut(reason.details);
         } else if (!idle) {
@@ -1710,6 +1710,19 @@ final class ClientConnection implements Runnable {
             flowContext.defaultResponseCodeDetails(reason.details);
         }
         close();
+    }
+
+    /**
+     * Closes {@code connections} one after another; the frames their HTTP/2 writers are at have
+     * their time to be written ({@link Http2Connection#endWrites}) together, not each in turn. One
+     * whose close throws leaves none of the others open: marked, no timer would close them any more.
+     */
+    static void closeAll(java.util.Collection<ClientConnection> connections) {
+        ServerConnection.forEachOnItsOwn(connections, c -> {
+            Http2Connection h2 = c.http2;
+            if (h2 != null) h2.endWrites();
+        });
+        ServerConnection.forEachOnItsOwn(connections, ClientConnection::close);
     }
 
     /** Closes the client connection and every server connection it owns. */
@@ -2049,7 +2062,7 @@ final class ClientConnection implements Runnable {
      * http/1.1}. A client that offers neither (or no ALPN at all) gets no protocol back and speaks
      * HTTP/1.1, as without HTTP/2; the JDK's own selection would instead fail the handshake.
      */
-    private static void offerHttp2(SSLSocket socket) {
+    static void offerHttp2(SSLSocket socket) {
         SSLParameters params = socket.getSSLParameters();
         params.setApplicationProtocols(new String[] {"h2", "http/1.1"});
         socket.setSSLParameters(params);
@@ -2313,12 +2326,75 @@ final class ClientConnection implements Runnable {
         handedOff = true;
         boolean taken = false;
         try {
-            taken = tunnels.acceptUpgraded(http1.socket(), request, pipelined, clientDetails.getClientAddress(),
-                    sslSession);
+            // (Closed since: that close may have read handedOff before it was set, and closes the socket.)
+            taken = !closed && tunnels.acceptUpgraded(http1.socket(), request, pipelined,
+                    clientDetails.getClientAddress(), sslSession, () -> !closed);
         } finally {
             handedOff = taken; // (Not taken: closed already, and again as this connection ends.)
         }
         return true;
+    }
+
+    /**
+     * The relay's tunnels, if this connection's streams may ask for one ({@link
+     * Http2Connection#openTunnelStream}): on the relay's user listener when it takes agents there,
+     * as {@link #tunnelUpgrade}, and on its tunnel port; else null.
+     */
+    TunnelListener tunnels() {
+        if (tunnelPort != null) return tunnelPort;
+        org.microproxy.RelayOptions relay = server.relay;
+        if (relay == null || !relay.sameListener() || owner != this || via != null || mitmHostAndPort != null) return null;
+        return server.tunnel instanceof TunnelListener t ? t : null;
+    }
+
+    /** The tunnel port the connection came to, where its streams are agents' only; null elsewhere. */
+    private volatile TunnelListener tunnelPort;
+
+    /** Whether the connection is an agent's, on the relay's tunnel port ({@link #serveTunnelPort}). */
+    boolean onTunnelPort() {
+        return tunnelPort != null;
+    }
+
+    /** The connection's address, for an agent's attempts: a PROXY header's source when it had one. */
+    InetSocketAddress clientAddress() {
+        return clientDetails.getClientAddress();
+    }
+
+    /** The listener's TLS session with the client, or null without TLS. */
+    SSLSession clientSession() {
+        return sslSession;
+    }
+
+    /**
+     * Serves an HTTP/2 connection to the relay's tunnel port on the calling thread, until it ends:
+     * each stream asks for a tunnel, and nothing else of the proxy's sees any.
+     *
+     * @param tls the connection, past its handshake
+     */
+    void serveTunnelPort(TunnelListener port, SSLSocket tls, InetSocketAddress remote) {
+        tunnelPort = port;
+        clientDetails.setClientAddress(remote);
+        sslSession = tls.getSession();
+        try {
+            Http2Connection h2 = new Http2Connection(server, this, tls, new byte[0], flowContext, logPrefix, null);
+            http2 = h2;
+            if (closed) return;
+            try {
+                h2.serve();
+            } finally {
+                h2.awaitStreams(STREAMS_END_WAIT_NANOS);
+            }
+        } catch (IOException e) {
+            LOG.log(Level.DEBUG, logPrefix + "agent's connection failed: " + e);
+        } finally {
+            close();
+        }
+    }
+
+    /** Whether all the connection has in progress is agents' tunnels: a graceful stop does not wait for those. */
+    boolean onlyTunnels() {
+        Http2Connection h2 = http2;
+        return h2 != null && h2.onlyTunnels();
     }
 
     // ---------------------------------------------------------------------------------------

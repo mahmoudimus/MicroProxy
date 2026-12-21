@@ -191,6 +191,10 @@ public final class Launcher {
               --tunnel-health-check <spec>  with --mode agent:, probe the target: <path>[,interval=5s]
                                            [,timeout=2s][,unhealthy=3][,healthy=2], or off; pauses
                                            tunnels while unhealthy
+              --tunnel-http2               with --mode agent:, offer the relays HTTP/2 for the
+                                           tunnels (an extended CONNECT, RFC 8441), for a way out
+                                           that lets only HTTP/2 through; a relay that chooses
+                                           HTTP/1.1 is asked with the upgrade as before
               --tunnel-forward-user        with --mode agent:, pass MicroProxy-User, the user the
                                            relay authenticated, on to the backend (default: removed)
               --tunnel-strip-authorization  with --mode agent:, remove Authorization from requests
@@ -907,6 +911,7 @@ public final class Launcher {
                 case "--tunnel-max-tunnels" -> tunnel.add("tunnel_max_tunnels", value(queue, arg), " ");
                 case "--tunnel-max-tunnels-per-agent" -> tunnel.set("tunnel_max_tunnels_per_agent", value(queue, arg));
                 case "--tunnel-allow-plaintext" -> tunnel.set("tunnel_allow_plaintext", "true");
+                case "--tunnel-http2" -> tunnel.set("tunnel_http2", "true");
                 case "--tunnel-forward-user" -> tunnel.set("tunnel_forward_user", "true");
                 case "--tunnel-strip-authorization" -> tunnel.set("tunnel_strip_authorization", "true");
                 case "--tunnel-same-listener" -> tunnel.set("tunnel_same_listener", "true");

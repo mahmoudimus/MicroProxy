@@ -722,6 +722,11 @@ final class TunnelRegistry {
         return origins;
     }
 
+    /** {@return the tunnels not closed that run on a stream of an HTTP/2 connection} */
+    List<Http2UpstreamConnection> carried() {
+        return origins.locked(() -> listed.keySet().stream().filter(c -> c.carrier.socket instanceof StreamSocket).toList());
+    }
+
     /**
      * Stops for good: closes every tunnel (GOAWAY, then the connection), streams still open
      * failing, and takes none after ({@link Http2Origins#closeAll}). Each is counted out as it

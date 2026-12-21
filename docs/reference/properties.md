@@ -68,6 +68,7 @@ replay](../guides/addons.md)), and so are `--mitm` and its CA options.
 | `tunnel_via` | with `mode=agent:<uri>`, outbound HTTP/HTTPS proxy for `CONNECT` to relays (`http(s)://[user:pw@]host[:port]`), `env` for `HTTPS_PROXY`/`NO_PROXY`, or `off`/`direct` | direct |
 | `tunnel_no_proxy` | with `mode=agent:<uri>`, relays dialed directly despite `tunnel_via` (`NO_PROXY` syntax) | none |
 | `tunnel_health_check` | with `mode=agent:<uri>`, target health probe: `<path>[,interval=<d>][,timeout=<d>][,unhealthy=<n>][,healthy=<n>]` (defaults: `5s`, `2s`, `3`, `2`; units `ms`, `s`, `m`, `h`), or `off` (see [Several agents and draining](../guides/reverse-tunnels.md#several-agents-and-draining)) | off |
+| `tunnel_http2` | with `mode=agent:<uri>`, offer the relays HTTP/2 for the tunnels (see [Over HTTP/2](../guides/reverse-tunnels.md#over-http2)) | `false` |
 | `tunnel_forward_user` | with `mode=agent:<uri>`, pass `MicroProxy-User` (the user the relay authenticated) on to the backend (see [User identity](../guides/reverse-tunnels.md#user-identity)) | `false`: removed |
 | `tunnel_strip_authorization` | with `mode=agent:<uri>`, remove `Authorization` from requests before the agent's filters | `false` |
 | `tunnel_tcp_ports` | with `mode=agent:<uri>`, the TCP ports of the `tunnel_to` host that the relay may open with `CONNECT`, separated by commas or spaces | none: `403` |

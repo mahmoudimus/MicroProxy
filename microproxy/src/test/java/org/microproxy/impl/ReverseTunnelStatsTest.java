@@ -584,6 +584,7 @@ class ReverseTunnelStatsTest {
         assertEquals("PT1S", health.get("timeout"));
         assertEquals(3L, ((Number) health.get("unhealthy_threshold")).longValue());
         assertEquals(2L, ((Number) health.get("healthy_threshold")).longValue());
+        assertEquals(false, a.get("http2"));
         assertEquals(true, a.get("forward_user"));
         assertEquals(true, a.get("strip_authorization"));
         assertEquals(List.of(22L, 5432L), ((List<Object>) a.get("tcp_ports")).stream()

@@ -525,8 +525,17 @@ final class Http2Origins {
             throws IOException {
         if (!tunnels) throw new IllegalStateException("not a relay's tunnels");
         Http2UpstreamConnection c = new Http2UpstreamConnection(server, this, carrier, key, null);
-        // (start closes the carrier when it fails.)
-        c.start();
+        // The agent's SETTINGS are read with a timeout per read, which an agent that sends a byte now
+        // and then never reaches: all of the start has this long.
+        java.time.Duration limit = server.http2Options.settingsAckTimeout();
+        java.util.concurrent.ScheduledFuture<?> deadline = !limit.isPositive() ? null : Http2Endpoint.TIMERS.schedule(
+                () -> Tls.cut(carrier.socket), limit.toMillis(), java.util.concurrent.TimeUnit.MILLISECONDS);
+        try {
+            // (start closes the carrier when it fails.)
+            c.start();
+        } finally {
+            if (deadline != null) deadline.cancel(false);
+        }
         Consumer<Http2UpstreamConnection> hook = afterTunnelStart;
         if (hook != null) hook.accept(c);
         boolean late;

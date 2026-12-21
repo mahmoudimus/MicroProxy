@@ -141,6 +141,7 @@ public final class AgentOptions {
         }
     }
     private final boolean forwardUser;
+    private final boolean http2;
     private final boolean stripAuthorization;
     private final Set<Integer> tcpPorts;
     private final String tcpHost;
@@ -161,6 +162,7 @@ public final class AgentOptions {
         viaTrust = b.viaTrust;
         healthCheck = b.healthCheck;
         forwardUser = b.forwardUser;
+        http2 = b.http2;
         stripAuthorization = b.stripAuthorization;
         tcpPorts = b.tcpPorts;
         tcpHost = b.tcpHost;
@@ -198,6 +200,7 @@ public final class AgentOptions {
         b.viaTrust = viaTrust;
         b.healthCheck = healthCheck;
         b.forwardUser = forwardUser;
+        b.http2 = http2;
         b.stripAuthorization = stripAuthorization;
         b.tcpPorts = tcpPorts;
         b.tcpHost = tcpHost;
@@ -346,6 +349,18 @@ public final class AgentOptions {
     }
 
     /**
+     * Whether the agent offers a relay HTTP/2 for its tunnels (ALPN {@code h2}, before {@code
+     * http/1.1}): on a connection where the relay chooses it, the agent asks for the tunnel with an
+     * extended {@code CONNECT} (RFC 8441) on a stream instead of an HTTP/1.1 upgrade, so that it
+     * passes what lets only HTTP/2 through. A relay that chooses HTTP/1.1 is asked with the upgrade.
+     *
+     * @return true to offer HTTP/2; false (the default) to offer HTTP/1.1 alone
+     */
+    public boolean http2() {
+        return http2;
+    }
+
+    /**
      * Whether the agent passes {@value #USER_HEADER}, which its relay sets to the user it
      * authenticated, on to the backend (off by default: the agent removes it). Only the field of a
      * request that came down a tunnel is passed on; one a client of the agent's own listener sent
@@ -404,7 +419,8 @@ public final class AgentOptions {
                 + ", via=" + (via == null ? "direct" : redacted(via))
                 + ", noProxy=" + (noProxy.isEmpty() ? "none" : "set")
                 + (healthCheck == null ? "" : ", healthCheck=" + healthCheck)
-                + (forwardUser ? ", forwardUser=true" : "") + (stripAuthorization ? ", stripAuthorization=true" : "")
+                + (http2 ? ", http2=true" : "") + (forwardUser ? ", forwardUser=true" : "")
+                + (stripAuthorization ? ", stripAuthorization=true" : "")
                 + (tcpPorts.isEmpty() ? "" : ", tcpPorts=" + tcpPorts + ", tcpHost=" + (tcpHost == null ? "target" : tcpHost))
                 + "]";
     }
@@ -445,6 +461,7 @@ public final class AgentOptions {
         private SSLContext viaTrust;
         private HealthCheck healthCheck;
         private boolean forwardUser;
+        private boolean http2;
         private boolean stripAuthorization;
         private Set<Integer> tcpPorts = Set.of();
         private String tcpHost;
@@ -826,6 +843,18 @@ public final class AgentOptions {
         }
 
         /**
+         * Offers the relays HTTP/2 for the agent's tunnels (off by default); every relay must be
+         * {@code https://}. See {@link AgentOptions#http2()}.
+         *
+         * @param offer true to offer it
+         * @return this builder
+         */
+        public Builder http2(boolean offer) {
+            this.http2 = offer;
+            return this;
+        }
+
+        /**
          * Passes {@value AgentOptions#USER_HEADER}, the user the relay authenticated, on to the
          * backend (off by default: the agent removes it). See {@link AgentOptions#forwardUser()}.
          *
@@ -866,6 +895,12 @@ public final class AgentOptions {
                         throw new IllegalStateException("the relay " + relay + " is http://, which would send the"
                                 + " agent's token in the clear; use https:// (allowPlaintextForTests is for tests)");
                     }
+                }
+            }
+            for (URI relay : relays) {
+                if (http2 && relay.getScheme().equalsIgnoreCase("http")) {
+                    throw new IllegalStateException("the relay " + relay + " is http://, but a tunnel over HTTP/2"
+                            + " (AgentOptions.Builder.http2) needs https://: TLS negotiates it (ALPN)");
                 }
             }
             if (clientKeyMaterial != null && trust != null && SslContexts.trustManagerOf(trust) == null) {

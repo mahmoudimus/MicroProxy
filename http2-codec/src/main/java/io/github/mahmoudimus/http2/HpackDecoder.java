@@ -193,6 +193,7 @@ public final class HpackDecoder {
             List<HeaderField> fields = new ArrayList<>();
             long listSize = 0;
             boolean fieldSeen = false;
+            String protocol = null;
             while (pos < end) {
                 int b = buf[pos] & 0xff;
                 if ((b & 0xe0) == 0x20) { // 001xxxxx: dynamic table size update (§6.3)
@@ -217,10 +218,13 @@ public final class HpackDecoder {
                     field = literal(4, (b & 0x10) != 0);
                 }
                 listSize += field.size();
+                if (protocol == null && field.name().equals(":protocol")) protocol = field.value();
                 if (listSize <= maxHeaderListSize) fields.add(field);
             }
             if (sizeUpdateRequired) throw compressionError("field block must start with a dynamic table size update");
-            if (listSize > maxHeaderListSize) throw new HeaderListSizeException(streamId, listSize, maxHeaderListSize);
+            if (listSize > maxHeaderListSize) {
+                throw new HeaderListSizeException(streamId, listSize, maxHeaderListSize, protocol);
+            }
             return fields;
         } finally {
             buf = null;

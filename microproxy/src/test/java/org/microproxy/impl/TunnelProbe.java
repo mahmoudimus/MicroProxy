@@ -77,6 +77,40 @@ public final class TunnelProbe {
         return ((TunnelListener) ((DefaultHttpProxyServer) relay).tunnel).failedUpgrades(address);
     }
 
+    /** {@return the upgrades in progress {@code relay} counts against {@code address}} */
+    public static int upgradesInProgress(HttpProxyServer relay, java.net.InetAddress address) {
+        return ((TunnelListener) ((DefaultHttpProxyServer) relay).tunnel).upgradesInProgress(address);
+    }
+
+    /** {@return whether {@code relay} has an upgrade under way whose tunnel is not listed yet} */
+    public static boolean handshaking(HttpProxyServer relay) {
+        return ((TunnelListener) ((DefaultHttpProxyServer) relay).tunnel).handshaking();
+    }
+
+    /** {@return the tunnels of {@code relay} that run on a stream of an HTTP/2 connection} */
+    public static int streamTunnels(HttpProxyServer relay) {
+        return ((TunnelListener) ((DefaultHttpProxyServer) relay).tunnel).registry().carried().size();
+    }
+
+    /** {@return {@code relay}'s tunnels listed and those admitted for {@code backend}} */
+    public static List<Integer> counts(HttpProxyServer relay, String backend) {
+        return java.util.Arrays.stream(((TunnelListener) ((DefaultHttpProxyServer) relay).tunnel).registry().counts(backend))
+                .boxed().toList();
+    }
+
+    /** Asks for a tunnel of {@code backend} as an agent does over {@code tls}, which negotiated {@code h2}. */
+    public static java.net.Socket openStream(java.net.Socket tls, String backend, String token) throws IOException {
+        return TunnelHttp2.open(tls, TunnelDialer.Relay.of(java.net.URI.create("https://localhost:" + tls.getPort())),
+                backend, token, null, 256 * 1024, 1024 * 1024, awaited -> { });
+    }
+
+    /** {@return the bytes of an agent's upgrade request} */
+    public static byte[] upgradeRequest(String host, String backend, String token) throws IOException {
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        TunnelHandshake.writeRequest(out, host, TunnelHandshake.PATH, backend, token, null);
+        return out.toByteArray();
+    }
+
     /** {@return the tunnels of {@code backend} that {@code relay}'s registry lists} */
     public static int agents(HttpProxyServer relay, String backend) {
         return ((TunnelListener) ((DefaultHttpProxyServer) relay).tunnel).registry().tunnels(backend).size();
@@ -90,5 +124,75 @@ public final class TunnelProbe {
     /** {@return whether {@code relay} has a tunnel of {@code backend} that takes new streams} */
     public static boolean hasAgents(HttpProxyServer relay, String backend) {
         return ((DefaultHttpProxyServer) relay).tunnels.hasAgents(backend);
+    }
+
+    private static TunnelListener listener(HttpProxyServer relay) {
+        return (TunnelListener) ((DefaultHttpProxyServer) relay).tunnel;
+    }
+
+    private static java.util.stream.Stream<Http2Connection> http2(HttpProxyServer relay) {
+        return java.util.stream.Stream.concat(((DefaultHttpProxyServer) relay).connections.stream(),
+                listener(relay).http2Clients().stream()).map(c -> c.http2).filter(java.util.Objects::nonNull);
+    }
+
+    /** {@return the streams agents have open or ask on, on every HTTP/2 connection of {@code relay}} */
+    public static int agentStreams(HttpProxyServer relay) {
+        return http2(relay).mapToInt(Http2Connection::agentStreams).sum();
+    }
+
+    /** {@return the tunnels open on streams of {@code relay} whose window was seen to, raised or not} */
+    public static int widened(HttpProxyServer relay) {
+        return http2(relay).mapToInt(Http2Connection::widened).sum();
+    }
+
+    /** {@return whether a write to one of {@code relay}'s HTTP/2 clients has waited for a while} */
+    public static boolean writeStalled(HttpProxyServer relay) {
+        return http2(relay).anyMatch(TunnelProbe::stalled);
+    }
+
+    private static boolean stalled(Http2Endpoint e) {
+        long since = e.writeStartedNanos;
+        return since != 0 && System.nanoTime() - since > 300_000_000L;
+    }
+
+    /** {@return for each HTTP/2 connection to {@code relay}'s tunnel port, whether its time without a tunnel runs} */
+    public static List<Boolean> headDeadlines(HttpProxyServer relay) {
+        return listener(relay).headDeadlines();
+    }
+
+    /** Ends that time for each, as its timer does: for a connection with a tunnel, a timer that came late. */
+    public static void headTimeout(HttpProxyServer relay) {
+        listener(relay).headTimeout();
+    }
+
+    /** Runs the timer before that one, for each, as if it had been cancelled too late. */
+    public static void cancelledHeadTimeout(HttpProxyServer relay) {
+        listener(relay).cancelledHeadTimeout();
+    }
+
+    /** Ends the {@code max_connection_duration} of {@code relay}'s client connections, as its timer does. */
+    public static void endLifetimes(HttpProxyServer relay) {
+        ((DefaultHttpProxyServer) relay).connections.forEach(c -> c.retire(ClientConnection.Retirement.MAX_DURATION));
+    }
+
+    /** Ends the {@code drain_timeout} of {@code relay}'s client connections, as its timer does. */
+    public static void endDrainTimeouts(HttpProxyServer relay) {
+        ((DefaultHttpProxyServer) relay).connections.forEach(
+                c -> c.drainTimedOut(ClientConnection.Retirement.MAX_DURATION));
+    }
+
+    /** Closes the tunnels on streams, as a stop of {@code relay} does first. */
+    public static void closeCarried(HttpProxyServer relay) {
+        listener(relay).closeCarried();
+    }
+
+    /** Sets how long {@link #closeCarried} has. */
+    public static void closeCarriedWithin(HttpProxyServer relay, Duration limit) {
+        listener(relay).closeCarriedMillis = limit.toMillis();
+    }
+
+    /** {@return whether a tunnel of {@code backend} is writing something its agent gives no window for} */
+    public static boolean closing(HttpProxyServer relay, String backend) {
+        return listener(relay).registry().carried().stream().anyMatch(c -> c.writeStartedNanos != 0);
     }
 }

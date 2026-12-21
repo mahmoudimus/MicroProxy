@@ -291,13 +291,15 @@ final class H2TestClient implements AutoCloseable {
         }
     }
 
-    /** Whether the server closed the connection (reading gives end of stream or fails). */
+    /** Whether the server closed the connection (reading gives end of stream or fails, but not by its timeout). */
     boolean closedByServer() {
         try {
             while (true) {
                 Frame f = reader.readFrame();
                 if (f == null) return true;
             }
+        } catch (java.net.SocketTimeoutException e) {
+            return false;
         } catch (IOException e) {
             return true;
         }
