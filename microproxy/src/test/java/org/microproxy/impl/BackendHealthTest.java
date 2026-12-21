@@ -185,8 +185,9 @@ class BackendHealthTest {
         closing.add(health::stop);
         TestSupport.eventually("unhealthy", () -> !health.healthy());
         status.set(200);
-        TestSupport.eventually("healthy again", health::healthy);
-        assertEquals(List.of(false, true), changes);
+        // (Not healthy(): it says so just before the listener is told.)
+        TestSupport.eventually("the listener told of both", () -> changes.equals(List.of(false, true)));
+        assertTrue(health.healthy());
         assertTrue(probes.get() >= 4, "probed again and again: " + probes.get());
         health.stop();
         status.set(500);
