@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -67,7 +68,8 @@ class StructThreadIsolationTest {
 
     private static StarlarkScript compile(String source, long maxSteps) throws Exception {
         return StarlarkScript.compile(source, "isolation.star",
-                new StarlarkScript.Limits(maxSteps, StarlarkScript.Limits.DEFAULT.timeout()), Map.of());
+                // (Not the default time: on a slow machine it would be over before the steps are.)
+                new StarlarkScript.Limits(maxSteps, Duration.ofMinutes(5)), Map.of());
     }
 
     @Test

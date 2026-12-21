@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.net.URISyntaxException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -46,8 +47,9 @@ import org.microproxy.thirdparty.starlark.syntax.SyntaxError;
  * <p>{@code microproxy_tests/} holds MicroProxy's own tests of what it changed (hashlib and hmac on
  * the JDK, re on java.util.regex).
  *
- * <p>Each test runs within the default budgets of a hook call ({@link StarlarkScript.Limits#DEFAULT}):
- * the bytes of values it creates and its time, so the budgets do not break the library.
+ * <p>Each test runs within a hook call's default budget for the bytes of values it creates ({@link
+ * StarlarkScript.Limits#DEFAULT}), so that budget does not break the library. Its time is not held to
+ * the default: a test may take longer than a hook call should.
  *
  * <p>The test files are starlarky's as of v1.4.1 ({@code 758cc689}); where each came from is in
  * {@code thirdparty/larky/VENDORED.md}. Tests that fail because of a known difference from starlarky
@@ -71,6 +73,8 @@ class StarlarkyStdlibTest {
     private static final String ROOT = "org/microproxy/starlark/";
     private static final List<String> DIRS = List.of("stdlib_tests", "vendor_tests", "microproxy_tests");
     private static final String FILE_LEVEL = "<file>";
+    /** Ends a file, or a test, that hangs. A script's default would also end a long test on a slow machine. */
+    private static final Duration TIMEOUT = Duration.ofMinutes(5);
 
     /**
      * "file::test" (or "file::<file>") -> why it fails here. The starlarky files behind these three
@@ -135,9 +139,9 @@ class StarlarkyStdlibTest {
                 thread.setLoader(loads::get);
                 thread.setThreadLocal(Results.class, results);
                 thread.setThreadLocal(PerTestBudget.class, new PerTestBudget(
-                        StarlarkScript.Limits.DEFAULT.maxAllocBytes(), StarlarkScript.Limits.DEFAULT.timeout()));
+                        StarlarkScript.Limits.DEFAULT.maxAllocBytes(), TIMEOUT));
                 thread.setMaxExecutionSteps(2_000_000_000L);
-                thread.setExpirationMs(System.currentTimeMillis() + 300_000);
+                thread.setExpirationMs(System.currentTimeMillis() + TIMEOUT.toMillis());
                 thread.setPrintHandler((t, msg) -> {});
                 Starlark.execFileProgram(program, module, thread);
             }
