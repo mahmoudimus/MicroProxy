@@ -437,7 +437,11 @@ it off, so gRPC crosses. An `h2c://` target (HTTP/2 with prior knowledge, such a
 gRPC server) is spoken to in HTTP/2 only, so an agent with one does not start with
 `withHttp2Upstream(false)`. The agent's HTTP/2 settings
 ([HTTP/2 limits](http2.md#limits)) apply to the tunnels: `maxConcurrentStreams` bounds how many requests
-the relay may send down one tunnel at a time.
+the relay may send down one tunnel at a time. A cancelled request counts until the agent
+has finished its exchange. `maxRapidResets`, `maxResets`, `maxWindowUpdates` and `maxEmptyFrames` do
+not apply to what the relay's users cause (cancelled and refused requests, WINDOW_UPDATEs, empty
+trailers), since all of them share the tunnel; the relay applies those limits to each HTTP/2
+connection of its users.
 
 **Its own listener.** An agent still binds a listener, for local checks. Unless `withPort` or
 `withAddress` gives another, it is `127.0.0.1` on any free port, so the agent does not publish
@@ -672,7 +676,8 @@ other agents, while the streams in flight finish. When every agent of a backend 
 relay answers `503` with the `UH` flag at once, as with no agent: a paused agent is not one to
 wait for. A request the relay sent before it read the new setting is refused by the agent
 (`REFUSED_STREAM`), unprocessed, and the relay sends it again on another agent. Such refusals do
-not count towards the agent's rapid-reset limit until the relay has acknowledged the setting.
+not count towards the agent's rapid-reset limit until the relay has acknowledged the setting,
+and from then on the relay sends no request to that agent, not even one it had already assigned to it.
 When the target is healthy again, the tunnels send the configured limit
 ([`maxConcurrentStreams`](http2.md#limits)) and take requests again, on the same connections.
 

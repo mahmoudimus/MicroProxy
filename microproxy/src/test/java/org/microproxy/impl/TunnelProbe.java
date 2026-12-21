@@ -30,6 +30,12 @@ public final class TunnelProbe {
         return new Upgrade(head.host(), head.backend(), head.bearerToken(), head.instance());
     }
 
+    /** Has {@code agent}, a connection to a relay's tunnel port, upgraded to a tunnel of {@code backend}. */
+    public static void upgrade(java.net.Socket agent, String backend, String token) throws IOException {
+        TunnelHandshake.writeRequest(agent.getOutputStream(), "localhost", TunnelHandshake.PATH, backend, token);
+        TunnelHandshake.readResponse(agent.getInputStream());
+    }
+
     /** Writes the relay's {@code 101}. */
     public static void accept(OutputStream out) throws IOException {
         TunnelHandshake.writeAccept(out);

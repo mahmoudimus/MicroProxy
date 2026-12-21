@@ -1271,7 +1271,9 @@ order.
   were.
 - On the relay, `Http2UpstreamConnection.refusesStreams()` is true for a tunnel whose agent sent
   0, and `TunnelRegistry.hasAgents` leaves such tunnels out: a backend whose agents have all
-  paused gets 503 `UH` at once instead of waiting for room and getting `UO`.
+  paused gets 503 `UH` at once instead of waiting for room and getting `UO`. `open` checks the
+  limit again, under `writeLock`, which the acknowledgement needs too: a request that had its
+  place before the pause is `Unprocessed`, not refused by an agent that counts it.
 
 ## Reverse proxy routes: `RouteTable` and `ClusterBalancer`
 
