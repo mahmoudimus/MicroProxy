@@ -280,7 +280,7 @@ final class TunnelAgent implements TunnelService {
             return;
         }
         // GOAWAY: the relay opens no new streams on the tunnels, and those in flight finish.
-        tunnels.forEach(ClientConnection::stopGracefully);
+        ClientConnection.stopAll(tunnels);
         Thread.ofVirtual().name(server.name + "-tunnel-drain").start(() -> closeAt(closeAt));
     }
 

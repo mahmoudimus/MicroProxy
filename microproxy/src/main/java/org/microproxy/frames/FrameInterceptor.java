@@ -59,6 +59,10 @@ package org.microproxy.frames;
  * </table>
  *
  * <ul>
+ *   <li><b>WINDOW_UPDATE of the connection.</b> While the proxy cannot write, because the peer reads
+ *       nothing or another frame is under way, what it gives back of the connection's window is added
+ *       up, and sent as one frame. The interceptor sees each part as a frame of its own; the
+ *       increments it sees add up to those sent.
  *   <li><b>Streams.</b> Stream ids are the proxy's: every frame returned or added is on the
  *       intercepted frame's stream, except extension frames, which may also be on stream 0.
  *   <li><b>END_STREAM</b> is the proxy's too: what the interceptor sets is ignored. When the

@@ -700,7 +700,7 @@ class TunnelAffinityTest {
                 "the refused upgrade holds no place");
         agent(relay, "o", null, OTHER_TOKEN, -1); // another agent's, within the backend's limit
         a2.kill();
-        TestSupport.eventually("a2's tunnel gone", () -> relay.tunnels.tunnels("notebooks").size() == 2);
+        TestSupport.eventually("a2's tunnel closed", () -> relay.tunnels.counts("notebooks")[0] == 2);
         agent(relay, "a3", "nb-a");
         assertEquals(1, value(OVERFLOW));
     }
@@ -717,8 +717,9 @@ class TunnelAffinityTest {
         assertEquals(2, value(OVERFLOW));
         assertEquals(3, relay.tunnels.tunnels("notebooks").size());
         o.kill();
-        TestSupport.eventually("o's tunnel gone", () -> relay.tunnels.tunnels("notebooks").size() == 2);
-        assertEquals(List.of(2, 0), java.util.Arrays.stream(relay.tunnels.counts("notebooks")).boxed().toList());
+        // (It counts until it has closed, which is a moment after it is no member any more.)
+        TestSupport.eventually("o's tunnel closed",
+                () -> java.util.Arrays.equals(new int[] {2, 0}, relay.tunnels.counts("notebooks")));
         agent(relay, "o2", null, OTHER_TOKEN, -1);
     }
 
@@ -952,8 +953,8 @@ class TunnelAffinityTest {
             if (!picked.compareAndSet(false, true)) return;
             unchecked(() -> {
                 b.kill();
-                // (Closed, but not forgotten: that waits for the lock this runs under.)
-                TestSupport.eventually("b closed", tunnel::isClosed);
+                // (Ending, but not forgotten: that waits for the lock this runs under, and it closes after.)
+                TestSupport.eventually("b takes nothing", () -> !tunnel.usable());
                 return null;
             });
         };

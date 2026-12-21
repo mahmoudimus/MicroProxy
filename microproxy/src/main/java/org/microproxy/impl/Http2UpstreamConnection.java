@@ -34,6 +34,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -202,6 +203,8 @@ final class Http2UpstreamConnection extends Http2Endpoint {
     private int reserved;
     /** GOAWAY received (or the connection is closing): no new streams. */
     private boolean goingAway;
+    /** The connection closes once its last frames are out ({@link #ending()}): no stream is opened on it. */
+    private boolean ending;
     /**
      * Why the upstream limits retired the connection ({@link UpstreamConnectionLimits}), or null
      * while it takes new streams: it takes none, and closes once its streams are done, or at the
@@ -221,7 +224,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
     private int pendingConnectionCredit;
 
     private volatile long lastActiveNanos = System.nanoTime();
-    private ScheduledFuture<?> watchdog;
+    volatile ScheduledFuture<?> watchdog;
     /** Retires the connection at the upstream max_connection_duration; null without one. */
     private volatile ScheduledFuture<?> lifetime;
     /** Ends the streams of a connection retired for its age at the drain timeout; null until then. */
@@ -479,7 +482,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
             // Error, the GOAWAY's, is thrown in its place, with it.
             Throwable failure = e;
             try {
-                if (e instanceof Http2Exception h2) writeGoAway(0, h2.errorCode(), h2.getMessage());
+                if (e instanceof Http2Exception h2) awaitWritten(writeGoAway(0, h2.errorCode(), h2.getMessage()));
             } catch (Error goAway) {
                 goAway.addSuppressed(e);
                 failure = goAway;
@@ -583,7 +586,10 @@ final class Http2UpstreamConnection extends Http2Endpoint {
                 + (socket instanceof SSLSocket ? " (ALPN h2)" : " (prior knowledge)") + ", at most "
                 + describe(peerSettings.maxConcurrentStreams()) + " streams");
         long tick = tickMillis();
-        watchdog = TIMERS.scheduleWithFixedDelay(this::tick, tick, tick, TimeUnit.MILLISECONDS);
+        ScheduledFuture<?> ticking = TIMERS.scheduleWithFixedDelay(this::tick, tick, tick, TimeUnit.MILLISECONDS);
+        watchdog = ticking;
+        // (Closed meanwhile, before there was one to cancel: it would keep the connection for good.)
+        if (closing.get()) ticking.cancel(false);
         UpstreamConnectionLimits limits = server.upstreamLimits;
         // (An agent's tunnel is the relay's only way to it: the upstream connection limits, for
         // connections the proxy makes and can make again, do not retire it.)
@@ -603,12 +609,16 @@ final class Http2UpstreamConnection extends Http2Endpoint {
 
     private void run() {
         IOException failure = null;
+        CountDownLatch goAway = null;
+        reading = Thread.currentThread();
         try {
             readFrames();
         } catch (Http2Exception e) {
             LOG.log(Level.DEBUG, logPrefix + "HTTP/2 " + e.getMessage());
-            writeGoAway(0, e.errorCode(), e.getMessage());
             failure = e;
+            // (First: a stream opened after the GOAWAY would have nobody to read its answer.)
+            ending();
+            goAway = writeGoAway(0, e.errorCode(), e.getMessage());
         } catch (IOException e) {
             if (!closed) LOG.log(Level.DEBUG, logPrefix + "HTTP/2 connection to the server failed: " + e);
             failure = e;
@@ -618,6 +628,10 @@ final class Http2UpstreamConnection extends Http2Endpoint {
         } finally {
             // (However the close ends, a chained proxy's disconnected() that throws say, the bytes are
             // reported and then the trackers told.)
+            ending();
+            if (goAway != null) awaitWritten(goAway);
+            else awaitHanded();
+            reading = null;
             try {
                 close(peerEnded(failure != null ? failure : new EOFException("the server closed the HTTP/2 connection")));
             } finally {
@@ -681,6 +695,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
                 stats.rxMessagingError.inc();
                 if (e.isConnectionError()) throw e;
                 resetStream(e.streamId(), e.errorCode(), e);
+                checkFlood();
                 continue;
             }
             if (frame == null) return;
@@ -692,6 +707,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
                 if (e.isConnectionError()) throw e;
                 resetStream(e.streamId(), e.errorCode(), e);
             }
+            checkFlood();
         }
     }
 
@@ -1099,8 +1115,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
             stateLock.unlock();
         }
         LOG.log(Level.DEBUG, logPrefix + "resetting stream " + id + ": " + cause.getMessage());
-        writeReset(s, id, code);
-        if (s != null) cancelled(s, true);
+        writeReset(s, id, code, s == null ? null : () -> cancelled(s, true));
     }
 
     // ---------------------------------------------------------------------------------------
@@ -1111,7 +1126,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
     boolean usable() {
         stateLock.lock();
         try {
-            return !goingAway && !closed && retired == null && !unused;
+            return !goingAway && !closed && !ending && retired == null && !unused;
         } finally {
             stateLock.unlock();
         }
@@ -1130,7 +1145,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
         StreamState s = null;
         stateLock.lock();
         try {
-            if (goingAway || closed || retired != null || unused) return null;
+            if (goingAway || closed || ending || retired != null || unused) return null;
             if (!tunnel && limits.expired(carrier.openedAt, System.nanoTime())) {
                 retiring = retired = UpstreamConnectionLimits.Reason.MAX_DURATION;
             } else if (reserved < peerSettings.maxConcurrentStreams()) {
@@ -1161,7 +1176,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
     void retire(UpstreamConnectionLimits.Reason reason) {
         stateLock.lock();
         try {
-            if (goingAway || closed || retired != null || unused) return;
+            if (goingAway || closed || ending || retired != null || unused) return;
             retired = reason;
         } finally {
             stateLock.unlock();
@@ -1177,7 +1192,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
     void retireUnused(String why) {
         stateLock.lock();
         try {
-            if (reserved > 0 || goingAway || closed || retired != null || unused) return;
+            if (reserved > 0 || goingAway || closed || ending || retired != null || unused) return;
             unused = true;
         } finally {
             stateLock.unlock();
@@ -1268,7 +1283,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
             stateLock.lock();
             try {
                 if (s.reset) throw s.failure();
-                if (drained) throw new Unprocessed("the HTTP/2 connection to the server is closing");
+                if (drained || ending) throw new Unprocessed("the HTTP/2 connection to the server is closing");
                 if (goingAway || closed || nextStreamId > Integer.MAX_VALUE) {
                     goingAway = true;
                     throw new Unprocessed("the HTTP/2 connection to the server takes no new streams");
@@ -1390,9 +1405,13 @@ final class Http2UpstreamConnection extends Http2Endpoint {
      * CANCEL}), and its slot is given back.
      */
     void cancel(StreamState s) {
-        boolean rst = cancelling(s);
-        if (rst) writeReset(s, s.id, ErrorCode.CANCEL);
-        cancelled(s, rst);
+        cancel(s, cancelling(s));
+    }
+
+    /** Resets {@code s} if it is to be ({@code rst}). Its place is given back whatever the write throws. */
+    private void cancel(StreamState s, boolean rst) {
+        if (rst) writeReset(s, s.id, ErrorCode.CANCEL, () -> cancelled(s, true));
+        else cancelled(s, false);
     }
 
     /**
@@ -1402,10 +1421,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
      */
     void cut(StreamState s) {
         boolean rst = cancelling(s);
-        Thread.ofVirtual().name(server.name + "-h2-cut-" + s.id).start(() -> {
-            if (rst) writeReset(s, s.id, ErrorCode.CANCEL);
-            cancelled(s, rst);
-        });
+        Thread.ofVirtual().name(server.name + "-h2-cut-" + s.id).start(() -> cancel(s, rst));
     }
 
     /**
@@ -1656,17 +1672,71 @@ final class Http2UpstreamConnection extends Http2Endpoint {
     // Ending
     // ---------------------------------------------------------------------------------------
 
+    /**
+     * The connection closes once its last frames are written, or have had their time: until then it
+     * is not given to exchanges any more, whose answers nobody might read, or whose streams would fail
+     * with it.
+     */
+    private void ending() {
+        stateLock.lock();
+        try {
+            ending = true;
+        } finally {
+            stateLock.unlock();
+        }
+        origins.remove(this);
+    }
+
     /** Ends the connection politely: GOAWAY, then closes it (open streams fail). */
     void shutdown(String why) {
-        shutdown(why, new IOException("HTTP/2 connection to the server closed: " + why));
+        shutdown(why, closedFor(why));
     }
 
     /** As {@link #shutdown(String)}, its streams still open failing with {@code cause}. */
     private void shutdown(String why, IOException cause) {
-        if (closed) return;
-        shutdownCause = cause;
-        writeGoAway(0, ErrorCode.NO_ERROR, why);
+        CountDownLatch goAway = leave(why, cause);
+        if (goAway == null) return;
+        // (With what holds the writer up, if anything does, going on for longer, it closes without.)
+        awaitWritten(goAway);
         close(cause);
+    }
+
+    /** Begins {@link #shutdown}: what is opened once its GOAWAY was written or dropped; null if closed already. */
+    private CountDownLatch leave(String why, IOException cause) {
+        if (closed) return null;
+        shutdownCause = cause;
+        ending();
+        return writeGoAway(0, ErrorCode.NO_ERROR, why);
+    }
+
+    /**
+     * {@link #shutdown} for all of {@code connections}. What may wait for a server that reads nothing
+     * (GOAWAY, the close of its TLS) has one time for all of them; the rest, which calls trackers and
+     * chained proxies, runs on the calling thread, one after another.
+     */
+    static void shutdownAll(java.util.Collection<Http2UpstreamConnection> connections, String why) {
+        java.util.Map<Http2UpstreamConnection, CountDownLatch> leaving = new java.util.LinkedHashMap<>();
+        ServerConnection.forEachOnItsOwn(connections, c -> {
+            CountDownLatch goAway = c.leave(why, closedFor(why));
+            if (goAway != null) leaving.put(c, goAway);
+        });
+        long started = System.nanoTime();
+        leaving.forEach((c, goAway) -> HandedFrames.await(goAway,
+                Math.max(0, c.lastWriteMillis - TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started))));
+        // (Those the server closed meanwhile are their reader's to close.)
+        List<Http2UpstreamConnection> closing = new ArrayList<>();
+        ServerConnection.forEachOnItsOwn(leaving.keySet(), c -> {
+            if (!c.closing.compareAndSet(false, true)) return;
+            closing.add(c); // (First: nobody else closes it any more, whatever fails here.)
+            c.failStreams(c.shutdownCause);
+        });
+        ServerConnection.cutLeft(ServerConnection.forEachTogether(closing, c -> c.carrier.closeSockets()),
+                "HTTP/2 connections to servers", c -> Tls.cut(c.carrier.socket));
+        ServerConnection.forEachOnItsOwn(closing, Http2UpstreamConnection::finishClose);
+    }
+
+    private static IOException closedFor(String why) {
+        return new IOException("HTTP/2 connection to the server closed: " + why);
     }
 
     /**
@@ -1675,6 +1745,15 @@ final class Http2UpstreamConnection extends Http2Endpoint {
      */
     void close(IOException cause) {
         if (!closing.compareAndSet(false, true)) return;
+        try {
+            failStreams(cause);
+        } finally {
+            finishClose();
+        }
+    }
+
+    /** {@link #close}'s first part, once {@link #closing} is set; {@link #finishClose} is the other. */
+    private void failStreams(IOException cause) {
         ScheduledFuture<?> w = watchdog;
         if (w != null) w.cancel(false);
         for (ScheduledFuture<?> timer : new ScheduledFuture<?>[] {lifetime, drain}) {
@@ -1698,8 +1777,12 @@ final class Http2UpstreamConnection extends Http2Endpoint {
         } finally {
             stateLock.unlock();
         }
-        origins.remove(this);
-        carrier.close();
+    }
+
+    private void finishClose() {
+        Throwable failed = ServerConnection.step(null, this::dropHanded);
+        failed = ServerConnection.step(failed, () -> origins.remove(this));
+        ServerConnection.rethrow(ServerConnection.step(failed, carrier::close));
     }
 
     boolean isClosed() {

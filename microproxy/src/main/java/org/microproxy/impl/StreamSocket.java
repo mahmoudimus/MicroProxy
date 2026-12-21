@@ -54,12 +54,14 @@ final class StreamSocket extends Socket {
         String logPrefix();
     }
 
-    private final Stream stream;
+    final Stream stream;
     private final InputStream in;
     private final OutputStream out;
     private final InetSocketAddress remote;
     private final InetSocketAddress local;
     private volatile boolean closed;
+    /** {@link #close} is through, or {@link #cut} was called: there is nothing left to cut. */
+    private volatile boolean over;
     private volatile boolean outputShutdown;
     private volatile boolean inputShutdown;
 
@@ -123,11 +125,16 @@ final class StreamSocket extends Socket {
         if (closed) return;
         closed = true;
         stream.closeTunnel();
+        over = true;
     }
 
-    /** Closes the socket for a deadline's timer, never waiting for the connection: {@link Stream#cutTunnel}. */
+    /**
+     * Closes the socket for a deadline's timer, never waiting for the connection: {@link
+     * Stream#cutTunnel}. That is so while another thread's {@link #close} waits for the connection too.
+     */
     void cut() {
-        if (closed) return;
+        if (over) return;
+        over = true;
         closed = true;
         stream.cutTunnel();
     }

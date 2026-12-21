@@ -1710,7 +1710,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         if (!graceful) closeCarriedTunnels();
         // Idle connections close now; busy ones finish what they are doing (HTTP/2 ones are
         // sent GOAWAY and finish their open streams), for up to the drain time.
-        if (graceful) connections.forEach(ClientConnection::stopGracefully);
+        if (graceful) ClientConnection.stopAll(connections);
         else ClientConnection.closeAll(connections);
         // The tunnels finish their streams in the same drain time, or close now.
         stopTunnel(graceful ? drainTime : Duration.ZERO);

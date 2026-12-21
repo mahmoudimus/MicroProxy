@@ -166,6 +166,26 @@ class Http2CloseTest {
         assertTrue(noWriter.getAsBoolean(), "a later writer finds the lock free, and the connection closed");
     }
 
+    /** The second would otherwise close the socket while the first still waits, and cut the writer's frame. */
+    @Test
+    void eachOfTwoThreadsThatCloseTheConnectionWaitsForItsWriter() throws Exception {
+        HttpProxyServer proxy = proxy(endless());
+        Kept raw = new Kept(proxy);
+        H2TestClient c = client(proxy, raw);
+        CloseProbe.lastWriteWithin(proxy, Duration.ofMinutes(10));
+        Runnable written = CloseProbe.holdWrites(proxy);
+        List<Thread> closers;
+        try {
+            closers = CloseProbe.closeTwice(proxy);
+            TestSupport.eventually("both waiting for the writer", () -> CloseProbe.waitForWriter(proxy, closers));
+            CloseProbe.ping(proxy, 42);
+        } finally {
+            written.run();
+        }
+        assertEquals(List.of(42L), readToItsEnd(c, raw));
+        for (Thread t : closers) assertTrue(t.join(Duration.ofSeconds(30)), "closed");
+    }
+
     /** Thirty writers that never end, each given three seconds: a stop that took them in turn would take 90. */
     @Test
     void aStopWaitsForTheWritersOfAllItsClientsTogether() throws Exception {

@@ -329,7 +329,7 @@ final class Http1ClientChannel implements ClientChannel {
 
     /** Closes the socket; {@link #close()} closes the whole client connection. */
     void closeSocket() {
-        Tls.closeQuietly(socket);
+        Tls.closeSoon(socket);
     }
 
     /** Aborts the client connection immediately, closing the plain TCP socket first under TLS. */

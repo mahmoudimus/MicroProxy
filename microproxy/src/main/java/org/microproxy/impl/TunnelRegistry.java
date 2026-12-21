@@ -736,7 +736,7 @@ final class TunnelRegistry {
         origins.closeAll();
         // Those the origins no longer list, the agent having sent GOAWAY, whose streams go on.
         List<Http2UpstreamConnection> leaving = origins.locked(() -> List.copyOf(listed.keySet()));
-        ServerConnection.forEachOnItsOwn(leaving, c -> c.shutdown("the proxy is stopping"));
+        Http2UpstreamConnection.shutdownAll(leaving, "the proxy is stopping");
         agents.clear();
     }
 

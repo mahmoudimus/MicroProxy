@@ -24,6 +24,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
@@ -61,7 +62,16 @@ final class TunnelHttp2 implements StreamSocket.Stream {
     private final int window;
 
     /** Held while frames are written; never taken with {@link #lock} held. */
-    private final ReentrantLock writeLock = new ReentrantLock();
+    final ReentrantLock writeLock = new ReentrantLock();
+    /** What the thread that reads the connection left to be written: it never waits for the socket. */
+    final HandedFrames handed = new HandedFrames(writeLock, () -> {
+        try {
+            write(() -> { });
+        } catch (IOException e) {
+            fail(e);
+        }
+        return () -> { };
+    });
     private final HpackEncoder encoder = new HpackEncoder();
     private final HpackDecoder decoder = new HpackDecoder();
 
@@ -81,6 +91,11 @@ final class TunnelHttp2 implements StreamSocket.Stream {
     private IOException failure;
 
     private volatile int readTimeout;
+
+    /** The thread that reads the connection's frames: {@link #open}'s, then the reader's. */
+    private volatile Thread reading;
+    /** Whether {@link #reading} is the reader's: {@link #open}'s writes too, with nothing else under way. */
+    private volatile boolean open;
 
     // The thread's that reads the connection: open's, then the reader's.
     /** The streams the relay's SETTINGS allow at a time. */
@@ -115,7 +130,7 @@ final class TunnelHttp2 implements StreamSocket.Stream {
         try {
             t.connect(relay, backend, token, instance, initialWindow, awaited);
         } catch (Http2Exception e) {
-            t.goAway(e.errorCode());
+            t.goAway(e.errorCode(), false);
             throw e;
         }
         Thread.ofVirtual().name("microproxy-tunnel-h2-reader").start(t::readFrames);
@@ -132,6 +147,7 @@ final class TunnelHttp2 implements StreamSocket.Stream {
         writer.writeClientPreface();
         writer.writeSettings(settings);
         writer.flush();
+        reading = Thread.currentThread();
         if (!(next() instanceof Frame.Settings first) || first.ack()) {
             throw Http2Exception.connectionError(ErrorCode.PROTOCOL_ERROR, "the relay's first frame is not its SETTINGS");
         }
@@ -163,8 +179,8 @@ final class TunnelHttp2 implements StreamSocket.Stream {
         request.add(field(TunnelHandshake.BACKEND_HEADER, backend));
         if (token != null) request.add(field("Authorization", "Bearer " + token));
         if (instance != null) request.add(field(TunnelHandshake.INSTANCE_HEADER, instance));
-        writer.writeHeaders(STREAM, encoder.encode(request), false);
-        writer.flush();
+        // (The one thing the reading thread writes itself: nothing else is under way yet.)
+        write(() -> writer.writeHeaders(STREAM, encoder.encode(request), false));
         while (true) {
             Frame frame = next();
             if (!(frame instanceof Frame.Headers answer) || answer.streamId() != STREAM) {
@@ -192,9 +208,10 @@ final class TunnelHttp2 implements StreamSocket.Stream {
         } finally {
             lock.unlock();
         }
-        if (stream > 0) writer.writeWindowUpdate(STREAM, stream);
-        if (connection > 0) writer.writeWindowUpdate(0, connection);
-        writer.flush();
+        write(() -> {
+            if (stream > 0) writer.writeWindowUpdate(STREAM, stream);
+            if (connection > 0) writer.writeWindowUpdate(0, connection);
+        });
     }
 
     /** A field, its name in lower case as HTTP/2 has them. */
@@ -222,15 +239,17 @@ final class TunnelHttp2 implements StreamSocket.Stream {
     // ---------------------------------------------------------------------------------------
 
     private void readFrames() {
+        reading = Thread.currentThread();
+        open = true;
         try {
             while (failure() == null) onFrame(next());
         } catch (Http2Exception e) {
             fail(e);
-            goAway(e.errorCode());
+            goAway(e.errorCode(), false);
         } catch (IOException | RuntimeException e) {
             fail(e instanceof IOException io ? io : new IOException(e));
         }
-        Tls.closeQuietly(socket);
+        Tls.closeSoon(socket);
     }
 
     private void onFrame(Frame frame) throws IOException {
@@ -242,7 +261,7 @@ final class TunnelHttp2 implements StreamSocket.Stream {
             }
             case Frame.Settings s -> onSettings(s);
             case Frame.Ping p -> {
-                if (!p.ack()) write(() -> writer.writePing(true, p.opaqueData()));
+                if (!p.ack()) writeOwn(() -> writer.writePing(true, p.opaqueData()));
             }
             case Frame.WindowUpdate w -> {
                 lock.lock();
@@ -317,7 +336,7 @@ final class TunnelHttp2 implements StreamSocket.Stream {
                 lock.unlock();
             }
         }
-        write(() -> {
+        writeOwn(() -> {
             Long table = s.values().get(Http2Settings.HEADER_TABLE_SIZE);
             if (table != null) encoder.setMaxHeaderTableSize(table);
             writer.writeSettingsAck();
@@ -343,12 +362,41 @@ final class TunnelHttp2 implements StreamSocket.Stream {
     }
 
     private void write(Write frames) throws IOException {
+        if (Tls.TEST_HOOKS && open && Thread.currentThread() == reading) {
+            throw new AssertionError(logPrefix + "the reading thread would wait to write");
+        }
         writeLock.lock();
         try {
+            writeHanded();
             frames.run();
             writer.flush();
         } finally {
             writeLock.unlock();
+            handed.wake();
+        }
+    }
+
+    /** Writes what the reading thread left by now. Holds {@link #writeLock}. */
+    private void writeHanded() throws IOException {
+        for (int n = handed.size(); n > 0; n--) {
+            HandedFrames.Entry next = handed.poll();
+            if (next == null) return;
+            next.frames().write();
+        }
+    }
+
+    /** Whether nothing waits to be written, nor is being written (for tests). */
+    boolean handedIdle() {
+        return handed.idle();
+    }
+
+    /** Writes the connection's {@code frames}: at once, or if this is the reading thread, leaves them to whoever writes. */
+    private void writeOwn(Write frames) throws IOException {
+        if (Thread.currentThread() != reading) {
+            write(frames);
+        } else if (!handed.offer(new HandedFrames.Entry(frames::run, null))) {
+            throw Http2Exception.connectionError(ErrorCode.ENHANCE_YOUR_CALM, "the relay reads no answers: "
+                    + HandedFrames.MAX + " frames wait to be written");
         }
     }
 
@@ -366,23 +414,29 @@ final class TunnelHttp2 implements StreamSocket.Stream {
         } finally {
             lock.unlock();
         }
-        write(() -> {
+        writeOwn(() -> {
             writer.writeWindowUpdate(STREAM, due);
             writer.writeWindowUpdate(0, due);
         });
     }
 
-    /** Tells the relay the connection ends, unless a write is in progress: this never waits for one. */
-    private void goAway(ErrorCode error) {
-        if (!writeLock.tryLock()) return;
-        try {
-            writer.writeGoAway(0, error, new byte[0]);
-            writer.flush();
-        } catch (IOException e) {
-            // the connection is closed next
-        } finally {
-            writeLock.unlock();
-        }
+    /**
+     * Tells the relay the connection ends (and with {@code end}, the tunnel's stream first), if that
+     * takes no longer than {@link HandedFrames#LAST_WRITE_MILLIS}; not if a write is in progress.
+     */
+    private void goAway(ErrorCode error, boolean end) {
+        if (writeLock.isLocked()) return;
+        CountDownLatch written = new CountDownLatch(1);
+        handed.add(new HandedFrames.Entry(() -> {
+            try {
+                if (end) writer.writeData(STREAM, new byte[0], 0, 0, true);
+                writer.writeGoAway(0, error, new byte[0]);
+                writer.flush();
+            } finally {
+                written.countDown();
+            }
+        }, null));
+        HandedFrames.await(written, HandedFrames.lastWriteMillis);
     }
 
     private final class Output extends OutputStream {
@@ -540,19 +594,11 @@ final class TunnelHttp2 implements StreamSocket.Stream {
     @Override
     public void closeTunnel() {
         boolean end = endOutput();
+        boolean failed = failure() != null;
         closed();
-        if (writeLock.tryLock()) {
-            try {
-                if (end) writer.writeData(STREAM, new byte[0], 0, 0, true);
-                writer.writeGoAway(0, ErrorCode.NO_ERROR, new byte[0]);
-                writer.flush();
-            } catch (IOException e) {
-                // closed below
-            } finally {
-                writeLock.unlock();
-            }
-        }
-        Tls.closeQuietly(socket);
+        // (Nothing reaches the relay over a connection that failed.)
+        if (!failed) goAway(ErrorCode.NO_ERROR, end);
+        Tls.closeSoon(socket);
     }
 
     @Override

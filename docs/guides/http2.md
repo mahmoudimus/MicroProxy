@@ -378,6 +378,7 @@ buffers of a client's request bodies, and of a server's responses.
 | Streams reset by the client before their response completed, or refused (Rapid Reset, CVE-2023-44487) | 100 per window | `GOAWAY ENHANCE_YOUR_CALM` | `maxRapidResets` |
 | PING frames, beyond one for each DATA frame sent ([details](#frames-that-answer-a-download)) | 100 per window | `GOAWAY ENHANCE_YOUR_CALM` | `maxPings` |
 | SETTINGS frames | 100 per window | `GOAWAY ENHANCE_YOUR_CALM` | `maxSettings` |
+| Answers the peer leaves unread (PING and SETTINGS acknowledgements, WINDOW_UPDATE, RST_STREAM) | 1000 | `GOAWAY ENHANCE_YOUR_CALM` | fixed; towards servers too |
 | RST_STREAM and PRIORITY frames | 1000 per window | `GOAWAY ENHANCE_YOUR_CALM` | `maxResets` |
 | WINDOW_UPDATE frames, beyond 20 for each DATA frame sent ([details](#frames-that-answer-a-download)) | 10000 per window | `GOAWAY ENHANCE_YOUR_CALM` | `maxWindowUpdates` |
 | Empty DATA frames (no data, no END_STREAM) | 1000 per window | `GOAWAY ENHANCE_YOUR_CALM` | `maxEmptyFrames` |

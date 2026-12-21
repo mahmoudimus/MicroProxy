@@ -923,6 +923,21 @@ class ServerConnection {
     }
 
     /**
+     * Has the connection {@link #close}d by a thread of its own, for a client connection's reading
+     * thread: a close may wait for a write, of the RST_STREAM on an HTTP/2 connection whose server
+     * reads slowly or of a close_notify, and it tells trackers.
+     */
+    void closeAside() {
+        Thread.ofVirtual().name("microproxy-close").start(() -> {
+            try {
+                close();
+            } catch (RuntimeException e) {
+                LOG.log(System.Logger.Level.WARNING, "unexpected error closing a connection to a server", e);
+            }
+        });
+    }
+
+    /**
      * Closes the connection, once: each step on its own, so that one that throws (closing a TLS
      * tunnel over an HTTP/2 stream may close its carrier, whose chained proxy's {@code
      * disconnected()} may throw) leaves none of the others undone, its place in the pool above all.
@@ -939,14 +954,7 @@ class ServerConnection {
         failed = step(failed, () -> {
             if (countedAt != 0) cluster.closed(ClientFlowContext.now() - countedAt, closedByServer);
         });
-        failed = step(failed, () -> {
-            Socket raw = transport;
-            if (inExchange && socket instanceof SSLSocket && raw != null && raw != socket) {
-                // Unblock any writer holding SSLSocketOutputRecord.recordLock before SSLSocket.close().
-                Tls.closeQuietly(raw);
-            }
-        });
-        failed = step(failed, () -> Tls.closeQuietly(socket));
+        failed = step(failed, this::closeSockets);
         failed = step(failed, () -> {
             Runnable detach = onDetach;
             if (detach != null) detach.run();
@@ -975,6 +983,31 @@ class ServerConnection {
 
     private final AtomicBoolean disconnectedFired = new AtomicBoolean();
 
+    /** A test hook: run as {@link #closeSockets} begins. */
+    volatile Runnable closingSockets = () -> { };
+
+    /**
+     * Closes the sockets only, which may wait for the server, for a bounded time; {@link #close} is still
+     * to follow, and finds them closed or cut: it does not wait again.
+     */
+    void closeSockets() {
+        if (Tls.TEST_HOOKS) closingSockets.run();
+        Throwable failed = step(null, () -> {
+            Socket raw = transport;
+            if (inExchange && socket instanceof SSLSocket && raw != null && raw != socket) {
+                // Unblock any writer holding SSLSocketOutputRecord.recordLock before SSLSocket.close().
+                Tls.closeSoon(raw);
+            }
+        });
+        rethrow(step(failed, () -> Tls.closeSoon(socket)));
+    }
+
+    /** Throws {@code failed}, what {@link #step}s threw, if anything. */
+    static void rethrow(Throwable failed) {
+        if (failed instanceof RuntimeException e) throw e;
+        if (failed instanceof Error e) throw e;
+    }
+
     /** Tells the trackers the server is disconnected, once. */
     void fireDisconnected() {
         if (!disconnectedFired.compareAndSet(false, true)) return;
@@ -983,7 +1016,7 @@ class ServerConnection {
     }
 
     /** Runs {@code action}, keeping {@code failed} (the first failure), or its own if it is the first. */
-    private static Throwable step(Throwable failed, Runnable action) {
+    static Throwable step(Throwable failed, Runnable action) {
         try {
             action.run();
         } catch (RuntimeException | Error e) {
@@ -1005,12 +1038,54 @@ class ServerConnection {
      * throws (its chained proxy's {@code disconnected()}, say) leaves none of the others open.
      */
     static <C> void forEachOnItsOwn(Iterable<? extends C> connections, java.util.function.Consumer<? super C> action) {
-        for (C c : connections) {
-            try {
-                action.accept(c);
-            } catch (RuntimeException | Error e) {
-                LOG.log(System.Logger.Level.WARNING, "closing " + c + " failed", e);
-            }
+        for (C c : connections) onItsOwn(c, action);
+    }
+
+    /**
+     * {@link #forEachOnItsOwn}, each on a thread of its own if there are several: for what may wait for
+     * its peer, for a bounded time, and calls no listener. A listener may need a lock that the calling
+     * thread holds, and would wait for it for ever. Returns once all are done, interrupted or not, or
+     * after four times that bound: threads that wait for such a lock, holding a monitor, may
+     * leave these none to run on.
+     *
+     * @return those not done by then, for the caller to cut; empty if all are
+     */
+    static <C> java.util.List<C> forEachTogether(java.util.Collection<? extends C> connections,
+            java.util.function.Consumer<? super C> action) {
+        java.util.List<C> all = new java.util.ArrayList<>(connections);
+        if (all.size() == 1) {
+            onItsOwn(all.getFirst(), action);
+            return java.util.List.of();
+        }
+        java.util.Set<C> left = java.util.concurrent.ConcurrentHashMap.newKeySet();
+        left.addAll(all);
+        java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(all.size());
+        for (C c : all) {
+            Thread.ofVirtual().name("microproxy-close").start(() -> {
+                try {
+                    onItsOwn(c, action);
+                } finally {
+                    left.remove(c);
+                    done.countDown();
+                }
+            });
+        }
+        HandedFrames.await(done, 4 * HandedFrames.lastWriteMillis);
+        return java.util.List.copyOf(left);
+    }
+
+    /** Cuts what {@link #forEachTogether} gave up on, on the calling thread, and logs how many of {@code what}. */
+    static <C> void cutLeft(java.util.List<C> left, String what, java.util.function.Consumer<? super C> cut) {
+        if (left.isEmpty()) return;
+        LOG.log(System.Logger.Level.WARNING, left.size() + " " + what + " did not close in time: cut");
+        forEachOnItsOwn(left, cut);
+    }
+
+    private static <C> void onItsOwn(C c, java.util.function.Consumer<? super C> action) {
+        try {
+            action.accept(c);
+        } catch (RuntimeException | Error e) {
+            LOG.log(System.Logger.Level.WARNING, "closing " + c + " failed", e);
         }
     }
 }

@@ -232,6 +232,48 @@ Writing frames, send flow control, SETTINGS and PING are `Http2Endpoint`'s, whic
   the other way round, and nothing is written or flushed under `stateLock`. Stream threads wait on its
   conditions: their own for request data (and resets), the connection's `windowOpened` for send
   window. There is no `synchronized`.
+- **The reading thread never waits to write.** Two ends that each wait to write before they read again
+  wait for ever once both directions are full. So a reading thread takes no lock that a writer may
+  hold, and writes nothing, not even with the lock free, since the socket may be full: what it has to
+  write (PING and SETTINGS acknowledgements, WINDOW_UPDATE, RST_STREAM, GOAWAY) it leaves in
+  `HandedFrames`. Whoever holds `writeLock` writes those in their order as it takes the lock and before
+  it lets it go (at the outermost hold only: an RST_STREAM must not come between a stream's id and its
+  HEADERS); with nobody writing, a virtual thread does. A SETTINGS acknowledgement changes the
+  encoder's table and the frame size as it is written. HEADERS are never the reading thread's: a
+  request's answer, a 431 too, comes from its stream's thread. At most 1000 frames wait (Envoy's
+  default for the control frames it queues); a peer that would leave more unread is closed with
+  `ENHANCE_YOUR_CALM` (`outbound_control_flood`), and a server closed so has reset its exchanges, for
+  retries and outlier detection. What a frame's writing completes (a reset stream's place given back, a
+  wait for GOAWAY) runs once, whether it was written or dropped, with no lock held, and once another
+  thread can be started for what comes next: it may wait for a frame of its own. In the tests a write
+  by the reading thread, or with `stateLock` held, fails (`checkMayWrite`). `TunnelHttp2`, an agent's
+  end of an HTTP/2 tunnel, reads by the same rule. A known limit: a TLS 1.3 peer's KeyUpdate that asks
+  for one back has the JDK write it on the thread that reads.
+- **What the reading thread waits for.** `stateLock`, which nobody holds while writing or waiting for
+  window (the conditions let it go); towards a server, `Http2Origins.lock` too, under which nothing is
+  written or closed; towards a client, `goAwayLock`, under which a GOAWAY is shown to the interceptor and
+  queued, not written. `settingsLock` is held during a write, and the reading thread never takes it.
+  A reset stream's server connection is closed by a thread of its own (`ServerConnection.closeAside`).
+- **A connection inside a tunnel.** The rule is each connection's own. The thread that reads the inner
+  connection reads from a stream of the outer one, and gives that stream's window back as it reads:
+  that WINDOW_UPDATE it writes itself, and may wait for the outer connection's writer. This does not
+  close a circle: an outer write waits only for the network, that is for the other end's outer reader,
+  and that one waits for no writer and no inner reader, since what an inner reader has not taken yet is
+  bounded by the stream's window. (`TunnelSaturationTest`, with both directions full and an inner
+  reader that waits so.)
+- **Window taken before the writer.** DATA takes its window and then waits for `writeLock`; the peer's
+  SETTINGS may make the window smaller, and be acknowledged, in between. A stream's window that is
+  negative as its DATA gets the lock says so: the bytes go back and are taken anew (`takeBack`).
+- **The end of a connection.** GOAWAY, resets at a drain timeout, answers that began before the client
+  ended its side, and TLS's close_notify have a bounded time (`LAST_WRITE_MILLIS`, 250 ms), after which
+  the transport is cut. (Not so an exchange that closes its own stream: its RST_STREAM waits for a
+  writer that is held up until the idle timeout.) A connection to a server is marked (`ending`) before
+  its GOAWAY is queued, and takes no stream after. `goAwayLock` keeps a client's GOAWAY before the
+  frames of whoever finds it sent. As the proxy stops, what may wait for a peer runs for its clients
+  together, and for its HTTP/2 connections to servers (`ServerConnection.forEachTogether`, which gives up
+  after four times that and has the rest cut); what calls trackers and chained proxies runs on the
+  thread that stops it, which may hold a lock they need. One client's own server connections close one
+  after another.
 - **Flow control.** DATA from the client is debited from the windows and buffered per stream
   (an `ArrayDeque` of the frames' arrays), at most the stream's window; the stream's body reads
   (`MessageBody`) credit the windows back with WINDOW_UPDATE once half a window has been read.
@@ -430,7 +472,7 @@ other exchanges. `proxyRequest` first asks `Http2Origins.stream` for a stream; `
   as its HEADERS are written (`open`), taking `stateLock` briefly to register it, so ids reach the
   server in order.
   `Http2Origins.lock` may be held while taking a connection's `stateLock` (to reserve a stream),
-  never the other way round. No `synchronized`.
+  never the other way round. No `synchronized`. The reading thread never waits to write, as above.
 - **Flow control.** A stream's response data is buffered up to its window and credited back
   (`consumed`) only as the exchange reads it; the connection's window is credited back as data
   arrives, so a stalled stream holds up no other.
@@ -477,7 +519,7 @@ original frame used.
   delivers extension frames (`setDeliverUnknownFrames`) only when there is an interceptor.
 - **Sent frames.** `writeHeaders`, `writeData`, `writeReset`, `writeGoAway`, `writePreface`,
   `sendWindowUpdates`, `applySettings` and `answerPing` show their frame to the interceptor before
-  taking `writeLock`, and write what comes back (`writeFrames`, which encodes HEADERS under
+  taking `writeLock` (or leaving it to be written), and write what comes back (`writeFrames`, which encodes HEADERS under
   `writeLock` as before). `writeData` cuts data into pieces of at most `MAX_DATA_FRAME` first, and
   each DATA result then waits for window at its own size (`writeDataFrames`), so flow control
   counts what is actually sent. `Http2UpstreamConnection.open` is the exception: the HEADERS that
