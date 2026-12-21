@@ -10,7 +10,7 @@ public final class CloseProbe {
 
     private CloseProbe() {}
 
-    private static List<Http2Connection> http2(HttpProxyServer proxy) {
+    static List<Http2Connection> http2(HttpProxyServer proxy) {
         return ((DefaultHttpProxyServer) proxy).connections.stream().map(c -> c.http2).filter(Objects::nonNull).toList();
     }
 

@@ -507,6 +507,26 @@ class Http2UpstreamTest {
         }
     }
 
+    /** What uses up the server's window is sent before the proxy waits for more, as towards a client. */
+    @Test
+    void anUploadThatUsesUpTheServersWindowGoesOn() throws Exception {
+        H2TestOrigin.Options oneByte = new H2TestOrigin.Options();
+        oneByte.initialWindowSize = 1;
+        origin(oneByte, s -> {
+            byte[] length = String.valueOf(s.readBody().length).getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+            s.respond(200, false);
+            s.data(length, true);
+        });
+        proxy = mitm().withHttp2(true).start();
+        try (H2TestClient client = H2TestClient.connect(proxy.getListenAddress(), "localhost:" + origin.port(),
+                proxyCa.clientContext()).handshake()) {
+            client.headers(1, client.request("POST", "/upload"), false);
+            client.data(1, new byte[10_000], false);
+            client.data(1, new byte[10_000], true);
+            assertEquals("20000", client.response(1).text());
+        }
+    }
+
     @Test
     void connectionIsolationFollowsTheMitmManager() throws Exception {
         origin(Http2UpstreamTest::echo);

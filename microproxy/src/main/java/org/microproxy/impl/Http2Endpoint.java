@@ -37,8 +37,9 @@ import org.microproxy.frames.Http2Frame;
  *       is encoded and written under one hold, so blocks reach the peer in encoding order) and the
  *       socket.
  *   <li>{@link #stateLock} guards the flow-control windows, the peer's settings and each side's
- *       streams. It is never held while writing. Stream threads wait on its conditions, the
- *       connection's {@link #windowOpened} among them.
+ *       streams. It is never held while writing; a thread that needs both locks takes {@link
+ *       #writeLock} first. Stream threads wait on its conditions, the connection's {@link
+ *       #windowOpened} among them.
  *   <li>Response or request DATA waits until the stream and the connection both have send window,
  *       in frames of at most 16 KiB (or the peer's SETTINGS_MAX_FRAME_SIZE if smaller), so the
  *       streams of a connection take turns.
@@ -406,12 +407,14 @@ abstract class Http2Endpoint {
             boolean end = endStream && n == len;
             int at = off;
             if (end) endingStream(s);
+            boolean flushed = flush || end || n < len;
             boolean[] sent = {false};
             try {
                 write(s, () -> {
                     sent[0] = true;
                     writer.writeData(s.id, data, at, n, end);
-                }, flush || end || n < len);
+                    if (!flushed && windowUsedUp(s)) writer.flush();
+                }, flushed);
             } catch (IOException e) {
                 // (Not written: the connection's window it took goes back, for the other streams.)
                 if (!sent[0] && n > 0) refund(n);
@@ -420,6 +423,20 @@ abstract class Http2Endpoint {
             off += n;
             len -= n;
         } while (len > 0);
+    }
+
+    /**
+     * Whether none is left of {@code s}'s window or of the connection's, so that somebody may wait
+     * for more. The peer may give more only for what it got, so nothing sent may stay in the buffer
+     * then. Asked with the DATA written: until then the frame that used up the window may be another's.
+     */
+    private boolean windowUsedUp(Stream s) {
+        stateLock.lock();
+        try {
+            return flow.sendable(s.id) <= 0;
+        } finally {
+            stateLock.unlock();
+        }
     }
 
     /** Waits until {@code s} may send some of {@code len} bytes and debits the windows for them. */
