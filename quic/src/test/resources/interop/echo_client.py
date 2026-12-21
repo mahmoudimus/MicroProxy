@@ -22,10 +22,11 @@ import time
 from aioquic.asyncio.protocol import QuicConnectionProtocol
 from aioquic.quic.configuration import QuicConfiguration
 from aioquic.quic.connection import QuicConnection
-from aioquic.quic.crypto import CryptoError
 from aioquic.quic.events import ConnectionTerminated, DatagramFrameReceived, StreamDataReceived
 from aioquic.quic.packet import QuicProtocolVersion
-from aioquic.tls import CipherSuite, Epoch
+from aioquic.tls import CipherSuite
+
+from key_updates import KeyPhases, update_keys
 
 ALPN = "microproxy-test"
 
@@ -86,86 +87,6 @@ async def echo_stream(protocol, seed, size):
     return len(received)
 
 
-class KeyPhases:
-    """Counts the updates of aioquic's 1-RTT keys and follows the packets sent since the last one.
-
-    aioquic's request_key_update starts an update at once, even when the peer has acknowledged no
-    packet of the current phase. RFC 9001 section 6.1 forbids that: a peer that has not confirmed
-    the last update closes with KEY_UPDATE_ERROR (section 6.2), or, when the last update was its
-    own, takes the packets of the next phase for late ones of the phase before, whose key phase bit
-    they share, and drops them all. An update is counted where aioquic changes its keys, whoever
-    started it: one the peer started changes them on receipt, before aioquic sends any packet with
-    the new ones."""
-
-    def __init__(self, protocol):
-        self._protocol = protocol
-        self._quic = protocol._quic
-        self.updates = 0
-        self.first = None  # the first packet number sent since the last update, None before it
-        self.undecryptable = 0
-        self._pair = pair = self._quic._cryptos[Epoch.ONE_RTT]
-        update, encrypt, decrypt = pair._update_key, pair.encrypt_packet, pair.decrypt_packet
-
-        def updated(trigger):
-            update(trigger)
-            self.updates += 1
-            self.first = None
-
-        def encrypted(plain_header, plain_payload, packet_number):
-            protected = encrypt(plain_header, plain_payload, packet_number)
-            if self.first is None:
-                self.first = packet_number
-            return protected
-
-        def decrypted(*args):
-            try:
-                return decrypt(*args)
-            except CryptoError:
-                self.undecryptable += 1
-                raise
-
-        pair._update_key, pair.encrypt_packet, pair.decrypt_packet = updated, encrypted, decrypted
-
-    def may_update(self):
-        """True once the handshake is confirmed and the peer has acknowledged a packet sent with
-        the current keys."""
-        return (self._quic._handshake_confirmed and self.first is not None
-                and self._quic._spaces[Epoch.ONE_RTT].largest_acked_packet >= self.first)
-
-    def __str__(self):
-        quic, terminated = self._quic, self._protocol.terminated
-        return ("%d updates, key phase %d, first packet sent in it %s, largest acknowledged %d, next packet %d, "
-                "update requested %s, handshake confirmed %s, %d of %d bytes in flight, %d packets undecryptable, %s" % (
-                    self.updates, self._pair.send.key_phase, self.first,
-                    quic._spaces[Epoch.ONE_RTT].largest_acked_packet, quic._packet_number,
-                    self._pair._update_key_requested, quic._handshake_confirmed, quic._loss.bytes_in_flight,
-                    quic._loss.congestion_window, self.undecryptable,
-                    "closed: %s %r" % terminated.result() if terminated.done() else "open"))
-
-
-async def update_keys(protocol, phases, timeout=20):
-    """Starts a key update once RFC 9001 allows one, and waits for it, so that each call is one
-    update, by either side. A PING goes out with each set of keys: the transfer may have nothing to
-    send, and the peer acknowledges no packet that only carries an ACK."""
-    deadline = time.monotonic() + timeout
-
-    async def ping_until(condition, failure):
-        pinged = None
-        while not condition():
-            if protocol.terminated.done() or time.monotonic() > deadline:
-                raise AssertionError("%s: %s" % (failure, phases))
-            if pinged != phases.updates:
-                pinged = phases.updates
-                protocol._quic.send_ping(1)
-                protocol.transmit()
-            await asyncio.sleep(0.005)
-
-    await ping_until(phases.may_update, "the current keys were not acknowledged")
-    before = phases.updates
-    protocol.request_key_update()
-    await ping_until(lambda: phases.updates > before, "the key update did not start")
-
-
 async def migrate(protocol):
     """Moves the connection to a new UDP socket on a new port, with the server's next connection
     ID, as a client whose NAT rebinds or that changes networks would: aioquic switches at once,
@@ -211,7 +132,7 @@ async def main(args):
     start = time.monotonic()
     async with connect(args.host, args.port, configuration, ClientProtocol) as protocol:
         quic = protocol._quic
-        phases = KeyPhases(protocol)
+        phases = KeyPhases(quic)
         result["cipher_suite"] = CipherSuite(quic.tls.key_schedule.cipher_suite).name
         result["version"] = quic._version
         if args.expect_server_close:
@@ -261,7 +182,7 @@ async def main(args):
             raise AssertionError("no datagram came back")
 
         seconds = time.monotonic() - start
-        result.update(ok=True, bytes=total, datagrams_echoed=echoed, seconds=round(seconds, 3))
+        result.update(ok=True, bytes=total, key_updates=phases.local, datagrams_echoed=echoed, seconds=round(seconds, 3))
         protocol.close(error_code=args.close_code, reason_phrase=args.close_reason)
         await protocol.wait_closed()
         for t in transports:

@@ -72,10 +72,10 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `quic/.../quic/QuicClient.java` | `5185846f…` | `79847aff…` | compatible version negotiation (#116 F1); RFC 9369 version_information defaults and 0-RTT connectEarly coalescing (#258) |
 | `quic/.../connection/ClientConfig.java` | `7f0d08b3…` | `c126b3e8…` | compatible version negotiation (#116 F1); RFC 9369 version_information defaults and 0-RTT connectEarly coalescing (#258) |
 | `quic/.../connection/Endpoint.java` | `15012012…` | `c2495ca0…` | compatible version negotiation (#116 F1); server compatible version negotiation (#116 F2); tickets and tokens per QUIC version (#116 F2 review); FFM UDP ECN socket and QUIC ECN recovery (#257); RFC 9369 version_information defaults and 0-RTT connectEarly coalescing (#258) |
-| `quic/src/test/.../AioquicInteropTest.java` | `73bae20d…` | `23b477ad…` | compatible version negotiation (#116 F1); server compatible version negotiation (#116 F2); QUIC v2 key update label; RESET_STREAM_AT with aioquic |
+| `quic/src/test/.../AioquicInteropTest.java` | `73bae20d…` | `0522d6cd…` | compatible version negotiation (#116 F1); server compatible version negotiation (#116 F2); QUIC v2 key update label; RESET_STREAM_AT with aioquic; aioquic peers share the key-update gate, and the client reports the updates it started |
 | `quic/src/test/.../VersionNegotiationRestartLoopbackTest.java` | absent | `8fefe516…` | compatible version negotiation (#116 F1) |
 | `quic/src/test/.../CompatibleVersionNegotiationTest.java` | absent | `9315c663…` | compatible version negotiation (#116 F1); close #116 MUST gaps and Handshake-PTO rebind deadlock; review fixes for #116 MUST gaps; RFC 9369 version_information defaults and 0-RTT connectEarly coalescing (#258) |
-| `quic/src/test/resources/interop/echo_server.py` | `03471def…` | `d3cfcb6f…` | compatible version negotiation (#116 F1) |
+| `quic/src/test/resources/interop/echo_server.py` | `03471def…` | `44a3f853…` | compatible version negotiation (#116 F1); aioquic peers share the key-update gate, and the client reports the updates it started |
 | `quic/.../connection/SessionCache.java` | `621e31e1…` | `56230e38…` | compatible version negotiation (#116 F1) |
 | `quic/.../connection/Chunks.java` | `ec805e35…` | `f0b92ca8…` | reliable stream reset delivery (#116 F6) |
 | `quic/.../connection/Recovery.java` | `ac28058f…` | `da6a0a07…` | reliable stream reset delivery (#116 F6); FFM UDP ECN socket and QUIC ECN recovery (#257); local limit of the idle timeout |
@@ -93,7 +93,7 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `quic/.../quic/tls/TlsSession.java` | `87c26a36…` | `5d00fac1…` | server compatible version negotiation (#116 F2); tickets and tokens per QUIC version (#116 F2 review); QUIC v2 key update label |
 | `quic/src/test/.../VersionNegotiationLoopbackTest.java` | absent | `822e47c9…` | server compatible version negotiation (#116 F2) |
 | `quic/src/test/.../ServerVersionNegotiationTest.java` | absent | `134d48aa…` | server compatible version negotiation (#116 F2); tickets and tokens per QUIC version (#116 F2 review); RFC 9369 version_information defaults and 0-RTT connectEarly coalescing (#258) |
-| `quic/src/test/resources/interop/echo_client.py` | `40482410…` | `a0938dfc…` | server compatible version negotiation (#116 F2); aioquic peer waits for each key update to be acknowledged; the peer counts a key update the server starts |
+| `quic/src/test/resources/interop/echo_client.py` | `40482410…` | `a218645e…` | server compatible version negotiation (#116 F2); aioquic peer waits for each key update to be acknowledged; the peer counts a key update the server starts; aioquic peers share the key-update gate, and the client reports the updates it started |
 | `quic/.../quic/tls/ServerTicket.java` | `0e3dceaa…` | `703ee73b…` | tickets and tokens per QUIC version (#116 F2 review) |
 | `quic/.../quic/token/Token.java` | `b1d6c45c…` | `ab6b8bde…` | tickets and tokens per QUIC version (#116 F2 review) |
 | `quic/.../quic/token/TokenPayload.java` | `412a218b…` | `295a5fba…` | tickets and tokens per QUIC version (#116 F2 review) |
@@ -124,6 +124,7 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `quic/src/test/.../connection/ZeroRttTest.java` | `2642b691…` | `1c63b76f…` | client Handshake PTO: the Finished in both datagrams |
 | `quic/src/test/.../connection/HandshakeRebindTest.java` | absent | `6dea2a4b…` | server follows a client that rebinds in the handshake |
 | `quic/src/test/.../connection/IdleLimitTest.java` | absent | `09742359…` | local limit of the idle timeout |
+| `quic/src/test/resources/interop/key_updates.py` | absent | `dec7d1f7…` | aioquic peers share the key-update gate, and the client reports the updates it started |
 
 The NativeShake traces are ghost-only: `dafny-shake-source-traces` requires a fresh translation to
 equal the committed `verifiedcrypto` Java byte for byte, so no delivered class changes.
