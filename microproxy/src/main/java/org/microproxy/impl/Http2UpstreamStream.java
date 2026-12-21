@@ -178,10 +178,10 @@ final class Http2UpstreamStream extends ServerConnection implements StreamSocket
         }
         if (request instanceof FullHttpRequest full) {
             byte[] content = full.content();
-            HttpHeaders trailers = full.trailingHeaders();
+            List<HeaderField> trailers = trailerFields(full.trailingHeaders());
             connection.open(state, fields, content.length == 0 && trailers.isEmpty());
             if (content.length > 0) connection.send(state, content, 0, content.length, trailers.isEmpty(), true);
-            if (!trailers.isEmpty()) connection.sendTrailers(state, trailerFields(trailers));
+            if (!trailers.isEmpty()) connection.sendTrailers(state, trailers);
             return;
         }
         connection.open(state, fields, !bodyFollows);
@@ -191,13 +191,13 @@ final class Http2UpstreamStream extends ServerConnection implements StreamSocket
     void writeContent(HttpContent content) throws IOException {
         byte[] data = content.content();
         if (content instanceof LastHttpContent last) {
-            HttpHeaders trailers = last.trailingHeaders();
+            List<HeaderField> trailers = trailerFields(last.trailingHeaders());
             if (trailers.isEmpty()) {
                 connection.send(state, data, 0, data.length, true, true);
                 return;
             }
             if (data.length > 0) connection.send(state, data, 0, data.length, false, false);
-            connection.sendTrailers(state, trailerFields(trailers));
+            connection.sendTrailers(state, trailers);
         } else if (data.length > 0) {
             connection.send(state, data, 0, data.length, false, true);
         }
@@ -215,8 +215,9 @@ final class Http2UpstreamStream extends ServerConnection implements StreamSocket
 
     @Override
     void writeEnd(HttpHeaders trailers) throws IOException {
-        if (trailers != null && !trailers.isEmpty()) {
-            connection.sendTrailers(state, trailerFields(trailers));
+        List<HeaderField> fields = trailers == null ? List.of() : trailerFields(trailers);
+        if (!fields.isEmpty()) {
+            connection.sendTrailers(state, fields);
         } else {
             connection.send(state, Http2Endpoint.EMPTY, 0, 0, true, true);
         }
@@ -535,6 +536,7 @@ final class Http2UpstreamStream extends ServerConnection implements StreamSocket
         return hostAndPort.endsWith(port) ? hostAndPort.substring(0, hostAndPort.length() - port.length()) : hostAndPort;
     }
 
+    /** The fields HTTP/2 carries of {@code trailers}: maybe none, and then DATA ends the request. */
     private static List<HeaderField> trailerFields(HttpHeaders trailers) {
         List<HeaderField> fields = Http2StreamChannel.responseFields(200, trailers);
         return fields.subList(1, fields.size());

@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.sun.net.httpserver.HttpServer;
+import io.github.mahmoudimus.http2.ErrorCode;
 import io.github.mahmoudimus.http2.Frame;
 import io.github.mahmoudimus.http2.HeaderField;
 import java.io.IOException;
@@ -253,6 +254,73 @@ class TunnelAgentTest {
         assertServes(h2, 1, 7);
         assertNoGoAway(h2);
         assertEquals(1, relay.dialNanos.size());
+    }
+
+    /** A relay may end requests with trailers that have no field, one for each user who sends such. */
+    @Test
+    void emptyTrailersDoNotEndTheTunnel() throws Exception {
+        HttpServer origin = origin(TestSupport.echo());
+        FakeRelay relay = relay();
+        start(TestBootstrap.bootstrap().withAgent(agent(origin, relay).connections(1).build())
+                .withHttp2Options(Http2Options.builder().rateWindow(Duration.ofHours(1)).maxEmptyFrames(5).build()));
+        H2TestClient h2 = relayClient(relay.next());
+        for (int id = 1; id < 40; id += 2) {
+            h2.headers(id, h2.request("POST", "/" + id), false);
+            h2.headers(id, List.of(), true);
+            assertEquals(200, h2.response(id).status(), "stream " + id);
+        }
+        assertNoGoAway(h2);
+    }
+
+    /**
+     * The relay sends the rest of a request the agent refused until it reads so. Its users may have
+     * cancelled any number of others meanwhile: more than the agent remembers.
+     */
+    @Test
+    void framesOfAStreamClosedLongAgoDoNotEndTheTunnel() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        closeAfter.add(release::countDown);
+        CountDownLatch arrived = new CountDownLatch(1);
+        com.sun.net.httpserver.HttpHandler echo = TestSupport.echo();
+        HttpServer origin = origin(exchange -> {
+            arrived.countDown();
+            try {
+                release.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            echo.handle(exchange);
+        });
+        FakeRelay relay = relay();
+        start(TestBootstrap.bootstrap().withAgent(agent(origin, relay).connections(1).build())
+                .withHttp2Options(Http2Options.builder().rateWindow(Duration.ofHours(1)).maxConcurrentStreams(1).build()));
+        H2TestClient h2 = relayClient(relay.next());
+        h2.get(1, "/held");
+        assertTrue(arrived.await(30, TimeUnit.SECONDS));
+        int late = 1_100;
+        for (int i = 1; i <= late; i++) {
+            int id = 2 * i + 1;
+            if (i <= 2) h2.headers(id, h2.request("POST", "/refused"), false);
+            else h2.get(id, "/refused");
+            assertEquals(ErrorCode.REFUSED_STREAM, h2.awaitReset(id).error());
+        }
+        h2.data(3, new byte[10], false);
+        h2.headers(5, List.of(new HeaderField("some", "trailer")), true);
+        h2.ping(1);
+        Frame f = h2.awaitFrame(x -> x instanceof Frame.Ping || x instanceof Frame.GoAway || x instanceof Frame.RstStream);
+        assertTrue(f instanceof Frame.Ping, "the tunnel got " + f);
+        release.countDown();
+        assertEquals(200, h2.response(1).status());
+        // (The agent may have its one place back only after the end of the answer: it refuses until then.)
+        int next = 2 * late + 3;
+        H2TestClient.Response r;
+        for (long deadline = System.nanoTime() + 30_000_000_000L; ; next += 2) {
+            h2.get(next, "/next");
+            r = h2.response(next);
+            if (r.reset() != ErrorCode.REFUSED_STREAM || System.nanoTime() > deadline) break;
+        }
+        assertNull(r.reset());
+        assertEquals(200, r.status());
     }
 
     @Test

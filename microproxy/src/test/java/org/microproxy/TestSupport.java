@@ -236,7 +236,7 @@ public final class TestSupport {
 
         RawServer(RawHandler handler) {
             try {
-                serverSocket = new ServerSocket(0, 50, LOOPBACK);
+                serverSocket = new ServerSocket(0, 1024, LOOPBACK);
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
             }

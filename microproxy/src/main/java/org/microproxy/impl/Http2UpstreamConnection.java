@@ -951,7 +951,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
     private void buffer(int id, int length, byte[] data, boolean endStream) throws Http2Exception {
         StreamState s = streams.get(id);
         if (s == null || s.reset) {
-            if (s == null && !recentlyClosed.containsKey(id)) {
+            if (s == null && !remembered(id)) {
                 throw Http2Exception.streamError(id, ErrorCode.STREAM_CLOSED, "DATA on closed stream " + id);
             }
             return;
@@ -1080,10 +1080,19 @@ final class Http2UpstreamConnection extends Http2Endpoint {
         }
         if (id >= nextStreamId) throw Http2Exception.connectionError(ErrorCode.PROTOCOL_ERROR, frame + " on idle stream " + id);
         StreamState s = streams.get(id);
-        if (s == null && !recentlyClosed.containsKey(id)) {
+        if (s == null && !remembered(id)) {
             throw Http2Exception.connectionError(ErrorCode.STREAM_CLOSED, frame + " on closed stream " + id);
         }
         return s == null || s.reset ? null : s;
+    }
+
+    /**
+     * Whether frames of stream {@code id}, no longer open, may still come. An agent sends those of a
+     * cancelled stream until it reads the RST_STREAM, and the relay's users may have cancelled any
+     * number of others by then: on a {@link #tunnel} it is true of every stream. Holds stateLock.
+     */
+    private boolean remembered(int id) {
+        return tunnel || recentlyClosed.containsKey(id);
     }
 
     /** Resets stream {@code id} for a stream error in what the server sent, failing its exchange. */
@@ -1281,6 +1290,11 @@ final class Http2UpstreamConnection extends Http2Endpoint {
                 if (goingAway || closed || nextStreamId < 0) {
                     goingAway = true;
                     throw new Unprocessed("the HTTP/2 connection to the server takes no new streams");
+                }
+                // An agent may have paused since the stream was reserved. Its SETTINGS are acknowledged
+                // under writeLock, after this sees them: from then on it counts what it refuses.
+                if (tunnel && streams.size() >= peerSettings.maxConcurrentStreams()) {
+                    throw new Unprocessed("the agent takes no new streams now");
                 }
                 s.id = nextStreamId;
                 nextStreamId += 2;

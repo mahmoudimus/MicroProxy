@@ -87,6 +87,8 @@ final class H2TestOrigin implements AutoCloseable {
     final AtomicInteger refused = new AtomicInteger();
     /** PINGs received from the proxy (not counting answers to the origin's own). */
     final AtomicInteger pings = new AtomicInteger();
+    /** Requests that ended with a HEADERS frame of trailers, with fields or without. */
+    final AtomicInteger trailers = new AtomicInteger();
     /** RST_STREAM codes received from the proxy. */
     final List<ErrorCode> resets = new CopyOnWriteArrayList<>();
     /** The PROXY protocol lines connections started with ({@link Options#proxyProtocol}). */
@@ -250,7 +252,7 @@ final class H2TestOrigin implements AutoCloseable {
         /** The connection the frames go over: {@link #socket}, the plain one in cleartext, or the one given to {@link #serve(Socket)}. */
         final Socket transport;
         private final FrameReader reader;
-        private final FrameWriter writer;
+        final FrameWriter writer;
         private final HpackDecoder decoder = new HpackDecoder();
         private final HpackEncoder encoder = new HpackEncoder();
         final ReentrantLock lock = new ReentrantLock();
@@ -443,6 +445,7 @@ final class H2TestOrigin implements AutoCloseable {
                     }
                 });
             } else {
+                H2TestOrigin.this.trailers.incrementAndGet();
                 st.trailers = fields;
                 st.inbound.add(END);
             }

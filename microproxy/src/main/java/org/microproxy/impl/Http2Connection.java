@@ -650,8 +650,8 @@ final class Http2Connection extends Http2Endpoint {
         switch (frame) {
             case Frame.Settings s -> count(SETTINGS);
             case Frame.Ping p -> count(PING);
-            case Frame.WindowUpdate w -> count(WINDOW_UPDATE);
-            case Frame.RstStream r -> count(RESET);
+            case Frame.WindowUpdate w -> countUsers(WINDOW_UPDATE);
+            case Frame.RstStream r -> countUsers(RESET);
             case Frame.Priority p -> count(RESET);
             case Frame.Data d -> {
                 if (d.data().length == 0 && !d.endStream()) count(EMPTY_FRAME);
@@ -727,6 +727,16 @@ final class Http2Connection extends Http2Endpoint {
             throw Http2Exception.connectionError(ErrorCode.ENHANCE_YOUR_CALM, KINDS[kind] + " flood: more than "
                     + limits[kind] + " in " + options.rateWindow().toMillis() + " ms");
         }
+    }
+
+    /**
+     * {@link #count}s a frame that a client's own users cause, but not on an agent's tunnel ({@link
+     * ClientConnection#agentTunnel}), which all the relay's users share, each within the relay's
+     * limits. There {@code maxConcurrentStreams} bounds the work: a cancelled stream keeps its
+     * place until the agent has finished its exchange ({@link #finishStream}).
+     */
+    private void countUsers(int kind) throws Http2Exception {
+        if (!client.agentTunnel()) count(kind);
     }
 
     /** The stat of a flood of {@code kind}: PINGs and SETTINGS each need an answer, as Envoy's outbound control frames. */
@@ -818,7 +828,9 @@ final class Http2Connection extends Http2Endpoint {
         }
         if (id <= last) {
             stats.headersCbNoStream.inc();
-            if (recent) return;
+            // (An agent's relay sends the rest of a stream closed here until it knows. It may have had any
+            // number closed since: its users cancel as they like.)
+            if (recent || client.agentTunnel()) return;
             throw closedStream("HEADERS", id);
         }
         // A head over the size limit or max_headers_count is answered 431 (below, once the stream
@@ -838,7 +850,9 @@ final class Http2Connection extends Http2Endpoint {
         if (activeStreams >= limit) {
             // Refused streams cost as much as reset ones: count them alike; but not those the
             // client may have sent before it read the SETTINGS that lowered the limit.
-            if (limit >= options.maxConcurrentStreams() || settingsAcked >= limitLoweredBy) count(RAPID_RESET);
+            // (An agent's relay takes a cancelled stream's place for free before it is.)
+            if (limit >= options.maxConcurrentStreams()) countUsers(RAPID_RESET);
+            else if (settingsAcked >= limitLoweredBy) count(RAPID_RESET);
             LOG.log(Level.DEBUG, logPrefix + "refusing stream " + id + ": " + activeStreams + " streams open");
             if (tracked != null) openingIsTheConnections();
             resetStream(id, ErrorCode.REFUSED_STREAM, null);
@@ -1084,7 +1098,7 @@ final class Http2Connection extends Http2Endpoint {
             throw Http2Exception.streamError(id, ErrorCode.PROTOCOL_ERROR, "trailers without END_STREAM");
         }
         List<HeaderField> valid = Http2Headers.validateTrailers(id, fields);
-        if (valid.isEmpty()) count(EMPTY_FRAME);
+        if (valid.isEmpty()) countUsers(EMPTY_FRAME);
         HttpHeaders trailers = new HttpHeaders();
         for (HeaderField f : valid) trailers.add(f.name(), f.value());
         stateLock.lock();
@@ -1130,7 +1144,7 @@ final class Http2Connection extends Http2Endpoint {
                     if (s.localClosed) throw closedStream("DATA", id);
                     throw Http2Exception.streamError(id, ErrorCode.STREAM_CLOSED, "DATA after END_STREAM");
                 }
-                if (s == null && !recentlyClosed.containsKey(id)) throw closedStream("DATA", id);
+                if (s == null && !recentlyClosed.containsKey(id) && !client.agentTunnel()) throw closedStream("DATA", id);
                 afterReset = answerAfterReset(id);
             } else {
                 try {
@@ -1241,7 +1255,7 @@ final class Http2Connection extends Http2Endpoint {
         }
         // The exchange stops waiting on its server, whose connection is in an unknown state.
         if (serverConnection != null) serverConnection.close();
-        if (early) count(RAPID_RESET);
+        if (early) countUsers(RAPID_RESET);
     }
 
     private void onGoAway(Frame.GoAway goAway) {

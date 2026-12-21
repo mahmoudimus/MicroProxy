@@ -25,11 +25,18 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import javax.net.ssl.SSLContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.microproxy.AgentOptions;
+import org.microproxy.FlowContext;
 import org.microproxy.FlowRecord;
+import org.microproxy.Http2Options;
+import org.microproxy.HttpFilters;
+import org.microproxy.HttpFiltersAdapter;
+import org.microproxy.HttpFiltersSource;
+import org.microproxy.HttpFiltersSourceAdapter;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.HttpProxyServerBootstrap;
 import org.microproxy.MicroProxy;
@@ -45,6 +52,7 @@ import org.microproxy.TunnelTokens;
 import org.microproxy.frames.FrameDirection;
 import org.microproxy.frames.FrameInterceptor;
 import org.microproxy.frames.Http2Frame;
+import org.microproxy.http.HttpRequest;
 import org.microproxy.tls.CertificateAuthority;
 
 /**
@@ -157,12 +165,17 @@ class ReverseTunnelDrainTest {
     // ---- relay and agents -------------------------------------------------------------------------
 
     private DefaultHttpProxyServer relay(FrameInterceptor interceptor) {
+        return relay(interceptor, null);
+    }
+
+    private DefaultHttpProxyServer relay(FrameInterceptor interceptor, HttpFiltersSource filters) {
         SslContextSource tls = () -> TUNNEL_TLS;
         HttpProxyServerBootstrap b = TestBootstrap.bootstrap().withPort(0)
                 .withRelay(RelayOptions.builder().authenticator(TOKENS).tunnelPort(0).tls(tls)
                         .defaultBackend("notebooks").build())
                 .plusActivityTracker(flows);
         if (interceptor != null) b.withFrameInterceptor(interceptor);
+        if (filters != null) b.withFiltersSource(filters);
         relay = (DefaultHttpProxyServer) b.start();
         closing.add(relay::abort);
         return relay;
@@ -174,14 +187,20 @@ class ReverseTunnelDrainTest {
 
     /** A real agent of backend notebooks in front of {@code origin}, with one tunnel, connected once this returns. */
     private HttpProxyServer agent(Origin origin, boolean healthCheck) {
+        return agent(origin, healthCheck, 100);
+    }
+
+    /** {@link #agent(Origin, boolean)} that takes {@code streams} requests at once. */
+    private HttpProxyServer agent(Origin origin, boolean healthCheck, int streams) {
         int before = registry().tunnels("notebooks").size();
         AgentOptions.Builder options = AgentOptions.builder()
                 .relay(URI.create("https://localhost:" + ((TunnelListener) relay.tunnel).address().getPort()))
                 .backend("notebooks").target(origin.target()).token(() -> TOKEN).trust(AGENT_TLS).connections(1)
                 .backoff(RetryBackoff.fixed(Duration.ofMillis(50)));
         if (healthCheck) options.healthCheck("/healthz", Duration.ofMillis(25), Duration.ofSeconds(2), 2, 2);
+        // (The window is an hour, so that no limit depends on how fast a test is.)
         HttpProxyServer agent = TestBootstrap.bootstrap().withDrainTime(Duration.ofSeconds(20)).withAgent(options.build())
-                .start();
+                .withHttp2Options(Http2Options.builder().rateWindow(Duration.ofHours(1)).maxConcurrentStreams(streams).build()).start();
         closing.add(agent::abort);
         TestSupport.eventually("the tunnel of agent " + origin.name,
                 () -> registry().tunnels("notebooks").size() == before + 1);
@@ -415,5 +434,69 @@ class ReverseTunnelDrainTest {
         TestSupport.eventually("a's tunnel paused", () -> paused() == 1);
         b.release.countDown();
         assertEquals(200, hung.get(30, TimeUnit.SECONDS).status());
+    }
+
+    /**
+     * Requests that have a place on a tunnel as its agent pauses go to another agent. Sent all the
+     * same, they would be refused, and once the pause is acknowledged the agent counts refusals: two
+     * pauses with 60 requests each would be over its 100, and end the tunnel.
+     */
+    @Test
+    void requestsWithAPlaceOnATunnelThatPausesAreSentOnAnotherAgent() throws Exception {
+        AtomicInteger refused = new AtomicInteger();
+        FrameInterceptor interceptor = (frame, direction, context) -> {
+            if (direction == FrameDirection.FROM_SERVER && frame instanceof Http2Frame.RstStream) refused.incrementAndGet();
+            return frame;
+        };
+        AtomicInteger placed = new AtomicInteger();
+        AtomicReference<CountDownLatch> send = new AtomicReference<>(new CountDownLatch(1));
+        closing.add(() -> send.get().countDown());
+        relay(interceptor, new HttpFiltersSourceAdapter() {
+            @Override
+            public HttpFilters filterRequest(HttpRequest request, FlowContext flow) {
+                return new HttpFiltersAdapter(request) {
+                    @Override
+                    public void proxyToServerRequestSending() {
+                        CountDownLatch latch = send.get();
+                        placed.incrementAndGet();
+                        // (For as long as the test takes: it, or its end, opens every latch.)
+                        try {
+                            latch.await();
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                    }
+                };
+            }
+        });
+        Origin a = new Origin("a");
+        Origin b = new Origin("b");
+        agent(a, true);
+        // (Room for all: a place the relay has back, b may not have back yet.)
+        agent(b, false, 240);
+        for (int round = 1; round <= 2; round++) {
+            // The relay's requests go to the tunnel with the fewest: 60 to each.
+            List<CompletableFuture<Response>> requests = new ArrayList<>();
+            for (int i = 0; i < 120; i++) requests.add(getAsync("/who"));
+            TestSupport.eventually("a place for each", () -> placed.get() == 120);
+            assertEquals(List.of(60, 60), registry().snapshot().stream().map(TunnelRegistry.Agent::activeStreams).toList());
+            a.health.set(500);
+            TestSupport.eventually("a's tunnel paused", () -> paused() == 1);
+
+            CountDownLatch now = send.getAndSet(new CountDownLatch(1));
+            placed.set(0);
+            now.countDown();
+            // (Those sent again pass the filter again.)
+            TestSupport.eventually("a's requests sent again, round " + round, () -> placed.get() == 60);
+            send.getAndSet(new CountDownLatch(1)).countDown();
+            for (CompletableFuture<Response> r : requests) assertEquals("b", r.get(30, TimeUnit.SECONDS).text());
+            placed.set(0);
+            a.health.set(200);
+            TestSupport.eventually("a's tunnel resumed, all places free", () -> paused() == 0
+                    && registry().snapshot().stream().allMatch(t -> t.activeStreams() == 0));
+        }
+        assertEquals(0, refused.get(), "sent to the paused agent");
+        assertEquals(0, a.whoHits.get());
+        assertEquals(2, registry().tunnels("notebooks").size());
     }
 }
