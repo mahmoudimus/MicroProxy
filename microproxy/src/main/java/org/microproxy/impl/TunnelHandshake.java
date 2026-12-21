@@ -50,6 +50,22 @@ final class TunnelHandshake {
     /** The protocol named in {@code Upgrade}: version 1 of the tunnel, reversed HTTP/2. */
     static final String UPGRADE_TOKEN = "microproxy-tunnel/1";
 
+    /**
+     * The {@code :protocol} of an agent that asks over HTTP/2, with an extended {@code CONNECT}
+     * (RFC 8441): {@link #UPGRADE_TOKEN}'s name, whose version goes in {@link #VERSION_HEADER}
+     * ({@code :protocol} is a token, which has no {@code /}).
+     */
+    static final String PROTOCOL = "microproxy-tunnel";
+
+    /** The {@code WWW-Authenticate} of a {@code 401}. */
+    static final String CHALLENGE = "Bearer realm=\"microproxy-tunnel\"";
+
+    /** The field of an extended {@code CONNECT} that says the tunnel's version. */
+    static final String VERSION_HEADER = "MicroProxy-Tunnel-Version";
+
+    /** The version of the tunnel, in {@link #VERSION_HEADER}: that of {@link #UPGRADE_TOKEN}. */
+    static final String VERSION = "1";
+
     /** The request header that names the backend the agent serves. */
     static final String BACKEND_HEADER = "MicroProxy-Backend";
 
@@ -170,17 +186,7 @@ final class TunnelHandshake {
      */
     static void writeRequest(OutputStream out, String host, String path, String backend, String token,
             String instance) throws IOException {
-        if (!isVisibleAscii(host)) throw new IllegalArgumentException("invalid tunnel host");
-        if (path == null || !path.startsWith("/") || !isVisibleAscii(path)) {
-            throw new IllegalArgumentException("invalid tunnel path");
-        }
-        if (!isBackendName(backend)) throw new IllegalArgumentException("invalid backend name");
-        if (token != null && !TOKEN68.matcher(token).matches()) {
-            throw new IllegalArgumentException("invalid bearer token");
-        }
-        if (instance != null && !org.microproxy.AgentOptions.isInstance(instance)) {
-            throw new IllegalArgumentException("invalid agent instance");
-        }
+        checkRequest(host, path, backend, token, instance);
         StringBuilder sb = new StringBuilder(256)
                 .append("GET ").append(path).append(" HTTP/1.1\r\n")
                 .append("Host: ").append(host).append("\r\n")
@@ -192,6 +198,25 @@ final class TunnelHandshake {
         sb.append("\r\n");
         out.write(sb.toString().getBytes(StandardCharsets.US_ASCII));
         out.flush();
+    }
+
+    /**
+     * Checks that an agent's request can be sent as given.
+     *
+     * @throws IllegalArgumentException naming the field that cannot, never its value
+     */
+    static void checkRequest(String host, String path, String backend, String token, String instance) {
+        if (!isVisibleAscii(host)) throw new IllegalArgumentException("invalid tunnel host");
+        if (path == null || !path.startsWith("/") || !isVisibleAscii(path)) {
+            throw new IllegalArgumentException("invalid tunnel path");
+        }
+        if (!isBackendName(backend)) throw new IllegalArgumentException("invalid backend name");
+        if (token != null && !TOKEN68.matcher(token).matches()) {
+            throw new IllegalArgumentException("invalid bearer token");
+        }
+        if (instance != null && !org.microproxy.AgentOptions.isInstance(instance)) {
+            throw new IllegalArgumentException("invalid agent instance");
+        }
     }
 
     /** {@link #readRequest(InputStream, String, int)} at {@link #PATH}. */
@@ -315,16 +340,60 @@ final class TunnelHandshake {
             throw new HttpParseException(malformed, "tunnel upgrade must be HTTP/1.1");
         }
         checkHost(headers);
-        if (headers.contains(HttpHeaderNames.TRANSFER_ENCODING)
-                || headers.count(HttpHeaderNames.CONTENT_LENGTH) > 1
-                || (headers.contains(HttpHeaderNames.CONTENT_LENGTH)
-                        && !headers.get(HttpHeaderNames.CONTENT_LENGTH).equals("0"))) {
-            throw new HttpParseException(malformed, "tunnel upgrade has a body");
-        }
+        checkNoBody(headers);
         if (!headers.containsValue(HttpHeaderNames.UPGRADE, UPGRADE_TOKEN, true)
                 || !headers.containsValue(HttpHeaderNames.CONNECTION, "upgrade", true)) {
             throw new HttpParseException(UPGRADE_REQUIRED, "not an upgrade to " + UPGRADE_TOKEN);
         }
+        return checkAgent(headers);
+    }
+
+    /**
+     * Validates an agent's extended {@code CONNECT} (RFC 8441), in the order of {@link
+     * #check(String, String, String, HttpHeaders, String)}: a single {@code Host} (the {@code
+     * :authority}), exactly {@code path}, then {@link #PROTOCOL} and {@link #VERSION}, no body, and
+     * the agent's fields as in an upgrade.
+     *
+     * @param protocol the request's {@code :protocol}, or null without one
+     * @param target the request's {@code :path}, or null without one
+     * @param headers the request's fields, its {@code :authority} as {@code Host}
+     * @param path the tunnel path the request must name exactly
+     * @return the request
+     * @throws HttpParseException 400 if malformed or of another version, 404 for another path; the
+     *     status is the refusal to answer with
+     */
+    static Head checkStream(String protocol, String target, HttpHeaders headers, String path)
+            throws HttpParseException {
+        if (!path.equals(target)) throw new HttpParseException(HttpResponseStatus.NOT_FOUND, "not the tunnel path");
+        checkHost(headers);
+        if (!PROTOCOL.equals(protocol)) {
+            throw new HttpParseException(HttpResponseStatus.BAD_REQUEST, "not an extended CONNECT to " + PROTOCOL);
+        }
+        if (headers.count(VERSION_HEADER) != 1 || !VERSION.equals(headers.get(VERSION_HEADER))) {
+            throw new HttpParseException(HttpResponseStatus.BAD_REQUEST, "tunnel needs one " + VERSION_HEADER + ": "
+                    + VERSION);
+        }
+        checkNoBody(headers);
+        return checkAgent(headers);
+    }
+
+    /** Refuses ({@code 400}) a request with a body. */
+    private static void checkNoBody(HttpHeaders headers) throws HttpParseException {
+        if (headers.contains(HttpHeaderNames.TRANSFER_ENCODING)
+                || headers.count(HttpHeaderNames.CONTENT_LENGTH) > 1
+                || (headers.contains(HttpHeaderNames.CONTENT_LENGTH)
+                        && !headers.get(HttpHeaderNames.CONTENT_LENGTH).equals("0"))) {
+            throw new HttpParseException(HttpResponseStatus.BAD_REQUEST, "tunnel upgrade has a body");
+        }
+    }
+
+    /**
+     * What the agent says of itself, in an upgrade or an extended {@code CONNECT}: at most one
+     * {@code Authorization}, a single valid {@link #BACKEND_HEADER}, and at most one {@link
+     * #INSTANCE_HEADER}, a valid one; else {@code 400}.
+     */
+    private static Head checkAgent(HttpHeaders headers) throws HttpParseException {
+        HttpResponseStatus malformed = HttpResponseStatus.BAD_REQUEST;
         if (headers.count(AUTHORIZATION) > 1) {
             throw new HttpParseException(malformed, "more than one Authorization");
         }
@@ -367,7 +436,7 @@ final class TunnelHandshake {
             case 400 -> reason = "Bad Request";
             case 401 -> {
                 reason = "Unauthorized";
-                extra = "WWW-Authenticate: Bearer realm=\"microproxy-tunnel\"\r\n";
+                extra = "WWW-Authenticate: " + CHALLENGE + "\r\n";
             }
             case 403 -> reason = "Forbidden";
             case 404 -> reason = "Not Found";

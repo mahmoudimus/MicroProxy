@@ -118,6 +118,11 @@ abstract class Http2Endpoint {
         volatile IOException resetCause;
         /** No more frames may be written for the stream (RST_STREAM sent or received). Written under writeLock or stateLock. */
         volatile boolean rstWritten;
+        /**
+         * An agent asked for a tunnel on it: the frame interceptor sees none of its frames, and its
+         * bytes are its connection's for the trackers.
+         */
+        boolean agents;
 
         /** What waits and writes fail with once the stream is reset. */
         abstract IOException failure();
@@ -129,17 +134,23 @@ abstract class Http2Endpoint {
     }
 
     Http2Endpoint(DefaultHttpProxyServer server, String logPrefix, FlowController flow, ProtocolStats.Http2Stats stats) {
-        this(server, logPrefix, flow, stats, server.http2Options);
+        this(server, logPrefix, flow, stats, server.http2Options, true);
     }
 
     Http2Endpoint(DefaultHttpProxyServer server, String logPrefix, FlowController flow, ProtocolStats.Http2Stats stats,
             Http2Options options) {
+        this(server, logPrefix, flow, stats, options, true);
+    }
+
+    /** @param intercepted whether the server's frame interceptor, if it has one, sees the connection's frames */
+    Http2Endpoint(DefaultHttpProxyServer server, String logPrefix, FlowController flow, ProtocolStats.Http2Stats stats,
+            Http2Options options, boolean intercepted) {
         this.server = server;
         this.logPrefix = logPrefix;
         this.options = options;
         this.flow = flow;
         this.stats = stats;
-        this.frames = server.frameInterceptor == null ? null : new Http2Frames(server.frameInterceptor, this);
+        this.frames = server.frameInterceptor == null || !intercepted ? null : new Http2Frames(server.frameInterceptor, this);
     }
 
     /** Who is at the other end, for messages: {@code client} or {@code server}. */
@@ -176,6 +187,11 @@ abstract class Http2Endpoint {
 
     /** The exchange stream {@code streamId} carries, or null (0, or a stream not open). Takes stateLock. */
     abstract FlowContext flowOf(int streamId);
+
+    /** Whether stream {@code id} is, or was, one an agent asked for a tunnel on ({@link Stream#agents}). Takes stateLock. */
+    boolean ofAgent(int id) {
+        return false;
+    }
 
     /** The client connection's id for frames that belong to no exchange, or -1. */
     abstract long frameConnectionId();
@@ -343,7 +359,7 @@ abstract class Http2Endpoint {
 
     /** Writes a header block for stream {@code s}. */
     final void writeHeaders(Stream s, List<HeaderField> fields, boolean endStream) throws IOException {
-        if (frames == null) {
+        if (frames == null || s.agents) {
             if (endStream) endingStream(s);
             write(s, () -> writer.writeHeaders(s.id, encoder.encode(fields), endStream), true);
             return;
@@ -360,7 +376,7 @@ abstract class Http2Endpoint {
      * to it in pieces of at most {@link #MAX_DATA_FRAME} first, and what it returns is sent.
      */
     final void writeData(Stream s, byte[] data, int off, int len, boolean endStream, boolean flush) throws IOException {
-        if (frames == null) {
+        if (frames == null || s.agents) {
             writeDataFrames(s, data, off, len, endStream, flush);
             return;
         }
@@ -475,7 +491,7 @@ abstract class Http2Endpoint {
 
     /** Writes RST_STREAM for stream {@code id} (once for {@code s}, if given); failures only mark the writer failed. */
     final void writeReset(Stream s, int id, ErrorCode code) {
-        List<Http2Frame> out = frames == null || s != null && s.rstWritten ? null
+        List<Http2Frame> out = frames == null || s != null && s.rstWritten || ofAgent(id) ? null
                 : sent(s, new Http2Frame.RstStream(id, code.code() & 0xffffffffL));
         boolean failed = false;
         lockWrites();
@@ -514,7 +530,7 @@ abstract class Http2Endpoint {
         if (streamCredit <= 0 && connectionCredit <= 0) return;
         if (frames != null) {
             // Read-only: the interceptor sees them, and they are sent as they are.
-            if (streamCredit > 0) sent(null, new Http2Frame.WindowUpdate(streamId, streamCredit));
+            if (streamCredit > 0 && !ofAgent(streamId)) sent(null, new Http2Frame.WindowUpdate(streamId, streamCredit));
             if (connectionCredit > 0) sent(null, new Http2Frame.WindowUpdate(0, connectionCredit));
         }
         write(null, () -> {

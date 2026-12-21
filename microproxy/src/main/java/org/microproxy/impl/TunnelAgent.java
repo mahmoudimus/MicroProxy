@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.lang.System.Logger.Level;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
@@ -12,18 +13,23 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.IntFunction;
 import java.util.function.Supplier;
+import javax.net.ssl.SSLSocket;
 import org.microproxy.AgentOptions;
+import org.microproxy.Http2Options;
 
 /**
  * An agent's reverse tunnels ({@link AgentOptions}): it keeps {@link AgentOptions#connections()}
  * tunnels open, each on a loop of its own (a virtual thread) that dials a relay ({@link
- * TunnelDialer}), upgrades the connection ({@link TunnelHandshake}), and then serves it as a
+ * TunnelDialer}), upgrades the connection ({@link TunnelHandshake}), or opens a stream on it when it
+ * negotiated HTTP/2 ({@link TunnelHttp2}), and then serves it as a
  * connection accepted by the server: the relay is the HTTP/2 client, the agent the server. The
  * server is a reverse proxy to the agent's target with an h2c-only listener ({@link
  * DefaultHttpProxyServerBootstrap#agentDefaults}), so each stream the relay opens is served as a
@@ -112,6 +118,8 @@ final class TunnelAgent implements TunnelService {
 
     /** The sockets being dialed and upgraded, which a stop closes: they would be new tunnels. */
     private final Set<Socket> dialingSockets = ConcurrentHashMap.newKeySet();
+    /** The relays that chose HTTP/1.1 though offered HTTP/2, each logged once. */
+    private final Set<TunnelDialer.Relay> http1Relays = ConcurrentHashMap.newKeySet();
     /** The tunnels being served. */
     private final Set<ClientConnection> tunnels = ConcurrentHashMap.newKeySet();
     /** The agent's {@code reverse_tunnel.<backend>.*} stats. */
@@ -268,7 +276,7 @@ final class TunnelAgent implements TunnelService {
         if (health != null) health.stop();
         dialingSockets.forEach(Tls::closeQuietly);
         if (closeNow) {
-            tunnels.forEach(ClientConnection::close);
+            ClientConnection.closeAll(tunnels);
             return;
         }
         // GOAWAY: the relay opens no new streams on the tunnels, and those in flight finish.
@@ -292,7 +300,7 @@ final class TunnelAgent implements TunnelService {
         } finally {
             lock.unlock();
         }
-        tunnels.forEach(ClientConnection::close);
+        ClientConnection.closeAll(tunnels);
     }
 
     private boolean dialing() {
@@ -365,7 +373,8 @@ final class TunnelAgent implements TunnelService {
 
     /**
      * Dials {@code relay} and upgrades the connection: on return the relay has answered {@code
-     * 101}, and the next byte from it is HTTP/2's.
+     * 101} (or {@code 200} to a stream's {@code CONNECT}), and the next byte from it is the tunnel's
+     * HTTP/2's.
      */
     private Socket open(TunnelDialer.Relay relay) throws IOException {
         // A request that could not be sent is not dialed for: the token is asked for first.
@@ -390,6 +399,13 @@ final class TunnelAgent implements TunnelService {
             int timeout = handshakeTimeout.isPositive() ? (int) Math.min(Integer.MAX_VALUE, handshakeTimeout.toMillis())
                     : server.getConnectTimeout();
             socket.setSoTimeout(Math.max(0, timeout));
+            if (socket instanceof SSLSocket tls && "h2".equals(tls.getApplicationProtocol())) {
+                return openStream(relay, tls, token, timeout);
+            }
+            if (options.http2() && http1Relays.add(relay)) {
+                LOG.log(Level.INFO, "{0} relay {1} chose HTTP/1.1: its tunnels are upgraded HTTP/1.1 connections",
+                        server.name, relay);
+            }
             TunnelHandshake.writeRequest(socket.getOutputStream(), relay.hostHeader(), relay.path(), options.backend(),
                     token, options.instance());
             TunnelHandshake.readResponse(socket.getInputStream());
@@ -400,6 +416,34 @@ final class TunnelAgent implements TunnelService {
             throw e;
         } finally {
             if (plain[0] != null) dialingSockets.remove(plain[0]);
+        }
+    }
+
+    /**
+     * Opens the tunnel on a stream of {@code tls}, which negotiated HTTP/2 ({@link TunnelHttp2}),
+     * all of it within {@code timeout} ms (0 for no limit): a relay that sends a frame now and then
+     * but no answer holds the dial no longer than a silent one.
+     */
+    private Socket openStream(TunnelDialer.Relay relay, SSLSocket tls, String token, int timeout) throws IOException {
+        AtomicBoolean late = new AtomicBoolean();
+        java.util.concurrent.atomic.AtomicReference<String> awaited = new java.util.concurrent.atomic.AtomicReference<>();
+        ScheduledFuture<?> deadline = timeout <= 0 ? null : Http2Endpoint.TIMERS.schedule(() -> {
+            late.set(true);
+            Tls.cut(tls);
+        }, timeout, TimeUnit.MILLISECONDS);
+        try {
+            tls.setSoTimeout(0);
+            Http2Options windows = server.http2Options;
+            Socket tunnel = TunnelHttp2.open(tls, relay, options.backend(), token, options.instance(),
+                    windows.initialWindowSize(), windows.connectionWindowSize(), awaited::set);
+            if (deadline == null || deadline.cancel(false)) return tunnel;
+            throw new IOException("closed");
+        } catch (IOException e) {
+            if (!late.get()) throw e;
+            throw new SocketTimeoutException("the relay did not answer within " + timeout + " ms: still waiting for "
+                    + awaited.get());
+        } finally {
+            if (deadline != null) deadline.cancel(false);
         }
     }
 

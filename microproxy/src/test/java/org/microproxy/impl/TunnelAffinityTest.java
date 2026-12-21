@@ -81,6 +81,11 @@ class TunnelAffinityTest {
     /** As {@link #relay(HashPolicy...)}, its options changed by {@code options} too. */
     private DefaultHttpProxyServer relay(boolean admin, java.util.function.Consumer<RelayOptions.Builder> custom,
             HashPolicy... policies) {
+        return relay(admin, custom, b -> { }, policies);
+    }
+
+    private DefaultHttpProxyServer relay(boolean admin, java.util.function.Consumer<RelayOptions.Builder> custom,
+            java.util.function.Consumer<org.microproxy.HttpProxyServerBootstrap> server, HashPolicy... policies) {
         SslContextSource tls = () -> TUNNEL_TLS;
         RelayOptions.Builder options = RelayOptions.builder().authenticator(TOKENS).tunnelPort(0).tls(tls)
                 .defaultBackend("notebooks");
@@ -89,9 +94,10 @@ class TunnelAffinityTest {
         org.microproxy.HttpProxyServerBootstrap b = TestBootstrap.bootstrap().withPort(0)
                 .withRelay(options.build()).withStats(stats).withConnectTimeout(20_000);
         if (admin) b.withAdmin(new java.net.InetSocketAddress(TestSupport.LOOPBACK, 0));
-        DefaultHttpProxyServer server = (DefaultHttpProxyServer) b.start();
-        servers.add(server);
-        return server;
+        server.accept(b);
+        DefaultHttpProxyServer started = (DefaultHttpProxyServer) b.start();
+        servers.add(started);
+        return started;
     }
 
     /**
@@ -891,6 +897,73 @@ class TunnelAffinityTest {
         };
         Socket s = upgradingOnTheUserListener(relay);
         assertEquals(-1, s.getInputStream().read(), "closed, unanswered");
+        TunnelListener tunnels = (TunnelListener) relay.tunnel;
+        TestSupport.eventually("nothing of it left", () -> !tunnels.handshaking()
+                && tunnels.upgradesInProgress(TestSupport.LOOPBACK) == 0);
+    }
+
+    @Test
+    void anAgentThatTricklesItsSettingsIsClosedAtTheDeadline() throws Exception {
+        DefaultHttpProxyServer relay = relay(false, o -> { }, b -> b.withHttp2Options(
+                org.microproxy.Http2Options.builder().settingsAckTimeout(java.time.Duration.ofMillis(300)).build()));
+        SSLSocket s = upgrading(relay, TOKEN);
+        TunnelHandshake.readResponse(s.getInputStream());
+        // A SETTINGS frame of 1800 bytes, a byte at a time: each read of the relay's gets one.
+        Thread trickle = Thread.ofVirtual().start(() -> {
+            try {
+                java.io.OutputStream out = s.getOutputStream();
+                out.write(new byte[] {0, 0x07, 0x08, 4, 0, 0, 0, 0, 0});
+                while (true) {
+                    out.write(0);
+                    Thread.sleep(20);
+                }
+            } catch (IOException | InterruptedException e) {
+                // closed
+            }
+        });
+        closing.add(trickle::interrupt);
+        TestSupport.eventually("its place given back", () -> java.util.Arrays.equals(new int[] {0, 0},
+                relay.tunnels.counts("notebooks")) && !((TunnelListener) relay.tunnel).handshaking());
+        assertEquals(0, relay.tunnels.tunnels("notebooks").size());
+    }
+
+    @Test
+    void anAdmissionGivenBackLeavesTheOtherOneCounted() throws Exception {
+        DefaultHttpProxyServer relay = relay(false, o -> o.backend("notebooks").maxTunnels(2));
+        org.microproxy.TunnelPrincipal agent = new org.microproxy.TunnelPrincipal("notebooks", "x");
+        TunnelRegistry.Admission a = relay.tunnels.admit(agent);
+        TunnelRegistry.Admission b = relay.tunnels.admit(agent);
+        b.release();
+        TunnelRegistry.Admission c = relay.tunnels.admit(agent);
+        assertTrue(a != null && c != null);
+        assertEquals(null, relay.tunnels.admit(agent), "a and c hold both places");
+        a.release();
+        c.release();
+        assertEquals(List.of(0, 0), java.util.Arrays.stream(relay.tunnels.counts("notebooks")).boxed().toList());
+    }
+
+    @Test
+    void theLastTunnelClosingAsItIsPickedMakesTheRequestPickAgain() throws Exception {
+        DefaultHttpProxyServer relay = relay(HashPolicy.queryParameter("session"));
+        TunnelTestAgent b = agent(relay, "b", "nb-b");
+        Http2UpstreamConnection tunnel = only(relay.tunnels.membersNow("notebooks"));
+        java.util.concurrent.atomic.AtomicBoolean picked = new java.util.concurrent.atomic.AtomicBoolean();
+        relay.tunnels.afterPick = () -> {
+            if (!picked.compareAndSet(false, true)) return;
+            unchecked(() -> {
+                b.kill();
+                // (Closed, but not forgotten: that waits for the lock this runs under.)
+                TestSupport.eventually("b closed", tunnel::isClosed);
+                return null;
+            });
+        };
+        java.util.concurrent.atomic.AtomicInteger rings = new java.util.concurrent.atomic.AtomicInteger();
+        relay.tunnels.beforeRing = () -> {
+            // The backend has nothing left now; an agent is back before the second pick.
+            if (rings.incrementAndGet() == 2) unchecked(() -> agent(relay, "a", "nb-a"));
+        };
+        assertEquals("a", agentOf(relay, "1"));
+        assertEquals(2, rings.get(), "picked twice");
     }
 
     @Test

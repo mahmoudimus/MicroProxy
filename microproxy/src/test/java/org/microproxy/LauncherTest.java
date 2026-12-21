@@ -164,7 +164,8 @@ class LauncherTest {
                 "--tunnel-same-listener", "--tunnel-tcp-ports", "--tunnel-backends", "--tunnel-agent-ca",
                 "--tunnel-user-auth", "--tunnel-backend-access", "--tunnel-client-cert", "--tunnel-client-key",
                 "--tunnel-client-key-password", "--tunnel-via", "--tunnel-no-proxy", "--tunnel-health-check",
-                "--tunnel-forward-user", "--tunnel-strip-authorization", "--tunnel-hash-policy", "--tunnel-instance",
+                "--tunnel-http2", "--tunnel-forward-user", "--tunnel-strip-authorization", "--tunnel-hash-policy",
+                "--tunnel-instance",
                 "--tunnel-max-tunnels", "--tunnel-max-tunnels-per-agent", "--help")) {
             assertTrue(usage.contains(flag + " "), "usage lacks " + flag);
         }
@@ -2614,6 +2615,7 @@ class LauncherTest {
         agentProps.setProperty("tunnel_via", "http://agent:secret@proxy.corp:3128");
         agentProps.setProperty("tunnel_no_proxy", "localhost,.corp");
         agentProps.setProperty("tunnel_health_check", "/healthz,interval=10s,timeout=1s,unhealthy=2,healthy=1");
+        agentProps.setProperty("tunnel_http2", "true");
         agentProps.setProperty("tunnel_forward_user", "true");
         agentProps.setProperty("tunnel_strip_authorization", "on");
         agentProps.setProperty("tunnel_tcp_ports", "5432,22");
@@ -2625,8 +2627,10 @@ class LauncherTest {
                 "--tunnel-client-key", encKeyPem.toString(), "--tunnel-client-key-password", "pw",
                 "--tunnel-via", "http://agent:secret@proxy.corp:3128", "--tunnel-no-proxy", "localhost,.corp",
                 "--tunnel-health-check", "/healthz,interval=10s,timeout=1s,unhealthy=2,healthy=1",
-                "--tunnel-forward-user", "--tunnel-strip-authorization", "--tunnel-tcp-ports", "5432,22").bootstrap());
+                "--tunnel-http2", "--tunnel-forward-user", "--tunnel-strip-authorization", "--tunnel-tcp-ports",
+                "5432,22").bootstrap());
         assertEquals(agentFromFlags.toString(), agentFromProps.toString());
+        assertTrue(agentFromFlags.http2() && agentFromProps.http2());
         assertEquals(agentFromFlags.healthCheck(), agentFromProps.healthCheck());
         assertEquals(agentFromFlags.via(), agentFromProps.via());
         assertEquals(agentFromFlags.clientKeyMaterial().privateKey(), agentFromProps.clientKeyMaterial().privateKey());

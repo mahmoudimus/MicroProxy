@@ -4,6 +4,7 @@ import static io.github.mahmoudimus.http2.TestBytes.assertContains;
 import static io.github.mahmoudimus.http2.TestBytes.hex;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -139,6 +140,20 @@ class HpackTest {
         assertEquals(3, d.dynamicTableLength());
         // The next block can refer to all three.
         assertEquals(List.of(new HeaderField("x-a", v)), d.decode(7, hex("c0")));
+    }
+
+    @Test
+    void headerListSizeTellsTheProtocolWhereverItWas() {
+        HpackDecoder d = new HpackDecoder();
+        d.setMaxHeaderListSize(100);
+        byte[] big = literalWithIndexing(":path", "/".repeat(200));
+        byte[] protocol = literalWithIndexing(":protocol", "first");
+        byte[] another = literalWithIndexing(":protocol", "second");
+        assertEquals("first", assertThrows(HeaderListSizeException.class,
+                () -> d.decode(1, TestBytes.concat(big, protocol, another))).protocol());
+        assertEquals("first", assertThrows(HeaderListSizeException.class,
+                () -> d.decode(3, TestBytes.concat(protocol, big))).protocol());
+        assertNull(assertThrows(HeaderListSizeException.class, () -> d.decode(5, big)).protocol());
     }
 
     @Test

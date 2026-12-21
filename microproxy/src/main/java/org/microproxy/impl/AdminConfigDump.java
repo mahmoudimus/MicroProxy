@@ -515,6 +515,7 @@ final class AdminConfigDump {
         m.put("via", a.via() == null ? null : redactUrls(a.via().toString()));
         m.put("no_proxy", a.noProxy().isEmpty() ? null : "set");
         m.put("health_check", healthCheck(a.healthCheck()));
+        m.put("http2", a.http2());
         m.put("forward_user", a.forwardUser());
         m.put("strip_authorization", a.stripAuthorization());
         m.put("tcp_ports", List.copyOf(a.tcpPorts()));

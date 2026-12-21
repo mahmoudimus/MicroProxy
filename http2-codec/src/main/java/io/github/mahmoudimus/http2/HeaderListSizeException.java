@@ -19,11 +19,17 @@ public final class HeaderListSizeException extends Http2Exception {
      */
     private final long limit;
 
-    HeaderListSizeException(int streamId, long size, long limit) {
+    /**
+     * The value of the section's {@code :protocol} field, or null.
+     */
+    private final String protocol;
+
+    HeaderListSizeException(int streamId, long size, long limit, String protocol) {
         super(ErrorCode.PROTOCOL_ERROR, streamId, false,
                 "header list of at least " + size + " octets exceeds SETTINGS_MAX_HEADER_LIST_SIZE " + limit);
         this.size = size;
         this.limit = limit;
+        this.protocol = protocol;
     }
 
     /**
@@ -42,5 +48,15 @@ public final class HeaderListSizeException extends Http2Exception {
      */
     public long limit() {
         return limit;
+    }
+
+    /**
+     * The section's {@code :protocol} (RFC 8441), wherever in it the field was, so a server can tell
+     * what kind of request it answers; the section's other fields are not kept.
+     *
+     * @return the value of the first {@code :protocol} field, or null if there was none
+     */
+    public String protocol() {
+        return protocol;
     }
 }

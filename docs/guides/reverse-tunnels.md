@@ -85,7 +85,47 @@ requests the relay may send it at once, and `SETTINGS_ENABLE_CONNECT_PROTOCOL` l
 cross as RFC 8441 extended `CONNECT` streams. Request and response bodies stream both ways under
 HTTP/2 flow control, and trailers, and so gRPC, cross unchanged.
 
-Why an HTTP/1.1 upgrade rather than HTTP/2 from the start:
+### Over HTTP/2
+
+An agent with `AgentOptions.Builder.http2(true)` (`--tunnel-http2`, off by default) offers ALPN
+`h2` before `http/1.1`. If the relay chooses `h2`, the tunnel runs in one stream of that
+connection, for paths that let only HTTP/2 through. Steps 2 to 4 are then:
+
+- **Ask.** The agent waits for the relay's `SETTINGS`, which must have
+  `SETTINGS_ENABLE_CONNECT_PROTOCOL` 1, and sends an extended `CONNECT` (RFC 8441) without ending
+  the stream:
+
+    ```text
+    :method: CONNECT
+    :protocol: microproxy-tunnel
+    :scheme: https
+    :authority: relay.example.com
+    :path: /.well-known/microproxy-tunnel
+    microproxy-tunnel-version: 1
+    authorization: Bearer <token>
+    microproxy-backend: notebooks
+    ```
+
+    `microproxy-agent-instance` may follow, as above. A missing `microproxy-tunnel-version`, or
+    any other than `1`, is a `400`.
+
+- **Accept.** The relay answers `:status 200` and leaves the stream open. A refusal has the status
+  of the table above and ends the stream; `405` and `426` do not occur, and `400` also stands for
+  a body, or for `DATA` (even empty) or an end of the stream before the answer. A request over the
+  relay's limits on headers is a `431`. The connection stays open after a refusal.
+
+- **Swap roles.** The stream's DATA is what the connection carries after a `101`: HTTP/2 with the
+  roles swapped. The end of the stream, or its reset, ends the tunnel.
+
+A relay needs no setting to take such agents: its tunnel port offers `h2`, and so does its user TLS
+listener unless HTTP/2 is off. If the relay chooses `http/1.1`, the agent sends the upgrade
+instead and logs that once per relay. If it chooses `h2` without the setting, the dial fails, and
+the log line names the setting: something between the agent and the relay ends the TLS, or the
+relay is too old. While the relay's `SETTINGS` allow no stream (`MAX_CONCURRENT_STREAMS` 0), the
+agent waits for others. The TLS handshake timeout bounds all of that and the wait for the answer
+together, and the log line says what the agent was waiting for.
+
+Why an HTTP/1.1 upgrade by default:
 
 - It passes through load balancers and corporate proxies that pass WebSockets.
 - The relay authenticates the agent before any HTTP/2 starts.
@@ -125,7 +165,9 @@ relay:
     `withSslContextSource` when the options give none. The relay takes credentials only inside
     TLS: without either it does not start, unless `allowPlaintextForTests` is set.
 
-2. **Reads the upgrade request** (see [Protocol](#protocol)) at `RelayOptions.tunnelPath`.
+2. **Reads the upgrade request** (see [Protocol](#protocol)) at `RelayOptions.tunnelPath`. On an
+    `h2` connection each stream is one, and anything else is refused; a connection that has no
+    tunnel for the request head timeout is closed.
 
 3. **Asks the `TunnelAuthenticator`.** `TunnelTokens` accepts a bearer token listed for the
     backend the request names. It refuses with `401` when the authenticator returns nothing or
@@ -149,7 +191,10 @@ Unauthenticated connections are bounded in two ways:
 - **Upgrades in progress per address.** An address may also have at most
   `maxUpgradeAttemptsPerAddress` upgrades in progress at once. The relay closes a connection
   beyond that as it accepts it, before the TLS handshake, and does not count it. Agents that
-  dial more tunnels at once from one address retry after their backoff.
+  dial more tunnels at once from one address retry after their backoff. An `h2` connection is an
+  upgrade in progress whenever it has no tunnel, whatever its streams asked; streams that ask at
+  the same time count one each. When its last tunnel ends it counts again, or is closed if its
+  address has none left.
 - **IPv6.** An IPv6 address counts for its `/64`, which one host usually has to itself, so a
   host cannot get a new limit from each of its addresses. The relay tracks up to 16,384 addresses
   at a time; past that, it forgets the one it has tracked longest.
@@ -182,7 +227,8 @@ agents. A MicroProxy agent counts `PING`s against its HTTP/2 flood limit (`Http2
 
 When the proxy drains, or the admin's `/drain_listeners` stops its listeners, the tunnel port
 closes and new agents are refused. When the proxy stops, open tunnels are closed once the drain
-time is over.
+time is over. Tunnels on HTTP/2 streams are closed before the connections under them, each with its
+`GOAWAY`, all within 500 ms.
 
 ### Agents on the user listener
 
@@ -237,8 +283,22 @@ MicroProxy.bootstrap()
   their own when the user listener runs near its limits.
 - **Draining.** While the relay drains, or once `/drain_listeners` stopped its listeners, an
   upgrade on the user listener (on a connection still open) is refused `503`.
-- **HTTP/1.1 only.** A TLS client that negotiates ALPN `h2` cannot upgrade, so agents offer
-  `http/1.1` only. An HTTP/2 upgrade, with RFC 8441 extended `CONNECT`, is an open question.
+- **Over HTTP/2.** An extended `CONNECT` with `:protocol` `microproxy-tunnel` (see [Over
+  HTTP/2](#over-http2)) is an agent's too, at any path: none of the above sees it, nor does the frame
+  interceptor see any frame of its stream. Activity trackers count the tunnel's bytes as the
+  connection's, not as a stream's. A request over the limits on headers is an agent's as well, with
+  no access record. Any other `:protocol` is a user's, as before. Each such stream counts
+  as an upgrade of its address, in progress or failed; a connection on which
+  `maxUpgradeAttemptsPerAddress` were refused gets `GOAWAY` and closes when its open streams end.
+  The connection may carry several tunnels and users' requests as well:
+    - It stays a user's connection for the connection limits.
+    - When its lifetime ends (`withMaxConnectionDuration`, a drain) it gets `GOAWAY`, and
+      `withDrainTimeout` cuts users' requests on it, but not its tunnels. It closes when the last
+      tunnel ends.
+    - A tunnel's stream gets the connection's receive window (`Http2Options.connectionWindowSize`)
+      once the agent is accepted, and the connection as much more, so a tunnel that stalls leaves
+      the other streams their window. That holds for 16 tunnels per connection; more run with the
+      window of any stream. A relay so holds at most one such window of unread bytes per tunnel.
 
 ### User requests
 
@@ -280,7 +340,8 @@ header limits, [path normalization](reverse-proxy.md#path-normalization), and fi
 [rate limiting](rate-limiting.md) and [external authorization](external-authorization.md). The
 tunnel port is not a user listener: agents connecting on it are bounded by the relay's own
 per-address limit on upgrade attempts, not by the downstream connection limits or the overload
-manager's connection actions.
+manager's connection actions. Activity trackers and the frame interceptor are told nothing of its
+connections.
 
 Each backend is an upstream of its own, named `tunnel:<backend>`, for the
 [upstream resilience](upstream-resilience.md) features:
@@ -328,13 +389,14 @@ On the command line, `--mode agent:<uri>` and the `--tunnel-*` flags configure t
 (see [Reverse tunnels](../reference/cli.md#reverse-tunnels) in the CLI reference).
 
 **Dialing.** The agent opens TLS to the relay with the JVM's default trust, or with
-`AgentOptions.Builder.trust(SSLContext)`. It sends the relay's host as SNI, offers ALPN
-`http/1.1`, and checks that the relay's certificate is valid for the host in the relay URI. A
-relay whose certificate fails these checks never receives the upgrade, so it never sees the
-token. The token supplier is called again for each tunnel, so a rotated token is picked up
-without a restart. A relay URI with a path, such as `https://relay.example.com/tunnels/agents`,
-upgrades at that path; with no path, the agent uses `/.well-known/microproxy-tunnel`. An
-`http://` relay is accepted only with `allowPlaintextForTests(true)`.
+`AgentOptions.Builder.trust(SSLContext)`. It sends the relay's host as SNI, offers ALPN `http/1.1`
+(with `http2(true)`, `h2` first: see [Over HTTP/2](#over-http2)), and checks that the relay's
+certificate is valid for the host in the relay URI. A relay whose certificate fails these checks
+never receives the upgrade, so it never sees the token. The token supplier is called again for
+each tunnel, so a rotated token is picked up without a restart. A relay URI with a path, such as
+`https://relay.example.com/tunnels/agents`, upgrades at that path; with no path, the agent uses
+`/.well-known/microproxy-tunnel`. An `http://` relay is accepted only with
+`allowPlaintextForTests(true)`.
 
 **Tunnels.** The agent keeps `connections` tunnels open (default 2, at most 64), so the backend
 stays reachable while one reconnects. Tunnel `i` belongs to relay `i` modulo the number of

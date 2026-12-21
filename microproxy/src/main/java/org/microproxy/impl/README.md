@@ -1003,6 +1003,9 @@ tunnel with an HTTP/1.1 upgrade, after which the connection carries HTTP/2 with 
   in the stream. Interim `1xx` heads before it (`100`, `103` from a front end) are skipped (RFC 9110
   section 15.2) and count toward `maxHeadBytes`; another final status is a `RefusedException`
   carrying it, and a `101` must upgrade to exactly `microproxy-tunnel/1`.
+- `checkStream` (relay) validates the same request made over HTTP/2: an extended `CONNECT` whose
+  `:protocol` is `microproxy-tunnel`, with `microproxy-tunnel-version: 1` (a `:protocol` is a token,
+  so it cannot carry the `/1`). `checkRequest` is what an agent checks before it sends either form.
 
 ## Reverse tunnels: `TunnelListener` and `TunnelRegistry`
 
@@ -1049,10 +1052,50 @@ the one the request names. Then it answers `101` and hands the socket to `Tunnel
   is the tunnel port's path in `upgrade` (`TunnelHandshake.check` in place of `readRequest`, the
   same attempts, a head-timeout timer that bounds the authenticator). The connection is
   `handedOff` from before that call, and no longer if the tunnels did not take it, so
-  `ClientConnection.close` never cuts a tunnel already listed. Any other request
+  `ClientConnection.close` never cuts a tunnel already listed. A connection closed meanwhile gets
+  no `101`. Any other request
   whose normalized path is the tunnel path, on HTTP/1, HTTP/2 or HTTP/3, is answered `404`
   (`NR`, details `tunnel_path`) in `handleRequest`, right after the health check, before
   authentication and the filters.
+- **Streams (RFC 8441).** `Http2Connection.onHeaders` gives an extended `CONNECT` with that
+  `:protocol`, on a listener that takes agents (`ClientConnection.tunnels()`), to
+  `openTunnelStream` before any exchange starts: a thread of the stream's own runs
+  `TunnelListener.acceptStream`. `tunnelsTake` recognises it before the limits on headers are
+  applied (`HeaderListSizeException.protocol`), so one over them is an agent's `431`, which counts.
+  Its frames skip the frame interceptor (`Http2Endpoint.Stream.agents`, `ofAgent` for those that
+  come once it has ended), and its flow has no account of bytes, so they are the connection's.
+  `upgrade` is one method for the three ways in, which differ in their `Door`: `PortDoor`,
+  `ListenerDoor` and `StreamDoor`.
+  - The stream stays open until the tunnel's socket closes, so its thread waits for that
+    (`StreamDoor.awaitEnd`): `finishStream` would reset it.
+  - `Http2StreamChannel.claimAgent` decides under `stateLock` whether DATA, an end or a reset came
+    before the answer, right before the attempt is given back: what comes later is the tunnel's.
+  - `Http2Connection.widen` gives an accepted tunnel's stream the connection's window, and the
+    connection as much more. The relay's reader inside the tunnel writes too (PING answers,
+    `WINDOW_UPDATE`), so an agent that lets it write nothing stops it reading. The bytes it leaves
+    unread then use up the tunnel's extra window, not the other streams'. When the tunnel ends, the
+    extra is a `windowDebt`, kept back from the credit that comes due or given to the next tunnel.
+    At most `MAX_WIDE_TUNNELS` have it.
+  - `refusedTunnel` ends a connection with as many refusals as an address may have failures.
+  - On the tunnel port, `h2` in ALPN leads to `serveHttp2`: a `ClientConnection` on the
+    listener's thread, not among the server's connections, whose streams all go to `acceptStream`,
+    with no interceptor and no trackers. Its `PortConnection` has an attempt whenever it has no
+    tunnel: the first stream that asks borrows it, those that ask meanwhile take their own, and the
+    last one refused leaves its own to the connection. It cuts the connection when there is no
+    tunnel for the head timeout, which stops at the `200` and starts again if the tunnel fails or
+    ends.
+  - A stop closes these tunnels first (`closeCarried`), each on a thread and all within
+    `CLOSE_CARRIED_MILLIS`, since the client connections under them close before the registry does.
+    Every caller waits for all of them or for the one deadline. Streams still asking are cut
+    (`Door.stop`), their `RST_STREAM` on a thread of its own, since a client that stopped reading
+    may hold the write lock. For the same reason `Http2Connection.closed` waits for the write in
+    progress for `LAST_WRITE_MILLIS` at most, so that its frame is whole, then ends the transport
+    first: closing TLS would wait for that write. `ClientConnection.closeAll` starts that time for
+    every connection of a stop at once.
+    A graceful stop does not wait for connections with nothing but tunnels
+    (`ClientConnection.onlyTunnels`).
+- **The agent's SETTINGS.** `Http2Origins.adoptTunnel` closes a tunnel whose agent has not sent its
+  first `SETTINGS` within `Http2Options.settingsAckTimeout`, however it spaces the bytes.
 - **The carrier.** The upgraded socket becomes a `ServerConnection` to `tunnel:<backend>`, counted
   in `server.stats.cluster(null, "tunnel:<backend>")`. Its flow context is the agent's: its
   address, and the `agentId` as the user name.
@@ -1146,8 +1189,15 @@ relay that stayed up after another restarted.
 
 - `TunnelDialer` is the only place an agent makes a socket: TCP with the server's connect timeout,
   then `Tls.clientHandshake` with the agent's `SSLContext` (the JVM default without one), the relay
-  host as SNI, ALPN `http/1.1` and HTTPS endpoint identification. Client certificates and dialing
+  host as SNI, ALPN `http/1.1` (after `h2` with `AgentOptions.http2()`) and HTTPS endpoint
+  identification. Client certificates and dialing
   through an outbound proxy belong here, not in the loop.
+- When the relay chose `h2`, `TunnelHttp2.open` asks on a stream, under one deadline for the relay's
+  `SETTINGS` and its answer, and returns the stream as a `StreamSocket`, which is served as the
+  upgraded socket is. It is a small client of its own on the codec: `Http2UpstreamConnection` is
+  for users' requests, with their trackers, limits and client profile. Its reader is a thread apart
+  from the tunnel's, which also writes and would wait for a `WINDOW_UPDATE` that it alone could
+  read.
 - With `AgentOptions.clientKeyMaterial()`, `TunnelDialer` dials with `TunnelTls.agentContext`: a
   key manager that offers that one certificate whenever the relay asks, whatever CAs the relay
   names, and the trust of the agent's context (`SslContexts.trustManagerOf`; `AgentOptions.build`

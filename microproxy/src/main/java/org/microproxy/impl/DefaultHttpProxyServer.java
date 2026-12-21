@@ -286,7 +286,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
      */
     volatile java.util.function.LongConsumer backoffSleeper;
 
-    private final Set<ClientConnection> connections = ConcurrentHashMap.newKeySet();
+    final Set<ClientConnection> connections = ConcurrentHashMap.newKeySet();
     /**
      * The limits on client connections held at once, which the listeners' connections are admitted
      * by; one for a server and its clones, as Envoy's limit counts all of a process's listeners.
@@ -855,6 +855,34 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             } catch (RuntimeException e) {
                 LOG.log(Level.WARNING, "stopping the reverse tunnels failed", e);
             }
+        }
+    }
+
+    /**
+     * Closes the tunnels that run on streams of client connections ({@link
+     * TunnelListener#closeCarried}), so that their agents get a GOAWAY before those connections close.
+     */
+    private void closeCarriedTunnels() {
+        if (tunnel instanceof TunnelListener t) t.closeCarried();
+    }
+
+    /**
+     * Waits up to {@code nanos} for the client connections to end; those that carry only agents'
+     * tunnels are not waited for, as an HTTP/1.1 agent's connection, no longer a client's, is not.
+     *
+     * @return whether they ended
+     */
+    private boolean awaitConnections(long nanos) throws InterruptedException {
+        if (relay == null || !relay.sameListener()) return executor.awaitTermination(nanos, TimeUnit.NANOSECONDS);
+        long start = System.nanoTime();
+        while (true) {
+            long left = nanos - (System.nanoTime() - start);
+            if (executor.awaitTermination(Math.max(0, Math.min(left, TimeUnit.MILLISECONDS.toNanos(20))),
+                    TimeUnit.NANOSECONDS)) {
+                return true;
+            }
+            if (!connections.isEmpty() && connections.stream().allMatch(ClientConnection::onlyTunnels)) return true;
+            if (left <= 0) return false;
         }
     }
 
@@ -1510,7 +1538,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             long left = drainNanos - (System.nanoTime() - drainStartNanos);
             if (stopBegun.await(Math.max(0, left), TimeUnit.NANOSECONDS)) return;
             closeListeners();
-            for (ClientConnection c : connections) c.close();
+            closeCarriedTunnels();
+            ClientConnection.closeAll(connections);
             stopTunnel(Duration.ZERO);
             LOG.log(Level.INFO, "{0} drained", name);
         } catch (InterruptedException e) {
@@ -1669,23 +1698,20 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         // A drain in progress ends here: this takes over.
         stopBegun.countDown();
         LOG.log(Level.INFO, "{0} stopping ({1})", name, graceful ? "graceful" : "abort");
-        for (ClientConnection c : connections) {
-            // Idle connections close now; busy ones finish what they are doing (HTTP/2 ones are
-            // sent GOAWAY and finish their open streams), for up to the drain time.
-            if (graceful) {
-                c.stopGracefully();
-            } else {
-                c.close();
-            }
-        }
+        if (!graceful) closeCarriedTunnels();
+        // Idle connections close now; busy ones finish what they are doing (HTTP/2 ones are
+        // sent GOAWAY and finish their open streams), for up to the drain time.
+        if (graceful) connections.forEach(ClientConnection::stopGracefully);
+        else ClientConnection.closeAll(connections);
         // The tunnels finish their streams in the same drain time, or close now.
         stopTunnel(graceful ? drainTime : Duration.ZERO);
         executor.shutdown();
         try {
-            if (graceful && !executor.awaitTermination(saturatedNanos(drainTime), TimeUnit.NANOSECONDS)) {
+            if (graceful && !awaitConnections(saturatedNanos(drainTime))) {
                 LOG.log(Level.WARNING, "connections still open after {0}; closing", drainTime);
             }
-            connections.forEach(ClientConnection::close);
+            closeCarriedTunnels();
+            ClientConnection.closeAll(connections);
             stopTunnel(Duration.ZERO);
             lifetimes.close();
             Http3Listener listener = http3Listener;

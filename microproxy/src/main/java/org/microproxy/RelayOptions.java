@@ -254,7 +254,8 @@ public final class RelayOptions {
      * for the rest of the minute, without asking the authenticator. An upgrade being authenticated
      * counts until it succeeds, so concurrent upgrades cannot ask the authenticator more often. It
      * is also how many upgrades an address may have in progress at once: the relay closes a
-     * connection beyond that as it accepts it. An IPv6 address counts for its {@code /64}.
+     * connection beyond that as it accepts it. An HTTP/2 connection to the tunnel port is one
+     * whenever it has no tunnel. An IPv6 address counts for its {@code /64}.
      *
      * @return the failed upgrades allowed per address and minute
      */
@@ -1065,9 +1066,12 @@ public final class RelayOptions {
          *
          * <p>Any other request (no such upgrade) whose path is the tunnel path (after normalization, with any
          * method, over HTTP/1.1, HTTP/2 or HTTP/3) is answered {@code 404}, before the
-         * authenticator, the filters and routing: it never reaches a backend. HTTP/2 and HTTP/3
-         * users, a TLS client that negotiated {@code h2} among them, cannot upgrade, so agents
-         * offer ALPN {@code http/1.1} only.
+         * authenticator, the filters and routing: it never reaches a backend.
+         *
+         * <p>An agent that negotiated {@code h2} ({@link AgentOptions#http2()}) asks with an extended
+         * {@code CONNECT} for {@code microproxy-tunnel} (RFC 8441), which is taken and answered the same
+         * way on its stream, {@code 200} in place of {@code 101}. Its connection stays a user's, and
+         * goes on after a refusal, unless it had as many as an address may have failed attempts.
          *
          * <p>Agents send their credentials inside the listener's TLS ({@link
          * HttpProxyServerBootstrap#withSslContextSource}): starting fails without it unless {@link

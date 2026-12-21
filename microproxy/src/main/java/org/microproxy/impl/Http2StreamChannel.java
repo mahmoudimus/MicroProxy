@@ -100,6 +100,8 @@ final class Http2StreamChannel extends Http2Endpoint.Stream implements ClientCha
     long buffered;
     /** Request data bytes received (for content-length). */
     long received;
+    /** A DATA frame came, empty or not. */
+    boolean dataCame;
     /** Bytes read (or padding received) and not yet credited back to the stream's window. */
     int unacked;
     final long declaredLength;
@@ -119,6 +121,15 @@ final class Http2StreamChannel extends Http2Endpoint.Stream implements ClientCha
      * now on is how a client ends the tunnel, not a request it gave up on.
      */
     volatile boolean tunnelOpen;
+    /**
+     * The stream carries an agent's tunnel, which the relay has accepted ({@link #acceptAgent}):
+     * it outlives the limits on its connection's life.
+     */
+    boolean agentTunnel;
+    /** {@link Http2Connection#widen} saw to the tunnel's window, raised or not. */
+    boolean widened;
+    /** The connection window given for the tunnel ({@link Http2Connection#widen}), taken back at its end. */
+    int windowShare;
     /** The stream, shown as a socket ({@link #tunnelSocket}), was closed: reads fail. */
     private boolean inputClosed;
     /** The CONNECT-UDP flow the stream carries, counted against the connection's; null when none does. */
@@ -425,6 +436,102 @@ final class Http2StreamChannel extends Http2Endpoint.Stream implements ClientCha
     public StreamSocket tunnelSocket() {
         if (!tunnelOpen) return null;
         return new StreamSocket(this, body.asInputStream(), new TunnelOutput(), flow.getClientAddress(),
+                connection.localAddress());
+    }
+
+    /** Whether DATA came on the stream, an empty or padded frame too, or its end. */
+    boolean inputStarted() {
+        connection.stateLock.lock();
+        try {
+            return dataCame || remoteClosed;
+        } finally {
+            connection.stateLock.unlock();
+        }
+    }
+
+    /**
+     * Takes the stream for the tunnel its agent is about to be given, unless that came too late.
+     *
+     * @return 0 if the stream is the tunnel's from now on, what comes on it included; {@code 400} if
+     *     DATA or its end came already, which an agent sends only after the {@code 200}; -1 if it
+     *     was reset, or lost with its connection
+     */
+    int claimAgent() {
+        connection.stateLock.lock();
+        try {
+            if (reset) return -1;
+            if (inputStarted()) return 400;
+            agentTunnel = true;
+            return 0;
+        } finally {
+            connection.stateLock.unlock();
+        }
+    }
+
+    /** Refuses an agent's extended {@code CONNECT} with {@code status}, which ends the stream. */
+    void refuseAgent(int status) throws IOException {
+        List<HeaderField> fields = new ArrayList<>();
+        fields.add(new HeaderField(":status", Integer.toString(status)));
+        if (status == 401) fields.add(new HeaderField("www-authenticate", TunnelHandshake.CHALLENGE));
+        fields.add(new HeaderField("content-length", "0"));
+        headersSent = true;
+        connection.writeHeaders(this, fields, true);
+        responseEnded = true;
+    }
+
+    /**
+     * Accepts an agent's extended {@code CONNECT} ({@code 200}), once {@link #claimAgent} took it:
+     * the stream is a tunnel from now on, and its window grows to a connection's ({@link
+     * Http2Connection#widen}).
+     *
+     * @param over runs once the socket is closed, from either of its ends
+     * @return the tunnel
+     */
+    StreamSocket acceptAgent(Runnable over) throws IOException {
+        headersSent = true;
+        connection.writeHeaders(this, List.of(new HeaderField(":status", "200")), false);
+        tunnelOpen = true;
+        connection.widen(this);
+        StreamSocket.Stream tunnel = new StreamSocket.Stream() {
+            @Override
+            public void setReadTimeout(int millis) {
+                Http2StreamChannel.this.setReadTimeout(millis);
+            }
+
+            @Override
+            public int readTimeout() {
+                return Http2StreamChannel.this.readTimeout();
+            }
+
+            @Override
+            public void endTunnelOutput() throws IOException {
+                Http2StreamChannel.this.endTunnelOutput();
+            }
+
+            @Override
+            public void closeTunnel() {
+                try {
+                    Http2StreamChannel.this.closeTunnel();
+                } finally {
+                    over.run();
+                }
+            }
+
+            @Override
+            public void cutTunnel() {
+                try {
+                    Http2StreamChannel.this.cutTunnel();
+                } finally {
+                    over.run();
+                }
+            }
+
+            @Override
+            public String logPrefix() {
+                return logPrefix;
+            }
+        };
+        return new StreamSocket(tunnel, body.asInputStream(), new TunnelOutput(), flow.getClientAddress(),
                 connection.localAddress());
     }
 

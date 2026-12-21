@@ -94,6 +94,9 @@ final class Http2Connection extends Http2Endpoint {
     /** How long a connection that sent GOAWAY and has no streams waits for the client to close. */
     private static final long CLOSE_GRACE_NANOS = TimeUnit.SECONDS.toNanos(2);
 
+    /** How many tunnels of a connection have a window of their own ({@link #widen}). */
+    static final int MAX_WIDE_TUNNELS = 16;
+
     // Frame kinds counted against the rate limits.
     private static final int PING = 0;
     private static final int SETTINGS = 1;
@@ -141,10 +144,24 @@ final class Http2Connection extends Http2Endpoint {
             return size() > RECENTLY_CLOSED;
         }
     };
+    /** The streams agents asked for tunnels on lately, open or not; kept only with a frame interceptor. */
+    private final Map<Integer, Boolean> agentIds = new LinkedHashMap<>(16, 0.75f, false) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<Integer, Boolean> eldest) {
+            return size() > RECENTLY_CLOSED;
+        }
+    };
     /** The highest stream id the client has used (opened or refused). */
     private int lastStreamId;
     /** Received bytes not yet credited back to the connection's receive window. */
     private int pendingConnectionCredit;
+    /** The tunnels with a window of their own ({@link #widen}). */
+    private int wideTunnels;
+    /**
+     * Receive window the connection has beyond its own, from tunnels that ended: taken back from
+     * the credit that comes due.
+     */
+    private int windowDebt;
     /** The CONNECT-UDP flows open on the connection. */
     private int udpFlows;
     /** The connection is ending: its flows gave their places back, and it opens no more. */
@@ -152,6 +169,9 @@ final class Http2Connection extends Http2Endpoint {
     private boolean goAwaySent;
     private boolean peerGoingAway;
 
+    /** How many agents were refused a tunnel on the connection ({@link #refusedTunnel}). */
+    private final java.util.concurrent.atomic.AtomicInteger tunnelRefusals =
+            new java.util.concurrent.atomic.AtomicInteger();
     private volatile int activeStreams;
     /** The streams the client has opened and the proxy accepted, for max_requests_per_connection; the reading thread's. */
     private int requests;
@@ -176,7 +196,7 @@ final class Http2Connection extends Http2Endpoint {
     private boolean keepalivePinged;
     /** The {@link #lastFrameNanos} the keepalive PING was sent after; timer thread only. */
     private long keepalivePingFrame;
-    private ScheduledFuture<?> watchdog;
+    volatile ScheduledFuture<?> watchdog;
     /**
      * The SETTINGS_MAX_CONCURRENT_STREAMS in force: the options' unless {@link #limitStreams}
      * lowered it. A stream beyond it is refused.
@@ -201,7 +221,7 @@ final class Http2Connection extends Http2Endpoint {
         // The larger receive window applies at once: it only lets the client send more sooner.
         super(server, logPrefix,
                 new FlowController(server.http2Options.initialWindowSize(), Http2Settings.DEFAULT_INITIAL_WINDOW_SIZE),
-                server.stats.http2Downstream);
+                server.stats.http2Downstream, server.http2Options, !client.onTunnelPort());
         this.client = client;
         this.socket = socket;
         this.received = received;
@@ -326,6 +346,18 @@ final class Http2Connection extends Http2Endpoint {
     }
 
     @Override
+    boolean ofAgent(int id) {
+        if (id == 0) return false;
+        stateLock.lock();
+        try {
+            Http2StreamChannel s = streams.get(id);
+            return s != null ? s.agents : agentIds.containsKey(id);
+        } finally {
+            stateLock.unlock();
+        }
+    }
+
+    @Override
     long frameConnectionId() {
         return connectionFlow.getConnectionId();
     }
@@ -357,7 +389,8 @@ final class Http2Connection extends Http2Endpoint {
         if (received.length > 0) is = new SequenceInputStream(new ByteArrayInputStream(received), is);
         in = new BufferedInputStream(is, 16_384);
         OutputStream buffered = new BufferedOutputStream(os, 16_384);
-        if (!server.trackers.isEmpty()) {
+        // (An agent's connection to the tunnel port is no client's: the trackers are told nothing of it.)
+        if (!server.trackers.isEmpty() && !client.onTunnelPort()) {
             // Counted frame by frame above the buffers, for the stream each frame is of (countRead,
             // written); the bytes HTTP/1 read before handing the connection over it counted already.
             tracked = new TrackedBytes(connectionFlow, (flow, inbound, n) -> server.trackers.fire(inbound
@@ -379,7 +412,10 @@ final class Http2Connection extends Http2Endpoint {
         decoder.setMaxStringLength(maxBlock * 2);
         startWriting(buffered);
         long tick = tickMillis();
-        watchdog = TIMERS.scheduleWithFixedDelay(this::tick, tick, tick, TimeUnit.MILLISECONDS);
+        ScheduledFuture<?> ticking = TIMERS.scheduleWithFixedDelay(this::tick, tick, tick, TimeUnit.MILLISECONDS);
+        watchdog = ticking;
+        // (Closed meanwhile, before there was one to cancel: it would keep the connection for good.)
+        if (closing) ticking.cancel(false);
         LOG.log(Level.DEBUG, logPrefix + "serving HTTP/2 (" + (target != null ? "ALPN h2" : "prior knowledge") + ")");
         try {
             int idle = server.idleTimeoutMillis();
@@ -585,7 +621,7 @@ final class Http2Connection extends Http2Endpoint {
 
     private void onFrame(Frame frame) throws IOException {
         countReceived(frame);
-        if (frames != null) {
+        if (frames != null && !(frame instanceof Frame.Headers) && !ofAgent(frame.streamId())) {
             intercepted(frame);
             return;
         }
@@ -632,7 +668,7 @@ final class Http2Connection extends Http2Endpoint {
      */
     private void intercepted(Frame frame) throws IOException {
         switch (frame) {
-            case Frame.Headers h -> onHeaders(h);
+            case Frame.Headers h -> onHeaders(h); // (which shows them itself, decoded)
             case Frame.Data d -> {
                 int id = d.streamId();
                 int wire = d.flowControlledLength();
@@ -643,7 +679,7 @@ final class Http2Connection extends Http2Endpoint {
                     } else if (f instanceof Http2Frame.Headers x) {
                         if (wire > 0) onData(id, wire, EMPTY, false);
                         wire = 0;
-                        onHeaders(id, x.endStream(), null, Http2Frames.codecFields(x.fields()), null);
+                        onHeaders(id, x.endStream(), null, Http2Frames.codecFields(x.fields()), null, false);
                     }
                 }
                 if (wire > 0) onData(id, wire, EMPTY, false);
@@ -731,22 +767,27 @@ final class Http2Connection extends Http2Endpoint {
             tooLarge = e;
             stats.headerOverflow.inc();
         }
-        if (frames == null || tooLarge != null) {
-            onHeaders(id, h.endStream(), h.priority(), fields, tooLarge);
+        // (An agent's request for a tunnel is shown to no interceptor: it has the agent's credentials.)
+        boolean tunnel = tunnelsTake(id, fields, tooLarge);
+        if (frames == null || tooLarge != null || tunnel || ofAgent(id)) {
+            onHeaders(id, h.endStream(), h.priority(), fields, tooLarge, tunnel);
             return;
         }
         Frame.PrioritySpec priority = h.priority();
         for (Http2Frame f : received(new Http2Frame.Headers(id, Http2Frames.fields(fields), h.endStream()))) {
             if (f instanceof Http2Frame.Headers x) {
-                onHeaders(id, x.endStream(), priority, Http2Frames.codecFields(x.fields()), null);
+                onHeaders(id, x.endStream(), priority, Http2Frames.codecFields(x.fields()), null, false);
                 priority = null;
             }
         }
     }
 
-    /** A HEADERS frame on stream {@code id}, its block decoded ({@code tooLarge} if it was over the limit). */
+    /**
+     * A HEADERS frame on stream {@code id}, its block decoded ({@code tooLarge} if it was over the
+     * limit); {@code tunnel} when it is an agent's request ({@link #tunnelsTake}).
+     */
     private void onHeaders(int id, boolean endStream, Frame.PrioritySpec priority, List<HeaderField> fields,
-            HeaderListSizeException tooLarge) throws IOException {
+            HeaderListSizeException tooLarge, boolean tunnel) throws IOException {
         Http2StreamChannel existing;
         boolean recent;
         boolean afterReset;
@@ -801,6 +842,10 @@ final class Http2Connection extends Http2Endpoint {
             LOG.log(Level.DEBUG, logPrefix + "refusing stream " + id + ": " + activeStreams + " streams open");
             if (tracked != null) openingIsTheConnections();
             resetStream(id, ErrorCode.REFUSED_STREAM, null);
+            return;
+        }
+        if (tunnel) {
+            openTunnelStream(id, refusal != null ? null : Http2Headers.toRequest(id, fields), endStream);
             return;
         }
         if (refusal != null) {
@@ -873,6 +918,150 @@ final class Http2Connection extends Http2Endpoint {
             // (Not on an agent's tunnel, the relay's only way here: ClientConnection.agentTunnel.)
             goAway(ErrorCode.NO_ERROR, "overload");
             client.retire(ClientConnection.Retirement.OVERLOAD);
+        }
+    }
+
+    /**
+     * Whether HEADERS ask the relay's tunnels for one: an extended {@code CONNECT} with {@link
+     * TunnelHandshake#PROTOCOL} on a listener that takes agents, or any request on the tunnel port;
+     * not trailers. {@code fields} are null for a section over the size limit, {@code tooLarge}.
+     */
+    private boolean tunnelsTake(int id, List<HeaderField> fields, HeaderListSizeException tooLarge) {
+        if (client.tunnels() == null) return false;
+        if (!client.onTunnelPort() && !(tooLarge != null ? TunnelHandshake.PROTOCOL.equals(tooLarge.protocol())
+                : fields.stream().anyMatch(f -> f.name().equals(":protocol") && f.value().equals(TunnelHandshake.PROTOCOL)))) {
+            return false;
+        }
+        stateLock.lock();
+        try {
+            if (id <= lastStreamId) return false;
+            if (frames != null) agentIds.put(id, true);
+            return true;
+        } finally {
+            stateLock.unlock();
+        }
+    }
+
+    /**
+     * Opens stream {@code id} for an agent that asks for a tunnel ({@link TunnelListener#acceptStream}),
+     * on a thread of its own, which it has until the tunnel ends. Nothing of the proxy's sees the
+     * request (no exchange starts: no filter, tracker, tracer, authenticator or access log), as an
+     * HTTP/1.1 upgrade ({@link ClientConnection#tunnelUpgrade}): not its frames, and its bytes are
+     * the connection's.
+     *
+     * @param asked the request, or null for one over the limits on headers, which is refused with {@code 431}
+     */
+    private void openTunnelStream(int id, RequestHeaders asked, boolean endStream) throws Http2Exception {
+        TunnelListener tunnels = client.tunnels();
+        HttpHeaders headers = new HttpHeaders();
+        RequestHeaders head = asked != null ? asked
+                : new RequestHeaders("CONNECT", null, null, null, List.of(), -1, null);
+        try {
+            if (head.authority() != null && head.get("host") == null) headers.add(HttpHeaderNames.HOST, head.authority());
+            for (HeaderField f : head.fields()) headers.add(f.name(), f.value());
+        } catch (IllegalArgumentException e) {
+            throw Http2Exception.streamError(id, ErrorCode.PROTOCOL_ERROR, "malformed message");
+        }
+        // (A stand-in for the request, which nothing reads; logs show none.)
+        Http2StreamChannel stream = new Http2StreamChannel(this, id, new ClientFlowContext(connectionFlow, id),
+                new DefaultHttpRequest(HttpVersion.HTTP_2_0, HttpMethod.CONNECT, "/"), -1, endStream, head.protocol(),
+                head.scheme());
+        stream.agents = true;
+        stateLock.lock();
+        try {
+            streams.put(id, stream);
+            flow.addStream(id);
+            activeStreams = streams.size();
+        } finally {
+            stateLock.unlock();
+        }
+        stats.streamsActive.inc();
+        try {
+            Thread.ofVirtual().name(server.name + "-h2-" + connectionFlow.getConnectionId() + "-" + id)
+                    .start(() -> {
+                        try {
+                            if (tunnels.acceptStream(stream, head.path(), headers, client, asked == null)) refusedTunnel();
+                        } catch (RuntimeException e) {
+                            LOG.log(Level.WARNING, stream.logPrefix() + "unexpected error on stream", e);
+                        } finally {
+                            finishStream(stream);
+                            if (tracked != null) TrackedBytes.drainThread();
+                        }
+                    });
+        } catch (RuntimeException | OutOfMemoryError e) {
+            finishStream(stream);
+            throw e;
+        }
+        if (server.drainClose() && !client.onTunnelPort()) client.drain();
+    }
+
+    /**
+     * An agent on the connection was refused a tunnel for a failing of its own. A connection may
+     * have as many such refusals as an address may have failed attempts; then it takes no new
+     * streams, and closes once those open have finished.
+     */
+    private void refusedTunnel() {
+        if (tunnelRefusals.incrementAndGet() < server.relay.maxUpgradeAttemptsPerAddress()) return;
+        goAway(ErrorCode.ENHANCE_YOUR_CALM, "too many tunnels refused");
+    }
+
+    /**
+     * Gives an accepted tunnel's stream a window as large as the connection's, and the connection
+     * as much more, so that a tunnel whose bytes are not read (its agent does not let the relay
+     * write, say) takes nothing from the other streams. At most {@link #MAX_WIDE_TUNNELS} tunnels
+     * of a connection have that; those beyond keep the window every stream has. The credit comes
+     * back as the tunnel's reader takes the bytes, as for any stream, and the connection's extra
+     * window is taken back once the tunnel ends ({@link #windowDebt}).
+     */
+    void widen(Http2StreamChannel s) throws IOException {
+        int window = Math.max(options.connectionWindowSize(), options.initialWindowSize());
+        int streamCredit = window - options.initialWindowSize();
+        int connectionCredit;
+        stateLock.lock();
+        try {
+            s.widened = true;
+            if (s.reset || s.remoteClosed || wideTunnels >= MAX_WIDE_TUNNELS) return;
+            int owed = Math.min(windowDebt, window);
+            long all = (long) options.connectionWindowSize() + (long) window * (wideTunnels + 1) + windowDebt - owed;
+            if (all > Integer.MAX_VALUE) return;
+            wideTunnels++;
+            s.windowShare = window;
+            windowDebt -= owed;
+            connectionCredit = window - owed;
+            if (streamCredit > 0) flow.onWindowUpdateSent(s.id, streamCredit);
+            if (connectionCredit > 0) flow.onWindowUpdateSent(0, connectionCredit);
+        } finally {
+            stateLock.unlock();
+        }
+        sendWindowUpdates(s.id, streamCredit, connectionCredit);
+    }
+
+    /** {@return the streams open that carry an agent's tunnel, or were opened to ask for one (for tests)} */
+    int agentStreams() {
+        return count(s -> s.agents);
+    }
+
+    /** {@return the tunnels open whose window {@link #widen} saw to (for tests)} */
+    int widened() {
+        return count(s -> s.widened);
+    }
+
+    private int count(java.util.function.Predicate<Http2StreamChannel> of) {
+        stateLock.lock();
+        try {
+            return (int) streams.values().stream().filter(of).count();
+        } finally {
+            stateLock.unlock();
+        }
+    }
+
+    /** Whether the connection has streams open, and all of them are accepted tunnels. */
+    boolean onlyTunnels() {
+        stateLock.lock();
+        try {
+            return !streams.isEmpty() && streams.values().stream().allMatch(s -> s.agentTunnel);
+        } finally {
+            stateLock.unlock();
         }
     }
 
@@ -957,6 +1146,7 @@ final class Http2Connection extends Http2Endpoint {
                 pendingConnectionCredit += unread;
                 s.unacked += unread;
                 s.received += data.length;
+                s.dataCame = true;
                 if (data.length > 0) {
                     s.inbound.addLast(data);
                     s.buffered += data.length;
@@ -1282,6 +1472,10 @@ final class Http2Connection extends Http2Endpoint {
                 s.buffered = 0;
                 s.inbound.clear();
                 stats.streamsActive.dec();
+                if (s.windowShare > 0) {
+                    wideTunnels--;
+                    windowDebt += s.windowShare;
+                }
             }
             activeStreams = streams.size();
             lastStreamEndNanos = System.nanoTime();
@@ -1462,6 +1656,11 @@ final class Http2Connection extends Http2Endpoint {
 
     /** Takes the connection credit owed, once it is worth a WINDOW_UPDATE. Holds stateLock. */
     private int takeConnectionCredit() {
+        if (windowDebt > 0 && pendingConnectionCredit > 0) {
+            int back = Math.min(windowDebt, pendingConnectionCredit);
+            windowDebt -= back;
+            pendingConnectionCredit -= back;
+        }
         int credit = pendingConnectionCredit;
         if (credit < options.connectionWindowSize() / 2 && !(credit > 0 && activeStreams == 0)) return 0;
         pendingConnectionCredit = 0;
@@ -1536,9 +1735,13 @@ final class Http2Connection extends Http2Endpoint {
      * The connection outlived its {@code drain_timeout} after a lifetime limit retired it: GOAWAY,
      * if the graceful stop has not written it yet, is written first, so that it reaches the client
      * before the connection closes; then each stream still open is reset ({@code CANCEL}) and ends
-     * with the {@code DT} response flag and {@code details}. The caller then closes the connection.
+     * with the {@code DT} response flag and {@code details}. The caller then closes the connection,
+     * unless it carries tunnels: those go on, as one that has a connection to itself does, and the
+     * connection closes once they have ended.
+     *
+     * @return whether tunnels go on
      */
-    void drainTimedOut(String details) {
+    boolean drainTimedOut(String details) {
         goAway(ErrorCode.NO_ERROR, "drain_timeout");
         List<Http2StreamChannel> open;
         stateLock.lock();
@@ -1547,11 +1750,13 @@ final class Http2Connection extends Http2Endpoint {
         } finally {
             stateLock.unlock();
         }
+        boolean tunnels = open.removeIf(s -> s.agentTunnel);
         for (Http2StreamChannel s : open) {
             s.flowContext().addResponseFlag(org.microproxy.ResponseFlag.DURATION_TIMEOUT);
             s.flowContext().defaultResponseCodeDetails(details);
             resetStream(s.id, ErrorCode.CANCEL, new IOException("drain_timeout after " + details));
         }
+        return tunnels;
     }
 
     /**
@@ -1576,10 +1781,16 @@ final class Http2Connection extends Http2Endpoint {
      * The client connection is closing: its CONNECT-UDP flows give their places back at once, every
      * stream fails at its next wait or write, and their server connections close with the
      * client's. When the client closed it, this runs on the reader as soon as it reads the end.
+     * Returns once no write is under way ({@link #awaitWriter}), so that the caller may close the
+     * connection's TLS, whoever of several callers was first.
      */
     void closed() {
-        if (closed) return;
-        closed = true;
+        endWrites();
+        if (closing) {
+            awaitWriter();
+            return;
+        }
+        closing = true;
         udpFlowsEnded();
         ScheduledFuture<?> w = watchdog;
         if (w != null) w.cancel(false);
@@ -1597,7 +1808,53 @@ final class Http2Connection extends Http2Endpoint {
         // (The closing thread's counts, before the client's disconnection, once the streams fail.
         // Bytes another thread still holds may be reported after it.)
         if (tracked != null) tracked.close();
+        awaitWriter();
         client.close();
+    }
+
+    /** How long the frame being written as the connection closes has to be written whole. */
+    static final long LAST_WRITE_MILLIS = 250;
+
+    /** {@link #LAST_WRITE_MILLIS}, for tests to change. */
+    volatile long lastWriteMillis = LAST_WRITE_MILLIS;
+
+    /** {@link #closed()} has run, or runs. */
+    private volatile boolean closing;
+    /** When {@link #awaitWriter} waits no longer ({@link #nanoTime()}); set before {@link #closed}. */
+    private volatile long lastWriteDeadline;
+
+    /**
+     * The connection is about to be closed: from now on no write starts, and the one under way has
+     * {@link #LAST_WRITE_MILLIS}. Waits for nothing, and runs no tracker: a stop calls it for all its
+     * connections before it closes them one after another, so that those times run together.
+     */
+    void endWrites() {
+        if (closed) return;
+        lastWriteDeadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(lastWriteMillis);
+        closed = true;
+    }
+
+    /**
+     * Waits for the write under way as {@link #closed} was set, so that the close cuts no frame
+     * short, but not past its deadline: then the client has most likely stopped reading, and the
+     * close of its TLS, which writes too, would wait as well. The transport is cut first then. A
+     * write that has {@link #writeLock} later finds {@link #closed} set and writes nothing. Never
+     * called with {@link #stateLock} held, which the write may need to end.
+     */
+    private void awaitWriter() {
+        boolean interrupted = false;
+        boolean free = false;
+        while (true) {
+            try {
+                free = writeLock.tryLock(Math.max(0, lastWriteDeadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+                break;
+            } catch (InterruptedException e) {
+                interrupted = true;
+            }
+        }
+        if (free) writeLock.unlock();
+        else Tls.cut(socket);
+        if (interrupted) Thread.currentThread().interrupt();
     }
 
     /** After a connection error: reads what the client still sends for a moment, so closing does not reset the GOAWAY. */
@@ -1671,7 +1928,7 @@ final class Http2Connection extends Http2Endpoint {
             LOG.log(Level.DEBUG, logPrefix + "HTTP/2 connection idle for " + idle + " ms");
             goAwayNanos = nanoTime(); // no second idle check while GOAWAY is on its way
             Thread.ofVirtual().start(() -> {
-                server.trackers.fire(t -> t.connectionTimedOut(connectionFlow));
+                if (!client.onTunnelPort()) server.trackers.fire(t -> t.connectionTimedOut(connectionFlow));
                 goAway(ErrorCode.NO_ERROR, "idle");
             });
         }
