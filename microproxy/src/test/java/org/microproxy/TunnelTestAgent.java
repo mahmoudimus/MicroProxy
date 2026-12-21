@@ -186,6 +186,21 @@ public final class TunnelTestAgent implements AutoCloseable {
         goAway.set(n);
     }
 
+    /**
+     * Sends SETTINGS_MAX_CONCURRENT_STREAMS {@code n} on every connection it serves: 0 pauses it,
+     * as an agent whose target is unhealthy.
+     */
+    public void maxConcurrentStreams(long n) throws IOException {
+        for (H2TestOrigin.Conn c : origin.connections) {
+            c.settings(java.util.Map.of(io.github.mahmoudimus.http2.Http2Settings.MAX_CONCURRENT_STREAMS, n));
+        }
+    }
+
+    /** Sends GOAWAY on every connection it serves, its streams still going: it takes no new ones. */
+    public void goAway() throws IOException {
+        for (H2TestOrigin.Conn c : origin.connections) c.goAway(Integer.MAX_VALUE, ErrorCode.NO_ERROR);
+    }
+
     /** Answers the next {@code n} streams, processed, with {@code status} instead of {@code 200}. */
     public void failStreams(int n, int status) {
         failStatus = status;
@@ -210,6 +225,19 @@ public final class TunnelTestAgent implements AutoCloseable {
     /** Lets every {@code /hold} stream, now and later, answer, and every accepted {@code CONNECT} stream end. */
     public void release() {
         release.countDown();
+    }
+
+    /**
+     * Returns once the relay has read all that this agent has sent on every connection it serves,
+     * and has nothing left to be answered: what the relay sends before a close then arrives.
+     */
+    public void settle() throws IOException {
+        for (H2TestOrigin.Conn c : origin.connections) c.settle();
+    }
+
+    /** {@return the GOAWAYs received from the relay} */
+    public int goAways() {
+        return origin.goAways.get();
     }
 
     /** {@return whether every connection it served has closed} */

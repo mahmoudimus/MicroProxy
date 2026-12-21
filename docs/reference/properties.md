@@ -55,8 +55,12 @@ replay](../guides/addons.md)), and so are `--mitm` and its CA options.
 | `tunnel_backends` | with `mode=relay`, known backend names separated by commas or spaces, so `host-suffix`, `header` or `flow` routes answer `503` rather than `404` when no token file lists them | none |
 | `tunnel_user_auth` | with `mode=relay`, UTF-8 file of `user:password` lines (`#` comments and blank lines skipped) for per-backend origin-style HTTP Basic authentication (see [Per-backend user access](../guides/reverse-tunnels.md#per-backend-user-access)) | none |
 | `tunnel_backend_access` | with `mode=relay`, per-backend access rules (`<backend>=public`, `<backend>=authenticated`, or `<backend>=users:<u1>[,<u2>...]`), separated by `;` or spaces (see [Per-backend user access](../guides/reverse-tunnels.md#per-backend-user-access)) | none: `authenticated` if `tunnel_user_auth` is set, else `public` |
+| `tunnel_hash_policy` | with `mode=relay`, `<backend>=<policy>` entries separated by spaces, a backend's policies in order, as `--tunnel-hash-policy` (see [Affinity](../guides/reverse-tunnels.md#affinity)) | none: fewest streams |
+| `tunnel_max_tunnels` | with `mode=relay`, entries separated by spaces: `<n>`, the tunnels any backend may have at once, or `<backend>=<n>`, one backend's; 1 to 16384 (see [Relay](../guides/reverse-tunnels.md#relay)) | `1024` for a backend with hash policies, else no limit |
+| `tunnel_max_tunnels_per_agent` | with `mode=relay`, the tunnels one agent identity (one credential) may have at once over all its backends, 1 to 16384 | no limit |
 | `tunnel_same_listener` | with `mode=relay`, agents may also upgrade on the TLS listener at `tunnel_path`, which users get `404` at (see [Agents on the user listener](../guides/reverse-tunnels.md#agents-on-the-user-listener)) | `false` |
 | `tunnel_backend` | with `mode=agent:<uri>` (required), the backend the agent serves | none |
+| `tunnel_instance` | with `mode=agent:<uri>`, a stable name for this agent instance, 1 to 64 token characters, sent as `MicroProxy-Agent-Instance` (see [Affinity](../guides/reverse-tunnels.md#affinity)) | none |
 | `tunnel_to` | with `mode=agent:<uri>`, where the agent sends requests: `[scheme://]host[:port]`, `http`, `https` or `h2c` | none |
 | `tunnel_connections` | with `mode=agent:<uri>`, tunnels kept open, 1 to 64 | `2` |
 | `tunnel_token` / `tunnel_token_file` / `tunnel_token_env` | with `mode=agent:<uri>`, the agent's bearer token: the value / the first line of a file, read for each tunnel / an environment variable; one of the three | none |

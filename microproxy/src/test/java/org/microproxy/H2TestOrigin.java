@@ -97,6 +97,8 @@ final class H2TestOrigin implements AutoCloseable {
     final AtomicInteger prefaces = new AtomicInteger();
     private final SSLContext context;
     final List<Conn> connections = new CopyOnWriteArrayList<>();
+    /** The GOAWAYs received. */
+    final AtomicInteger goAways = new AtomicInteger();
 
     H2TestOrigin(SSLContext context, Handler handler) throws IOException {
         this(context, new Options(), handler);
@@ -277,6 +279,28 @@ final class H2TestOrigin implements AutoCloseable {
             writer = new FrameWriter(new BufferedOutputStream(plain.getOutputStream()));
         }
 
+        /** The answers to {@link #settle}'s PINGs. */
+        private final java.util.concurrent.Semaphore pingAnswers = new java.util.concurrent.Semaphore(0);
+
+        /**
+         * Returns once the peer has read everything this side has sent and will send on its own, so
+         * that a close by the peer resets nothing: bytes it had not read then would have it reset the
+         * connection. The first PING's answer comes after the peer's SETTINGS, so this side has
+         * acknowledged those by then; the second's, once the peer has read that.
+         */
+        void settle() throws IOException {
+            for (int i = 0; i < 2; i++) {
+                write(() -> writer.writePing(false, 0x5e771eL));
+                try {
+                    if (!pingAnswers.tryAcquire(20, java.util.concurrent.TimeUnit.SECONDS)) {
+                        throw new IOException("no answer to a PING");
+                    }
+                } catch (InterruptedException e) {
+                    throw new java.io.InterruptedIOException();
+                }
+            }
+        }
+
         /** Counted down once the connection's serving ended: the peer ended it, or it failed. */
         final java.util.concurrent.CountDownLatch over = new java.util.concurrent.CountDownLatch(1);
 
@@ -326,7 +350,8 @@ final class H2TestOrigin implements AutoCloseable {
                         }
                     }
                     case Frame.Ping p -> {
-                        if (!p.ack()) pings.incrementAndGet();
+                        if (p.ack()) pingAnswers.release();
+                        else pings.incrementAndGet();
                         if (!p.ack() && options.answerPings) write(() -> writer.writePing(true, p.opaqueData()));
                     }
                     case Frame.WindowUpdate w -> {
@@ -363,6 +388,7 @@ final class H2TestOrigin implements AutoCloseable {
                         if (st != null) st.inbound.add(END);
                     }
                     case Frame.GoAway g -> {
+                        goAways.incrementAndGet();
                         return;
                     }
                     default -> {
@@ -458,6 +484,11 @@ final class H2TestOrigin implements AutoCloseable {
             } finally {
                 lock.unlock();
             }
+        }
+
+        /** Sends SETTINGS with {@code settings}, after those sent before. */
+        void settings(Map<Integer, Long> settings) throws IOException {
+            write(() -> writer.writeSettings(settings));
         }
 
         /** Sends GOAWAY with {@code lastStreamId}, then closes the connection once its streams are done. */

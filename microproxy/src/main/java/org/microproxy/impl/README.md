@@ -1047,8 +1047,9 @@ the one the request names. Then it answers `101` and hands the socket to `Tunnel
   must not accept it. Bytes the parser read
   past the head would be lost to the tunnel's HTTP/2, so they are refused `400`. From there it
   is the tunnel port's path in `upgrade` (`TunnelHandshake.check` in place of `readRequest`, the
-  same attempts, a head-timeout timer that bounds the authenticator), and the connection is set
-  `handedOff` so that `ClientConnection.close` leaves the adopted socket open. Any other request
+  same attempts, a head-timeout timer that bounds the authenticator). The connection is
+  `handedOff` from before that call, and no longer if the tunnels did not take it, so
+  `ClientConnection.close` never cuts a tunnel already listed. Any other request
   whose normalized path is the tunnel path, on HTTP/1, HTTP/2 or HTTP/3, is answered `404`
   (`NR`, details `tunnel_path`) in `handleRequest`, right after the health check, before
   authentication and the filters.
@@ -1064,7 +1065,7 @@ the one the request names. Then it answers `101` and hands the socket to `Tunnel
   verified chain reaches the authenticator in `TunnelHello.sslSession()`;
   `CertificateTunnelAuthenticator` reads the backend from its names.
 
-`TunnelRegistry` wraps its own `Http2Origins.forTunnels(server, keepalive, pingAckTimeout)`:
+`TunnelRegistry` wraps its own `Http2Origins.forTunnels(server, keepalive, pingAckTimeout, forgotten)`:
 
 - **Keys.** A tunnel's key is (`Http2Origins.TUNNEL_ISOLATION`, `tunnel:<backend>`). For that
   isolation, `Key` keeps the authority exactly as given. Normalized as a `host:port`,
@@ -1088,6 +1089,30 @@ the one the request names. Then it answers `101` and hands the socket to `Tunnel
   of 1 ms doubling to 20 ms until `waitMillis` ends, because a tunnel signals nothing when a stream
   ends. It stops at once when the backend has no agent left. `waiting()` counts the requests in
   that loop, for tests.
+- **Members and affinity.** Each backend's `Members` (guarded by the origins' lock) map ring
+  members (`<instance>@<agent>`, or `#<n>` for a tunnel without an instance) to their tunnels,
+  with a `version` changed when `adopt` lists a tunnel or `forgotten` (called by
+  `Http2Origins.forget` for a tunnel it listed: GOAWAY, close) drops one. Versions come from one
+  counter for the registry: a backend's `Members`, its ring with them, is dropped once it has no
+  tunnel and no upgrade under way, and the next one's versions never equal an earlier's. A paused tunnel
+  (SETTINGS_MAX_CONCURRENT_STREAMS 0) stays a member. A request with a hash (`RequestHash`) takes
+  the ring of the current version, made outside the lock one at a time per backend (an older
+  snapshot never replaces a newer ring), then `Choice` compares the version under the lock and
+  picks one member's tunnels. A changed version, or a picked tunnel gone unusable before its
+  reservation (forgotten there, under the lock, so the version changes: `retryAfterMiss`), makes
+  the request look again once; the second look falls back
+  to the least-loaded tunnel. A member without room is a miss, not a retry.
+- **Admission.** `admit` counts an upgrade against `RelayOptions.maxTunnels(backend)` and
+  `maxTunnelsPerAgent()` (per identity, over all backends) before the `101`; `TunnelListener`
+  answers 503 and counts `cx_overflow` when either is reached. The `Admission` passes to `adopt`,
+  which lists the tunnel in its place, or goes back on any failure. `adoptTunnel` lists no tunnel
+  that is not `usable()` under the lock: its reader may have read a GOAWAY or the end of the
+  stream before. A tunnel leaves its member when it is forgotten, but counts until it closes:
+  `Http2Origins.remove` tells `forgotten` again once `isClosed()`.
+- **Stopping.** `close` is terminal. `Http2Origins.closeAll` closes the tunnels it lists, and the
+  registry then those it does not, going away with streams still open; `forgotten` counts each out
+  as it closes. An upgrade stays in `TunnelListener.handshaking`, whose sockets a stop closes, until
+  its tunnel is listed, so a stop also ends one waiting for its agent's SETTINGS.
 - **`snapshot()`.** Lists the open tunnels for the admin: backend, agent id, remote address, when
   it connected, streams, whether it is going away, and the streams handed out on it (`requests`).
   The admin's `/tunnels` shows it, and `/listeners` the tunnel port as `<name>_tunnel`.

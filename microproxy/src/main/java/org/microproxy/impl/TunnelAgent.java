@@ -372,7 +372,7 @@ final class TunnelAgent implements TunnelService {
         String token = token();
         try {
             TunnelHandshake.writeRequest(OutputStream.nullOutputStream(), relay.hostHeader(), relay.path(),
-                    options.backend(), token);
+                    options.backend(), token, options.instance());
         } catch (IllegalArgumentException e) {
             throw new UnsendableException(e.getMessage());
         }
@@ -391,7 +391,7 @@ final class TunnelAgent implements TunnelService {
                     : server.getConnectTimeout();
             socket.setSoTimeout(Math.max(0, timeout));
             TunnelHandshake.writeRequest(socket.getOutputStream(), relay.hostHeader(), relay.path(), options.backend(),
-                    token);
+                    token, options.instance());
             TunnelHandshake.readResponse(socket.getInputStream());
             return socket;
         } catch (IOException | RuntimeException e) {

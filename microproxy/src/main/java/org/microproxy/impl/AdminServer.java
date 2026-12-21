@@ -919,6 +919,7 @@ final class AdminServer {
         for (TunnelRegistry.Agent a : registry.snapshot()) {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("agent_id", a.agentId());
+            if (a.instance() != null) m.put("instance", a.instance());
             m.put("remote_address", hostPort(a.remoteAddress()));
             m.put("connected_at", a.connectedAt().toString());
             m.put("age_seconds", Math.max(0, Duration.between(a.connectedAt(), now).toMillis()) / 1000.0);
@@ -947,6 +948,7 @@ final class AdminServer {
                         .append("::age_seconds=").append(a.get("age_seconds"))
                         .append("::active_streams=").append(a.get("active_streams"))
                         .append("::requests=").append(a.get("requests"))
+                        .append(a.get("instance") != null ? "::instance=" + a.get("instance") : "")
                         .append((Boolean) a.get("going_away") ? "::going_away" : "").append('\n');
             }
         }

@@ -477,9 +477,18 @@ final class AdminConfigDump {
                 .sorted(Map.Entry.comparingByKey())
                 .forEach(e -> access.put(e.getKey(), e.getValue().toString()));
         m.put("backend_access", access);
+        Map<String, List<String>> hashPolicies = new java.util.TreeMap<>();
+        r.backendHashPolicies().forEach((b, p) -> hashPolicies.put(b, p.stream().map(Object::toString).toList()));
+        m.put("hash_policies", hashPolicies);
         m.put("keepalive_interval", duration(r.keepaliveInterval()));
         m.put("ping_ack_timeout", duration(r.pingAckTimeout()));
         m.put("max_upgrade_attempts_per_address", r.maxUpgradeAttemptsPerAddress());
+        m.put("max_tunnels_per_backend", r.maxTunnelsPerBackend() == 0 ? null : r.maxTunnelsPerBackend());
+        // (What is enforced for each known backend, whichever setting it comes from; null for no limit.)
+        Map<String, Integer> maxTunnels = new java.util.TreeMap<>();
+        r.knownBackends().forEach(b -> maxTunnels.put(b, r.maxTunnels(b) == 0 ? null : r.maxTunnels(b)));
+        m.put("backend_max_tunnels", maxTunnels);
+        m.put("max_tunnels_per_agent", r.maxTunnelsPerAgent() == 0 ? null : r.maxTunnelsPerAgent());
         m.put("allow_plaintext_for_tests", r.allowPlaintextForTests());
         return m;
     }
@@ -494,6 +503,7 @@ final class AdminConfigDump {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("relays", a.relays().stream().map(u -> redactUrls(u.toString())).toList());
         m.put("backend", a.backend());
+        m.put("instance", a.instance());
         m.put("target", a.target() == null ? null : a.target().toString());
         m.put("connections", a.connections());
         m.put("token", a.token() == null ? null : REDACTED);

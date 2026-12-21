@@ -374,6 +374,12 @@ final class ProtocolStats {
         final Counter rqTotal;
         /** User requests the relay answered {@code 503} ({@code UH}) because the backend had no agent. */
         final Counter noAgent;
+        /** Streams a request with a hash got on a tunnel of the ring member its hash fell to. */
+        final Counter affinityHit;
+        /** Streams a request with a hash got on another tunnel, its member having none with room. */
+        final Counter affinityMiss;
+        /** Upgrades the relay refused for its limits on a backend's or an agent's tunnels. */
+        final Counter cxOverflow;
         /** When it was last handed out, for {@link StatsRegistry.Overflow#LRU}. */
         volatile long lastUsed = System.nanoTime();
         private final StatsRegistry registry;
@@ -386,6 +392,9 @@ final class ProtocolStats {
             this.reconnects = cxTotal;
             this.rqTotal = cxTotal;
             this.noAgent = cxTotal;
+            this.affinityHit = cxTotal;
+            this.affinityMiss = cxTotal;
+            this.cxOverflow = cxTotal;
         }
 
         ReverseTunnelStats(StatsRegistry registry, String name, boolean relay, ReverseTunnels.Live live) {
@@ -399,11 +408,19 @@ final class ProtocolStats {
                 gauge(p + "rq_active", "Streams open on the backend's reverse tunnels", () -> live.streams(this));
                 rqTotal = counter(p + "rq_total", "User requests sent down the backend's reverse tunnels (streams opened)");
                 noAgent = counter(p + "no_agent", "User requests answered 503 because the backend had no agent connected");
+                affinityHit = counter(p + "affinity_hit", "Streams of requests with a hash on the agent instance it fell to");
+                affinityMiss = counter(p + "affinity_miss",
+                        "Streams of requests with a hash on another agent, the instance it fell to having no room");
+                cxOverflow = counter(p + "cx_overflow",
+                        "Agent upgrades refused 503 for the relay's limits on the backend's or the agent's tunnels");
                 reconnects = none;
             } else {
                 reconnects = counter(p + "reconnects", "Reverse tunnels the agent opened again after one closed or failed");
                 rqTotal = none;
                 noAgent = none;
+                affinityHit = none;
+                affinityMiss = none;
+                cxOverflow = none;
             }
         }
 

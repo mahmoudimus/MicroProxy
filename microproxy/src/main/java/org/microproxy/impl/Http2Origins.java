@@ -11,6 +11,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
@@ -121,6 +122,13 @@ final class Http2Origins {
     final long keepaliveNanos;
     /** With {@link #tunnels}: how long a tunnel's PING may go unanswered before it closes, in nanoseconds; else 0. */
     final long pingAckTimeoutNanos;
+    /** With {@link #tunnels}: told of each tunnel once it is no longer listed, and once closed; else null. */
+    private final Consumer<Http2UpstreamConnection> forgotten;
+    /**
+     * Runs in {@link #adoptTunnel} once the tunnel has started, before it is listed; null for
+     * nothing. Replaceable by tests.
+     */
+    volatile Consumer<Http2UpstreamConnection> afterTunnelStart;
     private final ReentrantLock lock = new ReentrantLock();
     /** Signalled when a connection is made, or making one ended. */
     private final Condition changed = lock.newCondition();
@@ -152,14 +160,17 @@ final class Http2Origins {
         this.server = server;
         this.chainedProxies = chainedProxies;
         this.tunnels = false;
+        this.forgotten = null;
         this.keepaliveNanos = 0;
         this.pingAckTimeoutNanos = 0;
     }
 
-    private Http2Origins(DefaultHttpProxyServer server, Duration keepalive, Duration pingAckTimeout) {
+    private Http2Origins(DefaultHttpProxyServer server, Duration keepalive, Duration pingAckTimeout,
+            Consumer<Http2UpstreamConnection> forgotten) {
         this.server = server;
         this.chainedProxies = false;
         this.tunnels = true;
+        this.forgotten = forgotten;
         this.keepaliveNanos = keepalive.toNanos();
         this.pingAckTimeoutNanos = pingAckTimeout.toNanos();
     }
@@ -182,9 +193,31 @@ final class Http2Origins {
      *
      * @param keepalive how long a tunnel goes between PINGs, positive
      * @param pingAckTimeout how long a PING may go unanswered, positive
+     * @param forgotten told of each tunnel once it is no longer listed (GOAWAY, closed), and again
+     *     once it has closed, under the lock that reserves streams, maybe more than once; of those
+     *     {@link #closeAll} closes, only once closed
      */
-    static Http2Origins forTunnels(DefaultHttpProxyServer server, Duration keepalive, Duration pingAckTimeout) {
-        return new Http2Origins(server, keepalive, pingAckTimeout);
+    static Http2Origins forTunnels(DefaultHttpProxyServer server, Duration keepalive, Duration pingAckTimeout,
+            Consumer<Http2UpstreamConnection> forgotten) {
+        return new Http2Origins(server, keepalive, pingAckTimeout, forgotten);
+    }
+
+    /**
+     * Which of a backend's tunnels a request takes first ({@link #tunnelStream}), asked under the
+     * lock that reserves the stream.
+     */
+    interface TunnelPreference {
+        /**
+         * {@return the tunnels to try first, from {@code tunnels} (those that take new streams):
+         * empty for none, or null to reserve nothing, {@link #tunnelStream} then giving null}
+         */
+        Set<Http2UpstreamConnection> pick(List<Http2UpstreamConnection> tunnels);
+
+        /**
+         * {@return whether to reserve nothing after none of {@code picked} had room, {@link
+         * #tunnelStream} then giving null, rather than go on to the other tunnels}
+         */
+        boolean retryAfterMiss(Set<Http2UpstreamConnection> picked);
     }
 
     /**
@@ -494,11 +527,17 @@ final class Http2Origins {
         Http2UpstreamConnection c = new Http2UpstreamConnection(server, this, carrier, key, null);
         // (start closes the carrier when it fails.)
         c.start();
+        Consumer<Http2UpstreamConnection> hook = afterTunnelStart;
+        if (hook != null) hook.accept(c);
         boolean late;
+        boolean gone;
         lock.lock();
         try {
             late = closed;
-            if (!late) {
+            // Its reader runs from start on: a GOAWAY or the end of the stream read before this
+            // lock found nothing to forget, so a tunnel that takes no new streams is not listed.
+            gone = !late && !c.usable();
+            if (!late && !gone) {
                 adopted.accept(c);
                 index(c, key.authority());
             }
@@ -506,33 +545,52 @@ final class Http2Origins {
         } finally {
             lock.unlock();
         }
-        if (late) {
-            c.shutdown("the relay is stopping");
-            throw new IOException("the relay is stopping");
+        if (late || gone) {
+            c.shutdown(late ? "the relay is stopping" : "the agent went away");
+            throw new IOException(late ? "the relay is stopping" : "the tunnel went away as it was taken over");
         }
         return c;
     }
 
     /**
      * A stream on one of {@code key}'s tunnels with room for it ({@link #forTunnels}): the one with
-     * the fewest streams, other than {@code avoid}'s, or {@code avoid}'s if no other has room.
-     * Never waits, and claims the making of no connection (nothing makes a tunnel on demand).
+     * the fewest streams among those {@code preferred} picks, other than {@code avoid}'s; else the
+     * one with the fewest streams of all, other than {@code avoid}'s; else {@code avoid}'s. Never
+     * waits, and claims the making of no connection (nothing makes a tunnel on demand).
      *
      * @param avoid the carrier of a tunnel to use only as the last resort, or null
+     * @param preferred picks the tunnels to try first, under the lock that reserves the stream, so
+     *     that it sees what the reservation does; null for no preference
      * @return the stream, or null if no tunnel of {@code key} has room
      * @throws IOException if the relay is stopping
      */
-    ServerConnection tunnelStream(Key key, ServerConnection avoid, ClientFlowContext flow, String hostAndPort,
-            String log, boolean headRequest) throws IOException {
+    ServerConnection tunnelStream(Key key, ServerConnection avoid, TunnelPreference preferred,
+            ClientFlowContext flow, String hostAndPort, String log, boolean headRequest) throws IOException {
         if (!tunnels) throw new IllegalStateException("not a relay's tunnels");
         lock.lock();
         try {
             if (closed) throw new IOException("the relay is stopping");
             List<Http2UpstreamConnection> list = served(key, true);
+            Set<Http2UpstreamConnection> picked = preferred == null ? Set.of() : preferred.pick(list);
+            if (picked == null) return null;
             List<Http2UpstreamConnection> avoided = new ArrayList<>(1);
             if (avoid != null) {
                 list = new ArrayList<>(list);
                 list.removeIf(c -> c.carrier == avoid && avoided.add(c));
+            }
+            if (!picked.isEmpty()) {
+                List<Http2UpstreamConnection> first = new ArrayList<>(picked.size());
+                for (Http2UpstreamConnection c : list) {
+                    if (picked.contains(c)) first.add(c);
+                }
+                ServerConnection stream = reserve(first, key, null, flow, hostAndPort, log, headRequest);
+                if (stream != null) return stream;
+                // One gone unusable since the pick (a GOAWAY read meanwhile), the avoided one too, is
+                // forgotten now, so a request that picks again sees the members without it.
+                for (Http2UpstreamConnection c : picked) {
+                    if (!c.usable()) forget(c);
+                }
+                if (preferred.retryAfterMiss(picked)) return null;
             }
             ServerConnection stream = reserve(list, key, null, flow, hostAndPort, log, headRequest);
             return stream != null ? stream : reserve(avoided, key, null, flow, hostAndPort, log, headRequest);
@@ -621,6 +679,8 @@ final class Http2Origins {
         lock.lock();
         try {
             forget(c);
+            // (A tunnel forgotten at its GOAWAY is told again once it has closed.)
+            if (forgotten != null && c.isClosed()) forgotten.accept(c);
         } finally {
             lock.unlock();
         }
@@ -701,6 +761,7 @@ final class Http2Origins {
 
     /** The proxy is stopping: every connection is sent GOAWAY and closed. */
     void closeAll() {
+        // (For good: nothing is listed after. A relay's forgotten is told of each as it closes.)
         List<Http2UpstreamConnection> all;
         lock.lock();
         try {
@@ -787,11 +848,27 @@ final class Http2Origins {
         if (group.isEmpty()) open.remove(c.key.isolation());
     }
 
-    /** Stops listing {@code c} anywhere. */
+    /** Stops listing {@code c} anywhere, telling {@link #forgotten} of a tunnel that was listed. */
     private void forget(Http2UpstreamConnection c) {
         Map<String, List<Http2UpstreamConnection>> group = open.get(c.key.isolation());
         if (group == null) return;
-        group.values().removeIf(list -> list.remove(c) && list.isEmpty());
+        boolean[] listed = {false};
+        group.values().removeIf(list -> {
+            boolean removed = list.remove(c);
+            listed[0] |= removed;
+            return removed && list.isEmpty();
+        });
         if (group.isEmpty()) open.remove(c.key.isolation());
+        if (listed[0] && forgotten != null) forgotten.accept(c);
+    }
+
+    /** {@return what {@code f} gives, run under the lock that reserves streams} */
+    <T> T locked(java.util.function.Supplier<T> f) {
+        lock.lock();
+        try {
+            return f.get();
+        } finally {
+            lock.unlock();
+        }
     }
 }

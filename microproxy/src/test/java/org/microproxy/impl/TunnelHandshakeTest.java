@@ -492,6 +492,58 @@ class TunnelHandshakeTest {
     }
 
     @Test
+    void anInstanceGoesAfterTheBackendAndIsReadBack() throws IOException {
+        ByteArrayOutputStream wire = new ByteArrayOutputStream();
+        TunnelHandshake.writeRequest(wire, "relay.example.com", TunnelHandshake.PATH, "notebooks", TOKEN, "nb-1.pod_7");
+        assertEquals(with("MicroProxy-Backend: notebooks\r\n",
+                "MicroProxy-Backend: notebooks\r\nMicroProxy-Agent-Instance: nb-1.pod_7\r\n"),
+                wire.toString(StandardCharsets.ISO_8859_1));
+        TunnelHandshake.Head head = TunnelHandshake.readRequest(
+                new ByteArrayInputStream(wire.toByteArray()), TunnelHandshake.MAX_HEAD_BYTES);
+        assertEquals("nb-1.pod_7", head.instance());
+        assertEquals(null, read(VALID).instance(), "none named");
+        ByteArrayOutputStream none = new ByteArrayOutputStream();
+        TunnelHandshake.writeRequest(none, "relay.example.com", TunnelHandshake.PATH, "notebooks", TOKEN, null);
+        assertEquals(VALID, none.toString(StandardCharsets.ISO_8859_1));
+    }
+
+    @Test
+    void anInstanceOfTheLongestLengthIsAcceptedAndOneLongerRefused() throws IOException {
+        String longest = "i".repeat(org.microproxy.AgentOptions.MAX_INSTANCE_LENGTH);
+        assertEquals(64, longest.length());
+        assertEquals(longest, read(with("\r\n\r\n", "\r\nMicroProxy-Agent-Instance: " + longest + "\r\n\r\n")).instance());
+        assertEquals(400, refusal(with("\r\n\r\n", "\r\nMicroProxy-Agent-Instance: " + longest + "i\r\n\r\n")));
+        assertThrows(IllegalArgumentException.class, () -> TunnelHandshake.writeRequest(
+                new ByteArrayOutputStream(), "relay", TunnelHandshake.PATH, "a", TOKEN, longest + "i"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "a b", "a,b", "a@b", "a/b", "a:b", "a;b", "(a)", "a\"b", "été", "a\u0000b"})
+    void invalidInstancesAreRefused(String instance) {
+        assertEquals(400, refusal(with("\r\n\r\n", "\r\nMicroProxy-Agent-Instance: " + instance + "\r\n\r\n")));
+        assertFalse(org.microproxy.AgentOptions.isInstance(instance));
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        assertThrows(IllegalArgumentException.class, () -> TunnelHandshake.writeRequest(
+                out, "relay", TunnelHandshake.PATH, "a", TOKEN, instance));
+        assertEquals(0, out.size());
+    }
+
+    @Test
+    void everyTokenCharacterMakesAnInstance() throws IOException {
+        String all = "!#$%&'*+-.^_`|~09AZaz";
+        assertTrue(org.microproxy.AgentOptions.isInstance(all));
+        assertEquals(all, read(with("\r\n\r\n", "\r\nMicroProxy-Agent-Instance: " + all + "\r\n\r\n")).instance());
+    }
+
+    @Test
+    void aSecondInstanceIsRefused() {
+        assertEquals(400, refusal(with("\r\n\r\n",
+                "\r\nMicroProxy-Agent-Instance: a\r\nMicroProxy-Agent-Instance: a\r\n\r\n")));
+        assertEquals(400, refusal(with("\r\n\r\n",
+                "\r\nMicroProxy-Agent-Instance: a\r\nmicroproxy-agent-instance: b\r\n\r\n")));
+    }
+
+    @Test
     void headLimitBelowFourIsAProgrammingError() {
         assertThrows(IllegalArgumentException.class,
                 () -> TunnelHandshake.readRequest(new ByteArrayInputStream(ascii(VALID)), 3));
