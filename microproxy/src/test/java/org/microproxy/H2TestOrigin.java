@@ -256,7 +256,7 @@ final class H2TestOrigin implements AutoCloseable {
         private final FrameReader reader;
         final FrameWriter writer;
         private final HpackDecoder decoder = new HpackDecoder();
-        private final HpackEncoder encoder = new HpackEncoder();
+        final HpackEncoder encoder = new HpackEncoder();
         final ReentrantLock lock = new ReentrantLock();
         final Condition windowChanged = lock.newCondition();
         private final Map<Integer, Stream> streams = new HashMap<>();

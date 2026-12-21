@@ -12,6 +12,7 @@ import com.sun.net.httpserver.HttpsServer;
 import io.github.mahmoudimus.http2.ErrorCode;
 import io.github.mahmoudimus.http2.Frame;
 import io.github.mahmoudimus.http2.HeaderField;
+import io.github.mahmoudimus.http2.Http2ClientProfile;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -26,6 +27,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -35,6 +37,8 @@ import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocket;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.microproxy.http.HttpObject;
 import org.microproxy.tls.CertificateAuthority;
 import org.microproxy.tls.CertificateAuthorityMitmManager;
@@ -524,6 +528,122 @@ class Http2UpstreamTest {
             client.data(1, new byte[10_000], false);
             client.data(1, new byte[10_000], true);
             assertEquals("20000", client.response(1).text());
+        }
+    }
+
+    /**
+     * A server may answer a cancelled request until it reads the RST_STREAM, however many streams
+     * closed since: the connection the others share goes on.
+     */
+    @Test
+    void aLateAnswerToACancelledRequestLeavesTheConnectionOpen() throws Exception {
+        CountDownLatch arrived = new CountDownLatch(1);
+        origin(s -> {
+            if (s.header(":path").equals("/cancelled")) arrived.countDown();
+            else s.respond(200, true);
+        });
+        proxy = mitm().withHttp2(true).start();
+        try (H2TestClient client = H2TestClient.connect(proxy.getListenAddress(), "localhost:" + origin.port(),
+                proxyCa.clientContext()).handshake()) {
+            client.get(1, "/cancelled");
+            assertTrue(arrived.await(30, TimeUnit.SECONDS));
+            client.rst(1, ErrorCode.CANCEL);
+            eventually("the server told", () -> origin.resets.equals(List.of(ErrorCode.CANCEL)));
+            int id = 3;
+            for (; id < 3 + 2 * 1_025; id += 2) {
+                client.get(id, "/");
+                assertEquals(200, client.response(id).status());
+            }
+            H2TestOrigin.Conn conn = origin.connections.getFirst();
+            conn.write(() -> {
+                conn.writer.writeHeaders(1, conn.encoder.encode(List.of(new HeaderField(":status", "200"))), false);
+                conn.writer.writeData(1, new byte[10], 0, 10, false);
+                conn.writer.writeHeaders(1, conn.encoder.encode(List.of(new HeaderField("x", "trailer"))), true);
+            });
+            conn.settle();
+            client.get(id, "/");
+            assertEquals(200, client.response(id).status());
+            assertEquals(1, origin.accepts.get());
+            assertEquals(List.of(ErrorCode.CANCEL), origin.resets);
+        }
+    }
+
+    /**
+     * Unlike a late frame, an error: on the stream after the last one opened, on one before the first
+     * (Firefox's is 3), and on one only a server could open.
+     */
+    @ParameterizedTest
+    @CsvSource({"1, 3", "1, 2", "3, 5", "3, 1", "3, 2"})
+    void aFrameOfAStreamNeverOpenedClosesTheConnection(int first, int id) throws Exception {
+        for (String frame : List.of("HEADERS", "DATA", "WINDOW_UPDATE", "RST_STREAM")) {
+            aFrameOfAStreamNeverOpenedClosesTheConnection(first, id, frame);
+            tearDown();
+        }
+    }
+
+    private void aFrameOfAStreamNeverOpenedClosesTheConnection(int first, int id, String frame) throws Exception {
+        List<Integer> opened = new CopyOnWriteArrayList<>();
+        origin(s -> {
+            opened.add(s.id);
+            s.respond(200, true);
+        });
+        proxy = mitm().withHttp2(true).withHttp2Options(firstStream(first)).start();
+        HttpClient client = http2Client();
+        assertEquals(200, TestSupport.send(client, get(origin.url("/"))).statusCode());
+        H2TestOrigin.Conn conn = origin.connections.getFirst();
+        conn.write(() -> {
+            switch (frame) {
+                case "DATA" -> conn.writer.writeData(id, new byte[10], 0, 10, false);
+                case "WINDOW_UPDATE" -> conn.writer.writeWindowUpdate(id, 10);
+                case "RST_STREAM" -> conn.writer.writeRstStream(id, ErrorCode.CANCEL);
+                default -> conn.writer.writeHeaders(id, conn.encoder.encode(List.of(new HeaderField(":status", "200"))), false);
+            }
+        });
+        assertTrue(conn.over.await(30, TimeUnit.SECONDS), frame);
+        assertEquals(200, TestSupport.send(client, get(origin.url("/"))).statusCode());
+        assertEquals(2, origin.accepts.get());
+        assertEquals(List.of(first, first), opened);
+    }
+
+    /** The proxy's own HTTP/2, but for the id of a connection's first stream to the server. */
+    private static Http2Options firstStream(int id) {
+        return Http2Options.builder().upstreamProfile(new Http2ClientProfile("test", Map.of(), 0, request -> null,
+                List.of(":method", ":scheme", ":authority", ":path"), id, false)).build();
+    }
+
+    /** The last stream there is an id for is answered whole, and the next request goes on another connection. */
+    @Test
+    void aConnectionThatUsedAllItsStreamIdsFinishesItsStreams() throws Exception {
+        CountDownLatch until = new CountDownLatch(1);
+        List<Integer> opened = new CopyOnWriteArrayList<>();
+        origin(s -> {
+            opened.add(s.id);
+            if (s.header(":path").equals("/slow")) {
+                s.respond(200, false);
+                until.await(30, TimeUnit.SECONDS);
+                s.data("the end".getBytes(StandardCharsets.UTF_8), true);
+            } else {
+                s.respond(200, true);
+            }
+        });
+        int first = Integer.MAX_VALUE - 2;
+        proxy = mitm().withHttp2(true).withHttp2Options(firstStream(first)).start();
+        try (H2TestClient client = H2TestClient.connect(proxy.getListenAddress(), "localhost:" + origin.port(),
+                proxyCa.clientContext()).handshake()) {
+            client.get(1, "/");
+            assertEquals(200, client.response(1).status());
+            client.get(3, "/slow");
+            eventually("the last stream", () -> opened.equals(List.of(first, Integer.MAX_VALUE)));
+            client.get(5, "/");
+            assertEquals(200, client.response(5).status());
+            assertEquals(List.of(first, Integer.MAX_VALUE, first), opened);
+            until.countDown();
+            H2TestClient.Response last = client.response(3);
+            assertEquals(200, last.status());
+            assertEquals("the end", new String(last.body(), StandardCharsets.UTF_8));
+            assertTrue(origin.connections.getFirst().over.await(30, TimeUnit.SECONDS), "then it closes");
+            assertEquals(2, origin.accepts.get());
+            assertEquals(List.of(), origin.resets);
         }
     }
 

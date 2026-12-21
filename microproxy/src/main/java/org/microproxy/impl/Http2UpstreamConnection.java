@@ -32,7 +32,6 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ScheduledFuture;
@@ -123,9 +122,6 @@ final class Http2UpstreamConnection extends Http2Endpoint {
 
     private static final System.Logger LOG = System.getLogger(Http2UpstreamConnection.class.getName());
 
-    /** Streams recently reset by the proxy, whose late frames are ignored rather than errors. */
-    private static final int RECENTLY_CLOSED = 1024;
-
     /** The request was never processed by the server (RFC 9113 section 8.7): it may be sent again. */
     static final class Unprocessed extends IOException {
         Unprocessed(String message) {
@@ -200,13 +196,8 @@ final class Http2UpstreamConnection extends Http2Endpoint {
 
     // Guarded by stateLock.
     private final Map<Integer, StreamState> streams = new HashMap<>();
-    private final Map<Integer, Boolean> recentlyClosed = new LinkedHashMap<>(64, 0.75f, false) {
-        @Override
-        protected boolean removeEldestEntry(Map.Entry<Integer, Boolean> eldest) {
-            return size() > RECENTLY_CLOSED;
-        }
-    };
-    private int nextStreamId = 1;
+    /** The next stream's id: past the largest there is once the connection has used them all. */
+    private long nextStreamId;
     /** Streams reserved or open, counted against the server's SETTINGS_MAX_CONCURRENT_STREAMS. */
     private int reserved;
     /** GOAWAY received (or the connection is closing): no new streams. */
@@ -321,6 +312,8 @@ final class Http2UpstreamConnection extends Http2Endpoint {
 
     /** The HTTP/2 fingerprint this connection presents, or null for the proxy's own. */
     private final Http2ClientProfile profile;
+    /** The id of the first stream it opens. */
+    private final int firstStreamId;
 
     /**
      * The HTTP/2 fingerprint for a connection over {@code carrier}: its TLS socket's, when that is a
@@ -354,7 +347,8 @@ final class Http2UpstreamConnection extends Http2Endpoint {
                         Http2Settings.DEFAULT_INITIAL_WINDOW_SIZE),
                 server.stats.http2Upstream, effective(server.http2Options, profileOf(carrier, server.http2Options)));
         this.profile = profileOf(carrier, server.http2Options);
-        if (profile != null) nextStreamId = profile.firstStreamId();
+        this.firstStreamId = profile != null ? profile.firstStreamId() : 1;
+        this.nextStreamId = firstStreamId;
         this.origins = origins;
         this.carrier = carrier;
         this.key = key;
@@ -919,7 +913,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
         Http2Exception streamError = null;
         stateLock.lock();
         try {
-            if ((id & 1) == 0 || id >= nextStreamId) {
+            if (neverOpened(id)) {
                 throw Http2Exception.connectionError(ErrorCode.PROTOCOL_ERROR, "DATA on idle stream " + id);
             }
             // The connection's window is credited back as data arrives, whatever becomes of it.
@@ -950,12 +944,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
     /** Hands a DATA frame's data to its stream. Holds stateLock. */
     private void buffer(int id, int length, byte[] data, boolean endStream) throws Http2Exception {
         StreamState s = streams.get(id);
-        if (s == null || s.reset) {
-            if (s == null && !remembered(id)) {
-                throw Http2Exception.streamError(id, ErrorCode.STREAM_CLOSED, "DATA on closed stream " + id);
-            }
-            return;
-        }
+        if (s == null || s.reset) return; // ignored, as in known
         if (!s.finalHead) {
             // Still a malformed response (RFC 9113 section 8.1.1: a stream error), but one that a
             // chained proxy's CONNECT reports as the stream ended with no answer.
@@ -983,7 +972,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
         int id = update.streamId();
         stateLock.lock();
         try {
-            if (id != 0 && ((id & 1) == 0 || id >= nextStreamId)) {
+            if (id != 0 && neverOpened(id)) {
                 throw Http2Exception.connectionError(ErrorCode.PROTOCOL_ERROR, "WINDOW_UPDATE on idle stream " + id);
             }
             flow.onWindowUpdateReceived(id, update.increment());
@@ -999,7 +988,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
         StreamState s;
         stateLock.lock();
         try {
-            if ((id & 1) == 0 || id >= nextStreamId) {
+            if (neverOpened(id)) {
                 throw Http2Exception.connectionError(ErrorCode.PROTOCOL_ERROR, "RST_STREAM on idle stream " + id);
             }
             s = streams.get(id);
@@ -1073,26 +1062,20 @@ final class Http2UpstreamConnection extends Http2Endpoint {
         if (idle) close(new IOException("the server sent GOAWAY"));
     }
 
-    /** The stream {@code id} refers to; null for one recently closed (its frame is ignored). Holds stateLock. */
-    private StreamState known(int id, String frame) throws Http2Exception {
-        if ((id & 1) == 0) {
-            throw Http2Exception.connectionError(ErrorCode.PROTOCOL_ERROR, frame + " on stream " + id + ", which the server cannot open");
-        }
-        if (id >= nextStreamId) throw Http2Exception.connectionError(ErrorCode.PROTOCOL_ERROR, frame + " on idle stream " + id);
-        StreamState s = streams.get(id);
-        if (s == null && !remembered(id)) {
-            throw Http2Exception.connectionError(ErrorCode.STREAM_CLOSED, frame + " on closed stream " + id);
-        }
-        return s == null || s.reset ? null : s;
+    /** Whether the proxy has opened no stream {@code id}; the server cannot open one. Holds stateLock. */
+    private boolean neverOpened(int id) {
+        return (id & 1) == 0 || id < firstStreamId || id >= nextStreamId;
     }
 
     /**
-     * Whether frames of stream {@code id}, no longer open, may still come. An agent sends those of a
-     * cancelled stream until it reads the RST_STREAM, and the relay's users may have cancelled any
-     * number of others by then: on a {@link #tunnel} it is true of every stream. Holds stateLock.
+     * The stream {@code id} refers to; null for one that closed, however long ago: its frame is
+     * ignored. The server may send those of a cancelled stream until it reads the RST_STREAM, and any
+     * number of others may have closed by then. Holds stateLock.
      */
-    private boolean remembered(int id) {
-        return tunnel || recentlyClosed.containsKey(id);
+    private StreamState known(int id, String frame) throws Http2Exception {
+        if (neverOpened(id)) throw Http2Exception.connectionError(ErrorCode.PROTOCOL_ERROR, frame + " on idle stream " + id);
+        StreamState s = streams.get(id);
+        return s == null || s.reset ? null : s;
     }
 
     /** Resets stream {@code id} for a stream error in what the server sent, failing its exchange. */
@@ -1101,7 +1084,6 @@ final class Http2UpstreamConnection extends Http2Endpoint {
         stateLock.lock();
         try {
             s = streams.get(id);
-            recentlyClosed.put(id, Boolean.TRUE);
             if (s != null) {
                 if (s.reset) return;
                 IOException why = s.endedBeforeAnswer
@@ -1287,7 +1269,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
             try {
                 if (s.reset) throw s.failure();
                 if (drained) throw new Unprocessed("the HTTP/2 connection to the server is closing");
-                if (goingAway || closed || nextStreamId < 0) {
+                if (goingAway || closed || nextStreamId > Integer.MAX_VALUE) {
                     goingAway = true;
                     throw new Unprocessed("the HTTP/2 connection to the server takes no new streams");
                 }
@@ -1296,7 +1278,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
                 if (tunnel && streams.size() >= peerSettings.maxConcurrentStreams()) {
                     throw new Unprocessed("the agent takes no new streams now");
                 }
-                s.id = nextStreamId;
+                s.id = (int) nextStreamId;
                 nextStreamId += 2;
                 streams.put(s.id, s);
                 flow.addStream(s.id);
@@ -1493,7 +1475,6 @@ final class Http2UpstreamConnection extends Http2Endpoint {
             flow.removeStream(s.id);
             stats.streamsActive.dec();
         }
-        recentlyClosed.put(s.id, Boolean.TRUE);
         releaseSlot(s);
     }
 
