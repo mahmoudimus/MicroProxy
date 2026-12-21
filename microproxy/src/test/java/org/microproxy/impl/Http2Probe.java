@@ -22,4 +22,10 @@ public final class Http2Probe {
         Http2Origins origins = ((DefaultHttpProxyServer) proxy).http2Origins;
         return origins == null ? 0 : origins.connections().stream().mapToInt(Http2UpstreamConnection::streamCount).sum();
     }
+
+    /** How many HTTP/2 connections to servers the proxy may open streams on now. */
+    public static int connections(HttpProxyServer proxy) {
+        Http2Origins origins = ((DefaultHttpProxyServer) proxy).http2Origins;
+        return origins == null ? 0 : origins.connections().size();
+    }
 }

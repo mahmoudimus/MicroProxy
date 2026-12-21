@@ -136,7 +136,8 @@ final class Http2StreamChannel extends Http2Endpoint.Stream implements ClientCha
     UdpFlow udpFlow;
 
     // The stream thread's own.
-    private boolean headersSent;
+    /** Whether the response began: its HEADERS are written, or about to be. Read by any thread. */
+    private volatile boolean headersSent;
     private boolean continueSent;
     private boolean bodyAllowed = true;
     private final AtomicReference<Object> server = new AtomicReference<>();
@@ -749,6 +750,11 @@ final class Http2StreamChannel extends Http2Endpoint.Stream implements ClientCha
     @Override
     public void close() {
         connection.closeStream(this);
+    }
+
+    /** Whether all that is left of the stream is the rest of a response that began. Holds stateLock. */
+    boolean finishing() {
+        return remoteClosed && headersSent && !reset;
     }
 
     // ---------------------------------------------------------------------------------------

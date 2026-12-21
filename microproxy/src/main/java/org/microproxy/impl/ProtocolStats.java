@@ -70,7 +70,7 @@ final class ProtocolStats {
             rapidResetFlood = registry.counter(p + "inbound_rapid_reset_flood",
                     "Connections closed for too many streams reset or refused before their response (Rapid Reset)");
             outboundControlFlood = registry.counter(p + "outbound_control_flood",
-                    "Connections closed for too many PING or SETTINGS frames, each of which needs an answer");
+                    "Connections closed for too many PING or SETTINGS frames, or for too many answers left unread");
             rxMessagingError = registry.counter(p + "rx_messaging_error", "Malformed frames, header blocks or messages received");
             trailers = registry.counter(p + "trailers", "Trailers received");
             txFlushTimeout = registry.counter(p + "tx_flush_timeout", "Connections closed because writes made no progress");

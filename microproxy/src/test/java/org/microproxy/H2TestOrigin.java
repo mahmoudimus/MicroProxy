@@ -73,6 +73,8 @@ final class H2TestOrigin implements AutoCloseable {
         volatile boolean answerPings = true;
         /** SETTINGS_INITIAL_WINDOW_SIZE; null for the default. */
         Integer initialWindowSize;
+        /** Close the connection when the client sends GOAWAY; off, the client is to close it. */
+        volatile boolean closeOnGoAway = true;
         /** Address to bind the test listener to; loopback by default. */
         java.net.InetAddress bindAddress = TestSupport.LOOPBACK;
     }
@@ -87,6 +89,8 @@ final class H2TestOrigin implements AutoCloseable {
     final AtomicInteger maxOpenStreams = new AtomicInteger();
     /** Streams refused because they went past SETTINGS_MAX_CONCURRENT_STREAMS. */
     final AtomicInteger refused = new AtomicInteger();
+    /** The streams the proxy reset that were open: it reset them after their HEADERS. */
+    final List<Integer> resetsOfOpen = new CopyOnWriteArrayList<>();
     /** PINGs received from the proxy (not counting answers to the origin's own). */
     final AtomicInteger pings = new AtomicInteger();
     /** Requests that ended with a HEADERS frame of trailers, with fields or without. */
@@ -283,6 +287,16 @@ final class H2TestOrigin implements AutoCloseable {
             writer = new FrameWriter(new BufferedOutputStream(plain.getOutputStream()));
         }
 
+        /** Whether stream {@code id} is open. */
+        boolean hasStream(int id) {
+            lock.lock();
+            try {
+                return streams.containsKey(id);
+            } finally {
+                lock.unlock();
+            }
+        }
+
         /** The answers to {@link #settle}'s PINGs. */
         private final java.util.concurrent.Semaphore pingAnswers = new java.util.concurrent.Semaphore(0);
 
@@ -378,11 +392,12 @@ final class H2TestOrigin implements AutoCloseable {
                     case Frame.Headers h -> onHeaders(h);
                     case Frame.Data d -> onData(d);
                     case Frame.RstStream r -> {
-                        resets.add(r.error());
                         Stream st;
                         lock.lock();
                         try {
                             st = streams.remove(r.streamId());
+                            if (st != null) resetsOfOpen.add(r.streamId());
+                            resets.add(r.error());
                             if (st != null) {
                                 st.reset = true;
                                 if (!st.localClosed) open--;
@@ -396,7 +411,7 @@ final class H2TestOrigin implements AutoCloseable {
                     }
                     case Frame.GoAway g -> {
                         goAways.incrementAndGet();
-                        return;
+                        if (options.closeOnGoAway) return;
                     }
                     default -> {
                         // ignored

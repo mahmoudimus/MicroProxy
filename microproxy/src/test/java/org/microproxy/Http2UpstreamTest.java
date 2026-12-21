@@ -925,6 +925,44 @@ class Http2UpstreamTest {
         assertEquals(List.of("CONNECT localhost:" + origin.port()), upstreamLog.received);
     }
 
+    /**
+     * The server ends the connection after a request was given it and before its HEADERS are written:
+     * the server has seen nothing of the request (RFC 9113 section 8.7), which goes on another.
+     */
+    @Test
+    void aRequestWhoseConnectionEndsBeforeItIsWrittenGoesOnAnother() throws Exception {
+        AtomicInteger requests = new AtomicInteger();
+        origin(s -> {
+            requests.incrementAndGet();
+            s.respond(200, true);
+        });
+        AtomicInteger sending = new AtomicInteger();
+        var started = new java.util.concurrent.atomic.AtomicReference<HttpProxyServer>();
+        proxy = mitm().withFiltersSource(new HttpFiltersSourceAdapter() {
+            @Override
+            public HttpFilters filterRequest(org.microproxy.http.HttpRequest original, FlowContext flow) {
+                return new HttpFiltersAdapter(original, flow) {
+                    @Override
+                    public void proxyToServerRequestSending() {
+                        if (sending.incrementAndGet() > 1) return;
+                        try {
+                            origin.connections.getFirst().socket.close();
+                        } catch (java.io.IOException e) {
+                            throw new java.io.UncheckedIOException(e);
+                        }
+                        TestSupport.eventually("the end read",
+                                () -> org.microproxy.impl.Http2Probe.connections(started.get()) == 0);
+                    }
+                };
+            }
+        }).start();
+        started.set(proxy);
+        assertEquals(200, TestSupport.send(http1Client(), get(origin.url("/"))).statusCode());
+        assertEquals(2, origin.accepts.get());
+        assertEquals(2, sending.get());
+        assertEquals(1, requests.get());
+    }
+
     @Test
     void aServerThatDropsTheConnectionFailsItsExchanges() throws Exception {
         origin(s -> {

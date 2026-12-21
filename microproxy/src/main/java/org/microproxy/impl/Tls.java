@@ -410,6 +410,38 @@ final class Tls {
         }
     }
 
+    /**
+     * Closes {@code socket}, waiting for a stalled write no longer than {@link
+     * HandedFrames#LAST_WRITE_MILLIS}:
+     * closing TLS sends its close_notify, after the write another thread has under way, and closing a
+     * stream's socket its connection's RST_STREAM. Past that the transport is {@link #cut}. Throws
+     * what the close throws but an {@link IOException}, unless it takes longer.
+     */
+    static void closeSoon(Socket socket) {
+        if (socket == null) return;
+        if (socket.getClass() == Socket.class) {
+            closeQuietly(socket);
+            return;
+        }
+        java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicReference<Throwable> thrown = new java.util.concurrent.atomic.AtomicReference<>();
+        Thread.ofVirtual().name("microproxy-close").start(() -> {
+            try {
+                closeQuietly(socket);
+            } catch (RuntimeException | Error e) {
+                thrown.set(e);
+            } finally {
+                done.countDown();
+            }
+        });
+        if (!HandedFrames.await(done, HandedFrames.lastWriteMillis)) {
+            cut(socket);
+            return;
+        }
+        if (thrown.get() instanceof RuntimeException e) throw e;
+        if (thrown.get() instanceof Error e) throw e;
+    }
+
     static void closeQuietly(Closeable c) {
         if (c == null) return;
         try {

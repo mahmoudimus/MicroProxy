@@ -57,4 +57,15 @@ public final class CloseProbe {
     public static boolean closeWaits(HttpProxyServer proxy) {
         return http2(proxy).stream().anyMatch(c -> c.closed && c.writeLock.hasQueuedThreads());
     }
+
+    /** Two threads that each close the one client, started. */
+    public static List<Thread> closeTwice(HttpProxyServer proxy) {
+        ClientConnection client = ((DefaultHttpProxyServer) proxy).connections.iterator().next();
+        return List.of(Thread.ofPlatform().start(client::close), Thread.ofPlatform().start(client::close));
+    }
+
+    /** {@return whether each of the threads waits for the one client's writer} */
+    public static boolean waitForWriter(HttpProxyServer proxy, List<Thread> closers) {
+        return http2(proxy).stream().anyMatch(c -> closers.stream().allMatch(c.writeLock::hasQueuedThread));
+    }
 }

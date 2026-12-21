@@ -299,7 +299,9 @@ class StreamBytesTest {
             try (java.net.ServerSocket listener = new java.net.ServerSocket(0, 50, TestSupport.LOOPBACK)) {
                 Thread.ofVirtual().start(() -> {
                     try (Socket s = listener.accept()) {
-                        s.getOutputStream().write(answer);
+                        // (Once the request is there: one not sent when its connection ends goes on another.)
+                        if (answer != ping) awaitRequest(s, settings);
+                        s.getOutputStream().write(answer == ping ? ping : cutShort);
                         s.getOutputStream().flush();
                         // (Its half closed, the rest read: no reset takes what it wrote from the proxy.)
                         s.shutdownOutput();
@@ -318,6 +320,19 @@ class StreamBytesTest {
                 assertEquals(answer.length, recorder.connection(true), "all the connection's");
             }
         }
+    }
+
+    /** Sends {@code settings}, and reads the client's frames up to its request. */
+    private static void awaitRequest(Socket s, byte[] settings) throws IOException {
+        s.getOutputStream().write(settings);
+        s.getOutputStream().flush();
+        s.getInputStream().readNBytes(24); // the preface
+        io.github.mahmoudimus.http2.FrameReader reader = new io.github.mahmoudimus.http2.FrameReader(s.getInputStream());
+        io.github.mahmoudimus.http2.Frame f;
+        do {
+            f = reader.readFrame();
+            if (f == null) throw new java.io.EOFException("no request");
+        } while (!(f instanceof io.github.mahmoudimus.http2.Frame.Headers));
     }
 
     private static byte[] concat(byte[] a, byte[] b) {

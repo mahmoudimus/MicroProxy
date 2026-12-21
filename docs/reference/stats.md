@@ -116,7 +116,7 @@ each of which ends the connection.
 | `http2.<dir>.header_overflow` | counter | header lists over SETTINGS_MAX_HEADER_LIST_SIZE (the stream is reset) |
 | `http2.<dir>.headers_cb_no_stream` | counter | HEADERS for a stream already closed |
 | `http2.<dir>.inbound_empty_frames_flood`, `inbound_priority_frames_flood`, `inbound_window_update_frames_flood` | counter | connections closed for too many empty DATA frames or trailers, PRIORITY and RST_STREAM frames, WINDOW_UPDATE frames |
-| `http2.<dir>.outbound_control_flood` | counter | connections closed for too many PINGs or SETTINGS, each of which needs an answer |
+| `http2.<dir>.outbound_control_flood` | counter | connections closed for too many PINGs or SETTINGS, each of which needs an answer, or for leaving 1000 answers unread |
 | `http2.<dir>.inbound_rapid_reset_flood` | counter | MicroProxy's: connections closed for too many streams reset (or refused) before their response (Rapid Reset) |
 | `http2.<dir>.settings_timeout` | counter | MicroProxy's: connections closed because the proxy's SETTINGS went unacknowledged |
 | `http2.<dir>.rx_messaging_error` | counter | malformed frames, header blocks or messages received |

@@ -28,8 +28,10 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
 import org.microproxy.FlowContext;
 import org.microproxy.frames.FrameDirection;
@@ -116,7 +118,7 @@ final class Http2Connection extends Http2Endpoint {
     private static final int PINGS_PER_DATA = 1;
 
     private final ClientConnection client;
-    private final Socket socket;
+    final Socket socket;
     /** Bytes the client sent before the connection was handed over (the preface, for h2c). */
     private final byte[] received;
     private final ClientFlowContext connectionFlow;
@@ -181,6 +183,14 @@ final class Http2Connection extends Http2Endpoint {
     /** The connection is ending: its flows gave their places back, and it opens no more. */
     private boolean udpFlowsOver;
     private boolean goAwaySent;
+    /** Opened once the GOAWAY {@link #goAwaySent} speaks of was written, or dropped as the connection closed. */
+    private final CountDownLatch goAwayWritten = new CountDownLatch(1);
+    /**
+     * Held from before GOAWAY is said to be sent ({@link #goAwaySent}) until it is handed over to be
+     * written: who finds it sent may leave frames that come after it, or close. No write and no wait
+     * for one happens under it, and nothing but {@link #stateLock} is taken.
+     */
+    private final ReentrantLock goAwayLock = new ReentrantLock();
     private boolean peerGoingAway;
 
     /** How many agents were refused a tunnel on the connection ({@link #refusedTunnel}). */
@@ -197,11 +207,6 @@ final class Http2Connection extends Http2Endpoint {
     private volatile long goAwayNanos;
     /** Set once the proxy's preface (SETTINGS) is written: GOAWAY may follow it, not precede it. */
     private volatile boolean prefaceWritten;
-    /**
-     * Held while GOAWAY is decided on and written: whoever finds it sent then knows it was written
-     * too, and may close the connection ({@link #drainTimedOut}).
-     */
-    private final java.util.concurrent.locks.ReentrantLock goAwayLock = new java.util.concurrent.locks.ReentrantLock();
     /** For an agent's tunnel ({@link #keepalive}): a PING after this long without a frame from the peer; 0 for none. */
     private volatile long keepaliveNanos;
     /** For an agent's tunnel: how long after the keepalive PING a frame must come. */
@@ -390,6 +395,13 @@ final class Http2Connection extends Http2Endpoint {
     // The connection
     // ---------------------------------------------------------------------------------------
 
+    private static InputStream unclosed(InputStream in) {
+        return new java.io.FilterInputStream(in) {
+            @Override
+            public void close() {}
+        };
+    }
+
     /** Serves the connection on the calling thread until it ends. */
     void serve() throws IOException {
         InputStream is = socket.getInputStream();
@@ -400,7 +412,9 @@ final class Http2Connection extends Http2Endpoint {
             is = CountingStreams.counting(is, rx::add);
             os = CountingStreams.counting(os, tx::add);
         }
-        if (received.length > 0) is = new SequenceInputStream(new ByteArrayInputStream(received), is);
+        // (A sequence closes what has come to its end, and the socket's stream would close the socket,
+        // with answers left to write to a client that has only ended its side.)
+        if (received.length > 0) is = new SequenceInputStream(new ByteArrayInputStream(received), unclosed(is));
         in = new BufferedInputStream(is, 16_384);
         OutputStream buffered = new BufferedOutputStream(os, 16_384);
         // (An agent's connection to the tunnel port is no client's: the trackers are told nothing of it.)
@@ -429,7 +443,7 @@ final class Http2Connection extends Http2Endpoint {
         ScheduledFuture<?> ticking = TIMERS.scheduleWithFixedDelay(this::tick, tick, tick, TimeUnit.MILLISECONDS);
         watchdog = ticking;
         // (Closed meanwhile, before there was one to cancel: it would keep the connection for good.)
-        if (closing) ticking.cancel(false);
+        if (closing.get()) ticking.cancel(false);
         LOG.log(Level.DEBUG, logPrefix + "serving HTTP/2 (" + (target != null ? "ALPN h2" : "prior knowledge") + ")");
         try {
             int idle = server.idleTimeoutMillis();
@@ -471,6 +485,7 @@ final class Http2Connection extends Http2Endpoint {
                 goAway(ErrorCode.NO_ERROR, "server stopping");
             }
 
+            reading = Thread.currentThread();
             reader.readClientPreface();
             Frame first = reader.readFrame();
             // (The preface and the client's SETTINGS are the connection's.)
@@ -484,11 +499,14 @@ final class Http2Connection extends Http2Endpoint {
             lastFrameNanos = System.nanoTime();
             onFrame(settings);
             readFrames();
+            udpFlowsEnded();
+            finishAnswers();
         } catch (Http2Exception e) {
             LOG.log(Level.DEBUG, logPrefix + "HTTP/2 " + e.getMessage());
-            // Before GOAWAY, which may wait for the client, and the draining after it.
+            // Before the draining, which may wait for the client.
             udpFlowsEnded();
             goAway(e.errorCode(), e.getMessage());
+            // (GOAWAY is written meanwhile, however full both directions were.)
             drainInput();
         } catch (SocketTimeoutException e) {
             LOG.log(Level.DEBUG, logPrefix + "no HTTP/2 preface from the client in time");
@@ -497,6 +515,11 @@ final class Http2Connection extends Http2Endpoint {
         } finally {
             // (What no frame took: a frame cut short or that failed to decode, and what was drained.)
             countRead(null);
+            udpFlowsEnded();
+            long until = lastWriteDeadline;
+            if (until == 0) awaitHanded();
+            else awaitHanded(until - System.nanoTime());
+            reading = null;
             closed();
         }
     }
@@ -515,6 +538,7 @@ final class Http2Connection extends Http2Endpoint {
                 countRead(null);
                 if (e.isConnectionError()) throw e;
                 resetStream(e.streamId(), e.errorCode(), e);
+                checkFlood();
                 continue;
             }
             if (frame == null) {
@@ -537,11 +561,9 @@ final class Http2Connection extends Http2Endpoint {
                 resetStream(e.streamId(), e.errorCode(), e);
             } finally {
                 // (HEADERS that opened no stream are the connection's.)
-                if (opening > 0) {
-                    openingIsTheConnections();
-                    tracked.drain();
-                }
+                openingIsTheConnections();
             }
+            checkFlood();
         }
     }
 
@@ -612,11 +634,15 @@ final class Http2Connection extends Http2Endpoint {
         if (tracked != null) tracked.drain();
     }
 
-    /** The HEADERS being acted on opened no stream: their bytes are the connection's, counted now. */
+    /**
+     * The HEADERS being acted on opened no stream: their bytes are the connection's, counted and
+     * reported now, before whoever writes the answer reports that.
+     */
     private void openingIsTheConnections() {
         if (opening > 0) {
             tracked.connection(true, opening);
             opening = 0;
+            tracked.drain();
         }
     }
 
@@ -1293,7 +1319,7 @@ final class Http2Connection extends Http2Endpoint {
             LOG.log(Level.DEBUG, s.logPrefix() + "client reset the stream (" + rst.error() + ")");
         }
         // The exchange stops waiting on its server, whose connection is in an unknown state.
-        if (serverConnection != null) serverConnection.close();
+        if (serverConnection != null) serverConnection.closeAside();
         if (early) countUsers(RAPID_RESET);
     }
 
@@ -1584,6 +1610,11 @@ final class Http2Connection extends Http2Endpoint {
 
     /** Resets stream {@code id} for a stream error (or refuses it), telling its exchange. */
     private void resetStream(int id, ErrorCode code, IOException cause) {
+        resetStream(id, code, cause, false);
+    }
+
+    /** @param leave whether the RST_STREAM is left to be written ({@link #leaveReset}) */
+    private void resetStream(int id, ErrorCode code, IOException cause, boolean leave) {
         Http2StreamChannel s;
         ServerConnection serverConnection = null;
         stateLock.lock();
@@ -1605,8 +1636,9 @@ final class Http2Connection extends Http2Endpoint {
         if (cause != null && code != ErrorCode.REFUSED_STREAM) {
             LOG.log(Level.DEBUG, logPrefix + "resetting stream " + id + ": " + cause.getMessage());
         }
-        writeReset(s, id, code);
-        if (serverConnection != null) serverConnection.close();
+        if (leave) leaveReset(s, id, code);
+        else writeReset(s, id, code);
+        if (serverConnection != null) serverConnection.closeAside();
     }
 
     // ---------------------------------------------------------------------------------------
@@ -1741,32 +1773,59 @@ final class Http2Connection extends Http2Endpoint {
     /**
      * Sends GOAWAY (once) with the last stream processed; no new streams are accepted after it.
      * The connection closes once its streams are done and the client has closed (or after a grace
-     * period).
+     * period). Returns once it is written, so that the caller may close the connection, or has had
+     * {@link #lastWriteMillis} to be; on the reading thread, at once.
      */
     private void goAway(ErrorCode code, String debug) {
+        leaveGoAway(code, debug);
+        if (prefaceWritten && Thread.currentThread() != reading) awaitWritten(goAwayWritten);
+    }
+
+    /** {@link #goAway}, not waiting for it to be written. */
+    private void leaveGoAway(ErrorCode code, String debug) {
         // Before the preface nothing may be written: serve() says GOAWAY after it, if still wanted.
         if (!prefaceWritten) return;
         goAwayLock.lock();
-        TrackedBytes.deferDrains();
         try {
+            boolean first;
             int last;
             stateLock.lock();
             try {
-                if (goAwaySent) return;
+                first = !goAwaySent;
                 goAwaySent = true;
                 last = lastStreamId;
             } finally {
                 stateLock.unlock();
             }
+            if (!first) return;
             goAwayNanos = nanoTime();
             if (code != ErrorCode.NO_ERROR) {
                 LOG.log(Level.DEBUG, logPrefix + "sending GOAWAY " + code + ": " + debug);
             }
-            writeGoAway(last, code, debug);
+            writeGoAway(last, code, debug, goAwayWritten);
         } finally {
             goAwayLock.unlock();
-            TrackedBytes.resumeDrains();
-            afterWrite();
+        }
+    }
+
+    /**
+     * The client ended its side: it sends no more, but may still read. The answers that have begun to
+     * complete requests are finished, if they are within {@link #lastWriteMillis}, which is what the
+     * connection's other last frames have too ({@link #lastWriteDeadline}). Those not begun are not
+     * waited for: a client that left ends its side as well, and that must end what it asked for.
+     */
+    private void finishAnswers() {
+        long until = lastWritesUntil();
+        stateLock.lock();
+        try {
+            long left = until - System.nanoTime();
+            while (!closed && left > 0 && streams.values().stream().anyMatch(Http2StreamChannel::finishing)) {
+                left = windowOpened.awaitNanos(left); // signalled as a stream ends
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } finally {
+            stateLock.unlock();
         }
     }
 
@@ -1787,7 +1846,8 @@ final class Http2Connection extends Http2Endpoint {
     /**
      * The connection outlived its {@code drain_timeout} after a lifetime limit retired it: GOAWAY,
      * if the graceful stop has not written it yet, is written first, so that it reaches the client
-     * before the connection closes; then each stream still open is reset ({@code CANCEL}) and ends
+     * before the connection closes, unless the writer is held up for {@link #lastWriteMillis}; then
+     * each stream still open is reset ({@code CANCEL}) and ends
      * with the {@code DT} response flag and {@code details}. The caller then closes the connection,
      * unless it carries tunnels: those go on, as one that has a connection to itself does, and the
      * connection closes once they have ended.
@@ -1795,7 +1855,8 @@ final class Http2Connection extends Http2Endpoint {
      * @return whether tunnels go on
      */
     boolean drainTimedOut(String details) {
-        goAway(ErrorCode.NO_ERROR, "drain_timeout");
+        leaveGoAway(ErrorCode.NO_ERROR, "drain_timeout");
+        long until = lastWritesFromNow();
         List<Http2StreamChannel> open;
         stateLock.lock();
         try {
@@ -1807,8 +1868,11 @@ final class Http2Connection extends Http2Endpoint {
         for (Http2StreamChannel s : open) {
             s.flowContext().addResponseFlag(org.microproxy.ResponseFlag.DURATION_TIMEOUT);
             s.flowContext().defaultResponseCodeDetails(details);
-            resetStream(s.id, ErrorCode.CANCEL, new IOException("drain_timeout after " + details));
+            resetStream(s.id, ErrorCode.CANCEL, new IOException("drain_timeout after " + details), true);
         }
+        // (One time for all of it, the close too: what holds the writer up may never end.)
+        if (!tunnels) lastWriteDeadline = until;
+        awaitHanded(until - System.nanoTime());
         return tunnels;
     }
 
@@ -1838,12 +1902,15 @@ final class Http2Connection extends Http2Endpoint {
      * connection's TLS, whoever of several callers was first.
      */
     void closed() {
+        boolean first = beginClosed();
+        awaitWriter();
+        if (first) client.close();
+    }
+
+    /** {@link #closed()} but for the wait for the writer and the close of the client; false if it ran, or runs. */
+    boolean beginClosed() {
         endWrites();
-        if (closing) {
-            awaitWriter();
-            return;
-        }
-        closing = true;
+        if (!closing.compareAndSet(false, true)) return false;
         udpFlowsEnded();
         ScheduledFuture<?> w = watchdog;
         if (w != null) w.cancel(false);
@@ -1860,30 +1927,38 @@ final class Http2Connection extends Http2Endpoint {
         }
         // (The closing thread's counts, before the client's disconnection, once the streams fail.
         // Bytes another thread still holds may be reported after it.)
+        dropHanded();
         if (tracked != null) tracked.close();
-        awaitWriter();
-        client.close();
+        return true;
     }
 
-    /** How long the frame being written as the connection closes has to be written whole. */
-    static final long LAST_WRITE_MILLIS = 250;
-
-    /** {@link #LAST_WRITE_MILLIS}, for tests to change. */
-    volatile long lastWriteMillis = LAST_WRITE_MILLIS;
-
     /** {@link #closed()} has run, or runs. */
-    private volatile boolean closing;
-    /** When {@link #awaitWriter} waits no longer ({@link #nanoTime()}); set before {@link #closed}. */
-    private volatile long lastWriteDeadline;
+    private final AtomicBoolean closing = new AtomicBoolean();
+    /**
+     * When {@link #awaitWriter} waits no longer ({@link #nanoTime()}), 0 until the connection's end
+     * began; set before {@link #closed}, and not again: its last writes have one time together.
+     */
+    volatile long lastWriteDeadline;
+
+    private long lastWritesFromNow() {
+        long until = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(lastWriteMillis);
+        return until == 0 ? 1 : until;
+    }
+
+    /** {@link #lastWriteDeadline}, which begins now unless it has. */
+    private long lastWritesUntil() {
+        if (lastWriteDeadline == 0) lastWriteDeadline = lastWritesFromNow();
+        return lastWriteDeadline;
+    }
 
     /**
      * The connection is about to be closed: from now on no write starts, and the one under way has
-     * {@link #LAST_WRITE_MILLIS}. Waits for nothing, and runs no tracker: a stop calls it for all its
+     * {@link #lastWriteMillis}. Waits for nothing, and runs no tracker: a stop calls it for all its
      * connections before it closes them one after another, so that those times run together.
      */
     void endWrites() {
         if (closed) return;
-        lastWriteDeadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(lastWriteMillis);
+        lastWritesUntil();
         closed = true;
     }
 
@@ -1894,7 +1969,7 @@ final class Http2Connection extends Http2Endpoint {
      * write that has {@link #writeLock} later finds {@link #closed} set and writes nothing. Never
      * called with {@link #stateLock} held, which the write may need to end.
      */
-    private void awaitWriter() {
+    void awaitWriter() {
         boolean interrupted = false;
         boolean free = false;
         while (true) {

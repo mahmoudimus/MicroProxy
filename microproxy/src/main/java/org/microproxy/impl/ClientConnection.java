@@ -1223,7 +1223,7 @@ final class ClientConnection implements Runnable {
     private final ClientFlowContext flowContext;
     /** Starts every log line about this connection: {@code [conn <id>] }. */
     private final String logPrefix = "[conn " + id + "] ";
-    private final Map<String, ServerConnection> serverConnections = new ConcurrentHashMap<>();
+    final Map<String, ServerConnection> serverConnections = new ConcurrentHashMap<>();
     /**
      * The server connections of an HTTP/2 session's streams, which run concurrently and so never
      * share one; null until the client speaks HTTP/2.
@@ -1254,10 +1254,10 @@ final class ClientConnection implements Runnable {
     private volatile boolean ownsHttp2Connections;
 
     /** The client connection's transport; every client byte goes through it. */
-    private final Http1ClientChannel http1;
+    final Http1ClientChannel http1;
     private volatile SSLSession sslSession;
     private volatile ProxyProtocol.Header proxyHeader;
-    private volatile boolean idle = true;
+    volatile boolean idle = true;
     private volatile boolean closed;
     /**
      * The connection is with a relay's tunnels ({@link #tunnelUpgrade}), which close its socket if
@@ -1497,15 +1497,30 @@ final class ClientConnection implements Runnable {
      * streams have finished.
      */
     void stopGracefully() {
+        if (stopsNow()) close();
+    }
+
+    /** {@link #stopGracefully} for all of {@code connections}; those to be closed now, together ({@link #closeAll}). */
+    static void stopAll(java.util.Collection<ClientConnection> connections) {
+        List<ClientConnection> closing = new ArrayList<>();
+        ServerConnection.forEachOnItsOwn(connections, c -> {
+            if (c.stopsNow()) closing.add(c);
+        });
+        closeAll(closing);
+    }
+
+    /** Starts a graceful stop; true if the connection is idle and to be closed now, by the caller. */
+    private boolean stopsNow() {
         Http2Connection h2 = http2;
         Http3Connection h3 = http3;
         if (h2 != null) {
             h2.stopGracefully();
         } else if (h3 != null) {
             h3.stopGracefully();
-        } else if (idle) {
-            close();
+        } else {
+            return idle;
         }
+        return false;
     }
 
     /**
@@ -1717,35 +1732,70 @@ final class ClientConnection implements Runnable {
     }
 
     /**
-     * Closes {@code connections} one after another; the frames their HTTP/2 writers are at have
-     * their time to be written ({@link Http2Connection#endWrites}) together, not each in turn. One
-     * whose close throws leaves none of the others open: marked, no timer would close them any more.
+     * Closes {@code connections}. What may wait for a client that reads nothing (the frame its HTTP/2
+     * writer is at, the close of its TLS) runs for all of them together, for a bounded time; the rest,
+     * which calls trackers and chained proxies, runs on the calling thread, one after another. One whose
+     * close throws leaves none of the others open: marked, no timer would close them any more. Nor does
+     * one that is not closed in time, which is cut.
      */
     static void closeAll(java.util.Collection<ClientConnection> connections) {
-        ServerConnection.forEachOnItsOwn(connections, c -> {
+        List<ClientConnection> all = List.copyOf(connections);
+        ServerConnection.forEachOnItsOwn(all, c -> {
             Http2Connection h2 = c.http2;
             if (h2 != null) h2.endWrites();
         });
-        ServerConnection.forEachOnItsOwn(connections, ClientConnection::close);
+        ServerConnection.forEachOnItsOwn(all, c -> ServerConnection.rethrow(c.beginClose()));
+        ServerConnection.cutLeft(ServerConnection.forEachTogether(all, c -> ServerConnection.rethrow(c.closeSockets(null))),
+                "client connections", c -> {
+                    Socket s = c.http1.socket();
+                    if (!c.handedOff) Tls.cut(s != null ? s : c.rawSocket);
+                });
+        ServerConnection.forEachOnItsOwn(all, c -> ServerConnection.rethrow(c.finishClose(null)));
     }
 
     /** Closes the client connection and every server connection it owns. */
     void close() {
+        ServerConnection.rethrow(finishClose(closeSockets(beginClose())));
+    }
+
+    // (Each step on its own: one that throws leaves neither the socket nor a server connection open.)
+
+    /** The first part of {@link #close}: nothing more is served. Returns what its steps threw, or null. */
+    private Throwable beginClose() {
         closed = true;
         for (java.util.concurrent.ScheduledFuture<?> timer : new java.util.concurrent.ScheduledFuture<?>[] {durationTimer, drainTimer}) {
             if (timer != null) timer.cancel(false);
         }
-        Http2Connection h2 = http2;
-        if (h2 != null) h2.closed();
-        Http3Connection h3 = http3;
-        if (h3 != null) h3.closed();
-        QuicSession streams = quicSession;
-        if (streams != null) streams.close();
+        Throwable failed = ServerConnection.step(null, () -> {
+            Http2Connection h2 = http2;
+            if (h2 != null) h2.beginClosed();
+        });
+        failed = ServerConnection.step(failed, () -> {
+            Http3Connection h3 = http3;
+            if (h3 != null) h3.closed();
+        });
+        return ServerConnection.step(failed, () -> {
+            QuicSession streams = quicSession;
+            if (streams != null) streams.close();
+        });
+    }
+
+    /** The second: the sockets, which may wait for the client, for a bounded time. */
+    private Throwable closeSockets(Throwable failed) {
+        failed = ServerConnection.step(failed, () -> {
+            Http2Connection h2 = http2;
+            if (h2 != null) h2.awaitWriter();
+        });
         if (!handedOff) {
-            http1.closeSocket();
-            Tls.closeQuietly(rawSocket);
+            failed = ServerConnection.step(failed, () -> http1.closeSocket());
+            failed = ServerConnection.step(failed, () -> Tls.closeSoon(rawSocket));
         }
-        releaseServerConnections();
+        return failed;
+    }
+
+    /** The last: the client's server connections. */
+    private Throwable finishClose(Throwable failed) {
+        return ServerConnection.step(failed, this::releaseServerConnections);
     }
 
     /** Gives up this client's server connections: idle pooled ones go back to the pool. */

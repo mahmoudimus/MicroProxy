@@ -110,6 +110,11 @@ public final class TunnelProbe {
                 backend, token, null, 256 * 1024, 1024 * 1024, awaited -> { });
     }
 
+    /** {@return whether frames that {@link #openStream}'s connection answers with wait to be written, or are being written} */
+    public static boolean writes(java.net.Socket tunnel) {
+        return !((TunnelHttp2) ((StreamSocket) tunnel).stream).handedIdle();
+    }
+
     /** {@return the bytes of an agent's upgrade request} */
     public static byte[] upgradeRequest(String host, String backend, String token) throws IOException {
         java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();

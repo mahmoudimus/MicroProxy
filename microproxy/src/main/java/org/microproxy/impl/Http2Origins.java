@@ -781,7 +781,8 @@ final class Http2Origins {
         } finally {
             lock.unlock();
         }
-        ServerConnection.forEachOnItsOwn(all, c -> c.shutdown("the proxy is stopping"));
+        // (Together: each may wait for a peer that reads nothing, up to its bounds.)
+        Http2UpstreamConnection.shutdownAll(all, "the proxy is stopping");
     }
 
     /** The open connections for every key (for tests). */

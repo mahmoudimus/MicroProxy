@@ -203,6 +203,11 @@ final class TrackedBytes {
         DEFERRED.get()[0]++;
     }
 
+    /** {@return whether the calling thread holds a lock of a connection's ({@link #deferDrains})} */
+    static boolean deferred() {
+        return DEFERRED.get()[0] > 0;
+    }
+
     /** The calling thread let go of the lock it took after {@link #deferDrains}. */
     static void resumeDrains() {
         DEFERRED.get()[0]--;
