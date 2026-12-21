@@ -14,7 +14,6 @@ import java.util.ArrayDeque;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -45,7 +44,7 @@ class OtelLauncherTest {
     void otelExportsTheLaunchedProxysSpansMetricsAndLogs() throws Exception {
         List<String> paths = new CopyOnWriteArrayList<>();
         HttpServer collector = HttpServer.create(new InetSocketAddress(TestSupport.LOOPBACK, 0), 0);
-        collector.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+        collector.setExecutor(TestSupport.exchangeThreads());
         collector.createContext("/", exchange -> {
             paths.add(exchange.getRequestURI().getPath() + " " + exchange.getRequestHeaders().getFirst("Content-Type")
                     + " " + exchange.getRequestHeaders().getFirst("X-Token"));

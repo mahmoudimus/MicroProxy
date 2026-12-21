@@ -24,7 +24,6 @@ import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLParameters;
@@ -196,7 +195,7 @@ class UpstreamFailureRegressionTest {
             served.incrementAndGet();
             echo().handle(exchange);
         });
-        server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+        server.setExecutor(TestSupport.exchangeThreads());
         server.start();
         return server;
     }

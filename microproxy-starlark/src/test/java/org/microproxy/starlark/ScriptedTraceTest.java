@@ -17,7 +17,6 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.Executors;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.microproxy.FlowContext;
@@ -160,7 +159,7 @@ class ScriptedTraceTest {
     void attributesReachTheExportedSpan() throws Exception {
         List<String> bodies = new CopyOnWriteArrayList<>();
         HttpServer collector = HttpServer.create(new InetSocketAddress(TestSupport.LOOPBACK, 0), 0);
-        collector.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+        collector.setExecutor(TestSupport.exchangeThreads());
         collector.createContext("/v1/traces", exchange -> {
             bodies.add(new String(exchange.getRequestBody().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
             exchange.sendResponseHeaders(200, -1);

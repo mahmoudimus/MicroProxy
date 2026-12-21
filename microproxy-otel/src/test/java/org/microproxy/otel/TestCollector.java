@@ -15,7 +15,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
 import java.util.zip.GZIPInputStream;
@@ -74,7 +73,7 @@ final class TestCollector implements AutoCloseable {
 
     TestCollector() throws IOException {
         server = HttpServer.create(new InetSocketAddress(TestSupport.LOOPBACK, 0), 0);
-        server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+        server.setExecutor(TestSupport.exchangeThreads());
         server.createContext("/", this::handle);
         server.start();
     }
