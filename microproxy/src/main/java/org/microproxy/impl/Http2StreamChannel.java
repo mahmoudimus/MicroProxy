@@ -212,6 +212,21 @@ final class Http2StreamChannel extends Http2Endpoint.Stream implements ClientCha
         return endedByProxy;
     }
 
+    private final StreamSocket.Told told = new StreamSocket.Told();
+
+    @Override
+    public void onEndedByProxy(Runnable told) {
+        this.told.add(this, told);
+    }
+
+    /**
+     * Tells of the stream's end if that was the proxy's doing. Follows {@link #resetHere}, without
+     * stateLock, but where the stream's own thread is done: nothing runs in the stream then.
+     */
+    void tellEnded() {
+        if (endedByProxy) told.tell();
+    }
+
     /** What the exchange's waits and writes fail with once the stream is reset. */
     @Override
     IOException failure() {

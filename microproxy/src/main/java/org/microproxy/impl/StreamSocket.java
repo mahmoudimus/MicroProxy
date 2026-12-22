@@ -9,6 +9,7 @@ import java.net.Socket;
 import java.net.SocketAddress;
 import java.net.SocketException;
 import java.net.SocketTimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * An HTTP/2 or HTTP/3 {@code CONNECT} stream shown as a connected socket, so that a TLS session can
@@ -58,6 +59,16 @@ final class StreamSocket extends Socket {
             return false;
         }
 
+        /**
+         * Has {@code told} run once the proxy has ended the stream ({@link #endedByProxy}), at once if
+         * it has already: for one that does not read it. It may run with the connection's locks held, so
+         * it must only hand over. The stream keeps {@code told} for as long as it lives, and {@link
+         * Tls} keeps the stream for as long as the TLS socket over it does: so {@code told} must hold
+         * that socket weakly, or neither is ever collected. Does nothing for a stream whose {@link
+         * #endedByProxy} is always false.
+         */
+        default void onEndedByProxy(Runnable told) {}
+
         /** The response code details of the {@code drain_timeout} that ended the stream, or null. */
         default String drained() {
             return null;
@@ -65,6 +76,33 @@ final class StreamSocket extends Socket {
 
         /** Names the stream in log lines. */
         String logPrefix();
+    }
+
+    /** Who is told that the proxy ended a stream ({@link Stream#onEndedByProxy}), each once at most. */
+    static final class Told {
+        private final AtomicReference<Runnable> waiting = new AtomicReference<>();
+
+        /** {@code stream} ends before this, and is seen to have, or after it, and {@link #tell} follows. */
+        void add(Stream stream, Runnable told) {
+            waiting.accumulateAndGet(told, (before, added) -> before == null ? added : () -> {
+                try {
+                    before.run();
+                } finally {
+                    added.run();
+                }
+            });
+            if (stream.endedByProxy()) tell();
+        }
+
+        /** The stream has ended, which {@link Stream#endedByProxy} says from before this on. */
+        void tell() {
+            Runnable told = waiting.getAndSet(null);
+            try {
+                if (told != null) told.run();
+            } catch (Throwable t) {
+                ClientWatch.logNotWatched(t); // (the rest of the stream's or connection's end follows)
+            }
+        }
     }
 
     final Stream stream;

@@ -1611,18 +1611,20 @@ final class Http2Connection extends Http2Endpoint {
 
     /** Marks {@code s} reset, unless both sides already ended it; the code to tell the client, or null. */
     private ErrorCode closing(Http2StreamChannel s) {
+        ErrorCode code;
         stateLock.lock();
         try {
             if (s.reset) return null;
-            ErrorCode code = !s.responseEnded ? ErrorCode.CANCEL : !s.remoteClosed ? ErrorCode.NO_ERROR : null;
+            code = !s.responseEnded ? ErrorCode.CANCEL : !s.remoteClosed ? ErrorCode.NO_ERROR : null;
             if (code == null) return null;
             s.resetHere(new IOException("stream " + s.id + " closed"));
             recentlyClosed.putIfAbsent(s.id, CLOSED_HERE);
             windowOpened.signalAll();
-            return code;
         } finally {
             stateLock.unlock();
         }
+        s.tellEnded();
+        return code;
     }
 
     /** Resets stream {@code id} for a stream error (or refuses it), telling its exchange. */
@@ -1653,6 +1655,8 @@ final class Http2Connection extends Http2Endpoint {
         if (cause != null && code != ErrorCode.REFUSED_STREAM) {
             LOG.log(Level.DEBUG, logPrefix + "resetting stream " + id + ": " + cause.getMessage());
         }
+        // (Before the RST_STREAM, which may wait for the writer.)
+        if (s != null) s.tellEnded();
         if (leave) leaveReset(s, id, code);
         else writeReset(s, id, code);
         if (serverConnection != null) serverConnection.closeAside();
@@ -1947,6 +1951,7 @@ final class Http2Connection extends Http2Endpoint {
         } finally {
             stateLock.unlock();
         }
+        for (Http2StreamChannel s : open) s.tellEnded();
         // (The closing thread's counts, before the client's disconnection, once the streams fail.
         // Bytes another thread still holds may be reported after it.)
         dropHanded();

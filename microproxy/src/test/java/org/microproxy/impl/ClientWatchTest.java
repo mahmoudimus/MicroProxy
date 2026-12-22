@@ -224,4 +224,143 @@ class ClientWatchTest {
             ClientWatch.threads = threads;
         }
     }
+
+    // ---- the proxy ends the stream the connection runs in ------------------------------------------------
+
+    /** However the two meet, the wait ends, once: the end finds it, or it finds the end. */
+    @Test
+    void anEndUnderneathEndsTheWaitItMeets() throws Exception {
+        try (Starts starts = new Starts()) {
+            for (int i = 0; i < 2000; i++) meets(i, starts);
+        }
+    }
+
+    /** Counts the threads started for what ends a wait: one may not have run yet. */
+    private static final class Starts implements AutoCloseable {
+        private final java.util.function.BiConsumer<String, Runnable> threads = ClientWatch.threads;
+        private final java.util.Queue<Runnable> started = new java.util.concurrent.ConcurrentLinkedQueue<>();
+
+        Starts() {
+            ClientWatch.threads = (name, task) -> {
+                started.add(task);
+                threads.accept(name, task);
+            };
+        }
+
+        long of(Runnable gone) {
+            return started.stream().filter(t -> t == gone).count();
+        }
+
+        @Override
+        public void close() {
+            ClientWatch.threads = threads;
+        }
+    }
+
+    private void meets(int i, Starts starts) throws Exception {
+        ClientWatch w = new ClientWatch(accepted, in, false);
+        java.util.concurrent.Semaphore gone = new java.util.concurrent.Semaphore(0);
+        java.util.concurrent.CyclicBarrier together = new java.util.concurrent.CyclicBarrier(2);
+        Thread ending = Thread.ofPlatform().start(() -> {
+            try {
+                together.await();
+            } catch (Exception e) {
+                throw new AssertionError(e);
+            }
+            w.endedUnderneath();
+        });
+        together.await();
+        Runnable end = gone::release;
+        w.begin(() -> true, end);
+        assertTrue(gone.tryAcquire(20, TimeUnit.SECONDS), "round " + i + ": the wait goes on");
+        ending.join();
+        w.look(System.nanoTime() + ClientWatch.AFTER_NANOS);
+        assertTrue(w.endedByProxy());
+        assertNull(w.end(), "not the client's doing");
+        assertFalse(w.reading());
+        assertEquals(1, starts.of(end), "ended twice");
+        starts.started.clear();
+    }
+
+    /** The next wait ends at once too, one for the server or before a retry. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aWaitAfterAnEndUnderneathIsOver(boolean deadline) throws Exception {
+        CountDownLatch over = new CountDownLatch(1);
+        watch.begin(() -> true, over::countDown);
+        assertNull(watch.end());
+        watch.endedUnderneath();
+        java.util.function.BiConsumer<String, Runnable> threads = ClientWatch.threads;
+        ClientWatch.threads = (name, task) -> task.run(); // (so that it is over as it has begun, if at once)
+        try {
+            CountDownLatch gone = new CountDownLatch(1);
+            if (deadline) watch.beginUntil(System.nanoTime() + TimeUnit.MINUTES.toNanos(1), gone::countDown);
+            else watch.begin(() -> true, gone::countDown);
+            assertEquals(0, gone.getCount());
+        } finally {
+            ClientWatch.threads = threads;
+        }
+        assertNull(watch.end());
+        assertEquals(1, over.getCount(), "that wait was over");
+    }
+
+    /** While another thread reads the client's request, it is that one's to fail; the wait ends once it is done. */
+    @Test
+    void anEndUnderneathLeavesARequestThatIsRead() throws Exception {
+        AtomicBoolean read = new AtomicBoolean();
+        CountDownLatch gone = new CountDownLatch(1);
+        java.util.function.BiConsumer<String, Runnable> threads = ClientWatch.threads;
+        ClientWatch.threads = (name, task) -> task.run(); // (so that it is over at once, if it is)
+        try {
+            watch.begin(read::get, gone::countDown);
+            watch.endedUnderneath();
+            assertEquals(1, gone.getCount());
+        } finally {
+            ClientWatch.threads = threads;
+        }
+        read.set(true);
+        assertTrue(gone.await(20, TimeUnit.SECONDS), "not looked at again");
+        assertNull(watch.end());
+    }
+
+    /** What came first counts: the client's leaving, or the close of the connection itself. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void anEndUnderneathAfterAnotherIsNone(boolean left) throws Exception {
+        CountDownLatch gone = new CountDownLatch(1);
+        Runnable end = gone::countDown;
+        try (Starts starts = new Starts()) {
+            watch.begin(() -> true, end);
+            if (left) {
+                client.close();
+                watch.look(System.nanoTime() + ClientWatch.AFTER_NANOS);
+                assertTrue(gone.await(20, TimeUnit.SECONDS));
+            } else {
+                watch.closing();
+            }
+            watch.endedUnderneath();
+            assertEquals(left ? 1 : 0, starts.of(end));
+        }
+        assertFalse(watch.endedByProxy());
+        if (left) assertInstanceOf(java.io.EOFException.class, watch.end());
+        else assertNull(watch.end());
+    }
+
+    /** Who ends the stream may hold its connection's locks: without a thread for the wait's end, another runs it. */
+    @Test
+    void anEndUnderneathIsOnlyHandedOver() throws Exception {
+        java.util.function.BiConsumer<String, Runnable> threads = ClientWatch.threads;
+        ClientWatch.threads = (name, task) -> {
+            throw new OutOfMemoryError("a test's");
+        };
+        try {
+            java.util.concurrent.CompletableFuture<Thread> gone = new java.util.concurrent.CompletableFuture<>();
+            watch.begin(() -> true, () -> gone.complete(Thread.currentThread()));
+            watch.endedUnderneath();
+            org.junit.jupiter.api.Assertions.assertNotSame(Thread.currentThread(), gone.get(20, TimeUnit.SECONDS));
+            assertNull(watch.end());
+        } finally {
+            ClientWatch.threads = threads;
+        }
+    }
 }

@@ -1,7 +1,12 @@
 package org.microproxy.impl;
 
+import io.github.mahmoudimus.http3.Http3ErrorCode;
 import java.io.IOException;
+import java.lang.ref.WeakReference;
+import java.net.Socket;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import org.microproxy.HttpProxyServer;
 
@@ -20,6 +25,11 @@ public final class ClientWatchProbe {
         for (ClientConnection c : ((DefaultHttpProxyServer) proxy).connections) {
             c.drainTimedOut(ClientConnection.Retirement.MAX_REQUESTS);
         }
+    }
+
+    /** Closes each client connection to {@code proxy}, but not those that run in a stream of one: they are to notice. */
+    public static void closeClients(HttpProxyServer proxy) {
+        for (ClientConnection c : ((DefaultHttpProxyServer) proxy).connections) c.close();
     }
 
     /**
@@ -51,6 +61,13 @@ public final class ClientWatchProbe {
         }
     }
 
+    /** The sockets of the clients whose waits begin from now on, held weakly; {@link #nextWait} ends that. */
+    public static List<WeakReference<Socket>> waitingSockets() {
+        List<WeakReference<Socket>> sockets = new CopyOnWriteArrayList<>();
+        ClientWatch.begun = w -> sockets.add(new WeakReference<>(w.socket));
+        return sockets;
+    }
+
     /** The next wait that begins, for a server or before a retry, of any proxy. */
     public static Wait nextWait() {
         CompletableFuture<ClientWatch> begun = new CompletableFuture<>();
@@ -73,6 +90,43 @@ public final class ClientWatchProbe {
             ClientWatch.begun = w -> { };
             watch.look(System.nanoTime() + ClientWatch.AFTER_NANOS);
             return watch.reading();
+        }
+
+        /** Whether a watch reads the client. */
+        public boolean watched() {
+            return begun.join().reading();
+        }
+
+        /** Closes the stream that the client's connection runs in, as its own exchange or a timer of it does. */
+        public void closeStream() {
+            ((ClientChannel) Tls.carrier(begun.join().socket)).close();
+        }
+
+        /**
+         * Has the reader of that stream, one of HTTP/3, reset it for an error. Returns whether what runs in
+         * it was told, and only once it was reset: told before, it might end the stream in another way.
+         */
+        public boolean failStream() {
+            Http3StreamChannel stream = (Http3StreamChannel) Tls.carrier(begun.join().socket);
+            CompletableFuture<Boolean> reset = new CompletableFuture<>();
+            stream.onEndedByProxy(() -> {
+                try {
+                    stream.reader.stream.getOutputStream().write(0);
+                    stream.reader.stream.getOutputStream().flush();
+                    reset.complete(false);
+                } catch (IOException e) {
+                    reset.complete(true);
+                }
+            });
+            stream.reader.resetBothWays(Http3ErrorCode.H3_MESSAGE_ERROR);
+            return reset.getNow(false);
+        }
+
+        /** Whether the client has reset the stream that its connection runs in. */
+        public boolean streamReset() {
+            StreamSocket.Stream stream = Tls.carrier(begun.join().socket);
+            return stream instanceof Http2StreamChannel h2 ? h2.reset
+                    : ((Http3StreamChannel) stream).reader.resetByPeer();
         }
     }
 }

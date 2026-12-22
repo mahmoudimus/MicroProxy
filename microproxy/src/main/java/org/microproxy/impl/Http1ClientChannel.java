@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InterruptedIOException;
 import java.io.OutputStream;
+import java.lang.ref.WeakReference;
 import java.net.ProtocolException;
 import java.net.Socket;
 import java.net.SocketException;
@@ -602,7 +603,8 @@ final class Http1ClientChannel implements ClientChannel {
      * {@inheritDoc}
      *
      * <p>Bytes the client sends meanwhile (a request body, a pipelined request) are read and stay
-     * buffered for later, up to {@link #MAX_KEPT_WHILE_WAITING}; past that its end is not seen.
+     * buffered for later, up to {@link #MAX_KEPT_WHILE_WAITING}; past that its end is not seen, but
+     * the proxy's of the stream it runs in is ({@link ClientWatch#endedUnderneath}).
      */
     @Override
     public void awaitUnlessClientLeaves(long deadline) throws IOException {
@@ -643,6 +645,15 @@ final class Http1ClientChannel implements ClientChannel {
         if (w == null) {
             watch = w = new ClientWatch(socket, in, server.halfClosedClients);
             if (closing) w.closing();
+            StreamSocket.Stream stream = Tls.carrier(socket);
+            if (stream != null) {
+                // (Weakly, as the stream asks. While a request waits, its thread holds the watch.)
+                WeakReference<ClientWatch> told = new WeakReference<>(w);
+                stream.onEndedByProxy(() -> {
+                    ClientWatch waiting = told.get();
+                    if (waiting != null) waiting.endedUnderneath();
+                });
+            }
         }
         return w;
     }
